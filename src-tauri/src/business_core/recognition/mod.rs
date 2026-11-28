@@ -1504,10 +1504,72 @@ fn recipient_owner_index(
         "followingBlankLines":following_relation.gap.blank_lines}));}
     selected
 }
-// Product ownership compares admissible anchors by writing direction and
-// then distance. The direction convention is established by the existing
-// leading-item evidence, and common items are handled separately.
+// A selected explicit recipient record is direct evidence. Otherwise
+// require an independently corroborated local shipping block: one name,
+// its own address and contact, and an independently linked product quantity.
+// A blank line, shorter distance, or missing optional field alone never
+// reverses the document convention. Reuse selected evidence and geometry.
+fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
+    rows:&[SelectedRecord<'_,'_>],geometry:&SourceGeometry<'_>,
+    features:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,&'static str)>{
+    if hit.common||anchors.len()<2{return None;}
+    let product=&events[hit.evidence];
+    let explicit=unique_candidate(rows.iter().filter_map(|selection|{
+        if selection.zone==SourceZone::Sender||selection.zone==SourceZone::Common{return None;}
+        let row=selection.row;
+        let begin=row.line.start;
+        let end=begin+row.line.text.len();
+        if product.start<begin||product.end>end{return None;}
+        let (a,b)=row.explicit_name?;
+        anchors.iter().position(|&i|events[i].kind=="name"
+            &&events[i].start==begin+a&&events[i].end==begin+b)
+    }));
+    if let Some(idx)=explicit{return Some((idx,"explicit_selected_recipient_record"));}
+    let quantity=unique_candidate(hit.quantities.iter().copied())?;
+    let q=&events[quantity];
+    if q.value.parse::<i64>().ok().filter(|&v|v>0).is_none(){return None;}
+    let relation=|a:usize,b:usize|features.map_or_else(
+        ||features::relation(geometry,a,b),|f|f.between(a,b));
+    if !relation(product.start,q.start).same_paragraph{return None;}
+    let idx=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&i)|
+        relation(product.start,events[i].start).same_paragraph.then_some(idx)))?;
+    if events[anchors[idx]].kind!="name"{return None;}
+    let mut address=false;
+    let mut contact=false;
+    for e in events.iter().filter(|e|matches!(e.kind,"address"|"phone"|"mobile")
+        &&relation(product.start,e.start).same_paragraph){
+        if e.recipient!=Some(idx){return None;}
+        if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"{address=true;}
+        if matches!(e.kind,"phone"|"mobile"){contact=true;}
+    }
+    (address&&contact).then_some((idx,"corroborated_shipping_block"))
+}
+// Infer the shared convention from independent, locally established owners.
+// Each recipient contributes at most one vote; multiple products and missing
+// optional fields cannot manufacture a majority. Preserve the historical
+// edge convention when the document does not establish a repeated direction.
+fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[ProductHit],
+    local:&[Option<(usize,&'static str)>])->(bool,&'static str){
+    let mut directions=vec![0u8;anchors.len()];
+    for (hit,owner) in hits.iter().zip(local){
+        if let Some((idx,_))=*owner{
+            let product=events[hit.evidence].start;
+            let anchor=events[anchors[idx]].start;
+            if product!=anchor{directions[idx]|=if product<anchor{1}else{2};}
+        }
+    }
+    let leading=directions.iter().filter(|&&d|d==1).count();
+    let trailing=directions.iter().filter(|&&d|d==2).count();
+    if leading>=2&&leading>trailing{return (true,"repeated_document_direction");}
+    if trailing>=2&&trailing>leading{return (false,"repeated_document_direction");}
+    let leading=anchors.first().is_some_and(|&a|hits.iter().any(|h|
+        !h.common&&events[h.evidence].start<events[a].start));
+    (leading,"legacy_edge_fallback")
+}
+// Product ownership retains the shared writing convention unless direct
+// selected-record evidence or a corroborated local block proves otherwise.
 fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:bool,
+    local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->usize{
     if anchors.is_empty(){return 0;}
@@ -1529,7 +1591,8 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
             r.scalar_delta.unsigned_abs() as usize,r.same_paragraph,
             features.and_then(|f|f.same_repeat_cycle(offset,events[anchors[idx]].start)))
     };
-    let selected=if profile.baseline()||features.is_none(){
+    let selected=if let Some((owner,_))=local_owner{owner}
+    else if profile.baseline()||features.is_none(){
         if rank(following)>rank(previous){following}else{previous}
     }else if (score(following),rank(following))>(score(previous),rank(previous)){
         following
@@ -1539,6 +1602,8 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
             let r=relation(idx);
             log.push(json!({"kind":"productOwner","startByte":offset,"candidateRecipient":idx,
                 "selected":idx==selected,"preferredDirection":rank(idx).0,
+                "documentLeading":leading,"directionEvidence":direction_evidence,
+                "localEvidence":local_owner.map(|(_,reason)|reason),
                 "lineDelta":r.line_delta,"characterDelta":r.scalar_delta,
                 "sameParagraph":r.same_paragraph,"normalizedScore":score(idx),
                 "weightVersion":profile.version}));
@@ -2176,11 +2241,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             row["addressParts"] = parts;
         }
     }
-    let has_leading = anchors.first().map_or(false, |a| product_hits.iter().any(|h|
-        !h.common && events[h.evidence].start < events[*a].start));
-    for hit in &product_hits {
+    // Freeze local evidence before product projection mutates source spans.
+    let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
+        &rows,&geometry,shared_features.as_ref())).collect::<Vec<_>>();
+    let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
+        &product_hits,&local_owners);
+    for (hit,local_owner) in product_hits.iter().zip(local_owners) {
         let owner=product_owner_index(&anchors,&events,events[hit.evidence].start,
-            has_leading,&geometry,shared_features.as_ref(),&mut trace,profile);
+            document_leading,local_owner,direction_evidence,&geometry,shared_features.as_ref(),&mut trace,profile);
         let attach_to: Vec<usize> = if hit.common {
             (0..recipients.len()).filter(|idx| recipients[*idx]["items"]
                 .as_array().map_or(true,|xs|xs.is_empty())).collect()
@@ -3216,6 +3284,54 @@ mod tests {
                 source["text"].as_str().is_some_and(|text| text == format!("이가상 {title}"))
             ));
         }
+    }
+    #[test]
+    fn mixed_product_direction_uses_corroborated_local_shipping_block(){
+        let raw=concat!(
+            "709 2개\n수취인: 김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20\n\n",
+            "수취인: 박가상\n010-2345-6789\n경기도 성남시 분당구 불정로 6\nGT-1 3개\n\n",
+            "709-1 4개\n수취인: 이가상\n010-3456-7890\n경기도 의정부시 시민로 100");
+        let out=analyze_with_trace(raw,&state(),None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        for (idx,(sku,qty)) in [("p709",2),("pgt",3),("p709-1",4)].into_iter().enumerate(){
+            let items=rows[idx]["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"recipient {idx}");
+            assert_eq!(items[0]["productId"],sku);
+            assert_eq!(items[0]["quantity"],qty);
+        }
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="productOwner"&&e["selected"]==true&&e["candidateRecipient"]==1
+            &&e["preferredDirection"]==false&&e["localEvidence"]=="corroborated_shipping_block"));
+    }
+    #[test]
+    fn uniform_product_direction_survives_unequal_items_and_missing_fields(){
+        let raw=concat!(
+            "709 2개\nGT-1 1개\n수취인: 김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20\n\n",
+            "709-1 3개\n수취인: 박가상\n010-2345-6789\n\n",
+            "709 4개\n수취인: 이가상\n010-3456-7890\n경기도 의정부시 시민로 100");
+        let out=analyze_with_trace(raw,&state(),None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        assert_eq!(rows[0]["items"].as_array().unwrap().len(),2);
+        assert_eq!(rows[1]["items"].as_array().unwrap().len(),1);
+        assert_eq!(rows[1]["items"][0]["quantity"],3);
+        assert_eq!(rows[2]["items"][0]["quantity"],4);
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="productOwner"&&e["selected"]==true&&e["candidateRecipient"]==1
+            &&e["directionEvidence"]=="repeated_document_direction"&&e["localEvidence"].is_null()));
+    }
+    #[test]
+    fn weak_local_product_block_does_not_reverse_document_direction(){
+        let raw=concat!(
+            "709 2개\n수취인: 김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20\n\n",
+            "수취인: 박가상\nGT-1 3개\n\n",
+            "수취인: 이가상\n010-3456-7890\n경기도 의정부시 시민로 100");
+        let out=analyze_with_trace(raw,&state(),None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        assert!(rows[1]["items"].as_array().unwrap().is_empty());
+        assert_eq!(rows[2]["items"][0]["quantity"],3);
     }
     #[test]
     fn separate_recipients_and_utf16_spans() {
