@@ -32,34 +32,48 @@ pub(super) fn learning_role(kind:&str)->u16{
 
 // Relative target identity inside a frozen document, not an absolute
 // offset or generated item ID. The nearest target retains the old label.
-pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:usize,
+pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:(usize,usize),
     target_kind:&str)->Option<usize>{
     let bit=learning_role(target_kind);
-    if bit==0||source==target{return None;}
+    if bit==0||source==target.0{return None;}
     let structure=&first["documentStructure"];
-    let slots=structure["structuralSlots"].as_array().or_else(||structure["slots"].as_array());
-    let mut positions=std::collections::BTreeSet::new();
-    if let Some(slots)=slots{
+    let bounds=|v:&serde_json::Value|->Option<(usize,usize)>{
+        let start=usize::try_from(v["start"].as_u64()?).ok()?;
+        let end=usize::try_from(v["end"].as_u64()?).ok()?;
+        (start<end).then_some((start,end))
+    };
+    let mut spans=Vec::new();
+    if let Some(slots)=structure["structuralSlots"].as_array(){
         for slot in slots{
             if slot["roles"].as_u64().is_some_and(|r|r&u64::from(bit)!=0){
-                if let Some(start)=slot["start"].as_u64().and_then(|v|usize::try_from(v).ok()){
-                    positions.insert(start);
-                }
+                if let Some(range)=bounds(slot){spans.push(range);}
             }
         }
     }
-    // Legacy projections and selected anchors omitted by structural
-    // normalization still have the original common candidate list.
+    // Legacy projections lack structural token bounds. Exact original
+    // candidates supply the fallback; start-only slots cannot prove a
+    // distinct written occurrence.
     for c in first["candidates"].as_array().into_iter().flatten(){
         if c["kind"].as_str()==Some(target_kind){
-            if let Some(start)=c["start"].as_u64().and_then(|v|usize::try_from(v).ok()){
-                positions.insert(start);
-            }
+            if let Some(range)=bounds(c){spans.push(range);}
         }
     }
-    if !positions.contains(&target){return None;}
-    Some(if target<source{positions.range(target..source).count()}
-        else{positions.range((std::ops::Bound::Excluded(source),std::ops::Bound::Included(target))).count()})
+    spans.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
+    let mut distinct:Vec<(usize,usize)>=Vec::new();
+    for range in spans{
+        // The shared detector already collapses nested alternatives.
+        // Do not count an alias/suffix inside that token as a new target.
+        if distinct.last().is_some_and(|r|r.0<=range.0&&range.1<=r.1){continue;}
+        distinct.push(range);
+    }
+    let mut matching=distinct.iter().filter(|r|r.0<=target.0&&target.1<=r.1);
+    let anchor=*matching.next()?;
+    if matching.next().is_some()||distinct.iter().any(|r|*r!=anchor&&r.0<anchor.1&&anchor.0<r.1){
+        return None;
+    }
+    Some(if target.0<source{
+        distinct.iter().filter(|r|anchor.0<=r.0&&r.0<source).count()
+    }else{distinct.iter().filter(|r|source<r.0&&r.0<=anchor.0).count()})
 }
 
 /// All candidates at one start position remain alternatives; no score
@@ -365,6 +379,20 @@ mod tests{
     fn token_sequence(roles:&[u16])->Vec<Token>{
         roles.iter().enumerate().map(|(i,&roles)|Token{roles,
             span:DocumentSpan{start:i,end:i+1},paragraph:0}).collect()
+    }
+    #[test]
+    fn relative_rank_does_not_count_nested_candidates_as_separate_targets(){
+        use serde_json::json;
+        let mut first=json!({"documentStructure":{"structuralSlots":[
+            {"start":0,"end":5,"roles":8},{"start":8,"end":13,"roles":8}]},
+            "candidates":[{"kind":"product","start":0,"end":5},
+                {"kind":"product","start":2,"end":5},{"kind":"product","start":8,"end":13},
+                {"kind":"product","start":8,"end":13}]});
+        assert_eq!(learning_target_rank(&first,15,(0,5),"product"),Some(2));
+        assert_eq!(learning_target_rank(&first,15,(8,13),"product"),Some(1));
+        first["documentStructure"]=json!({"slots":[{"start":0,"roles":8},{"start":2,"roles":8},{"start":8,"roles":8}]});
+        assert_eq!(learning_target_rank(&first,15,(0,5),"product"),Some(2));
+        assert_eq!(learning_target_rank(&first,15,(2,5),"product"),Some(2));
     }
     #[test]
     fn exact_and_incomplete_repetition_preserve_source_boundaries(){

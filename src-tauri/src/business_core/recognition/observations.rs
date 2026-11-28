@@ -429,7 +429,7 @@ fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
 fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>{
     let direction=if target.1<=s.0{"previous"}else if s.1<=target.0{"next"}else{return None;};
     let kind=if task=="quantity_link"{"product"}else{"name"};
-    let rank=super::features::learning_target_rank(first,s.0,target.0,kind)?;
+    let rank=super::features::learning_target_rank(first,s.0,target,kind)?;
     Some(if rank==1{direction.to_owned()}else{format!("{direction}:{rank}")})
 }
 fn item_relationship_observations(units:&[u16],first:&Value,final_rows:&Value)->Vec<Value>{
@@ -971,6 +971,54 @@ mod tests{
         assert_eq!(q["finalCandidates"],json!(["previous"]));
         assert_eq!(q["outcome"],"changed_requires_review");
         assert_eq!(q["eligibleForCandidateLearning"],false);
+    }
+    #[test]
+    fn explicit_same_direction_reassignment_reaches_learning_statistics(){
+        let raw="가 A B 2개";
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let a=source("A","product");let b=source("B","product");let q=source("2개","quantity");
+        let name=source("가","name");
+        let before=json!([{"id":"r","name":"가","sources":[name],"items":[
+            {"id":"a","name":"A","productId":"a","quantity":2,"quantityConfirmed":true,"sources":[a,q]},
+            {"id":"b","name":"B","productId":"b","sources":[b]}]}]);
+        let mut after=before.clone();
+        after[0]["items"][0]["sources"]=json!([a]);
+        after[0]["items"][0]["quantity"]=Value::Null;
+        after[0]["items"][0]["quantityConfirmed"]=json!(false);
+        after[0]["items"][1]["sources"]=json!([b,q]);
+        after[0]["items"][1]["quantity"]=json!(2);
+        after[0]["items"][1]["quantityConfirmed"]=json!(true);
+        let candidates=[(&name,"name"),(&a,"product"),(&b,"product"),(&q,"quantity")].into_iter()
+            .map(|(s,kind)|json!({"start":s["start"],"end":s["end"],"text":s["text"],"kind":kind,"value":s["text"]})).collect::<Vec<_>>();
+        let first=json!({"recipients":before,"candidates":candidates,
+            "documentStructure":{"schemaVersion":2,"pattern":{"version":1,"roles":[1,8]},
+                "slots":[],"repeats":[],"structuralSlots":[{"start":a["start"],"end":a["end"],"roles":8},
+                    {"start":b["start"],"end":b["end"],"roles":8}]}});
+        let mut block=q.clone();block["id"]=json!("q");
+        let old_cell=json!({"recipientId":"r","itemId":"a","field":"quantity","value":"2"});
+        let new_cell=json!({"recipientId":"r","itemId":"b","field":"quantity","value":"2"});
+        let mut order=json!({"id":"o","learningActive":true,"confirmedAt":"2026-01-01T00:01:00Z",
+            "confirmationSnapshot":{"at":"2026-01-01T00:01:00Z","raw":raw,"recipients":after,
+                "recognitionBaseline":{"schemaVersion":1,"auditEventIds":["audit"],"initialAnalysis":first}},
+            "recognitionAuditEvents":[{"id":"audit","orderId":"o","at":"2026-01-01T00:00:00Z",
+                "sourceRaw":raw,"initialAnalysis":first,"beforeRows":before,"afterRows":after,
+                "context":{"schemaVersion":1,"beforeClassification":{"blocks":[block],"assignments":{"q":old_cell}},
+                    "afterClassification":{"blocks":[block],"assignments":{"q":new_cell}}}}]});
+        let compare_result=compare(&order).unwrap();
+        let q=rows(&compare_result["observations"]).find(|o|o["task"]=="quantity_link").unwrap();
+        assert_eq!(q["outcome"],"explicit_correction_observed");
+        assert_eq!(q["negativeCandidates"],json!(["previous:2"]));
+        assert_eq!(q["positiveCandidates"],json!(["previous"]));
+        let report=super::super::learning_context::summarize_confirmation(&order).unwrap();
+        let row=rows(&report["fieldContextStatistics"]).find(|r|
+            serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="quantity_link").unwrap();
+        assert_eq!(row["counts"]["explicitNegativeCandidates"]["previous:2"],1);
+        assert_eq!(row["counts"]["explicitPositiveCandidates"]["previous"],1);
+        order["recognitionAuditEvents"]=json!([]);
+        assert!(rows(&super::super::learning_context::summarize_confirmation(&order).unwrap()["fieldContextStatistics"]).next().is_none());
     }
     #[test]
     fn later_quantity_change_retracts_only_related_verified_observations(){
