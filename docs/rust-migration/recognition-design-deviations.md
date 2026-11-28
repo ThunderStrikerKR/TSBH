@@ -8,6 +8,8 @@
 
 - [174차 제약조건 감사 원장(105개)](recognition-constraint-audit.md): 필수 제약 13, 경험적 근거 52, 자동 확정 8, 학습 증거 18, 기술적 안전장치 14. CA-* 참조는 기존 D01~D06과 구별되는 감사 번호이며 기존 업무에 연결한다. 별도 신규 업무 없음. 관련 조치에서 CA 참조 및 실행 검증 증거를 기록한다.
 
+- [174차 공통 판단 구조 계약](recognition-decision-contract.md): 후보 추출/공통 특징 → 필수 제약 → 동일 평가 공식 → 관계·충돌 해결 → 자동 확정 정책 → 학습 검증. 현행 목표 설계 규격이며 구현·실행 검증 미완료. 관련 문제의 종료 검증에 적용하되 신규 업무·API·임계값을 임의 확정하지 않는다.
+
 ## 추적 목록
 
 | 문제 | 기존 업무 | 상태 | 실제 근거 및 목적 | 종료 조건 |
@@ -88,3 +90,4 @@ D01~D06은 이번 정적 감사의 참조번호이며 개발 업무 번호가 �
 | 2026-11-29 | 6 | RESOLVED | [c5c94e3](https://github.com/ThunderStrikerKR/TSBH/commit/c5c94e363b9fa5e0d45a832cd1184e054fff2dbd) CI 46197785431 전체 성공(168/168), [8d9f1ab](https://github.com/ThunderStrikerKR/TSBH/commit/8d9f1ab083f036cfd41b2c8ec2489bb6f5dd3b90) [CI 46198174632](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46198174632) manual-classification 및 recognition-core 전체 성공, native 170/170 실패·무시 0. 신규 repeat_uses_only_verified_local_tokens, same_direction_quantity_reassignment_has_distinct_target_candidates, relative_rank_does_not_count_nested_candidates_as_separate_targets, explicit_same_direction_reassignment_reaches_learning_statistics 전부 통과. 명시적 감사에 의한 previous:2 부정·previous 긍정 집계, 감사 누락 차단, 중첩 후보 및 구형 범위 fallback 검증. 실제 18건 178/179(99.44%), macro 98.89%, 유형 78/78, 귀속·SKU 56/57, 수량 연결 44/44, 합성 54/54, 미학습 합성 39/39 유지. 독립 정답 주소 기준·연락처·품목 수·이름 각 20/20, 수량·수량확정 각 22/22, 수취인 수 18/18, SKU 19/19, 원문 연결 17/18 유지. 종료 범위는 반복 구간 검증, 공통 후보 상대 순번 및 명시적 품목·수량 귀속 학습; 배송정보의 기존 추적 인접 후보 보호 유지, 추적 밖 자동 학습 없음. 실제 과거 운영 자료 전수 검증 및 독립 미학습 자료·전체 주소 정답 확보 미실시, baseline-v1 및 진단 전용 정책 유지. 이번 조회는 추적표만 수정, 문제 7 선회수 미수정, main 미병합. |
 | 2026-11-29 | 1~6 | OPEN | 174차 설계 우선 재감사: D01~D06을 기존 문제 및 업무 번호에 재편입, 과거 RESOLVED 이력 보존 및 현재 종료 판정 재개방. 정적 소스 비교에서 고정 분할 우선순위, baseline/실험 별도 공식, 품목 방향 경쟁 제한, 수량 진단 전용, 유형-값 의존 결합, 검증된 정정의 반복·귀속 학습 제한 확인. 기존 170/170 및 99.44%는 회귀 측정 이력으로 유지, 설계 적합성 근거와 분리. 추적표만 수정, 운영 코드·정답·CI·AGENTS.md 미변경, 문제 7 착수 보류, main 미병합. |
 | 2026-11-29 | 1~7 | OPEN | 174차 제약조건 정적 감사 원장 105개 저장 및 기존 업무/문제 연결. CA 참조로 기존 설계 이탈 D 번호와 구분. 기존 업무 연결은 관련 범위 기준이며 최초 78개 계약별 전수 확정 대조는 미수행. 기존 상태 및 승인 이관 범위 유지, 문제 7 착수 보류. 문서만 수정, 운영 소스·검사·main 미변경. |
+| 2026-11-29 | 1~7 | OPEN | 174차 공통 판단 구조 계약 공식 문서화 및 기존 인계 기록·추적표 연결. 후보 적격성/공통 평가/충돌/확정/학습의 책임 분리, 기존 모듈 재사용, 승인 단계 및 성능 보호 규정. 구체 API·임계값·충돌 해결 구현 미확정, 최초 78개 유지, 운영 코드·검사 미변경, 문제 7 보류 및 main 미병합. |
