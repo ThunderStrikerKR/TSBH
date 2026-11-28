@@ -2865,7 +2865,7 @@ mod tests {
             .any(|c|c["text"]=="3개"||c["text"]=="4개"));
     }
     #[test]
-    fn competing_address_ranges_survive_without_combining_destinations(){
+    fn competing_address_ranges_survive_legacy_projection(){
         let state=state();
         let first="서울특별시 마포구 월드컵로 20";
         let second="경기도 성남시 분당구 불정로 6";
