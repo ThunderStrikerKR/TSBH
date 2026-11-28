@@ -426,10 +426,11 @@ fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
     }
     None
 }
-fn relationship_label(s:Span,target:Span)->Option<String>{
-    if target.1<=s.0{Some("previous".into())}
-    else if s.1<=target.0{Some("next".into())}
-    else{None}
+fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>{
+    let direction=if target.1<=s.0{"previous"}else if s.1<=target.0{"next"}else{return None;};
+    let kind=if task=="quantity_link"{"product"}else{"name"};
+    let rank=super::features::learning_target_rank(first,s.0,target.0,kind)?;
+    Some(if rank==1{direction.to_owned()}else{format!("{direction}:{rank}")})
 }
 fn item_relationship_observations(units:&[u16],first:&Value,final_rows:&Value)->Vec<Value>{
     let mut result=Vec::new();
@@ -441,11 +442,11 @@ fn item_relationship_observations(units:&[u16],first:&Value,final_rows:&Value)->
         if rows(&first["candidates"]).filter(|x|span(units,x)==Some(s)).count()!=1{continue;}
         let a=item_relationship(units,&first["recipients"],s,task);
         let b=item_relationship(units,final_rows,s,task);
-        let before=a.and_then(|p|relationship_label(s,p));
-        let after=b.and_then(|p|relationship_label(s,p));
+        let before=a.and_then(|p|relationship_label(first,s,p,task));
+        let after=b.and_then(|p|relationship_label(first,s,p,task));
         let outcome=match (&before,&after){
             (Some(_),Some(_)) if a==b=>"unchanged_observed",
-            (Some(x),Some(y)) if x!=y=>"changed_requires_review",
+            (Some(_),Some(_)) if a!=b=>"changed_requires_review",
             _=>"unresolved_evidence"
         };
         result.push(json!({"source":span_json(s),"sourceKind":c["kind"],"task":task,
@@ -621,7 +622,9 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
             }
             continue;
         }
-        if o["outcome"]!="changed_requires_review"||a==b{continue;}
+        if o["outcome"]!="changed_requires_review"||a==b
+            ||singleton(&o["initialCandidates"]).is_none()||singleton(&o["finalCandidates"]).is_none()
+            ||o["initialCandidates"]==o["finalCandidates"]{continue;}
         let Some(chain)=verified_chain(&ordered,a,b,state)else{continue;};
         if !ordered.iter().all(|event|{
             if state(&event["beforeRows"])==state(&event["afterRows"]){return true;}
@@ -942,6 +945,33 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn same_direction_quantity_reassignment_has_distinct_target_candidates(){
+        let raw="가 A B 2개";
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let a=source("A","product");let b=source("B","product");let q=source("2개","quantity");
+        let rows=json!([{"id":"r","name":"가","sources":[source("가","name")],"items":[
+            {"id":"a","productId":"a","quantity":2,"quantityConfirmed":true,"sources":[a,q]},
+            {"id":"b","productId":"b","sources":[b]}]}]);
+        let mut final_rows=rows.clone();
+        final_rows[0]["items"][0]["sources"]=json!([a]);
+        final_rows[0]["items"][1]["sources"]=json!([b,q]);
+        final_rows[0]["items"][1]["quantity"]=json!(2);
+        final_rows[0]["items"][1]["quantityConfirmed"]=json!(true);
+        let candidates=[(&a,"product"),(&b,"product"),(&q,"quantity")].into_iter()
+            .map(|(s,kind)|json!({"start":s["start"],"end":s["end"],"text":s["text"],"kind":kind})).collect::<Vec<_>>();
+        let first=json!({"recipients":rows,"candidates":candidates,
+            "documentStructure":{"structuralSlots":[{"start":a["start"],"roles":8},{"start":b["start"],"roles":8}]}});
+        let observations=item_relationship_observations(&raw.encode_utf16().collect::<Vec<_>>(),&first,&final_rows);
+        let q=observations.iter().find(|o|o["task"]=="quantity_link").unwrap();
+        assert_eq!(q["initialCandidates"],json!(["previous:2"]));
+        assert_eq!(q["finalCandidates"],json!(["previous"]));
+        assert_eq!(q["outcome"],"changed_requires_review");
+        assert_eq!(q["eligibleForCandidateLearning"],false);
+    }
     #[test]
     fn later_quantity_change_retracts_only_related_verified_observations(){
         let raw="가 GT-1 2개";

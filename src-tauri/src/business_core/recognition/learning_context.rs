@@ -137,24 +137,53 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
         .collect::<Vec<_>>();
     types.sort_by_key(|o|span_start(o).unwrap_or(u64::MAX));
     let explicit=|o:&Value|o["outcome"]=="explicit_correction_observed";
+    let client_for=|o:&Value|client.filter(|id|!explicit(o)||
+        (o["auditClientId"].as_str()==Some(*id)&&o["auditClientSelection"]=="MANUAL"));
     if !types.is_empty()&&types.iter().all(|o|eligible(o)&&one(o,"initialCandidates").is_some()
         &&one(o,"finalCandidates").is_some()&&span_start(o).is_some_and(|s|slots.contains_key(&s))){
         let initial=types.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
         let final_order=types.iter().filter_map(|o|one(o,"finalCandidates")).collect::<Vec<_>>();
         if let Some(o)=evidence(json!(initial),json!(final_order),types.iter().any(|o|explicit(o))){
-            add(groups,p,"whole_order",&Value::Null,&o,client);
+            let scoped=client.filter(|_|types.iter().all(|o|client_for(o).is_some()));
+            add(groups,p,"whole_order",&Value::Null,&o,scoped);
         }
-        // Repetition counts are observations, never a global confidence
-        // or a reason to down-weight a rarer cohort.
-        if types.iter().all(|o|!explicit(o)){
-            for r in rows(&structure["repeats"]){
-                if r["period"].as_u64().is_some_and(|v|v>0)&&r["cycles"].as_u64().is_some_and(|v|v>=2){
-                    let v=json!([r["period"],r["cycles"],r["remainder"]]);
-                    if let Some(o)=evidence(v.clone(),v,false){
-                        add(groups,p,"repeat",&Value::Null,&o,client);
-                    }
+    }
+    // Revalidate only the core tokens that constitute each frozen run.
+    // A correction elsewhere is irrelevant; incomplete/ambiguous local
+    // evidence never becomes a positive repeat observation.
+    let structural=structure["structuralSlots"].as_array()
+        .or_else(||structure["slots"].as_array());
+    if let Some(structural)=structural{
+        let by_start=types.iter().filter_map(|o|span_start(o).map(|s|(s,*o)))
+            .fold(BTreeMap::<u64,Vec<&Value>>::new(),|mut m,(s,o)|{m.entry(s).or_default().push(o);m});
+        for r in rows(&structure["repeats"]){
+            let (Some(start),Some(end),Some(period),Some(cycles),Some(remainder))=
+                (r["start"].as_u64(),r["end"].as_u64(),r["period"].as_u64(),
+                 r["cycles"].as_u64(),r["remainder"].as_u64())else{continue;};
+            if start>=end||period==0||cycles<2||remainder>=period{continue;}
+            let Some(expected)=period.checked_mul(cycles).and_then(|v|v.checked_add(remainder))else{continue;};
+            let tokens=structural.iter().filter(|s|s["start"].as_u64().is_some_and(|p|start<=p&&p<end)
+                &&s["roles"].as_u64().is_some_and(|v|v&31!=0)).collect::<Vec<_>>();
+            if tokens.len() as u64!=expected{continue;}
+            let verified=tokens.iter().all(|s|{
+                let role=s["roles"].as_u64().unwrap_or(0)&31;
+                let Some(obs)=s["start"].as_u64().and_then(|p|by_start.get(&p))else{return false;};
+                // Require every bit in the frozen token to have a unique
+                // unchanged, eligible type observation at the same start.
+                let mut observed=0u64;
+                for o in obs{
+                    let Some(kind)=one(o,"finalCandidates")else{return false;};
+                    let bit=u64::from(super::features::learning_role(kind));
+                    if bit==0{continue;}
+                    if !eligible(o)||explicit(o)||one(o,"initialCandidates")!=Some(kind)
+                        ||observed&bit!=0{return false;}
+                    observed|=bit;
                 }
-            }
+                observed==role
+            });
+            if !verified{continue;}
+            let v=json!([period,cycles,remainder]);
+            if let Some(o)=evidence(v.clone(),v,false){add(groups,p,"repeat",&Value::Null,&o,client);}
         }
     }
     // The most recent verified occurrence of each role is sufficient to
@@ -172,15 +201,16 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
             let old=json!([one(prior,"initialCandidates"),one(o,"initialCandidates")]);
             let new=json!([one(prior,"finalCandidates"),role]);
             let corrected=explicit(prior)||explicit(o);
+            let scoped=client.filter(|_|client_for(prior).is_some()&&client_for(o).is_some());
             if let Some(pair)=evidence(old.clone(),new.clone(),corrected){
-                add(groups,p,"partial_order",&Value::Null,&pair,client);
+                add(groups,p,"partial_order",&Value::Null,&pair,scoped);
             }
             for (metric,distance) in [("line_distance",target.0-origin.0),
                 ("character_distance",target.1-origin.1),("paragraph_distance",target.2-origin.2)]{
                 let old_value=json!([old,distance]);
                 let new_value=json!([new,distance]);
                 if let Some(fact)=evidence(old_value,new_value,corrected){
-                    add(groups,p,metric,&Value::Null,&fact,client);
+                    add(groups,p,metric,&Value::Null,&fact,scoped);
                 }
             }
         }
@@ -209,12 +239,7 @@ fn contribution(order:&Value)->Result<Option<(BTreeMap<String,FieldCounts>,Strin
         }else{Value::Null};
         add(&mut groups,p,task,&feature,o,scoped);
     }
-    // Client structure requires the same verified manual client for every
-    // explicit correction included in the sequence, not just final selection.
-    let structural_client=client.as_deref().filter(|id|rows(&compared["observations"])
-        .filter(|o|eligible(o)&&o["outcome"]=="explicit_correction_observed")
-        .all(|o|o["auditClientId"].as_str()==Some(*id)&&o["auditClientSelection"]=="MANUAL"));
-    structural_groups(&mut groups,p,structure,&compared,structural_client);
+    structural_groups(&mut groups,p,structure,&compared,client.as_deref());
     Ok(Some((groups,coverage)))
 }
 pub(super) fn statistics(payload:&Value)->Result<Value,String>{
@@ -264,6 +289,30 @@ mod tests{
         json!({"id":id,"learningActive":true,"confirmedAt":"2026-01-01T00:00:00Z","recognitionAuditEvents":[],
             "confirmationSnapshot":{"at":"2026-01-01T00:00:00Z","raw":"가","recipients":[row],
                 "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":first}}})
+    }
+    #[test]
+    fn repeat_uses_only_verified_local_tokens(){
+        let structure=json!({"slots":[{"start":0,"line":0,"scalar":0,"paragraph":0},
+            {"start":2,"line":0,"scalar":2,"paragraph":0},{"start":4,"line":1,"scalar":4,"paragraph":0},
+            {"start":6,"line":1,"scalar":6,"paragraph":0},{"start":8,"line":2,"scalar":8,"paragraph":0}],
+            "structuralSlots":[{"start":0,"roles":1},{"start":2,"roles":8},
+                {"start":4,"roles":1},{"start":6,"roles":8},{"start":8,"roles":4}],
+            "repeats":[{"start":0,"end":8,"period":2,"cycles":2,"remainder":0}]});
+        let obs=|start:u64,kind:&str,valid:bool|json!({"source":{"start":start},"task":"type",
+            "initialCandidates":[kind],"finalCandidates":[kind],"eligibleForCandidateLearning":valid,
+            "outcome":if valid{"unchanged_observed"}else{"changed_requires_review"}});
+        let mut compared=json!({"observations":[obs(0,"name",true),obs(2,"product",true),
+            obs(4,"name",true),obs(6,"product",true),obs(8,"address",false)]});
+        let p=json!({"version":1,"roles":[1,8,4]});
+        let mut groups=BTreeMap::new();
+        structural_groups(&mut groups,&p,&structure,&compared,None);
+        let repeat=|groups:&BTreeMap<String,FieldCounts>|groups.iter().any(|(k,v)|
+            serde_json::from_str::<Value>(k).unwrap()["task"]=="repeat"&&v.weak.values().sum::<u64>()==1);
+        assert!(repeat(&groups));
+        compared["observations"][1]=obs(2,"product",false);
+        groups.clear();
+        structural_groups(&mut groups,&p,&structure,&compared,None);
+        assert!(!repeat(&groups));
     }
     #[test]
     fn pattern_b_is_invariant_under_pattern_a_growth(){

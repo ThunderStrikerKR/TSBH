@@ -26,6 +26,42 @@ fn role(kind:&str)->u16{
     }
 }
 
+pub(super) fn learning_role(kind:&str)->u16{
+    if kind=="product"{PRODUCT}else{role(kind)&CORE}
+}
+
+// Relative target identity inside a frozen document, not an absolute
+// offset or generated item ID. The nearest target retains the old label.
+pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:usize,
+    target_kind:&str)->Option<usize>{
+    let bit=learning_role(target_kind);
+    if bit==0||source==target{return None;}
+    let structure=&first["documentStructure"];
+    let slots=structure["structuralSlots"].as_array().or_else(||structure["slots"].as_array());
+    let mut positions=std::collections::BTreeSet::new();
+    if let Some(slots)=slots{
+        for slot in slots{
+            if slot["roles"].as_u64().is_some_and(|r|r&u64::from(bit)!=0){
+                if let Some(start)=slot["start"].as_u64().and_then(|v|usize::try_from(v).ok()){
+                    positions.insert(start);
+                }
+            }
+        }
+    }
+    // Legacy projections and selected anchors omitted by structural
+    // normalization still have the original common candidate list.
+    for c in first["candidates"].as_array().into_iter().flatten(){
+        if c["kind"].as_str()==Some(target_kind){
+            if let Some(start)=c["start"].as_u64().and_then(|v|usize::try_from(v).ok()){
+                positions.insert(start);
+            }
+        }
+    }
+    if !positions.contains(&target){return None;}
+    Some(if target<source{positions.range(target..source).count()}
+        else{positions.range((std::ops::Bound::Excluded(source),std::ops::Bound::Included(target))).count()})
+}
+
 /// All candidates at one start position remain alternatives; no score
 /// or catalog identity is used to select a preferred information type.
 #[derive(Debug,PartialEq,Eq)]
@@ -180,12 +216,16 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             json!({"start":p.utf16,"scalar":p.scalar,"line":p.line,
                 "paragraph":p.paragraph,"roles":s.roles})
         }).collect::<Vec<_>>();
+        let structural_slots=self.structural.iter().map(|t|json!({
+            "start":self.geometry.utf16(t.span.start),"end":self.geometry.utf16(t.span.end),
+            "roles":t.roles
+        })).collect::<Vec<_>>();
         let repeats=self.repeats.iter().map(|r|json!({
             "start":self.geometry.utf16(r.span.start),"end":self.geometry.utf16(r.span.end),
             "period":r.period,"cycles":r.cycles,"remainder":r.remainder
         })).collect::<Vec<_>>();
         json!({"schemaVersion":2,"pattern":{"version":self.pattern.version,"roles":self.pattern.roles},
-            "slots":slots,"repeats":repeats,"order":self.structural_order().collect::<Vec<_>>()})
+            "slots":slots,"structuralSlots":structural_slots,"repeats":repeats,"order":self.structural_order().collect::<Vec<_>>()})
     }
     pub(super) fn structural_order(&self)->impl Iterator<Item=u16>+'_{
         self.structural.iter().map(|t|t.roles)
