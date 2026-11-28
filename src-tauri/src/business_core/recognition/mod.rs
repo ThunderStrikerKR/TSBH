@@ -519,7 +519,8 @@ fn recipient_proposals<'a>(line:&'a str,address:Option<usize>,contact:Option<usi
                 }
             }
         }
-        return proposals;
+        // A table-shaped boundary is one name hypothesis, not a reason
+        // to stop collecting the other source-grounded name hypotheses.
     }
     for q in search.quantities(prefix).into_iter().rev(){
         let tail=prefix[q.end..].trim_start_matches(|c:char|c.is_whitespace()||c=='|'||c=='ㅣ');
@@ -3195,6 +3196,18 @@ mod tests {
         assert_eq!(rows[1]["name"],"이가상");
         assert_eq!(rows[0]["mobile"],"010-1234-5678");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn table_name_discovery_keeps_quantity_boundary_hypothesis(){
+        let state=state();
+        let raw="709 | Black | 10000 | 2개 | 김가상 010-1234-5678";
+        let mut search=ProductSearch::new(&state,"");
+        let contact=phone_regex().find(raw).unwrap().start();
+        let proposals=recipient_proposals(raw,None,Some(contact),true,&mut search);
+        let start=raw.find("김가상").unwrap();
+        let span=(start,start+"김가상".len());
+        assert!(proposals.iter().any(|p|p.span==span&&p.requirement==NameRequirement::Structural));
+        assert!(proposals.iter().any(|p|p.span==span&&matches!(p.requirement,NameRequirement::ProductPrefix(_))));
     }
     #[test]
     fn explicit_field_after_independent_product_preserves_both_records(){
