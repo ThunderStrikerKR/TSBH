@@ -15,6 +15,10 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
+#[cfg(test)]
+pub(crate) fn summarize_learning_for_test(order:&Value)->Result<Value,String>{
+    recognition::execute("summarize_learning_confirmation",order.clone())
+}
 #[path = "../../src-tauri/src/business_core/rules/mod.rs"]
 pub(crate) mod rules;
 #[path = "../../src-tauri/src/business_core/output/mod.rs"]

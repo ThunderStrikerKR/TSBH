@@ -966,6 +966,68 @@ pub(crate) fn learning_input(state:&Value,id:&str)->Value{
 mod pattern_learning_lifecycle_tests{
     use super::*;
     #[test]
+    fn partial_recorrection_preserves_unrelated_persisted_learning_facts(){
+        let raw="가 GT-1 2개";
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let name=source("가","name");let product=source("GT-1","product");let quantity=source("2개","quantity");
+        let row=json!({"id":"r","name":"가","sources":[name],"items":[{"id":"i","name":"GT-1",
+            "productId":"p","quantity":2,"quantityConfirmed":true,"sources":[product,quantity]}]});
+        let candidates=[(&name,"name","가"),(&product,"product","GT-1"),(&quantity,"quantity","2")]
+            .into_iter().map(|(s,kind,value)|json!({"start":s["start"],"end":s["end"],"text":s["text"],
+                "kind":kind,"value":value})).collect::<Vec<_>>();
+        let pattern=json!({"version":1,"roles":[1,8,16]});
+        let first=json!({"recipients":[row],"candidates":candidates,
+            "documentStructure":{"schemaVersion":2,"pattern":pattern,
+                "slots":[{"start":name["start"],"line":0,"scalar":0,"paragraph":0},
+                    {"start":product["start"],"line":0,"scalar":2,"paragraph":0},
+                    {"start":quantity["start"],"line":0,"scalar":7,"paragraph":0}],"repeats":[]}});
+        let mut state=json!({"orders":[{"id":"a","confirmedAt":"2026-01-01T00:00:00Z","raw":raw,"clientId":"c",
+            "recipients":[row],"confirmationSnapshot":{"at":"2026-01-01T00:00:00Z","raw":raw,"recipients":[row],
+            "data":{"clientId":"c"},"recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":first}}}],
+            "workflow":{"groups":[{"id":"g"}],"shipments":[{"id":"s","orderId":"a","groupId":"g","step":1}],"events":[]}});
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        recognition_learning_store::prepare(&conn).unwrap();
+        let persist=|conn:&mut Connection,state:&Value|{
+            let input=learning_input(state,"a");
+            let report=crate::gateway::summarize_learning_for_test(&input).unwrap();
+            let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            let tx=conn.transaction().unwrap();
+            recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
+            recognition_learning_store::revoke_pending(&tx,"test","a").unwrap();
+            recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+            tx.commit().unwrap();
+            recognition_learning_store::pattern_totals(conn,"test",&pattern).unwrap()
+        };
+        let amount=|facts:&Vec<Value>,task:&str,metric:&str,candidate:&str|->i64{
+            facts.iter().filter(|f|f["metric"]==metric&&f["candidate"]==candidate
+                &&serde_json::from_str::<Value>(f["key"].as_str().unwrap()).unwrap()["task"]==task)
+                .filter_map(|f|f["amount"].as_i64()).sum()
+        };
+        let initial=persist(&mut conn,&state);
+        assert_eq!(amount(&initial,"type","weakCandidates","name"),1);
+        assert_eq!(amount(&initial,"product","weakCandidates","p"),1);
+        assert_eq!(amount(&initial,"quantity","weakCandidates","2"),1);
+        assert_eq!(amount(&initial,"quantity_link","weakCandidates","previous"),1);
+        let mut changed=row.clone();changed["items"][0]["quantity"]=json!(3);
+        state["orders"][0]["recipients"][0]=changed.clone();
+        state["workflow"]["events"]=json!([{"action":"확정 주문 수정","reason":"quantity",
+            "at":"2026-01-02T00:00:00Z","shipmentIds":["s"],"before":row,"after":changed}]);
+        let partial=persist(&mut conn,&state);
+        assert_eq!(amount(&partial,"type","weakCandidates","name"),1);
+        assert_eq!(amount(&partial,"product","weakCandidates","p"),1);
+        assert_eq!(amount(&partial,"quantity","weakCandidates","2"),0);
+        assert_eq!(amount(&partial,"quantity_link","weakCandidates","previous"),0);
+        assert_eq!(amount(&partial,"quantity","explicitPositiveCandidates","3"),0);
+        assert_eq!(amount(&partial,"quantity","pendingCorrectionCount",""),1);
+        assert_eq!(persist(&mut conn,&state),partial);
+        state["workflow"]["shipments"][0]["step"]=json!(0);
+        assert!(persist(&mut conn,&state).is_empty());
+    }
+    #[test]
     fn later_confirmed_edit_history_is_retained_even_after_value_restoration(){
         let row=json!({"id":"r","name":"가","items":[{"id":"i","quantity":1}]});
         let mut changed=row.clone();changed["items"][0]["quantity"]=json!(2);
