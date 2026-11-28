@@ -410,11 +410,17 @@ fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
         text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count()
     }else{0},if e.priority>=2{option_score(text,e.p)}else{0})
 }
-fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile) -> Vec<Entry<'a>> {
+fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
+    proof:&HashSet<String>,verified:&HashSet<String>) -> Vec<Entry<'a>> {
     let priority=entries.iter().map(|entry|entry.priority).max().unwrap_or(0);
+    // Explicit options are eligibility constraints, not extra soft points.
+    // Preserve the strongest identity tier: an incompatible exact model
+    // must not be silently replaced by a weaker descriptive match.
+    let compatible=entries.iter().any(|entry|entry.priority==priority&&qualifies(entry.p,proof,verified));
     let mut best=None;
     let mut winners=Vec::new();
-    for entry in entries.into_iter().filter(|entry|entry.priority==priority){
+    for entry in entries.into_iter().filter(|entry|entry.priority==priority
+        &&(!compatible||qualifies(entry.p,proof,verified))){
         let rank=candidate_rank(text,&entry);
         // Keep evidence priority as a hard tier. Only compare alternative
         // length/option weights inside a tier in experimental runs.
@@ -430,7 +436,7 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile) -> Vec<Ent
     winners
 }
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
-    verified: &HashSet<String>,written:&Option<String>,profile:Profile) -> Vec<Entry<'a>> {
+    verified: &HashSet<String>,written:&Option<String>,profile:Profile,proof:&HashSet<String>) -> Vec<Entry<'a>> {
     if no_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
     } else if with_holes(text) {
@@ -457,12 +463,12 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                             .cloned().collect();
                         if defaults.is_empty() { family } else { defaults }
                     };
-                    return strongest(text, selected,profile);
+                    return strongest(text, selected,profile,proof,verified);
                 }
             }
         }
     }
-    strongest(text, entries,profile)
+    strongest(text, entries,profile,proof,verified)
 }
 struct AliasEntry<'a>{
     alias:&'a Value,
@@ -624,7 +630,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let ProductHypotheses{verified,names,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
     let mut hint=color_hints.first();
-    let mut entries=filter_business_candidates(text,branded,name_entries(text,legacy_names(names),verified,written,profile));
+    let mut entries=filter_business_candidates(text,branded,name_entries(text,legacy_names(names),verified,written,profile,proof));
     if let Some(h)=hint{
         // A registered full model protects its suffix from being read as color.
         let protected=entries.iter().any(|e|model_names(e.p).iter()
@@ -830,6 +836,42 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
 mod option_boundary_tests {
     use super::*;
 
+    #[test]
+    fn explicit_option_eligibility_precedes_same_tier_weighted_sku_ranking(){
+        let state=json!({"products":[
+            {"id":"wrong","name":"GT-1 / 기타 스탠드 / 접이식 / 가방 미포함","active":true,
+                "variants":[{"id":"wrong-v","color":"Black"}]},
+            {"id":"right","name":"GT-1 / 가방 포함","active":true,
+                "variants":[{"id":"right-v","color":"Black"}]}
+        ],"aliases":[]});
+        let raw="GT-1 기타 스탠드 접이식 가방 포함";
+        let pool=collect(raw,&state,"");
+        assert!(pool.names.iter().any(|e|str_field(e.p,"id")=="wrong"&&e.priority==2));
+        assert!(pool.names.iter().any(|e|str_field(e.p,"id")=="right"&&e.priority==2));
+        for profile in super::super::weights::EXPERIMENTS{
+            let decision=evaluate_with_profile(raw,&pool,true,profile);
+            assert_eq!(decision.product_id.as_deref(),Some("right"),"{}",profile.id);
+            assert!(decision.trace.as_ref().unwrap().iter().any(|e|
+                e["productId"]=="wrong"&&e["optionCompatible"]==false&&e["selectedIdentity"]==false));
+        }
+    }
+    #[test]
+    fn incompatible_exact_model_does_not_promote_weaker_description(){
+        let wrong=json!({"id":"wrong","name":"GT-1 / 가방 미포함"});
+        let weak=json!({"id":"weak","name":"GT-2 / 가방 포함"});
+        let raw="GT-1 가방 포함";
+        let proof=qualifiers(raw);
+        let verified=HashSet::new();
+        for profile in super::super::weights::EXPERIMENTS{
+            let selected=strongest(raw,vec![
+                Entry{p:&wrong,priority:2,span:(0,4)},
+                Entry{p:&weak,priority:1,span:(5,raw.len())}
+            ],profile,&proof,&verified);
+            assert_eq!(selected.len(),1);
+            assert_eq!(str_field(selected[0].p,"id"),"wrong");
+            assert!(!qualifies(selected[0].p,&proof,&verified));
+        }
+    }
     #[test]
     fn product_rank_preserves_ties_and_explicit_constraints(){
         let state=json!({"products":[
