@@ -897,17 +897,17 @@ impl PreviewStore {
 }
 
 // Match only learning-relevant source fields, never prices or shipping fees.
-// A live re-correction with no new verified audit chain revokes the old vote.
+// Keep the frozen confirmation; later edits invalidate only affected evidence.
 fn learning_rows(rows:&Value)->Value{
     let sources=|r:&Value|r["sources"].as_array().into_iter().flatten()
-        .map(|s|json!([s["start"],s["end"],s["field"],s["text"]])).collect::<Vec<_>>();
+        .map(|s|json!({"start":s["start"],"end":s["end"],"field":s["field"],"text":s["text"]})).collect::<Vec<_>>();
     Value::Array(rows.as_array().into_iter().flatten().map(|r|{
         let items=r["items"].as_array().into_iter().flatten().map(|i|json!({
-            "productId":i["productId"],"variantId":i["variantId"],"name":i["name"],
+            "id":i["id"],"productId":i["productId"],"variantId":i["variantId"],"name":i["name"],
             "color":i["color"],"quantity":i["quantity"],"quantityConfirmed":i["quantityConfirmed"],
             "sources":sources(i)
         })).collect::<Vec<_>>();
-        json!({"name":r["name"],"address":r["address"],"phone":r["phone"],"mobile":r["mobile"],
+        json!({"id":r["id"],"name":r["name"],"address":r["address"],"phone":r["phone"],"mobile":r["mobile"],
             "note":r["note"],"sources":sources(r),"items":items})
     }).collect())
 }
@@ -928,22 +928,59 @@ pub(crate) fn learning_input(state:&Value,id:&str)->Value{
         .filter(|s|s["orderId"].as_str()==Some(id))
         .filter_map(|s|s["id"].as_str()).collect::<HashSet<_>>();
     let confirmed=order["confirmedAt"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok());
-    let later_edit=state["workflow"]["events"].as_array().into_iter().flatten().any(|e|
+    let mut edits=Vec::new();
+    let mut malformed_edit=false;
+    for e in state["workflow"]["events"].as_array().into_iter().flatten().filter(|e|
         e["action"]=="확정 주문 수정"&&matches!(e["reason"].as_str(),
             Some("name"|"address"|"phone"|"mobile"|"note"|"quantity"|"product"|"color"|"variant"|"addItem"|"removeItem"))
-        &&e["shipmentIds"].as_array().into_iter().flatten().any(|s|s.as_str().is_some_and(|id|shipment_ids.contains(id)))
-        &&e["at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok())
-            .zip(confirmed.as_ref()).is_some_and(|(a,b)|a>=*b));
-    let active=active&&!later_edit&&order["deletedAt"].as_str().is_none_or(|v|v.is_empty())
+        &&e["shipmentIds"].as_array().into_iter().flatten().any(|s|s.as_str().is_some_and(|id|shipment_ids.contains(id)))){
+        let Some(at)=e["at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok())else{
+            malformed_edit=true;continue;
+        };
+        if confirmed.as_ref().is_none_or(|b|at<*b){continue;}
+        if !e["before"].is_object()||!e["after"].is_object()
+            ||e["before"]["id"].as_str().is_none_or(str::is_empty)
+            ||e["before"]["id"]!=e["after"]["id"]{
+            malformed_edit=true;continue;
+        }
+        let before=learning_rows(&json!([e["before"]]));
+        let after=learning_rows(&json!([e["after"]]));
+        if before!=after{edits.push(json!({"before":before,"after":after}));}
+    }
+    let live=learning_rows(&order["recipients"]);
+    let frozen=learning_rows(&snapshot["recipients"]);
+    let active=active&&!malformed_edit&&order["deletedAt"].as_str().is_none_or(|v|v.is_empty())
         &&snapshot["recognitionBaseline"]["schemaVersion"]==1
         &&order["raw"]==snapshot["raw"]&&order["clientId"]==snapshot["data"]["clientId"]
-        &&learning_rows(&order["recipients"])==learning_rows(&snapshot["recipients"]);
-    json!({"id":id,"confirmedAt":order["confirmedAt"],"deletedAt":order["deletedAt"],
-        "learningActive":active,"confirmationSnapshot":snapshot,"recognitionAuditEvents":[]})
+        &&order["recipients"].is_array()&&snapshot["recipients"].is_array()
+        &&edits.len()<=1000;
+    let mut input=json!({"id":id,"confirmedAt":order["confirmedAt"],"deletedAt":order["deletedAt"],
+        "learningActive":active,"confirmationSnapshot":snapshot,"recognitionAuditEvents":[]});
+    if active&&(live!=frozen||!edits.is_empty()){
+        input["currentRecipients"]=live;
+        input["postConfirmationEdits"]=json!(edits);
+    }
+    input
 }
 #[cfg(test)]
 mod pattern_learning_lifecycle_tests{
     use super::*;
+    #[test]
+    fn later_confirmed_edit_history_is_retained_even_after_value_restoration(){
+        let row=json!({"id":"r","name":"가","items":[{"id":"i","quantity":1}]});
+        let mut changed=row.clone();changed["items"][0]["quantity"]=json!(2);
+        let state=json!({"orders":[{"id":"a","confirmedAt":"2026-01-01T00:00:00Z","raw":"가","clientId":"c",
+            "recipients":[row],"confirmationSnapshot":{"at":"2026-01-01T00:00:00Z","raw":"가","recipients":[row],
+            "data":{"clientId":"c"},"recognitionBaseline":{"schemaVersion":1}}}],
+            "workflow":{"groups":[{"id":"g"}],"shipments":[{"id":"s","orderId":"a","groupId":"g","step":1}],
+            "events":[{"action":"확정 주문 수정","reason":"quantity","at":"2026-01-02T00:00:00Z","shipmentIds":["s"],
+                "before":row,"after":changed},{"action":"확정 주문 수정","reason":"quantity","at":"2026-01-03T00:00:00Z",
+                "shipmentIds":["s"],"before":changed,"after":row}]}});
+        let input=learning_input(&state,"a");
+        assert_eq!(input["learningActive"],true);
+        assert_eq!(input["postConfirmationEdits"].as_array().unwrap().len(),2);
+        assert_eq!(input["currentRecipients"][0]["items"][0]["quantity"],1);
+    }
     #[test]
     fn learning_lifecycle_retracts_cancelled_deleted_and_recorrected_orders(){
         let row=json!({"name":"가","items":[{"productId":"p","quantity":1}]});
@@ -959,7 +996,10 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(learning_input(&state,"a")["learningActive"],false);
         state["workflow"]["groups"][0]["deletedAt"]=Value::Null;
         state["orders"][0]["recipients"][0]["items"][0]["quantity"]=json!(2);
-        assert_eq!(learning_input(&state,"a")["learningActive"],false);
+        let partial=learning_input(&state,"a");
+        assert_eq!(partial["learningActive"],true);
+        assert_eq!(partial["currentRecipients"][0]["items"][0]["quantity"],2);
+        assert_eq!(partial["confirmationSnapshot"]["recipients"][0]["items"][0]["quantity"],1);
         state["orders"][0]["recipients"][0]["items"][0]["quantity"]=json!(1);
         assert_eq!(learning_input(&state,"a")["learningActive"],true);
         assert_eq!(learning_input(&state,"missing")["learningActive"],false);

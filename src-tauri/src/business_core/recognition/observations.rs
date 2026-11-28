@@ -747,6 +747,14 @@ fn check_comparison_budget(payload:&Value,raw:&str,first:&Value,final_rows:&Valu
     };
     let events=rows(&payload["recognitionAuditEvents"]);
     let mut total=row_weight(&first["recipients"]).saturating_add(row_weight(final_rows));
+    if let Some(live)=payload.get("currentRecipients"){
+        total=total.saturating_add(row_weight(live));
+        let edits=payload["postConfirmationEdits"].as_array().ok_or("확정 후 정정 이력 형식 오류")?;
+        if edits.len()>1000{return Err(LIMIT.into());}
+        for e in edits{
+            total=total.saturating_add(row_weight(&e["before"])).saturating_add(row_weight(&e["after"]));
+        }
+    }
     let candidates=rows(&first["candidates"]).count();
     let traces=rows(&first["recipientOwnerTrace"]["decisions"]).count();
     if candidates>4096||traces>4096||total>16384{return Err(LIMIT.into());}
@@ -759,6 +767,65 @@ fn check_comparison_budget(payload:&Value,raw:&str,first:&Value,final_rows:&Valu
     // Bound repeated source/row scans and document-local candidate searches.
     if total.saturating_mul(candidates.saturating_add(traces).max(1))>16_000_000
         || total.saturating_mul(raw.len())>64*1024*1024{return Err(LIMIT.into());}
+    Ok(())
+}
+
+// Compare task-specific evidence, never a whole order. Later edits are
+// not verified recognition corrections, even when the value is restored.
+fn observation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<Value>{
+    let (target,field)=unique_source_target(units,rs,s)?;
+    let product=||json!([target["productId"],target["name"]]);
+    let quantity=||json!([target["quantity"],target["quantityConfirmed"]]);
+    match task{
+        "type"=>{
+            let role=field_state(units,rs,s,task)?;
+            let value=match field{
+                "product"=>product(),
+                "quantity"=>quantity(),
+                _=>target[field].clone()
+            };
+            Some(json!([role,value]))
+        },
+        "product"=>Some(json!([field_state(units,rs,s,task)?,product()])),
+        "variant"=>Some(json!([field_state(units,rs,s,task)?,product(),target["color"]])),
+        "quantity"=>Some(json!([field_state(units,rs,s,task)?,quantity()])),
+        "recipient_ownership"=>{
+            let original=String::from_utf16(&units[s.0..s.1]).ok()?;
+            let owner=OwnerIndex::new(units,rs).owner(s,kind,&original)?;
+            Some(json!([owner,field,target[field]]))
+        },
+        "product_ownership"=>Some(json!([item_relationship(units,rs,s,task)?,product()])),
+        "quantity_link"=>Some(json!([item_relationship(units,rs,s,task)?,product(),quantity()])),
+        _=>None
+    }
+}
+fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])->Result<(),String>{
+    let Some(live)=payload.get("currentRecipients")else{return Ok(());};
+    let frozen=&payload["confirmationSnapshot"]["recipients"];
+    let edits=payload["postConfirmationEdits"].as_array().ok_or("확정 후 정정 이력 형식 오류")?;
+    if !live.is_array()||edits.len()>1000||edits.iter().any(|e|
+        !e["before"].as_array().is_some_and(|r|r.len()==1)
+        ||!e["after"].as_array().is_some_and(|r|r.len()==1)){
+        return Err("확정 후 정정 이력 형식 오류".into());
+    }
+    for o in observations.iter_mut().filter(|o|o["eligibleForCandidateLearning"]==true){
+        let valid=position(units,&o["source"]).is_some_and(|s|{
+            let task=o["task"].as_str().unwrap_or("");
+            let kind=o["sourceKind"].as_str().unwrap_or("");
+            let state=|rs:&Value|observation_state(units,rs,s,task,kind);
+            let before=state(frozen);
+            before.is_some()&&before==state(live)&&edits.iter().all(|e|state(&e["before"])==state(&e["after"]))
+        });
+        if !valid{
+            o["outcome"]=json!("changed_requires_review");
+            o["eligibleForCandidateLearning"]=json!(false);
+            o["requiresReview"]=json!(true);
+            o["reason"]=json!("post_confirmation_edit_requires_review");
+            if let Some(object)=o.as_object_mut(){
+                object.remove("positiveCandidates");object.remove("negativeCandidates");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -848,6 +915,7 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
     observations.extend(owner_observations(&units,first,&snapshot["recipients"]));
     observations.extend(item_relationship_observations(&units,first,&snapshot["recipients"]));
     reconcile_owner_audits(payload,&units,first,&mut observations)?;
+    revalidate_later_edits(payload,&units,&mut observations)?;
     let coverage=audit_coverage(payload);
     if matches!(coverage,"invalid_manifest"|"incomplete_history") ||
         baseline.get("auditEventIds").is_some()&&coverage!="verified_manifest"{
@@ -874,6 +942,30 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn later_quantity_change_retracts_only_related_verified_observations(){
+        let raw="가 GT-1 2개";
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let name=source("가","name");let product=source("GT-1","product");let quantity=source("2개","quantity");
+        let row=json!({"id":"r","name":"가","sources":[name],"items":[{"id":"i","name":"GT-1",
+            "productId":"p","quantity":2,"quantityConfirmed":true,"sources":[product,quantity]}]});
+        let mut changed=row.clone();changed["items"][0]["quantity"]=json!(3);
+        let obs=|source:&Value,task:&str|json!({"source":source,"task":task,
+            "outcome":"unchanged_observed","eligibleForCandidateLearning":true});
+        for live in [&changed,&row]{
+            let mut observations=vec![obs(&name,"type"),obs(&product,"product"),obs(&product,"product_ownership"),
+                obs(&quantity,"quantity"),obs(&quantity,"quantity_link"),obs(&quantity,"type")];
+            let payload=json!({"confirmationSnapshot":{"recipients":[row]},
+                "currentRecipients":[live],"postConfirmationEdits":[{"before":[row],"after":[changed]}]});
+            revalidate_later_edits(&payload,&raw.encode_utf16().collect::<Vec<_>>(),&mut observations).unwrap();
+            assert!(observations[..3].iter().all(|o|o["eligibleForCandidateLearning"]==true));
+            assert!(observations[3..].iter().all(|o|o["eligibleForCandidateLearning"]==false
+                &&o["outcome"]=="changed_requires_review"));
+        }
+    }
     fn field_audit_fixture(raw:&str,token:&str,old_field:&str,new_field:&str,
         before_item:Value,after_item:Value)->Value{
         let start=raw.find(token).unwrap();
