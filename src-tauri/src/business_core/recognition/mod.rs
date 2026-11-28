@@ -645,7 +645,9 @@ fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
         if let Some(log)=trace.as_mut(){
             let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
             log.push(json!({"kind":"name","startByte":base+proposal.span.0,"endByte":base+proposal.span.1,
-                "eligible":eligible,"priority":priority,"proposalOrder":i,"normalizedScore":soft,"requirement":format!("{:?}",proposal.requirement)}));
+                "eligible":eligible,"priority":priority,"proposalOrder":i,"normalizedScore":soft,
+                "weightProfile":search.profile.id,"scoreRole":if search.profile.baseline(){"evidence_priority_and_source_order"}else{"competitive"},
+                "requirement":format!("{:?}",proposal.requirement)}));
         }
         if eligible&&best.is_none_or(|(current,_)|rank>current){best=Some((rank,proposal.span));}
         // Stop only when no later eligible proposal could outrank this
@@ -1370,7 +1372,7 @@ fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
 fn recipient_owner_index(
     anchors: &[usize], events: &[Evidence], evidence_index: usize, geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,rows:&[SelectedRecord<'_,'_>],
-    trace:&mut Option<Vec<Value>>
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile
 ) -> usize {
     let candidate=&events[evidence_index];
     let previous=owner_index(anchors,events,candidate.start);
@@ -1412,7 +1414,7 @@ fn recipient_owner_index(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
     let previous_relation=relation(preceding,candidate);
     let following_relation=relation(candidate,following);
-    let proximity=|r:&features::Relation|weights::proximity(weights::BASELINE.decay,
+    let proximity=|r:&features::Relation|profile.distance*weights::proximity(profile.decay,
         r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize);
     let previous_proximity=proximity(&previous_relation);
     let following_proximity=proximity(&following_relation);
@@ -1421,12 +1423,16 @@ fn recipient_owner_index(
     // Evidence units are bounded, additive heuristic support, not calibrated
     // probabilities. No individual contextual flag is an eligibility gate.
     let unit=weights::SCALE;
-    let mut previous_score=unit+previous_proximity;
+    // The baseline has one unit of prior, paragraph and repetition support.
+    // Trial coefficients vary these existing terms without changing baseline-v1.
+    let paragraph_weight=unit*(1+profile.paragraph);
+    let repetition_weight=unit*(1+profile.repetition);
+    let mut previous_score=unit*profile.direction+previous_proximity;
     let mut following_score=following_proximity;
     // Paragraph membership is one feature; blank lines are not counted
     // again. Neither side loses eligibility when this feature is absent.
-    previous_score+=unit*i64::from(previous_relation.same_paragraph);
-    following_score+=unit*i64::from(following_relation.same_paragraph);
+    previous_score+=paragraph_weight*i64::from(previous_relation.same_paragraph);
+    following_score+=paragraph_weight*i64::from(following_relation.same_paragraph);
     let following_block=!previous_relation.same_paragraph&&following_relation.same_paragraph;
     let previous_has_delivery=events.iter().any(|e|
         e.start>preceding.start && e.end<=candidate.start
@@ -1455,8 +1461,8 @@ fn recipient_owner_index(
     // Use the shared features only for recipient ownership here.
     let previous_cycle=features.and_then(|f|f.same_repeat_cycle(candidate.start,preceding.start))==Some(true);
     let following_cycle=features.and_then(|f|f.same_repeat_cycle(candidate.start,following.start))==Some(true);
-    previous_score+=unit*i64::from(previous_cycle);
-    following_score+=unit*i64::from(following_cycle);
+    previous_score+=repetition_weight*i64::from(previous_cycle);
+    following_score+=repetition_weight*i64::from(following_cycle);
     // Contacts have a conservative extra prior: several contacts may
     // belong to one recipient. A nearby independent address supports the
     // better-associated anchor rather than automatically voting forward.
@@ -1469,8 +1475,8 @@ fn recipient_owner_index(
             let local=proximity(&relation(candidate,address));
             let a=relation(preceding,address);
             let b=relation(address,following);
-            let previous_affinity=(unit*i64::from(a.same_paragraph)+proximity(&a),a.same_paragraph);
-            let following_affinity=(unit*i64::from(b.same_paragraph)+proximity(&b),b.same_paragraph);
+            let previous_affinity=(paragraph_weight*i64::from(a.same_paragraph)+proximity(&a),a.same_paragraph);
+            let following_affinity=(paragraph_weight*i64::from(b.same_paragraph)+proximity(&b),b.same_paragraph);
             // Equal affinity is ambiguous and cannot prove either owner.
             if previous_affinity>following_affinity{
                 previous_address_support=previous_address_support.max(local);
@@ -1491,7 +1497,8 @@ fn recipient_owner_index(
     if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
         "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
         "candidateRecipients":[previous,previous+1],
-        "reason":"comparative_delivery_evidence","previousScore":previous_score,
+        "reason":"comparative_delivery_evidence","weightProfile":profile.id,"weightVersion":profile.version,
+        "previousScore":previous_score,
         "followingScore":following_score,"previousProximity":previous_proximity,
         "followingProximity":following_proximity,"followingBlock":following_block,
         "previousHasDelivery":previous_has_delivery,"previousHasAddress":previous_has_address,
@@ -1592,7 +1599,9 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
             features.and_then(|f|f.same_repeat_cycle(offset,events[anchors[idx]].start)))
     };
     let selected=if let Some((owner,_))=local_owner{owner}
-    else if profile.baseline()||features.is_none(){
+    else if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{
+        // A soft experiment must not reverse the document direction
+        // without the independent evidence required by problem 3.
         if rank(following)>rank(previous){following}else{previous}
     }else if (score(following),rank(following))>(score(previous),rank(previous)){
         following
@@ -1606,7 +1615,9 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
                 "localEvidence":local_owner.map(|(_,reason)|reason),
                 "lineDelta":r.line_delta,"characterDelta":r.scalar_delta,
                 "sameParagraph":r.same_paragraph,"normalizedScore":score(idx),
-                "weightVersion":profile.version}));
+                "scoreRole":if local_owner.is_some(){"explicit_or_corroborated_owner"}
+                    else if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{"direction_and_source_order"}
+                    else{"competitive"},"weightProfile":profile.id,"weightVersion":profile.version}));
         }
     }
     selected
@@ -1645,7 +1656,8 @@ fn select_quantity(hit:&ProductHit,events:&[Evidence],hits:&[ProductHit],anchors
                 features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start)));
             log.push(json!({"kind":"quantityLink","productStartByte":product.start,
                 "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
-                "normalizedScore":normalized_score,"weightVersion":profile.version,
+                "normalizedScore":normalized_score,"weightVersion":profile.version,"weightProfile":profile.id,
+                "scoreRole":"diagnostic_only_quantity_uniqueness_required",
                 "selected":selected==Some(i),"explicitEach":hit.each,"common":hit.common,
                 "ambiguous":ambiguous||hit.quantities.len()>1}));
         }
@@ -2145,7 +2157,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut postcodes=vec![HashSet::<String>::new();recipients.len()];
     for index in 0..events.len() {
         if events[index].kind == "product" || events[index].kind == "quantity" { continue; }
-        let row_index = recipient_owner_index(&anchors,&events,index,&geometry,shared_features.as_ref(),&rows,&mut trace);
+        let row_index = recipient_owner_index(&anchors,&events,index,&geometry,shared_features.as_ref(),&rows,&mut trace,profile);
         let rid = recipients[row_index]["id"].as_str().unwrap_or("").to_owned();
         let e = &events[index];
         let kind = e.kind;
@@ -3460,10 +3472,45 @@ mod tests {
         let events=vec![make("name",0,"김가상"),make("address",address,"서울시 가상로 1"),
             make("name",name,"박가상")];
         let mut trace=Some(Vec::new());
-        assert_eq!(recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trace),1);
+        assert_eq!(recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trace,weights::BASELINE),1);
         let entry=&trace.unwrap()[0];
         assert_eq!(entry["previousHasDelivery"],false);
         assert!(entry["followingScore"].as_i64()>entry["previousScore"].as_i64());
+    }
+    #[test]
+    fn trial_profile_changes_comparative_delivery_owner_without_replacing_baseline(){
+        let raw=format!("김가상{}\n\n서울시 가상로 1\n박가상","\n안내".repeat(80));
+        let geometry=SourceGeometry::new(&raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("name","김가상"),make("address","서울시 가상로 1"),make("name","박가상")];
+        let mut base_trace=Some(Vec::new());
+        let mut trial_trace=Some(Vec::new());
+        let base=recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut base_trace,weights::BASELINE);
+        let trial=recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trial_trace,weights::EXPERIMENTS[1]);
+        assert_eq!(base,1);
+        assert_eq!(trial,0);
+        assert_eq!(base_trace.unwrap()[0]["weightProfile"],"baseline-v1");
+        assert_eq!(trial_trace.unwrap()[0]["weightProfile"],"linear-v1");
+    }
+    #[test]
+    fn trial_profiles_reach_delivery_decisions_and_preserve_quantity_ambiguity(){
+        let raw="수취인: 김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20\nGT-1 2개 3개\n수취인: 박가상\n709 1개";
+        for profile in weights::EXPERIMENTS{
+            let out=analyze_with_profile(raw,&state(),None,true,profile,true).unwrap();
+            let trace=out["decisionTrace"]["entries"].as_array().unwrap();
+            assert_eq!(out["weightExperiment"]["profile"],profile.id);
+            assert!(trace.iter().any(|e|e["kind"]=="recipientOwner"&&e["reason"]=="comparative_delivery_evidence"
+                &&e["weightProfile"]==profile.id));
+            assert!(trace.iter().any(|e|e["kind"]=="quantityLink"&&e["ambiguous"]==true
+                &&e["selected"]==false&&e["scoreRole"]=="diagnostic_only_quantity_uniqueness_required"));
+            assert!(out["recipients"].as_array().unwrap().iter().flat_map(|r|r["items"].as_array().unwrap())
+                .any(|i|i["productId"]=="pgt"&&i["quantity"].is_null()&&i["quantityConfirmed"]==false));
+        }
     }
     #[test]
     fn missing_address_is_not_an_absolute_contact_veto(){
@@ -3481,7 +3528,7 @@ mod tests {
         let events=vec![make("name","김가상"),make("mobile","010-1111-2222"),
             make("mobile","010-2345-6789"),make("name","박가상")];
         let mut trace=Some(Vec::new());
-        assert_eq!(recipient_owner_index(&[0,3],&events,2,&geometry,None,&[],&mut trace),1);
+        assert_eq!(recipient_owner_index(&[0,3],&events,2,&geometry,None,&[],&mut trace,weights::BASELINE),1);
         let entry=&trace.unwrap()[0];
         assert_eq!(entry["independentAddressSupport"],0);
         assert!(entry["followingScore"].as_i64()>entry["previousScore"].as_i64());
