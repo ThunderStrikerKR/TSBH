@@ -1478,8 +1478,14 @@ fn recipient_owner_index(
                 address_support=address_support.max(local);
             }
         }
-        previous_score+=previous_address_support;
-        following_score+=address_support;
+        // Competing addresses explain the same contact relation, not two
+        // independent facts. Use the strongest local address association
+        // once; an equally strong competing association adds no vote.
+        if previous_address_support>address_support{
+            previous_score+=previous_address_support;
+        }else if address_support>previous_address_support{
+            following_score+=address_support;
+        }
     }
     let selected=if following_score>previous_score{previous+1}else{previous};
     if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
