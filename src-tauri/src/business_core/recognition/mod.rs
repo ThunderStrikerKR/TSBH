@@ -675,25 +675,23 @@ fn recipient_records<'a>(line:&RecordSlice<'a>,label:&Regex,phone:&Regex)->Optio
         if matches!(c,';'|'；'){
             ranges.push((start,at));
             start=at+c.len_utf8();
-            if ranges.len()>=16{return None;}
         }
     }
     ranges.push((start,line.text.len()));
     if !ranges.iter().all(|&(a,b)|{
         let text=&line.text[a..b];
         label.find(text).is_some_and(|m|m.as_str().contains([':', '：']))
-            &&explicit_recipient_span(text,label,phone).is_some_and(|(x,y)|
-                x<y&&(address_begin(&text[y..]).is_some()||phone.is_match(&text[y..])))
+            &&explicit_recipient_span(text,label,phone).is_some()
     }){return None;}
     Some(ranges.into_iter().map(|(a,b)|record_slice(line,a,b)).collect())
 }
-fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity],
-    label:&Regex,phone:&Regex)->Option<Vec<(RecordSlice<'a>,Vec<quantity::Quantity>)>>{
+fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity])
+    ->Option<Vec<(RecordSlice<'a>,Vec<quantity::Quantity>)>>{
     let text=line.text;
-    if quantities.len()<2||quantities.len()>16||label.is_match(text)||phone.is_match(text)
-        ||address_begin(text).is_some()||text.contains('|')||is_money_or_header(text)
-        ||["공통","모두","전부","전원","각각","씩","메모","메시지","메세지","요청","구성","포함","송하인","보내는"]
-            .iter().any(|word|text.contains(*word)){return None;}
+    // A table has its own cell boundaries. For plain text, discover
+    // complete quantity-ending alternatives regardless of field words.
+    // Whether a split is justified is decided after discovery.
+    if quantities.len()<2||text.contains('|'){return None;}
     if !text[quantities.last()?.end..].trim().is_empty(){return None;}
     let mut records=Vec::with_capacity(quantities.len());
     let mut start=0;
@@ -711,12 +709,8 @@ fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity],
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 enum SourceZone{Unspecified,Recipient,Sender,Common}
-#[derive(Clone,Copy)]
-enum BoundaryKind{Whole,DelimitedRecipients,ExplicitFields,ProductSequence}
 struct RecordPartition{
     rows:Vec<usize>,
-    kind:BoundaryKind,
-    delimited:bool,
 }
 // The selected record and its resolved zone. Inherited sender context is
 // resolved from preceding selected headings, not rejected hypotheses.
@@ -969,50 +963,49 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
         let mut selected=Vec::new();
         let mut sender_active=false;
         for group in &self.partitions{
-            let rank=|partition:&RecordPartition|->Option<u8>{
-                match partition.kind{
-                    BoundaryKind::Whole=>Some(0),
-                    BoundaryKind::DelimitedRecipients=>{
-                        partition.rows.iter().all(|&i|{
-                            let r=&self.rows[i];
-                            r.explicit_name.is_some()&&(r.address.is_some()||!r.contact_spans.is_empty())
-                        }).then_some(3)
-                    },
-                    BoundaryKind::ExplicitFields=>{
-                        let supported=partition.rows.iter().all(|&i|{
-                            let r=&self.rows[i];
-                            if r.ignored||r.note.is_some(){return false;}
-                            match r.zone{
-                                SourceZone::Recipient=>r.explicit_name.is_some()
-                                    &&(partition.delimited||r.address.is_some()||!r.contacts.is_empty()),
-                                SourceZone::Sender=>r.line.text.split_once([':', '：'])
-                                    .is_some_and(|(_,v)|!v.trim().is_empty()),
-                                // An explicit common field establishes a boundary,
-                                // not a registered product identity.
-                                SourceZone::Common=>r.line.text.split_once([':', '：'])
-                                    .is_some_and(|(_,v)|!v.trim().is_empty()),
-                                SourceZone::Unspecified=>false,
-                            }
-                        });
-                        supported.then_some(2)
-                    },
-                    BoundaryKind::ProductSequence=>{
-                        partition.rows.iter().all(|&i|{
-                            let r=&self.rows[i];
-                            !sender_active&&r.quantities.len()==1
-                                &&search.probes.get(r.line.text).is_some_and(|p|
-                                    model::isolated_model_prefix(r.line.text,r.quantities[0].start,&p.hypotheses))
-                        }).then_some(1)
-                    },
+            // A boundary alternative is not a priority tier. Verify each
+            // record against the same collected source evidence, without
+            // requiring optional delivery fields or a unique SKU identity.
+            let whole=&self.rows[group[0].rows[0]];
+            let supported=|r:&LineCandidates<'_>|{
+                if r.ignored||r.note.is_some()||r.dispatch{return false;}
+                match r.explicit_zone{
+                    Some(SourceZone::Recipient)=>r.explicit_name.is_some(),
+                    Some(SourceZone::Sender|SourceZone::Common)=>r.line.text
+                        .split_once([':', '：']).is_some_and(|(_,v)|!v.trim().is_empty()),
+                    _=>!sender_active&&r.quantities.len()==1
+                        &&search.probes.get(r.line.text).is_some_and(|p|
+                            model::isolated_model_prefix(r.line.text,r.quantities[0].start,&p.hypotheses)),
                 }
             };
+            // Compare independently supported boundary counts, not a
+            // fixed partition-kind order. Incomplete support is a reason
+            // not to automatically split; the alternative remains in the
+            // document candidate pool for subsequent evaluation.
+            let extent=|partition:&RecordPartition|partition.rows.iter().map(|&i|{
+                let line=&self.rows[i].line;
+                let trimmed=line.text.trim();
+                let start=line.start+line.text.len()-line.text.trim_start().len();
+                (start,start+trimmed.len())
+            }).collect::<Vec<_>>();
             let mut best=&group[0];
-            let mut score=0;
-            for partition in group{
-                if let Some(value)=rank(partition){
-                    if value>score{best=partition;score=value;}
+            let mut verified_boundaries=0;
+            let mut ambiguous=false;
+            if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
+                for partition in group.iter().skip(1){
+                    let support=partition.rows.iter().filter(|&&i|supported(&self.rows[i])).count();
+                    if support!=partition.rows.len(){continue;}
+                    let boundaries=support.saturating_sub(1);
+                    if boundaries>verified_boundaries{
+                        best=partition;
+                        verified_boundaries=boundaries;
+                        ambiguous=false;
+                    }else if boundaries>0&&boundaries==verified_boundaries&&extent(best)!=extent(partition){
+                        ambiguous=true;
+                    }
                 }
             }
+            if ambiguous{best=&group[0];}
             for &i in &best.rows{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=true;}
@@ -1117,31 +1110,27 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             else{SourceZone::Unspecified};
         let quantities=search.quantities(text);
         let whole=insert_record(&mut records,&mut seen,(line.clone(),quantities.clone(),zone));
-        let mut group=vec![RecordPartition{rows:vec![whole],kind:BoundaryKind::Whole,delimited:false}];
+        let mut group=vec![RecordPartition{rows:vec![whole]}];
         if let Some(parts)=recipient_records(&line,label,phone){
             let ids=parts.into_iter().map(|part|{
                 let qs=search.quantities(part.text);
                 insert_record(&mut records,&mut seen,(part,qs,SourceZone::Recipient))
             }).collect();
-            group.push(RecordPartition{rows:ids,kind:BoundaryKind::DelimitedRecipients,delimited:true});
+            group.push(RecordPartition{rows:ids});
         }
-        if let Some(parts)=product_records(&line,&quantities,label,phone){
+        if let Some(parts)=product_records(&line,&quantities){
             let ids=parts.into_iter().map(|(part,qs)|
                 insert_record(&mut records,&mut seen,(part,qs,zone))).collect();
-            group.push(RecordPartition{rows:ids,kind:BoundaryKind::ProductSequence,delimited:false});
+            group.push(RecordPartition{rows:ids});
         }
         let markers=field_marker.find_iter(text).filter(|m|m.start()==0
             ||text[..m.start()].chars().next_back().is_some_and(|c|c.is_whitespace()||matches!(c,';'|'；'|'|'|'/')))
             .collect::<Vec<_>>();
         let mut field_ids=Vec::new();
-        let mut all_delimited=true;
         let mut last_zone=None;
         for (i,marker) in markers.iter().enumerate(){
             let end=markers.get(i+1).map_or(text.len(),|m|m.start());
             let trimmed=text[marker.start()..end].trim_end_matches(|c:char|c.is_whitespace()||matches!(c,';'|'；'|'|'|'/'));
-            if i+1<markers.len(){
-                all_delimited&=text[marker.start()+trimmed.len()..end].contains([';','；','/','|']);
-            }
             let part=record_slice(&line,marker.start(),marker.start()+trimmed.len());
             let part_zone=if sender.is_match(part.text){SourceZone::Sender}
                 else if label.is_match(part.text){SourceZone::Recipient}
@@ -1156,7 +1145,7 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             &&!text.contains('|')&&!is_money_or_header(text)
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
-            group.push(RecordPartition{rows:field_ids,kind:BoundaryKind::ExplicitFields,delimited:all_delimited});
+            group.push(RecordPartition{rows:field_ids});
             if let Some(last)=last_zone{sender_section=last==SourceZone::Sender;}
         }
         partitions.push(group);
@@ -1170,7 +1159,11 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
                 if at<qty.start{
                     let part=record_slice(&line,at,qty.end);
                     search.prepare(part.text);
-                    if search.probes.get(part.text).is_some_and(|p|model::has_any_model_name(&p.hypotheses)){
+                    if search.probes.get(part.text).is_some_and(|p|{
+                        let mut found=false;
+                        model::visit_occurrences(&p.hypotheses,|_,_,_,_|found=true);
+                        found
+                    }){
                         insert_record(&mut records,&mut seen,(part,vec![quantity::Quantity{value:qty.value,start:qty.start-at,end:qty.end-at}],zone));
                     }
                 }
@@ -3189,6 +3182,43 @@ mod tests {
         assert_eq!(rows[1]["name"],"이가상");
         assert_eq!(rows[0]["mobile"],"010-1234-5678");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn explicit_record_boundaries_do_not_require_optional_delivery_fields(){
+        let state=state();
+        for raw in ["수취인: 김가상; 수취인: 이가상",
+                    "수취인: 김가상 수취인: 이가상"]{
+            let out=analyze(raw,&state,None).unwrap();
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0]["name"],"김가상");
+            assert_eq!(rows[1]["name"],"이가상");
+        }
+    }
+    #[test]
+    fn alias_identity_supports_boundary_without_selecting_sku_during_discovery(){
+        let mut state=state();
+        state["aliases"]=json!([{"id":"test-alias","text":"XALIAS","productId":"pgt"}]);
+        let raw="709 2개 / XALIAS 3개";
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&SourceGeometry::new(raw),&phone_regex(),&recipient_label(),&mut search);
+        assert_eq!(document.selected_rows(&search).len(),2);
+        assert!(search.probes.values().all(|p|p.evaluated.is_none()));
+        let out=analyze(raw,&state,None).unwrap();
+        let items=out["recipients"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),2);
+        assert_eq!(items[0]["productId"],"p709");
+        assert_eq!(items[1]["productId"],"pgt");
+        assert_eq!(items[1]["quantity"],3);
+    }
+    #[test]
+    fn seventeen_explicit_records_are_not_discarded_by_partition_count(){
+        let state=state();
+        let raw=(0..17).map(|i|format!("수취인: 가상수취인{i}")).collect::<Vec<_>>().join("; ");
+        let out=analyze(&raw,&state,None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),17);
+        assert_eq!(rows[16]["name"],"가상수취인16");
     }
     #[test]
     fn a_competing_label_inside_memo_does_not_create_recipient(){

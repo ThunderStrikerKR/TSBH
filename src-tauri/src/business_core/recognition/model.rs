@@ -535,19 +535,17 @@ pub(super) struct ProductHypotheses<'a>{
     branded:Vec<&'a Value>,
     known_brand:bool,
 }
-// Recognize an isolated literal model boundary without selecting an SKU.
-// Restrict this structural split to bare registered terms. Alias, semantic,
-// brand and color conflicts remain with the unsplit row for classification.
+// A complete lexical product prefix supports a record boundary, not
+// an SKU decision. All collected identity families can supply the same
+// source-boundary evidence; aliases/options may still conflict later.
 pub(super) fn isolated_model_prefix(text:&str,quantity_start:usize,pool:&ProductHypotheses<'_>)->bool{
-    if !pool.aliases.is_empty()||(pool.semantic_allowed&&!pool.semantic.is_empty())||!pool.branded.is_empty()
-        ||!pool.color_hints.is_empty(){return false;}
-    let primary=legacy_names(&pool.names);
-    let boundary=primary.iter().filter(|e|e.priority>=2&&e.span.0==0)
-        .map(|e|e.span.1).filter(|&end|end>0&&end<=quantity_start
-            &&text.get(end..quantity_start).is_some_and(|tail|
-                tail.chars().all(|c|c.is_whitespace()||c=='/')))
-        .max();
-    boundary.is_some_and(|end|primary.iter().all(|e|e.span.1<=end))
+    let spans=pool.names.iter().filter(|e|e.priority>=2).map(|e|e.span)
+        .chain(pool.aliases.iter().flat_map(|a|a.spans.iter().copied()))
+        .chain(pool.color_codes.iter().map(|e|e.span))
+        .chain(pool.semantic.iter().filter(|_|pool.semantic_allowed).map(|e|e.span));
+    spans.filter(|&(start,end)|start==0&&end>start&&end<=quantity_start)
+        .any(|(_,end)|text.get(end..quantity_start).is_some_and(|tail|
+            tail.chars().all(|c|c.is_whitespace()||c=='/')))
 }
 pub(super) struct Catalog<'a>{ps:Vec<&'a Value>,verified:HashSet<String>}
 impl<'a> Catalog<'a>{
