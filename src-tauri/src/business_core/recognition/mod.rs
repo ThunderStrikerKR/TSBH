@@ -1094,7 +1094,7 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
     let mut records=Vec::new();
     let mut seen=HashMap::new();
     let mut partitions=Vec::new();
-    let field_marker=Regex::new(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|송하인(?:명)?|보내는\s*(?:분|사람|곳)|공통(?:상품|품목)?)\s*[:：]").expect("zone marker");
+    let field_marker=Regex::new(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee)|송하인(?:명)?|보내는\s*(?:분|사람|곳)|공통(?:상품|품목)?)\s*[:：]").expect("zone marker");
     // Use one physical-line pass. Reuse each discovered quantity when a
     // bare product row is split; explicit recipient records are scanned
     // only within their original slices.
@@ -1127,6 +1127,18 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             ||text[..m.start()].chars().next_back().is_some_and(|c|c.is_whitespace()||matches!(c,';'|'；'|'|'|'/')))
             .collect::<Vec<_>>();
         let mut field_ids=Vec::new();
+        // A labelled field can follow an independent unlabelled item.
+        // Retain that prefix in the same partition: discovering a label
+        // must never erase preceding source or forbid the alternative.
+        if let Some(first)=markers.first(){
+            let prefix=text[..first.start()].trim_end_matches(|c:char|
+                c.is_whitespace()||matches!(c,';'|'；'|'|'|'/'));
+            if !prefix.trim().is_empty(){
+                let part=record_slice(&line,0,prefix.len());
+                let qs=search.quantities(part.text);
+                field_ids.push(insert_record(&mut records,&mut seen,(part,qs,zone)));
+            }
+        }
         let mut last_zone=None;
         for (i,marker) in markers.iter().enumerate(){
             let end=markers.get(i+1).map_or(text.len(),|m|m.start());
@@ -1139,9 +1151,10 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             let qs=search.quantities(part.text);
             field_ids.push(insert_record(&mut records,&mut seen,(part,qs,part_zone)));
         }
-        // Embedded labels in a memo or an unlabelled prefix are only
-        // hypotheses, not permission to drop the prefix.
-        if field_ids.len()>1&&markers.first().is_some_and(|m|text[..m.start()].trim().is_empty())
+        // Keep complete alternatives, including unlabelled prefixes.
+        // Memo/header projection and independently supported records
+        // still govern whether a boundary is safe to select.
+        if field_ids.len()>1
             &&!text.contains('|')&&!is_money_or_header(text)
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
@@ -3182,6 +3195,23 @@ mod tests {
         assert_eq!(rows[1]["name"],"이가상");
         assert_eq!(rows[0]["mobile"],"010-1234-5678");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn explicit_field_after_independent_product_preserves_both_records(){
+        let state=state();
+        for label in ["수취인", "이름", "recipient"]{
+            let raw=format!("709 2개; {label}: 김가상");
+            let geometry=SourceGeometry::new(&raw);
+            let mut search=ProductSearch::new(&state,"");
+            let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+            assert_eq!(document.selected_rows(&search).len(),2);
+            let out=analyze(&raw,&state,None).unwrap();
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0]["name"],"김가상");
+            assert_eq!(rows[0]["items"][0]["productId"],"p709");
+            assert_eq!(rows[0]["items"][0]["quantity"],2);
+        }
     }
     #[test]
     fn explicit_record_boundaries_do_not_require_optional_delivery_fields(){
