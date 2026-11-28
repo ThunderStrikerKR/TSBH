@@ -577,11 +577,23 @@ impl<'a,'s> ProductSearch<'a,'s>{
         if self.quantity_cache.len()<512{self.quantity_cache.insert(text,q.clone());}
         q
     }
-    fn known_model(&mut self,text:&'a str)->bool{
+    fn product_prefix_evidence(&mut self,text:&'a str)->bool{
+        let text=text.trim();
+        let quantities=self.quantities(text);
         self.prepare(text);
+        // The same lexical boundary evidence used by record splitting
+        // must also be available before an inline address. A full prefix
+        // plus an explicit quantity supports the boundary even when its
+        // identity is an alias or a color/semantic candidate, not a
+        // registered literal model. This does not choose the SKU.
+        let supports=|pool:&model::ProductHypotheses<'_>|{
+            model::has_any_model_name(pool)||quantities.iter().any(|q|
+                text[q.end..].trim().is_empty()&&
+                model::isolated_model_prefix(text,q.start,pool))
+        };
         self.probes.get(text).map_or_else(||
-            model::has_any_model_name(&model::collect_prepared(text,self.state,self.client,&self.catalog)),
-            |p|model::has_any_model_name(&p.hypotheses))
+            supports(&model::collect_prepared(text,self.state,self.client,&self.catalog)),
+            |p|supports(&p.hypotheses))
     }
     fn signal(&mut self,text:&'a str,decision:&Value)->bool{
         let has_quantity=!self.quantities(text.trim()).is_empty();
@@ -1261,7 +1273,7 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
         }
         if let Some(begin)=row.address{
             let prefix=&line.text[..begin];
-            let known=search.known_model(prefix);
+            let known=search.product_prefix_evidence(prefix);
             let has_quantity=!search.quantities(prefix).is_empty();
             row.model_before_address=ts_semantics::model_before_address(prefix,known,has_quantity);
         }
@@ -3196,6 +3208,17 @@ mod tests {
         assert_eq!(rows[1]["name"],"이가상");
         assert_eq!(rows[0]["mobile"],"010-1234-5678");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn inline_address_keeps_alias_product_prefix(){
+        let mut state=state();
+        state["aliases"]=json!([{"id":"test-alias","text":"XALIAS","productId":"pgt"}]);
+        let raw="수취인: 김가상\nXALIAS 2개 서울특별시 마포구 월드컵로 20";
+        let out=analyze(raw,&state,None).unwrap();
+        let row=&out["recipients"][0];
+        assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(row["items"][0]["productId"],"pgt");
+        assert_eq!(row["items"][0]["quantity"],2);
     }
     #[test]
     fn table_name_discovery_keeps_quantity_boundary_hypothesis(){
