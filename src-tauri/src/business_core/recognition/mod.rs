@@ -1362,13 +1362,15 @@ fn blank_recipient(id:&str,name:&str,anchor:Option<&Evidence>,geometry:&SourceGe
 fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
     anchors.partition_point(|&i|events[i].start<=offset).saturating_sub(1)
 }
-// Recipient identity boundaries are stronger than a raw character offset.
-// A delivery address/contact placed BEFORE the next person's name can belong
-// to that next recipient when the preceding name is in another paragraph.
-// Distances are supporting evidence only: they never create recipients.
+// Recipient identity and an explicit selected record are constraints.
+// Paragraph, prior delivery, proximity and independent corroboration
+// are evidence. Neither a line count nor an absent optional field
+// removes a candidate. Use the fixed baseline scale, not a new learned
+// probability or a retuned weight profile; ties preserve existing ownership.
 fn recipient_owner_index(
     anchors: &[usize], events: &[Evidence], evidence_index: usize, geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>,trace:&mut Option<Vec<Value>>
+    features:Option<&features::DocumentFeatures<'_,'_,'_>>,rows:&[SelectedRecord<'_,'_>],
+    trace:&mut Option<Vec<Value>>
 ) -> usize {
     let candidate=&events[evidence_index];
     let previous=owner_index(anchors,events,candidate.start);
@@ -1386,55 +1388,75 @@ fn recipient_owner_index(
     if candidate.start<=preceding.start || candidate.start>=following.start {
         return retain("outside_adjacent_anchor_range");
     }
-    // Keep existing ownership inside the preceding named person's paragraph.
-    // This protects multiple phone numbers for the same recipient.
-    if candidate.paragraph==preceding.paragraph || candidate.paragraph!=following.paragraph {
-        return retain("paragraph_boundary");
+    // An explicitly named, selected record binds its own delivery fields.
+    // A same physical line alone is not proof after record partitioning.
+    let explicit_owner=rows.iter().find_map(|selection|{
+        let row=selection.row;
+        if selection.zone==SourceZone::Sender{return None;}
+        let (a,b)=row.explicit_name?;
+        let begin=row.line.start;
+        let end=begin+row.line.text.len();
+        if candidate.start<begin||candidate.end>end{return None;}
+        [previous,previous+1].into_iter().find(|&idx|{
+            let anchor=&events[anchors[idx]];
+            anchor.kind=="name"&&anchor.start==begin+a&&anchor.end==begin+b
+        })
+    });
+    if let Some(idx)=explicit_owner{
+        if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
+            "startByte":candidate.start,"endByte":candidate.end,"selected":idx,
+            "constraint":"explicit_selected_recipient_record"}));}
+        return idx;
     }
-    // The prior named recipient must already have independent delivery
-    // evidence before its blank-line boundary. Otherwise an address after
-    // that blank line may still be the FIRST recipient's own address, not
-    // an address preceding the next recipient's name. Prefer preserving
-    // ownership over an unsupported automatic handoff.
-    let previous_has_delivery=events.iter().any(|e|
-        e.start>preceding.start && e.start<candidate.start
-            && e.paragraph==preceding.paragraph
-            && matches!(e.kind,"address"|"phone"|"mobile")
-    );
-    if !previous_has_delivery {return retain("previous_recipient_lacks_delivery_evidence");}
-    // A separating line containing only spaces/tabs counts as a block
-    // boundary too. This is a conservative overlay on the existing gates.
     let relation=|a:&Evidence,b:&Evidence|features.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
     let previous_relation=relation(preceding,candidate);
     let following_relation=relation(candidate,following);
-    let previous_gap=previous_relation.gap;
-    let following_gap=following_relation.gap;
-    if following_gap.blank_lines>0 {return retain("blank_line_before_following_anchor");}
-    let next_distance=following_relation.line_delta.max(0) as usize;
-    if next_distance>3 {return retain("following_anchor_outside_supported_range");}
-    let has_nearby_address=events.iter().any(|e|
-        e.kind=="address" && e.paragraph==candidate.paragraph
-            && e.line.abs_diff(candidate.line)<=4
-    );
-    // A phone just before the next name is not sufficient on its own.
-    // A nearby Korean delivery address is independent corroboration.
-    if matches!(candidate.kind,"phone"|"mobile") && !has_nearby_address {
-        return retain("contact_without_independent_address");
+    let proximity=|r:&features::Relation|weights::proximity(weights::BASELINE.decay,
+        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize);
+    let previous_proximity=proximity(&previous_relation);
+    let following_proximity=proximity(&following_relation);
+    // Existing forward assignment is the conservative default. Distinct
+    // contextual evidence can overcome it, but a closer name alone cannot.
+    let mut previous_score=weights::SCALE;
+    let mut following_score=0;
+    // One paragraph signal, not separate votes for paragraph and blank
+    // lines (the same source fact). Decay the following support continuously.
+    let following_block=!previous_relation.same_paragraph&&following_relation.same_paragraph;
+    if following_block{following_score+=following_proximity;}
+    else{previous_score+=weights::SCALE;}
+    let previous_has_delivery=events.iter().any(|e|
+        e.start>preceding.start && e.end<=candidate.start
+            && e.paragraph==preceding.paragraph
+            && matches!(e.kind,"address"|"phone"|"mobile"));
+    if previous_has_delivery{following_score+=weights::SCALE;}
+    else{previous_score+=weights::SCALE;}
+    // Corroboration is a separate address, not a second vote for the same
+    // phone. Only the strongest source-grounded address contributes;
+    // its distance affects the score without a four-line cutoff.
+    let contact=matches!(candidate.kind,"phone"|"mobile");
+    let address_support=if contact{
+        events.iter().filter(|e|e.kind=="address"&&e.paragraph==candidate.paragraph
+            &&e.start>preceding.start&&e.start<following.start)
+            .map(|e|proximity(&relation(candidate,e))).max().unwrap_or(0)
+    }else{0};
+    if contact{
+        if address_support>0{following_score+=address_support;}
+        else{previous_score+=weights::SCALE;}
     }
-    let preceding_distance=previous_relation.line_delta.max(0) as usize;
-    // Paragraph membership, blank boundary and corroborating address
-    // already decided eligibility above. Do not award the same evidence
-    // a second time. The old 80-point bonus made the comparison tautological
-    // (following >=75, previous <=20). After those hard gates, the next
-    // recipient owns the field. Distances remain explicit evidence for
-    // the later calibrated scoring stage, not a fabricated extra vote.
+    let selected=if following_score>previous_score{previous+1}else{previous};
     if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
-        "startByte":candidate.start,"endByte":candidate.end,"selected":previous+1,
-        "constraint":"supported_following_delivery_block","previousLineDistance":preceding_distance,
-        "followingLineDistance":next_distance,"previousBlankLines":previous_gap.blank_lines,
-        "followingContentLines":following_gap.content_lines}));}
-    previous+1
+        "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
+        "candidateRecipients":[previous,previous+1],
+        "reason":"comparative_delivery_evidence","previousScore":previous_score,
+        "followingScore":following_score,"previousProximity":previous_proximity,
+        "followingProximity":following_proximity,"followingBlock":following_block,
+        "previousHasDelivery":previous_has_delivery,"independentAddressSupport":address_support,
+        "previousLineDistance":previous_relation.line_delta.unsigned_abs(),
+        "followingLineDistance":following_relation.line_delta.unsigned_abs(),
+        "previousBlankLines":previous_relation.gap.blank_lines,
+        "followingBlankLines":following_relation.gap.blank_lines}));}
+    selected
 }
 // Product ownership compares admissible anchors by writing direction and
 // then distance. The direction convention is established by the existing
@@ -2012,7 +2034,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut postcodes=vec![HashSet::<String>::new();recipients.len()];
     for index in 0..events.len() {
         if events[index].kind == "product" || events[index].kind == "quantity" { continue; }
-        let row_index = recipient_owner_index(&anchors,&events,index,&geometry,shared_features.as_ref(),&mut trace);
+        let row_index = recipient_owner_index(&anchors,&events,index,&geometry,shared_features.as_ref(),&rows,&mut trace);
         let rid = recipients[row_index]["id"].as_str().unwrap_or("").to_owned();
         let e = &events[index];
         let kind = e.kind;
@@ -3225,6 +3247,33 @@ mod tests {
         assert_eq!(rows[1]["name"],"박가상");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
         assert!(rows[1]["address"].as_str().unwrap().contains("불정로 6"));
+    }
+    #[test]
+    fn corroborated_delivery_block_can_extend_beyond_three_lines(){
+        // Distinct complete delivery information, with ordinary memo fields
+        // before its explicit recipient. Distance alone cannot reject it.
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n경기도 성남시 분당구 불정로 6\n010-2345-6789\n메모: 문 앞\n메모: 도착 전 연락\n메모: 부재 시 경비실\n메모: 평일 배송\n수취인: 박가상";
+        let result=analyze_with_trace(raw,&state(),None,true).unwrap();
+        let rows=result["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(rows[1]["mobile"],"010-2345-6789");
+        assert_eq!(rows[1]["address"],"경기도 성남시 분당구 불정로 6");
+        let trace=result["decisionTrace"]["entries"].as_array().unwrap();
+        assert!(trace.iter().any(|e|e["kind"]=="recipientOwner"&&e["selected"]==1
+            &&e["followingLineDistance"].as_u64().is_some_and(|v|v>3)
+            &&e["followingScore"].as_i64()>e["previousScore"].as_i64()));
+    }
+    #[test]
+    fn distant_uncorroborated_contact_remains_with_previous_recipient(){
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n010-3456-7890\n메모: 문 앞\n메모: 도착 전 연락\n메모: 부재 시 경비실\n메모: 평일 배송\n수취인: 박가상";
+        let result=analyze(raw,&state(),None).unwrap();
+        let rows=result["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert_eq!(rows[0]["phone"],"010-3456-7890");
+        assert_eq!(rows[1]["mobile"],"");
     }
     #[test]
     fn uncorroborated_contact_before_next_name_does_not_jump_recipient(){
