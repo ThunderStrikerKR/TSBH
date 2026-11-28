@@ -4,7 +4,7 @@
 - 감사 대상: 01~06단계, 53개 업무. 감사 기준 소스: `6a0e5b3221689215c9774ca5742644fb7f29e025`. 고정 main 기준: `e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3`.
 - 06단계 기준 CI: [46144910523](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46144910523), 두 작업 성공. 설계 적합성 및 Windows 검증과 별개.
 - 앞선 감사 집계의 산술 오류 정정: 부합 25, 부분 18, 이탈 8, 승인 이관 2 = 53. 이는 이전 항목별 판정을 다시 합산한 값이며 구현 완료율이 아니다.
-- 활성 조치: 문제 2 코드 반영·CI 검증 대기. 문제 1 RESOLVED, 문제 3~7 OPEN 유지.
+- 활성 조치: 문제 2 CI·기존 정확도 검증 통과, 설계 종료 조건 일부 미충족으로 VERIFYING 유지. 문제 1 RESOLVED, 문제 3~7 OPEN 유지.
 
 ## 추적 목록
 
@@ -46,3 +46,4 @@
 | 2026-11-28 | 1 | VERIFYING | [CI 46150953287](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46150953287) 두 작업 컴파일 실패(E0609). 선택 레코드 구조 변경 후 우편번호 확인 경로의 필드 접근 1곳 누락. 이 커밋에서 row.row.line으로 수정. 정확도 및 회귀검사 미실행, 재검증 대기. 다른 문제 및 검사 기준 변경 없음. |
 | 2026-11-29 | 1 | RESOLVED | 검증 기준 [ab3c7e5](https://github.com/ThunderStrikerKR/TSBH/commit/ab3c7e594c0903a520f39312feed0fdc909ba62d), [CI 46151644290](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46151644290) recognition-core 14/14, manual-classification 43/43 성공, 인식 회귀 153/153, 신규 경계/메모 행동 검사 3/3. 실제 18건 178/179(99.44%), 패턴 균형 98.89%, 기존 원문 연결 오류 1건 동일. 합성 54/54, 미학습 합성 39/39. 운영 호출 경로에서 legacy_rows/projected_rows/legacy_name_count 없음 확인, collect_document → DocumentFeatures::build → selected_rows 및 전체 이름 후보 비교 연결 확인. 이 판정은 기존 선선택 제거와 대안 경계 선택에 한정하며 모든 경쟁 정보 유형의 가중치 비교 및 경험적 후보 제약의 완전한 정리는 문제 2·4의 기존 범위. 모호한 후보의 무조건 확정은 하지 않음. 운영 Windows 실사용 검증 및 독립 상세주소/실제 미학습 정답 검증은 미완료. 다른 문제 착수 없음. |
 | 2026-11-29 | 2 | VERIFYING | 수취인 귀속에서 문단·이전 배송정보·연락처 주소 근거의 조기 탈락을 제거하고 두 인접 후보의 독립 근거를 비교. 기존 baseline-v1의 정규화 단위와 거리 감쇠 재사용, 명시적 선택 레코드 우선, 동점은 이전 수취인 유지. 3줄 초과의 독립 배송 블록 및 주소 근거 없는 연락처 보호 검사 추가. 수치 확률 미도입, 품목 귀속·학습·가중치 프로파일 미변경. 전체 CI 및 기존 정확도 검증 대기. |
+| 2026-11-29 | 2 | VERIFYING | 검증 기준 [158c2aa](https://github.com/ThunderStrikerKR/TSBH/commit/158c2aa009cef703dbfd56f3a5b4aec5c79a9ff4), [CI 46174230752](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46174230752) 전체 성공: recognition-core 14/14, manual-classification 43/43, 인식 회귀 155/155, 신규 행동 검사 2/2. 실제 18건 178/179(99.44%), macro 98.89%, 유형 78/78, 귀속·SKU 56/57, 수량 44/44, 합성 54/54, 미학습 합성 39/39. 원문 연결 17/18 유지. 3줄 및 4줄 거리 컷오프 제거 확인. 다만 recipient_owner_index의 점수 상한과 동점 시 이전 귀속 규칙을 대조하면 following_block=false 또는 previous_has_delivery=false이면 다음 후보가 이길 수 없고, 연락처에서 address_support=0도 동일하다. 이전 후보 proximity는 기록만 하며 선택 점수에는 미반영. 즉 일부 경험적 필수 조건이 점수 형태로 남아 있어 문제 2의 종료 조건 전체를 충족하지 않음(정적 수식 확인, 실제 신규 오분류 재현은 아님). CI 실패 없음에 따라 이번 턴 소스 변경 없이 검증 이력만 기록. 문제 3~7 미착수. 독립 상세주소 및 실제 미학습 양식 검증은 기존 09 범위 유지. |
