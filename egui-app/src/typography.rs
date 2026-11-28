@@ -804,6 +804,28 @@ pub fn action_label(text: &str, size: f32, selected: bool, color: Color32) -> Ri
     rich
 }
 
+fn installed_font_candidates(windows:&[&str],other:&[&str])->Vec<std::path::PathBuf>{
+    use std::path::PathBuf;
+    let mut paths=Vec::new();
+    #[cfg(windows)]
+    {
+        // Query the actual Windows directory rather than assuming the C drive.
+        #[link(name="kernel32")]
+        unsafe extern "system"{fn GetWindowsDirectoryW(buffer:*mut u16,size:u32)->u32;}
+        use std::os::windows::ffi::OsStringExt;
+        let mut buffer=vec![0u16;32768];
+        let len=unsafe{GetWindowsDirectoryW(buffer.as_mut_ptr(),buffer.len() as u32)} as usize;
+        if len>0&&len<buffer.len(){
+            let root=PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])).join("Fonts");
+            paths.extend(windows.iter().map(|name|root.join(name)));
+        }
+    }
+    #[cfg(not(windows))]
+    let _=windows;
+    paths.extend(other.iter().map(|path|PathBuf::from(*path)));
+    paths
+}
+
 /// Install real regular/bold installed faces, not only simulated boldness.
 /// If the bold file is unavailable, the named emphasis family explicitly
 /// falls back to proportional fonts and text retains a strong semantic role.
@@ -815,20 +837,18 @@ pub fn install(ctx: &egui::Context) {
     style.text_styles.insert(TextStyle::Small, FontId::proportional(FONT_METADATA));
     ctx.set_style(style);
 
-    let normal_candidates = [
-        r"C:\Windows\Fonts\malgun.ttf",
+    let normal_candidates=installed_font_candidates(&["malgun.ttf"],&[
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-    ];
-    let bold_candidates = [
-        r"C:\Windows\Fonts\malgunbd.ttf",
+    ]);
+    let bold_candidates=installed_font_candidates(&["malgunbd.ttf"],&[
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-    ];
+    ]);
 
     let mut fonts = FontDefinitions::default();
     let mut regular_name = None;
     if let Some((path, bytes)) = normal_candidates.iter()
-        .find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes)))
+        .find_map(|path| std::fs::read(path).ok().map(|bytes| (path.clone(), bytes)))
     {
         let key = "bando-ui-regular";
         fonts.font_data.insert(key.into(), FontData::from_owned(bytes).into());
@@ -840,7 +860,7 @@ pub fn install(ctx: &egui::Context) {
     }
 
     let bold = bold_candidates.iter()
-        .find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes)));
+        .find_map(|path| std::fs::read(path).ok().map(|bytes| (path.clone(), bytes)));
     let mut emphasis_fonts = Vec::new();
     if let Some((_, bytes)) = &bold {
         let key = "bando-ui-bold";
@@ -859,12 +879,9 @@ pub fn install(ctx: &egui::Context) {
     // Brand is an English-only wordmark: use a distinct, industrial Latin
     // display face, not the same face as every Korean UI label. Missing
     // Windows fonts fall back to the registered Korean emphasis family.
-    let brand_candidates = [
-        r"C:\Windows\Fonts\bahnschrift.ttf",
-        r"C:\Windows\Fonts\seguisb.ttf",
-    ];
+    let brand_candidates=installed_font_candidates(&["bahnschrift.ttf","seguisb.ttf"],&[]);
     let brand = brand_candidates.iter()
-        .find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes)));
+        .find_map(|path| std::fs::read(path).ok().map(|bytes| (path.clone(), bytes)));
     let mut brand_fonts = Vec::new();
     if let Some((_, bytes)) = &brand {
         let key = "bando-brand-latin";
@@ -877,12 +894,11 @@ pub fn install(ctx: &egui::Context) {
     // Keep Windows Consolas ahead of the egui monospace fallback for
     // quantities and numeric totals. Korean glyphs still fall back to
     // the regular UI face in the existing monospace family.
-    let numeric_candidates = [
-        r"C:\Windows\Fonts\consola.ttf",
+    let numeric_candidates=installed_font_candidates(&["consola.ttf"],&[
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-    ];
+    ]);
     let numeric = numeric_candidates.iter()
-        .find_map(|path| std::fs::read(path).ok().map(|bytes| (*path, bytes)));
+        .find_map(|path| std::fs::read(path).ok().map(|bytes| (path.clone(), bytes)));
     if let Some((_, bytes)) = &numeric {
         let key = "bando-numeric-mono";
         // Tune glyphs at the font level. A visual offset leaves row geometry
@@ -898,18 +914,18 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 
     match regular_name {
-        Some(path) => eprintln!("[BANDO HUB] UI typeface: {path}"),
+        Some(path) => eprintln!("[BANDO HUB] UI typeface: {}",path.display()),
         None => eprintln!("[BANDO HUB] UI typeface fallback: egui default"),
     }
     if bold.is_none() {
         eprintln!("[BANDO HUB] Emphasis face: system bold unavailable; fallback in use");
     }
     match brand {
-        Some((path, _)) => eprintln!("[BANDO HUB] Brand display face: {path}"),
+        Some((path, _)) => eprintln!("[BANDO HUB] Brand display face: {}",path.display()),
         None => eprintln!("[BANDO HUB] Brand display face: Korean emphasis fallback"),
     }
     match numeric {
-        Some((path, _)) => eprintln!("[BANDO HUB] Numeric face: {path}"),
+        Some((path, _)) => eprintln!("[BANDO HUB] Numeric face: {}",path.display()),
         None => eprintln!("[BANDO HUB] Numeric face: egui monospace fallback"),
     }
 }

@@ -44,6 +44,12 @@ fn historical_filename(product:&Value)->Option<String>{
 }
 fn product_image_paths(filename:&str)->Vec<PathBuf>{
     let mut paths=Vec::new();
+    if !cfg!(debug_assertions)&&!cfg!(test){
+        if let Ok(exe)=std::env::current_exe(){
+            if let Some(dir)=exe.parent(){paths.push(dir.join("product-images").join(filename));}
+        }
+        return paths;
+    }
     if let Ok(cwd)=std::env::current_dir(){
         for ancestor in cwd.ancestors().take(7){
             paths.push(ancestor.join("public/product-images").join(filename));

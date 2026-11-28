@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "production-external-dependencies-179",
+  "screen": "접수 / 알림센터 / 글꼴 / 시작 오류",
+  "files": [
+    "egui-app/src/main.rs",
+    "egui-app/src/typography.rs",
+    "egui-app/src/notification_center.rs",
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/product_images.rs",
+    "egui-app/src/clipboard_intake.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Windows Release 실화면 검증 미실시",
+  "releaseDecision": "NOT_APPROVED"
+}

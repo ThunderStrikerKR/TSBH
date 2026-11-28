@@ -56,27 +56,42 @@ def compatible_model_folders(root):
 
     # PaddlePaddle's Windows inference C++ file loader can fail to open
     # inference.json from a directory whose path contains Korean characters.
-    # Stage *only public model weights* under the standard ASCII Public path.
+    # Stage *only public model weights* under a writable ASCII temp path.
     # Never copy captured screenshots or any customer text into Public.
     public = Path(os.environ.get("PUBLIC") or
                   (os.environ.get("SystemDrive", "C:") + r"\Users\Public"))
-    if not is_ascii_path(public) or not public.is_dir():
-        raise RuntimeError("OCR 모델용 Windows 공용 영문 경로를 찾을 수 없습니다.")
-    try:
-        with tempfile.TemporaryDirectory(prefix="bando-ocr-model-", dir=public) as temp_dir:
-            staging = Path(temp_dir)
+    # Prefer the user's existing private temporary directory. Public is a
+    # fallback for a Unicode private path, not a mandatory dependency.
+    candidates = (Path(tempfile.gettempdir()), public)
+    seen = set()
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve(strict=True)
+        except OSError:
+            continue
+        if candidate in seen or not is_ascii_path(candidate) or not candidate.is_dir():
+            continue
+        seen.add(candidate)
+        temporary = None
+        try:
+            temporary = tempfile.TemporaryDirectory(prefix="bando-ocr-model-", dir=candidate)
+            staging = Path(temporary.name)
             det_copy = staging / DETECTION
             rec_copy = staging / RECOGNITION
             shutil.copytree(det, det_copy)
             shutil.copytree(rec, rec_copy)
             validate_model_folder(det_copy)
             validate_model_folder(rec_copy)
+        except (OSError, RuntimeError):
+            if temporary is not None:
+                temporary.cleanup()
+            continue
+        try:
             yield det_copy, rec_copy
-    except OSError as exc:
-        raise RuntimeError(
-            "한글 경로 호환용 OCR 모델 임시 폴더를 만들지 못했습니다: "
-            + str(exc)
-        ) from exc
+        finally:
+            temporary.cleanup()
+        return
+    raise RuntimeError("OCR 모델용 쓰기 가능한 영문 임시 폴더가 없습니다. 설치 경로와 Windows 임시 폴더 권한을 확인하세요.")
 
 
 def make_pipeline(detection_dir, recognition_dir):

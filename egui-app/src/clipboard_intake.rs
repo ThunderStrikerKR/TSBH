@@ -503,6 +503,26 @@ pub fn capture_screen_region(
     Err("캡처 범위 지정은 Windows에서만 지원합니다.".into())
 }
 
+#[cfg(windows)]
+fn ocr_runtime_path(exe:&std::path::Path,debug:bool,override_path:Option<PathBuf>)->Result<PathBuf,String>{
+    if debug{
+        if let Some(path)=override_path.filter(|path|!path.as_os_str().is_empty()){return Ok(path);}
+    }
+    Ok(exe.parent().ok_or("실행파일 폴더 확인 실패")?.join("ocr"))
+}
+
+#[cfg(all(test,windows))]
+mod ocr_runtime_path_tests{
+    use super::*;
+    #[test]
+    fn release_never_uses_inherited_developer_ocr_path(){
+        let exe=std::path::Path::new(r"C:\package\BANDO-HUB.exe");
+        let external=PathBuf::from(r"D:\developer\ocr");
+        assert_eq!(ocr_runtime_path(exe,false,Some(external.clone())).unwrap(),exe.parent().unwrap().join("ocr"));
+        assert_eq!(ocr_runtime_path(exe,true,Some(external.clone())).unwrap(),external);
+    }
+}
+
 /// Returns recognized text for employee verification beside the source image.
 /// Approval in the caller preserves the original input route as OCR.
 /// The image stays in the caller's buffer, never in the DB.
@@ -510,21 +530,22 @@ pub fn capture_screen_region(
 pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     if cancelled.load(Ordering::Acquire) { return Err("OCR_CANCELLED".into()); }
-    let runtime_dir = if let Some(dir) = std::env::var_os("BANDO_OCR_RUNTIME_DIR") {
-        PathBuf::from(dir)
-    } else {
-        std::env::current_exe()
-            .map_err(|e| format!("실행파일 경로 확인 실패: {e}"))?
-            .parent().ok_or("실행파일 폴더 확인 실패")?
-            .join("ocr")
-    };
+    let runtime_dir=ocr_runtime_path(
+        std::env::current_exe().map_err(|e|format!("실행파일 경로 확인 실패: {e}"))?.as_path(),
+        cfg!(debug_assertions),
+        std::env::var_os("BANDO_OCR_RUNTIME_DIR").map(PathBuf::from),
+    )?;
     let python = runtime_dir.join("runtime").join("python.exe");
     let models = runtime_dir.join("models");
     if !python.is_file() ||
         !models.join("PP-OCRv5_mobile_det").is_dir() ||
         !models.join("korean_PP-OCRv5_mobile_rec").is_dir()
     {
-        return Err("OCR 실행 파일 또는 한글 모델이 없습니다. 기존 OCR runtime/models 폴더를 egui 실행파일 옆 ocr 폴더에 두거나 BANDO_OCR_RUNTIME_DIR로 지정해 주세요.".into());
+        return Err(if cfg!(debug_assertions){
+            "OCR 실행 파일 또는 한글 모델이 없습니다. 실행파일 옆 ocr 폴더 또는 개발용 OCR 경로를 확인하세요."
+        }else{
+            "OCR 실행 파일 또는 한글 모델이 없습니다. 배포 ZIP 전체를 압축 해제하고 실행파일 옆 ocr 폴더를 확인하세요."
+        }.into());
     }
     let bmp = bmp_from_rgba(image)?;
     let temp = TempFolder::create()?;

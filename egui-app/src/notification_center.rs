@@ -7,8 +7,9 @@ use crate::{theme,typography};
 #[derive(Default)]
 pub(crate) struct Center{
     open:bool,items:Vec<Value>,error:Option<String>,
-    pending:Option<Receiver<Result<Vec<Value>,String>>>,last:Option<Instant>,
+    pending:Option<Receiver<Result<(Vec<Value>,Option<Vec<String>>),String>>>,last:Option<Instant>,
     launch_warning:Option<Option<String>>,
+    folder_warnings:Option<Vec<String>>,
 }
 enum Action{Load,Read(Option<String>),Dismiss(Option<String>)}
 fn open_notification_db(write:bool)->Result<rusqlite::Connection,String>{
@@ -29,12 +30,33 @@ fn open_notification_db(write:bool)->Result<rusqlite::Connection,String>{
     if version!=2{return Err("지원하지 않는 업무 데이터 버전".into());}
     Ok(conn)
 }
+fn folder_warning(label:&str,raw:&str)->Option<String>{
+    let raw=raw.trim();
+    if raw.is_empty(){return None;}
+    let path=std::path::Path::new(raw);
+    let reason=if !path.is_absolute(){"절대 경로가 아닙니다"}
+        else if !path.is_dir(){"폴더를 찾을 수 없거나 접근할 수 없습니다"}
+        else if std::fs::read_dir(path).is_err(){"폴더를 읽을 수 없습니다"}
+        else{return None;};
+    Some(format!("{label}: {reason}. 설정 · 파일 관리에서 확인하세요."))
+}
+fn configured_folder_warnings(conn:&rusqlite::Connection)->Result<Vec<String>,String>{
+    let mut warnings=Vec::new();
+    for (key,label) in [("excelDirectory","Excel 보관함"),("factoryReplyDirectory","공장 회신 수신 폴더"),("orderImageInboxDirectory","발주 이미지 수신 폴더")]{
+        let raw:Option<String>=conn.query_row(
+            "SELECT json_extract(payload,?1) FROM app_state WHERE id=1",
+            [format!("$.settings.{key}")],|row|row.get(0)).map_err(|e|e.to_string())?;
+        if let Some(warning)=folder_warning(label,raw.as_deref().unwrap_or("")){warnings.push(warning);}
+    }
+    Ok(warnings)
+}
 impl Center{
     fn request(&mut self,ctx:&Context,action:Action){
         if self.pending.is_some()||cfg!(test){return;}
         self.last=Some(Instant::now());
         let (tx,rx)=mpsc::channel();self.pending=Some(rx);
         let ctx=ctx.clone();
+        let check_folders=cfg!(windows)&&!cfg!(debug_assertions)&&self.folder_warnings.is_none();
         std::thread::spawn(move||{
             let result=(||{
                 let conn=open_notification_db(!matches!(&action,Action::Load))?;
@@ -44,7 +66,9 @@ impl Center{
                     Action::Read(id)=>store::mark_read(&conn,id.as_deref())?,
                     Action::Dismiss(id)=>store::dismiss(&conn,id.as_deref())?,
                 }
-                store::load(&conn)
+                let items=store::load(&conn)?;
+                let warnings=if check_folders{Some(configured_folder_warnings(&conn)?)}else{None};
+                Ok((items,warnings))
             })();
             let _=tx.send(result);ctx.request_repaint();
         });
@@ -53,7 +77,9 @@ impl Center{
         if let Some(rx)=self.pending.as_ref(){
             match rx.try_recv(){
                 Ok(result)=>{self.pending=None;match result{
-                    Ok(items)=>{self.items=items;self.error=None;},
+                    Ok((items,warnings))=>{self.items=items;self.error=None;
+                        if let Some(warnings)=warnings{self.folder_warnings=Some(warnings);}
+                    },
                     Err(error)=>self.error=Some(error),
                 }},
                 Err(mpsc::TryRecvError::Disconnected)=>{self.pending=None;self.error=Some("알림 조회 중단".into());},
@@ -70,9 +96,10 @@ impl Center{
     }
     pub fn header_button(&mut self,ui:&mut Ui){
         let unread=self.items.iter().filter(|n|n["read"]!=true).count()
-            + usize::from(self.launch_warning.as_ref().is_some_and(|warning|warning.is_some()));
+            + usize::from(self.launch_warning.as_ref().is_some_and(|warning|warning.is_some()))
+            + self.folder_warnings.as_ref().map_or(0,Vec::len);
         let response=crate::button::notification_button(ui,unread);
-        if response.clicked(){self.open=true;self.request(ui.ctx(),Action::Load);}
+        if response.clicked(){self.open=true;self.folder_warnings=None;self.request(ui.ctx(),Action::Load);}
     }
     pub fn show(&mut self,ctx:&Context,area:Rect){
         if !self.open{return;}
@@ -100,7 +127,11 @@ impl Center{
                         if let Some(Some(warning))=&self.launch_warning{
                             ui.label(typography::body(warning));
                         }
-                        if self.items.is_empty()&&self.launch_warning.as_ref().is_none_or(|warning|warning.is_none()){
+                        if let Some(warnings)=&self.folder_warnings{
+                            for warning in warnings{ui.add(egui::Label::new(typography::body(warning)).wrap());}
+                        }
+                        if self.items.is_empty()&&self.launch_warning.as_ref().is_none_or(|warning|warning.is_none())
+                            &&self.folder_warnings.as_ref().is_none_or(Vec::is_empty){
                             crate::ui_primitives::management_body_state_inline(ui,if busy{"조회 중"}else{"알림이 없습니다."});
                         }
                         ui.vertical(|list|{
@@ -141,6 +172,15 @@ impl Center{
 mod shared_notification_center_screen_geometry_tests{
     use super::*;
     use crate::ui_test_support::{test_context,begin_component_geometry,finish_component_geometry,assert_component_roles};
+    #[test]
+    fn folder_check_ignores_unconfigured_and_does_not_create_paths(){
+        assert!(folder_warning("보관함","").is_none());
+        assert!(folder_warning("보관함","relative/folder").is_some());
+        let missing=std::env::temp_dir().join(format!("bando-missing-{}",uuid::Uuid::new_v4()));
+        assert!(folder_warning("보관함",&missing.to_string_lossy()).is_some());
+        assert!(!missing.exists());
+        assert!(folder_warning("보관함",&std::env::temp_dir().to_string_lossy()).is_none());
+    }
     #[test]
     fn actual_notification_popup_keeps_rects_during_read_and_error_changes(){
         use crate::ui_test_support::assert_popup_transition_geometry;

@@ -7135,7 +7135,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                         crate::ui_primitives::section_divider(intake);
                         let folder_heading=crate::composite_reception::intake_heading(
-                            intake,"폴더 자동 인식"
+                            intake,"발주 이미지 수신 폴더"
                         );
                         // C-type automatic failure: only surface it while the
                         // corresponding feature is visible in Reception. The
@@ -7148,7 +7148,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             floating_notice::Tone::Error,inbox_load_error.as_deref()
                         );
                         let folder_message=if inbox_path.is_some(){
-                            Some("발주서 이미지나 엑셀파일을 지정한 폴더에 저장하면 자동 인식합니다.")
+                            Some("수신 폴더를 열어 발주서 파일을 확인하세요.")
                         }else if inbox_load_error.is_some(){
                             None
                         }else if !inbox_loaded{
@@ -7194,7 +7194,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 #[cfg(target_os = "windows")]
                 {
                     self.inbox_folder_open_error =
-                        std::process::Command::new("explorer").arg(&path).spawn()
+                        open::that(&path)
                             .err().map(|_| "발주 이미지 수신 폴더를 열 수 없습니다.".into());
                 }
                 #[cfg(not(target_os = "windows"))]
@@ -10925,6 +10925,14 @@ fn recognition_correction_audit_summary()->Result<serde_json::Value,String>{
         "rulesInstalled":false}))
 }
 
+fn startup_failure(message:&str,error:&str)->!{
+    eprintln!("[BANDO HUB] {message}: {error}");
+    #[cfg(windows)]
+    rfd::MessageDialog::new().set_title("BANDO HUB 실행 오류")
+        .set_level(rfd::MessageLevel::Error).set_description(message).show();
+    std::process::exit(2);
+}
+
 fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
@@ -10942,33 +10950,25 @@ fn main() -> eframe::Result<()> {
         Ok(Some(_)) => {
             if !cfg!(debug_assertions) || business_state::test_launch() {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
-                    eprintln!("[BANDO HUB] 상품 색상 데이터 정리 실패: {error}");
-                    std::process::exit(2);
+                    startup_failure("상품 색상 데이터 정리를 완료하지 못했습니다. 기존 데이터 및 백업 상태를 확인해 주세요.",&error.to_string());
                 }
             }
         },
         Ok(None) => {},
         Err(error) => {
-            eprintln!("[BANDO HUB] 기존 Tauri 업무 DB 자동 연결 실패: {error}");
-            #[cfg(windows)]
-            rfd::MessageDialog::new().set_title("BANDO HUB 실행 오류")
-                .set_level(rfd::MessageLevel::Error)
-                .set_description(&error).show();
-            std::process::exit(2);
+            startup_failure(&error,&error);
         }
     }
     let backend = match gateway::from_environment() {
         Ok(backend) => backend,
         Err(error) => {
-            eprintln!("[BANDO HUB] 서비스 연결 설정 오류: {error}");
-            std::process::exit(2);
+            startup_failure("서비스 연결 설정 또는 저장 폴더를 확인해 주세요.",&error.to_string());
         }
     };
     let restored = match backend.load_working_source() {
         Ok(saved) => saved,
         Err(error) => {
-            eprintln!("[BANDO HUB] 격리 접수 원문 복원 실패: {error}");
-            std::process::exit(2);
+            startup_failure("접수 원문을 복원하지 못했습니다. 기존 저장 데이터를 확인해 주세요.",&error.to_string());
         }
     };
     // Both the taskbar icon and the static left wordmark derive from the
@@ -10978,8 +10978,7 @@ fn main() -> eframe::Result<()> {
     ) {
         Ok(icon) => icon,
         Err(error) => {
-            eprintln!("[BANDO HUB] 원본 로고 파일 오류: {error}");
-            std::process::exit(2);
+            startup_failure("프로그램 리소스를 불러오지 못했습니다. 배포 파일을 확인해 주세요.",&error.to_string());
         }
     };
     let brand_image = egui::ColorImage::from_rgba_unmultiplied(
@@ -10996,7 +10995,7 @@ fn main() -> eframe::Result<()> {
             .with_resizable(true),
         ..Default::default()
     };
-    eframe::run_native(
+    let result=eframe::run_native(
         "BANDO HUB",
         options,
         Box::new(move |cc| {
@@ -11016,8 +11015,7 @@ fn main() -> eframe::Result<()> {
             let saved_type = match OrderType::parse(&restored.order_type) {
                 Ok(kind) => kind,
                 Err(error) => {
-                    eprintln!("[BANDO HUB] 접수 유형 복원 실패: {error}");
-                    std::process::exit(2);
+                    startup_failure("저장된 접수 유형을 복원하지 못했습니다. 기존 데이터를 확인해 주세요.",&error.to_string());
                 }
             };
             let mut app=BandoEgui {
@@ -11041,7 +11039,11 @@ fn main() -> eframe::Result<()> {
             }
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Err(error)=&result{
+        startup_failure("화면을 초기화하지 못했습니다. Windows 그래픽 환경을 확인해 주세요.",&error.to_string());
+    }
+    result
 }
 
 #[cfg(test)]

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "baseline": "e93408a8a2d318a92256a3e4d5c0190d921e89c9",
+  "decisions": {
+    "E01": "dynamic Windows directory; same installed faces; no font redistribution",
+    "E02": "read-only path diagnostics initial notification load and reopen; no automatic relocation; write permission remains operation-time check",
+    "E03": "prefer ASCII private temp then Public, public model weights only",
+    "E04": "release uses package OCR, debug override retained",
+    "E05": "release uses adjacent product-images only, debug/test search retained",
+    "E06": "existing recorded export validation retained; no automatic relinking",
+    "E07": "standard open::that for Windows folder open",
+    "E08": "correct misleading automatic-intake description; watcher implementation deferred",
+    "E09": "native startup error dialog for fatal paths"
+  },
+  "verification": {
+    "source": "static review",
+    "ci": "NOT_VERIFIED",
+    "windows": "NOT_VERIFIED",
+    "ocr": "NOT_VERIFIED",
+    "visual": "NOT_VERIFIED"
+  }
+}

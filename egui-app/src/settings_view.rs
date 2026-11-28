@@ -512,8 +512,7 @@ impl SettingsView{
         }
         #[cfg(target_os="windows")]
         {
-            if std::process::Command::new("explorer").arg(path)
-                .spawn().is_err(){
+            if open::that(path).is_err(){
                 self.error=Some("보관함 폴더를 열 수 없습니다.".into());
             }
         }
