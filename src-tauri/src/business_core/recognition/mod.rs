@@ -730,6 +730,9 @@ struct RecordPartition{
 struct SelectedRecord<'d,'a>{
     row:&'d LineCandidates<'a>,
     zone:SourceZone,
+    // The whole row is only a source carrier in this case. Its
+    // competing interpretations must not produce confirmed fields.
+    unresolved:bool,
 }
 type RecordCandidate<'a>=(RecordSlice<'a>,Vec<quantity::Quantity>,SourceZone);
 fn insert_record<'a>(records:&mut Vec<RecordCandidate<'a>>,seen:&mut HashMap<(usize,usize,SourceZone),usize>,
@@ -1018,7 +1021,12 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     }
                 }
             }
-            if ambiguous{best=&group[0];}
+            if ambiguous{
+                selected.push(SelectedRecord{row:whole,zone:SourceZone::Unspecified,unresolved:true});
+                // Do not establish a sender/recipient section from a
+                // partition that has not been selected.
+                continue;
+            }
             for &i in &best.rows{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=true;}
@@ -1028,10 +1036,31 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     else if row.common_hint{SourceZone::Common}
                     else{SourceZone::Unspecified}
                 });
-                selected.push(SelectedRecord{row,zone});
+                selected.push(SelectedRecord{row,zone,unresolved:false});
             }
         }
         selected
+    }
+    // Independent complete address ranges, rather than administrative
+    // suffixes nested inside a single address. A full-tail hypothesis
+    // that contains a second disjoint geographic address is not itself
+    // evidence for combining the destinations.
+    fn conflicting_addresses<'r>(row:&'r LineCandidates<'_>)->Vec<&'r TextCandidate>{
+        let independent=row.address_candidates.iter().filter(|c|{
+            let geographic=address_pattern().find(&c.value).is_some_and(|m|m.start()==0);
+            geographic&&!row.address_candidates.iter().any(|other|
+                other.span.0>c.span.0&&other.span.1<=c.span.1&&
+                address_pattern().find(&other.value).is_some_and(|m|m.start()==0))
+        }).collect::<Vec<_>>();
+        let mut alternatives=Vec::new();
+        for c in &independent{
+            if independent.iter().any(|other|
+                (c.span.1<=other.span.0||other.span.1<=c.span.0)&&c.value!=other.value)
+                &&!alternatives.iter().any(|other:&&TextCandidate|other.span==c.span){
+                alternatives.push(*c);
+            }
+        }
+        alternatives
     }
     fn complete_occurrences(&self)->Option<&[DocumentOccurrence<'s>]>{
         (!self.incomplete).then_some(self.occurrences.as_slice())
@@ -1413,7 +1442,7 @@ fn recipient_owner_index(
     // A same physical line alone is not proof after record partitioning.
     let explicit_owner=rows.iter().find_map(|selection|{
         let row=selection.row;
-        if selection.zone==SourceZone::Sender{return None;}
+        if selection.unresolved||selection.zone==SourceZone::Sender{return None;}
         let (a,b)=row.explicit_name?;
         let begin=row.line.start;
         let end=begin+row.line.text.len();
@@ -1541,7 +1570,7 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     if hit.common||anchors.len()<2{return None;}
     let product=&events[hit.evidence];
     let explicit=unique_candidate(rows.iter().filter_map(|selection|{
-        if selection.zone==SourceZone::Sender||selection.zone==SourceZone::Common{return None;}
+        if selection.unresolved||selection.zone==SourceZone::Sender||selection.zone==SourceZone::Common{return None;}
         let row=selection.row;
         let begin=row.line.start;
         let end=begin+row.line.text.len();
@@ -1922,6 +1951,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     debug_assert_eq!(document.incomplete,search.truncated);
     debug_assert_eq!(document.complete_occurrences().is_some(),!search.truncated);
     let mut events:Vec<Evidence>=Vec::new();
+    // Deferred facts stay outside the ownership graph until its normal
+    // decisions have completed. They remain ordinary unassigned source
+    // candidates for the existing manual classification path.
+    let mut deferred:Vec<Evidence>=Vec::new();
     let mut product_hits:Vec<ProductHit>=Vec::new();
     let mut note_continuation: Option<usize>=None;
     for selection in &rows{
@@ -1931,6 +1964,22 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let explicit_name=row.explicit_name;
         let near_delivery=row.near_delivery;
         let after_label=row.after_label;
+        if selection.unresolved{
+            let end=line.start+line.text.len();
+            let first=document.occurrences.partition_point(|c|c.span.start<line.start);
+            for c in document.occurrences[first..].iter().take_while(|c|c.span.start<end){
+                if c.span.end>end{continue;}
+                let kind=match c.kind{
+                    "name"|"address"|"phone"|"mobile"|"quantity"|"note"=>c.kind,
+                    "registered"|"alias"|"color"|"semantic"=>"product",
+                    _=>continue,
+                };
+                add_match(&mut deferred,line,c.span.start-line.start,c.span.end-line.start,
+                    kind,c.span.text(raw).to_owned(),"레코드 경계 상충; 확인 필요");
+            }
+            note_continuation=None;
+            continue;
+        }
         if selection.zone==SourceZone::Sender{continue;}
         if row.labelled_postcode {
             note_continuation=None;
@@ -1996,8 +2045,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // Independent recipient boundaries are handled by partition
         // selection. Prefer the explicit address start and full extent;
         // an ambiguous second address alone cannot create a recipient.
-        if let Some(candidate)=row.address_candidates.iter()
-            .filter(|c|address.is_some_and(|a|c.span.0>=a))
+        let conflicting=DocumentCandidates::conflicting_addresses(row);
+        if !conflicting.is_empty(){
+            for candidate in conflicting{
+                add_match(&mut deferred,line,candidate.span.0,candidate.span.1,"address",
+                    candidate.value.clone(),"독립 배송주소 상충; 확인 필요");
+            }
+        }else if let Some(candidate)=row.address_candidates.iter()
             .max_by_key(|c|(address==Some(c.span.0),c.span.1-c.span.0)){
             let span=DocumentSpan::in_record(line,candidate.span);
             debug_assert!(document.contains_span("address",span));
@@ -2123,7 +2177,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     }
     // A generic quantity line is evidence but cannot itself prove which SKU was ordered.
     for selection in &rows{
-        if selection.zone==SourceZone::Sender{continue;}
+        if selection.unresolved||selection.zone==SourceZone::Sender{continue;}
         let row=selection.row;
         let line=&row.line;
         if events.iter().any(|e| e.kind == "quantity" && e.start>=line.start
@@ -2141,7 +2195,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             let overlaps_field=events.iter().any(|e|
                 matches!(e.kind,"address"|"name"|"phone"|"mobile"|"note")
                     && e.start < end && start < e.end);
-            if overlaps_field { continue; }
+            if overlaps_field || deferred.iter().any(|e|e.start<end&&start<e.end) { continue; }
             add_match(&mut events,line,q.start,q.end,"quantity",q.value.to_string(),
                 "독립 수량 원문; 상품 연결은 별도 판정");
         }
@@ -2467,6 +2521,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
     }
+    for e in deferred{add_evidence(&mut events,e);}
     validate_assignment_graph(raw,&events,&recipients)?;
     // Attach evidence to the outer rows, but do not fabricate product/quantity ownership.
     // Source order-evidence.ts sorts all evidence by source position before
@@ -2810,7 +2865,7 @@ mod tests {
             .any(|c|c["text"]=="3개"||c["text"]=="4개"));
     }
     #[test]
-    fn competing_address_ranges_survive_legacy_projection(){
+    fn competing_address_ranges_survive_without_combining_destinations(){
         let state=state();
         let first="서울특별시 마포구 월드컵로 20";
         let second="경기도 성남시 분당구 불정로 6";
@@ -2836,13 +2891,44 @@ mod tests {
         let out=analyze(&raw,&state,None).unwrap();
         let addresses=out["candidates"].as_array().unwrap().iter()
             .filter(|c|c["kind"]=="address").collect::<Vec<_>>();
-        assert_eq!(addresses.len(),1);
-        assert_eq!(addresses[0]["value"],row.address_candidates[0].value);
+        // Independent, explicitly labelled geographic destinations
+        // cannot be a single deliverable address. The old assertion
+        // selected the full-tail projection, not an independent truth.
+        assert_eq!(addresses.len(),2);
+        assert_eq!(addresses[0]["value"],first);
+        assert_eq!(addresses[1]["value"],second);
+        assert_eq!(out["recipients"][0]["address"],"");
+        for candidate in addresses{
+            assert!(candidate["recipientId"].is_null());
+            assert!(out["unassigned"].as_array().unwrap().contains(&candidate["id"]));
+        }
+        assert_eq!(out["recipients"][0]["items"][0]["productId"],"p709");
         let units=raw.encode_utf16().collect::<Vec<_>>();
         for c in document.occurrences.iter().filter(|c|c.kind=="address"){
             assert_eq!(String::from_utf16(&units[geometry.utf16(c.span.start)..geometry.utf16(c.span.end)]).unwrap(),
                 c.span.text(&raw));
         }
+    }
+    #[test]
+    fn incompatible_record_boundaries_do_not_confirm_the_whole_row(){
+        let state=state();
+        // Both semicolon and explicit-field partitions have independently
+        // supported fields but disagree on the first record's extent.
+        let raw="수취인: 김가상 /; 수취인: 이가상";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let selected=document.selected_rows(&search);
+        assert_eq!(selected.len(),1);
+        assert!(selected[0].unresolved);
+        let out=analyze(raw,&state,None).unwrap();
+        assert_eq!(out["recipients"][0]["name"],"");
+        let names=out["candidates"].as_array().unwrap().iter()
+            .filter(|c|c["kind"]=="name").collect::<Vec<_>>();
+        assert!(names.iter().any(|c|c["text"]=="김가상"));
+        assert!(names.iter().any(|c|c["text"]=="이가상"));
+        assert!(names.iter().all(|c|c["recipientId"].is_null()&&
+            out["unassigned"].as_array().unwrap().contains(&c["id"])));
     }
     #[test]
     fn source_geometry_preserves_mixed_newlines_blank_lines_and_utf16(){
