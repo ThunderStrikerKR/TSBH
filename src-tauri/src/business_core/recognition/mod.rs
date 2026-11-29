@@ -698,12 +698,14 @@ impl FieldTypeCandidate{
 struct FieldTypeSelection{
     name:Option<(usize,usize)>,
     selected:Vec<FieldTypeCandidate>,
+    rejected:Vec<FieldTypeCandidate>,
     unresolved:Vec<FieldTypeCandidate>,
 }
 impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
         let candidate=FieldTypeCandidate{kind,span,priority:0,score:0,structural:false};
-        !self.unresolved.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span))&&
+        !self.rejected.iter().any(|c|c.kind==kind&&c.span==span)&&
+            !self.unresolved.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span))&&
             !self.selected.iter().any(|c|c.structural&&c.competes(&candidate))
     }
 }
@@ -711,7 +713,7 @@ type FieldBoundary=(&'static str,(usize,usize));
 
 fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>,
-    boundaries:&[FieldBoundary])->FieldTypeSelection{
+    boundaries:&[FieldBoundary],quantities:&[quantity::Quantity])->FieldTypeSelection{
     let mut candidates=Vec::<FieldTypeCandidate>::new();
     let mut incomplete=Vec::<FieldTypeCandidate>::new();
     let profile=search.profile;
@@ -722,6 +724,9 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     };
     for &(kind,span) in boundaries{
         candidates.push(offer(kind,span,3,true));
+    }
+    for q in quantities{
+        candidates.push(offer("quantity",(q.start,q.end),2,false));
     }
     for proposal in proposals{
         let span=proposal.span;
@@ -776,7 +781,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     for candidate in candidates.iter().copied(){
         let dominated=candidates.iter().any(|other|
             candidate.competes(other)&&other.rank()>candidate.rank());
-        if dominated{continue;}
+        if dominated{result.rejected.push(candidate);continue;}
         let tied=candidates.iter().any(|other|
             candidate.competes(other)&&other.rank()==candidate.rank());
         let missing=!candidate.structural&&incomplete.iter().any(|other|
@@ -811,7 +816,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
 #[cfg(test)]
 fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    evaluate_field_types(line,proposals,search,trace,&[]).name
+    evaluate_field_types(line,proposals,search,trace,&[],&[]).name
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -2405,7 +2410,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut deferred:Vec<Evidence>=Vec::new();
     let mut product_hits:Vec<ProductHit>=Vec::new();
     let mut note_continuation: Option<usize>=None;
+    let mut field_selections=Vec::<Option<FieldTypeSelection>>::with_capacity(rows.len());
     for selection in &rows{
+        field_selections.push(None);
         let row=selection.row;
         let line=&row.line;
         let text=line.text.trim();
@@ -2447,7 +2454,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // become a confirmed dispatch request.
         if row.dispatch{
             let start=line.text.find(text).unwrap_or(0);
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))]);
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities);
             add_match(&mut events,line,start,start+text.len(),"note",
                 text.to_owned(),"발송 요청일 원문 구간");
             note_continuation=None;
@@ -2479,7 +2486,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             debug_assert!(document.contains_span("note",span));
             // The explicit note boundary is an independently established
             // type decision; do not reinterpret its payload as item fields.
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)]);
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities);
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
             note_continuation=Some(i);
@@ -2521,10 +2528,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
         let field_selection=if row.explicit_zone==Some(SourceZone::Common){
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries)
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries,&row.quantities)
             }else if document.incomplete&&explicit_name.is_some(){
                 FieldTypeSelection{name:explicit_name,..Default::default()}
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries)};
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries,&row.quantities)};
+        *field_selections.last_mut().expect("selected record")=Some(field_selection);
+        let field_selection=field_selections.last().and_then(Option::as_ref).expect("field decision");
         if !conflicting.is_empty(){
             for candidate in conflicting{
                 add_match(&mut deferred,line,candidate.span.0,candidate.span.1,"address",
@@ -2623,14 +2632,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
         let offset=slice.offset;
-        let mut quantity_indexes = Vec::new();
-        for q in quantity_values {
-            if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
-            debug_assert!(document.contains_span("quantity",
-                DocumentSpan::in_record(line,(offset+q.start,offset+q.end))));
-            quantity_indexes.push(add_match(&mut events, line, offset+q.start,offset+q.end,
-                "quantity",q.value.to_string(),"상품 행에 명시된 수량"));
-        }
         let term_span = matched.get("evidence").and_then(Value::as_object)
             .and_then(|o| Some((o.get("start")?.as_u64()? as usize,o.get("end")?.as_u64()? as usize)));
         let (p_start,p_end) = term_span.unwrap_or((0,skip_until.len()));
@@ -2639,6 +2640,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let p_end = p_end.min(skip_until.len()).max(p_start);
         let p_start = if skip_until.is_char_boundary(p_start) { p_start } else { 0 };
         let p_end = if skip_until.is_char_boundary(p_end) { p_end } else { skip_until.len() };
+        // A verified identity span cannot reuse characters belonging to
+        // a competing protected field. A fallback display envelope is
+        // not an independent identity span and must not serve as one.
+        if term_span.is_some()&&!field_selection.permits("product",(offset+p_start,offset+p_end)){
+            continue;
+        }
+        let mut quantity_indexes = Vec::new();
+        for q in quantity_values {
+            if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
+            debug_assert!(document.contains_span("quantity",
+                DocumentSpan::in_record(line,(offset+q.start,offset+q.end))));
+            quantity_indexes.push(add_match(&mut events, line, offset+q.start,offset+q.end,
+                "quantity",q.value.to_string(),"상품 행에 명시된 수량"));
+        }
         // The matching slice excludes recipient text, but preserve the
         // historical product raw line for reanalysis and manual identity.
         let original_product_line=line.text[..address.unwrap_or(line.text.len())].trim();
@@ -2670,7 +2685,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
     // A generic quantity line is evidence but cannot itself prove which SKU was ordered.
-    for selection in &rows{
+    for (selection,field_selection) in rows.iter().zip(&field_selections){
         if selection.unresolved||selection.zone==SourceZone::Sender{continue;}
         let row=selection.row;
         let line=&row.line;
@@ -2689,7 +2704,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             let overlaps_field=events.iter().any(|e|
                 matches!(e.kind,"address"|"name"|"phone"|"mobile"|"note")
                     && FieldTypeCandidate::overlaps((e.start,e.end),(start,end)));
-            if overlaps_field||row.labelled_postcode||row.postal_span.is_some_and(|p|
+            if overlaps_field||row.labelled_postcode||field_selection.as_ref().is_some_and(|decision|
+                !decision.permits("quantity",(q.start,q.end)))||row.postal_span.is_some_and(|p|
                 FieldTypeCandidate::overlaps(p,(q.start,q.end)))||
                 deferred.iter().any(|e|FieldTypeCandidate::overlaps((e.start,e.end),(start,end))) { continue; }
             add_match(&mut events,line,q.start,q.end,"quantity",q.value.to_string(),
