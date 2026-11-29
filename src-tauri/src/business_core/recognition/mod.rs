@@ -427,6 +427,15 @@ fn explicit_recipient_span(line:&str,label:&Regex,phone:&Regex)->Option<(usize,u
             break;
         }
     }
+    // An independently recognizable address can delimit a preceding
+    // nonempty name even without a second label. Retain the entire name
+    // when the address-like wording is not a complete address.
+    if let Some(at)=address_begin(tail){
+        if at>0&&tail[..at].chars().next_back().is_some_and(char::is_whitespace)&&
+            !tail[..at].trim().is_empty()&&address_format(&tail[at..])!="UNKNOWN"{
+            end=end.min(start+at);
+        }
+    }
     let contact=Regex::new(r"(?i)\s+(?:연락처(?:\([^)]*\))?|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|phone)\s*[:：]?\s*$")
         .expect("contact field boundary");
     // A standalone phone-shaped value after an explicit label is still a
@@ -439,7 +448,7 @@ fn explicit_recipient_span(line:&str,label:&Regex,phone:&Regex)->Option<(usize,u
     trim_span(line,start,end)
 }
 // Exclusions identify other document fields, not invalid name spellings.
-fn other_recipient_field(text:&str)->bool{
+fn non_recipient_field_prefix(text:&str)->bool{
     let text=text.trim();
     let heading=text.trim_end_matches([':', '：']).trim();
     // Separator-only tails such as ')' or '>' after a quantity are
@@ -448,14 +457,19 @@ fn other_recipient_field(text:&str)->bool{
     || matches!(heading,"주소"|"배송지"|"배송지 주소"|"배송주소"|"받는곳"|"수취인주소"|
         "수취인 주소"|"배송 주소"|"배송지주소"|"배송메모"|"배송 요청"|"배송 요청사항"|
         "메모"|"비고"|"연락처"|"전화번호"|"품목"|"수량"|"상품명"|"모델명"|"수령정보"|
-        "ㅇ수령정보"|"ㅇ품목"|"발주서"|"발 주 서"|"공통"|"모두"|"전부"|"전원"|
+        "고객정보"|"고객 정보"|"ㅇ수령정보"|"ㅇ품목"|"발주서"|"발 주 서"|"공통"|"모두"|"전부"|"전원"|
         "민판"|"무타공"|"비타공"|"선불"|"착불"|"택배"|"반도"|"반도스탠드")
     || is_money_or_header(text)
     || recipient_label().is_match(text)
     || Regex::new(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|보내는\s*(?:분|사람|곳)|송하인(?:명)?|발주처|수주처)(?:\s*[:：]|\s+|$)")
         .expect("other field label").is_match(text)
-    || Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))|(?:부탁(?:드려요|드립니다|합니다)?[.!~]*$|주세요[.!~]*$|감사합니다[.!~]*$)")
-        .expect("document instruction").is_match(text)
+    || Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))")
+        .expect("document instruction prefix").is_match(text)
+}
+fn other_recipient_field(text:&str)->bool{
+    non_recipient_field_prefix(text)||
+        Regex::new(r"(?:부탁(?:드려요|드립니다|합니다)?[.!~]*$|주세요[.!~]*$|감사합니다[.!~]*$)")
+            .expect("document instruction ending").is_match(text.trim())
 }
 fn composite_name_before_address(prefix: &str) -> Option<(usize,usize)> {
     let postal=Regex::new(
@@ -1859,14 +1873,11 @@ fn recipient_owner_index(
     let index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared,profile);
     evaluate_recipient_owner(anchors,events,evidence_index,geometry,shared,&index,true,true,trace,profile)
 }
-// A selected explicit recipient record is direct evidence. Otherwise
-// require an independently corroborated local shipping block: one name,
-// its own address and contact, and an independently linked product quantity.
-// A blank line, shorter distance, or missing optional field alone never
-// reverses the document convention. Reuse selected evidence and geometry.
+// Explicit record boundaries and uniquely named product blocks are
+// direct local evidence. Optional delivery fields and quantity are not
+// prerequisites. Conflicting delivery links still prevent local override.
 fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
-    rows:&[SelectedRecord<'_,'_>],geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,&'static str)>{
+    rows:&[SelectedRecord<'_,'_>])->Option<(usize,&'static str)>{
     if hit.common||anchors.len()<2{return None;}
     let product=&events[hit.evidence];
     let explicit=unique_candidate(rows.iter().filter_map(|selection|{
@@ -1880,20 +1891,16 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
             &&events[i].start==begin+a&&events[i].end==begin+b)
     }));
     if let Some(idx)=explicit{return Some((idx,"explicit_selected_recipient_record"));}
-    let relation=|a:usize,b:usize|features.map_or_else(
-        ||features::relation(geometry,a,b),|f|f.between(a,b));
-    // Quantity uniqueness is a separate judgment. Missing quantity or
-    // optional shipping fields cannot veto a clear named product block.
-    if hit.quantities.iter().any(|&q|!relation(product.start,events[q].start).same_paragraph){
-        return None;
-    }
+    // ProductHit.quantities are collected in the same source record as
+    // its product. Do not recheck their paragraph or calculate distances
+    // to answer a paragraph-membership question.
     let idx=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&i)|
-        relation(product.start,events[i].start).same_paragraph.then_some(idx)))?;
+        (product.paragraph==events[i].paragraph).then_some(idx)))?;
     if events[anchors[idx]].kind!="name"{return None;}
     let mut address=false;
     let mut contact=false;
     for e in events.iter().filter(|e|matches!(e.kind,"address"|"phone"|"mobile")
-        &&relation(product.start,e.start).same_paragraph){
+        &&product.paragraph==e.paragraph){
         if e.recipient!=Some(idx){return None;}
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"{address=true;}
         if matches!(e.kind,"phone"|"mobile"){contact=true;}
@@ -1934,6 +1941,12 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->usize{
     if anchors.is_empty(){return 0;}
+    // An established local owner already determines the result. The
+    // historical fallback/rank comparison is needed only if there is
+    // no local owner or the caller explicitly requests diagnostics.
+    if trace.is_none(){
+        if let Some((owner,_))=local_owner{return owner;}
+    }
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
     let previous=boundary.saturating_sub(1);
     let following=boundary.min(anchors.len()-1);
@@ -2540,10 +2553,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let line=&row.line;
         if selection.unresolved||selection.zone==SourceZone::Sender||row.ignored||
             row.labelled_postcode||row.label_only{continue;}
-        // Existing structural heading/instruction classification is
-        // not an unclassified name or item. Preserve only genuinely
-        // unresolved content through this additional candidate path.
-        if other_recipient_field(line.text){continue;}
+        // A known heading or instruction prefix is not a new candidate.
+        // An instruction ending alone excludes name classification, not
+        // preservation of an unresolved preceding source mention.
+        if non_recipient_field_prefix(line.text){continue;}
         let Some((a,b))=trim_span(line.text,0,line.text.len())else{continue;};
         let span=DocumentSpan::in_record(line,(a,b));
         if events.iter().chain(deferred.iter()).any(|e|e.start<span.end&&span.start<e.end){
@@ -2717,7 +2730,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     }
     // Freeze local evidence before product projection mutates source spans.
     let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
-        &rows,&geometry,shared_features.as_ref())).collect::<Vec<_>>();
+        &rows)).collect::<Vec<_>>();
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
         &product_hits,&local_owners);
     for (hit,local_owner) in product_hits.iter().zip(local_owners) {
