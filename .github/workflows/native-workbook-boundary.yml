@@ -1,3 +1,4 @@
+# For checkpoint verification, use Run workflow on main; existing push filters remain scoped.
 name: Native client and factory XLSX boundary
 on:
   push:
