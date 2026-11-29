@@ -830,7 +830,9 @@ mod tests{
         let mut f=Fixture::new();f.update(5000);
         let start=Instant::now();publish(&mut f.conn,&f.job,&f.root).unwrap();
         let elapsed=start.elapsed();
-        let mut book=Xlsx::new(Cursor::new(fs::read(&f.job.path).unwrap())).unwrap();
+        let bytes=fs::read(&f.job.path).unwrap();
+        let mut book=crate::native_workbooks::open_book(&bytes,crate::native_workbooks::FACTORY_REPLY_MAX_BYTES).unwrap();
+        crate::native_workbooks::guard_sheet(&mut book,"로젠택배").unwrap();
         let range=book.worksheet_range("로젠택배").unwrap();
         assert_eq!(range.end().unwrap().0,5000);
         for (i,h) in crate::excel_service::HEADERS.iter().enumerate(){

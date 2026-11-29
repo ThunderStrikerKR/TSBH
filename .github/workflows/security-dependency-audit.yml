@@ -137,6 +137,20 @@ jobs:
           $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/check-release-security.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw 'Release gate syntax invalid.' }
 
+      - name: Verify existing OCR integrity fixtures
+        shell: pwsh
+        run: ./scripts/test-ocr-release-trust.ps1
+
+      - name: Verify normal 5000-row aggregate with existing XLSX guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml large_daily_workbook_roundtrip_without_individual_files 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          if ($output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Normal aggregate regression did not execute.' }
+
       - name: Verify actual synthetic backup and restore regressions
         shell: pwsh
         run: |

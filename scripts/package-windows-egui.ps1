@@ -32,7 +32,7 @@ try {
     Assert-ApprovedOcr $ocrSource $approval $env:BANDO_OCR_APPROVAL_SHA256
     New-Item -ItemType Directory -Path $stage | Out-Null
     Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $stage "ocr") -Recurse
-    Assert-ApprovedOcr (Join-Path $stage "ocr") $approval $env:BANDO_OCR_APPROVAL_SHA256
+    # The release gate verifies the staged OCR tree before auditing its metadata.
     & (Join-Path $PSScriptRoot "check-release-security.ps1") -OcrRoot (Join-Path $stage "ocr") -ApprovalManifest $approval -ApprovalSha256 $env:BANDO_OCR_APPROVAL_SHA256
     if ($LASTEXITCODE -ne 0) { throw "Release security checks failed." }
     $targetDir = Join-Path $repo "egui-app\target"
