@@ -141,9 +141,14 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
         developer_ui_samples::seed_if_requested()?;
         return Ok(Some(db));
     }
-    if !cfg!(windows){return Ok(None);}
     let mode=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into());
-    if mode.trim().eq_ignore_ascii_case("http"){return Ok(None);}
+    if mode.trim().eq_ignore_ascii_case("http"){
+        // Remote mode is selected explicitly. Do not allow inherited local
+        // paths or local-only worker flags to mix data sources.
+        clear_local_binding(|name|std::env::remove_var(name));
+        return Ok(None);
+    }
+    if !cfg!(windows){return Ok(None);}
     if !mode.trim().eq_ignore_ascii_case("local"){
         return Err("BANDO_HUB_GATEWAY는 local 또는 http여야 합니다.".into());
     }
@@ -167,19 +172,14 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     validate_existing_operating_db(&path)?;
     let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
     if standard_binding{
-        // Do not enable any default capability until SQLite can acquire a
-        // writer transaction. This is a preflight, not a business mutation.
-        let any_requested=PRODUCTION_WRITE_FLAGS.iter().any(|(name,_)|
-            std::env::var_os(name).is_none_or(|value|value=="1"));
-        if any_requested{probe_operating_db_write(&path)?;}
+        // These flags authorize operations, not filesystem writes. A
+        // temporary writer lock must not prevent an otherwise readable
+        // operating DB from being selected. Each writer checks its own
+        // connection, transaction, and revision at operation time.
         apply_production_write_defaults(
             |name| std::env::var_os(name).is_some(),
             |name| std::env::set_var(name,"1"),
         );
-    }else if PRODUCTION_WRITE_FLAGS.iter().any(|(name,_)|
-        std::env::var(name).ok().as_deref()==Some("1")){
-        // Explicit alternate DBs keep explicit permissions only.
-        probe_operating_db_write(&path)?;
     }
     std::env::set_var("BANDO_EGUI_BUSINESS_DB",&path);
     Ok(Some(path))
@@ -202,7 +202,7 @@ fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
     let connection=Connection::open_with_flags(
         path,OpenFlags::SQLITE_OPEN_READ_ONLY
     ).map_err(|_|"기존 Tauri 업무 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
-    connection.execute_batch("PRAGMA query_only=ON;")
+    connection.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000;")
         .map_err(|_|"기존 업무 DB를 읽기 전용으로 검증하지 못했습니다.".to_owned())?;
     let version:i64=connection.query_row(
         "SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)
@@ -213,18 +213,6 @@ fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
-/// Validate filesystem and SQLite writer access without modifying business
-/// rows, creating a new DB, or keeping a writer lock after startup.
-fn probe_operating_db_write(path:&std::path::Path)->Result<(),String>{
-    std::fs::OpenOptions::new().write(true).open(path)
-        .map_err(|_|"운영 DB 파일의 쓰기 권한을 확인하세요.".to_owned())?;
-    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|_|"운영 DB를 쓰기 모드로 열지 못했습니다.".to_owned())?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
-    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
-        .map_err(|e|format!("운영 DB 쓰기 연결을 확보하지 못했습니다. 파일·폴더 권한과 다른 실행 프로그램을 확인하세요: {e}"))
-}
-
 const PRODUCTION_WRITE_FLAGS:[(&str,&str);5]=[
     ("BANDO_EGUI_ENABLE_CLIENT_WRITE","거래처 관리"),
     ("BANDO_EGUI_ENABLE_PRODUCT_WRITE","상품 관리"),
@@ -232,6 +220,12 @@ const PRODUCTION_WRITE_FLAGS:[(&str,&str);5]=[
     ("BANDO_EGUI_ENABLE_SETTINGS_WRITE","설정 관리"),
     ("BANDO_EGUI_ENABLE_EXCEL_WRITE","Excel 관리"),
 ];
+
+fn clear_local_binding(mut remove:impl FnMut(&str)){
+    remove("BANDO_EGUI_BUSINESS_DB");
+    remove("BANDO_EGUI_CLIENT_INDEX");
+    for (name,_) in PRODUCTION_WRITE_FLAGS{remove(name);}
+}
 
 fn apply_production_write_defaults(
     mut has_value:impl FnMut(&str)->bool,
@@ -261,10 +255,18 @@ pub(crate) fn production_write_warning()->Option<String>{
 
 #[cfg(test)]
 mod production_launch_defaults_tests{
-    use super::{apply_production_write_defaults,probe_operating_db_write,same_existing_path,validate_existing_operating_db};
-    use rusqlite::Connection;
+    use super::{apply_production_write_defaults,clear_local_binding,same_existing_path,validate_existing_operating_db,PRODUCTION_WRITE_FLAGS};
+    use rusqlite::{Connection,ErrorCode};
     #[test]
-    fn existing_standard_identity_and_write_probe_preserve_data(){
+    fn remote_mode_detaches_only_local_paths_and_write_flags(){
+        let mut removed=Vec::new();
+        clear_local_binding(|name|removed.push(name.to_owned()));
+        let mut expected=vec!["BANDO_EGUI_BUSINESS_DB".to_owned(),"BANDO_EGUI_CLIENT_INDEX".to_owned()];
+        expected.extend(PRODUCTION_WRITE_FLAGS.iter().map(|(name,_)|name.to_string()));
+        assert_eq!(removed,expected);
+    }
+    #[test]
+    fn existing_standard_identity_and_read_validation_preserve_data(){
         let root=std::env::temp_dir().join(format!("bando-launch-{}",uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path=root.join("standard.sqlite");
@@ -281,13 +283,20 @@ mod production_launch_defaults_tests{
         assert!(validate_existing_operating_db(&other).is_err());
         assert!(validate_existing_operating_db(&missing).is_err());
         assert!(!missing.exists());
-        probe_operating_db_write(&path).unwrap();
-        assert!(probe_operating_db_write(&missing).is_err());
-        assert!(!missing.exists());
-        let conn=Connection::open(&path).unwrap();
-        assert_eq!(conn.query_row("SELECT value FROM sample",[],|row|row.get::<_,i64>(0)).unwrap(),7);
-        conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
-        drop(conn);
+        // An existing writer owns a RESERVED lock in rollback-journal
+        // mode. Startup's read-only validation must still succeed.
+        let owner=Connection::open(&path).unwrap();
+        owner.execute_batch("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE;").unwrap();
+        validate_existing_operating_db(&path).unwrap();
+        let contender=Connection::open(&path).unwrap();
+        contender.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let blocked=contender.execute_batch("BEGIN IMMEDIATE;").unwrap_err();
+        assert_eq!(blocked.sqlite_error_code(),Some(ErrorCode::DatabaseBusy));
+        owner.execute_batch("ROLLBACK;").unwrap();
+        contender.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+        assert_eq!(contender.query_row("SELECT value FROM sample",[],|row|row.get::<_,i64>(0)).unwrap(),7);
+        drop(contender);
+        drop(owner);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -360,6 +369,9 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     let mut catalog=load_catalog()?;
     if bando_data_access::product_colors::normalize_products(&mut catalog)?==0{return Ok(0);}
     if !test_launch() && std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+        // Shared business writers may also normalize legacy colors. Do not
+        // start an ostensibly unrestricted session on an unnormalized
+        // catalog when the required maintenance is explicitly prohibited.
         return Err("상품 색상 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
     }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
