@@ -1493,8 +1493,6 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
     let role=|e:&Evidence|match e.kind{
         "address"=>1u8,"phone"|"mobile"=>2,"product"|"quantity"=>4,_=>0,
     };
-    // Competing unresolved facts must not be silently explained away.
-    if deferred.iter().any(|e|role(e)!=0||e.kind=="name"){return anchors;}
     // A repeat supports a particular name through its own observed
     // cycle, not every name somewhere in a repeating document. Reuse
     // the existing common repeat identity and actual type candidates.
@@ -1525,7 +1523,18 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
     let covered=blocks.values().all(|&(names,fields)|fields==0||names==1||
         (names==0&&fields==4&&corroborated_blocks==1));
     let corroborated=corroborated_blocks>0;
-    if !covered||!corroborated{return anchors;}
+    // Unresolved fields are not positive support for a record. However,
+    // a field inside an already independently supported, uniquely named
+    // block does not invalidate the evidence for every other name.
+    // Retain the candidates when the unresolved information can change
+    // record boundaries or lacks an independently supported local record.
+    let unresolved_record=deferred.iter().any(|e|{
+        if e.kind=="name"{return true;}
+        if role(e)==0{return false;}
+        !blocks.get(&e.paragraph).is_some_and(|&(names,fields)|
+            names==1&&fields!=0)
+    });
+    if !covered||!corroborated||unresolved_record{return anchors;}
     anchors.retain(|&i|{
         let e=&mut events[i];
         let (names,fields)=blocks[&e.paragraph];
