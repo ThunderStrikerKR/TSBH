@@ -128,7 +128,7 @@ fn stamp(path:&Path)->Option<Stamp>{
     Some(Stamp{len:m.len(),modified:m.modified().ok()?})
 }
 #[cfg(windows)]
-fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,store:&crate::preview_store::PreviewStore,
+fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,mut accepted:impl FnMut(&str)->Result<bool,String>,
         stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Result<bool,String>{
     let mut rows=fs::read_dir(root).map_err(|e|e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
@@ -151,9 +151,14 @@ fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,store:&crate::preview
             let key=fingerprint(&actual,&bytes);
             Ok(Candidate{root:root.to_path_buf(),path:actual,key})
         });
+        // If the file changed after the observation, wait for stability
+        // again rather than delivering a newly replaced file immediately.
+        if stamp(&path)!=Some(current){
+            seen.remove(&path);pending=true;continue;
+        }
         seen.insert(path,(current,true));
         match result{
-            Ok(item)=>if !store.folder_image_accepted(&item.key)?{
+            Ok(item)=>if !accepted(&item.key)?{
                 if tx.send(Ok(item)).is_err(){return Ok(false);}
                 ctx.request_repaint();
             },
@@ -213,7 +218,7 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Res
     let mut due=Some(Instant::now());
     while !stop.load(Ordering::Acquire){
         if due.is_some_and(|deadline|Instant::now()>=deadline){
-            due=if scan(&root,&mut seen,&store,stop,tx,ctx)?{
+            due=if scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?{
                 Some(Instant::now()+Duration::from_millis(750))
             }else{None};
         }
@@ -252,6 +257,48 @@ mod folder_image_inbox_tests{
         assert!(item.decode().is_err());
         assert!(read_image(root.parent().unwrap(),&path).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn initial_and_changed_files_wait_for_two_stable_observations_and_accepted_keys_are_skipped(){
+        let dir=std::env::temp_dir().join(format!("bando-watch-scan-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let root=dir.canonicalize().unwrap();
+        let path=root.join("new.png");
+        fs::write(&path,b"first synthetic").unwrap();
+        let mut seen=HashMap::new();
+        let stop=AtomicBool::new(false);
+        let (tx,rx)=mpsc::channel();
+        let ctx=Context::default();
+        assert!(scan(&root,&mut seen,|_|Ok(false),&stop,&tx,&ctx).unwrap());
+        assert!(rx.try_recv().is_err());
+        assert!(!scan(&root,&mut seen,|_|Ok(false),&stop,&tx,&ctx).unwrap());
+        let first=rx.try_recv().unwrap().unwrap();
+        assert!(rx.try_recv().is_err());
+        fs::write(&path,b"second synthetic, different size").unwrap();
+        assert!(scan(&root,&mut seen,|_|Ok(false),&stop,&tx,&ctx).unwrap());
+        assert!(rx.try_recv().is_err());
+        assert!(!scan(&root,&mut seen,|_|Ok(false),&stop,&tx,&ctx).unwrap());
+        let second=rx.try_recv().unwrap().unwrap();
+        assert_ne!(first.key,second.key);
+        // A new watcher (restart) sees the file, but the committed key wins.
+        seen.clear();
+        assert!(scan(&root,&mut seen,|key|Ok(key==second.key),&stop,&tx,&ctx).unwrap());
+        assert!(!scan(&root,&mut seen,|key|Ok(key==second.key),&stop,&tx,&ctx).unwrap());
+        assert!(rx.try_recv().is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn retry_discards_old_folder_queue_and_releases_deferred_state(){
+        let mut watch=Watch::default();
+        watch.folder=Some("old-folder".into());
+        watch.defer(Some("synthetic error".into()));
+        assert!(watch.retry_available());
+        assert!(watch.error().is_some());
+        watch.retry();
+        assert!(watch.folder.is_none());
+        assert!(!watch.retry_available());
+        assert!(watch.error().is_none());
     }
     #[cfg(windows)]
     #[test]

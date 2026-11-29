@@ -1398,9 +1398,6 @@ impl BandoEgui {
             self.reception_metadata_read.cancel();
             self.reception_metadata_last_probe=None;
             self.reception_metadata_ready=false;
-            if self.reception_metadata_revision.is_none(){
-                self.reception_metadata_ready=false;
-            }
             return;
         }
         if let Some(result)=self.reception_metadata_read.poll(){
@@ -4910,7 +4907,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn folder_intake_valid(&self)->bool{
         self.folder_inflight.as_ref().is_some_and(|item|
             self.page==Page::Reception && self.inbox_folder_path.as_deref()==Some(item.configured.as_str())
-            && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
+            && self.reception_metadata_ready && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
             && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type)
     }
     fn finish_folder_intake(&mut self,error:Option<String>){
@@ -7278,7 +7275,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
-        if folder_retry_requested{self.folder_watch.retry();ctx.request_repaint();}
+        if folder_retry_requested{self.folder_watch.retry();ui.ctx().request_repaint();}
         if let Some(path) = inbox_copy_request {
             ui.ctx().copy_text(path);
             self.inbox_folder_open_error = None;
