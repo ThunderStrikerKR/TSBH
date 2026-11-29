@@ -1496,8 +1496,14 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
     // address/contact/product combination for each recipient. If a field
     // is outside a uniquely named block or the evidence is otherwise
     // insufficient, leave the existing candidates available for ownership.
-    let covered=blocks.values().all(|&(names,fields)|fields==0||names==1);
-    let corroborated=blocks.values().any(|&(names,fields)|names==1&&fields.count_ones()>=2);
+    let corroborated_blocks=blocks.values().filter(|&&(names,fields)|
+        names==1&&fields.count_ones()>=2).count();
+    // A detached product-only block does not itself make a bare name
+    // a second shipping record when only one named block is supported.
+    // All shipping fields must still have an independently named block.
+    let covered=blocks.values().all(|&(names,fields)|fields==0||names==1||
+        (names==0&&fields==4&&corroborated_blocks==1));
+    let corroborated=corroborated_blocks>0;
     if !covered||!corroborated{return anchors;}
     anchors.retain(|&i|{
         let e=&mut events[i];
@@ -1844,12 +1850,13 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
             &&events[i].start==begin+a&&events[i].end==begin+b)
     }));
     if let Some(idx)=explicit{return Some((idx,"explicit_selected_recipient_record"));}
-    let quantity=unique_candidate(hit.quantities.iter().copied())?;
-    let q=&events[quantity];
-    if q.value.parse::<i64>().ok().filter(|&v|v>0).is_none(){return None;}
     let relation=|a:usize,b:usize|features.map_or_else(
         ||features::relation(geometry,a,b),|f|f.between(a,b));
-    if !relation(product.start,q.start).same_paragraph{return None;}
+    // Quantity uniqueness is a separate judgment. Missing quantity or
+    // optional shipping fields cannot veto a clear named product block.
+    if hit.quantities.iter().any(|&q|!relation(product.start,events[q].start).same_paragraph){
+        return None;
+    }
     let idx=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&i)|
         relation(product.start,events[i].start).same_paragraph.then_some(idx)))?;
     if events[anchors[idx]].kind!="name"{return None;}
@@ -1861,7 +1868,8 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"{address=true;}
         if matches!(e.kind,"phone"|"mobile"){contact=true;}
     }
-    (address&&contact).then_some((idx,"corroborated_shipping_block"))
+    Some((idx,if address&&contact{"corroborated_shipping_block"}
+        else{"unambiguous_named_product_block"}))
 }
 // Infer the shared convention from independent, locally established owners.
 // Each recipient contributes at most one vote; multiple products and missing
@@ -1871,7 +1879,11 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
     local:&[Option<(usize,&'static str)>])->(bool,&'static str){
     let mut directions=vec![0u8;anchors.len()];
     for (hit,owner) in hits.iter().zip(local){
-        if let Some((idx,_))=*owner{
+        // A local name/product link can identify the owner, but a
+        // single locally inferred block must not manufacture a repeated
+        // document convention. Preserve the independent direction basis.
+        if let Some((idx,reason))=*owner{
+            if reason=="unambiguous_named_product_block"{continue;}
             let product=events[hit.evidence].start;
             let anchor=events[anchors[idx]].start;
             if product!=anchor{directions[idx]|=if product<anchor{1}else{2};}
@@ -1910,24 +1922,30 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
             r.scalar_delta.unsigned_abs() as usize,r.same_paragraph,
             features.and_then(|f|f.same_repeat_cycle(offset,events[anchors[idx]].start)))
     };
-    let selected=if let Some((owner,_))=local_owner{owner}
-    else if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{
+    let directional=if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{
         // A soft experiment must not reverse the document direction
         // without the independent evidence required by problem 3.
         if rank(following)>rank(previous){following}else{previous}
     }else if (score(following),rank(following))>(score(previous),rank(previous)){
         following
     }else{previous};
+    let selected=local_owner.map_or(directional,|(owner,_)|owner);
+    // The historical localEvidence trace field describes an override
+    // or a corroborated record; a weaker local relation agreeing with
+    // the direction does not constitute an override.
+    let local_override=local_owner.filter(|&(owner,reason)|
+        owner!=directional||reason!="unambiguous_named_product_block");
     if let Some(log)=trace.as_mut(){
         for idx in [previous,following].into_iter().enumerate().filter_map(|(i,idx)|(i==0||idx!=previous).then_some(idx)){
             let r=relation(idx);
             log.push(json!({"kind":"productOwner","startByte":offset,"candidateRecipient":idx,
                 "selected":idx==selected,"preferredDirection":rank(idx).0,
                 "documentLeading":leading,"directionEvidence":direction_evidence,
-                "localEvidence":local_owner.map(|(_,reason)|reason),
+                "localEvidence":local_override.map(|(_,reason)|reason),
+                "localNamedBlock":local_owner.map(|(owner,_)|owner),
                 "lineDelta":r.line_delta,"characterDelta":r.scalar_delta,
                 "sameParagraph":r.same_paragraph,"normalizedScore":score(idx),
-                "scoreRole":if local_owner.is_some(){"explicit_or_corroborated_owner"}
+                "scoreRole":if local_override.is_some(){"explicit_or_corroborated_owner"}
                     else if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{"direction_and_source_order"}
                     else{"competitive"},"weightProfile":profile.id,"weightVersion":profile.version}));
         }
@@ -2491,7 +2509,11 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let row=selection.row;
         let line=&row.line;
         if selection.unresolved||selection.zone==SourceZone::Sender||row.ignored||
-            row.labelled_postcode{continue;}
+            row.labelled_postcode||row.label_only{continue;}
+        // Existing structural heading/instruction classification is
+        // not an unclassified name or item. Preserve only genuinely
+        // unresolved content through this additional candidate path.
+        if other_recipient_field(line.text){continue;}
         let Some((a,b))=trim_span(line.text,0,line.text.len())else{continue;};
         let span=DocumentSpan::in_record(line,(a,b));
         if events.iter().chain(deferred.iter()).any(|e|e.start<span.end&&span.start<e.end){

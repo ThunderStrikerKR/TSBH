@@ -62,9 +62,12 @@ pub(crate) fn extract(text: &str) -> Vec<Quantity> {
         // A model identifier must not be interpreted as a quantity.
         if whole.start() > 0 && text[..whole.start()].ends_with('-') {
             let prefix = &text[..whole.start() - 1];
-            // A dash immediately after a closed option, e.g. "709(블랙)-1개",
-            // separates the quantity. "709-1개" and negative "-1개" do not.
-            if !matches!(prefix.chars().next_back(), Some(')') | Some(']')) {
+            // A standalone hyphen or one following a closed option
+            // separates a positive quantity. Do not consume a contiguous
+            // model suffix as a quantity (e.g. the ambiguous "709-1개").
+            // No signed quantity or return/adjustment rule is supported.
+            if prefix.chars().next_back().is_some_and(|c|
+                !c.is_whitespace()&&!matches!(c,')'|']')) {
                 continue;
             }
         }
