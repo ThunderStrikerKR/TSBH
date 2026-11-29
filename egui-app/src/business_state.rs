@@ -141,32 +141,66 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
         developer_ui_samples::seed_if_requested()?;
         return Ok(Some(db));
     }
-    if !cfg!(windows) ||
-        std::env::var("BANDO_HUB_GATEWAY")
-            .ok().is_some_and(|mode|mode.trim().eq_ignore_ascii_case("http")){
+    if !cfg!(windows){return Ok(None);}
+    let mode=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into());
+    if mode.trim().eq_ignore_ascii_case("http"){return Ok(None);}
+    if !mode.trim().eq_ignore_ascii_case("local"){
+        return Err("BANDO_HUB_GATEWAY는 local 또는 http여야 합니다.".into());
+    }
+    let explicit=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
+        .filter(|v|!v.is_empty()).map(PathBuf::from);
+    if let Some(path)=explicit.as_ref(){reject_retired_workspace(path)?;}
+    let indexed=std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty());
+    if indexed{
+        if explicit.is_some(){
+            return Err("거래처 JSON 인덱스와 업무 DB를 함께 연결할 수 없습니다.".into());
+        }
         return Ok(None);
     }
-    if let Some(path)=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-        .filter(|v|!v.is_empty()){
-        let path=PathBuf::from(path);
-        reject_retired_workspace(&path)?;
-        return Ok(Some(path));
+    if cfg!(debug_assertions){return Ok(explicit);}
+    let standard=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
+        .map(|roaming|tauri_database_path(std::path::Path::new(&roaming))).transpose()?;
+    let path=match explicit.as_ref(){
+        Some(path)=>path.clone(),
+        None=>standard.clone().ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?,
+    };
+    validate_existing_operating_db(&path)?;
+    let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
+    if standard_binding{
+        // Do not enable any default capability until SQLite can acquire a
+        // writer transaction. This is a preflight, not a business mutation.
+        let any_requested=PRODUCTION_WRITE_FLAGS.iter().any(|(name,_)|
+            std::env::var_os(name).is_none_or(|value|value=="1"));
+        if any_requested{probe_operating_db_write(&path)?;}
+        apply_production_write_defaults(
+            |name| std::env::var_os(name).is_some(),
+            |name| std::env::set_var(name,"1"),
+        );
+    }else if PRODUCTION_WRITE_FLAGS.iter().any(|(name,_)|
+        std::env::var(name).ok().as_deref()==Some("1")){
+        // Explicit alternate DBs keep explicit permissions only.
+        probe_operating_db_write(&path)?;
     }
-    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX")
-        .is_some_and(|v|!v.is_empty()){
-        return Ok(None);
+    std::env::set_var("BANDO_EGUI_BUSINESS_DB",&path);
+    Ok(Some(path))
+}
+
+fn same_existing_path(a:&std::path::Path,b:&std::path::Path)->bool{
+    match (a.canonicalize(),b.canonicalize()){
+        (Ok(a),Ok(b))=>a==b,
+        _=>false,
     }
-    if cfg!(debug_assertions){return Ok(None);}
-    let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
-        .ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?;
-    let path=tauri_database_path(std::path::Path::new(&roaming))?;
+}
+
+fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
+    reject_retired_workspace(path)?;
     if !path.is_file(){
         return Err("기존 운영 DB가 없습니다. 백업 및 기존 데이터 위치를 확인해 주세요. 새 업무 DB를 생성하지 않았습니다.".into());
     }
     // A malformed existing file is NOT a reason to silently load a preview
     // seed. Fail here without touching it; Tauri owns all migrations.
     let connection=Connection::open_with_flags(
-        &path,OpenFlags::SQLITE_OPEN_READ_ONLY
+        path,OpenFlags::SQLITE_OPEN_READ_ONLY
     ).map_err(|_|"기존 Tauri 업무 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
     connection.execute_batch("PRAGMA query_only=ON;")
         .map_err(|_|"기존 업무 DB를 읽기 전용으로 검증하지 못했습니다.".to_owned())?;
@@ -176,17 +210,19 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     if version!=2{
         return Err("기존 Tauri DB의 업무 스키마 버전이 지원되지 않습니다. 자동 변경하지 않았습니다.".into());
     }
-    drop(connection);
-    reject_retired_workspace(&path)?;
-    std::env::set_var("BANDO_EGUI_BUSINESS_DB",&path);
-    // Only the standard, existing Windows Release v2 database reaches here.
-    // Initialize absent launch flags before any workers start. Explicit
-    // disables, custom DBs, HTTP/index previews and debug isolation stay intact.
-    apply_production_write_defaults(
-        |name| std::env::var_os(name).is_some(),
-        |name| std::env::set_var(name,"1"),
-    );
-    Ok(Some(path))
+    Ok(())
+}
+
+/// Validate filesystem and SQLite writer access without modifying business
+/// rows, creating a new DB, or keeping a writer lock after startup.
+fn probe_operating_db_write(path:&std::path::Path)->Result<(),String>{
+    std::fs::OpenOptions::new().write(true).open(path)
+        .map_err(|_|"운영 DB 파일의 쓰기 권한을 확인하세요.".to_owned())?;
+    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|_|"운영 DB를 쓰기 모드로 열지 못했습니다.".to_owned())?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+        .map_err(|e|format!("운영 DB 쓰기 연결을 확보하지 못했습니다. 파일·폴더 권한과 다른 실행 프로그램을 확인하세요: {e}"))
 }
 
 const PRODUCTION_WRITE_FLAGS:[(&str,&str);5]=[
@@ -225,7 +261,35 @@ pub(crate) fn production_write_warning()->Option<String>{
 
 #[cfg(test)]
 mod production_launch_defaults_tests{
-    use super::apply_production_write_defaults;
+    use super::{apply_production_write_defaults,probe_operating_db_write,same_existing_path,validate_existing_operating_db};
+    use rusqlite::Connection;
+    #[test]
+    fn existing_standard_identity_and_write_probe_preserve_data(){
+        let root=std::env::temp_dir().join(format!("bando-launch-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("standard.sqlite");
+        let other=root.join("other.sqlite");
+        let missing=root.join("missing.sqlite");
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT PRIMARY KEY,version INTEGER); INSERT INTO core_schema VALUES('business-core',2); CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES(7);").unwrap();
+        drop(conn);
+        drop(Connection::open(&other).unwrap());
+        assert!(same_existing_path(&path,&root.join(".").join("standard.sqlite")));
+        assert!(!same_existing_path(&path,&other));
+        assert!(!same_existing_path(&path,&missing));
+        validate_existing_operating_db(&path).unwrap();
+        assert!(validate_existing_operating_db(&other).is_err());
+        assert!(validate_existing_operating_db(&missing).is_err());
+        assert!(!missing.exists());
+        probe_operating_db_write(&path).unwrap();
+        assert!(probe_operating_db_write(&missing).is_err());
+        assert!(!missing.exists());
+        let conn=Connection::open(&path).unwrap();
+        assert_eq!(conn.query_row("SELECT value FROM sample",[],|row|row.get::<_,i64>(0)).unwrap(),7);
+        conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").unwrap();
+        drop(conn);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn direct_release_launch_enables_all_five_missing_capabilities(){
         let mut enabled=Vec::new();
@@ -260,6 +324,10 @@ mod production_launch_defaults_tests{
 /// Debug application builds are read-only; compiled test harnesses retain
 /// explicitly supplied isolated fixtures. No retired developer workspace.
 pub fn authorized_business_write_path() -> Result<PathBuf,String> {
+    if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into())
+        .trim().eq_ignore_ascii_case("local"){
+        return Err("로컬 업무 DB 저장은 로컬 연결에서만 허용됩니다.".into());
+    }
     let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
         .filter(|v|!v.is_empty()).map(PathBuf::from)
         .ok_or("운영 DB가 연결되지 않았습니다.")?;
@@ -286,6 +354,14 @@ pub fn authorized_business_write_path() -> Result<PathBuf,String> {
 /// data-access migration. Never run for an ordinary debug or HTTP session.
 pub fn migrate_bound_product_colors() -> Result<usize,String> {
     let path=authorized_business_write_path()?;
+    // Inspect a consistent catalog snapshot without a write connection.
+    // The shared migration rechecks current data and keeps its backup/CAS
+    // contract if normalization is required.
+    let mut catalog=load_catalog()?;
+    if bando_data_access::product_colors::normalize_products(&mut catalog)?==0{return Ok(0);}
+    if !test_launch() && std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+        return Err("상품 색상 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
+    }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
