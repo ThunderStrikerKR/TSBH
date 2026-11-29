@@ -655,42 +655,116 @@ impl<'a,'s> ProductSearch<'a,'s>{
 fn evaluate_product_probe(text:&str,pool:&model::ProductHypotheses<'_>,trace:bool,profile:weights::Profile)->Value{
     model::decision_json(&model::evaluate_with_profile(text,pool,trace,profile))
 }
-// Name eligibility is a constraint, not a vote against a competing SKU.
-// All profiles compare the same eligible interpretations and features.
-fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
-    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    let mut best:Option<((bool,i64),(usize,usize))>=None;
-    let mut tied=false;
+// Compare interpretations of the same source, not a catalogue verdict
+// used as a name eligibility filter. Explicit field boundaries remain
+// independently established source evidence. The existing type formula
+// supplies the score for either role; it is not a calibrated probability.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct FieldTypeCandidate{
+    kind:&'static str,
+    span:(usize,usize),
+    priority:u8,
+    score:i64,
+    structural:bool,
+}
+#[derive(Default)]
+struct FieldTypeSelection{
+    name:Option<(usize,usize)>,
+    unresolved:Vec<FieldTypeCandidate>,
+}
+fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
+    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->FieldTypeSelection{
+    let mut candidates=Vec::<FieldTypeCandidate>::new();
+    let mut incomplete=Vec::<FieldTypeCandidate>::new();
+    let profile=search.profile;
     let line_length=line.chars().count();
-    for (i,proposal) in proposals.iter().enumerate(){
-        let priority=match proposal.requirement{ NameRequirement::Structural=>3,
-            NameRequirement::ProductPrefix(_)=>2,NameRequirement::NotProduct=>1};
-        let soft=search.profile.name(priority,
-            line[proposal.span.0..proposal.span.1].chars().count(),line_length);
-        // A verified structural boundary is distinct from soft evidence.
-        // No profile-specific priority tier or source-index tiebreaker.
-        let rank=(priority==3,soft);
-        // An explicit name field or a structural label boundary cannot
-        // be replaced by a competing unlabelled interpretation.
-        let eligible=proposal.probe(line).is_none_or(|probe|{
-            let decision=search.decision(probe);
-            search.signal(probe,&decision)==matches!(proposal.requirement,NameRequirement::ProductPrefix(_))
-        });
-        if let Some(log)=trace.as_mut(){
-            let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
-            log.push(json!({"kind":"name","startByte":base+proposal.span.0,"endByte":base+proposal.span.1,
-                "eligible":eligible,"priority":priority,"proposalOrder":i,"normalizedScore":soft,
-                "weightProfile":search.profile.id,"scoreRole":"competitive",
-                "requirement":format!("{:?}",proposal.requirement)}));
-        }
-        if !eligible{continue;}
-        if best.is_none_or(|(current,_)|rank>current){
-            best=Some((rank,proposal.span));tied=false;
-        }else if best.is_some_and(|(current,span)|rank==current&&span!=proposal.span){
-            tied=true;
+    let offer=|kind,span:(usize,usize),priority,structural|{
+        FieldTypeCandidate{kind,span,priority,structural,
+            score:profile.name(priority,line[span.0..span.1].chars().count(),line_length)}
+    };
+    for proposal in proposals{
+        let span=proposal.span;
+        match proposal.requirement{
+            NameRequirement::Structural=>candidates.push(offer("name",span,3,true)),
+            NameRequirement::ProductPrefix(_)=>{
+                // A prefix and a following name can coexist; this is
+                // boundary evidence, not competition for the same text.
+                let probe=proposal.probe(line).expect("product prefix");
+                if !search.probes.contains_key(probe){
+                    incomplete.push(offer("name",span,1,false));
+                    continue;
+                }
+                let decision=search.decision(probe);
+                if search.signal(probe,&decision){
+                    candidates.push(offer("name",span,2,false));
+                }
+            }
+            NameRequirement::NotProduct=>{
+                candidates.push(offer("name",span,1,false));
+                let probe=proposal.probe(line).expect("competing field");
+                if !search.probes.contains_key(probe){
+                    incomplete.push(offer("name",span,1,false));
+                    continue;
+                }
+                let decision=search.decision(probe);
+                if search.signal(probe,&decision){
+                    // A full independently discovered model/alias is
+                    // stronger type evidence than a lexical name hint.
+                    // A category or substring alone is not a verified
+                    // field boundary. Compare it as a competing hint.
+                    let exact=search.probes.get(probe).is_some_and(|p|{
+                        let mut found=false;
+                        model::visit_occurrences(&p.hypotheses,|kind,_,_,(a,b)|{
+                            if matches!(kind,"registered"|"alias")&&a==0&&b==probe.len(){found=true;}
+                        });
+                        found
+                    });
+                    candidates.push(offer("product",span,if exact{2}else{1},false));
+                }
+            }
         }
     }
-    if tied{None}else{best.map(|(_,span)|span)}
+    // A duplicate occurrence is one piece of evidence. Keep the
+    // strongest observation of a role/span, never sum duplicate votes.
+    candidates.sort_by_key(|c|(c.span,c.kind,std::cmp::Reverse(c.structural),std::cmp::Reverse(c.score)));
+    candidates.dedup_by_key(|c|(c.span,c.kind));
+    let rank=|c:&FieldTypeCandidate|(c.structural,c.score);
+    let best=candidates.iter().map(rank).max();
+    let winners=candidates.iter().copied().filter(|c|Some(rank(c))==best).collect::<Vec<_>>();
+    let mut result=FieldTypeSelection::default();
+    let protected=winners.len()==1&&winners[0].structural;
+    if !incomplete.is_empty()&&!protected{
+        result.unresolved.extend(candidates.iter().copied());
+        result.unresolved.extend(incomplete);
+    }else if winners.len()==1{
+        let winner=winners[0];
+        if winner.kind=="name"{result.name=Some(winner.span);}
+        // A product winner leaves the normal product evaluator in
+        // charge of identity, variant, quantity and ownership.
+    }else if winners.len()>1{
+        // No independent confidence threshold or first-candidate rule.
+        // Preserve all tied interpretations for existing review.
+        result.unresolved.extend(winners);
+    }
+    if let Some(log)=trace.as_mut(){
+        let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
+        for candidate in &candidates{
+            let selected=result.unresolved.is_empty()&&
+                winners.len()==1&&winners[0]==*candidate;
+            log.push(json!({"kind":candidate.kind,"startByte":base+candidate.span.0,
+                "endByte":base+candidate.span.1,"eligible":true,"priority":candidate.priority,
+                "normalizedScore":candidate.score,"weightProfile":profile.id,
+                "scoreRole":"competitive","decisionFamily":"informationType",
+                "selected":selected,"structuralBoundary":candidate.structural,
+                "unresolved":result.unresolved.iter().any(|c|c.kind==candidate.kind&&c.span==candidate.span)}));
+        }
+    }
+    result
+}
+#[cfg(test)]
+fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
+    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
+    evaluate_field_types(line,proposals,search,trace).name
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -2392,9 +2466,16 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 
         // A common-product label owns the field, not a recipient name.
         // Keep its competing name hypotheses in the shared document pool.
-        let name_span=if row.explicit_zone==Some(SourceZone::Common){None}
-            else if document.incomplete&&explicit_name.is_some(){explicit_name}
-            else{project_name(line.text,&row.names,&mut search,&mut trace)};
+        let field_selection=if row.explicit_zone==Some(SourceZone::Common){FieldTypeSelection::default()}
+            else if document.incomplete&&explicit_name.is_some(){
+                FieldTypeSelection{name:explicit_name,unresolved:Vec::new()}
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace)};
+        let name_span=field_selection.name;
+        for candidate in &field_selection.unresolved{
+            let (a,b)=candidate.span;
+            add_match(&mut deferred,line,a,b,candidate.kind,line.text[a..b].to_owned(),
+                "정보 유형 상충; 확인 필요");
+        }
         if let Some((begin,end))=name_span{
             let span=DocumentSpan::in_record(line,(begin,end));
             debug_assert!(document.contains_span("name",span));
@@ -2424,6 +2505,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // Never infer a product from an address's five-digit postal code.
         if address.is_some()&&!row.model_before_address{continue;}
         let Some(slice)=row.product_slices.get(&name_span)else{continue;};
+        // Do not turn a competing source into a product by treating an
+        // unconfirmed name as if no name hypothesis had been discovered.
+        if field_selection.unresolved.iter().any(|c|
+            c.span.0<slice.offset+slice.text.len()&&slice.offset<c.span.1){continue;}
         let trimmed=slice.text;
         if document.incomplete&&(!search.probes.contains_key(trimmed)
             ||!search.probes.contains_key(slice.matching)){
