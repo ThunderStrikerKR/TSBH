@@ -575,12 +575,27 @@ mod regressions {
             "Both phone numbers must survive analysis: {result}");
     }
     #[test]
-    fn a_negative_quantity_never_becomes_approved() {
-        let state=json!({"products":[],"aliases":[]});
-        let result=recognition::execute("analyze_order",json!({
-            "raw":"미확정 보면대 -1개","state":state
-        })).unwrap();
-        let first=&result["recipients"][0]["items"][0];
-        assert_eq!(first["quantityConfirmed"],false);
+    fn hyphen_separator_is_not_a_negative_quantity_or_model_suffix(){
+        let state=json!({"products":[
+            {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대",
+                "origin":"FACTORY","active":true,"variants":[{"id":"v709","color":"Black"}]},
+            {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대",
+                "origin":"FACTORY","active":true,"variants":[{"id":"v709-1","color":"Black"}]}
+        ],"aliases":[]});
+        for (line,sku,qty) in [
+            ("709 -1개","p709",1),("709 - 1개","p709",1),
+            ("709(블랙)-1개","p709",1),("709-1 3개","p709-1",3),
+        ]{
+            let raw=format!("{line}\n김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20");
+            let result=recognition::execute("analyze_order",json!({"raw":raw,"state":state})).unwrap();
+            let row=&result["recipients"][0];
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"{line}");
+            assert_eq!(items[0]["productId"],sku,"{line}");
+            assert_eq!(items[0]["quantity"],qty,"{line}");
+            assert_eq!(items[0]["quantityConfirmed"],true,"{line}");
+            assert!(result["candidates"].as_array().unwrap().iter().filter(|c|c["kind"]=="quantity")
+                .all(|c|c["value"].as_str().and_then(|v|v.parse::<i64>().ok()).is_some_and(|v|v>0)));
+        }
     }
 }

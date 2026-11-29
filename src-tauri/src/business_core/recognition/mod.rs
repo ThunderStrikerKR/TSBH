@@ -3732,15 +3732,22 @@ mod tests {
         }
     }
     #[test]
-    fn explicit_record_boundaries_do_not_require_optional_delivery_fields(){
-        let state=state();
+    fn names_only_are_source_candidates_not_automatic_shipments(){
         for raw in ["수취인: 김가상; 수취인: 이가상",
                     "수취인: 김가상 수취인: 이가상"]{
-            let out=analyze(raw,&state,None).unwrap();
-            let rows=out["recipients"].as_array().unwrap();
-            assert_eq!(rows.len(),2);
-            assert_eq!(rows[0]["name"],"김가상");
-            assert_eq!(rows[1]["name"],"이가상");
+            let out=analyze(raw,&state(),None).unwrap();
+            let candidates=out["candidates"].as_array().unwrap();
+            for name in ["김가상","이가상"]{
+                let candidate=candidates.iter().find(|c|c["kind"]=="name"&&c["text"]==name)
+                    .expect("preserve explicitly named source");
+                assert!(candidate["recipientId"].is_null());
+                assert!(out["unassigned"].as_array().unwrap().contains(&candidate["id"]));
+            }
+            // An empty edit placeholder is allowed, not an automatically
+            // constructed named shipment. C01 verifies document-level
+            // rejection and the existing manual-classification UI route.
+            assert!(out["recipients"].as_array().unwrap().iter().all(|r|
+                r["name"]==""&&r["items"].as_array().unwrap().is_empty()));
         }
     }
     #[test]
@@ -3760,13 +3767,19 @@ mod tests {
         assert_eq!(items[1]["quantity"],3);
     }
     #[test]
-    fn seventeen_explicit_records_are_not_discarded_by_partition_count(){
+    fn seventeen_explicit_name_candidates_survive_collection(){
         let state=state();
         let raw=(0..17).map(|i|format!("수취인: 가상수취인{i}")).collect::<Vec<_>>().join("; ");
-        let out=analyze(&raw,&state,None).unwrap();
-        let rows=out["recipients"].as_array().unwrap();
-        assert_eq!(rows.len(),17);
-        assert_eq!(rows[16]["name"],"가상수취인16");
+        let geometry=SourceGeometry::new(&raw);
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        assert!(!document.incomplete);
+        for i in 0..17{
+            let name=format!("가상수취인{i}");
+            assert!(document.occurrences.iter().any(|c|c.kind=="name"&&
+                c.span.text(&raw)==name),"missing candidate {i}");
+        }
+        // Candidate collection only; names alone do not make shipments.
     }
     #[test]
     fn a_competing_label_inside_memo_does_not_create_recipient(){
@@ -3912,7 +3925,7 @@ mod tests {
             &&e["directionEvidence"]=="repeated_document_direction"&&e["localEvidence"].is_null()));
     }
     #[test]
-    fn weak_local_product_block_does_not_reverse_document_direction(){
+    fn local_named_product_block_survives_missing_delivery_fields(){
         let raw=concat!(
             "709 2개\n수취인: 김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20\n\n",
             "수취인: 박가상\nGT-1 3개\n\n",
@@ -3920,8 +3933,15 @@ mod tests {
         let out=analyze_with_trace(raw,&state(),None,true).unwrap();
         let rows=out["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),3);
-        assert!(rows[1]["items"].as_array().unwrap().is_empty());
-        assert_eq!(rows[2]["items"][0]["quantity"],3);
+        for (name,sku,qty) in [("김가상","p709",2),("박가상","pgt",3)]{
+            let row=rows.iter().find(|r|r["name"]==name).expect("source recipient");
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["productId"],sku);
+            assert_eq!(items[0]["quantity"],qty);
+        }
+        let lee=rows.iter().find(|r|r["name"]=="이가상").unwrap();
+        assert!(lee["items"].as_array().unwrap().is_empty());
     }
     #[test]
     fn separate_recipients_and_utf16_spans() {
@@ -4034,7 +4054,11 @@ mod tests {
     }
     #[test]
     fn delivery_owner_compares_nonadjacent_and_edge_candidates(){
-        let raw="김가상\n이가상\n박가상\n서울시 가상로 1";
+        // Use independent written shipping blocks to exercise internal
+        // competition, not a names-only fragment as a valid order.
+        let raw=concat!("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개\n\n",
+            "수취인: 이가상\n경기도 성남시 분당구 불정로 6\nGT-1 2개\n\n",
+            "수취인: 박가상\n경기도 의정부시 시민로 100\n709 3개\n010-1234-5678");
         let geometry=SourceGeometry::new(raw);
         let make=|kind:&'static str,value:&str|{
             let start=raw.find(value).unwrap();
@@ -4043,29 +4067,31 @@ mod tests {
                 line:p.line,paragraph:p.paragraph,reason:"test",
                 recipient:None,item_id:None}
         };
-        let events=vec![make("name","김가상"),make("name","이가상"),
-            make("name","박가상"),make("address","서울시 가상로 1")];
-        let mut trace=Some(Vec::new());
-        let selected=recipient_owner_index(&[0,1,2],&events,3,&geometry,None,&[],
-            &mut trace,weights::BASELINE);
-        assert_eq!(selected,Some(2));
-        let entries=trace.unwrap();
-        assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
-        assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
-        // Same candidates also compete with an interior delivery event.
-        let raw="김가상\n서울시 가상로 1\n이가상\n박가상";
-        let geometry=SourceGeometry::new(raw);
-        let events=events.into_iter().map(|mut e|{
-            e.start=raw.find(&e.value).unwrap();e.end=e.start+e.value.len();
-            let p=features::position(&geometry,e.start);
-            e.line=p.line;e.paragraph=p.paragraph;e
-        }).collect::<Vec<_>>();
-        let mut trace=Some(Vec::new());
-        recipient_owner_index(&[0,1,2],&events,3,&geometry,None,&[],
-            &mut trace,weights::BASELINE);
-        let entries=trace.unwrap();
-        assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
-        assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
+        let events=vec![make("name","김가상"),make("address","서울특별시 마포구 월드컵로 20"),
+            make("name","이가상"),make("address","경기도 성남시 분당구 불정로 6"),
+            make("name","박가상"),make("address","경기도 의정부시 시민로 100"),
+            make("mobile","010-1234-5678")];
+        for target in [3,6]{
+            let mut trace=Some(Vec::new());
+            let _=recipient_owner_index(&[0,2,4],&events,target,&geometry,None,&[],
+                &mut trace,weights::BASELINE);
+            let entries=trace.unwrap();
+            assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
+            assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
+        }
+        // The old fragments are not valid orders. Retain their source
+        // address without asserting a winning owner or constructing an
+        // automatic shipment. Document-level manual routing is C01.
+        for raw in ["김가상\n이가상\n박가상\n서울시 가상로 1",
+                    "김가상\n서울시 가상로 1\n이가상\n박가상"]{
+            let out=analyze(raw,&state(),None).unwrap();
+            let candidates=out["candidates"].as_array().unwrap();
+            assert!(candidates.iter().any(|c|c["kind"]=="address"&&
+                c["text"]=="서울시 가상로 1"&&c["recipientId"].is_null()&&
+                out["unassigned"].as_array().unwrap().contains(&c["id"])));
+            assert!(out["recipients"].as_array().unwrap().iter().all(|r|
+                r["name"]==""&&r["address"]==""&&r["items"].as_array().unwrap().is_empty()));
+        }
     }
     #[test]
     fn address_chain_does_not_recount_direct_paragraph_or_repeat_cycle(){
@@ -4420,17 +4446,50 @@ mod tests {
     }
     #[test]
     fn recipient_anchor_deferral_preserves_explicit_and_incomplete_names(){
-        for (raw,names) in [
-            ("수취인: 김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n박가상",vec!["김가상","박가상"]),
-            ("김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678",vec!["김가상"]),
-            ("김가상\n010-1234-5678\n\n박가상\n서울특별시 마포구 월드컵로 20",vec!["김가상","박가상"]),
-            ("김가상\n\n박가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n709 1개",vec!["김가상","박가상"]),
-        ]{
-            let out=analyze(raw,&state(),None).unwrap();
-            let rows=out["recipients"].as_array().unwrap();
-            let actual=rows.iter().filter_map(|r|r["name"].as_str()).collect::<Vec<_>>();
-            assert_eq!(actual,names);
+        let raw="수취인: 김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n박가상";
+        let out=analyze(raw,&state(),None).unwrap();
+        // Explicit but incomplete source remains reviewable; it need
+        // not be promoted into a shipping row.
+        assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+            c["kind"]=="name"&&c["text"]=="김가상"));
+        let rows=out["recipients"].as_array().unwrap();
+        let park=rows.iter().find(|r|r["name"]=="박가상").expect("contiguous delivery block");
+        assert_eq!(park["mobile"],"010-1234-5678");
+        assert!(park["address"].as_str().unwrap().contains("월드컵로 20"));
+        for kim in rows.iter().filter(|r|r["name"]=="김가상"){
+            assert_eq!(kim["address"],"");
+            assert_eq!(kim["mobile"],"");
+            assert_eq!(kim["phone"],"");
         }
+        let raw="김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678";
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert!(rows[0]["address"].as_str().unwrap().contains("월드컵로 20"));
+        let raw="김가상\n010-1234-5678\n\n박가상\n서울특별시 마포구 월드컵로 20";
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert_eq!(rows[1]["name"],"박가상");
+        assert!(rows[1]["address"].as_str().unwrap().contains("월드컵로 20"));
+        let raw="김가상\n\n박가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n709 1개";
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["name"],"박가상");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert!(rows[0]["address"].as_str().unwrap().contains("월드컵로 20"));
+        let items=rows[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0]["productId"],"p709");
+        assert_eq!(items[0]["quantity"],1);
+        assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+            c["text"]=="김가상"&&c["recipientId"].is_null()&&
+            out["unassigned"].as_array().unwrap().contains(&c["id"])));
     }
     #[test]
     fn crlf_whitespace_block_boundary_keeps_phone_ownership() {
