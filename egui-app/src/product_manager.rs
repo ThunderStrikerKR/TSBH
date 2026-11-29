@@ -2590,19 +2590,20 @@ mod tests {
     }
     #[test]
     fn product_detail_reacts_to_actual_kakao_safe_modal_width(){
-        // Two sections share the same inset and keep the fixed image.
-        for width in [420.0,650.0,679.0]{
-            assert!(ProductManager::detail_columns(width).is_none());
-        }
+        // The breakpoint follows the approved shared section padding and gap.
         let inset=2.0*(theme::MODAL_SECTION_PADDING+
             theme::FRAME_STROKE_WIDTH);
-        for width in [680.0,893.0,946.0,1100.0]{
+        let gap=theme::MODAL_MASTER_WORKSPACE_GAP;
+        let minimum=theme::PRODUCT_DETAIL_IMAGE_SIZE+inset+gap+310.0;
+        for width in [420.0,650.0,minimum-1.0]{
+            assert!(ProductManager::detail_columns(width).is_none());
+        }
+        for width in [minimum,minimum+1.0,893.0,946.0,1100.0]{
             let (overview,image)=ProductManager::detail_columns(width).unwrap();
             assert_eq!(image,theme::PRODUCT_DETAIL_IMAGE_SIZE+inset);
             assert!(overview>=310.0);
-            let gap=theme::MODAL_MASTER_WORKSPACE_GAP;
-            assert!(overview+image+gap<=width+0.01,
-                "boxed columns overflow {width}pt");
+            assert!((overview+image+gap-width).abs()<0.01,
+                "boxed columns do not fit {width}pt");
         }
     }
     #[test]
@@ -3678,11 +3679,21 @@ mod tests {
         let table=source.split("let base=product_table_base_widths();")
             .nth(1).unwrap().split("let headings=[").next().unwrap();
         assert!(!table.contains("self.price_mode"));
-        let production=source.split("#[cfg(test)]").next().unwrap();
+        // Stop at the test module, not an earlier test-only import or helper.
+        let production=source.split_once("\n#[cfg(test)]\nmod tests {").unwrap().0;
         assert!(production.contains("self.excel.show_menu("));
         assert!(!production.contains("egui::Popup::"));
         let excel=include_str!("product_excel_ui.rs");
-        assert!(excel.contains("crate::overlay::show_menu(trigger,"));
+        let excel_menu=excel.split_once("    pub fn show_menu(").unwrap().1
+            .split_once("    fn can_apply(").unwrap().0;
+        assert!(excel_menu.contains("crate::popup::show_management_menu("));
+        assert!(excel_menu.contains("crate::popup::ManagementMenuRole::Workbook"));
+        assert!(!excel_menu.contains("egui::Popup::"));
+        assert!(!excel_menu.contains("crate::overlay::show_menu("));
+        let popup=include_str!("popup/mod.rs");
+        let shared_menu=popup.split_once("pub(crate) fn show_management_menu<R>(").unwrap().1
+            .split_once("fn modal_plain_body_region<R>(").unwrap().0;
+        assert!(shared_menu.contains("crate::overlay::show_menu(owner,align,"));
         assert!(!table.contains("PRODUCT_TABLE_EDIT_PRICE_WIDTH"));
     }
     #[test]
