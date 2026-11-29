@@ -1,6 +1,6 @@
 //! Shared, candidate-derived document features. No catalog search, final
 //! type selection, learned scores or recipient assignment happens here.
-use super::{DocumentCandidates,DocumentOccurrence,DocumentSpan,SourceGeometry,InterveningLines};
+use super::{DocumentCandidates,DocumentOccurrence,DocumentSpan,SourceGeometry,InterveningLines,Evidence};
 
 const NAME:u16=1;
 const CONTACT:u16=2;
@@ -205,6 +205,44 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
         Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
+    }
+    // Restrict the already collected roles to established type spans.
+    // This is an alternative view of the common features, not another
+    // parser or an ownership-dependent pattern. Only an observed full
+    // repeated layout with one name per cycle establishes this relation.
+    pub(super) fn resolved_repeat(&self,events:&[Evidence],anchors:&[usize],
+        excluded:&std::collections::HashSet<usize>)->(Option<bool>,Vec<Option<usize>>){
+        let mut owners=vec![None;events.len()];
+        if anchors.len()<2||anchors.iter().any(|&i|events[i].kind!="name"){
+            return (None,owners);
+        }
+        let anchor_indices=anchors.iter().copied().collect::<std::collections::HashSet<_>>();
+        let mut selected=events.iter().enumerate().filter_map(|(i,e)|{
+            if excluded.contains(&i)||e.kind=="name"&&!anchor_indices.contains(&i){return None;}
+            let roles=learning_role(e.kind);
+            (roles!=0).then_some((i,Token{roles,span:DocumentSpan{start:e.start,end:e.end},
+                paragraph:e.paragraph}))
+        }).collect::<Vec<_>>();
+        selected.sort_by_key(|(_,t)|(t.span.start,t.span.end));
+        let tokens=selected.iter().map(|(_,t)|*t).collect::<Vec<_>>();
+        let grouped=group_delivery_roles(&tokens,self.occurrences);
+        let Some(p)=period(&grouped)else{return (None,owners);};
+        let layout=&grouped[..p];
+        if layout.iter().filter(|t|t.roles==NAME).count()!=1{return (None,owners);}
+        let direction=observed_delivery_order(layout,PRODUCT).map(|name_first|!name_first);
+        let mut cycle_owners=vec![None;grouped.len().div_ceil(p)];
+        let cycle=|at:usize|grouped.partition_point(|t|t.span.start<=at)
+            .checked_sub(1).filter(|&i|at<grouped[i].span.end).map(|i|i/p);
+        for (i,&a) in anchors.iter().enumerate(){
+            if let Some(c)=cycle(events[a].start){
+                if cycle_owners[c].is_some(){return (None,owners);}
+                cycle_owners[c]=Some(i);
+            }
+        }
+        for (i,token) in selected{
+            if let Some(c)=cycle(token.span.start){owners[i]=cycle_owners[c];}
+        }
+        (direction,owners)
     }
     /// The full and partial orders are views of the same slots; gaps and
     /// competing same-start roles stay visible, never resolved by this module.

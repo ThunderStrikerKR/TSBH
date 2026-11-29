@@ -1938,8 +1938,8 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
 // observation per recipient, regardless of its number of items.
 fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[ProductHit],
     local:&[Option<(usize,&'static str)>],
-    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)
-    ->(Option<bool>,&'static str){
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
+    resolved_direction:Option<bool>)->(Option<bool>,&'static str){
     let mut directions=vec![0u8;anchors.len()];
     for (hit,owner) in hits.iter().zip(local){
         if let Some((idx,_))=*owner{
@@ -1953,6 +1953,7 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
     if leading>=2&&leading>trailing{return (Some(true),"repeated_document_direction");}
     if trailing>=2&&trailing>leading{return (Some(false),"repeated_document_direction");}
     if leading>0&&trailing>0{return (None,"conflicting_document_direction");}
+    if let Some(direction)=resolved_direction{return (Some(direction),"resolved_repeated_document_direction");}
     let observed=shared.and_then(|f|f.delivery_order("product",profile.direction).1).map(|name_first|!name_first);
     (observed,if observed.is_some(){"observed_document_direction"}else{"unobserved_document_direction"})
 }
@@ -1962,6 +1963,7 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
 // even if a document convention points in the opposite direction.
 fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:Option<bool>,
     local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
+    resolved_cycle_owner:Option<usize>,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->Option<usize>{
     if anchors.len()<2{return Some(0);}
@@ -1971,21 +1973,25 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
             return Some(owner);
         }
     }
-    let candidates=anchors.iter().map(|&a|{
+    let candidates=anchors.iter().enumerate().map(|(idx,&a)|{
         let anchor=&events[a];
         let r=features.map_or_else(||features::relation(geometry,offset,anchor.start),
             |f|f.between(offset,anchor.start));
         let direct=delivery_relation_evidence(profile,&r,
             features.and_then(|f|f.shared_cycle_identity(offset,anchor.start)));
+        // The narrowed repeat and raw-candidate repeat describe the same
+        // structural fact. Do not count both or favor two conflicting cycles.
+        let in_cycle=resolved_cycle_owner.map_or(direct.cycle.is_some(),|owner|owner==idx);
         let preferred=leading.is_some_and(|l|l==(anchor.start>offset));
-        let score=direct.score(profile)+profile.observed_direction(preferred);
-        (r,direct,preferred,score)
+        let score=profile.relation_score(direct.distance,direct.paragraph,in_cycle)
+            +profile.observed_direction(preferred);
+        (r,in_cycle,preferred,score)
     }).collect::<Vec<_>>();
     let best=candidates.iter().map(|c|c.3).max();
     let recommended=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         (Some(c.3)==best).then_some(i)));
     let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
-        c.1.cycle.is_some().then_some(i)));
+        c.1.then_some(i)));
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
     let patterned=leading.and_then(|l|if l{(boundary<anchors.len()).then_some(boundary)}
         else{boundary.checked_sub(1)});
@@ -2780,25 +2786,33 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Freeze local evidence before product projection mutates source spans.
     let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
         &rows)).collect::<Vec<_>>();
+    // Linked quantities are not separate pattern slots. Common products
+    // are not individual recipient records. The remaining resolved roles
+    // restrict the shared feature view without re-reading raw text.
+    let pattern_excluded=product_hits.iter().flat_map(|hit|hit.quantities.iter().copied()
+        .chain(hit.common.then_some(hit.evidence))).collect::<HashSet<_>>();
+    let (resolved_direction,resolved_cycle_owners)=shared_features.as_ref().map_or_else(
+        ||(None,vec![None;events.len()]),|f|f.resolved_repeat(&events,&anchors,&pattern_excluded));
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
-        &product_hits,&local_owners,shared_features.as_ref(),profile);
+        &product_hits,&local_owners,shared_features.as_ref(),profile,resolved_direction);
     // Detached quantity ownership uses the same observed source
     // relationships as item ownership, not the nearest preceding name.
     // Compute once before projection; never multiply a document total.
     let product_lines=product_hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
     let quantity_leading=shared_features.as_ref().and_then(|f|
         f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
-    let detached_owners=events.iter().map(|e|{
+    let detached_owners=events.iter().enumerate().map(|(i,e)|{
         if e.kind!="quantity"||product_lines.contains(&e.line)||manual_document{return None;}
         let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
             (events[a].paragraph==e.paragraph).then_some(i)))
             .map(|i|(i,"unambiguous_named_product_block"));
         product_owner_index(&anchors,&events,e.start,quantity_leading,local,
-            "observed_quantity_direction",&geometry,shared_features.as_ref(),&mut None,profile)
+            "observed_quantity_direction",resolved_cycle_owners[i],&geometry,shared_features.as_ref(),&mut None,profile)
     }).collect::<Vec<_>>();
     for (hit,local_owner) in product_hits.iter().zip(local_owners) {
         let owner=product_owner_index(&anchors,&events,events[hit.evidence].start,
-            document_leading,local_owner,direction_evidence,&geometry,shared_features.as_ref(),&mut trace,profile);
+            document_leading,local_owner,direction_evidence,resolved_cycle_owners[hit.evidence],
+            &geometry,shared_features.as_ref(),&mut trace,profile);
         let attach_to: Vec<usize> = if hit.common {
             (0..recipients.len()).filter(|idx| recipients[*idx]["items"]
                 .as_array().map_or(true,|xs|xs.is_empty())).collect()
