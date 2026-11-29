@@ -127,3 +127,14 @@ jobs:
           if ($code -ne 0) { exit $code }
           $results = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
           if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 3 })) { throw 'Expected at least three private storage regression tests.' }
+
+      - name: Verify actual synthetic backup and restore regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib backup_service::tests:: 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          $results = [regex]::Matches($output, 'test result: ok\. (\d+) passed; 0 failed; 0 ignored')
+          if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 9 })) { throw 'Expected at least nine passing backup/restore tests; no ignored tests.' }
