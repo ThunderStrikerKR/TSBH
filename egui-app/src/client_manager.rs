@@ -902,8 +902,8 @@ mod client_async_kpi_tests{
             ["3".to_owned(),"0".to_owned(),"5".to_owned(),"1".to_owned()]
         );
         let source=include_str!("client_manager.rs");
-        let page=source.split("pub fn show_page(").nth(1).unwrap()
-            .split("let mut rows=").next().unwrap();
+        let page=source.split_once("pub fn show_page(").unwrap().1
+            .split_once("fn accept_tag_text(").unwrap().0;
         assert!(page.contains(
             "client_tier_kpi_values(self.state.is_object(),tier_counts)"
         ));
