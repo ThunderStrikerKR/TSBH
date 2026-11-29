@@ -12,9 +12,6 @@ concurrency:
   cancel-in-progress: true
 jobs:
   history:
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -25,6 +22,7 @@ jobs:
       GOPRIVATE: ''
       GOWORK: 'off'
       AUDIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      AUDIT_PR: ${{ github.event.pull_request.number || '' }}
       GIT_TERMINAL_PROMPT: '0'
     steps:
       - name: Install pinned scanner through Go checksum database
@@ -72,8 +70,13 @@ jobs:
           # Public repository; no checkout, credentials, hooks or project code execution.
           git -C "$repo" -c core.hooksPath=/dev/null fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
           if ! git -C "$repo" cat-file -e "$AUDIT_SHA^{commit}"; then
-            git -C "$repo" fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$AUDIT_SHA"
+            if [[ "$AUDIT_PR" =~ ^[0-9]+$ ]]; then
+              git -C "$repo" fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$AUDIT_PR/head"
+            else
+              git -C "$repo" fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$AUDIT_SHA"
+            fi
           fi
+          git -C "$repo" cat-file -e "$AUDIT_SHA^{commit}"
           git -C "$repo" update-ref refs/audit/selected "$AUDIT_SHA"
           test "$(git -C "$repo" rev-parse --is-shallow-repository)" = false
           test -z "$(git -C "$repo" config --get extensions.partialClone || true)"

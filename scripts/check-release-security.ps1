@@ -80,8 +80,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Locked auditor or OCR dependency audit failed." }
     & (Join-Path $PSScriptRoot "test-ocr-release-trust.ps1")
     # Existing backup/restore regression tests create synthetic temporary DBs.
-    $backupOutput = & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") --lib backup_service::operational_backup_tests:: 2>&1 | Out-String
-    $backupExit = $LASTEXITCODE
+    # Windows PowerShell 5.1 treats redirected native stderr as error records.
+    # Cargo writes normal progress to stderr; the native exit code and test
+    # result remain mandatory, without mistaking progress for a failed command.
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $backupOutput = & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") --lib backup_service::operational_backup_tests:: 2>&1 | Out-String
+        $backupExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
     Write-Host $backupOutput
     if ($backupExit -ne 0) { throw "Synthetic database backup and restore tests failed." }
     $backupResults = [regex]::Matches($backupOutput, 'test result: ok\. (\d+) passed; 0 failed; 0 ignored')

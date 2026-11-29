@@ -1,12 +1,21 @@
 # v0.8.0 release security gate (round 170)
 
-Status: BLOCKED / code only. This branch is not merged to main. No operating database, actual OCR runtime, release ZIP or user data was accessed in this review.
+Status: BLOCKED. This branch is not merged to main. Current status below supersedes historical entries retained for traceability. No operating database, actual OCR runtime, release ZIP or user data was accessed in this review.
+
+## Current status (round 177)
+
+- Verified CI baseline: `ac808be`, five successful jobs including 31 distinct Windows scoped regressions, no known Python findings. Earlier `e20a0ed` eight jobs passed. These are not release build or operational acceptance evidence.
+- SEC-01/03/05: CI scope verified; SEC-02 local gate execution remains open. SEC-04/08: configuration prepared; repository settings and branch protection still inaccessible. SEC-06: scoped code and synthetic checks, operational ACLs and retention/runtime review outstanding. SEC-07: no injection found in inspected paths, not a complete proof. SEC-09: Release guard and debug redirect code present, direct Release/HTTP behavior not tested.
+- SEC-10–15: approved OCR, isolated real backup restore, Windows release acceptance, latest main integration, incident response and final approval remain open.
+- A01–04: candidate resolution workflows manual-only; regular dependency CI now on main/security pushes and PRs to main, using the default PR merge checkout, no write permissions or deployment secrets. Gitleaks scans fork PR heads without executing PR code. Portable acceptance uses the existing verifier and independent approval of an existing artifact, not automatic runtime generation or cache trust. No new scanner layers.
+- A05: reuse unchanged approved runtime/manifest; fix native stderr capture for Windows PowerShell. Actual gate execution remains open. A06: no new XLSX limits; validate existing normal workload tests, including 5,000-row aggregate, and retain real-file compatibility as an acceptance check. A07: this current-state section supersedes historical notes; OCR README updated.
+- A08: do not merge yet. Latest main integration and all overlapping source/lock changes must be reviewed separately. No source engine change in A01–07. New CI execution pending.
 
 ## Preconditions on a trusted Windows x64 build computer
 
 - Use an isolated checkout of this branch. Fetch the complete history and all relevant refs; a shallow or partial history does not establish a complete Gitleaks scan. Keep scan output local and redacted. If a leak is found, revoke/rotate the credential and handle any history cleanup separately; never automatically rewrite main.
-- Install trusted, independently verified versions of Git, Rust/MSVC, Gitleaks, cargo-audit and pip-audit. The gate checks the tools are present; their own installation provenance is an operator responsibility.
-- Generate real lockfiles with `cargo generate-lockfile --manifest-path egui-app/Cargo.toml` and `cargo generate-lockfile --manifest-path crates/bando-data-access/Cargo.toml`; review and commit both on this branch. Do not substitute the Tauri lockfile. Release is blocked until both are tracked and the checkout is clean.
+- Install trusted, independently verified Git, Rust/MSVC, Gitleaks, cargo-audit and x64 CPython 3.11 (py.exe). The pip-audit runner installs its committed hash-locked environment. Tool installation provenance remains an operator responsibility.
+- Use the already tracked egui and shared data-access Cargo.lock files with --locked. Do not regenerate them for ordinary releases or substitute the Tauri lockfile. Review changes only when dependencies change; a clean checkout is required.
 - Prepare the OCR inputs on an isolated build machine. Acquire Python embed x64 ZIP, pinned pip.pyz, pinned wheelhouse (all transitive wheels), the exact hash-locked requirements and Korean detection/recognition models from reviewed sources. Verify provenance and hashes independently before approving the input manifest. No hash is supplied here without evidence.
 - The offline preparation script accepts BANDO_OCR_INPUT_DIR, BANDO_OCR_INPUT_MANIFEST and BANDO_OCR_INPUT_SHA256. Input root contains python-embed.zip, pip.pyz, requirements.lock, wheels/, models/. Each non-comment lock line must be name==version followed by one or more --hash=sha256:<64 hex> entries on the same line. No remote URLs, unconstrained dependencies or automatic network downloads.
 - A prepared OCR candidate is not automatically trusted. Review it, verify the exact full file inventory, and approve the output manifest independently, before running its Python. Do not generate approval automatically during packaging. Keep private approval inputs outside the tree, in a trusted directory not writable by untrusted users. Store the manifest as JSON with schemaVersion=1 and files=[{path:"runtime/example",sha256:"<64 hex>"}]; paths use forward slashes. The example is illustrative, not a valid approval. Obtain the manifest SHA256 independently through a trusted channel. Reject unexpected, missing or modified files, private data patterns and reparse points. The strict file policy may need a narrowly reviewed exception for legitimate package files; do not bypass it.
@@ -16,7 +25,7 @@ Status: BLOCKED / code only. This branch is not merged to main. No operating dat
 
 The gate executes synthetic backup/restore regressions using the existing bando-data-access backup_service tests. Those tests do not establish that a real operating backup can be restored. Before deployment, close the current app, back up production data including the separate preview/learning DB and SQLite sidecars as appropriate (prefer the app's verified SQLite backup for the live DB), retain the previous EXE, verify a restore on an isolated copy, and document the outcome without publishing any private files. Do not restore into the live DB as a test. Verify the version, OCR, reception, settings, Excel, factory reply, and settlement on a Windows test system using synthetic data. Deliver the ZIP SHA256 independently. Do not treat a package hash as code signing.
 
-## Seven required items
+## Historical initial seven required items (superseded by current status)
 
 1. OCR input integrity: offline verified input gate added; independently sourced inputs and approval still missing.
 2. OCR cache trust: exact inventory checks before copying, after staging, and after extracting the ZIP; synthetic tests added but not executed in the chat environment.
@@ -28,7 +37,7 @@ The gate executes synthetic backup/restore regressions using the existing bando-
 
 Release decision: BLOCKED until evidence is collected. Do not merge or publish on the basis of code changes alone.
 
-## Read-only dependency audit CI
+## Historical initial read-only dependency audit CI
 
 The security-dependency-audit workflow runs on this branch's pushes and its same-repository PR to main. It audits both committed Cargo locks independently after locked Windows-target fetch. OCR Python audit requires the committed, reviewed security/ocr/requirements.lock and never installs the OCR packages. A missing inventory, invalid lock, scanner failure or reported vulnerability fails the relevant job. The workflow does not publish releases, write to the repository or access production data. Scanner direct versions are pinned; pip-audit's own transitive installer dependencies are not yet hash-locked. Actual approved OCR runtime metadata audit and independent integrity approval remain mandatory at release time. No CI success is asserted until execution evidence is retrieved.
 

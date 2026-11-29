@@ -1,9 +1,11 @@
 # BANDO HUB v0.8.0 Windows 배포
 
-> 보안 개선 브랜치: [필수 보안 게이트](security-v0.8.0-release-gate.md)를 우선 적용한다. 기존 자동 OCR 다운로드는 비활성화되었으며 독립적으로 승인된 OCR 패키지, 잠금 파일 및 보안 검사 결과 없이는 배포할 수 없다. 아래의 기존 자동 준비 설명보다 보안 게이트를 우선한다.
+> [필수 보안 게이트](security-v0.8.0-release-gate.md)를 적용한다. 승인된 OCR 런타임과 승인 목록·SHA256은 구성 파일이 변경되지 않는 동안 재사용한다. 매 배포마다 새 OCR 런타임이나 새 승인 목록을 생성하지 않는다. 자동 OCR 다운로드 및 미승인 캐시 사용은 금지한다.
 
 ## 빌드 컴퓨터
-Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하다. 저장소 최신 main을 받은 뒤 루트의 PACKAGE_WINDOWS_EGUI.cmd를 실행한다. 최초 OCR 패키지 준비나 Cargo 의존성 다운로드에는 인터넷이 필요할 수 있다. 기존 OCR 번들을 재사용할 수 있으며 압축 해제본의 OCR 실추론 검증이 실패하면 새 ZIP을 공개하지 않는다.
+Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하다. 저장소 최신 main을 받은 뒤 루트의 PACKAGE_WINDOWS_EGUI.cmd를 실행한다. Cargo 의존성 및 보안 검사에는 인터넷이 필요하다. OCR 최초 준비 또는 변경 시에만 승인된 오프라인 입력으로 후보를 생성한다. 동일한 승인 런타임을 재사용하며 압축 해제본의 OCR 실추론 검증이 실패하면 새 ZIP을 공개하지 않는다.
+
+기존 수동 GitHub Actions portable acceptance는 별도 승인 자료가 준비된 경우에만 실행한다. 같은 저장소의 기존 `approved-ocr-runtime` 아티팩트에는 `ocr/`와 `approval.json`을 포함하며, 승인 목록 SHA256은 별도로 확보하여 실행 입력에 제공한다. 공개 저장소에 올려도 되는 구성 요소만 허용한다. 아티팩트가 없으면 실제 OCR 검증은 미완료로 남으며 임의 캐시나 다운로드로 대체하지 않는다. 이 문서 변경은 승인 아티팩트가 이미 존재한다는 뜻이 아니다.
 
 ## 결과
 release/BANDO-HUB-v0.8.0-windows-x64.zip

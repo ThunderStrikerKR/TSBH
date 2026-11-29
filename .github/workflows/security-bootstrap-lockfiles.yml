@@ -1,19 +1,5 @@
 name: Security branch Cargo lock bootstrap
 on:
-  push:
-    branches: [security/v0.8.0-pre-release]
-    paths:
-      - '.github/workflows/security-bootstrap-lockfiles.yml'
-      - 'egui-app/Cargo.toml'
-      - 'crates/bando-data-access/Cargo.toml'
-      - 'src-tauri/Cargo.toml'
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/security-bootstrap-lockfiles.yml'
-      - 'egui-app/Cargo.toml'
-      - 'crates/bando-data-access/Cargo.toml'
-      - 'src-tauri/Cargo.toml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,11 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   resolve:
-    if: >-
-      github.ref == 'refs/heads/security/v0.8.0-pre-release' ||
-      (github.event_name == 'pull_request' &&
-      github.head_ref == 'security/v0.8.0-pre-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

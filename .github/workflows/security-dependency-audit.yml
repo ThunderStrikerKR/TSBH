@@ -1,7 +1,7 @@
 name: Native dependency security audit
 on:
   push:
-    branches: [security/v0.8.0-pre-release]
+    branches: [main, security/v0.8.0-pre-release]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -12,11 +12,6 @@ concurrency:
   cancel-in-progress: true
 jobs:
   rust:
-    if: >-
-      github.ref == 'refs/heads/security/v0.8.0-pre-release' ||
-      (github.event_name == 'pull_request' &&
-      github.head_ref == 'security/v0.8.0-pre-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
@@ -27,7 +22,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Require tracked lockfile and validate resolved graph
         env:
           CRATE_DIR: ${{ matrix.crate }}
@@ -51,18 +45,12 @@ jobs:
           cargo audit --version
           cargo audit --file "$GITHUB_WORKSPACE/$CRATE_DIR/Cargo.lock"
   python:
-    if: >-
-      github.ref == 'refs/heads/security/v0.8.0-pre-release' ||
-      (github.event_name == 'pull_request' &&
-      github.head_ref == 'security/v0.8.0-pre-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.11'
@@ -81,18 +69,12 @@ jobs:
           python -I scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
 
   xlsx-resource:
-    if: >-
-      github.ref == 'refs/heads/security/v0.8.0-pre-release' ||
-      (github.event_name == 'pull_request' &&
-      github.head_ref == 'security/v0.8.0-pre-release' &&
-      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.11'

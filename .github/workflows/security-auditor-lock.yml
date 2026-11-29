@@ -1,10 +1,5 @@
 name: pip-audit installer lock candidate
 on:
-  push:
-    branches: [security/v0.8.0-pre-release]
-    paths:
-      - '.github/workflows/security-auditor-lock.yml'
-      - 'scripts/resolve-auditor-lock.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +8,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   resolve:
-    if: github.ref == 'refs/heads/security/v0.8.0-pre-release'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release'
     strategy:
       fail-fast: false
       matrix:
