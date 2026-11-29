@@ -20,6 +20,42 @@ const BACKUP_KEEP_DAYS: i64 = 30;
 
 pub fn backup_dir(base: &Path) -> PathBuf { base.join("backups") }
 
+fn plain_entry(path: &Path, directory: bool) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("백업 경로의 연결 지점은 허용되지 않습니다.".into());
+        }
+    }
+    if meta.file_type().is_symlink() || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+        return Err("백업 경로의 파일 형식 오류".into());
+    }
+    Ok(())
+}
+
+fn checked_backup_dir(base: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let expected = backup_dir(&base.canonicalize().map_err(err)?);
+    match fs::symlink_metadata(&expected) {
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+            match fs::create_dir(&expected) {
+                Ok(()) => {},
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+                Err(e) => return Err(err(e)),
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    }
+    plain_entry(&expected, true)?;
+    if expected.canonicalize().map_err(err)? != expected {
+        return Err("백업 폴더 경로가 변경되었습니다.".into());
+    }
+    Ok(Some(expected))
+}
+
 fn filename(kind: &str, date: NaiveDate) -> Result<String, String> {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?;
     Ok(format!("{kind}-{}-{}-{}.sqlite",
@@ -41,6 +77,7 @@ fn validate_database(conn: &Connection) -> Result<(), String> {
 }
 
 pub fn read_backup(path: &Path) -> Result<Connection, String> {
+    plain_entry(path, false)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(err)?;
     validate_database(&conn)?;
@@ -49,8 +86,7 @@ pub fn read_backup(path: &Path) -> Result<Connection, String> {
 
 fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     -> Result<PathBuf, String> {
-    let dir = backup_dir(base);
-    fs::create_dir_all(&dir).map_err(err)?;
+    let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     let path = dir.join(filename(kind, date)?);
     if path.exists() { return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()); }
     // VACUUM INTO is consistent with active WAL and never copies a partial
@@ -72,10 +108,9 @@ pub fn manual_backup(conn: &Connection, base: &Path) -> Result<String, String> {
 }
 
 pub fn list_backups(base: &Path) -> Result<Vec<String>, String> {
-    let dir = backup_dir(base);
-    if !dir.exists() { return Ok(vec![]); }
+    let Some(dir) = checked_backup_dir(base, false)? else { return Ok(vec![]); };
     let mut names = fs::read_dir(dir).map_err(err)?.filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite") && e.path().is_file())
+        .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite") && plain_entry(&e.path(), false).is_ok())
         .map(|entry| entry.path().to_string_lossy().into_owned()).collect::<Vec<_>>();
     names.sort();
     names.reverse();
@@ -117,12 +152,16 @@ fn day_has_automatic(dir: &Path, date: NaiveDate) -> Result<bool, String> {
 /// Never delete unknown, manual, monthly, pre-restore, or legacy backup names.
 /// A missing/invalid date also means preservation, not deletion.
 pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
-    if !dir.exists() { return Ok(()); }
+    match fs::symlink_metadata(dir) {
+        Ok(_) => plain_entry(dir, true)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(e)),
+    }
     let oldest = date - CalendarDuration::days(BACKUP_KEEP_DAYS - 1);
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let path = entry.path();
-        if !path.is_file() || path.extension().is_none_or(|v| v != "sqlite") { continue; }
+        if plain_entry(&path, false).is_err() || path.extension().is_none_or(|v| v != "sqlite") { continue; }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name_date(&name, "auto-").is_some_and(|saved| saved < oldest) {
             fs::remove_file(path).map_err(err)?;
@@ -138,8 +177,7 @@ pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
 pub fn automatic_backup_if_needed(
     conn: &Connection, base: &Path, today: NaiveDate
 ) -> Result<Option<String>, String> {
-    let dir = backup_dir(base);
-    fs::create_dir_all(&dir).map_err(err)?;
+    let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     if day_has_automatic(&dir, today)? {
         prune_automatic(&dir, today)?;
         return Ok(None);
@@ -160,7 +198,8 @@ fn copy_entire_db(source: &Connection, target: &mut Connection) -> Result<(), St
 
 fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
     -> Result<String, String> {
-    let allowed = fs::canonicalize(backup_dir(base)).map_err(err)?;
+    let allowed = checked_backup_dir(base, false)?.ok_or("백업 폴더 누락")?;
+    plain_entry(Path::new(filename), false)?;
     let selected = fs::canonicalize(filename).map_err(err)?;
     if selected.parent() != Some(allowed.as_path()) ||
         selected.extension().is_none_or(|ext| ext != "sqlite") ||
@@ -430,6 +469,27 @@ mod operational_backup_tests {
             assert_eq!(auxiliary(&conn),before_aux);
         }
         assert_eq!(list_backups(&temp.0).unwrap().len(),count);
+        // A substituted archive directory must never be used for writes.
+        let dir=backup_dir(&temp.0);
+        let moved=temp.0.join("saved-backups");
+        fs::rename(&dir,&moved).unwrap();
+        fs::write(&dir,b"not a directory").unwrap();
+        assert!(manual_backup(&conn,&temp.0).is_err());
+        assert!(list_backups(&temp.0).is_err());
+        assert!(automatic_backup_if_needed(&conn,&temp.0,Local::now().date_naive()).is_err());
+        assert_eq!(fs::read(&dir).unwrap(),b"not a directory");
+        #[cfg(unix)] {
+            fs::remove_file(&dir).unwrap();
+            std::os::unix::fs::symlink(&moved,&dir).unwrap();
+            assert!(manual_backup(&conn,&temp.0).is_err());
+            assert!(list_backups(&temp.0).is_err());
+            assert!(restore_backup(&mut conn,&temp.0,&saved).is_err());
+            assert!(prune_automatic(&dir,Local::now().date_naive()).is_err());
+            fs::remove_file(&dir).unwrap();
+        }
+        assert_eq!(get_snapshot(&conn).unwrap(),before);
+        assert_eq!(auxiliary(&conn),before_aux);
+        assert_eq!(fs::read_dir(&moved).unwrap().count(),count);
     }
 
     #[test]

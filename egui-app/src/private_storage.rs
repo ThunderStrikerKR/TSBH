@@ -94,7 +94,7 @@ pub(crate) fn private_directory(path:&Path)->Result<PathBuf,String>{
     restrict(&expected,true)?;
     Ok(expected)
 }
-fn protect_file(path:&Path)->Result<(),String>{
+pub(crate) fn protect_file(path:&Path)->Result<(),String>{
     check_entry(path,false)?;
     restrict(path,false)
 }

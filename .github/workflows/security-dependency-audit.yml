@@ -137,6 +137,16 @@ jobs:
           $results = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
           if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 3 })) { throw 'Expected at least three private storage regression tests.' }
 
+      - name: Verify internal factory reply archive protection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml factory_reply_inbox::tests::original_archive_is_content_addressed_and_never_overwrites_mismatch 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          if ($output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Factory archive regression did not execute.' }
+
       - name: Parse Windows release security gate without executing it
         shell: pwsh
         run: |
