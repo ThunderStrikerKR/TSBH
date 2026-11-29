@@ -246,6 +246,25 @@ fn archive_product(state: &Value, id: &str, at: &str) -> Result<Value, String> {
         .filter(|alias| field(alias, "productId") != id)
         .cloned().collect::<Vec<_>>();
     next["aliases"] = json!(aliases);
+    // Membership changes and the archive marker commit in the same transaction.
+    // Never select a replacement representative or dissolve a model group
+    // without the user's explicit choice.
+    if let Some(groups)=next.get_mut("settings").and_then(|settings|settings.get_mut("colorGuidanceGroups")).and_then(Value::as_object_mut){
+        for group in groups.values_mut(){
+            let is_representative=field(group,"representativeProductId")==id;
+            let members=items(group,"productIds");
+            if !is_representative&&!members.iter().any(|member|member.as_str()==Some(id)){continue;}
+            let name=field(group,"name");
+            if is_representative{
+                return Err(format!("모델군 '{}'의 대표모델입니다. 다른 대표모델을 지정하거나 모델군을 삭제한 후 상품을 삭제하세요.",name));
+            }
+            let remaining=members.iter().filter(|member|member.as_str()!=Some(id)).cloned().collect::<Vec<_>>();
+            if remaining.len()<2{
+                return Err(format!("모델군 '{}'에는 상품을 2개 이상 등록해야 합니다. 모델군을 정리한 후 상품을 삭제하세요.",name));
+            }
+            group["productIds"]=json!(remaining);
+        }
+    }
     Ok(json!({"state":next}))
 }
 
@@ -411,6 +430,31 @@ mod tests {
         assert_eq!(client_result["state"]["clients"][0]["deletedAt"],
             "2026-11-14T00:00:00+09:00");
         assert_eq!(client_result["state"]["orders"][0]["id"],"old-order");
+    }
+    #[test]
+    fn archive_product_detaches_model_group_without_rewriting_history(){
+        let mut s=state();
+        s["products"]=json!([
+            {"id":"p1","name":"One","variants":[{"id":"v1","source":"MANUAL"}]},
+            {"id":"p2","name":"Two","variants":[{"id":"v2","source":"MANUAL"}]},
+            {"id":"p3","name":"Three","variants":[{"id":"v3","source":"MANUAL"}]}
+        ]);
+        s["settings"]["colorGuidanceGroups"]=json!({
+            "g":{"name":"Family","productIds":["p1","p2","p3"],"representativeProductId":"p1"}
+        });
+        let archive=|state:&serde_json::Value,id:&str|execute("archive_product",json!({
+            "state":state,"productId":id,"at":"2026-11-30"
+        }));
+        let next=archive(&s,"p3").unwrap()["state"].clone();
+        assert_eq!(next["settings"]["colorGuidanceGroups"]["g"]["productIds"],json!(["p1","p2"]));
+        assert_eq!(next["settings"]["colorGuidanceGroups"]["g"]["representativeProductId"],"p1");
+        assert_eq!(next["products"][2]["deletedAt"],"2026-11-30");
+        assert_eq!(next["products"][2]["id"],"p3");
+        assert_eq!(next["orders"],s["orders"]);
+        assert!(super::validate_model_groups(&next).is_ok());
+        assert!(archive(&s,"p1").unwrap_err().contains("대표모델"));
+        assert!(archive(&next,"p2").unwrap_err().contains("2개 이상"));
+        assert_eq!(s["settings"]["colorGuidanceGroups"]["g"]["productIds"],json!(["p1","p2","p3"]));
     }
     #[test]
     fn invalid_archive_target_is_rejected_without_any_replacements() {

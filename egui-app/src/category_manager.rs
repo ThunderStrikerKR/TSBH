@@ -6,6 +6,7 @@ use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use crate::{category_dropdown,category_tree,theme,typography};
+use crate::catalog_query_bridge::registered_product;
 use eframe::egui::{self,Align,Context,Layout,Rect,Sense,Ui,Vec2};
 use serde_json::{json,Value};
 use std::collections::{HashMap,HashSet};
@@ -74,11 +75,11 @@ fn folder_confirmation(cats:&[Category],catalog:&Value,request:category_tree::Fo
     Some(FolderConfirmation{scope:bando_data_access::management_scope_token(catalog,"categories"),
         name:source.name.clone(),before_path:path_text(cats,&source.id),
         after_path:format!("{} > {}",path_text(cats,&target.id),source.name),
-        folders,products:index.total(&source.id),target_products:index.products(&target.id).len(),
+        folders,products:index.total(&source.id),target_products:direct_placement_count(cats,catalog,&target.id),
         new_product_category:String::new(),request})
 }
 fn direct_placement_count(cats:&[Category],catalog:&Value,id:&str)->usize{
-    CategoryMapIndex::new(cats,catalog,"").products(id).len()
+    CategoryMapIndex::build(cats,catalog,"",true).products(id).len()
 }
 fn valid_product_category_name(cats:&[Category],target:&str,moving_name:&str,name:&str)->bool{
     let name=name.trim();
@@ -239,9 +240,16 @@ fn under(cats:&[Category],id:&str,ancestor:&str)->bool{
 fn children<'a>(cats:&'a[Category],id:&str)->Vec<&'a Category>{
     cats.iter().filter(|c|c.parent==id).collect()
 }
-fn direct_count(catalog:&Value,id:&str)->usize{
+// Structural changes must still account for every non-archived stored link,
+// including demo records. The registered count is only the management view.
+fn direct_link_count(catalog:&Value,id:&str)->usize{
     items(catalog,"products").iter()
         .filter(|p|field(p,"deletedAt").is_empty()&&field(p,"supersededBy").is_empty())
+        .filter(|p|items(p,"categories").iter().any(|cat|cat.as_str()==Some(id)))
+        .count()
+}
+fn direct_count(catalog:&Value,id:&str)->usize{
+    items(catalog,"products").iter().filter(|p|registered_product(p))
         .filter(|p|items(p,"categories").iter().any(|cat|cat.as_str()==Some(id)))
         .count()
 }
@@ -259,6 +267,11 @@ struct CategoryMapIndex {
 }
 impl CategoryMapIndex {
     fn new(cats:&[Category],catalog:&Value,query:&str)->Self{
+        Self::build(cats,catalog,query,false)
+    }
+    // Structural placement checks use all non-archived links; visible
+    // registered counts use the shared catalog membership predicate.
+    fn build(cats:&[Category],catalog:&Value,query:&str,structural:bool)->Self{
         let mut children:HashMap<String,Vec<usize>>=HashMap::new();
         let mut by_id:HashMap<&str,usize>=HashMap::new();
         for (index,item) in cats.iter().enumerate(){
@@ -269,13 +282,13 @@ impl CategoryMapIndex {
         let mut totals=HashMap::new();
         let mut products:HashMap<String,Vec<(String,String)>>=HashMap::new();
         // A product contributes at most once to any ancestor even when it
-        // belongs to multiple nested categories. Deleted or superseded
-        // products remain excluded exactly as in the original total_count().
+        // belongs to multiple nested categories. The management view
+        // follows the same registration rule as product and freight management.
         let mut counted=HashSet::new();
         let mut walked=HashSet::new();
         for product in items(catalog,"products").iter().filter(|p|
-            field(p,"deletedAt").is_empty() &&
-            field(p,"supersededBy").is_empty()
+            if structural{field(p,"deletedAt").is_empty()&&field(p,"supersededBy").is_empty()}
+            else{registered_product(p)}
         ){
             counted.clear();
             let mut assigned=HashSet::new();
@@ -436,7 +449,7 @@ impl CategoryManager {
         let Some(current)=self.current(cats)else{return};
         if op!=Operation::Add && is_root(&current.id){return}
         if op==Operation::Delete &&
-            (direct_count(catalog,&current.id)>0||!children(cats,&current.id).is_empty()){
+            (direct_link_count(catalog,&current.id)>0||!children(cats,&current.id).is_empty()){
             self.error=Some("연결 상품이나 하위 분류가 있는 경우 먼저 소속을 정리하세요.".into());
             return;
         }
@@ -1088,7 +1101,7 @@ impl CategoryManager {
                         let can_delete=self.current(&cats).is_some_and(|cur|{
                             !is_root(&cur.id)
                                 &&children(&cats,&cur.id).is_empty()
-                                &&direct_count(catalog,&cur.id)==0
+                                &&direct_link_count(catalog,&cur.id)==0
                         });
                         let can_save=self.current(&cats).is_some()
                             &&self.rename_dirty(&cats);
@@ -1399,7 +1412,9 @@ mod modal_layout_contract_tests{
             {"id":"p3","categories":["d"]},
             {"id":"p4","categories":["c"],"deletedAt":"2026-01-01"},
             {"id":"p5","categories":["d"],"supersededBy":"p6"},
-            {"id":"p6","categories":["missing"]}
+            {"id":"p6","categories":["missing"]},
+            {"id":"demo","categories":["c"],"catalog":"DEMO"},
+            {"id":"demo-option","categories":["d"],"variants":[{"source":"DEMO"}]}
         ]});
         let index=CategoryMapIndex::new(&cats,&catalog,"");
         for (id,expected) in [
@@ -1414,6 +1429,9 @@ mod modal_layout_contract_tests{
         assert_eq!(index.products("c"),&[("p1".to_owned(),"p1".to_owned()),("p2".to_owned(),"p2".to_owned())]);
         assert_eq!(index.products("d"),&[("p3".to_owned(),"p3".to_owned())]);
         assert!(index.shows("d"));
+        assert_eq!(direct_count(&catalog,"c"),2);
+        assert_eq!(direct_link_count(&catalog,"c"),3);
+        assert_eq!(direct_placement_count(&cats,&catalog,"d"),2);
     }
     #[test]
     fn category_map_query_preserves_ancestor_and_descendant_visibility(){

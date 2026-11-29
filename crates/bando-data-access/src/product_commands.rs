@@ -602,6 +602,37 @@ mod drag_write_replay_tests{
         }})
     }
     #[test]
+    fn archive_product_detaches_model_group_atomically_in_sqlite(){
+        let mut conn=fixture();
+        let raw:String=conn.query_row("SELECT payload FROM app_state WHERE id=1",[],|row|row.get(0)).unwrap();
+        let mut root:Value=serde_json::from_str(&raw).unwrap();
+        root["settings"]["colorGuidanceGroups"]=json!({
+            "g":{"name":"Family","productIds":["p1","p2","p3"],"representativeProductId":"p1"}
+        });
+        conn.execute("UPDATE app_state SET payload=?1 WHERE id=1",[root.to_string()]).unwrap();
+        let mut product:Value=serde_json::from_str(&conn.query_row("SELECT payload FROM core_products WHERE id='p2'",[],|row|row.get::<_,String>(0)).unwrap()).unwrap();
+        product["id"]=json!("p3");product["code"]=json!("p3");product["name"]=json!("p3");
+        let mut price:Value=serde_json::from_str(&conn.query_row("SELECT payload FROM core_product_prices WHERE product_id='p2'",[],|row|row.get::<_,String>(0)).unwrap()).unwrap();
+        price["id"]=json!("p3-v");
+        conn.execute("INSERT INTO core_products VALUES ('p3',2,'p3','p3',?1)",[product.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_product_prices VALUES ('p3','p3-v','Black',1000,1500,2000,?1)",[price.to_string()]).unwrap();
+        let before=crate::read_v2_snapshot(&conn).unwrap();
+        let request=|state:&Value,id:&str|json!({"expectedRevision":state["revision"],"action":"archive_product","data":{
+            "productId":id,"expectedEntity":state["products"].as_array().unwrap().iter().find(|p|p["id"]==id).unwrap()
+        }});
+        assert!(patch_product_v2(&mut conn,&request(&before,"p1")).is_err());
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),before);
+        let saved=patch_product_v2(&mut conn,&request(&before,"p3")).unwrap();
+        let persisted=crate::read_v2_snapshot(&conn).unwrap();
+        assert_eq!(persisted,saved);
+        assert_eq!(persisted["settings"]["colorGuidanceGroups"]["g"]["productIds"],json!(["p1","p2"]));
+        let archived=persisted["products"].as_array().unwrap().iter().find(|p|p["id"]=="p3").unwrap();
+        assert!(archived["deletedAt"].as_str().is_some());
+        assert_eq!(archived["variants"],before["products"][2]["variants"]);
+        assert!(patch_product_v2(&mut conn,&request(&persisted,"p2")).is_err());
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),persisted);
+    }
+    #[test]
     fn product_drag_batch_replay_and_duplicate_member_do_not_write_twice(){
         let mut conn=fixture();
         let before=crate::read_v2_snapshot(&conn).unwrap();

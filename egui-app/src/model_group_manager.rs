@@ -14,6 +14,11 @@ use std::time::Duration;
 static NEXT_ID:AtomicU64=AtomicU64::new(0);
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v.get(k).and_then(Value::as_str).unwrap_or("")}
 fn items(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}
+fn registered_member_count(group:&Value,products:&HashMap<&str,&Value>)->usize{
+    items(&group["productIds"]).iter().filter_map(Value::as_str)
+        .filter(|id|products.get(id).is_some_and(|p|catalog_query_bridge::registered_product(p)))
+        .collect::<HashSet<_>>().len()
+}
 fn original_groups(catalog:&Value)->Value{
     catalog["settings"].get("colorGuidanceGroups")
         .cloned().unwrap_or(Value::Null)
@@ -241,14 +246,17 @@ impl ModelGroupManager {
                                 crate::table::paint_management_interactive_row_background(row.painter(),rect,i,true);
                             }
                             let rep=products.get(text(g,"representativeProductId"))
-                                .map(|p|text(p,"name")).unwrap_or(if text(g,"representativeColor").is_empty(){
-                                    "미지정"}else{"재지정 필요"});
+                                .filter(|p|catalog_query_bridge::registered_product(p))
+                                .map(|p|text(p,"name")).unwrap_or(if text(g,"representativeColor").is_empty()
+                                    &&text(g,"representativeProductId").is_empty(){"미지정"}else{"재지정 필요"});
+                            let registered_count=registered_member_count(g,&products);
+                            let needs_cleanup=registered_count!=items(&g["productIds"]).len();
                             crate::table::registry_cell(row,cells[0],text(g,"name"),Role::Text,false,(id,0));
                             crate::table::registry_cell(row,cells[1],rep,Role::ProductName,false,(id,1));
-                            crate::table::registry_cell(row,cells[2],&items(&g["productIds"]).len().to_string(),Role::Quantity,true,(id,2));
+                            crate::table::registry_cell(row,cells[2],&registered_count.to_string(),Role::Quantity,true,(id,2));
                             #[cfg(test)]
                             crate::ui_test_support::record("catalog data row",rect);
-                            crate::table::registry_cell(row,cells[3],"",Role::Text,false,(id,3));
+                            crate::table::registry_cell(row,cells[3],if needs_cleanup{"연결 정리 필요"}else{""},Role::Text,false,(id,3));
                             if response.clicked()&&!busy&&!self.editor_open{self.request_exit(Exit::Select(id.clone()));}
                         });
                     if visible.is_empty(){
@@ -326,7 +334,10 @@ impl ModelGroupManager {
                         let ids=items(&g["productIds"]).iter().filter_map(Value::as_str).collect::<Vec<_>>();
                         body.horizontal(|heading|{
                             heading.label(typography::subsection_heading("등록 상품"));
-                            heading.label(typography::caption(&format!("{}개",ids.len())));
+                            let registered_count=registered_member_count(&g,&products);
+                            let stale_count=ids.len().saturating_sub(registered_count);
+                            heading.label(typography::caption(&if stale_count==0{format!("{}개",registered_count)}
+                                else{format!("{}개 · 연결 정리 필요 {}개",registered_count,stale_count)}));
                             let guidance=(!text(&g,"representativeColor").is_empty()&&text(&g,"representativeProductId").is_empty())
                                 .then(||format!("이전 대표색상: {} · 대표모델 재지정 필요",text(&g,"representativeColor")));
                             let width=heading.available_width();
@@ -339,10 +350,11 @@ impl ModelGroupManager {
                             body_height,ids.len(),|_|false,|row,cells,i,_|{
                                 let id=ids[i];
                                 let p=products.get(id).copied();
+                                let registered=p.is_some_and(catalog_query_bridge::registered_product);
                                 let rep=text(&g,"representativeProductId")==id;
                                 crate::table::registry_cell(row,cells[0],p.map(|p|text(p,"name")).unwrap_or("확인할 상품"),Role::ProductName,false,(id,0));
-                                crate::table::registry_cell(row,cells[1],p.map(|p|text(p,"subtitle")).unwrap_or(""),Role::Description,false,(id,1));
-                                crate::table::registry_cell(row,cells[2],if rep{"대표모델"}else{"—"},Role::Status,true,(id,2));
+                                crate::table::registry_cell(row,cells[1],if registered{p.map(|p|text(p,"subtitle")).unwrap_or("")}else{"등록 제외"},Role::Description,false,(id,1));
+                                crate::table::registry_cell(row,cells[2],if !registered{"정리 필요"}else if rep{"대표모델"}else{"—"},Role::Status,true,(id,2));
                                 crate::table::registry_actions(row,cells[3],|actions|{
                                     if crate::button::action(actions,"제외",theme::ButtonRole::Standard,writable&&!busy).clicked(){
                                         let values=items(&self.draft[&self.selected]["productIds"]).iter()
@@ -355,7 +367,7 @@ impl ModelGroupManager {
                                         self.status.clear();
                                     }
                                     if crate::button::action_with_min_width(actions,"대표 지정",theme::ButtonRole::Standard,
-                                        !rep&&writable&&!busy&&p.is_some(),100.0).clicked(){
+                                        !rep&&writable&&!busy&&registered&&self.eligible.contains(id),100.0).clicked(){
                                         self.draft[&self.selected]["representativeProductId"]=json!(id);
                                         self.groups_cache.invalidate();
                                         if let Some(group)=self.draft.get_mut(&self.selected).and_then(Value::as_object_mut){
@@ -469,6 +481,20 @@ impl ModelGroupManager {
 mod responsiveness_tests{
     use super::*;
     use eframe::egui;
+    #[test]
+    fn archived_model_members_are_not_registered_but_remain_available_for_cleanup(){
+        let catalog=json!({"products":[
+            {"id":"p1","active":true},
+            {"id":"p2","deletedAt":"2026-11-30"},
+            {"id":"p3","catalog":"DEMO"},
+            {"id":"p4","active":false}
+        ]});
+        let products:HashMap<&str,&Value>=items(&catalog["products"]).iter().map(|p|(text(p,"id"),p)).collect();
+        let group=json!({"productIds":["p1","p2","p3","p4","missing"],"representativeProductId":"p2"});
+        assert_eq!(registered_member_count(&group,&products),2);
+        assert_eq!(items(&group["productIds"]).len(),5);
+        assert!(!catalog_query_bridge::registered_product(products["p2"]));
+    }
     #[test]
     fn actual_model_group_editor_keeps_rects_during_permission_and_feedback_changes(){
         use crate::ui_test_support::{test_context,assert_popup_transition_geometry,PopupGeometryGateway};
