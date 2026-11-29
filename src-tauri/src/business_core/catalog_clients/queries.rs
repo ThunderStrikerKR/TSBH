@@ -16,6 +16,13 @@ fn active(p:&Value)->bool{
     field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty()
 }
 pub(crate) use bando_data_access::registered_product;
+// Recommendation eligibility is narrower than catalog membership or explicit
+// product identification. Legacy empty/SELLING/판매 표시 values are shown
+// as 판매중 by the existing sale-status contract.
+fn recommendable_product(p:&Value)->bool{
+    registered_product(p) && p.get("active")!=Some(&Value::Bool(false)) &&
+    matches!(field(p,"saleStatus"),""|"판매중"|"SELLING"|"판매 표시")
+}
 fn no_whitespace(text:&str)->String {
     text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
@@ -157,14 +164,9 @@ fn natural_cmp(a:&str,b:&str)->Ordering{
 }
 fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
     let Some(family)=family_kind(raw)else{return vec![]};
-    let candidates=items(state,"products").iter()
-        .filter(|p|active(p)&&search_key(&format!("{} {} {}",field(p,"category"),
+    let mut pool=items(state,"products").iter()
+        .filter(|p|recommendable_product(p)&&search_key(&format!("{} {} {}",field(p,"category"),
             field(p,"name"),field(p,"subtitle"))).contains(family))
-        .collect::<Vec<_>>();
-    let non_demo=candidates.iter().any(|p|
-        !items(p,"variants").iter().any(|v|field(v,"source")=="DEMO"));
-    let mut pool=candidates.into_iter().filter(|p|
-        !non_demo||!items(p,"variants").iter().any(|v|field(v,"source")=="DEMO"))
         .collect::<Vec<_>>();
     let mut history=HashMap::<String,u64>::new();
     let requested=model_expression(raw);
@@ -244,7 +246,8 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
             items(p,"variants").iter().all(|v|field(v,"source")!="DEMO"))else{return Value::Null};
         let _=p;
     }
-    let Some(product)=items(state,"products").iter().find(|p|field(p,"id")==rep)else{return Value::Null};
+    let Some(product)=items(state,"products").iter().find(|p|
+        field(p,"id")==rep && recommendable_product(p))else{return Value::Null};
     json!({"groupId":group_id,"productId":rep,"productName":field(product,"name")})
 }
 fn valid_official(link:&str)->Option<(String,String)>{
@@ -371,6 +374,38 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn recommendations_only_include_selling_registered_products(){
+        let mut state=json!({"products":[
+            {"id":"selling","name":"BD 709 / 보면대","active":true,"saleStatus":"판매중","variants":[{"id":"v1","source":"OFFICIAL"}]},
+            {"id":"sold-out","name":"BD 709 / 보면대","active":true,"saleStatus":"품절","variants":[{"id":"v2","source":"OFFICIAL"}]},
+            {"id":"preparing","name":"BD 709 / 보면대","active":true,"saleStatus":"판매준비중","variants":[{"id":"v3","source":"OFFICIAL"}]},
+            {"id":"stopped","name":"BD 709 / 보면대","active":true,"saleStatus":"판매중지","variants":[{"id":"v4","source":"OFFICIAL"}]},
+            {"id":"inactive","name":"BD 709 / 보면대","active":false,"saleStatus":"판매중"},
+            {"id":"archived","name":"BD 709 / 보면대","saleStatus":"판매중","deletedAt":"old"},
+            {"id":"superseded","name":"BD 709 / 보면대","saleStatus":"판매중","supersededBy":"selling"},
+            {"id":"demo","name":"BD 709 / 보면대","saleStatus":"판매중","catalog":"DEMO"},
+            {"id":"demo-variant","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"source":"DEMO"}]}
+        ],"settings":{"colorGuidanceGroups":{"g":{"productIds":["selling","sold-out"],"representativeProductId":"sold-out"}}}});
+        assert_eq!(representative_products(&state,"보면대",""),vec!["selling"]);
+        assert_eq!(resolution_suggestions::candidates(&state,"BD 709 보면대",""),vec!["selling"]);
+        let ids=[json!("selling"),json!("sold-out")];
+        assert!(suggest_group(&state,&ids).is_null());
+        state["settings"]["colorGuidanceGroups"]["g"]["representativeProductId"]=json!("selling");
+        assert_eq!(suggest_group(&state,&ids)["productId"],"selling");
+        let management=execute("management_products",&json!({"state":state})).unwrap();
+        assert_eq!(management,json!(["selling","sold-out","preparing","stopped","inactive"]));
+        for status in ["","SELLING","판매 표시","판매중"] {
+            assert!(recommendable_product(&json!({"active":true,"saleStatus":status})));
+        }
+        for status in ["품절","판매준비중","등록 대기","판매중지","unknown"] {
+            assert!(!recommendable_product(&json!({"active":true,"saleStatus":status})));
+        }
+        state["products"][0]["saleStatus"]=json!("품절");
+        assert!(representative_products(&state,"보면대","").is_empty());
+        assert!(resolution_suggestions::candidates(&state,"BD 709 보면대","").is_empty());
+        assert!(suggest_group(&state,&ids).is_null());
+    }
     #[test]
     fn customers_are_filtered_without_touching_historical_orders(){
         let state=json!({"clients":[{"id":"a","name":"반도 악기","address":"서울"},

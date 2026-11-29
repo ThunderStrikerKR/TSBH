@@ -4,7 +4,7 @@
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap,HashSet};
-use super::{active,field,items,natural_cmp};
+use super::{recommendable_product,field,items,natural_cmp};
 
 fn no_space(text:&str)->String {
     text.to_lowercase().chars().filter(|c|!c.is_whitespace()).collect()
@@ -183,9 +183,7 @@ pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
     let history=selected_history(state,raw,client);
     let hint=color_hint(raw);
     let mut scored=Vec::new();
-    for p in items(state,"products").iter().filter(|p|
-        active(p) && field(p,"catalog")!="DEMO" &&
-        !items(p,"variants").iter().any(|v|field(v,"source")=="DEMO")) {
+    for p in items(state,"products").iter().filter(|p|recommendable_product(p)) {
         let code=code_points(&input,p);
         let (semantic,matched)=semantic_points(&cues,p);
         let previous=history.get(field(p,"id")).copied().unwrap_or(0);
