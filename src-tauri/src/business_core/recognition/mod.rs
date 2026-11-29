@@ -1812,6 +1812,24 @@ impl OwnerAssessment{
         if self.constrained{self.selected.or(self.recommended)==Some(owner)}
         else{owner<self.scores.len()}
     }
+    // Compare already evaluated edges, without a new score or margin.
+    fn prefers(&self,owner:usize,alternative:usize)->bool{
+        self.selected==Some(owner)&&
+            (if self.constrained{!self.eligible(alternative)}
+             else{self.scores.get(owner).zip(self.scores.get(alternative))
+                .is_some_and(|(a,b)|a>b)})
+    }
+}
+// A recipient has one destination; nested/identical address values
+// can describe the same destination. Reuse this constraint when
+// comparing alternative ownership compositions.
+fn incompatible_destinations(a:&Evidence,b:&Evidence)->bool{
+    if a.kind!="address"||b.kind!="address"||
+        a.reason=="들여쓰기된 상세주소 연속 행"||b.reason=="들여쓰기된 상세주소 연속 행"||
+        address_format(&a.value)=="UNKNOWN"||address_format(&b.value)=="UNKNOWN"{return false;}
+    let a=a.value.trim();
+    let b=b.value.trim();
+    a!=b&&!a.contains(b)&&!b.contains(a)
 }
 // All delivery candidates use the same scoring formula at every position.
 // Ranking is not confirmation: ties, incomplete evidence and explicit
@@ -1984,7 +2002,11 @@ fn assess_recipient_owner(
         }
         log.push(entry);
     }
-    let mut separating=[paragraph_owner,cycle_owner,pattern_owner].into_iter()
+    // A direction inferred from this document is evidence for ranking
+    // a field, not an independent observation of distinct recipients.
+    // Only an independently separated block or cycle can distinguish
+    // record existence without comparing the other assigned relations.
+    let mut separating=[paragraph_owner,cycle_owner].into_iter()
         .flatten().collect::<Vec<_>>();
     separating.sort_unstable();
     separating.dedup();
@@ -2814,11 +2836,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
     let conflict=addresses.iter().map(|indexes|indexes.iter().enumerate().any(|(at,&i)|
-        indexes[at+1..].iter().any(|&j|{
-            let a=events[i].value.trim();
-            let b=events[j].value.trim();
-            a!=b&&!a.contains(b)&&!b.contains(a)
-        }))).collect::<Vec<_>>();
+        indexes[at+1..].iter().any(|&j|
+            incompatible_destinations(&events[i],&events[j])))).collect::<Vec<_>>();
     // Check the combined recipient composition before a local winner
     // can establish a record. The existing two contact slots can
     // represent two distinct values, regardless of their lexical type.
@@ -2939,6 +2958,18 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 .collect::<Vec<_>>();
             rivals.sort_unstable();
             rivals.dedup();
+            // An alternative must preserve all compatible independent
+            // links, not merely explain this source in isolation. If the
+            // rival already has a distinct destination and both original
+            // edges strictly prefer their own owners, moving this source
+            // there either loses an established edge or makes both edges
+            // worse in a swap. The combined assignment distinguishes the
+            // records. Reuse the existing one-destination constraint.
+            rivals.retain(|&other|{
+                !decision.prefers(owner,other)||!linked[other].iter().any(|&j|
+                    incompatible_destinations(&events[source],&events[j])&&
+                    delivery_assessments[j].prefers(other,owner))
+            });
             if !rivals.is_empty(){blocked.push((source,owner,rivals));}
         }
     }
