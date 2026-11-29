@@ -708,18 +708,24 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
                 }
                 let decision=search.decision(probe);
                 if search.signal(probe,&decision){
-                    // A full independently discovered model/alias is
-                    // stronger type evidence than a lexical name hint.
-                    // A category or substring alone is not a verified
-                    // field boundary. Compare it as a competing hint.
-                    let exact=search.probes.get(probe).is_some_and(|p|{
+                    // A complete written product identity or a semantic
+                    // identity independently validated by the existing
+                    // catalog evaluator is stronger type evidence than
+                    // a lexical name hint. A category or substring
+                    // alone is not a verified field interpretation.
+                    let complete_identity=search.probes.get(probe).is_some_and(|p|{
                         let mut found=false;
                         model::visit_occurrences(&p.hypotheses,|kind,_,_,(a,b)|{
                             if matches!(kind,"registered"|"alias")&&a==0&&b==probe.len(){found=true;}
                         });
                         found
                     });
-                    candidates.push(offer("product",span,if exact{2}else{1},false));
+                    let validated_semantic=decision["match"]["kind"]=="SEMANTIC_NAME"
+                        &&decision["productId"].as_str().is_some()
+                        &&decision["evidence"]["start"].as_u64().zip(decision["evidence"]["end"].as_u64())
+                            .is_some_and(|(a,b)|a<b&&b<=probe.len() as u64);
+                    candidates.push(offer("product",span,
+                        if complete_identity||validated_semantic{2}else{1},false));
                 }
             }
         }
