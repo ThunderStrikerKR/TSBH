@@ -701,6 +701,74 @@ fn issue_card(
 mod tests {
     use super::*;
     #[test]
+    fn recommendation_button_dispatches_exact_ids_and_reducer_rechecks_sale(){
+        struct Fixture(Value);
+        impl BandoGateway for Fixture{
+            fn load_catalog(&self)->Result<Value,String>{Ok(self.0.clone())}
+            fn load_business_state(&self)->Result<Value,String>{Ok(self.0.clone())}
+            fn load_working_source(&self)->Result<crate::preview_store::WorkingSource,String>{Err("unused".into())}
+            fn save_working_source(&self,_:&crate::preview_store::WorkingSource)->Result<u64,String>{Err("unused".into())}
+            fn execute(&self,op:ReadOperation,payload:Value)->Result<Value,String>{
+                crate::gateway::LocalGateway.execute(op,payload)
+            }
+        }
+        let product=json!({"id":"p","name":"BD 709 / 보면대","saleStatus":"판매중",
+            "origin":"FACTORY","variants":[{"id":"v","color":"Black","wholesale":30000}]});
+        let state=json!({"products":[product,{"id":"out","name":"BD 708 / 보면대",
+            "saleStatus":"품절","variants":[{"id":"v2"}]}],
+            "clients":[{"id":"c","tier":"wholesale"}]});
+        let fixture=Fixture(state.clone());
+        let item=json!({"id":"i","name":"보면대","raw":"보면대 3개","quantity":3,
+            "quantityConfirmed":true,"sources":[{"field":"product","text":"보면대","start":0,"end":3}],
+            "match":{"kind":"CATEGORY","productIds":[]}});
+        let order=json!({"id":"o","raw":"보면대 3개","clientId":"c",
+            "recipients":[{"id":"r","items":[item]}]});
+        let mut issues=vec![json!({"kind":"MODEL_CHOICE","severity":"ACTION","recipientId":"r","itemId":"i"})];
+        attach_product_recommendations(&fixture,&order,&mut issues);
+        assert_eq!(issues[0]["productRecommendations"].as_array().unwrap().len(),1);
+        let analysis=ReceptionAnalysis{
+            recognition:order.clone(),reference:Vec::new(),client_match:json!({}),
+            client_candidates:Vec::new(),matched_client_name:None,chosen_client_name:None,
+            directory_count:0,linked_spans:Vec::new()
+        };
+        let ctx=crate::ui_test_support::test_context();
+        let mut selected=None;
+        let mut paint=|events:Vec<egui::Event>|ctx.run(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(650.0,400.0))),
+            events,..Default::default()
+        },|ctx|{egui::CentralPanel::default().show(ctx,|ui|{
+            issue_card(ui,&issues[0],&analysis,true,&mut selected);
+        });});
+        let output=paint(vec![]);
+        let rects=crate::ui_test_support::painted_text_rects(&output,"추천: BD 709 / 보면대 (Black)");
+        assert_eq!(rects.len(),1);
+        let pos=rects[0].0.center();
+        let pointer=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+            pressed,modifiers:egui::Modifiers::NONE};
+        let _=paint(vec![egui::Event::PointerMoved(pos),pointer(true)]);
+        let _=paint(vec![pointer(false)]);
+        drop(paint);
+        let Some(Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id})=selected else{
+            panic!("recommendation button must emit its exact selection");
+        };
+        assert_eq!((&*recipient_id,&*item_id,&*product_id,&*variant_id),("r","i","p","v"));
+        let chosen=state["products"][0].clone();
+        let mut payload=json!({"action":"set_manual_product","order":order,
+            "model":{"rows":order["recipients"],"blocks":[],"assignments":{}},
+            "state":state,"cell":{"recipientId":recipient_id,"itemId":item_id,"field":"product"},
+            "value":chosen["name"],"product":chosen,"recommendedProduct":true,
+            "preserveExistingQuantity":true,"assignmentOrder":[]});
+        let applied=fixture.execute(ReadOperation::ManualClassification,payload.clone()).unwrap();
+        let item=&applied["model"]["rows"][0]["items"][0];
+        assert_eq!(item["productId"],product_id);
+        assert_eq!(item["variantId"],variant_id);
+        assert_eq!(item["quantity"],3);
+        assert_eq!(item["raw"],"보면대 3개");
+        assert_eq!(item["quantityConfirmed"],true);
+        payload["state"]["products"][0]["saleStatus"]=json!("품절");
+        assert!(fixture.execute(ReadOperation::ManualClassification,payload).is_err());
+    }
+    #[test]
     fn review_quantity_and_model_actions_share_one_row_below_guidance(){
         let analysis=ReceptionAnalysis{
             recognition:json!({"recipients":[{"id":"r","name":"검증 수취인",

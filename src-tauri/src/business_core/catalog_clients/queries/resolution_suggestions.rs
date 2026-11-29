@@ -178,13 +178,17 @@ fn product_color(product:&Value)->String{
     String::new()
 }
 pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
+    candidates_filtered(state,raw,client,|_|true)
+}
+pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
+    selectable:impl Fn(&Value)->bool)->Vec<String>{
     let input=input_codes(raw);
     let cues=cue_set(raw);
     let history=selected_history(state,raw,client);
     let hint=color_hint(raw);
     let sold=SaleOrderCounts::current(state,client);
     let mut scored=Vec::new();
-    for p in items(state,"products").iter().filter(|p|recommendable_product(p)) {
+    for p in items(state,"products").iter().filter(|p|recommendable_product(p)&&selectable(p)) {
         let code=code_points(&input,p);
         let (semantic,matched)=semantic_points(&cues,p);
         let previous=history.get(field(p,"id")).copied().unwrap_or(0);

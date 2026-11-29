@@ -159,9 +159,13 @@ fn natural_cmp(a:&str,b:&str)->Ordering{
     left.len().cmp(&right.len())
 }
 fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
+    representative_products_filtered(state,raw,client,|_|true)
+}
+fn representative_products_filtered(state:&Value,raw:&str,client:&str,
+    selectable:impl Fn(&Value)->bool)->Vec<String>{
     let Some(family)=family_kind(raw)else{return vec![]};
     let mut pool=items(state,"products").iter()
-        .filter(|p|recommendable_product(p)&&search_key(&format!("{} {} {}",field(p,"category"),
+        .filter(|p|recommendable_product(p)&&selectable(p)&&search_key(&format!("{} {} {}",field(p,"category"),
             field(p,"name"),field(p,"subtitle"))).contains(family))
         .collect::<Vec<_>>();
     let mut history=HashMap::<String,u64>::new();
@@ -242,8 +246,13 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
     let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
         && resolution_suggestions::input_codes(raw).is_empty()
         && resolution_suggestions::cue_set(raw).len()==1 && family_kind(raw).is_some();
-    let ids=if broad {representative_products(state,raw,client)}
-        else {resolution_suggestions::candidates(state,raw,client)};
+    // Exclude non-selectable records before ranking/capping, not after.
+    let selectable=|p:&Value|{
+        let variants=items(p,"variants");
+        variants.len()==1 && p["requiresOption"]!=true && !field(&variants[0],"id").is_empty()
+    };
+    let ids=if broad {representative_products_filtered(state,raw,client,selectable)}
+        else {resolution_suggestions::candidates_filtered(state,raw,client,selectable)};
     json!(ids.iter().filter_map(|id|{
         let p=items(state,"products").iter().find(|p|
             field(p,"id")==id && recommendable_product(p))?;
@@ -382,6 +391,9 @@ mod tests{
     #[test]
     fn review_recommendations_are_sale_eligible_and_selectable(){
         let state=json!({"products":[
+            {"id":"option1","name":"BD 701 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o1"}]},
+            {"id":"option2","name":"BD 702 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o2"}]},
+            {"id":"option3","name":"BD 703 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o3"}]},
             {"id":"selling","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v1","color":"Black"}]},
             {"id":"out","name":"BD 708 / 보면대","saleStatus":"품절","variants":[{"id":"v2"}]},
             {"id":"option","name":"BD 707 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"v3"}]}
