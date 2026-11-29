@@ -231,6 +231,8 @@ pub struct WorkingReception {
     /// Kept even if the original source is later replaced or the manual
     /// model is invalidated; the append-only audit table is authoritative.
     pub edit_history: Vec<Value>,
+    /// Approved image identity, committed in the same isolated source CAS.
+    pub folder_image_key: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -393,6 +395,7 @@ impl PreviewStore {
                 ON reception_edit_audit(order_id,recorded_at,id);"
         ).map_err(|e|format!("수취인/품목 수정 감사 테이블 준비 실패: {e}"))?;
         ensure_reception_audit_context(&conn)?;
+        ensure_folder_image_receipts(&conn)?;
         // Non-destructive migration of corpus rows already collected by
         // earlier 65th-session builds; NEVER drop original/corrected text.
         let mut stmt=conn.prepare("PRAGMA table_info(ocr_feedback)")
@@ -557,6 +560,7 @@ impl PreviewStore {
                 working_version: row.get("workingVersion").and_then(Value::as_u64),
                 working_synced: row.get("workingSynced").and_then(Value::as_bool).unwrap_or(false),
                 manual_model: row.get("manualModel").filter(|v|!v.is_null()).cloned(),
+                folder_image_key:row.get("folderImageKey").and_then(Value::as_str).map(str::to_owned),
                 edit_history: row.get("editHistory").and_then(Value::as_array)
                     .cloned().unwrap_or_default(),
             });
@@ -573,7 +577,7 @@ impl PreviewStore {
                 chat_handle: None, chat_title: None,
                 client_id: None, client_selection: None, pricing_preview: None,
                 working_version: None, working_synced: false, manual_model: None,
-                edit_history: Vec::new(),
+                folder_image_key:None,edit_history: Vec::new(),
             });
         }
         let active_id = if !active.is_empty() {
@@ -584,6 +588,14 @@ impl PreviewStore {
         let result = WorkingSource { raw, order_type, revision, active_id, drafts };
         validate_source(&result)?;
         Ok(result)
+    }
+
+    /// This receipt is independent of the inbox file and survives draft removal.
+    #[cfg(any(windows,test))]
+    pub(crate) fn folder_image_accepted(&self,key:&str)->Result<bool,String>{
+        let conn=self.open_connection()?;
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1)",[key],|row|row.get(0))
+            .map_err(|e|e.to_string())
     }
 
     /// Atomically persist the complete unconfirmed reception workspace.
@@ -612,6 +624,7 @@ impl PreviewStore {
             "workingSynced": item.working_synced,
             "manualModel": item.manual_model,
             "editHistory": item.edit_history,
+            "folderImageKey": item.folder_image_key,
         })).collect());
         let encoded = payload.to_string();
         let mut conn = self.open_connection()?;
@@ -632,6 +645,14 @@ impl PreviewStore {
         // become durable. INSERT OR IGNORE makes retry/coalescing idempotent.
         // A saved audit is never deleted when an employee deletes the draft.
         for receipt in &source.drafts {
+            if let Some(key)=receipt.folder_image_key.as_deref().filter(|_|!receipt.raw.trim().is_empty()){
+                ensure_folder_image_receipts(&tx)?;
+                tx.execute("INSERT OR IGNORE INTO folder_image_receipts(image_key,order_id) VALUES (?1,?2)",
+                    params![key,receipt.id]).map_err(|e|e.to_string())?;
+                let owner:String=tx.query_row("SELECT order_id FROM folder_image_receipts WHERE image_key=?1",
+                    [key],|row|row.get(0)).map_err(|e|e.to_string())?;
+                if owner!=receipt.id{return Err("이미 접수된 이미지입니다. 기존 접수 내역을 확인하세요.".into());}
+            }
             for event in &receipt.edit_history {
                 tx.execute(
                     "INSERT OR IGNORE INTO reception_edit_audit
@@ -928,6 +949,13 @@ fn valid_audit_classification(value:&Value)->bool{
         value["assignments"].is_object() && value["assignmentOrder"].is_array()
 }
 
+fn ensure_folder_image_receipts(conn:&Connection)->Result<(),String>{
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS folder_image_receipts(
+        image_key TEXT PRIMARY KEY,order_id TEXT NOT NULL,
+        accepted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")
+        .map_err(|e|e.to_string())
+}
+
 fn validate_source(source: &WorkingSource) -> Result<(), String> {
     if !matches!(source.order_type.as_str(), "AGENCY" | "DEALER") {
         return Err("접수 유형은 대리발송 또는 대리점 납품이어야 합니다.".into());
@@ -944,6 +972,9 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         }
         if !matches!(draft.order_type.as_str(), "AGENCY" | "DEALER") {
             return Err("저장할 접수 유형이 잘못되었습니다.".into());
+        }
+        if draft.folder_image_key.as_deref().is_some_and(|key|key.len()!=64||!key.bytes().all(|b|b.is_ascii_hexdigit())){
+            return Err("발주 이미지 식별 정보가 올바르지 않습니다.".into());
         }
         // Imported legacy drafts have unknown provenance. Never silently
         // reinterpret their input as typed text or OCR.
@@ -1199,7 +1230,7 @@ mod reception_edit_audit_tests {
             analysis_view:None,client_match:Some(json!({})),
             chat_handle:None,chat_title:None,client_id:Some("c1".into()),
             client_selection:Some("MANUAL".into()),pricing_preview:None,
-            working_version:None,working_synced:false,manual_model:None,edit_history:vec![]
+            working_version:None,working_synced:false,manual_model:None,folder_image_key:None,edit_history:vec![]
         };
         assert!(reception_edit_event(&row,"가상",&before,&before["model"],&[],&rows).is_none());
         let event=reception_edit_event(&row,"가상",&before,&after,&["0:2".into()],&rows).unwrap();
@@ -1257,7 +1288,7 @@ mod reception_edit_audit_tests {
             chat_handle:None,chat_title:None,client_id:None,
             client_selection:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
-            edit_history:vec![json!({
+            folder_image_key:Some("a".repeat(64)),edit_history:vec![json!({
                 "id":"change-1","at":"2026-11-22T00:00:00Z","sourceRaw":"원문",
                 "initialAnalysis":initial,"beforeRows":[{"id":"r1","name":"초기 수취인"}],
                 "afterRows":updated,
@@ -1274,6 +1305,13 @@ mod reception_edit_audit_tests {
             active_id:Some("order-1".into()),drafts:vec![draft]
         };
         assert_eq!(store.save_source(&source).unwrap(),1);
+        assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
+        let mut duplicate=source.clone();
+        duplicate.revision=1;
+        duplicate.active_id=Some("another-order".into());
+        duplicate.drafts[0].id="another-order".into();
+        assert!(store.save_source(&duplicate).is_err());
+        assert_eq!(store.load_source().unwrap().revision,1);
         let conn=store.open_connection().unwrap();
         let (before,after):(String,String)=conn.query_row(
             "SELECT before_rows_json,after_rows_json FROM reception_edit_audit
@@ -1289,6 +1327,7 @@ mod reception_edit_audit_tests {
             active_id:None,drafts:vec![]
         }).unwrap(),2);
         let conn=store.open_connection().unwrap();
+        assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
         let preserved:i64=conn.query_row(
             "SELECT count(*) FROM reception_edit_audit WHERE order_id='order-1'",
             [],|row|row.get(0)
@@ -1365,7 +1404,7 @@ mod cached_reception_roundtrip_tests {
             chat_handle:None,chat_title:None,client_id:Some("c1".into()),
             client_selection:Some("MANUAL".into()),
             pricing_preview:Some(quote.clone()),working_version:None,
-            working_synced:false,manual_model:None,edit_history:Vec::new(),
+            working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new(),
         };
         let source=WorkingSource{
             raw:"원문".into(),order_type:"AGENCY".into(),revision:0,
@@ -1402,7 +1441,7 @@ mod cached_reception_roundtrip_tests {
                     "freightLines":[],"pendingRecipients":[]
                 })),
                 working_version:None,working_synced:false,manual_model:None,
-                edit_history:Vec::new(),
+                folder_image_key:None,edit_history:Vec::new(),
             }]
         };
         assert!(validate_source(&source).is_ok());

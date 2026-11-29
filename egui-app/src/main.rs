@@ -47,6 +47,7 @@ mod http_gateway;
 mod preview_store;
 mod source_autosave;
 mod clipboard_intake;
+mod folder_image_inbox;
 mod ocr_learning;
 mod client_directory;
 mod client_master;
@@ -173,6 +174,13 @@ impl Drop for RegionCaptureRestore {
         self.0.request_repaint();
     }
 }
+struct FolderIntake {
+    candidate:folder_image_inbox::Candidate,
+    configured:String,
+    active_id:Option<String>,
+    order_type:OrderType,
+}
+
 struct OcrReview {
     order_type: OrderType,
     original_text: String,
@@ -1059,6 +1067,8 @@ struct BandoEgui {
     inbox_folder_loaded: bool,
     inbox_folder_error: Option<String>,
     inbox_folder_open_error: Option<String>,
+    folder_watch:folder_image_inbox::Watch,
+    folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
     reception_metadata_last_probe:Option<Instant>,
@@ -1201,6 +1211,8 @@ impl BandoEgui {
             inbox_folder_loaded: false,
             inbox_folder_error: None,
             inbox_folder_open_error: None,
+            folder_watch:Default::default(),
+            folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
             reception_metadata_revision:None,
@@ -1385,6 +1397,7 @@ impl BandoEgui {
             // revision re-read once per visit.
             self.reception_metadata_read.cancel();
             self.reception_metadata_last_probe=None;
+            self.reception_metadata_ready=false;
             if self.reception_metadata_revision.is_none(){
                 self.reception_metadata_ready=false;
             }
@@ -1433,6 +1446,7 @@ impl BandoEgui {
                 Err(error)=>{
                     // Retain the last known good caches during a transient
                     // failure. Do not claim a new revision was observed.
+                    self.reception_metadata_ready=false;
                     if !self.inbox_folder_loaded{self.inbox_folder_error=Some(error);}
                 }
             }
@@ -4427,7 +4441,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             chat_handle: None, chat_title: None,
             client_id: None, client_selection: None, pricing_preview: None,
             working_version: None, working_synced: false, manual_model: None,
-            edit_history: Vec::new(),
+            folder_image_key:None,edit_history: Vec::new(),
         });
         self.select_reception(&id, ctx);
     }
@@ -4893,6 +4907,63 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         })
     }
 
+    fn folder_intake_valid(&self)->bool{
+        self.folder_inflight.as_ref().is_some_and(|item|
+            self.page==Page::Reception && self.inbox_folder_path.as_deref()==Some(item.configured.as_str())
+            && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
+            && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type)
+    }
+    fn finish_folder_intake(&mut self,error:Option<String>){
+        if let Some(item)=self.folder_inflight.take(){
+            if self.inbox_folder_path.as_deref()==Some(item.configured.as_str()){
+                self.folder_watch.defer(error);
+            }
+        }
+    }
+    fn poll_folder_intake(&mut self,ctx:&egui::Context){
+        // Remote gateways do not own this PC's isolated source transaction.
+        let local=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local");
+        let enabled=cfg!(windows)&&!cfg!(test)&&local&&self.page==Page::Reception
+            &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none();
+        self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
+        self.folder_watch.poll();
+        if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
+            self.clipboard_cancel.store(true,Ordering::Release);
+            self.ocr_review=None;self.discard_ocr_confirm=false;
+            self.finish_folder_intake(Some("접수 대상 또는 수신 폴더가 변경되었습니다. 다시 확인하세요.".into()));
+        }
+        if !enabled||self.reception_metadata_read.pending()||self.folder_inflight.is_some()
+            ||self.clipboard_busy||self.reception_modal_open()||self.source_editing
+            ||self.direct_source_entry||!self.raw_source.trim().is_empty()||self.source_save_error.is_some()
+            ||self.workflow_read.required()
+            ||!matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start){
+            return;
+        }
+        let Some(candidate)=self.folder_watch.take() else{return;};
+        let Some(configured)=self.inbox_folder_path.clone() else{return;};
+        let order_type=self.order_type;
+        self.folder_inflight=Some(FolderIntake{candidate:candidate.clone(),configured,active_id:self.active_id.clone(),order_type});
+        // Folder images have no verified Kakao sender or clipboard sequence.
+        self.clipboard_chat=None;
+        self.clipboard_busy=true;self.ocr_processing=true;self.clipboard_error=None;
+        self.clipboard_cancel.store(false,Ordering::Release);
+        let cancelled=Arc::clone(&self.clipboard_cancel);
+        let (tx,rx)=mpsc::channel();let (preview_tx,preview_rx)=mpsc::channel();
+        self.clipboard_receiver=Some(rx);self.ocr_preview_receiver=Some(preview_rx);
+        self.ocr_processing_preview=None;
+        let ctx=ctx.clone();
+        std::thread::spawn(move||{
+            let result=candidate.decode().and_then(|image|{
+                if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into());}
+                let _=preview_tx.send(clipboard_intake::preview_thumbnail(&image,640));
+                ctx.request_repaint();
+                let text=clipboard_intake::recognize_image(&image,&cancelled)?;
+                Ok(ClipboardReceipt::Ocr{text,image,sequence:None})
+            });
+            let _=tx.send((order_type,result));ctx.request_repaint();
+        });
+    }
+
     /// The capture action does NOT depend on ClipboardMonitor::kind().
     /// Select a new desktop rectangle first, then route the captured RGBA
     /// through the same PP-OCRv5 and employee approval flow as pasted images.
@@ -5030,6 +5101,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.new_reception(ctx);
         }
         let Some(receipt_id)=self.active_id.clone() else {
+            self.finish_folder_intake(Some("발주 이미지의 접수 대상을 열지 못했습니다.".into()));
             self.clipboard_error=Some("OCR 정정 이력을 연결할 접수 건이 없습니다.".into());
             return;
         };
@@ -5072,6 +5144,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.clear_source_analysis();
             self.analysis_due_at = Some(Instant::now() + Duration::from_millis(250));
             ctx.request_repaint_after(Duration::from_millis(260));
+        }
+        if let Some(item)=self.folder_inflight.take(){
+            if let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id)){
+                row.folder_image_key=Some(item.candidate.key);
+            }
         }
         // Pair the audit with the same worker batch as the approved source.
         // A failed source save must not produce an accepted OCR audit.
@@ -5128,6 +5205,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if self.clipboard_cancel.swap(false, Ordering::AcqRel) {
                     // User cancellation wins even if a completed OCR result
                     // raced with the Cancel click. Never open the review.
+                    self.finish_folder_intake(None);
                     return;
                 }
                 match result {
@@ -5138,12 +5216,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     }
                     Ok(ClipboardReceipt::Ocr{text,image,sequence}) => {
                         if text.trim().is_empty() {
+                            self.finish_folder_intake(Some("수신 이미지에서 문자를 인식하지 못했습니다.".into()));
                             self.clipboard_error=Some(
                                 "이미지에서 문자를 인식하지 못했습니다.".into()
                             );
                             return;
                         }
                         if text.chars().count()>20_000 {
+                            self.finish_folder_intake(Some("수신 이미지 원문이 허용 길이를 초과했습니다.".into()));
                             self.clipboard_error=Some(
                                 "발주 원문은 최대 20,000자까지 입력할 수 있습니다.".into()
                             );
@@ -5174,8 +5254,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // comparison cannot remain a blank, stale surface.
                         ctx.request_repaint();
                     }
-                    Err(error) if error == "OCR_CANCELLED" => {}
+                    Err(error) if error == "OCR_CANCELLED" => {self.finish_folder_intake(None);}
                     Err(error) => {
+                        self.finish_folder_intake(Some(error.clone()));
                         self.clipboard_error = Some(error);
                         // Existing '알림' button opens details on explicit click;
                         // receiving an error must not spawn a surprise window.
@@ -5189,6 +5270,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.ocr_preview_receiver=None;
                 self.ocr_processing_preview=None;
                 self.clipboard_chat = None;
+                self.finish_folder_intake(Some("이미지 접수 작업이 중단되었습니다.".into()));
                 if self.clipboard_cancel.swap(false, Ordering::AcqRel) {
                     return;
                 }
@@ -5206,6 +5288,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// editor have separately clipped viewports; even 20,000 characters or
     /// 400% zoom must never move the title, pane borders or Apply button.
     fn show_ocr_review(&mut self, ctx: &egui::Context, work_area:Rect) {
+        if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
+            self.ocr_review=None;self.discard_ocr_confirm=false;
+            self.finish_folder_intake(Some("접수 대상 또는 수신 폴더가 변경되었습니다.".into()));
+            return;
+        }
         let mut close=false;
         let mut apply:Option<(
             String,OrderType,Option<ChatWindow>,Option<u32>,String,bool,Option<String>
@@ -5637,6 +5724,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             } else {
                 self.ocr_review=None;
                 self.discard_ocr_confirm=false;
+                self.finish_folder_intake(None);
             }
         }
         if self.discard_ocr_confirm {
@@ -5651,6 +5739,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 crate::popup::ChangeDecision::Discard=>{
                     self.ocr_review=None;
                     self.discard_ocr_confirm=false;
+                    self.finish_folder_intake(None);
                 }
                 _=>{}
             }
@@ -6668,7 +6757,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let cancel_ocr = Arc::clone(&self.clipboard_cancel);
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
-        let inbox_load_error = self.inbox_folder_error.clone();
+        let inbox_load_error = self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned));
+        let folder_retry_available=self.folder_watch.retry_available()&&!self.clipboard_busy&&self.folder_inflight.is_none();
+        let mut folder_retry_requested=false;
         let mut inbox_open_request: Option<String> = None;
         let mut inbox_copy_request: Option<String> = None;
         let has_direct_input=self.active_id.as_deref()
@@ -7135,7 +7226,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                         crate::ui_primitives::section_divider(intake);
                         let folder_heading=crate::composite_reception::intake_heading(
-                            intake,"발주 이미지 수신 폴더"
+                            intake,"폴더 자동 인식"
                         );
                         // C-type automatic failure: only surface it while the
                         // corresponding feature is visible in Reception. The
@@ -7148,7 +7239,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             floating_notice::Tone::Error,inbox_load_error.as_deref()
                         );
                         let folder_message=if inbox_path.is_some(){
-                            Some("수신 폴더를 열어 발주서 파일을 확인하세요.")
+                            Some("새 발주서 이미지를 자동 인식하고 검토합니다.")
                         }else if inbox_load_error.is_some(){
                             None
                         }else if !inbox_loaded{
@@ -7175,6 +7266,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             if copy.clicked(){inbox_copy_request=Some(path.to_owned());}
                             if open.clicked(){inbox_open_request=Some(path.to_owned());}
                         }
+                        intake.add_visible_ui(configured,|buttons|{
+                            if crate::button::action(buttons,"수신 재시도",ButtonRole::Standard,folder_retry_available).clicked(){
+                                folder_retry_requested=true;
+                            }
+                        });
                         intake.add_space(theme::SPACE_8);
                     });
             }
@@ -7182,6 +7278,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
+        if folder_retry_requested{self.folder_watch.retry();ctx.request_repaint();}
         if let Some(path) = inbox_copy_request {
             ui.ctx().copy_text(path);
             self.inbox_folder_open_error = None;
@@ -10513,6 +10610,7 @@ impl eframe::App for BandoEgui {
         }
         self.poll_source_saves(ctx);
         self.retry_pricing_basis_check(ctx);
+        self.poll_folder_intake(ctx);
         self.poll_clipboard_intake(ctx);
         if self.page==Page::Reception &&
             self.client_manager.as_mut().is_some_and(|manager|manager.take_changed()) {
@@ -11101,7 +11199,7 @@ mod client_chooser_async_handoff_tests {
             chat_handle:None,chat_title:None,
             client_id:Some("old".into()),client_selection:Some("MANUAL".into()),
             pricing_preview:None,working_version:None,
-            working_synced:false,manual_model:None,edit_history:Vec::new(),
+            working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new(),
         }];
         app.client_chooser=Some(ClientChooser::new(
             "draft-1".into(),gateway,ctx.clone()
@@ -11371,7 +11469,7 @@ mod reception_workflow_admission_integration_tests {
             client_match:None,chat_handle:None,chat_title:None,
             client_id:None,client_selection:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
-            edit_history:Vec::new(),
+            folder_image_key:None,edit_history:Vec::new(),
         }
     }
     fn app()->BandoEgui{
@@ -12468,7 +12566,7 @@ mod reception_item_editor_integration_tests{
             chat_handle:None,chat_title:None,
             client_id:Some("c1".into()),client_selection:Some("MANUAL".into()),
             pricing_preview:None,working_version:None,
-            working_synced:false,manual_model:None,edit_history:Vec::new()
+            working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new()
         });
         app.analysis=Some(reception_service::ReceptionAnalysis{
             recognition:serde_json::json!({"recipients":[{

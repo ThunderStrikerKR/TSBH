@@ -1440,7 +1440,7 @@ mod pending_matching_tests {
             working_version:None,
             working_synced:false,
             manual_model:None,
-            edit_history:Vec::new()
+            folder_image_key:None,edit_history:Vec::new()
         };
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
@@ -1534,7 +1534,7 @@ mod pending_matching_tests {
             working_version:None,
             working_synced:false,
             manual_model:None,
-            edit_history:Vec::new()
+            folder_image_key:None,edit_history:Vec::new()
         };
         assert!(pending_quote_ready(&draft));
         draft.pricing_preview.as_mut().unwrap()["total"]=serde_json::Value::Null;

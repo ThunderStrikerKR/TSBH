@@ -468,7 +468,7 @@ mod manual_rebind_tests {
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
             client_id:None,client_selection:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
-            edit_history:vec![]
+            folder_image_key:None,edit_history:vec![]
         };
         let result=prepare(&PreviewGateway,&source,"new").unwrap();
         assert_eq!(result.order.as_ref().and_then(|order|order["id"].as_str()),
@@ -509,7 +509,7 @@ mod manual_rebind_tests {
                 "mode":"DIRECT","sourceRaw":"","orderType":"AGENCY",
                 "clientId":null,"model":model,"assignmentOrder":[]
             })),
-            edit_history:vec![]
+            folder_image_key:None,edit_history:vec![]
         };
         let result=prepare(&PreviewGateway,&source,"new").unwrap();
         assert_eq!(result.order.as_ref().and_then(|order|order["id"].as_str()),
@@ -628,7 +628,7 @@ mod manual_rebind_tests {
             manual_model:Some(json!({"sourceRaw":raw,
                 "orderType":"AGENCY","clientId":"old",
                 "model":model.clone(),"assignmentOrder":[]})),
-            edit_history:vec![json!({"beforeRows":[],"afterRows":[1]})],
+            folder_image_key:None,edit_history:vec![json!({"beforeRows":[],"afterRows":[1]})],
         };
         let result=prepare(&PreviewGateway,&row,"new").unwrap();
         let manual=result.manual_model.unwrap();

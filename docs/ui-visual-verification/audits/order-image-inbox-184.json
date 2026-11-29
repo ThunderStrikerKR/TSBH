@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "order-image-inbox-184",
+  "screen": "접수 자동 인식 및 OCR 검토",
+  "files": [
+    "egui-app/src/main.rs",
+    "egui-app/src/folder_image_inbox.rs",
+    "egui-app/src/preview_store.rs",
+    "egui-app/src/http_gateway.rs",
+    "egui-app/src/manual_workspace.rs",
+    "egui-app/src/native_order_change.rs",
+    "egui-app/src/source_autosave.rs",
+    "egui-app/src/workflow_board_ui.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "실제 Windows 이벤트, OCR 및 UI 확인 전",
+  "releaseDecision": "NOT_APPROVED"
+}

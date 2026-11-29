@@ -2803,6 +2803,28 @@
   },
   "activeUnresolved": [
     {
+      "id": "LIVE-20261129-EGUI-ORDER-IMAGE-INBOX",
+      "scope": "184차 발주 이미지 수신 자동 감시 및 공통 OCR 복구",
+      "status": "SOURCE_PATCHED_VERIFICATION_PENDING",
+      "description": "I01 Windows 변경 알림과 필요 시 안정성 확인; I02 검토 적용 후 작업본 CAS와 원자적 이미지 키 기록; I03 실패 및 취소 재시도; I04 재시작 시 미접수 이미지 복구 및 저장된 키 제외; I05 폴더/접수 대상 변경 시 취소와 상태 격리. 이미지 PNG/JPEG/BMP만 지원, Excel 자동 접수 제외.",
+      "evidence": [
+        "src-tauri/src/order_image_inbox.rs",
+        "869de27b:src/SourceDocument.tsx",
+        "egui-app/src/folder_image_inbox.rs",
+        "egui-app/src/main.rs",
+        "egui-app/src/preview_store.rs"
+      ],
+      "gates": {
+        "patch": "SOURCE_PATCHED",
+        "static": "STATIC_REVIEW",
+        "unit": "ADDED_NOT_EXECUTED",
+        "differential": "NOT_VERIFIED",
+        "action": "NOT_VERIFIED",
+        "ci": "PENDING",
+        "windows": "NOT_VERIFIED"
+      }
+    },
+    {
       "id": "LIVE-20261119-01",
       "scope": "도서·산간 적용 운임 입력",
       "status": "IMPLEMENTED_UNVERIFIED",

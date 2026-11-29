@@ -125,7 +125,7 @@ impl BandoGateway for HttpGateway {
                 working_version: record.get("workingVersion").and_then(Value::as_u64),
                 working_synced: record.get("workingSynced").and_then(Value::as_bool).unwrap_or(false),
                 manual_model: record.get("manualModel").filter(|v|!v.is_null()).cloned(),
-                edit_history: record.get("editHistory")
+                folder_image_key:None,edit_history: record.get("editHistory")
                     .and_then(Value::as_array).cloned().unwrap_or_default(),
             });
         }

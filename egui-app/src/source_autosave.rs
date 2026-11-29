@@ -372,7 +372,7 @@ mod source_delta_tests{
             pricing_preview:Some(json!({"total":42})),
             working_version:None,working_synced:true,
             manual_model:Some(json!({"model":"old"})),
-            edit_history:vec![json!({"id":"immutable-audit"})],
+            folder_image_key:None,edit_history:vec![json!({"id":"immutable-audit"})],
         }
     }
     fn snapshot()->WorkingSource{

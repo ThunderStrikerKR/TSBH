@@ -4293,7 +4293,7 @@ mod inline_recognition_identity_tests{
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
             client_id:None,client_selection:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
-            edit_history:Vec::new(),
+            folder_image_key:None,edit_history:Vec::new(),
         };
         // Initial recognition and old persisted display snapshots use the
         // provisional ID. Exercise both forms, not only the normalized one.
@@ -4359,7 +4359,7 @@ mod direct_input_workspace_tests{
             client_match:None,chat_handle:None,chat_title:None,
             client_id:None,client_selection:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
-            edit_history:Vec::new(),
+            folder_image_key:None,edit_history:Vec::new(),
         };
         let order=native_direct_order(&gateway,&row).expect("direct order");
         assert_eq!(order["raw"],"");
@@ -4392,7 +4392,7 @@ mod direct_input_workspace_tests{
             working_version:None,working_synced:false,
             manual_model:Some(json!({"mode":"DIRECT","sourceRaw":"","orderType":"AGENCY",
                 "clientId":null,"model":model,"assignmentOrder":[]})),
-            edit_history:Vec::new(),
+            folder_image_key:None,edit_history:Vec::new(),
         };
         assert!(native_direct_order(&gateway,&row).is_err());
     }
@@ -4415,7 +4415,7 @@ mod direct_input_workspace_tests{
             manual_model:Some(json!({"mode":"DIRECT","sourceRaw":"",
                 "orderType":"AGENCY","clientId":null,"model":model,
                 "assignmentOrder":[]})),
-            edit_history:Vec::new(),
+            folder_image_key:None,edit_history:Vec::new(),
         };
         let order=native_direct_order(&gateway,&row).expect("restored direct order");
         assert_eq!(order["recipients"][0]["name"],"직접 입력 고객");
