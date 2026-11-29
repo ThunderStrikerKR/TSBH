@@ -39,6 +39,7 @@ impl HttpGateway {
             return Err("서버 접속 토큰이 비어 있습니다.".into());
         }
         let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(25))
             .build()

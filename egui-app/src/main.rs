@@ -43,6 +43,7 @@ mod user_error;
 mod reception_service;
 mod review_panel;
 mod gateway;
+#[cfg(debug_assertions)]
 mod http_gateway;
 mod private_storage;
 mod preview_store;
