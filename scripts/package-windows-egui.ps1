@@ -33,7 +33,7 @@ try {
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     $targetDir = Join-Path $repo "egui-app\target"
     Write-Host "[BUILD] BANDO HUB v$version (native egui, x64 Release)"
-    & cargo.exe build --release --manifest-path $manifest --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir $targetDir
+    & cargo.exe build --locked --release --manifest-path $manifest --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw "Rust release build failed (code=$LASTEXITCODE)." }
     $exe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\bando-hub-egui.exe"
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Release EXE missing." }
