@@ -109,26 +109,7 @@ pub fn validate_clients(before: &Value, next: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn validate_provisional_product_notices(state: &Value) -> Result<(), String> {
-    let Some(config) = state["settings"].get("provisionalProductNotices") else {
-        return Ok(());
-    };
-    let entries = config.as_object().ok_or("잠정 상품 안내문 설정 형식 오류")?;
-    if entries.len() > 5000 {
-        return Err("잠정 상품 안내문 등록 한도를 초과했습니다.".into());
-    }
-    let products = state["products"].as_array().ok_or("상품 목록이 누락됐습니다.")?;
-    for (product_id, notice) in entries {
-        if !products.iter().any(|p| p["id"].as_str() == Some(product_id.as_str())) {
-            return Err("등록된 상품에만 잠정 상품 안내문을 연결할 수 있습니다.".into());
-        }
-        let message = notice.as_str().ok_or("잠정 상품 안내문은 문자여야 합니다.")?;
-        if message.trim().is_empty() || message.chars().count() > 2000 {
-            return Err("잠정 상품 안내문은 1자 이상 2000자 이하로 입력하세요.".into());
-        }
-    }
-    Ok(())
-}
+pub use crate::rules::catalog_membership::{validate_provisional_product_notices,validate_provisional_notice_transition};
 
 pub fn validate_message_templates(state: &Value) -> Result<(), String> {
     let Some(config) = state["settings"].get("automaticMessageTemplates") else { return Ok(()); };

@@ -36,6 +36,7 @@ pub fn apply_settings_changes(
             return Err(crate::terminology::settings_changed(field));
         }
     }
+    let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
     {
         let settings=state["settings"].as_object_mut().ok_or("설정 데이터 오류")?;
         for (field,updated) in changes{
@@ -51,7 +52,8 @@ pub fn apply_settings_changes(
         crate::validate_message_templates(&state)?;
     }
     if changes.contains_key("provisionalProductNotices"){
-        crate::validate_provisional_product_notices(&state)?;
+        let before=serde_json::json!({"settings":{"provisionalProductNotices":prior_notices}});
+        crate::validate_provisional_notice_transition(&before,&state)?;
     }
     if ["accounts","defaultAccountId","brandAccounts"]
         .iter().any(|key|changes.contains_key(*key)){

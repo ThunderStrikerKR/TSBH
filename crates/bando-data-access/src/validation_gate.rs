@@ -29,7 +29,7 @@ fn reception(before:&Value,next:&Value)->Result<(),String>{
     Ok(())
 }
 fn message(_: &Value,next:&Value)->Result<(),String>{crate::validate_message_templates(next)}
-fn provisional(_: &Value,next:&Value)->Result<(),String>{crate::validate_provisional_product_notices(next)}
+fn provisional(before:&Value,next:&Value)->Result<(),String>{crate::validate_provisional_notice_transition(before,next)}
 
 /// Only bind genuinely available pure checks for the advertised requirement.
 /// Command-specific mutation or validation of a single input is insufficient

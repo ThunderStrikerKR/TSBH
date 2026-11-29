@@ -170,9 +170,7 @@ fn product_id(product:&Value)->&str{
 fn has_registered_product(product:&Value)->bool{
     !product_id(product).is_empty()
         && product["active"]!=Value::Bool(false)
-        && product.get("deletedAt").is_none_or(Value::is_null)
-        && product.get("supersededBy").is_none_or(|value|
-            value.is_null() || value.as_str().is_some_and(str::is_empty))
+        && crate::catalog_query_bridge::registered_product(product)
 }
 /// Presentation-only natural name order: React uses ko numeric collation.
 /// Numeric model segments (BD 9 vs BD 10) are ordered by integer magnitude
@@ -388,7 +386,8 @@ impl AutomaticMessageManager {
                     let catalog=gateway.load_catalog()?;
                     gateway.execute(ReadOperation::ValidateProvisionalProductNotices,json!({
                         "state":{"products":catalog["products"],
-                            "settings":{"provisionalProductNotices":draft}}
+                            "settings":{"provisionalProductNotices":draft}},
+                        "before":{"settings":{"provisionalProductNotices":original}}
                     }))?;
                 }
                 // The original React editor backs up BEFORE a real settings

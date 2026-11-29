@@ -2,7 +2,7 @@
  //! src/shipping.ts::{effectiveShippingRule, combinationCurrent, editableShippingRule}.
  //! Shipping calculations and history remain in rules::shipping; this is read-only.
 use serde_json::{json,Value};
-use super::{field,find_by_id,rows,str_field,flag,has_value};
+use super::{field,rows,str_field,has_value};
 fn list<'a>(value:&'a Value,key:&str)->&'a [Value]{
     rows(field(value,key))
 }
@@ -19,36 +19,6 @@ fn edit_rule(rule:&Value)->Value {
         edited["maxConfirmed"]=json!(true);
     }
     edited
-}
-fn current_combo(combination:&Value,state:&Value)->bool {
-    let shipping=field(state,"shipping");
-    if !shipping.is_object() || !flag(combination,"active") ||
-        field(combination,"epoch") != field(shipping,"epoch") {return false;}
-    let Some(versions)=field(combination,"versions").as_object() else{return true;};
-    for (key,version) in versions {
-        let expected=version.as_str().unwrap_or("");
-        if let Some(group_id)=key.strip_prefix("group:"){
-            let Some(group)=list(shipping,"groups").iter().find(|g|
-                str_field(g,"id")==group_id) else{return false;};
-            if str_field(field(group,"current"),"version")!=expected ||
-                !field(group,"current").is_object() {return false;}
-        }else if let Some(product_id)=key.strip_prefix("product:"){
-            let rule=field(field(shipping,"productRules"),product_id);
-            let version=rule.get("version").and_then(Value::as_str)
-                .unwrap_or("unregistered");
-            if version != expected {return false;}
-        }else if let Some(product_id)=key.strip_prefix("assignment:"){
-            let assigned=find_by_id(field(state,"products"),product_id)
-                .and_then(|p|p.get("shippingGroupId")).and_then(Value::as_str)
-                .unwrap_or("individual");
-            if assigned!=expected{return false;}
-        }else{
-            let group=list(shipping,"groups").iter().find(|g|str_field(g,"id")==key);
-            if group.and_then(|g|field(g,"current").get("version"))
-                .and_then(Value::as_str)!=Some(expected) {return false;}
-        }
-    }
-    true
 }
 pub(super) fn project(payload:&Value)->Result<Value,String>{
     let state=payload.get("state").ok_or("운임 상태가 없습니다.")?;
@@ -74,7 +44,7 @@ pub(super) fn project(payload:&Value)->Result<Value,String>{
     ).collect::<Vec<_>>();
     let combinations=list(shipping,"combinations").iter().map(|combination|
         json!({"id":field(combination,"id"),
-            "current":current_combo(combination,state)})
+            "current":super::shipping::current_combination(combination,state,shipping)})
     ).collect::<Vec<_>>();
     Ok(json!({"effective":effective,"groups":groups,"combinations":combinations}))
 }

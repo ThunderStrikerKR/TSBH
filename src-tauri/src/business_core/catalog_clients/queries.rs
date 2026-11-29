@@ -15,15 +15,7 @@ fn active(p:&Value)->bool{
     p.get("active")!=Some(&Value::Bool(false)) &&
     field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty()
 }
-/// Catalog membership is independent of sale eligibility. Archived and
-/// superseded products remain in storage for historical references, but are
-/// not registered products for management lists or summary counts.
-pub(crate) fn registered_product(p:&Value)->bool{
-    field(p,"deletedAt").is_empty() &&
-    field(p,"supersededBy").is_empty() &&
-    field(p,"catalog")!="DEMO" &&
-    !items(p,"variants").iter().any(|v|field(v,"source")=="DEMO")
-}
+pub(crate) use bando_data_access::registered_product;
 fn no_whitespace(text:&str)->String {
     text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }

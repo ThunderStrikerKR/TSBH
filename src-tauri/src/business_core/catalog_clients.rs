@@ -246,6 +246,11 @@ fn archive_product(state: &Value, id: &str, at: &str) -> Result<Value, String> {
         .filter(|alias| field(alias, "productId") != id)
         .cloned().collect::<Vec<_>>();
     next["aliases"] = json!(aliases);
+    if let Some(notices)=next.get_mut("settings")
+        .and_then(|settings|settings.get_mut("provisionalProductNotices"))
+        .and_then(Value::as_object_mut){
+        notices.remove(id);
+    }
     // Membership changes and the archive marker commit in the same transaction.
     // Never select a replacement representative or dissolve a model group
     // without the user's explicit choice.
@@ -412,6 +417,7 @@ mod tests {
         p["code"]=json!("bd 709");
         s["products"]=json!([p]);
         s["clients"]=json!([client()]);
+        s["settings"]["provisionalProductNotices"]=json!({"product-1":"안내문","other":"다른 안내문"});
         s["aliases"]=json!([
             {"id":"a1","productId":"product-1","text":"보면대"},
             {"id":"a2","productId":"other","text":"기타"}
@@ -422,6 +428,7 @@ mod tests {
         assert_eq!(result["state"]["products"][0]["deletedAt"],"2026-11-14T00:00:00+09:00");
         assert_eq!(result["state"]["deletedProductKeys"][0],"BANDOSTAND|BD709|sale:variant-1");
         assert_eq!(result["state"]["aliases"].as_array().unwrap().len(),1);
+        assert_eq!(result["state"]["settings"]["provisionalProductNotices"],json!({"other":"다른 안내문"}));
         assert_eq!(result["state"]["orders"][0]["id"],"old-order");
         let client_result=execute("archive_client",json!({
             "state":result["state"],"clientId":"client-1",

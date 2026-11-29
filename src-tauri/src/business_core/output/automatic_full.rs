@@ -114,7 +114,8 @@ fn provisional_notice(state:&Value,item:&Value)->String{
     if string(evidence,"productId")!=pid||string(evidence,"variantId")!=vid{
         return String::new();
     }
-    let Some(p)=by_id(rows(state,"products"),pid)else{return String::new()};
+    let Some(p)=by_id(rows(state,"products"),pid).filter(|p|rules::catalog_membership::registered_product(p))
+        else{return String::new()};
     let lead=string(p,"name").split('/').next().unwrap_or("").trim();
     if lead.is_empty(){return String::new();}
     let variant=regex::Regex::new(r"(?i)^BD[\s-]+").expect("brand prefix");
@@ -143,6 +144,18 @@ fn provisional_notice(state:&Value,item:&Value)->String{
         }
     }
     string(&state["settings"]["provisionalProductNotices"],pid).trim().to_string()
+}
+#[cfg(test)]
+#[test]
+fn archived_product_provisional_notice_is_not_generated(){
+    let mut state=json!({"products":[{"id":"p","name":"BD 709"}],
+        "settings":{"provisionalProductNotices":{"p":"상품 확인 안내"}}});
+    let item=json!({"productId":"p","variantId":"v","selectionEvidence":{
+        "productId":"p","variantId":"v","expression":"보면대"}});
+    assert_eq!(provisional_notice(&state,&item),"상품 확인 안내");
+    state["products"][0]["deletedAt"]=json!("2026-11-30");
+    assert!(provisional_notice(&state,&item).is_empty());
+    assert_eq!(state["settings"]["provisionalProductNotices"]["p"],"상품 확인 안내");
 }
 fn price_issues(view:&Value,client:&Value,account:Option<&Value>,
     amounts:&[(Value,Value)])->Result<Vec<String>,String>{

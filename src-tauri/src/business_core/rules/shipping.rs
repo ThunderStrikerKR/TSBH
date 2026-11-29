@@ -18,12 +18,23 @@ fn editable_rule(rule:&Value)->Value {
     }
     next
 }
-fn current_combination(record:&Value,state:&Value,shipping:&Value)->bool {
-    if !flag(record,"active")||field(record,"epoch")!=field(shipping,"epoch"){
+pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->bool {
+    if !shipping.is_object()||!flag(record,"active")||field(record,"epoch")!=field(shipping,"epoch"){
         return false;
     }
     let Some(versions)=field(record,"versions").as_object() else{return false};
+    let registered=|id:&str|!id.is_empty()&&find_by_id(field(state,"products"),id)
+        .is_some_and(super::catalog_membership::registered_product);
+    // The canonical key names each product even when an older version map
+    // contains only group tariffs. Preserve the record, not its eligibility.
+    for chunk in str_field(record,"key").split('|').skip(1){
+        let pid=chunk.split('@').next().unwrap_or("");
+        if !registered(pid){return false;}
+    }
     for (key,version) in versions {
+        if let Some(pid)=key.strip_prefix("product:").or_else(||key.strip_prefix("assignment:")){
+            if !registered(pid){return false;}
+        }
         let expected=if let Some(group_id)=key.strip_prefix("group:"){
             rows(field(shipping,"groups")).iter().any(|g|
                 str_field(g,"id")==group_id &&
@@ -198,9 +209,9 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             }
             let values = versions_value(&versions);
             let known = rows(field(shipping,"combinations")).iter()
-                .filter(|c| flag(c,"active") && str_field(c,"key") == key &&
-                    field(c,"epoch").as_i64() == Some(epoch) &&
-                    field(c,"versions") == &values)
+                .filter(|c| str_field(c,"key") == key &&
+                    field(c,"versions") == &values &&
+                    current_combination(c,state,shipping))
                 .max_by(|a,b| str_field(a,"at").cmp(str_field(b,"at")));
             let (recommendation,reason,source): (Option<i64>,String,&str) =
                 if items.iter().any(|i| !valid_item(i) ||
@@ -888,35 +899,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
         "combination_current" => {
             let state=req(payload,"state")?;
             let c=req(payload,"combination")?;
-            let shipping=field(state,"shipping");
-            if !shipping.is_object() || !flag(c,"active") ||
-                field(c,"epoch")!=field(shipping,"epoch") {
-                return Ok(json!({"current":false}));
-            }
-            let current=field(c,"versions").as_object().is_some_and(|versions|
-                versions.iter().all(|(key,version)| {
-                    if let Some(id)=key.strip_prefix("group:") {
-                        rows(field(shipping,"groups")).iter().any(|g|
-                            str_field(g,"id")==id &&
-                            field(field(g,"current"),"version")==version &&
-                            field(g,"current").is_object())
-                    } else if let Some(id)=key.strip_prefix("product:") {
-                        let rule=field(field(shipping,"productRules"),id);
-                        if rule.is_object() {field(rule,"version")==version}
-                        else {version=="unregistered"}
-                    } else if let Some(id)=key.strip_prefix("assignment:") {
-                        let assigned=find_by_id(field(state,"products"),id)
-                            .map(|p|str_field(p,"shippingGroupId"))
-                            .filter(|id|!id.is_empty()).unwrap_or("individual");
-                        version==assigned
-                    } else {
-                        rows(field(shipping,"groups")).iter().find(|g|
-                            str_field(g,"id")==key).is_some_and(|g|
-                                field(field(g,"current"),"version")==version)
-                    }
-                })
-            );
-            Ok(json!({"current":current}))
+            Ok(json!({"current":current_combination(c,state,field(state,"shipping"))}))
         }
         _=>Err(format!("지원하지 않는 운임 action: {action}"))
     }
@@ -925,6 +908,28 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod p1_product_freight_tests {
     use super::*;
+    #[test]
+    fn archived_product_combination_is_not_current_on_any_read_path(){
+        let mut state=json!({"products":[{"id":"p","shippingGroupId":"g"},{"id":"q","shippingGroupId":"g"}],
+            "shipping":{"epoch":1,"groups":[{"id":"g","current":{"version":"v","fees":{"1":3000}}}],
+            "combinations":[{"id":"c","key":"FACTORY|p@v1:1|q@v2:1","active":true,"epoch":1,
+                "versions":{"group:g":"v","assignment:p":"g","assignment:q":"g"},"charge":5000}]}});
+        let verify=|state:&Value,expected:bool|{
+            let shipping=&state["shipping"];
+            let c=&shipping["combinations"][0];
+            assert_eq!(current_combination(c,state,shipping),expected);
+            assert_eq!(shipping_manager_view(&json!({"state":state,"shipping":shipping})).unwrap()["currentCombinations"]["c"],expected);
+            assert_eq!(super::super::shipping_read::project(&json!({"state":state})).unwrap()["combinations"][0]["current"],expected);
+        };
+        verify(&state,true);
+        let original=state["shipping"].clone();
+        state["products"][1]["deletedAt"]=json!("2026-11-30");
+        verify(&state,false);
+        assert_eq!(state["shipping"],original);
+        let mut legacy=state["shipping"]["combinations"][0].clone();
+        legacy["versions"]=json!({"group:g":"v"});
+        assert!(!current_combination(&legacy,&state,&state["shipping"]));
+    }
     #[test]
     fn reception_manual_freight_replaces_tariff_without_double_adding_remote(){
         let state=json!({"products":[]});

@@ -163,6 +163,7 @@ mod retail_operations;
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;
+pub(crate) mod catalog_membership;
 mod client_change;
 mod factory_reply;
 pub(crate) use factory_reply::ensure_customer_payment_unchanged;
