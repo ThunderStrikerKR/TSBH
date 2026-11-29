@@ -224,6 +224,7 @@ fn ts_evidence_reason(geometry:&SourceGeometry<'_>,e:&Evidence)->String {
             ).expect("explicit name").is_match(line)
             =>"명시적 수취인 이름",
         ("name","명시적 수취인 이름")=>"명시적 수취인 이름",
+        ("name","수취인 여부 미확정; 확인 필요")=>e.reason,
         ("name","수취인 필드 경계에서 원문 전체 보존")=>"수취인 필드 경계에서 원문 전체 보존",
         ("name",_)=>"같은 행의 대안 후보 / 확인 필요",
         ("phone","연락처 원문 구간")
@@ -1457,6 +1458,62 @@ fn blank_recipient(id:&str,name:&str,anchor:Option<&Evidence>,geometry:&SourceGe
     }
     value
 }
+// A selected lexical name is not yet a proven shipment. Retain the
+// original occurrence, including explicitly incomplete names. A lone
+// unlabelled mention can be deferred only when competing, independently
+// supported local blocks account for the observed order fields. A blank
+// line, one missing optional field or a name's spelling is not a veto.
+fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,trace:&mut Option<Vec<Value>>)->Vec<usize>{
+    let mut anchors=events.iter().enumerate().filter_map(|(i,e)|(e.kind=="name").then_some(i))
+        .collect::<Vec<_>>();
+    anchors.sort_by_key(|&i|events[i].start);
+    anchors.dedup_by_key(|i|(events[*i].start,events[*i].end));
+    if anchors.len()<2{return anchors;}
+    let Some(shared)=shared else{return anchors;};
+    let role=|e:&Evidence|match e.kind{
+        "address"=>1u8,"phone"|"mobile"=>2,"product"|"quantity"=>4,_=>0,
+    };
+    // Competing unresolved facts must not be silently explained away.
+    if deferred.iter().any(|e|role(e)!=0||e.kind=="name"){return anchors;}
+    // Preserve names involved in repeated record layouts, including
+    // layouts spanning blank lines. Existing shared features supply
+    // this protection; no alternate candidate combinations are searched.
+    let structural=shared.structural_order().collect::<Vec<_>>();
+    let name_role=features::learning_role("name");
+    let has_repeat=shared.repeats.iter().any(|r|{
+        let mask=structural[r.start..r.start+r.period].iter().fold(0,|mask,&roles|mask|roles);
+        mask&name_role!=0&&mask&!name_role!=0
+    });
+    if has_repeat{return anchors;}
+    let mut blocks=HashMap::<usize,(usize,u8)>::new();
+    for &i in &anchors{blocks.entry(events[i].paragraph).or_default().0+=1;}
+    for e in events.iter(){
+        let bit=role(e);
+        if bit!=0{blocks.entry(e.paragraph).or_default().1|=bit;}
+    }
+    // This is a conservative competing-record test, not a mandatory
+    // address/contact/product combination for each recipient. If a field
+    // is outside a uniquely named block or the evidence is otherwise
+    // insufficient, leave the existing candidates available for ownership.
+    let covered=blocks.values().all(|&(names,fields)|fields==0||names==1);
+    let corroborated=blocks.values().any(|&(names,fields)|names==1&&fields.count_ones()>=2);
+    if !covered||!corroborated{return anchors;}
+    anchors.retain(|&i|{
+        let e=&mut events[i];
+        let (names,fields)=blocks[&e.paragraph];
+        let explicit=e.reason=="명시적 수취인 이름";
+        let keep=explicit||names!=1||fields!=0;
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
+                "explicit":explicit,"localFieldFamilies":fields,"selected":keep,
+                "reason":if keep{"retained_candidate"}else{"isolated_name_with_corroborated_alternative"}}));
+        }
+        if !keep{e.reason="수취인 여부 미확정; 확인 필요";}
+        keep
+    });
+    anchors
+}
 fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
     anchors.partition_point(|&i|events[i].start<=offset).saturating_sub(1)
 }
@@ -2334,10 +2391,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
 
-    let mut anchors: Vec<usize> = events.iter().enumerate()
-        .filter_map(|(i,e)| (e.kind == "name").then_some(i)).collect();
-    anchors.sort_by_key(|i| events[*i].start);
-    anchors.dedup_by_key(|i| (events[*i].start,events[*i].end));
+    let mut anchors=select_recipient_anchors(&mut events,&deferred,shared_features.as_ref(),&mut trace);
     if anchors.is_empty() {
         anchors = events.iter().enumerate()
             .filter_map(|(i,e)| (e.kind=="address").then_some(i)).collect();
@@ -2367,7 +2421,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // such values simply because they occur on separate physical rows.
     let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),profile);
     let owners=events.iter().enumerate().map(|(i,e)|{
-        if matches!(e.kind,"product"|"quantity"){None}
+        if matches!(e.kind,"product"|"quantity")||e.reason=="수취인 여부 미확정; 확인 필요"{None}
         else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
             &delivery_index,shared_features.is_some(),&mut trace,profile)}
     }).collect::<Vec<_>>();
@@ -4211,6 +4265,20 @@ mod tests {
                 c["text"].as_str().is_some_and(|t|t.contains("김가상"))
                     &&c["recipientId"].is_null()&&unassigned.contains(&c["id"])),
                 "preserve the unrelated mention without assigning it");
+        }
+    }
+    #[test]
+    fn recipient_anchor_deferral_preserves_explicit_and_incomplete_names(){
+        for (raw,names) in [
+            ("수취인: 김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n박가상",vec!["김가상","박가상"]),
+            ("김가상\n\n서울특별시 마포구 월드컵로 20\n010-1234-5678",vec!["김가상"]),
+            ("김가상\n010-1234-5678\n\n박가상\n서울특별시 마포구 월드컵로 20",vec!["김가상","박가상"]),
+            ("김가상\n\n박가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n709 1개",vec!["김가상","박가상"]),
+        ]{
+            let out=analyze(raw,&state(),None).unwrap();
+            let rows=out["recipients"].as_array().unwrap();
+            let actual=rows.iter().filter_map(|r|r["name"].as_str()).collect::<Vec<_>>();
+            assert_eq!(actual,names);
         }
     }
     #[test]
