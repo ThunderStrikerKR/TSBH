@@ -1539,7 +1539,12 @@ fn evaluate_recipient_owner(
             "reason":"incomplete_common_evidence"}));}
         return None;
     }
-    if anchors.len()<2{return Some(previous);}
+    if anchors.len()<2{
+        if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
+            "startByte":candidate.start,"endByte":candidate.end,"selected":previous,
+            "constraint":"single_recipient_candidate"}));}
+        return Some(previous);
+    }
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
     let proximity=|r:&features::Relation|profile.distance*weights::proximity(profile.decay,
