@@ -2802,6 +2802,38 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             let b=events[j].value.trim();
             a!=b&&!a.contains(b)&&!b.contains(a)
         }))).collect::<Vec<_>>();
+    // Check the combined recipient composition before a local winner
+    // can establish a record. The existing two contact slots can
+    // represent two distinct values, regardless of their lexical type.
+    // More values have no verified slot allocation; do not choose a
+    // subset by insertion order or mark a dropped value as confirmed.
+    let mut contact_values=vec![HashSet::<&str>::new();graph_size];
+    for (i,e) in events.iter().enumerate(){
+        if matches!(e.kind,"phone"|"mobile"){
+            if let Some(owner)=owners[i]{contact_values[owner].insert(e.value.as_str());}
+        }
+    }
+    let contact_conflict=contact_values.iter().map(|values|values.len()>2).collect::<Vec<_>>();
+    drop(contact_values);
+    for (i,e) in events.iter_mut().enumerate(){
+        if !matches!(e.kind,"phone"|"mobile"){continue;}
+        if let Some(owner)=owners[i]{
+            if contact_conflict[owner]{
+                owners[i]=None;
+                e.reason="연락처 구성 상충; 확인 필요";
+            }
+        }
+    }
+    if let Some(log)=trace.as_mut(){
+        for (owner,(&address_conflict,&contact_conflict)) in conflict.iter().zip(&contact_conflict).enumerate(){
+            if address_conflict||contact_conflict{
+                log.push(json!({"kind":"recipientCompositionConflict","candidateRecipient":owner,
+                    "addressConflict":address_conflict,"contactConflict":contact_conflict,
+                    "confirmationBlocked":true,
+                    "reason":"incompatible_recipient_field_values"}));
+            }
+        }
+    }
     // Notes inherit verified delivery relationships, not a bare name.
     // An unresolved or conflicting address/contact cannot establish an
     // owner for a note. Preserve unresolved notes for manual assignment.
@@ -2931,7 +2963,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut postcodes=vec![HashSet::<String>::new();recipients.len()];
     for index in 0..events.len() {
         let Some(row_index)=owners[index]else{
-            if matches!(events[index].kind,"address"|"phone"|"mobile"|"note"){
+            if matches!(events[index].kind,"address"|"phone"|"mobile"|"note")&&
+                events[index].reason!="연락처 구성 상충; 확인 필요"{
                 events[index].reason="배송정보 귀속 미확정; 확인 필요";
             }
             continue;
@@ -3018,6 +3051,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 other
             } else {kind}
         } else {kind};
+        // Source assignments must refer to a value actually represented
+        // in the destination slot. Do not fabricate a source link even
+        // if an unforeseen composition could not be projected.
+        if matches!(kind,"phone"|"mobile")&&recipients[row_index][effective_field].as_str()!=Some(v.as_str()){
+            events[index].reason="연락처 구성 상충; 확인 필요";
+            continue;
+        }
         let mut src=source_json(&geometry,e,&rid,&rid);
         src["field"]=json!(effective_field);
         recipients[row_index]["sources"].as_array_mut().expect("sources").push(src);
