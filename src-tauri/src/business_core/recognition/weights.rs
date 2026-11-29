@@ -25,7 +25,7 @@ pub(super) const BASELINE:Profile=Profile{id:"baseline-v1",version:1,decay:Decay
     direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_order:1,type_length:0,
     sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1};
 impl Profile{
-    pub(super) fn baseline(self)->bool{self.id==BASELINE.id}
+     #[cfg(test)]
     pub(super) fn ownership(self,preferred:bool,line_distance:usize,char_distance:usize,
         same_paragraph:bool,same_cycle:Option<bool>)->i64{
         self.direction*flag(preferred)+self.distance*proximity(self.decay,line_distance,char_distance)

@@ -650,20 +650,20 @@ fn evaluate_product_probe(text:&str,pool:&model::ProductHypotheses<'_>,trace:boo
     model::decision_json(&model::evaluate_with_profile(text,pool,trace,profile))
 }
 // Name eligibility is a constraint, not a vote against a competing SKU.
-// Compare eligible names by evidence family then stable source proposal order.
+// All profiles compare the same eligible interpretations and features.
 fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    let mut best:Option<((u8,i64,usize),(usize,usize))>=None;
+    let mut best:Option<((bool,i64),(usize,usize))>=None;
+    let mut tied=false;
+    let line_length=line.chars().count();
     for (i,proposal) in proposals.iter().enumerate(){
         let priority=match proposal.requirement{ NameRequirement::Structural=>3,
             NameRequirement::ProductPrefix(_)=>2,NameRequirement::NotProduct=>1};
-        let soft=if search.profile.baseline(){0}else{
-            search.profile.name(priority,i,line[proposal.span.0..proposal.span.1].chars().count(),line.chars().count())
-        };
-        // Explicit structural evidence remains a hard tier. Other
-        // eligible name interpretations can compete in the trial.
-        let tier=if search.profile.baseline(){priority}else{u8::from(priority==3)};
-        let rank=(tier,soft,usize::MAX-i);
+        let soft=search.profile.name(priority,i,
+            line[proposal.span.0..proposal.span.1].chars().count(),line_length);
+        // A verified structural boundary is distinct from soft evidence.
+        // No profile-specific priority tier or source-index tiebreaker.
+        let rank=(priority==3,soft);
         // An explicit name field or a structural label boundary cannot
         // be replaced by a competing unlabelled interpretation.
         let eligible=proposal.probe(line).is_none_or(|probe|{
@@ -674,20 +674,17 @@ fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
             let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
             log.push(json!({"kind":"name","startByte":base+proposal.span.0,"endByte":base+proposal.span.1,
                 "eligible":eligible,"priority":priority,"proposalOrder":i,"normalizedScore":soft,
-                "weightProfile":search.profile.id,"scoreRole":if search.profile.baseline(){"evidence_priority_and_source_order"}else{"competitive"},
+                "weightProfile":search.profile.id,"scoreRole":"competitive",
                 "requirement":format!("{:?}",proposal.requirement)}));
         }
-        if eligible&&best.is_none_or(|(current,_)|rank>current){best=Some((rank,proposal.span));}
-        // Stop only when no later eligible proposal could outrank this
-        // evidence family. Diagnostic and normal modes select identically.
-        if eligible&&search.profile.baseline()&&trace.is_none()&&!proposals[i+1..].iter()
-            .any(|next|match next.requirement{
-                NameRequirement::Structural=>rank.0<3,
-                NameRequirement::ProductPrefix(_)=>rank.0<2,
-                NameRequirement::NotProduct=>false,
-            }){break;}
+        if !eligible{continue;}
+        if best.is_none_or(|(current,_)|rank>current){
+            best=Some((rank,proposal.span));tied=false;
+        }else if best.is_some_and(|(current,span)|rank==current&&span!=proposal.span){
+            tied=true;
+        }
     }
-    best.map(|(_,span)|span)
+    if tied{None}else{best.map(|(_,span)|span)}
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -1727,9 +1724,12 @@ fn evaluate_recipient_owner(
     let candidate=&events[evidence_index];
     if !confirm_document&&trace.is_none(){return None;}
     let previous=owner_index(anchors,events,candidate.start);
-    if !matches!(candidate.kind,"address"|"phone"|"mobile"){
+    if candidate.kind=="name"{
         return confirm_document.then_some(previous);
     }
+    // Notes are resolved after the independent delivery links, not by
+    // the position of the previous name.
+    if !matches!(candidate.kind,"address"|"phone"|"mobile"){return None;}
     if let Some(owner)=index.explicit[evidence_index]{
         let selected=confirm_document.then_some(owner);
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
@@ -1908,19 +1908,16 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     Some((idx,if address&&contact{"corroborated_shipping_block"}
         else{"unambiguous_named_product_block"}))
 }
-// Infer the shared convention from independent, locally established owners.
-// Each recipient contributes at most one vote; multiple products and missing
-// optional fields cannot manufacture a majority. Preserve the historical
-// edge convention when the document does not establish a repeated direction.
+// Compare document direction observations, not a first/last source
+// convention. A repeated independently named block contributes one
+// observation per recipient, regardless of its number of items.
 fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[ProductHit],
-    local:&[Option<(usize,&'static str)>])->(bool,&'static str){
+    local:&[Option<(usize,&'static str)>],
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)
+    ->(Option<bool>,&'static str){
     let mut directions=vec![0u8;anchors.len()];
     for (hit,owner) in hits.iter().zip(local){
-        // A local name/product link can identify the owner, but a
-        // single locally inferred block must not manufacture a repeated
-        // document convention. Preserve the independent direction basis.
-        if let Some((idx,reason))=*owner{
-            if reason=="unambiguous_named_product_block"{continue;}
+        if let Some((idx,_))=*owner{
             let product=events[hit.evidence].start;
             let anchor=events[anchors[idx]].start;
             if product!=anchor{directions[idx]|=if product<anchor{1}else{2};}
@@ -1928,69 +1925,63 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
     }
     let leading=directions.iter().filter(|&&d|d==1).count();
     let trailing=directions.iter().filter(|&&d|d==2).count();
-    if leading>=2&&leading>trailing{return (true,"repeated_document_direction");}
-    if trailing>=2&&trailing>leading{return (false,"repeated_document_direction");}
-    let leading=anchors.first().is_some_and(|&a|hits.iter().any(|h|
-        !h.common&&events[h.evidence].start<events[a].start));
-    (leading,"legacy_edge_fallback")
+    if leading>=2&&leading>trailing{return (Some(true),"repeated_document_direction");}
+    if trailing>=2&&trailing>leading{return (Some(false),"repeated_document_direction");}
+    if leading>0&&trailing>0{return (None,"conflicting_document_direction");}
+    let observed=shared.and_then(|f|f.delivery_order("product",profile.direction).1).map(|name_first|!name_first);
+    (observed,if observed.is_some(){"observed_document_direction"}else{"unobserved_document_direction"})
 }
-// Product ownership retains the shared writing convention unless direct
-// selected-record evidence or a corroborated local block proves otherwise.
-fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:bool,
+// All anchors compete with the same direct relation and observed
+// direction evidence. A score winner alone is not a confirmed link.
+// Explicit or independently supported local relations remain eligible
+// even if a document convention points in the opposite direction.
+fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:Option<bool>,
     local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->usize{
-    if anchors.is_empty(){return 0;}
-    // An established local owner already determines the result. The
-    // historical fallback/rank comparison is needed only if there is
-    // no local owner or the caller explicitly requests diagnostics.
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->Option<usize>{
+    if anchors.len()<2{return Some(0);}
+    if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){return None;}
     if trace.is_none(){
-        if let Some((owner,_))=local_owner{return owner;}
+        if let Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=local_owner{
+            return Some(owner);
+        }
     }
+    let candidates=anchors.iter().map(|&a|{
+        let anchor=&events[a];
+        let r=features.map_or_else(||features::relation(geometry,offset,anchor.start),
+            |f|f.between(offset,anchor.start));
+        let direct=delivery_relation_evidence(profile,&r,
+            features.and_then(|f|f.shared_cycle_identity(offset,anchor.start)));
+        let preferred=leading.is_some_and(|l|l==(anchor.start>offset));
+        let score=direct.score(profile)+weights::SCALE*profile.direction*i64::from(preferred);
+        (r,direct,preferred,score)
+    }).collect::<Vec<_>>();
+    let best=candidates.iter().map(|c|c.3).max();
+    let recommended=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
+        (Some(c.3)==best).then_some(i)));
+    let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
+        c.1.cycle.is_some().then_some(i)));
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
-    let previous=boundary.saturating_sub(1);
-    let following=boundary.min(anchors.len()-1);
-    let relation=|idx:usize|features.map_or_else(
-        ||features::relation(geometry,offset,events[anchors[idx]].start),
-        |f|f.between(offset,events[anchors[idx]].start));
-    let origin=features::position(geometry,offset);
-    let rank=|idx:usize|{
-        let target=features::position(geometry,events[anchors[idx]].start);
-        let preferred=if leading{events[anchors[idx]].start>offset}else{events[anchors[idx]].start<=offset};
-        (preferred,std::cmp::Reverse(origin.scalar.abs_diff(target.scalar)))
+    let patterned=leading.and_then(|l|if l{(boundary<anchors.len()).then_some(boundary)}
+        else{boundary.checked_sub(1)});
+    let selected=match local_owner{
+        Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=>Some(owner),
+        Some((owner,_)) if recommended==Some(owner)||patterned==Some(owner)=>Some(owner),
+        Some(_)=>None,
+        None=>recommended.filter(|&i|repeated==Some(i)||patterned==Some(i)),
     };
-    let score=|idx:usize|{
-        let r=relation(idx);
-        profile.ownership(rank(idx).0,r.line_delta.unsigned_abs() as usize,
-            r.scalar_delta.unsigned_abs() as usize,r.same_paragraph,
-            features.and_then(|f|f.same_repeat_cycle(offset,events[anchors[idx]].start)))
-    };
-    let directional=if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{
-        // A soft experiment must not reverse the document direction
-        // without the independent evidence required by problem 3.
-        if rank(following)>rank(previous){following}else{previous}
-    }else if (score(following),rank(following))>(score(previous),rank(previous)){
-        following
-    }else{previous};
-    let selected=local_owner.map_or(directional,|(owner,_)|owner);
-    // The historical localEvidence trace field describes an override
-    // or a corroborated record; a weaker local relation agreeing with
-    // the direction does not constitute an override.
-    let local_override=local_owner.filter(|&(owner,reason)|
-        owner!=directional||reason!="unambiguous_named_product_block");
     if let Some(log)=trace.as_mut(){
-        for idx in [previous,following].into_iter().enumerate().filter_map(|(i,idx)|(i==0||idx!=previous).then_some(idx)){
-            let r=relation(idx);
+        let local_override=local_owner.filter(|&(owner,reason)|
+            reason!="unambiguous_named_product_block"||patterned!=Some(owner));
+        for (idx,(r,_,preferred,score)) in candidates.iter().enumerate(){
             log.push(json!({"kind":"productOwner","startByte":offset,"candidateRecipient":idx,
-                "selected":idx==selected,"preferredDirection":rank(idx).0,
-                "documentLeading":leading,"directionEvidence":direction_evidence,
-                "localEvidence":local_override.map(|(_,reason)|reason),
+                "selected":selected==Some(idx),"recommended":recommended==Some(idx),
+                "preferredDirection":preferred,"documentLeading":leading,
+                "directionEvidence":direction_evidence,"localEvidence":local_override.map(|(_,reason)|reason),
                 "localNamedBlock":local_owner.map(|(owner,_)|owner),
                 "lineDelta":r.line_delta,"characterDelta":r.scalar_delta,
-                "sameParagraph":r.same_paragraph,"normalizedScore":score(idx),
-                "scoreRole":if local_override.is_some(){"explicit_or_corroborated_owner"}
-                    else if profile.baseline()||features.is_none()||rank(previous).0!=rank(following).0{"direction_and_source_order"}
-                    else{"competitive"},"weightProfile":profile.id,"weightVersion":profile.version}));
+                "sameParagraph":r.same_paragraph,"normalizedScore":score,
+                "scoreRole":"competitive","weightProfile":profile.id,"weightVersion":profile.version}));
         }
     }
     selected
@@ -2600,11 +2591,30 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // graph, then check whether distinct complete destination values
     // compete for the same single address field. Never concatenate
     // such values simply because they occur on separate physical rows.
-    let owners=events.iter().enumerate().map(|(i,e)|{
+    let mut owners=events.iter().enumerate().map(|(i,e)|{
         if matches!(e.kind,"product"|"quantity")||e.reason=="수취인 여부 미확정; 확인 필요"{None}
         else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
             &delivery_index,shared_features.is_some(),!manual_document,&mut trace,profile)}
     }).collect::<Vec<_>>();
+    // A note can follow or precede a record. Reuse confirmed source
+    // relations and explicit paragraph membership, not a second parser.
+    if !manual_document&&shared_features.is_some(){
+        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
+            let local=anchors.iter().enumerate().filter_map(|(idx,&a)|
+                (events[a].paragraph==e.paragraph).then_some(idx));
+            let local=unique_candidate(local);
+            let mut linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
+                .filter_map(|&j|owners[j]).collect::<HashSet<_>>();
+            if let Some(owner)=local{linked.insert(owner);}
+            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
+                linked.into_iter().next()
+            }else{
+                unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
+                    shared_features.as_ref().and_then(|f|f.shared_cycle_identity(e.start,events[a].start))
+                        .is_some().then_some(idx)))
+            };
+        }
+    }
     drop(delivery_index);
     let mut addresses=vec![Vec::<usize>::new();recipients.len()];
     for (i,e) in events.iter().enumerate(){
@@ -2621,7 +2631,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }))).collect::<Vec<_>>();
     for index in 0..events.len() {
         let Some(row_index)=owners[index]else{
-            if matches!(events[index].kind,"address"|"phone"|"mobile"){
+            if matches!(events[index].kind,"address"|"phone"|"mobile"|"note"){
                 events[index].reason="배송정보 귀속 미확정; 확인 필요";
             }
             continue;
@@ -2732,14 +2742,17 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
         &rows)).collect::<Vec<_>>();
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
-        &product_hits,&local_owners);
+        &product_hits,&local_owners,shared_features.as_ref(),profile);
     for (hit,local_owner) in product_hits.iter().zip(local_owners) {
         let owner=product_owner_index(&anchors,&events,events[hit.evidence].start,
             document_leading,local_owner,direction_evidence,&geometry,shared_features.as_ref(),&mut trace,profile);
         let attach_to: Vec<usize> = if hit.common {
             (0..recipients.len()).filter(|idx| recipients[*idx]["items"]
                 .as_array().map_or(true,|xs|xs.is_empty())).collect()
-        } else { vec![owner] };
+        } else { owner.into_iter().collect() };
+        if attach_to.is_empty()&&!hit.common{
+            events[hit.evidence].reason="품목 귀속 미확정; 확인 필요";
+        }
         for idx in attach_to {
             let (display_raw,display_start)=ts_product_display(hit,&events);
             let id = format!("recognition:item:{}:{}", geometry.utf16(events[hit.evidence].start),idx);

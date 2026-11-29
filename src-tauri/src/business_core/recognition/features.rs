@@ -238,7 +238,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     // The general name-first tendency is an initial hypothesis only;
     // an unsupported or conflicting hypothesis contributes no owner score.
     pub(super) fn delivery_order(&self,kind:&str,initial_bonus:i64)->(bool,Option<bool>){
-        let field=role(kind);
+        let field=if kind=="product"{PRODUCT}else{role(kind)};
         let initial=initial_bonus>0;
         // A compatible layout covers every observed core role in source
         // order, allowing omissions without manufacturing missing facts.

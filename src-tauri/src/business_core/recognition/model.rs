@@ -422,13 +422,12 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     for entry in entries.into_iter().filter(|entry|entry.priority==priority
         &&(!compatible||qualifies(entry.p,proof,verified))){
         let rank=candidate_rank(text,&entry);
-        // Keep evidence priority as a hard tier. Only compare alternative
-        // length/option weights inside a tier in experimental runs.
-        let soft=if profile.baseline(){0}else{
-            profile.sku(rank.1,rank.2,text.chars().filter(|c|!c.is_whitespace()).count(),
-                str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count())
-        };
-        let rank=(rank.0,soft,rank.1,rank.2);
+        // Identical SKU scoring for every profile. Preserve the literal
+        // identity tier above weaker description; never silently replace
+        // an explicitly written incompatible model.
+        let soft=profile.sku(rank.1,rank.2,text.chars().filter(|c|!c.is_whitespace()).count(),
+            str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
+        let rank=(rank.0,soft);
         if best.is_none_or(|current|rank>current){best=Some(rank);winners.clear();}
         if best==Some(rank){winners.push(entry);}
     }
