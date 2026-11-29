@@ -276,6 +276,14 @@ fn resolve(payload:&Value)->Result<Value,String>{
     }
     let (ri,ii)=ri.zip(ii).unwrap();
     let product=product.unwrap();
+    // A recommendation may have become stale after the catalog was displayed.
+    // Check the same rule before applying a proposal or a group suggestion.
+    // Explicit selection remains a separate workflow with sale-status review.
+    let group_id=str_field(payload,"defaultColorGroupId");
+    if (needs_customer||!group_id.is_empty()) &&
+        !super::catalog_membership::recommendable_product(&product){
+        return Err("판매중인 상품만 추천할 수 있습니다.".into());
+    }
     let old=order["recipients"][ri]["items"][ii].clone();
     let selected_id=str_field(payload,"variantId");
     let variant=if selected_id.is_empty(){
@@ -287,7 +295,6 @@ fn resolve(payload:&Value)->Result<Value,String>{
         (!selected_id.is_empty()&&str_field(&old,"variantId")!=selected_id);
     let mut default_color=None::<Value>;
     let mut representative=None::<Value>;
-    let group_id=str_field(payload,"defaultColorGroupId");
     if !group_id.is_empty(){
         let group=field(field(field(&state,"settings"),"colorGuidanceGroups"),group_id);
         if group.is_null()||!rows(field(group,"productIds")).iter()
@@ -404,5 +411,40 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
         "resolve_product"=>resolve(payload),
         "confirm_proposed_product"=>confirm(payload),
         action=>Err(format!("지원하지 않는 상품 확정 action: {action}"))
+    }
+}
+
+
+#[cfg(test)]
+mod recommendation_sale_tests{
+    use super::*;
+    #[test]
+    fn applying_recommendation_rechecks_current_sale_status(){
+        let mut payload=json!({
+            "action":"resolve_product",
+            "state":{"products":[{"id":"p","name":"BD 709","active":true,
+                "saleStatus":"판매중","origin":"FACTORY","saleUnit":true,"defaultColor":"Black",
+                "variants":[{"id":"v","color":"Black","source":"OFFICIAL","wholesale":1000,"semi":1500,"retail":2000}]}],
+                "clients":[{"id":"c","tier":"wholesale"}],"settings":{}},
+            "order":{"id":"o","clientId":"c","recipients":[{"id":"r","items":[
+                {"id":"i","raw":"보면대 1개","quantity":1}]}]},
+            "recipientId":"r","itemId":"i","productId":"p","variantId":"v",
+            "scope":"once","newItemId":"new","needsCustomer":true
+        });
+        let accepted=resolve(&payload).unwrap();
+        assert_eq!(accepted["order"]["recipients"][0]["items"][0]["modelProposal"]["required"],true);
+        for status in ["품절","판매준비중","판매중지"]{
+            payload["state"]["products"][0]["saleStatus"]=json!(status);
+            assert_eq!(resolve(&payload).unwrap_err(),"판매중인 상품만 추천할 수 있습니다.");
+            payload["needsCustomer"]=json!(false);
+            let explicit=resolve(&payload).unwrap();
+            assert_eq!(explicit["order"]["recipients"][0]["items"][0]["productId"],"p");
+            payload["defaultColorGroupId"]=json!("g");
+            assert_eq!(resolve(&payload).unwrap_err(),"판매중인 상품만 추천할 수 있습니다.");
+            payload.as_object_mut().unwrap().remove("defaultColorGroupId");
+            payload["needsCustomer"]=json!(true);
+        }
+        payload["state"]["products"][0]["saleStatus"]=json!("판매중");
+        assert!(resolve(&payload).is_ok());
     }
 }

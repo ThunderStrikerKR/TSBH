@@ -152,7 +152,7 @@ jobs:
       - name: Verify archived product reference rules
         shell: pwsh
         run: |
-          foreach ($filter in @('archival_keeps_history_and_is_not_a_physical_delete','archived_product_combination_is_not_current_on_any_read_path','archived_product_notice_cannot_be_added_or_edited')) {
+          foreach ($filter in @('archival_keeps_history_and_is_not_a_physical_delete','archived_product_combination_is_not_current_on_any_read_path','archived_product_notice_cannot_be_added_or_edited','applying_recommendation_rechecks_current_sale_status')) {
             $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not ($listed | Where-Object { $_ -like "*${filter}: test" })) { throw "Missing regression $filter" }

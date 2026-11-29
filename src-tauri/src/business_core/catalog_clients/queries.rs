@@ -16,13 +16,7 @@ fn active(p:&Value)->bool{
     field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty()
 }
 pub(crate) use bando_data_access::registered_product;
-// Recommendation eligibility is narrower than catalog membership or explicit
-// product identification. Legacy empty/SELLING/판매 표시 values are shown
-// as 판매중 by the existing sale-status contract.
-fn recommendable_product(p:&Value)->bool{
-    registered_product(p) && p.get("active")!=Some(&Value::Bool(false)) &&
-    matches!(field(p,"saleStatus"),""|"판매중"|"SELLING"|"판매 표시")
-}
+use bando_data_access::recommendable_product;
 fn no_whitespace(text:&str)->String {
     text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }

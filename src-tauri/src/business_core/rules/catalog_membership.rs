@@ -12,6 +12,14 @@ pub fn registered_product(p:&Value)->bool{
     !p["variants"].as_array().into_iter().flatten().any(|v|v["source"].as_str()==Some("DEMO"))
 }
 
+/// Recommendation eligibility is narrower than catalog membership or explicit
+/// product identification. Legacy empty/SELLING/판매 표시 values are shown
+/// as 판매중 by the existing sale-status contract.
+pub fn recommendable_product(p:&Value)->bool{
+    registered_product(p) && p.get("active")!=Some(&Value::Bool(false)) &&
+    matches!(p["saleStatus"].as_str().unwrap_or(""),""|"판매중"|"SELLING"|"판매 표시")
+}
+
 pub fn validate_provisional_product_notices(state: &Value) -> Result<(), String> {
     let Some(config) = state["settings"].get("provisionalProductNotices") else {
         return Ok(());
