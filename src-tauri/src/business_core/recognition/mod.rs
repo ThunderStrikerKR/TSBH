@@ -1575,68 +1575,65 @@ fn recipient_owner_index(
     let following_relation=relation(candidate,following);
     let previous_proximity=proximity(&previous_relation);
     let following_proximity=proximity(&following_relation);
-    // Both candidates receive the same continuous distance feature. A
-    // conservative default preserves previous ownership in weak cases.
-    // Evidence units are bounded, additive heuristic support, not calibrated
-    // probabilities. No individual contextual flag is an eligibility gate.
-    // The baseline has one unit of prior, paragraph and repetition support.
-    // Trial coefficients vary these existing terms without changing baseline-v1.
-    let mut previous_score=unit*profile.direction+previous_proximity;
-    let mut following_score=following_proximity;
-    // Paragraph membership is one feature; blank lines are not counted
-    // again. Neither side loses eligibility when this feature is absent.
-    previous_score+=paragraph_weight*i64::from(previous_relation.same_paragraph);
-    following_score+=paragraph_weight*i64::from(following_relation.same_paragraph);
     let following_block=!previous_relation.same_paragraph&&following_relation.same_paragraph;
-    let previous_has_delivery=events.iter().any(|e|
-        e.start>preceding.start && e.end<=candidate.start
-            && e.paragraph==preceding.paragraph
-            && matches!(e.kind,"address"|"phone"|"mobile"));
-    if previous_has_delivery{following_score+=unit/2;}
-    else{previous_score+=unit/2;}
     let same_field=|e:&Evidence|{
         if contact{matches!(e.kind,"phone"|"mobile")}
         else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"}
     };
-    // A second full address is distinct from a continuation of the first;
-    // two contacts, however, are permitted for the same recipient.
-    let previous_has_address=!contact&&candidate.reason!="들여쓰기된 상세주소 연속 행"
-        &&events.iter().any(|e|e.start>preceding.start&&e.end<=candidate.start
-            &&same_field(e));
-    if previous_has_address{following_score+=unit/2;}
-    // Evidence already present after the next anchor supports retaining
-    // the current field. It is not an exclusion: e.g. a second contact.
-    let following_end=anchors.get(previous+2).map_or(geometry.raw.len(),|&i|events[i].start);
-    let following_has_field=events.iter().any(|e|e.start>following.start
-        &&e.start<following_end&&same_field(e));
-    if following_has_field{previous_score+=unit;}
-    // A repeat-cycle relation is independent of distance and paragraph.
-    // Use the shared features only for recipient ownership here.
+    // The old pairwise votes are relative preferences. Express their
+    // equivalent score differences on the anchor that provides the
+    // evidence: prior delivery +/− half a unit, prior address −half,
+    // following same field −one. For two anchors this subtracts the
+    // same constant from both old scores, preserving their ordering.
+    // For more anchors, no candidate inherits a different anchor's vote.
+    // Record boundaries delimit local context, not candidate eligibility.
+    let context=anchors.iter().enumerate().map(|(i,&anchor_index)|{
+        let anchor=&events[anchor_index];
+        let end=anchors.get(i+1).map_or(geometry.raw.len(),|&next|events[next].start);
+        let before=i<boundary;
+        let mut has_delivery=false;
+        let mut has_address=false;
+        let mut has_same_field=false;
+        for e in events.iter().filter(|e|e.start>anchor.start&&e.start<end&&
+            (!before||e.end<=candidate.start)&&
+            matches!(e.kind,"address"|"phone"|"mobile")){
+            // An explicit source link overrides a merely positional
+            // association. Never use another owner's verified field.
+            if explicit_owner(e).is_some_and(|owner|owner!=i){continue;}
+            if before{
+                has_delivery|=e.paragraph==anchor.paragraph;
+                has_address|=!contact&&candidate.reason!="들여쓰기된 상세주소 연속 행"&&same_field(e);
+            }else{
+                has_same_field|=same_field(e);
+            }
+        }
+        let score=if before{
+            (if has_delivery{-unit/2}else{unit/2})-unit/2*i64::from(has_address)
+        }else{-unit*i64::from(has_same_field)};
+        (has_delivery,has_address,has_same_field,score)
+    }).collect::<Vec<_>>();
+    let previous_has_delivery=context[previous].0;
+    let previous_has_address=context[previous].1;
+    let following_has_field=context[boundary].2;
     let previous_cycle=features.and_then(|f|f.same_repeat_cycle(candidate.start,preceding.start))==Some(true);
     let following_cycle=features.and_then(|f|f.same_repeat_cycle(candidate.start,following.start))==Some(true);
-    previous_score+=repetition_weight*i64::from(previous_cycle);
-    following_score+=repetition_weight*i64::from(following_cycle);
-    // Multiple contacts may belong to a single recipient. Keep the
-    // established direction prior separate from per-anchor evidence.
-    if contact{previous_score+=unit;}
     let previous_address_support=address_votes[previous];
     let address_support=address_votes[boundary];
-    let preceding_context=previous_score-relational(preceding);
-    let following_context=following_score-relational(following);
     let scores=anchors.iter().enumerate().map(|(i,&anchor)|
-        relational(&events[anchor])+if i<boundary{preceding_context}else{following_context}
-            +address_bonus(i)
+        relational(&events[anchor])+context[i].3+address_bonus(i)
+            +if i<boundary{unit*profile.direction+unit*i64::from(contact)}else{0}
     ).collect::<Vec<_>>();
-    // The old trace fields describe the actual adjacent scores, now
-    // including only their own independent address vote.
-    previous_score=scores[previous];
-    following_score=scores[boundary];
+    let previous_score=scores[previous];
+    let following_score=scores[boundary];
     let selected=(0..scores.len()).max_by_key(|&i|(scores[i],i==previous,
         std::cmp::Reverse(i.abs_diff(previous)),std::cmp::Reverse(i))).unwrap_or(previous);
     if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
         "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
         "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
         "candidateScores":scores,"candidateAddressSupport":address_votes,
+        "candidateContext":context.iter().map(|&(delivery,address,same_field,score)|
+            json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
+                "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
         "reason":"comparative_delivery_evidence","weightProfile":profile.id,"weightVersion":profile.version,
         "previousScore":previous_score,
         "followingScore":following_score,"previousProximity":previous_proximity,
@@ -3892,6 +3889,37 @@ mod tests {
         // This synthetic case proves the candidate can win under the
         // existing score formula; it is not an independently annotated
         // claim about the truth of an ambiguous real shipping document.
+    }
+    #[test]
+    fn delivery_context_is_specific_to_each_recipient_anchor(){
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n수취인: 박가상\n수취인: 최가상\n부산광역시 해운대구 센텀로 10";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",
+                recipient:None,item_id:None}
+        };
+        let events=vec![make("name","김가상"),make("address","서울특별시 마포구 월드컵로 20"),
+            make("name","이가상"),make("address","경기도 성남시 분당구 불정로 6"),
+            make("name","박가상"),make("name","최가상"),
+            make("address","부산광역시 해운대구 센텀로 10")];
+        let mut trace=Some(Vec::new());
+        recipient_owner_index(&[0,2,4,5],&events,3,&geometry,None,&[],&mut trace,weights::BASELINE);
+        let entries=trace.unwrap();
+        let c=entries[0]["candidateContext"].as_array().unwrap();
+        assert_eq!(c.len(),4);
+        assert_eq!(c[0]["hasPriorDelivery"],true);
+        assert_eq!(c[0]["hasPriorAddress"],true);
+        assert_eq!(c[1]["hasPriorDelivery"],false);
+        assert_eq!(c[1]["hasPriorAddress"],false);
+        assert_eq!(c[2]["hasFollowingField"],false);
+        assert_eq!(c[3]["hasFollowingField"],true);
+        assert_eq!(c[0]["score"],-weights::SCALE);
+        assert_eq!(c[1]["score"],weights::SCALE/2);
+        assert_eq!(c[2]["score"],0);
+        assert_eq!(c[3]["score"],-weights::SCALE);
     }
     #[test]
     fn recipient_proximity_can_outweigh_missing_prior_delivery(){
