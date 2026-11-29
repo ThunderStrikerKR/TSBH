@@ -220,6 +220,35 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let r=self.repeats.iter().find(|r|r.start<=a&&a<r.end&&r.start<=b&&b<r.end)?;
         Some((a-r.start)/r.period==(b-r.start)/r.period)
     }
+    // Infer written order from the existing structural cycles and
+    // single-name paragraphs, before any individual ownership decision.
+    // The general name-first tendency is an initial hypothesis only;
+    // an unsupported or conflicting hypothesis contributes no owner score.
+    pub(super) fn delivery_order(&self,kind:&str,initial_bonus:i64)->(bool,Option<bool>){
+        let field=role(kind);
+        let initial=initial_bonus>0;
+        let mut observed=None;
+        let mut conflict=false;
+        let mut observe=|tokens:&[Token]|{
+            if let Some(order)=observed_delivery_order(tokens,field){
+                if observed.is_some_and(|previous|previous!=order){conflict=true;}
+                else{observed=Some(order);}
+            }
+        };
+        for r in &self.repeats{
+            // Full cycles repeat the same roles; the phase is anchored
+            // to the observed start, never rotated to favor a name.
+            observe(&self.structural[r.start..r.start+r.period]);
+        }
+        let mut start=0;
+        while start<self.structural.len(){
+            let end=start+self.structural[start..].partition_point(|t|
+                t.paragraph==self.structural[start].paragraph);
+            observe(&self.structural[start..end]);
+            start=end;
+        }
+        (initial,if conflict{None}else{observed})
+    }
     // Persist only the common feature projection, not a second parser's
     // reconstruction from selected fields. Source positions are UTF-16
     // so the frozen observation/audit ledger can join them exactly.
@@ -256,6 +285,21 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let y=position(self.geometry,end);
         Some((sign*delta(x.scalar,y.scalar),sign*delta(x.utf16,y.utf16)))
     }
+}
+// A block can support an order only when it contains one unambiguous
+// name and all occurrences of the requested delivery role lie on one side.
+fn observed_delivery_order(tokens:&[Token],field:u16)->Option<bool>{
+    let mut names=tokens.iter().enumerate().filter(|(_,t)|t.roles&NAME!=0);
+    let (name,token)=names.next()?;
+    if token.roles!=NAME||names.next().is_some(){return None;}
+    let mut before=false;
+    let mut after=false;
+    for (i,t) in tokens.iter().enumerate(){
+        if t.roles&field==0{continue;}
+        if t.roles!=field||i==name{return None;}
+        before|=i<name;after|=i>name;
+    }
+    match (before,after){(false,true)=>Some(true),(true,false)=>Some(false),_=>None}
 }
 fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
     let mut tokens:Vec<Token>=Vec::new();
@@ -438,6 +482,18 @@ mod tests{
             ("Q","quantity",None),("M","note",None)]);
         assert_eq!(a.0,b.0);
         assert!(a.1<b.1);
+    }
+    #[test]
+    fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
+        for (roles,expected) in [
+            (vec![NAME,CONTACT,PRODUCT],Some(true)),
+            (vec![CONTACT,NAME,PRODUCT],Some(false)),
+            (vec![NAME,CONTACT,CONTACT,PRODUCT],Some(true)),
+            (vec![CONTACT,NAME,CONTACT],None),
+            (vec![NAME,CONTACT,NAME],None),
+        ]{
+            assert_eq!(observed_delivery_order(&token_sequence(&roles),CONTACT),expected);
+        }
     }
     #[test]
     fn signed_distances_and_blank_boundaries_use_original_geometry(){

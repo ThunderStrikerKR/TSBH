@@ -1476,6 +1476,8 @@ struct DeliveryOwnerIndex{
     explicit:Vec<Option<usize>>,
     local:Vec<Vec<usize>>,
     addresses:Vec<(usize,Vec<i64>)>,
+    contact_order:(bool,Option<bool>),
+    address_order:(bool,Option<bool>),
 }
 impl DeliveryOwnerIndex{
     fn build(anchors:&[usize],events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
@@ -1524,7 +1526,9 @@ impl DeliveryOwnerIndex{
                     }).collect::<Vec<_>>();
                 (index,affinity)
             }).collect();
-        Self{explicit,local,addresses}
+        let order=|kind|shared.map_or((profile.direction>0,None),|f|
+            f.delivery_order(kind,profile.direction));
+        Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address")}
     }
 }
 // All delivery candidates use the same scoring formula at every position.
@@ -1604,12 +1608,19 @@ fn evaluate_recipient_owner(
         }else{-unit*i64::from(has_same_field)};
         (has_delivery,has_address,has_same_field,score)
     }).collect::<Vec<_>>();
+    let (initial_order,observed_order)=if contact{index.contact_order}else{index.address_order};
+    let pattern_support=anchors.iter().map(|&a|{
+        // Only observed document order can support a candidate. The
+        // generic initial hypothesis is never added to ownership.
+        let before=events[a].start<candidate.start;
+        unit*(1+profile.repetition)*i64::from(observed_order==Some(before))
+    }).collect::<Vec<_>>();
     let scores=anchors.iter().enumerate().map(|(i,&a)|{
         let anchor=&events[a];
         let r=relation(anchor,candidate);
         let cycle=shared.and_then(|f|f.same_repeat_cycle(candidate.start,anchor.start))==Some(true);
         delivery_relation_score(profile,&r,cycle)+context[i].3+address_votes[i]
-            +i64::from(anchor.start<candidate.start)*(unit*profile.direction+unit*i64::from(contact))
+            +pattern_support[i]
     }).collect::<Vec<_>>();
     let best=scores.iter().copied().max();
     let recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
@@ -1623,6 +1634,8 @@ fn evaluate_recipient_owner(
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
             "candidateScores":scores,"candidateAddressSupport":address_votes,
+            "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
+            "candidatePatternOrderSupport":pattern_support,
             "candidateContext":context.iter().map(|&(delivery,address,same_field,score)|
                 json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
                     "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
@@ -3996,7 +4009,7 @@ mod tests {
         assert!(entry["followingScore"].as_i64()>entry["previousScore"].as_i64());
     }
     #[test]
-    fn trial_profile_changes_comparative_delivery_owner_without_replacing_baseline(){
+    fn initial_direction_prior_does_not_change_owner_without_observed_pattern(){
         let raw=format!("김가상{}\n\n서울시 가상로 1\n박가상","\n안내".repeat(80));
         let geometry=SourceGeometry::new(&raw);
         let make=|kind:&'static str,value:&str|{
@@ -4009,11 +4022,12 @@ mod tests {
         let mut base_trace=Some(Vec::new());
         let mut trial_trace=Some(Vec::new());
         let base=recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut base_trace,weights::BASELINE);
-        let trial=recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trial_trace,weights::EXPERIMENTS[1]);
+        let trial=recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trial_trace,weights::Profile{direction:4,..weights::BASELINE});
         assert_eq!(base,Some(1));
-        assert_eq!(trial,Some(0));
+        assert_eq!(trial,base);
         assert_eq!(base_trace.unwrap()[0]["weightProfile"],"baseline-v1");
-        assert_eq!(trial_trace.unwrap()[0]["weightProfile"],"linear-v1");
+        assert_eq!(trial_trace.as_ref().unwrap()[0]["observedNameFirst"],Value::Null);
+        assert_eq!(trial_trace.unwrap()[0]["candidatePatternOrderSupport"],json!([0,0]));
     }
     #[test]
     fn trial_profiles_reach_delivery_decisions_and_preserve_quantity_ambiguity(){
