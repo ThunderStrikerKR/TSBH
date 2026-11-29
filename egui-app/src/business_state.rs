@@ -473,6 +473,34 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
 }
 
+/// Restore the existing once-per-launch automatic backup policy in native egui.
+// Run after binding and startup migrations, off the GUI thread. Ordinary
+// debug sessions and unbound preview sessions must never create backups.
+pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context){
+    if cfg!(test)|| (cfg!(debug_assertions)&&!test_launch()) ||
+        std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_none_or(|p|p.is_empty()){
+        return;
+    }
+    let ctx=ctx.clone();
+    let failure_ctx=ctx.clone();
+    let report=|ctx:&eframe::egui::Context|{
+        crate::floating_notice::publish(ctx,"settings.backup",
+            crate::floating_notice::Tone::Error,
+            "자동 백업을 완료하지 못했습니다. 설정에서 백업 상태를 확인하세요.");
+    };
+    if std::thread::Builder::new().name("bando-startup-backup".into()).spawn(move||{
+        let result=(||{
+            let path=authorized_business_write_path()?;
+            let base=path.parent().ok_or("백업 폴더를 확인할 수 없습니다.")?;
+            let conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            bando_data_access::backup_service::automatic_backup_if_needed(
+                &conn,base,chrono::Local::now().date_naive())?;
+            Ok::<(),String>(())
+        })();
+        if result.is_err(){report(&ctx);}
+    }).is_err(){report(&failure_ctx);}
+}
+
 /// Backward-compatible client adapter; all direct writers use the same guard.
 pub fn authorized_client_write_path() -> Result<PathBuf,String> {
     authorized_business_write_path()
