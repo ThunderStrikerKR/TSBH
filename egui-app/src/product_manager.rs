@@ -522,7 +522,8 @@ mod selection_snapshot_tests{
 fn product_summary_counts(catalog:Option<&Value>)->Option<[usize;4]>{
     let catalog=catalog?;
     Some([
-        rows(&catalog["products"]).len(),
+        rows(&catalog["products"]).iter()
+            .filter(|product|crate::catalog_query_bridge::registered_product(product)).count(),
         catalog["settings"]["colorGuidanceGroups"]
             .as_object().map_or(0,|groups|groups.len()),
         rows(&catalog["aliases"]).len(),
@@ -2533,6 +2534,28 @@ mod tests {
             "crate::card::management_summary_card_with_state(strip,label,\"—\",theme::TextState::Pending)"
         ));
         assert!(!rendered.contains("unwrap_or((0,0,0,0))"));
+    }
+    #[test]
+    fn registered_product_summary_matches_unfiltered_native_management_ids(){
+        let catalog=json!({"products":[
+            {"id":"live","name":"Live","active":true},
+            {"id":"inactive","name":"Inactive","active":false},
+            {"id":"deleted1","name":"Old 1","deletedAt":"2026-11-01"},
+            {"id":"deleted2","name":"Old 2","deletedAt":"2026-11-02"},
+            {"id":"superseded","supersededBy":"live"},
+            {"id":"demo","catalog":"DEMO"},
+            {"id":"demo-option","variants":[{"source":"DEMO"}]}
+        ]});
+        let ids=crate::catalog_query_bridge::management_products(&json!({"state":&catalog})).unwrap();
+        assert_eq!(ids,json!(["live","inactive"]));
+        assert_eq!(product_summary_counts(Some(&catalog)).unwrap()[0],2);
+        // Search narrows the displayed rows, never the total registered count.
+        let search=crate::catalog_query_bridge::management_products(&json!({
+            "state":&catalog,"query":"Inactive"
+        })).unwrap();
+        assert_eq!(search,json!(["inactive"]));
+        assert_eq!(product_summary_counts(Some(&catalog)).unwrap()[0],2);
+        assert_eq!(catalog["products"].as_array().unwrap().len(),7);
     }
     #[test]
     fn product_detail_uses_current_content_height_policy(){

@@ -14,6 +14,7 @@ use crate::{
     settings_help, theme, typography,
 };
 use crate::ui_layout::geometry::UiWidthPolicyExt;
+use crate::catalog_query_bridge::registered_product;
 use eframe::egui::{self, Ui};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use serde_json::{json, Value};
@@ -258,13 +259,6 @@ fn rows(value: &Value) -> &[Value] {
 fn active(row: &Value) -> bool {
     row.get("deletedAt").is_none_or(Value::is_null)
 }
-fn registered(row: &Value) -> bool {
-    active(row)
-        && row.get("active") != Some(&Value::Bool(false))
-        && row.get("supersededBy").is_none_or(Value::is_null)
-        && text(row, "catalog") != "DEMO"
-        && !rows(&row["variants"]).iter().any(|v| text(v, "source") == "DEMO")
-}
 fn model_label(name:&str)->&str {
     let name=name.trim_start();
     let name=name.strip_prefix("[가상]").unwrap_or(name).trim_start();
@@ -348,7 +342,7 @@ fn rate_editor_members(
     let state=state?;
     Some(cache.get(group_id.to_owned(),||{
         let products=rows(&state["products"]).iter()
-            .filter(|product|text(product,"shippingGroupId")==group_id&&registered(product))
+            .filter(|product|text(product,"shippingGroupId")==group_id&&registered_product(product))
             .collect::<Vec<_>>();
         group_product_labels(&products).remove(group_id).unwrap_or_default()
     }))
@@ -766,7 +760,7 @@ impl FreightManager {
         let state=self.state.as_ref().ok_or("운임 기준을 읽지 못했습니다.")?;
         let projection=self.projection.as_ref().ok_or("운임 기준을 읽지 못했습니다.")?;
         let pid=text(target,"productId");
-        let product=rows(&state["products"]).iter().find(|p|text(p,"id")==pid&&registered(p))
+        let product=rows(&state["products"]).iter().find(|p|text(p,"id")==pid&&registered_product(p)&&p["active"]!=false)
             .ok_or("상품을 찾을 수 없습니다. 확인할 내용을 다시 확인하세요.")?;
         let gid=text(product,"shippingGroupId");
         if gid!=text(target,"groupId"){
@@ -1095,7 +1089,7 @@ impl FreightManager {
         let display=self.display_cache.get((),||{
             let groups:Vec<Value>=rows(&state["shipping"]["groups"]).iter().filter(|g|active(g)).cloned().collect();
             let indices:Vec<usize>=rows(&state["products"]).iter().enumerate()
-                .filter(|(_,p)|registered(p)).map(|(i,_)|i).collect();
+                .filter(|(_,p)|registered_product(p)).map(|(i,_)|i).collect();
             let products:Vec<&Value>=indices.iter().map(|&i|&rows(&state["products"])[i]).collect();
             let category_paths=ProductCategoryPaths::new(state,&products);
             let group_ids:HashSet<&str>=groups.iter().map(|g|text(g,"id")).collect();
@@ -1854,7 +1848,8 @@ impl FreightManager {
                                 );
                                 actions.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,actions_rect.width());
                                 crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                                let editable=enabled&&!changed&&ready;
+                                // Registration does not grant sale-dependent rate write eligibility.
+                                let editable=enabled&&!changed&&ready&&product["active"]!=false;
                                 // Only an unassigned product can edit its
                                 // own base freight. Once a group is selected,
                                 // freight belongs to that shipping group and
@@ -2929,22 +2924,40 @@ mod rate_toolbar_tests{
             {"id":"p1","name":"709","subtitle":"민판","shippingGroupId":"a"},
             {"id":"p2","name":"GT-1","shippingGroupId":"a"},
             {"id":"p3","name":"TS","shippingGroupId":"b"},
-            {"id":"p4","name":"hidden","shippingGroupId":"a","active":false},
-            {"id":"p5","name":"demo","shippingGroupId":"a","catalog":"DEMO"}
+            {"id":"p4","name":"inactive","shippingGroupId":"a","active":false},
+            {"id":"p5","name":"demo","shippingGroupId":"a","catalog":"DEMO"},
+            {"id":"p6","name":"archived","shippingGroupId":"a","deletedAt":"2026-11-01"}
         ]});
         assert!(rate_editor_members(&mut cache,Some(&state),None).is_none());
         let first=rate_editor_members(&mut cache,Some(&state),Some("a")).unwrap();
-        assert_eq!(&*first,&["709 / 민판","GT-1"]);
+        assert_eq!(&*first,&["709 / 민판","GT-1","inactive"]);
         for _ in 0..100{
             assert!(Arc::ptr_eq(&first,&rate_editor_members(&mut cache,Some(&state),Some("a")).unwrap()));
         }
         assert_eq!(&*rate_editor_members(&mut cache,Some(&state),Some("b")).unwrap(),&["TS"]);
         state["products"][0]["shippingGroupId"]=json!("b");
         cache.invalidate();
-        assert_eq!(&*rate_editor_members(&mut cache,Some(&state),Some("a")).unwrap(),&["GT-1"]);
+        assert_eq!(&*rate_editor_members(&mut cache,Some(&state),Some("a")).unwrap(),&["GT-1","inactive"]);
         assert_eq!(&*rate_editor_members(&mut cache,Some(&state),Some("b")).unwrap(),&["709 / 민판","TS"]);
     }
 
+    #[test]
+    fn freight_registered_ids_match_unfiltered_management_query(){
+        let state=json!({"products":[
+            {"id":"live","active":true},
+            {"id":"inactive","active":false},
+            {"id":"archived","deletedAt":"2026-11-01"},
+            {"id":"superseded","supersededBy":"live"},
+            {"id":"demo","catalog":"DEMO"},
+            {"id":"demo-option","variants":[{"source":"DEMO"}]}
+        ]});
+        let freight_ids=rows(&state["products"]).iter()
+            .filter(|p|registered_product(p))
+            .map(|p|text(p,"id")).collect::<Vec<_>>();
+        let ids=crate::catalog_query_bridge::management_products(&json!({"state":&state})).unwrap();
+        assert_eq!(json!(freight_ids),ids);
+        assert_eq!(ids,json!(["live","inactive"]));
+    }
     #[test]
     fn registered_product_membership_uses_persisted_group_id(){
         let data=vec![
