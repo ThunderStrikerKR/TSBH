@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $repo
 try {
-    foreach ($tool in @("git.exe","cargo.exe","cargo-audit.exe","gitleaks.exe","pip-audit.exe")) {
+    foreach ($tool in @("git.exe","cargo.exe","cargo-audit.exe","gitleaks.exe","py.exe")) {
         if (!(Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required security tool missing: $tool" }
     }
     $dirty = @(git.exe status --porcelain --untracked-files=normal)
@@ -74,8 +74,10 @@ try {
     Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
     # Inspect package metadata with a separately installed trusted audit tool;
     # never start the candidate OCR interpreter before integrity checks.
-    & pip-audit.exe --path (Join-Path $OcrRoot "runtime\Lib\site-packages") --strict
-    if ($LASTEXITCODE -ne 0) { throw "OCR dependency audit failed." }
+    & git.exe ls-files --error-unmatch security/auditor/win32-requirements.lock | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Tracked Windows auditor lock required." }
+    & py.exe -3.11 -I (Join-Path $repo "scripts/run-locked-auditor.py") --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
+    if ($LASTEXITCODE -ne 0) { throw "Locked auditor or OCR dependency audit failed." }
     & (Join-Path $PSScriptRoot "test-ocr-release-trust.ps1")
     # Existing backup/restore regression tests create synthetic temporary DBs.
     $backupOutput = & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") --lib backup_service::operational_backup_tests:: 2>&1 | Out-String

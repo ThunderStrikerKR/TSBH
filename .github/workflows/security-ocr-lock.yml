@@ -60,10 +60,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          py -3.11 -m venv "$env:RUNNER_TEMP/ocr-auditor"
+          git ls-files --error-unmatch security/auditor/win32-requirements.lock
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $python = "$env:RUNNER_TEMP/ocr-auditor/Scripts/python.exe"
-          & $python -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: pip-audit==2.10.1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip_audit --strict --disable-pip --require-hashes -r "$env:RUNNER_TEMP/ocr-candidate/requirements.lock"
+          py -3.11 -I scripts/run-locked-auditor.py --requirements "$env:RUNNER_TEMP/ocr-candidate/requirements.lock"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
