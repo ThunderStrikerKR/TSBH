@@ -13,9 +13,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
       - name: Build the actual native egui Windows executable
@@ -36,7 +38,7 @@ jobs:
           "BANDO_CI_OCR_HARNESS=$($harness[0].executable)" >> $env:GITHUB_ENV
       - name: Restore versioned private OCR runtime
         id: ocr-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ocr-build-cache
           key: bando-egui-ocr-win-x64-v1-${{ hashFiles('scripts/package-ocr-runtime.ps1','scripts/prepare-ocr-bundle.py','src-tauri/resources/ocr/recognize.py') }}
@@ -69,7 +71,7 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
       - name: Upload verified portable test distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: BANDO-HUB-egui-Windows-x64-portable-OCR
           path: ${{ runner.temp }}/BANDO-HUB-egui-Windows-x64-portable.zip

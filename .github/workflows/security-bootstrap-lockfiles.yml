@@ -62,44 +62,6 @@ jobs:
             src-tauri/Cargo.lock
           if-no-files-found: error
           retention-days: 3
-  commit:
-    needs: resolve
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/security/v0.8.0-pre-release'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: resolved-cargo-locks
-          path: lock-output
-      - name: Commit only verified lockfiles to isolated branch
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/security/v0.8.0-pre-release
-          git fetch origin refs/heads/security/v0.8.0-pre-release
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          for dir in egui-app crates/bando-data-access src-tauri; do
-            test -f "lock-output/$dir/Cargo.lock"
-            test ! -L "lock-output/$dir/Cargo.lock"
-            cp "lock-output/$dir/Cargo.lock" "$dir/Cargo.lock"
-          done
-          python3 scripts/verify-patched-rust-locks.py
-          git add -- egui-app/Cargo.lock crates/bando-data-access/Cargo.lock src-tauri/Cargo.lock
-          if git diff --cached --quiet; then exit 0; fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git -c core.hooksPath=/dev/null commit -m 'security: register resolved SQLite and XLSX lockfiles'
-          git push origin HEAD:refs/heads/security/v0.8.0-pre-release
-          git fetch origin refs/heads/security/v0.8.0-pre-release
-          test "$(git rev-parse FETCH_HEAD)" = "$(git rev-parse HEAD)"
-          git log -1 --format='Registered lockfiles at %H'
   windows-regression:
     needs: resolve
     runs-on: windows-latest
