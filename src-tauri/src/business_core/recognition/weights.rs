@@ -14,7 +14,6 @@ pub(super) struct Profile{
     pub(super) paragraph:i64,
     pub(super) repetition:i64,
     pub(super) type_priority:i64,
-    pub(super) type_order:i64,
     pub(super) type_length:i64,
     pub(super) sku_length:i64,
     pub(super) sku_option:i64,
@@ -22,17 +21,21 @@ pub(super) struct Profile{
     pub(super) quantity_local:i64,
 }
 pub(super) const BASELINE:Profile=Profile{id:"baseline-v1",version:1,decay:Decay::Reciprocal,
-    direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_order:1,type_length:0,
+    direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_length:0,
     sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1};
 impl Profile{
-     #[cfg(test)]
-    pub(super) fn ownership(self,preferred:bool,line_distance:usize,char_distance:usize,
-        same_paragraph:bool,same_cycle:Option<bool>)->i64{
-        self.direction*flag(preferred)+self.distance*proximity(self.decay,line_distance,char_distance)
-            +self.paragraph*flag(same_paragraph)+self.repetition*flag(same_cycle==Some(true))
+    // The actual production relation calculation, shared by every
+    // delivery/item owner and the existing profile unit check.
+    pub(super) fn relation_score(self,distance_score:i64,same_paragraph:bool,same_cycle:bool)->i64{
+        distance_score+(1+self.paragraph)*flag(same_paragraph)
+            +(1+self.repetition)*flag(same_cycle)
     }
-    pub(super) fn name(self,priority:u8,index:usize,length:usize,line_length:usize)->i64{
-        self.type_priority*ratio(priority as usize,3)+self.type_order*decay(Decay::Reciprocal,index,1)
+    pub(super) fn observed_direction(self,preferred:bool)->i64{
+        self.direction*flag(preferred)
+    }
+    pub(super) fn name(self,priority:u8,length:usize,line_length:usize)->i64{
+        // Proposal insertion order is not a written document feature.
+        self.type_priority*ratio(priority as usize,3)
             +self.type_length*ratio(length,line_length)
     }
     pub(super) fn quantity_link(self,line_distance:usize,char_distance:usize,same_paragraph:bool,same_cycle:Option<bool>)->i64{
@@ -63,11 +66,11 @@ pub(super) fn proximity(kind:Decay,lines:usize,characters:usize)->i64{
 pub(super) const EXPERIMENTS:[Profile;4]=[
     BASELINE,
     Profile{id:"linear-v1",decay:Decay::Linear,direction:4,distance:2,paragraph:1,repetition:1,
-        type_priority:4,type_order:2,type_length:1,sku_length:4,sku_option:1,quantity_distance:3,quantity_local:1,..BASELINE},
+        type_priority:4,type_length:1,sku_length:4,sku_option:1,quantity_distance:3,quantity_local:1,..BASELINE},
     Profile{id:"reciprocal-v1",decay:Decay::Reciprocal,direction:2,distance:3,paragraph:2,repetition:2,
-        type_priority:3,type_order:1,type_length:2,sku_length:2,sku_option:2,quantity_distance:2,quantity_local:2,..BASELINE},
+        type_priority:3,type_length:2,sku_length:2,sku_option:2,quantity_distance:2,quantity_local:2,..BASELINE},
     Profile{id:"exponential-v1",decay:Decay::Exponential,direction:2,distance:3,paragraph:1,repetition:3,
-        type_priority:2,type_order:2,type_length:1,sku_length:1,sku_option:3,quantity_distance:1,quantity_local:3,..BASELINE},
+        type_priority:2,type_length:1,sku_length:1,sku_option:3,quantity_distance:1,quantity_local:3,..BASELINE},
 ];
 #[cfg(test)]
 mod tests{
@@ -89,8 +92,10 @@ mod tests{
     fn experimental_weight_profiles_keep_version_and_component_bounds(){
         for p in EXPERIMENTS{
             assert_eq!(p.version,1);
-            assert!(p.ownership(true,0,0,true,Some(true))>=p.ownership(false,8,100,false,Some(false)));
-            assert!(p.name(3,0,10,10)>=p.name(1,3,2,10));
+            assert!(p.relation_score(p.distance*proximity(p.decay,0,0),true,true)
+                +p.observed_direction(true)>=p.relation_score(p.distance*proximity(p.decay,8,100),false,false)
+                +p.observed_direction(false));
+            assert!(p.name(3,10,10)>=p.name(1,2,10));
             assert!(p.sku(8,2,8,2)>=p.sku(1,0,8,2));
             assert!(p.quantity_link(0,3,true,Some(true))>p.quantity_link(4,50,false,Some(false)));
         }

@@ -395,43 +395,35 @@ fn evidence<'a>(text:&str,p:&'a Value,verified:&HashSet<String>,cache:&mut TermM
     }
     entries
 }
-// Legacy projection keeps the first evidence in the original term-priority
-// order for each catalog record. Repeated occurrences must not multiply
-// SKU votes. The full list remains available for shared document features.
-fn legacy_names<'a>(entries:&[Entry<'a>])->Vec<Entry<'a>>{
-    let mut seen=HashSet::new();
-    entries.iter().filter(|e|seen.insert(e.p as *const Value)).cloned().collect()
-}
-// Compare the existing evidence priorities lexicographically. A lower
-// priority cannot win by accumulating repeated occurrences or option points.
-// The component tuple is evaluated once per candidate, not on each filter.
+// Compare the actual source evidence, not term insertion order.
+// A literal model/name is an explicit identity assertion; a weaker
+// description cannot silently replace an incompatible literal identity.
 fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
-    (e.priority,if e.priority==2{
-        text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count()
-    }else{0},if e.priority>=2{option_score(text,e.p)}else{0})
+    (e.priority,text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count(),
+        if e.priority>=2{option_score(text,e.p)}else{0})
 }
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     proof:&HashSet<String>,verified:&HashSet<String>) -> Vec<Entry<'a>> {
-    let priority=entries.iter().map(|entry|entry.priority).max().unwrap_or(0);
-    // Explicit options are eligibility constraints, not extra soft points.
-    // Preserve the strongest identity tier: an incompatible exact model
-    // must not be silently replaced by a weaker descriptive match.
-    let compatible=entries.iter().any(|entry|entry.priority==priority&&qualifies(entry.p,proof,verified));
+    let literal=entries.iter().any(|e|e.priority>=2);
+    let compatible=entries.iter().any(|e|(e.priority>=2)==literal&&qualifies(e.p,proof,verified));
+    let full_length=text.chars().filter(|c|!c.is_whitespace()).count();
+    // Evaluate every eligible occurrence; retain only the strongest
+    // evidence per product identity so repeated mentions cannot add votes.
     let mut best=None;
     let mut winners=Vec::new();
-    for entry in entries.into_iter().filter(|entry|entry.priority==priority
-        &&(!compatible||qualifies(entry.p,proof,verified))){
+    let mut seen=HashSet::new();
+    for entry in entries.into_iter().filter(|e|(e.priority>=2)==literal
+        &&(!compatible||qualifies(e.p,proof,verified))){
         let rank=candidate_rank(text,&entry);
-        // Identical SKU scoring for every profile. Preserve the literal
-        // identity tier above weaker description; never silently replace
-        // an explicitly written incompatible model.
-        let soft=profile.sku(rank.1,rank.2,text.chars().filter(|c|!c.is_whitespace()).count(),
+        let score=profile.sku(rank.1,rank.2,full_length,
             str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
-        let rank=(rank.0,soft);
-        if best.is_none_or(|current|rank>current){best=Some(rank);winners.clear();}
-        if best==Some(rank){winners.push(entry);}
+        if best.is_none_or(|current|score>current){
+            best=Some(score);winners.clear();seen.clear();
+        }
+        if best==Some(score)&&seen.insert(entry.p as *const Value){winners.push(entry);}
     }
-    if best.is_some_and(|rank|rank.0==1)&&winners.len()>1{winners.clear();}
+    // A tied descriptive or literal identity remains a candidate, not
+    // an arbitrary winner or an erased source alternative.
     winners
 }
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
@@ -627,7 +619,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let ProductHypotheses{verified,names,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
     let mut hint=color_hints.first();
-    let mut entries=filter_business_candidates(text,branded,name_entries(text,legacy_names(names),verified,written,profile,proof));
+    let mut entries=filter_business_candidates(text,branded,name_entries(text,names.clone(),verified,written,profile,proof));
     if let Some(h)=hint{
         // A registered full model protects its suffix from being read as color.
         let protected=entries.iter().any(|e|model_names(e.p).iter()
@@ -643,7 +635,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=filter_business_candidates(text,branded,legacy_names(semantic));
+        let filtered=filter_business_candidates(text,branded,strongest(text,semantic.clone(),profile,proof,verified));
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
     let mut branded_category=false;

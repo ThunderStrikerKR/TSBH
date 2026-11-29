@@ -659,7 +659,7 @@ fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     for (i,proposal) in proposals.iter().enumerate(){
         let priority=match proposal.requirement{ NameRequirement::Structural=>3,
             NameRequirement::ProductPrefix(_)=>2,NameRequirement::NotProduct=>1};
-        let soft=search.profile.name(priority,i,
+        let soft=search.profile.name(priority,
             line[proposal.span.0..proposal.span.1].chars().count(),line_length);
         // A verified structural boundary is distinct from soft evidence.
         // No profile-specific priority tier or source-index tiebreaker.
@@ -1547,8 +1547,7 @@ struct DeliveryRelationEvidence{
 }
 impl DeliveryRelationEvidence{
     fn score(self,profile:weights::Profile)->i64{
-        self.distance+weights::SCALE*(1+profile.paragraph)*i64::from(self.paragraph)
-            +weights::SCALE*(1+profile.repetition)*i64::from(self.cycle.is_some())
+        profile.relation_score(self.distance,self.paragraph,self.cycle.is_some())
     }
     fn without_shared_structure(self,direct:Self)->Self{
         // If both relations assert the same paragraph, their common
@@ -1815,7 +1814,7 @@ fn evaluate_recipient_owner(
         // The generic initial hypothesis is never added to ownership.
         // A shared source alone does not establish statistical independence.
         let before=events[a].start<candidate.start;
-        unit*(1+profile.repetition)*i64::from(observed_order==Some(before))
+        profile.observed_direction(observed_order==Some(before))
     }).collect::<Vec<_>>();
     let scores=direct.iter().enumerate().map(|(i,&evidence)|
         evidence.score(profile)+context[i].3+address_votes[i]+pattern_support[i]
@@ -1979,7 +1978,7 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
         let direct=delivery_relation_evidence(profile,&r,
             features.and_then(|f|f.shared_cycle_identity(offset,anchor.start)));
         let preferred=leading.is_some_and(|l|l==(anchor.start>offset));
-        let score=direct.score(profile)+weights::SCALE*profile.direction*i64::from(preferred);
+        let score=direct.score(profile)+profile.observed_direction(preferred);
         (r,direct,preferred,score)
     }).collect::<Vec<_>>();
     let best=candidates.iter().map(|c|c.3).max();
