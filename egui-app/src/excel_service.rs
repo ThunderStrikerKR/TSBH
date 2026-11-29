@@ -3,7 +3,7 @@
 //! original Rust output module; the UI never calculates those rules.
 use crate::{business_state, gateway::output, settings_store};
 use chrono::{Datelike,Local};
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::OpenFlags;
 use rust_xlsxwriter::{Format,Workbook};
 use serde_json::{json,Value};
 use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
@@ -109,7 +109,7 @@ pub(crate) fn save_factory_test_export(root:&Path,preview:&Value)->Result<PathBu
     // Use the exact production serializer and exclusive archive writer.
     save(root,"FACTORY",&encode(preview)?)
 }
-fn conn()->Result<Connection,String>{
+fn conn()->Result<business_state::BusinessConnection,String>{
     let path=business_state::authorized_business_write_path()?;
     let db=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|_|"운영 Excel 이력 DB를 열지 못했습니다.")?;

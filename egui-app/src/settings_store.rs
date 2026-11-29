@@ -280,8 +280,11 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let base=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}
         else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-    let mut conn=crate::business_state::open_business_connection(&path,flags)
-        .map_err(|_|"데이터 관리 DB를 열지 못했습니다.".to_owned())?;
+    let mut conn=if operation=="restore"{
+        crate::business_state::open_restore_connection(&path)?
+    }else{
+        crate::business_state::open_business_connection(&path,flags)?
+    };
     conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
     if !write {
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
@@ -301,6 +304,8 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
             bando_data_access::backup_service::restore_backup(&mut conn,base,file)?;
+            // Release exclusive admission before waking the aggregate worker.
+            drop(conn);
             crate::excel_aggregate::notify(true);
             json!({"restored":true})
         },

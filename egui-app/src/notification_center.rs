@@ -12,19 +12,18 @@ pub(crate) struct Center{
     folder_warnings:Option<Vec<String>>,
 }
 enum Action{Load,Read(Option<String>),Dismiss(Option<String>)}
-fn open_notification_db(write:bool)->Result<rusqlite::Connection,String>{
-    use rusqlite::{Connection,OpenFlags};
+fn open_notification_db(write:bool)->Result<crate::business_state::BusinessConnection,String>{
+    use rusqlite::OpenFlags;
     let path=if write{
         crate::business_state::authorized_business_write_path()?
     }else{
         if !crate::settings_store::data_service_available(){
             return Err("업무 데이터가 연결되지 않았습니다.".into());
         }
-        std::env::var_os("BANDO_EGUI_BUSINESS_DB").map(std::path::PathBuf::from)
-            .ok_or("업무 데이터가 연결되지 않았습니다.")?
+        crate::business_state::authorized_business_read_path()?
     };
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-    let conn=Connection::open_with_flags(path,flags).map_err(|e|e.to_string())?;
+    let conn=crate::business_state::open_business_connection(path,flags)?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
     let version:i64=conn.query_row("SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if version!=2{return Err("지원하지 않는 업무 데이터 버전".into());}

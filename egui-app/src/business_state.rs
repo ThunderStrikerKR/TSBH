@@ -199,10 +199,46 @@ pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
         .map(PathBuf::from).ok_or("운영 DB가 연결되지 않았습니다.")?;
     checked_configured_path(&path)
 }
+// Every native egui business connection retains a shared admission token
+// until its SQLite handle closes. Only an explicit restore needs exclusive
+// admission. Ordinary readers/writers remain concurrent; SQLite still owns
+// their transaction ordering. Try rather than block the UI or nested callers.
+static BUSINESS_ACCESS:std::sync::RwLock<()>=std::sync::RwLock::new(());
+struct BusinessAccess<'a>{
+    _shared:Option<std::sync::RwLockReadGuard<'a,()>>,
+    _restore:Option<std::sync::RwLockWriteGuard<'a,()>>,
+}
+fn acquire_business_access(gate:&std::sync::RwLock<()>,restore:bool)->Result<BusinessAccess<'_>,String>{
+    if restore{
+        let guard=gate.try_write().map_err(|_|"다른 업무 작업이 진행 중입니다. 작업이 끝난 후 복원을 다시 시도하세요.")?;
+        Ok(BusinessAccess{_shared:None,_restore:Some(guard)})
+    }else{
+        let guard=gate.try_read().map_err(|_|"업무 DB 복원 중입니다. 복원이 끝난 후 다시 시도하세요.")?;
+        Ok(BusinessAccess{_shared:Some(guard),_restore:None})
+    }
+}
+pub(crate) struct BusinessConnection{
+    // Field drop order closes SQLite before releasing the admission token.
+    connection:Connection,
+    _access:BusinessAccess<'static>,
+}
+impl std::ops::Deref for BusinessConnection{
+    type Target=Connection;
+    fn deref(&self)->&Connection{&self.connection}
+}
+impl std::ops::DerefMut for BusinessConnection{
+    fn deref_mut(&mut self)->&mut Connection{&mut self.connection}
+}
+
 /// Open an already authorized business DB without CREATE, then validate the
 /// schema on that same handle before any business mutation or query.
-pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<Connection,String>{
-    let supplied=path.as_ref();
+pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(path.as_ref(),flags,false)
+}
+pub(crate) fn open_restore_connection(path:impl AsRef<std::path::Path>)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(path.as_ref(),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
+}
+fn open_business_connection_with_access(supplied:&std::path::Path,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
     let allowed=if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE){
         authorized_business_write_path()?
     }else{authorized_business_read_path()?};
@@ -210,6 +246,7 @@ pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:Op
     if flags!=OpenFlags::SQLITE_OPEN_READ_ONLY&&flags!=OpenFlags::SQLITE_OPEN_READ_WRITE{
         return Err("업무 DB 연결 모드가 올바르지 않습니다.".into())
     }
+    let access=acquire_business_access(&BUSINESS_ACCESS,restore)?;
     let conn=Connection::open_with_flags(&allowed,flags)
         .map_err(|_|"기존 업무 DB를 열지 못했습니다.")?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -217,7 +254,7 @@ pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:Op
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
     }
     validate_business_schema(&conn)?;
-    Ok(conn)
+    Ok(BusinessConnection{connection:conn,_access:access})
 }
 
 /// Existing DB read-only auto-binding happens once at the app entrypoint,
@@ -368,6 +405,19 @@ pub(crate) fn production_write_warning()->Option<String>{
 mod production_launch_defaults_tests{
     use super::{apply_production_write_defaults,clear_local_binding,same_existing_path,validate_existing_operating_db,PRODUCTION_WRITE_FLAGS};
     use rusqlite::{Connection,ErrorCode};
+    #[test]
+    fn restore_admission_excludes_active_connections_without_serializing_normal_access(){
+        let gate=std::sync::RwLock::new(());
+        let first=super::acquire_business_access(&gate,false).unwrap();
+        let second=super::acquire_business_access(&gate,false).unwrap();
+        assert!(super::acquire_business_access(&gate,true).is_err());
+        drop(first);drop(second);
+        let restore=super::acquire_business_access(&gate,true).unwrap();
+        assert!(super::acquire_business_access(&gate,false).is_err());
+        assert!(super::acquire_business_access(&gate,true).is_err());
+        drop(restore);
+        assert!(super::acquire_business_access(&gate,false).is_ok());
+    }
     #[test]
     fn remote_mode_detaches_only_local_paths_and_write_flags(){
         let mut removed=Vec::new();
