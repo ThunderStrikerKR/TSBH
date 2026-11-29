@@ -223,25 +223,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml workflow_freight_edit_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml client_entity_cas_tests -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml client_entity_cas_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml management_scope_cas_tests -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml management_scope_cas_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml workbook_exact_delta_tests -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml workbook_exact_delta_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml unified_v2_roundtrip_keeps_identity_and_prices -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml freight_billing_reasons_distinguish_exempt_missing_collect_and_zero -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml freight_billing_reasons_distinguish_exempt_missing_collect_and_zero -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml missing_prepaid_freight_is_a_structured_stage_two_issue -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml missing_prepaid_freight_is_a_structured_stage_two_issue -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml shared_vat_rule_matches_reported_order_and_preserves_explicit_overrides -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml shared_vat_rule_matches_reported_order_and_preserves_explicit_overrides -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml dealer_vat_default_is_shared_by_cached_and_full_reception -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml dealer_vat_default_is_shared_by_cached_and_full_reception -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml title_ambiguity_regressions -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml undo_approval_history_tests -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml undo_approval_history_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml automatic_preview_cache_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
