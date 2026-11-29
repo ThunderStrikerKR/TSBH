@@ -4086,27 +4086,49 @@ mod tests {
         assert_eq!(address_chain_support(p,direct,another,AddressAffinity::Explicit),1800);
     }
     #[test]
-    fn nonadjacent_verified_address_can_outscore_nearest_contact_anchor(){
-        let state=state();
+    fn insufficient_shipment_structure_preserves_competing_contacts_for_manual_review(){
+        // User-reviewed contract: three named candidates, only one
+        // address, a detached phone, no products or quantities. A
+        // candidate can compete without being a confirmed shipment.
+        // Do not force a winning owner to demonstrate nonadjacent scoring.
         let raw="수취인: 김가상 서울특별시 마포구 월드컵로 20\n수취인: 이가상\n수취인: 박가상\n010-1234-5678";
-        let out=analyze_with_trace(raw,&state,None,true).unwrap();
+        let out=analyze_with_trace(raw,&state(),None,true).unwrap();
         let start=raw.find("010-1234-5678").unwrap();
-        let decision=out["decisionTrace"]["entries"].as_array().unwrap().iter().find(|e|
+        let entries=out["decisionTrace"]["entries"].as_array().unwrap();
+        let decision=entries.iter().find(|e|
             e["kind"]=="recipientOwner"&&e["startByte"]==start&&
             e["reason"]=="comparative_delivery_evidence").unwrap();
+        // Preserve full competition and independently linked address
+        // support; the rank itself is not a business truth.
         assert_eq!(decision["candidateRecipients"],json!([0,1,2]));
+        assert_eq!(decision["candidateScores"].as_array().unwrap().len(),3);
         let support=decision["candidateAddressSupport"].as_array().unwrap();
         assert!(support[0].as_i64().unwrap()>0);
         assert_eq!(support[1],0);
         assert_eq!(support[2],0);
-        let scores=decision["candidateScores"].as_array().unwrap();
-        assert!(scores[0].as_i64()>scores[2].as_i64());
-        assert_eq!(decision["selected"],0);
-        assert_eq!(out["recipients"][0]["mobile"],"010-1234-5678");
-        assert_eq!(out["recipients"][2]["mobile"],"");
-        // This synthetic case proves the candidate can win under the
-        // existing score formula; it is not an independently annotated
-        // claim about the truth of an ambiguous real shipping document.
+        assert!(decision["selected"].is_null());
+        assert_eq!(decision["ambiguous"],true);
+        let candidates=out["candidates"].as_array().unwrap();
+        let phone=candidates.iter().find(|c|
+            matches!(c["kind"].as_str(),Some("phone"|"mobile"))&&c["text"]=="010-1234-5678"
+        ).expect("retain detached contact for manual review");
+        assert!(phone["recipientId"].is_null());
+        assert!(out["unassigned"].as_array().unwrap().contains(&phone["id"]));
+        assert!(phone["reason"].as_str().unwrap_or("").contains("확인 필요"));
+        for name in ["김가상","이가상","박가상"]{
+            assert!(candidates.iter().any(|c|
+                c["kind"]=="name"&&c["text"]==name),"preserve named source candidate");
+        }
+        assert!(candidates.iter().any(|c|c["kind"]=="address"&&
+            c["text"].as_str().is_some_and(|v|v.contains("월드컵로 20"))));
+        for row in out["recipients"].as_array().unwrap(){
+            assert!(row["mobile"].as_str().unwrap_or("").is_empty());
+            assert!(row["phone"].as_str().unwrap_or("").is_empty());
+            assert!(row["items"].as_array().unwrap().is_empty());
+        }
+        // Core-level preservation/deferral is necessary but not proof
+        // of document-level manual-classification UI routing. C01 also
+        // requires that integration to be verified independently.
     }
     #[test]
     fn delivery_context_is_specific_to_each_recipient_anchor(){
