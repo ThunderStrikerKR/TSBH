@@ -1572,6 +1572,8 @@ struct DeliveryOwnerIndex{
     addresses:Vec<(usize,Vec<AddressAffinity>)>,
     contact_order:(bool,Option<bool>),
     address_order:(bool,Option<bool>),
+    preceding_core:Vec<Option<usize>>,
+    paragraph_core:HashMap<usize,Vec<usize>>,
 }
 impl DeliveryOwnerIndex{
     fn build(anchors:&[usize],events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
@@ -1618,7 +1620,53 @@ impl DeliveryOwnerIndex{
             }).collect();
         let order=|kind|shared.map_or((profile.direction>0,None),|f|
             f.delivery_order(kind,profile.direction));
-        Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address")}
+        // Keep the source sequence and paragraph membership once. These
+        // describe possible competing record explanations, not owners.
+        let mut core=events.iter().enumerate().filter_map(|(i,e)|
+            (matches!(e.kind,"name"|"address"|"phone"|"mobile"|"product"|"quantity")&&
+                e.reason!="수취인 여부 미확정; 확인 필요").then_some(i)).collect::<Vec<_>>();
+        core.sort_by_key(|&i|(events[i].start,events[i].end));
+        let mut preceding_core=vec![None;events.len()];
+        let mut paragraph_core=HashMap::<usize,Vec<usize>>::new();
+        let mut previous=None;
+        for i in core{
+            preceding_core[i]=previous;
+            paragraph_core.entry(events[i].paragraph).or_default().push(i);
+            previous=Some(i);
+        }
+        Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
+            preceding_core,paragraph_core}
+    }
+    // Two consecutive contacts across a blank boundary may be one
+    // recipient's additional number, or the beginning of another record.
+    // A unique numerical winner does not resolve those two explanations.
+    // This is a confirmation check after scoring, not a required field
+    // combination for discovering or ranking a recipient.
+    fn competing_contact_records(&self,anchors:&[usize],events:&[Evidence],i:usize,
+        geometry:&SourceGeometry<'_>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
+        let field=&events[i];
+        if !matches!(field.kind,"phone"|"mobile"){return false;}
+        let Some(prior)=self.preceding_core[i]else{return false;};
+        let prior_field=&events[prior];
+        if !matches!(prior_field.kind,"phone"|"mobile")||prior_field.paragraph==field.paragraph||
+            geometry.gap(prior_field.line,field.line).content_lines!=0{return false;}
+        let Some(prior_owner)=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
+            (events[a].paragraph==prior_field.paragraph).then_some(idx)))else{return false;};
+        if self.explicit[prior].is_some_and(|owner|owner!=prior_owner){return false;}
+        let Some(other)=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
+            (events[a].paragraph==field.paragraph&&idx!=prior_owner).then_some(idx)))else{return false;};
+        // An independently observed repeat relationship, explicit field
+        // connection or additional distinct shipping role may distinguish
+        // the new record. A missing optional field alone never creates
+        // the ambiguity: both competing source explanations must exist.
+        if shared.and_then(|f|f.shared_cycle_identity(field.start,events[anchors[other]].start)).is_some(){
+            return false;
+        }
+        let distinct=self.paragraph_core.get(&field.paragraph).into_iter().flatten().any(|&j|{
+            j!=i&&j!=anchors[other]&&(!matches!(events[j].kind,"phone"|"mobile")||
+                self.explicit[j]==Some(other))
+        });
+        !distinct
     }
 }
 // All delivery candidates use the same scoring formula at every position.
@@ -1723,10 +1771,11 @@ fn evaluate_recipient_owner(
     let best=scores.iter().copied().max();
     let recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
         (Some(s)==best).then_some(i)));
-    // Retain the existing unique-winner policy pending the shared
-    // confirmation-policy work in issue 4. Never resolve equal evidence
-    // by index, insertion order or nearest-anchor fallback.
-    let selected=recommended;
+    // Keep ranking even when competing source-record explanations
+    // prevent confirmation. Do not invent a confidence threshold or
+    // resolve an ambiguous contact by its numerical rank.
+    let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
+    let selected=if competing_records{None}else{recommended};
     if let Some(log)=trace.as_mut(){
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
@@ -1738,6 +1787,7 @@ fn evaluate_recipient_owner(
                 json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
                     "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
+            "confirmationBlocker":if competing_records{Some("competing_contact_record_explanations")}else{None},
             "weightProfile":profile.id,"weightVersion":profile.version});
         if boundary>0&&boundary<anchors.len(){
             let p=boundary-1;let n=boundary;
@@ -2432,6 +2482,26 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
 
+    // The candidate pool contains residual text even if neither name
+    // nor product evaluation selected it. Preserve an entirely unprojected
+    // record for review, rather than losing an unrelated mention. Do not
+    // emit residual substrings inside already represented fields or
+    // explicitly excluded sender/header records.
+    for selection in &rows{
+        let row=selection.row;
+        let line=&row.line;
+        if selection.unresolved||selection.zone==SourceZone::Sender||row.ignored||
+            row.labelled_postcode{continue;}
+        let Some((a,b))=trim_span(line.text,0,line.text.len())else{continue;};
+        let span=DocumentSpan::in_record(line,(a,b));
+        if events.iter().chain(deferred.iter()).any(|e|e.start<span.end&&span.start<e.end){
+            continue;
+        }
+        if document.contains_span("unknown",span)||document.contains_span("name",span){
+            add_match(&mut deferred,line,a,b,"unknown",span.text(raw).to_owned(),
+                "미분류 원문; 확인 필요");
+        }
+    }
     let mut anchors=select_recipient_anchors(&mut events,&deferred,shared_features.as_ref(),&mut trace);
     if anchors.is_empty() {
         anchors = events.iter().enumerate()
