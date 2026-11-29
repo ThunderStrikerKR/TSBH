@@ -140,6 +140,8 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
     pub(super) repeats:Vec<Repeat>,
     pub(super) local:Vec<LocalStructure>,
     pub(super) pattern:PatternIdentity,
+    // Ephemeral delivery layout hypotheses; never alter frozen learning keys.
+    delivery_patterns:Vec<Vec<u16>>,
     // Compact directed adjacency. Arbitrary candidate pairs are queried
     // on demand instead of materializing the Cartesian product.
     pub(super) next_same_role:Vec<Vec<usize>>,
@@ -178,6 +180,8 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let structural=structural_tokens(&slots,occurrences);
         let repeats=find_repeats(&structural);
         let pattern=PatternIdentity{version:1,roles:canonical(&structural,&repeats)};
+        let grouped=group_delivery_roles(&structural,occurrences);
+        let delivery_patterns=compatible_delivery_patterns(&grouped);
         let mut local=Vec::new();
         let mut start=0;
         while start<slots.len(){
@@ -200,7 +204,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,next_same_role})
+        Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
     }
     /// The full and partial orders are views of the same slots; gaps and
     /// competing same-start roles stay visible, never resolved by this module.
@@ -227,6 +231,18 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn delivery_order(&self,kind:&str,initial_bonus:i64)->(bool,Option<bool>){
         let field=role(kind);
         let initial=initial_bonus>0;
+        // A compatible layout covers every observed core role in source
+        // order, allowing omissions without manufacturing missing facts.
+        // When all such layouts agree on a role's direction, use that
+        // agreement rather than demanding an exact token repeat.
+        let mut compatible=self.delivery_patterns.iter().filter_map(|layout|{
+            let name=layout.iter().position(|&r|r==NAME)?;
+            let at=layout.iter().position(|&r|r==field)?;
+            Some(name<at)
+        });
+        if let Some(first)=compatible.next(){
+            if compatible.all(|order|order==first){return (initial,Some(first));}
+        }
         let mut observed=None;
         let mut conflict=false;
         let mut observe=|tokens:&[Token]|{
@@ -285,6 +301,91 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let y=position(self.geometry,end);
         Some((sign*delta(x.scalar,y.scalar),sign*delta(x.utf16,y.utf16)))
     }
+}
+// Only consecutive, unambiguous same-role core fields in the same
+// paragraph can share a pattern slot. Source candidates and raw repeats
+// remain untouched. Explicit zone markers stop grouping; ordinary
+// record-boundary proposals alone are not confirmed recipient breaks.
+fn group_delivery_roles(tokens:&[Token],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
+    let mut grouped:Vec<Token>=Vec::with_capacity(tokens.len());
+    let mut zones=occurrences.iter().filter(|c|
+        matches!(c.kind,"sender_zone"|"recipient_zone"|"common_zone")).peekable();
+    for &t in tokens{
+        let mut zone=false;
+        while zones.peek().is_some_and(|c|c.span.start<=t.span.start){
+            if let Some(c)=zones.next(){
+                zone|=grouped.last().is_some_and(|p|p.span.start<c.span.start);
+            }
+        }
+        if let Some(p)=grouped.last_mut(){
+            if !zone&&p.paragraph==t.paragraph&&p.roles==t.roles&&
+                matches!(t.roles,CONTACT|ADDRESS|PRODUCT){
+                p.span.end=p.span.end.max(t.span.end);
+                continue;
+            }
+        }
+        grouped.push(t);
+    }
+    grouped
+}
+fn subsequence(actual:&[Token],expected:&[u16])->bool{
+    let mut at=0;
+    for t in actual{
+        let Some(next)=expected[at..].iter().position(|&r|r==t.roles)else{return false;};
+        at+=next+1;
+    }
+    true
+}
+// Derive a bounded set of layouts from observed inter-name intervals,
+// not permutations of all fields or combinations of recipient owners.
+// A layout has at most one slot per core role. Each observed interval
+// must fit the suffix of one record and prefix of the next, in order.
+// Missing optional slots cost no mismatch; extra separated roles or
+// conflicting orders cannot be repaired by a special-case search.
+fn compatible_delivery_patterns(tokens:&[Token])->Vec<Vec<u16>>{
+    if tokens.iter().any(|t|t.roles.count_ones()!=1||t.roles&CORE==0){return Vec::new();}
+    let names=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles==NAME).then_some(i)).collect::<Vec<_>>();
+    if names.len()<2{return Vec::new();}
+    let first=names[0];let last=*names.last().unwrap();
+    let prefix=&tokens[..first];let suffix=&tokens[last+1..];
+    let mut candidates:Vec<Vec<u16>>=Vec::new();
+    let mut offer=|before:&[Token],after:&[Token]|{
+        let mut seen=NAME;
+        let mut layout=Vec::new();
+        for t in before{
+            if seen&t.roles!=0{return;}
+            seen|=t.roles;layout.push(t.roles);
+        }
+        layout.push(NAME);
+        for t in after{
+            if seen&t.roles!=0{return;}
+            seen|=t.roles;layout.push(t.roles);
+        }
+        if layout.len()>1&&!candidates.contains(&layout){candidates.push(layout);}
+    };
+    // Edge records and internal intervals all generate the same kind
+    // of hypothesis. A long or irregular interval is not expanded.
+    let max_optional=CORE.count_ones() as usize-1;
+    let first_gap=&tokens[first+1..names[1]];
+    for cut in 0..=first_gap.len().min(max_optional){offer(prefix,&first_gap[..cut]);}
+    let last_gap=&tokens[names[names.len()-2]+1..last];
+    for count in 0..=last_gap.len().min(max_optional){
+        offer(&last_gap[last_gap.len()-count..],suffix);
+    }
+    offer(prefix,suffix);
+    for pair in names.windows(2){
+        let gap=&tokens[pair[0]+1..pair[1]];
+        if gap.len()>max_optional{continue;}
+        for cut in 0..=gap.len(){offer(&gap[cut..],&gap[..cut]);}
+    }
+    candidates.retain(|layout|{
+        let name=layout.iter().position(|&r|r==NAME).unwrap();
+        let before=&layout[..name];let after=&layout[name+1..];
+        if !subsequence(prefix,before)||!subsequence(suffix,after){return false;}
+        let between=after.iter().chain(before).copied().collect::<Vec<_>>();
+        names.windows(2).all(|p|subsequence(&tokens[p[0]+1..p[1]],&between))
+    });
+    candidates
 }
 // A block can support an order only when it contains one unambiguous
 // name and all occurrences of the requested delivery role lie on one side.
@@ -482,6 +583,30 @@ mod tests{
             ("Q","quantity",None),("M","note",None)]);
         assert_eq!(a.0,b.0);
         assert!(a.1<b.1);
+    }
+    #[test]
+    fn compatible_delivery_layouts_allow_omissions_and_adjacent_multiplicity(){
+        let expected=vec![NAME,ADDRESS,CONTACT,PRODUCT];
+        for roles in [
+            vec![NAME,ADDRESS,CONTACT,PRODUCT,NAME,ADDRESS,PRODUCT],
+            vec![NAME,ADDRESS,CONTACT,PRODUCT,NAME,ADDRESS,CONTACT,CONTACT,PRODUCT],
+            vec![NAME,ADDRESS,PRODUCT,NAME,ADDRESS,CONTACT,PRODUCT,
+                NAME,ADDRESS,CONTACT,CONTACT,PRODUCT,NAME,ADDRESS,PRODUCT],
+        ]{
+            let raw=token_sequence(&roles);
+            let grouped=group_delivery_roles(&raw,&[]);
+            assert_eq!(compatible_delivery_patterns(&grouped),vec![expected.clone()]);
+            assert_eq!(raw.len(),roles.len());
+        }
+        let raw=token_sequence(&[CONTACT,NAME,PRODUCT,CONTACT,CONTACT,NAME,PRODUCT,NAME,PRODUCT]);
+        assert_eq!(compatible_delivery_patterns(&group_delivery_roles(&raw,&[])),
+            vec![vec![CONTACT,NAME,PRODUCT]]);
+        // Separated contacts are not normalized across a name or address.
+        let raw=token_sequence(&[CONTACT,NAME,ADDRESS,CONTACT,PRODUCT]);
+        assert_eq!(group_delivery_roles(&raw,&[]).len(),raw.len());
+        let mut raw=token_sequence(&[CONTACT,CONTACT]);
+        raw[1].paragraph=1;
+        assert_eq!(group_delivery_roles(&raw,&[]).len(),2);
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
