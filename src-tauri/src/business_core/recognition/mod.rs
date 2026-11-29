@@ -693,6 +693,18 @@ impl FieldTypeCandidate{
         Self::overlaps(self.span,other.span)
     }
     fn rank(&self)->(bool,i64){(self.structural,self.score)}
+    // A stronger interpretation can eliminate a weaker one only when
+    // replacing the weaker interpretation cannot destroy another
+    // compatible source relation. Verified structural boundaries still
+    // have their existing precedence over nonstructural hypotheses.
+    // Use the immutable conflict graph, not a second score or a greedy
+    // traversal of surviving candidates.
+    fn dominates(&self,other:&Self,pool:&[Self])->bool{
+        if !self.competes(other)||self.rank()<=other.rank(){return false;}
+        if self.structural&&!other.structural{return true;}
+        !pool.iter().any(|third|third!=self&&third!=other&&
+            self.competes(third)&&!other.competes(third))
+    }
 }
 #[derive(Default)]
 struct FieldTypeSelection{
@@ -774,19 +786,22 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     // strongest observation of a role/span, never sum duplicate votes.
     candidates.sort_by_key(|c|(c.span,c.kind,std::cmp::Reverse(c.structural),std::cmp::Reverse(c.score)));
     candidates.dedup_by_key(|c|(c.span,c.kind));
-    // Compare only incompatible interpretations, never unrelated fields.
-    // A rejected candidate still participates in this immutable comparison:
-    // its deletion must not manufacture a new winner.
+    // Resolve composition alternatives on the immutable candidate
+    // graph. Pairwise rank alone is not enough: one broad field may
+    // compete against several mutually compatible narrower fields.
+    // A strict replacement must preserve the other feasible relations.
+    // Elimination is computed once from the full graph; do not promote
+    // a new winner merely because an earlier candidate was discarded.
+    let dominated=candidates.iter().map(|candidate|candidates.iter().any(|other|
+        other.dominates(candidate,&candidates))).collect::<Vec<_>>();
     let mut result=FieldTypeSelection::default();
-    for candidate in candidates.iter().copied(){
-        let dominated=candidates.iter().any(|other|
-            candidate.competes(other)&&other.rank()>candidate.rank());
-        if dominated{result.rejected.push(candidate);continue;}
-        let tied=candidates.iter().any(|other|
-            candidate.competes(other)&&other.rank()==candidate.rank());
+    for (i,candidate) in candidates.iter().copied().enumerate(){
+        if dominated[i]{result.rejected.push(candidate);continue;}
+        let competing=candidates.iter().enumerate().any(|(j,other)|
+            !dominated[j]&&candidate.competes(other));
         let missing=!candidate.structural&&incomplete.iter().any(|other|
             FieldTypeCandidate::overlaps(candidate.span,other.span)||candidate.competes(other));
-        if tied||missing{
+        if competing||missing{
             result.unresolved.push(candidate);
         }else{
             result.selected.push(candidate);
@@ -808,6 +823,10 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
                 "normalizedScore":candidate.score,"weightProfile":profile.id,
                 "scoreRole":"competitive","decisionFamily":"informationType",
                 "selected":selected,"structuralBoundary":candidate.structural,
+                "compositionAlternatives":candidates.iter().filter(|other|candidate.competes(other))
+                    .map(|other|json!({"kind":other.kind,"startByte":base+other.span.0,
+                        "endByte":base+other.span.1,"score":other.score,
+                        "dominates":other.dominates(candidate,&candidates)})).collect::<Vec<_>>(),
                 "unresolved":result.unresolved.iter().any(|c|c.kind==candidate.kind&&c.span==candidate.span)}));
         }
     }
