@@ -1460,6 +1460,15 @@ fn blank_recipient(id:&str,name:&str,anchor:Option<&Evidence>,geometry:&SourceGe
 fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
     anchors.partition_point(|&i|events[i].start<=offset).saturating_sub(1)
 }
+// Use the same structural relation features for direct ownership and
+// independent address/contact corroboration. These are evidence scores,
+// not probabilities or eligibility boundaries.
+fn delivery_relation_score(profile:weights::Profile,r:&features::Relation,same_cycle:bool)->i64{
+    profile.distance*weights::proximity(profile.decay,
+        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize)
+        +weights::SCALE*(1+profile.paragraph)*i64::from(r.same_paragraph)
+        +weights::SCALE*(1+profile.repetition)*i64::from(same_cycle)
+}
 // Index existing evidence once per document. Positional context is a
 // soft feature; an explicit source link is the only ownership constraint.
 // Do not rescan the entire event list for each competing anchor.
@@ -1492,11 +1501,15 @@ impl DeliveryOwnerIndex{
             let position=anchors.partition_point(|&i|events[i].start<e.start).checked_sub(1);
             if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
-        let proximity=|a:usize,b:usize|{
+        let affinity_score=|a:usize,b:usize|{
             let r=shared.map_or_else(||features::relation(geometry,a,b),|f|f.between(a,b));
-            profile.distance*weights::proximity(profile.decay,
-                r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize)
+            delivery_relation_score(profile,&r,
+                shared.and_then(|f|f.same_repeat_cycle(a,b))==Some(true))
         };
+        // An explicit address link does not limit corroboration to a
+        // distance-only ceiling. It permits the contact/address evidence
+        // to pass through up to the existing relation score upper bound.
+        let explicit_strength=weights::SCALE*(profile.distance+1+profile.paragraph+1+profile.repetition);
         // Keep each address's affinity to every anchor. An uncertain
         // address must not first be assigned to an adjacent winner.
         // Explicit source links constrain only that address's affinity.
@@ -1505,9 +1518,9 @@ impl DeliveryOwnerIndex{
             .map(|(index,address)|{
                 let affinity=anchors.iter().enumerate().map(|(i,&a)|
                     match explicit[index]{
-                        Some(owner) if owner==i=>profile.distance*weights::SCALE,
+                        Some(owner) if owner==i=>explicit_strength,
                         Some(_)=>0,
-                        None=>proximity(events[a].start,address.start),
+                        None=>affinity_score(events[a].start,address.start),
                     }).collect::<Vec<_>>();
                 (index,affinity)
             }).collect();
@@ -1550,8 +1563,6 @@ fn evaluate_recipient_owner(
     let proximity=|r:&features::Relation|profile.distance*weights::proximity(profile.decay,
         r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize);
     let unit=weights::SCALE;
-    let paragraph_weight=unit*(1+profile.paragraph);
-    let repetition_weight=unit*(1+profile.repetition);
     let contact=matches!(candidate.kind,"phone"|"mobile");
     let same_field=|e:&Evidence|if contact{matches!(e.kind,"phone"|"mobile")}
         else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"};
@@ -1559,7 +1570,9 @@ fn evaluate_recipient_owner(
     let mut address_votes=vec![0;anchors.len()];
     if contact{
         for (address,affinity) in &index.addresses{
-            let local=proximity(&relation(candidate,&events[*address]));
+            let address_event=&events[*address];
+            let local=delivery_relation_score(profile,&relation(candidate,address_event),
+                shared.and_then(|f|f.same_repeat_cycle(candidate.start,address_event.start))==Some(true));
             // A relation chain can contribute no more than its weaker
             // link. Each candidate retains its strongest such evidence,
             // without a winner-take-all vote or duplicate summation.
@@ -1595,8 +1608,7 @@ fn evaluate_recipient_owner(
         let anchor=&events[a];
         let r=relation(anchor,candidate);
         let cycle=shared.and_then(|f|f.same_repeat_cycle(candidate.start,anchor.start))==Some(true);
-        proximity(&r)+paragraph_weight*i64::from(r.same_paragraph)
-            +repetition_weight*i64::from(cycle)+context[i].3+address_votes[i]
+        delivery_relation_score(profile,&r,cycle)+context[i].3+address_votes[i]
             +i64::from(anchor.start<candidate.start)*(unit*profile.direction+unit*i64::from(contact))
     }).collect::<Vec<_>>();
     let best=scores.iter().copied().max();
