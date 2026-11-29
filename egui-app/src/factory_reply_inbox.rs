@@ -47,7 +47,7 @@ fn stamp(path:&Path)->Result<(u64,SystemTime),String>{
     if !m.file_type().is_file()||m.len()==0||m.len()>MAX_BYTES{return Err("회신 파일 크기 또는 형식 오류".into())}
     Ok((m.len(),m.modified().map_err(|e|e.to_string())?))
 }
-fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
+pub(crate) fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
     let mut bytes=Vec::new();
     fs::File::open(path).map_err(|e|e.to_string())?.take(MAX_BYTES+1)
         .read_to_end(&mut bytes).map_err(|e|e.to_string())?;

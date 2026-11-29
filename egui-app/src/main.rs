@@ -10384,7 +10384,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 impl eframe::App for BandoEgui {
     fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){
         self.window_state.finish();
-        if let Err(error)=self.layout.save(){eprintln!("[BANDO HUB] 화면 분할 저장 실패: {error}");}
+        if self.layout.save().is_err(){eprintln!("[BANDO HUB] 화면 분할 저장 실패");}
         // eframe invokes this before the native HUB HWND is destroyed.
         // Kakao must lose its temporary owner BEFORE HUB teardown.
         self.kakao_dock.disconnect();
@@ -10931,8 +10931,8 @@ fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
             Ok(summary)=>println!("{summary}"),
-            Err(error)=>{
-                eprintln!("[BANDO HUB] 분류 정정 감사 조회 실패: {error}");
+            Err(_) => {
+                eprintln!("[BANDO HUB] 분류 정정 감사 조회 실패");
                 std::process::exit(2);
             }
         }
@@ -10943,29 +10943,29 @@ fn main() -> eframe::Result<()> {
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
             if !cfg!(debug_assertions) || business_state::test_launch() {
-                if let Err(error)=business_state::migrate_bound_product_colors() {
-                    eprintln!("[BANDO HUB] 상품 색상 데이터 정리 실패: {error}");
+                if business_state::migrate_bound_product_colors().is_err() {
+                    eprintln!("[BANDO HUB] 상품 색상 데이터 정리 실패");
                     std::process::exit(2);
                 }
             }
         },
         Ok(None) => {},
-        Err(error) => {
-            eprintln!("[BANDO HUB] 기존 Tauri 업무 DB 자동 연결 실패: {error}");
+        Err(_) => {
+            eprintln!("[BANDO HUB] 기존 Tauri 업무 DB 자동 연결 실패");
             std::process::exit(2);
         }
     }
     let backend = match gateway::from_environment() {
         Ok(backend) => backend,
-        Err(error) => {
-            eprintln!("[BANDO HUB] 서비스 연결 설정 오류: {error}");
+        Err(_) => {
+            eprintln!("[BANDO HUB] 서비스 연결 설정 오류");
             std::process::exit(2);
         }
     };
     let restored = match backend.load_working_source() {
         Ok(saved) => saved,
-        Err(error) => {
-            eprintln!("[BANDO HUB] 격리 접수 원문 복원 실패: {error}");
+        Err(_) => {
+            eprintln!("[BANDO HUB] 격리 접수 원문 복원 실패");
             std::process::exit(2);
         }
     };
@@ -10975,8 +10975,8 @@ fn main() -> eframe::Result<()> {
         include_bytes!("../../src-tauri/icons/icon.png")
     ) {
         Ok(icon) => icon,
-        Err(error) => {
-            eprintln!("[BANDO HUB] 원본 로고 파일 오류: {error}");
+        Err(_) => {
+            eprintln!("[BANDO HUB] 원본 로고 파일 오류");
             std::process::exit(2);
         }
     };
@@ -11013,8 +11013,8 @@ fn main() -> eframe::Result<()> {
             let source_editing = !restored.raw.is_empty();
             let saved_type = match OrderType::parse(&restored.order_type) {
                 Ok(kind) => kind,
-                Err(error) => {
-                    eprintln!("[BANDO HUB] 접수 유형 복원 실패: {error}");
+                Err(_) => {
+                    eprintln!("[BANDO HUB] 접수 유형 복원 실패");
                     std::process::exit(2);
                 }
             };

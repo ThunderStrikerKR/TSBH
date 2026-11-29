@@ -528,7 +528,8 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
     }
     use std::io::{Read,Write};
     let bmp = bmp_from_rgba(image)?;
-    if bmp.len()>64*1024*1024{return Err("OCR 이미지 크기 오류".into())}
+    // bmp_from_rgba already bounds input to 24,000,000 bytes plus header.
+    // The Python receiver independently bounds its stdin.
     let temp = TempFolder::create()?;
     let mut command = Command::new(python);
     command.arg("-I").arg("-B").arg("-X").arg("utf8").arg("-c")

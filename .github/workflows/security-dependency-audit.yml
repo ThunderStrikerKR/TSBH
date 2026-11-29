@@ -151,6 +151,18 @@ jobs:
           if ($code -ne 0) { exit $code }
           if ($output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Normal aggregate regression did not execute.' }
 
+      - name: Verify existing error presentation and archive reuse regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($filter in @('user_error::tests::','legacy_original_is_verified_and_read_from_exact_row')) {
+            $output = cargo test --locked --manifest-path egui-app/Cargo.toml $filter 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $output
+            if ($code -ne 0) { exit $code }
+            if ($output -notmatch 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored') { throw "Existing regression did not execute: $filter" }
+          }
+
       - name: Verify actual synthetic backup and restore regressions
         shell: pwsh
         run: |

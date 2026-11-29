@@ -95,14 +95,16 @@ fn read_legacy_reply(base:&Path,record:&serde_json::Value,row:&serde_json::Value
     let digest=id.strip_prefix("factory-reply-").filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()))
         .ok_or("기존 회신 원본 ID를 검증할 수 없습니다.")?;
     if !cache.contains_key(id){
-        let dir=base.canonicalize().map_err(err)?.join("factory-replies");
+        let expected=base.canonicalize().map_err(err)?.join("factory-replies");
+        if !expected.is_dir(){return Err("회신 원본 보관 폴더 누락".into())}
+        let dir=crate::private_storage::private_directory(&expected)?;
         let path=dir.join(format!("{digest}.xlsx"));
-        if dir.canonicalize().map_err(err)?!=dir||path.canonicalize().map_err(err)?!=path{
-            return Err("회신 원본 보관 경로 오류".into())
-        }
-        let file=fs::File::open(&path).map_err(err)?;
-        let mut bytes=Vec::new();file.take(10*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
-        if bytes.len()>10*1024*1024||format!("{:x}",Sha256::digest(&bytes))!=digest{
+        crate::private_storage::protect_file(&path)?;
+        if path.canonicalize().map_err(err)?!=path{return Err("회신 원본 보관 경로 오류".into())}
+        // Reuse the inbox's established size boundary; a valid archived reply
+        // must not be rejected by a separate, smaller aggregate-only limit.
+        let bytes=crate::factory_reply_inbox::read_bounded(&path)?;
+        if format!("{:x}",Sha256::digest(&bytes))!=digest{
             return Err("회신 원본 파일 해시 불일치".into())
         }
         let source=crate::native_workbooks::read_factory_reply("original.xlsx",&bytes)?;
@@ -311,8 +313,9 @@ where F:FnMut(bool)->Result<Option<Duration>,String>{
                 retry_reconcile=false;
                 next
             },
-            Err(e)=>{
-                eprintln!("Excel aggregate: {e}");
+            Err(_)=>{
+                // The error can contain business data or file paths; do not log it.
+                eprintln!("Excel aggregate: worker operation failed");
                 retry_reconcile=reconcile;
                 Some(error_retry)
             }
