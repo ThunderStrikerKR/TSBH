@@ -172,7 +172,9 @@ jobs:
             'product_manager::tests::registered_product_summary_matches_unfiltered_native_management_ids',
             'freight_manager::rate_toolbar_tests::freight_registered_ids_match_unfiltered_management_query',
             'freight_manager::rate_toolbar_tests::rate_editor_members_reuse_snapshot_until_publication_and_skip_product_editor',
-            'catalog_query_bridge::native_queries::tests::recommendations_only_include_selling_registered_products'
+            'catalog_query_bridge::native_queries::tests::recommendations_only_include_selling_registered_products',
+            'catalog_query_bridge::native_queries::sale_order_counts::tests::count_once_per_order_with_recency_and_cancelled_scope',
+            'catalog_query_bridge::native_queries::resolution_suggestions::sales_balance_tests::popularity_breaks_evidence_ties_without_overriding_identity'
           )
           $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

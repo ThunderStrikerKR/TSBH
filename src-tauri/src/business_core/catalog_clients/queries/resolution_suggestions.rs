@@ -4,7 +4,7 @@
 use regex::Regex;
 use serde_json::Value;
 use std::collections::{HashMap,HashSet};
-use super::{recommendable_product,field,items,natural_cmp};
+use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts};
 
 fn no_space(text:&str)->String {
     text.to_lowercase().chars().filter(|c|!c.is_whitespace()).collect()
@@ -182,6 +182,7 @@ pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
     let cues=cue_set(raw);
     let history=selected_history(state,raw,client);
     let hint=color_hint(raw);
+    let sold=SaleOrderCounts::current(state,client);
     let mut scored=Vec::new();
     for p in items(state,"products").iter().filter(|p|recommendable_product(p)) {
         let code=code_points(&input,p);
@@ -204,6 +205,9 @@ pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
         .then_with(||b.2.cmp(&a.2))
         .then_with(||b.3.cmp(&a.3))
         .then_with(||b.4.cmp(&a.4))
+        // Popularity breaks ties only: it cannot admit a weak candidate or
+        // overturn stronger model, category, color or selection evidence.
+        .then_with(||sold.rank(field(b.0,"id")).cmp(&sold.rank(field(a.0,"id"))))
         .then_with(||natural_cmp(field(a.0,"name"),field(b.0,"name"))));
     scored.into_iter().take(8).map(|(p,_,_,_,_)|field(p,"id").to_owned()).collect()
 }
@@ -261,5 +265,39 @@ mod tests {
         assert!(!ids.contains(&"bando-site-258".to_owned()),
             "A microphone case must not be presented as the speaker case");
         assert!(candidates(&state,"택배 선불","").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod sales_balance_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn popularity_breaks_evidence_ties_without_overriding_identity(){
+        let mut state=json!({"products":[
+            {"id":"a","name":"GT150H / 기타 스탠드 A","saleStatus":"판매중"},
+            {"id":"b","name":"GT150H / 기타 스탠드 B","saleStatus":"판매중"},
+            {"id":"weak","name":"GT150X / 기타 스탠드","saleStatus":"판매중"},
+            {"id":"unrelated","name":"ZZ9900 / 가방","saleStatus":"판매중"},
+            {"id":"soldout","name":"GT150H / 기타 스탠드 C","saleStatus":"품절"}
+        ],"orders":[],"workflow":{"shipments":[],"groups":[]}});
+        let day=super::super::sale_order_counts::today().to_string();
+        let mut add=|id:&str,client:&str,product:&str,qty:u64|{
+            state["orders"].as_array_mut().unwrap().push(json!({
+                "id":id,"clientId":client,"confirmedAt":day,"recipients":[{"id":"r",
+                    "items":[{"productId":product,"quantity":qty}]}]}));
+            state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+                "orderId":id,"recipientId":"r","step":1}));
+        };
+        add("a1","c","a",10000);
+        add("b1","c","b",1);
+        add("b2","c","b",1);
+        for i in 0..100{
+            add(&format!("weak{i}"),"c","weak",1);
+            add(&format!("unrelated{i}"),"c","unrelated",1);
+            add(&format!("soldout{i}"),"c","soldout",1);
+        }
+        let ranked=candidates(&state,"GT150H 기타 스탠드 1EA","c");
+        assert_eq!(ranked,vec!["b","a","weak"]);
     }
 }

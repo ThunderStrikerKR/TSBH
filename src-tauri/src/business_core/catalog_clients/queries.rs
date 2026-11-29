@@ -10,6 +10,8 @@ use url::Url;
 use super::{field,items};
 #[path = "queries/resolution_suggestions.rs"]
 mod resolution_suggestions;
+#[path = "queries/sale_order_counts.rs"]
+mod sale_order_counts;
 
 fn active(p:&Value)->bool{
     p.get("active")!=Some(&Value::Bool(false)) &&
@@ -181,30 +183,14 @@ fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
             }
         }
     }
-    let mut sold=HashMap::<String,u64>::new();
-    for order in items(state,"orders"){
-        if !field(order,"deletedAt").is_empty()||
-            (!client.is_empty()&&field(order,"clientId")!=client){continue}
-        let transferred=items(state.get("workflow").unwrap_or(&Value::Null),"shipments")
-            .iter().any(|shipment|field(shipment,"orderId")==field(order,"id")&&
-                (shipment.get("step").and_then(Value::as_i64).unwrap_or(0)>=1||
-                 shipment.get("transferred")==Some(&Value::Bool(true))));
-        if !transferred{continue}
-        for recipient in items(order,"recipients"){
-            for item in items(recipient,"items"){
-                *sold.entry(field(item,"productId").to_owned()).or_default()+=
-                    item.get("quantity").and_then(Value::as_u64).unwrap_or(0);
-            }
-        }
-    }
+    let sold=sale_order_counts::SaleOrderCounts::current(state,client);
     pool.sort_by(|a,b|{
         let text_a=format!("{} {} {}",field(a,"category"),field(a,"name"),field(a,"subtitle"));
         let text_b=format!("{} {} {}",field(b,"category"),field(b,"name"),field(b,"subtitle"));
         accessory(&text_a).cmp(&accessory(&text_b))
             .then_with(||history.get(field(b,"id")).unwrap_or(&0).cmp(
                 history.get(field(a,"id")).unwrap_or(&0)))
-            .then_with(||sold.get(field(b,"id")).unwrap_or(&0).cmp(
-                sold.get(field(a,"id")).unwrap_or(&0)))
+            .then_with(||sold.rank(field(b,"id")).cmp(&sold.rank(field(a,"id"))))
             .then_with(||(b.get("isDefaultSale")==Some(&Value::Bool(true))).cmp(
                 &(a.get("isDefaultSale")==Some(&Value::Bool(true)))))
             .then_with(||natural_cmp(field(a,"name"),field(b,"name")))
