@@ -1002,6 +1002,17 @@ struct LineCandidates<'a>{
     product_slices:HashMap<Option<(usize,usize)>,ProductSlice<'a>>,
     model_before_address:bool,
 }
+impl LineCandidates<'_>{
+    // An explicit name value is a verified source boundary, regardless
+    // of its lexical shape. Discovery still retains overlapping lexical
+    // hypotheses; only independent fields can claim a separate value.
+    fn independent_of_explicit_name(&self,span:(usize,usize))->bool{
+        !self.explicit_name.is_some_and(|name|FieldTypeCandidate::overlaps(name,span))
+    }
+    fn independent_addresses(&self)->impl Iterator<Item=&TextCandidate>+'_{
+        self.address_candidates.iter().filter(|c|self.independent_of_explicit_name(c.span))
+    }
+}
 // Absolute half-open byte span. UTF-16, line and paragraph are derived
 // from the same SourceGeometry, not a second representation of the text.
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord,Hash)]
@@ -1243,9 +1254,9 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
     // that contains a second disjoint geographic address is not itself
     // evidence for combining the destinations.
     fn conflicting_addresses<'r>(row:&'r LineCandidates<'_>)->Vec<&'r TextCandidate>{
-        let independent=row.address_candidates.iter().filter(|c|{
+        let independent=row.independent_addresses().filter(|c|{
             let geographic=address_pattern().find(&c.value).is_some_and(|m|m.start()==0);
-            geographic&&!row.address_candidates.iter().any(|other|
+            geographic&&!row.independent_addresses().any(|other|
                 other.span.0>c.span.0&&other.span.1<=c.span.1&&
                 address_pattern().find(&other.value).is_some_and(|m|m.start()==0))
         }).collect::<Vec<_>>();
@@ -2515,15 +2526,26 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // selection. Prefer the explicit address start and full extent;
         // an ambiguous second address alone cannot create a recipient.
         let conflicting=DocumentCandidates::conflicting_addresses(row);
-        let chosen_address=if conflicting.is_empty(){row.address_candidates.iter()
+        let chosen_address=if conflicting.is_empty(){row.independent_addresses()
             .max_by_key(|c|(address==Some(c.span.0),c.span.1-c.span.0))}else{None};
+        if let Some(log)=trace.as_mut(){
+            for (kind,span) in row.address_candidates.iter().map(|c|("address",c.span))
+                .chain(row.contacts.iter().map(|c|(c.kind,c.span))){
+                if !row.independent_of_explicit_name(span){
+                    log.push(json!({"kind":kind,"startByte":line.start+span.0,
+                        "endByte":line.start+span.1,"decisionFamily":"informationType",
+                        "eligible":false,"selected":false,"constraint":"explicit_name_boundary",
+                        "weightProfile":profile.id}));
+                }
+            }
+        }
         // Existing independently established field boundaries enter the
         // same type competition before any of them is projected.
         let mut boundaries=Vec::<FieldBoundary>::new();
         if let Some(candidate)=chosen_address{boundaries.push(("address",candidate.span));}
         if let Some(span)=row.postal_span{boundaries.push(("postcode",span));}
         for contact in &row.contacts{
-            if !row.explicit_name.is_some_and(|span|FieldTypeCandidate::overlaps(span,contact.span)){
+            if row.independent_of_explicit_name(contact.span){
                 boundaries.push((contact.kind,contact.span));
             }
         }
