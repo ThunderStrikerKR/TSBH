@@ -560,8 +560,8 @@ struct ProductSearch<'a,'s>{
     source:Option<&'a str>,
     // Cache equality is textual; source occurrence identity is positional.
     source_ranges:BTreeSet<(usize,usize)>,
-    // Saturation is explicit. The existing fallback preserves classification
-    // behavior, but an incomplete batch cannot certify complete discovery.
+    // Saturation is explicit. An uncached probe is not a negative
+    // catalog result, and must not silently decide a document field.
     truncated:bool,
     trace:bool,
     profile:weights::Profile,
@@ -591,9 +591,7 @@ impl<'a,'s> ProductSearch<'a,'s>{
                 text[q.end..].trim().is_empty()&&
                 model::isolated_model_prefix(text,q.start,pool))
         };
-        self.probes.get(text).map_or_else(||
-            supports(&model::collect_prepared(text,self.state,self.client,&self.catalog)),
-            |p|supports(&p.hypotheses))
+        self.probes.get(text).is_some_and(|p|supports(&p.hypotheses))
     }
     fn signal(&mut self,text:&'a str,decision:&Value)->bool{
         let has_quantity=!self.quantities(text.trim()).is_empty();
@@ -784,9 +782,7 @@ fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(us
     let table_quantities=if text.contains('|'){ts_semantics::table_quantities(text)}else{vec![]};
     let quantities=if text.contains('|'){vec![]}else{
         let allow_trailing=search.probes.get(matching)
-            .map(|p|model::has_registered_model(&p.hypotheses))
-            .unwrap_or_else(||model::products(search.state).iter().any(|p|
-                model::model_names(p).iter().any(|name|model::find_term(matching,name,true).is_some())));
+            .is_some_and(|p|model::has_registered_model(&p.hypotheses));
         let explicit=search.quantities(matching);
         quantity::for_product_with_explicit(matching,false,allow_trailing,explicit)
     };
@@ -1017,6 +1013,18 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         f.occurrences[slot.candidates.clone()].iter()
                             .any(|c|c.kind=="record_boundary"&&c.span==s))
                 });
+            // An absent probe is unknown evidence, not evidence that a
+            // proposed boundary cannot exist. Explicit fields need no SKU
+            // search to establish their lexical identity.
+            let missing_probe=|r:&LineCandidates<'_>|{
+                r.explicit_zone.is_none()&&!r.ignored&&r.note.is_none()&&!r.dispatch
+                    &&!r.labelled_postcode
+                    &&(!search.probes.contains_key(r.line.text)
+                        ||r.names.iter().any(|n|n.probe(r.line.text)
+                            .is_some_and(|p|!search.probes.contains_key(p)))
+                        ||r.product_slices.values().any(|s|
+                            !search.probes.contains_key(s.text)||!search.probes.contains_key(s.matching)))
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
@@ -1026,7 +1034,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                             supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]]))
                             .then_some((a,b))
                     }).collect::<BTreeSet<_>>();
-                    if !evidence.is_empty(){alternatives.push((partition,evidence));}
+                    alternatives.push((partition,evidence));
                 }
             }
             // Only strict containment of independently supported relations
@@ -1039,9 +1047,19 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             let mut ambiguous=false;
             if let Some((partition,evidence))=maximal.first().copied(){
                 let extent=|p:&RecordPartition|p.rows.iter().map(|&i|span(i)).collect::<Vec<_>>();
-                ambiguous=evidence.len()!=partition.rows.len().saturating_sub(1)||
-                    maximal.iter().any(|(other,_)|extent(other)!=extent(partition));
-                if !ambiguous{best=partition;}
+                if !evidence.is_empty(){
+                    ambiguous=evidence.len()!=partition.rows.len().saturating_sub(1)||
+                        maximal.iter().any(|(other,_)|extent(other)!=extent(partition));
+                    if !ambiguous{best=partition;}
+                }
+                // A complete explicitly labelled partition can still be
+                // verified independently. Otherwise missing evidence in
+                // a competing partition prevents automatic confirmation.
+                if self.incomplete&&group.iter().flat_map(|p|&p.rows)
+                    .any(|&i|missing_probe(&self.rows[i]))&&
+                    !(best.rows.len()>1&&best.rows.iter().all(|&i|self.rows[i].explicit_zone.is_some())){
+                    ambiguous=true;
+                }
             }
             if ambiguous{
                 selected.push(SelectedRecord{row:whole,zone:SourceZone::Unspecified,unresolved:true});
@@ -1060,7 +1078,8 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=Some(true);}
                 else if row.explicit_zone==Some(SourceZone::Recipient){sender_active=Some(false);}
-                let unresolved=row.explicit_zone.is_none()&&sender_active.is_none();
+                let unresolved=row.explicit_zone.is_none()&&
+                    (sender_active.is_none()||(self.incomplete&&missing_probe(row)));
                 let zone=row.explicit_zone.unwrap_or_else(||{
                     if sender_active==Some(true){SourceZone::Sender}
                     else if row.common_hint{SourceZone::Common}
@@ -1972,8 +1991,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let geometry=SourceGeometry::new(raw);
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
-    let profile=if shared_features.is_some(){profile}else{weights::BASELINE};
-    search.profile=profile;
+    // Keep the requested profile. Incomplete discovery is a validation
+    // state, not a reason to silently change the evaluation coefficients.
     let rows=document.evaluate_rows(&search,shared_features.as_ref());
     // This is only the cache-completeness signal, not certification that
     // all competing record/zone/type hypotheses have been discovered.
@@ -2006,6 +2025,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 add_match(&mut deferred,line,c.span.start-line.start,c.span.end-line.start,
                     kind,c.span.text(raw).to_owned(),"레코드 경계 상충; 확인 필요");
             }
+            if document.incomplete{
+                // Preserve the exact unresolved source even if the probe
+                // budget prevented a catalog candidate from being collected.
+                let begin=line.text.len()-line.text.trim_start().len();
+                if !text.is_empty(){
+                    add_match(&mut deferred,line,begin,begin+text.len(),"unknown",
+                        text.to_owned(),"공통 후보 수집 미완료; 확인 필요");
+                }
+            }
             note_continuation=None;
             continue;
         }
@@ -2035,7 +2063,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 || (near_delivery && !other_recipient_field(text))
                 || weak_recipient_hint(text)
                 || (!row.quantities.is_empty()&&model::category(line.text).is_some())
-                || {let decision=search.decision(line.text);search.signal(line.text,&decision)};
+                || (search.probes.contains_key(line.text)&&
+                    {let decision=search.decision(line.text);search.signal(line.text,&decision)});
             if !field && line.paragraph==events[i].paragraph {
                 events[i].end=line.start+line.text.len();
                 if !events[i].value.is_empty(){events[i].value.push('\n');}
@@ -2091,6 +2120,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // A common-product label owns the field, not a recipient name.
         // Keep its competing name hypotheses in the shared document pool.
         let name_span=if row.explicit_zone==Some(SourceZone::Common){None}
+            else if document.incomplete&&explicit_name.is_some(){explicit_name}
             else{project_name(line.text,&row.names,&mut search,&mut trace)};
         if let Some((begin,end))=name_span{
             let span=DocumentSpan::in_record(line,(begin,end));
@@ -2122,6 +2152,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if address.is_some()&&!row.model_before_address{continue;}
         let Some(slice)=row.product_slices.get(&name_span)else{continue;};
         let trimmed=slice.text;
+        if document.incomplete&&(!search.probes.contains_key(trimmed)
+            ||!search.probes.contains_key(slice.matching)){
+            add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"unknown",
+                trimmed.to_owned(),"공통 상품 후보 수집 미완료; 확인 필요");
+            continue;
+        }
         // Protect explicit non-product fields at selection, not collection.
         if is_money_or_header(trimmed)
             ||(trimmed.contains('|')&&trimmed.split('|').any(|c|matches!(c.trim(),"배송비"|"택배비"|"운임"))){
@@ -2610,6 +2646,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned,
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
         "documentStructure":shared_features.as_ref().map(|f|f.learning_projection())});
+    if document.incomplete{result["recognitionComplete"]=json!(false);}
     if let Some(mut log)=trace{
         // Every evaluated SKU probe is traceable back to its original
         // occurrence, including repeated text at distinct coordinates.
@@ -3253,6 +3290,22 @@ mod tests {
         let doc=collect_document(&SourceGeometry::new(&raw),&phone_regex(),&recipient_label(),&mut search);
         assert!(doc.incomplete);
         assert!(doc.complete_occurrences().is_none());
+    }
+    #[test]
+    fn incomplete_discovery_preserves_explicit_fields_and_defers_uncached_product(){
+        let state=state();
+        let mut raw="수취인: 김가상\n".to_owned();
+        for i in 0..513{raw.push_str(&format!("합계: {}원\n",10000+i));}
+        raw.push_str("GT-1 3개");
+        let out=analyze_with_profile(&raw,&state,None,true,weights::EXPERIMENTS[1],true).unwrap();
+        assert_eq!(out["recognitionComplete"],false);
+        assert_eq!(out["weightExperiment"]["profile"],weights::EXPERIMENTS[1].id);
+        assert_eq!(out["weightExperiment"]["complete"],false);
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert!(out["recipients"][0]["items"].as_array().unwrap().is_empty());
+        assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+            c["text"]=="GT-1 3개"&&c["recipientId"].is_null()&&
+            out["unassigned"].as_array().unwrap().contains(&c["id"])));
     }
     #[test]
     fn document_candidate_discovery_reuses_catalog_and_lexical_scans(){
