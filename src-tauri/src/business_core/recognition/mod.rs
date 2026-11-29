@@ -182,7 +182,9 @@ fn utf16(raw: &str, byte_index: usize) -> usize {
 }
 /// Copy source order-evidence.ts reason contracts rather than exporting
 /// internal Rust recognition diagnostics into the UI evidence list.
+const MANUAL_DOCUMENT_REASON:&str="발주서 구성 근거 부족; 확인 필요; 수동 분류";
 fn ts_evidence_reason(geometry:&SourceGeometry<'_>,e:&Evidence)->String {
+    if e.reason==MANUAL_DOCUMENT_REASON{return e.reason.to_owned();}
     let line=geometry.evidence_line(e).trim();
     let base=match (e.kind,e.reason) {
         ("product",_)=>"상품 코드 / 별칭 / 옵션 인식 결과; 귀속은 별도 판정",
@@ -1643,6 +1645,31 @@ impl DeliveryOwnerIndex{
         Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
             preceding_core,paragraph_core}
     }
+    // A document consisting of detached names, rather than independently
+    // supported order records, must not be converted into shipments.
+    // Only defer the entire document where the source supplies no item
+    // evidence and no coherent grouping for a competing run of names.
+    // Missing a particular optional field is never a rejection rule.
+    fn requires_manual_document(&self,anchors:&[usize],events:&[Evidence],deferred:&[Evidence],
+        complete:bool)->bool{
+        if !complete||anchors.is_empty()||anchors.iter().any(|&a|events[a].kind!="name")||
+            events.iter().chain(deferred).any(|e|matches!(e.kind,"product"|"quantity")){
+            return false;
+        }
+        let shipping=|e:&Evidence|matches!(e.kind,"address"|"phone"|"mobile");
+        if !events.iter().chain(deferred).any(shipping){return true;}
+        // Protect any independently grouped named block. A partial
+        // document with such a block still has facts worth projecting.
+        if self.paragraph_core.values().any(|core|{
+            core.iter().filter(|&&i|events[i].kind=="name").count()==1&&
+            core.iter().any(|&i|shipping(&events[i]))
+        }){return false;}
+        let linked=self.explicit.iter().flatten().filter_map(|&owner|anchors.get(owner).copied())
+            .collect::<HashSet<_>>();
+        self.paragraph_core.values().any(|core|core.windows(2).any(|pair|
+            events[pair[0]].kind=="name"&&events[pair[1]].kind=="name"&&
+            !linked.contains(&pair[0])&&!linked.contains(&pair[1])))
+    }
     // Two consecutive contacts across a blank boundary may be one
     // recipient's additional number, or the beginning of another record.
     // A unique numerical winner does not resolve those two explanations.
@@ -1681,18 +1708,20 @@ impl DeliveryOwnerIndex{
 fn evaluate_recipient_owner(
     anchors:&[usize],events:&[Evidence],evidence_index:usize,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,index:&DeliveryOwnerIndex,
-    complete:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
+    complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
 )->Option<usize>{
     let candidate=&events[evidence_index];
+    if !confirm_document&&trace.is_none(){return None;}
     let previous=owner_index(anchors,events,candidate.start);
     if !matches!(candidate.kind,"address"|"phone"|"mobile"){
-        return Some(previous);
+        return confirm_document.then_some(previous);
     }
     if let Some(owner)=index.explicit[evidence_index]{
+        let selected=confirm_document.then_some(owner);
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
-            "startByte":candidate.start,"endByte":candidate.end,"selected":owner,
-            "constraint":"explicit_selected_recipient_record"}));}
-        return Some(owner);
+            "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
+            "recommended":owner,"constraint":"explicit_selected_recipient_record"}));}
+        return selected;
     }
     if !complete{
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
@@ -1702,9 +1731,9 @@ fn evaluate_recipient_owner(
     }
     if anchors.len()<2{
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
-            "startByte":candidate.start,"endByte":candidate.end,"selected":previous,
+            "startByte":candidate.start,"endByte":candidate.end,"selected":confirm_document.then_some(previous),
             "constraint":"single_recipient_candidate"}));}
-        return Some(previous);
+        return confirm_document.then_some(previous);
     }
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
@@ -1781,7 +1810,7 @@ fn evaluate_recipient_owner(
     // prevent confirmation. Do not invent a confidence threshold or
     // resolve an ambiguous contact by its numerical rank.
     let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
-    let selected=if competing_records{None}else{recommended};
+    let selected=if competing_records||!confirm_document{None}else{recommended};
     if let Some(log)=trace.as_mut(){
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
@@ -1793,7 +1822,8 @@ fn evaluate_recipient_owner(
                 json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
                     "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
-            "confirmationBlocker":if competing_records{Some("competing_contact_record_explanations")}else{None},
+            "confirmationBlocker":if !confirm_document{Some("insufficient_document_structure")}
+                else if competing_records{Some("competing_contact_record_explanations")}else{None},
             "weightProfile":profile.id,"weightVersion":profile.version});
         if boundary>0&&boundary<anchors.len(){
             let p=boundary-1;let n=boundary;
@@ -1827,7 +1857,7 @@ fn recipient_owner_index(
     trace:&mut Option<Vec<Value>>,profile:weights::Profile
 )->Option<usize>{
     let index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared,profile);
-    evaluate_recipient_owner(anchors,events,evidence_index,geometry,shared,&index,true,trace,profile)
+    evaluate_recipient_owner(anchors,events,evidence_index,geometry,shared,&index,true,true,trace,profile)
 }
 // A selected explicit recipient record is direct evidence. Otherwise
 // require an independently corroborated local shipping block: one name,
@@ -2538,12 +2568,17 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             "pattern":null,"complete":!document.incomplete});}
         return Ok(empty);
     }
-    let mut recipients: Vec<Value> = anchors.iter().enumerate().map(|(i,a)| {
-        let e = &events[*a];
-        blank_recipient(&format!("recognition:recipient:{i}"),
-            if e.kind=="name" {&e.value} else {""},Some(e),&geometry)
-    }).collect();
-    if recipients.is_empty() {
+    let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),profile);
+    let manual_document=delivery_index.requires_manual_document(&anchors,&events,&deferred,
+        shared_features.is_some());
+    let mut recipients: Vec<Value> = if manual_document{Vec::new()}else{
+        anchors.iter().enumerate().map(|(i,a)| {
+            let e = &events[*a];
+            blank_recipient(&format!("recognition:recipient:{i}"),
+                if e.kind=="name" {&e.value} else {""},Some(e),&geometry)
+        }).collect()
+    };
+    if recipients.is_empty()&&!manual_document {
         recipients.push(blank_recipient("recognition:recipient:0","",None,&geometry));
     }
     let mut owner_trace=Vec::new();
@@ -2552,11 +2587,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // graph, then check whether distinct complete destination values
     // compete for the same single address field. Never concatenate
     // such values simply because they occur on separate physical rows.
-    let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),profile);
     let owners=events.iter().enumerate().map(|(i,e)|{
         if matches!(e.kind,"product"|"quantity")||e.reason=="수취인 여부 미확정; 확인 필요"{None}
         else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
-            &delivery_index,shared_features.is_some(),&mut trace,profile)}
+            &delivery_index,shared_features.is_some(),!manual_document,&mut trace,profile)}
     }).collect::<Vec<_>>();
     drop(delivery_index);
     let mut addresses=vec![Vec::<usize>::new();recipients.len()];
@@ -2877,6 +2911,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
     for e in deferred{add_evidence(&mut events,e);}
+    if manual_document{
+        for e in &mut events{e.reason=MANUAL_DOCUMENT_REASON;}
+    }
     validate_assignment_graph(raw,&events,&recipients)?;
     // Attach evidence to the outer rows, but do not fabricate product/quantity ownership.
     // Source order-evidence.ts sorts all evidence by source position before
@@ -2889,7 +2926,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if e.recipient.is_none(){unassigned.push(e_json(&geometry,e)["id"].clone());}
     }
     for e in &events {
-        if (e.kind=="product" || e.kind=="quantity") && e.recipient.is_none() {
+        if !recipients.is_empty()&&(e.kind=="product" || e.kind=="quantity") && e.recipient.is_none() {
             let idx=owner_index(&anchors,&events,e.start);
             // Indexing a missing JSON key creates null. Check the array
             // before indexing; otherwise the first unassigned evidence is
@@ -4231,11 +4268,11 @@ mod tests {
         let anchors=[0,2];
         let index=DeliveryOwnerIndex::build(&anchors,&equal,&[],&geometry,None,weights::BASELINE);
         let mut trace=Some(Vec::new());
-        assert_eq!(evaluate_recipient_owner(&anchors,&equal,1,&geometry,None,&index,true,
+        assert_eq!(evaluate_recipient_owner(&anchors,&equal,1,&geometry,None,&index,true,true,
             &mut trace,weights::BASELINE),None);
         assert_eq!(trace.as_ref().unwrap()[0]["selected"],Value::Null);
         let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,weights::BASELINE);
-        assert_eq!(evaluate_recipient_owner(&anchors,&events,1,&geometry,None,&index,false,
+        assert_eq!(evaluate_recipient_owner(&anchors,&events,1,&geometry,None,&index,false,true,
             &mut None,weights::BASELINE),None);
     }
     #[test]

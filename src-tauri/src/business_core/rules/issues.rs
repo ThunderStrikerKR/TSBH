@@ -515,7 +515,11 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
     }
     if rows(field(o,"recipients")).is_empty(){
         let zero=json!(0);
-        add(&mut issues,o,None,None,"RECIPIENT","수취인과 상품을 추가하세요",
+        let analyzed_source=!str_field(o,"raw").trim().is_empty()&&
+            field(o,"analysisRaw")==field(o,"raw")&&field(o,"analysisEvidence").is_array();
+        let title=if analyzed_source{"발주서 인식 불가: 수동 분류를 진행하세요"}
+            else{"수취인과 상품을 추가하세요"};
+        add(&mut issues,o,None,None,"RECIPIENT",title,
             "recipient",Some(&zero),1,None,None);
     }
     for row in rows(field(o,"recipients")){

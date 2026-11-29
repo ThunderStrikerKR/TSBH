@@ -316,6 +316,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "CLIENT"=>"거래처 선택 필요",
         "CLIENT_MATCH_CONFLICT"=>"거래처 정보 불일치",
         "CLIENT_MATCH_ERROR"=>"거래처 자동선택 실패",
+        "RECIPIENT" if original=="발주서 인식 불가: 수동 분류를 진행하세요"=>original,
         "RECIPIENT"=>"수취인 정보 없음",
         "NAME"=>"수취인명 누락",
         "ADDRESS"=>{

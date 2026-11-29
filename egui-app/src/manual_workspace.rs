@@ -1202,7 +1202,7 @@ impl ManualWorkspace {
         let service=Arc::clone(&gateway);
         thread::spawn(move||{
             let result=(||->Result<Outcome,String>{
-                let (order,model,keys)=if direct_input{
+                let (order,mut model,mut keys)=if direct_input{
                     let order=native_direct_order(service.as_ref(),&row)?;
                     let initial=rule(service.as_ref(),json!({
                         "action":"initial_manual","order":order,
@@ -1210,24 +1210,12 @@ impl ManualWorkspace {
                             .and_then(|saved|saved.get("assignmentOrder"))
                             .cloned().unwrap_or_else(||json!([]))
                     }))?;
-                    let mut model=initial.get("model").filter(|v|v.is_object())
+                    let model=initial.get("model").filter(|v|v.is_object())
                         .ok_or("직접 입력을 준비하지 못했습니다.")?.clone();
-                    let mut keys=initial.get("assignmentOrder").and_then(Value::as_array)
+                    let keys=initial.get("assignmentOrder").and_then(Value::as_array)
                         .ok_or("발주원문 분류 순서를 확인할 수 없습니다.")?.iter()
                         .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
                         .collect::<Result<Vec<_>,_>>()?;
-                    if list(&model,"rows").is_empty(){
-                        let resized=rule(service.as_ref(),json!({
-                            "action":"resize_manual_rows","model":model,"count":1,
-                            "newRecipientIds":[unique_id()],"assignmentOrder":keys
-                        }))?;
-                        model=resized.get("model").filter(|v|v.is_object())
-                            .ok_or("새 배송 건을 준비하지 못했습니다.")?.clone();
-                        keys=resized.get("assignmentOrder").and_then(Value::as_array)
-                            .ok_or("직접 입력한 배송 정보의 순서를 확인할 수 없습니다.")?.iter()
-                            .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
-                            .collect::<Result<Vec<_>,_>>()?;
-                    }
                     (order,model,keys)
                 }else{
                     let recognition=row.analysis_evidence.as_ref()
@@ -1247,6 +1235,21 @@ impl ManualWorkspace {
                         .collect::<Result<Vec<_>,_>>()?;
                     (order,model,keys)
                 };
+                // Only the user-opened editor creates a blank row when
+                // recognition could not construct a shipment. Reuse the
+                // same existing native resize operation as direct input.
+                if list(&model,"rows").is_empty(){
+                    let resized=rule(service.as_ref(),json!({
+                        "action":"resize_manual_rows","model":model,"count":1,
+                        "newRecipientIds":[unique_id()],"assignmentOrder":keys
+                    }))?;
+                    model=resized.get("model").filter(|v|v.is_object())
+                        .ok_or("새 배송 건을 준비하지 못했습니다.")?.clone();
+                    keys=resized.get("assignmentOrder").and_then(Value::as_array)
+                        .ok_or("배송 정보의 순서를 확인할 수 없습니다.")?.iter()
+                        .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
+                        .collect::<Result<Vec<_>,_>>()?;
+                }
                 let remote_rows=resolve_remote_rows(service.as_ref(),&model);
                 let view_quote=manual_view_quote(
                     service.as_ref(),&order,&model,&keys,row.client_id.as_deref(),None
