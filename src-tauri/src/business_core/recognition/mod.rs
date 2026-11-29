@@ -975,9 +975,16 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
     // Choose a complete record partition after discovery from the same
     // row pool that supplied the common features. Do not emit overlapping
     // alternatives as independent orders.
+    #[cfg(test)]
     fn selected_rows(&self,search:&ProductSearch<'a,'s>)->Vec<SelectedRecord<'_,'a>>{
+        let geometry=SourceGeometry::new(search.source.expect("document source"));
+        let shared=features::DocumentFeatures::build(&geometry,self);
+        self.evaluate_rows(search,shared.as_ref())
+    }
+    fn evaluate_rows(&self,search:&ProductSearch<'a,'s>,
+        shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Vec<SelectedRecord<'_,'a>>{
         let mut selected=Vec::new();
-        let mut sender_active=false;
+        let mut sender_active=Some(false);
         for group in &self.partitions{
             // A boundary alternative is not a priority tier. Verify each
             // record against the same collected source evidence, without
@@ -989,54 +996,77 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     Some(SourceZone::Recipient)=>r.explicit_name.is_some(),
                     Some(SourceZone::Sender|SourceZone::Common)=>r.line.text
                         .split_once([':', '：']).is_some_and(|(_,v)|!v.trim().is_empty()),
-                    _=>!sender_active&&r.quantities.len()==1
+                    _=>r.quantities.len()==1
                         &&search.probes.get(r.line.text).is_some_and(|p|
                             model::isolated_model_prefix(r.line.text,r.quantities[0].start,&p.hypotheses)),
                 }
             };
-            // Compare independently supported boundary counts, not a
-            // fixed partition-kind order. Incomplete support is a reason
-            // not to automatically split; the alternative remains in the
-            // document candidate pool for subsequent evaluation.
-            let extent=|partition:&RecordPartition|partition.rows.iter().map(|&i|{
+            // Use the common positional feature index to compare actual
+            // independent boundary relations, not the number of fragments.
+            // Partial alternatives compete too; completeness limits only
+            // confirmation. No new weights or arbitrary probability.
+            let span=|i:usize|{
                 let line=&self.rows[i].line;
-                let trimmed=line.text.trim();
                 let start=line.start+line.text.len()-line.text.trim_start().len();
-                (start,start+trimmed.len())
-            }).collect::<Vec<_>>();
-            let mut best=&group[0];
-            let mut verified_boundaries=0;
-            let mut ambiguous=false;
+                DocumentSpan{start,end:start+line.text.trim().len()}
+            };
+            let indexed=|s:DocumentSpan|shared.map_or_else(
+                ||self.contains_span("record_boundary",s),|f|{
+                    let at=f.slots.partition_point(|slot|slot.span.start<s.start);
+                    f.slots.get(at).is_some_and(|slot|slot.span.start==s.start&&
+                        f.occurrences[slot.candidates.clone()].iter()
+                            .any(|c|c.kind=="record_boundary"&&c.span==s))
+                });
+            let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
-                    let support=partition.rows.iter().filter(|&&i|supported(&self.rows[i])).count();
-                    if support!=partition.rows.len(){continue;}
-                    let boundaries=support.saturating_sub(1);
-                    if boundaries>verified_boundaries{
-                        best=partition;
-                        verified_boundaries=boundaries;
-                        ambiguous=false;
-                    }else if boundaries>0&&boundaries==verified_boundaries&&extent(best)!=extent(partition){
-                        ambiguous=true;
-                    }
+                    let evidence=partition.rows.windows(2).filter_map(|pair|{
+                        let (a,b)=(span(pair[0]),span(pair[1]));
+                        (a.end<=b.start&&indexed(a)&&indexed(b)&&
+                            supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]]))
+                            .then_some((a,b))
+                    }).collect::<BTreeSet<_>>();
+                    if !evidence.is_empty(){alternatives.push((partition,evidence));}
                 }
+            }
+            // Only strict containment of independently supported relations
+            // establishes dominance. Incomparable evidence is not settled
+            // by more fragments or candidate insertion order.
+            let maximal=alternatives.iter().filter(|(_,evidence)|
+                !alternatives.iter().any(|(_,other)|evidence!=other&&evidence.is_subset(other)))
+                .collect::<Vec<_>>();
+            let mut best=&group[0];
+            let mut ambiguous=false;
+            if let Some((partition,evidence))=maximal.first().copied(){
+                let extent=|p:&RecordPartition|p.rows.iter().map(|&i|span(i)).collect::<Vec<_>>();
+                ambiguous=evidence.len()!=partition.rows.len().saturating_sub(1)||
+                    maximal.iter().any(|(other,_)|extent(other)!=extent(partition));
+                if !ambiguous{best=partition;}
             }
             if ambiguous{
                 selected.push(SelectedRecord{row:whole,zone:SourceZone::Unspecified,unresolved:true});
-                // Do not establish a sender/recipient section from a
-                // partition that has not been selected.
+                // Rejected alternatives must not change the active zone.
+                // If a competing heading could change it, subsequent
+                // unlabelled rows cannot inherit a confirmed zone.
+                if group.iter().flat_map(|p|&p.rows).any(|&i|
+                    match self.rows[i].explicit_zone{
+                        Some(SourceZone::Sender)=>sender_active!=Some(true),
+                        Some(SourceZone::Recipient)=>sender_active!=Some(false),
+                        _=>false,
+                    }){sender_active=None;}
                 continue;
             }
             for &i in &best.rows{
                 let row=&self.rows[i];
-                if row.explicit_zone==Some(SourceZone::Sender){sender_active=true;}
-                else if row.explicit_zone==Some(SourceZone::Recipient){sender_active=false;}
+                if row.explicit_zone==Some(SourceZone::Sender){sender_active=Some(true);}
+                else if row.explicit_zone==Some(SourceZone::Recipient){sender_active=Some(false);}
+                let unresolved=row.explicit_zone.is_none()&&sender_active.is_none();
                 let zone=row.explicit_zone.unwrap_or_else(||{
-                    if sender_active{SourceZone::Sender}
+                    if sender_active==Some(true){SourceZone::Sender}
                     else if row.common_hint{SourceZone::Common}
                     else{SourceZone::Unspecified}
                 });
-                selected.push(SelectedRecord{row,zone,unresolved:false});
+                selected.push(SelectedRecord{row,zone,unresolved});
             }
         }
         selected
@@ -1128,7 +1158,6 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
     search:&mut ProductSearch<'a,'s>)->DocumentCandidates<'a,'s>{
     search.source=Some(geometry.raw);
     let sender=Regex::new(r"^(?:보내는\s*(?:분|사람|곳)|송하인(?:명)?)\s*[:：]").expect("sender prefix");
-    let mut sender_section=false;
     let note_label=Regex::new(
         r"^\s*\(?(?:배송\s*)?(?:메세지|메시지|요청(?:사항)?|메모)(?:\s*[:：]\s*|\s+)(.*)$"
     ).expect("note");
@@ -1144,9 +1173,9 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
         let text=line.text;
         let sender_heading=sender.is_match(text.trim());
         let recipient_heading=label.find(text).is_some_and(|m|m.as_str().contains([':', '：']));
-        if sender_heading{sender_section=true;}
-        else if recipient_heading{sender_section=false;}
-        let zone=if sender_section{SourceZone::Sender}
+        // Discovery records local lexical hints only. Inheritance is
+        // resolved exclusively by the selected partition sequence.
+        let zone=if sender_heading{SourceZone::Sender}
             else if recipient_heading{SourceZone::Recipient}
             else if common_item_hint(text){SourceZone::Common}
             else{SourceZone::Unspecified};
@@ -1162,7 +1191,8 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
         }
         if let Some(parts)=product_records(&line,&quantities){
             let ids=parts.into_iter().map(|(part,qs)|
-                insert_record(&mut records,&mut seen,(part,qs,zone))).collect();
+                {let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
+                    insert_record(&mut records,&mut seen,(part,qs,local))}).collect();
             group.push(RecordPartition{rows:ids});
         }
         let markers=field_marker.find_iter(text).filter(|m|m.start()==0
@@ -1178,10 +1208,10 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             if !prefix.trim().is_empty(){
                 let part=record_slice(&line,0,prefix.len());
                 let qs=search.quantities(part.text);
-                field_ids.push(insert_record(&mut records,&mut seen,(part,qs,zone)));
+                let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
+                field_ids.push(insert_record(&mut records,&mut seen,(part,qs,local)));
             }
         }
-        let mut last_zone=None;
         for (i,marker) in markers.iter().enumerate(){
             let end=markers.get(i+1).map_or(text.len(),|m|m.start());
             let trimmed=text[marker.start()..end].trim_end_matches(|c:char|c.is_whitespace()||matches!(c,';'|'；'|'|'|'/'));
@@ -1189,7 +1219,6 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             let part_zone=if sender.is_match(part.text){SourceZone::Sender}
                 else if label.is_match(part.text){SourceZone::Recipient}
                 else{SourceZone::Common};
-            if part_zone!=SourceZone::Common{last_zone=Some(part_zone);}
             let qs=search.quantities(part.text);
             field_ids.push(insert_record(&mut records,&mut seen,(part,qs,part_zone)));
         }
@@ -1201,7 +1230,6 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
             group.push(RecordPartition{rows:field_ids});
-            if let Some(last)=last_zone{sender_section=last==SourceZone::Sender;}
         }
         partitions.push(group);
         if quantities.len()>1&&!text.contains('|'){
@@ -1219,7 +1247,8 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
                         model::visit_occurrences(&p.hypotheses,|_,_,_,_|found=true);
                         found
                     }){
-                        insert_record(&mut records,&mut seen,(part,vec![quantity::Quantity{value:qty.value,start:qty.start-at,end:qty.end-at}],zone));
+                        let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
+                        insert_record(&mut records,&mut seen,(part,vec![quantity::Quantity{value:qty.value,start:qty.start-at,end:qty.end-at}],local));
                     }
                 }
                 begin=qty.end;
@@ -1945,7 +1974,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
     let profile=if shared_features.is_some(){profile}else{weights::BASELINE};
     search.profile=profile;
-    let rows=document.selected_rows(&search);
+    let rows=document.evaluate_rows(&search,shared_features.as_ref());
     // This is only the cache-completeness signal, not certification that
     // all competing record/zone/type hypotheses have been discovered.
     debug_assert_eq!(document.incomplete,search.truncated);
@@ -2228,9 +2257,33 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     }
     let mut owner_trace=Vec::new();
     let mut postcodes=vec![HashSet::<String>::new();recipients.len()];
+    // Resolve each delivery owner once against the immutable source
+    // graph, then check whether distinct complete destination values
+    // compete for the same single address field. Never concatenate
+    // such values simply because they occur on separate physical rows.
+    let owners=events.iter().enumerate().map(|(i,e)|{
+        (!matches!(e.kind,"product"|"quantity")).then(||
+            recipient_owner_index(&anchors,&events,i,&geometry,shared_features.as_ref(),&rows,&mut trace,profile))
+    }).collect::<Vec<_>>();
+    let mut addresses=vec![Vec::<usize>::new();recipients.len()];
+    for (i,e) in events.iter().enumerate(){
+        if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"&&
+            address_format(&e.value)!="UNKNOWN"{
+            if let Some(owner)=owners[i]{addresses[owner].push(i);}
+        }
+    }
+    let conflict=addresses.iter().map(|indexes|indexes.iter().enumerate().any(|(at,&i)|
+        indexes[at+1..].iter().any(|&j|{
+            let a=events[i].value.trim();
+            let b=events[j].value.trim();
+            a!=b&&!a.contains(b)&&!b.contains(a)
+        }))).collect::<Vec<_>>();
     for index in 0..events.len() {
-        if events[index].kind == "product" || events[index].kind == "quantity" { continue; }
-        let row_index = recipient_owner_index(&anchors,&events,index,&geometry,shared_features.as_ref(),&rows,&mut trace,profile);
+        let Some(row_index)=owners[index]else{continue;};
+        if events[index].kind=="address"&&conflict[row_index]{
+            events[index].reason="독립 배송주소 상충; 확인 필요";
+            continue;
+        }
         let rid = recipients[row_index]["id"].as_str().unwrap_or("").to_owned();
         let e = &events[index];
         let kind = e.kind;
@@ -2760,7 +2813,10 @@ mod tests {
         assert!(search.probes.values().all(|p|p.evaluated.is_none()));
         assert_eq!(rows[1].quantities[0].value,2);
         assert!(rows[1].names.iter().any(|p|&rows[1].line.text[p.span.0..p.span.1]=="김가상"));
-        assert_eq!(rows[3].zone,SourceZone::Sender);
+        // The collected row has no explicit zone; selected context
+        // still protects the confirmed sender section.
+        assert_eq!(rows[3].zone,SourceZone::Unspecified);
+        assert_eq!(document.selected_rows(&search)[3].zone,SourceZone::Sender);
         assert_eq!(rows[3].contacts[0].value,"010-3456-7890");
         assert!(rows.iter().all(|r|r.line.text==&raw[r.line.start..r.line.start+r.line.text.len()]));
         assert_eq!(project_name(rows[0].line.text,&rows[0].names,&mut search,&mut None),None);
@@ -2929,6 +2985,49 @@ mod tests {
         assert!(names.iter().any(|c|c["text"]=="이가상"));
         assert!(names.iter().all(|c|c["recipientId"].is_null()&&
             out["unassigned"].as_array().unwrap().contains(&c["id"])));
+    }
+    #[test]
+    fn competing_addresses_across_rows_remain_unassigned(){
+        let state=state();
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n주소: 경기도 성남시 분당구 불정로 6\n709 1개";
+        let out=analyze(raw,&state,None).unwrap();
+        assert_eq!(out["recipients"][0]["address"],"");
+        assert_eq!(out["recipients"][0]["items"][0]["productId"],"p709");
+        let addresses=out["candidates"].as_array().unwrap().iter().filter(|c|c["kind"]=="address").collect::<Vec<_>>();
+        assert_eq!(addresses.len(),2);
+        assert!(addresses.iter().all(|c|c["recipientId"].is_null()&&out["unassigned"].as_array().unwrap().contains(&c["id"])));
+        let detail=analyze("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n  2층 203호\n709 1개",&state,None).unwrap();
+        assert_eq!(detail["recipients"][0]["address"],"서울특별시 마포구 월드컵로 20 2층 203호");
+    }
+    #[test]
+    fn partial_partition_support_is_retained_without_confirming_all_records(){
+        let state=state();
+        let raw="709 1개 / GT-1 2개 / 미등록 3개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let shared=features::DocumentFeatures::build(&geometry,&doc);
+        let rows=doc.evaluate_rows(&search,shared.as_ref());
+        assert_eq!(rows.len(),1);
+        assert!(rows[0].unresolved);
+        let out=analyze(raw,&state,None).unwrap();
+        assert!(out["recipients"][0]["items"].as_array().unwrap().is_empty());
+        assert!(out["candidates"].as_array().unwrap().iter().any(|c|c["kind"]=="product"&&c["recipientId"].is_null()));
+    }
+    #[test]
+    fn candidate_discovery_does_not_inherit_rejected_zone_labels(){
+        let state=state();
+        let raw="송하인: 가상상사; 수취인: 김가상\n010-2345-6789";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let last=doc.rows.iter().find(|r|r.line.number==1).unwrap();
+        assert_eq!(last.zone,SourceZone::Unspecified);
+        let rows=doc.selected_rows(&search);
+        assert_eq!(rows.last().unwrap().zone,SourceZone::Unspecified);
+        let out=analyze(raw,&state,None).unwrap();
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
     }
     #[test]
     fn source_geometry_preserves_mixed_newlines_blank_lines_and_utf16(){
