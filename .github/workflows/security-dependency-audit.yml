@@ -128,11 +128,19 @@ jobs:
           $results = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
           if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 3 })) { throw 'Expected at least three private storage regression tests.' }
 
+      - name: Parse Windows release security gate without executing it
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/check-release-security.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw 'Release gate syntax invalid.' }
+
       - name: Verify actual synthetic backup and restore regressions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib backup_service::tests:: 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib backup_service::operational_backup_tests:: 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }

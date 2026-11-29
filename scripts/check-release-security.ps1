@@ -34,63 +34,9 @@ try {
         Set-Content -LiteralPath $config -Value @("[extend]", "useDefault = true") -Encoding Ascii
         [IO.File]::WriteAllText($ignore, "")
         $version = (& gitleaks.exe version | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v?8\.30\.1
-    foreach ($lock in @("egui-app/Cargo.lock","crates/bando-data-access/Cargo.lock")) {
-        & git.exe ls-files --error-unmatch $lock | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Tracked Cargo.lock required: $lock" }
-        & cargo.exe audit --file (Join-Path $repo $lock)
-        if ($LASTEXITCODE -ne 0) { throw "Rust dependency audit failed: $lock" }
-    }
-    Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
-    # Inspect package metadata with a separately installed trusted audit tool;
-    # never start the candidate OCR interpreter before integrity checks.
-    & pip-audit.exe --path (Join-Path $OcrRoot "runtime\Lib\site-packages") --strict
-    if ($LASTEXITCODE -ne 0) { throw "OCR dependency audit failed." }
-    & (Join-Path $PSScriptRoot "test-ocr-release-trust.ps1")
-    # Existing backup/restore regression tests create synthetic temporary DBs.
-    $backupOutput = & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") --lib backup_service::tests:: 2>&1 | Out-String
-    $backupExit = $LASTEXITCODE
-    Write-Host $backupOutput
-    if ($backupExit -ne 0) { throw "Synthetic database backup and restore tests failed." }
-    $backupResults = [regex]::Matches($backupOutput, 'test result: ok\. (\d+) passed; 0 failed; 0 ignored')
-    if (!($backupResults | Where-Object { [int]$_.Groups[1].Value -ge 9 })) {
-        throw "Expected at least nine passing synthetic backup/restore tests; no ignored tests."
-    }
-    Write-Host "[SECURITY] Required release checks passed."
-    exit 0
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-} finally {
-    Pop-Location
-}
-) { throw "Gitleaks 8.30.1 is required to match CI." }
+        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v?8\.30\.1$') { throw "Gitleaks 8.30.1 is required to match CI." }
         $selected = (& git.exe rev-parse HEAD | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $selected -notmatch '^[0-9a-f]{40}
-    foreach ($lock in @("egui-app/Cargo.lock","crates/bando-data-access/Cargo.lock")) {
-        & git.exe ls-files --error-unmatch $lock | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Tracked Cargo.lock required: $lock" }
-        & cargo.exe audit --file (Join-Path $repo $lock)
-        if ($LASTEXITCODE -ne 0) { throw "Rust dependency audit failed: $lock" }
-    }
-    Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
-    # Inspect package metadata with a separately installed trusted audit tool;
-    # never start the candidate OCR interpreter before integrity checks.
-    & pip-audit.exe --path (Join-Path $OcrRoot "runtime\Lib\site-packages") --strict
-    if ($LASTEXITCODE -ne 0) { throw "OCR dependency audit failed." }
-    & (Join-Path $PSScriptRoot "test-ocr-release-trust.ps1")
-    # Existing backup/restore regression tests create synthetic temporary DBs.
-    & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") backup_service::tests
-    if ($LASTEXITCODE -ne 0) { throw "Synthetic database backup and restore tests failed." }
-    Write-Host "[SECURITY] Required release checks passed."
-    exit 0
-} catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-} finally {
-    Pop-Location
-}
-) { throw "Cannot identify release commit." }
+        if ($LASTEXITCODE -ne 0 -or $selected -notmatch '^[0-9a-f]{40}$') { throw "Cannot identify release commit." }
         & git.exe init --bare --quiet $history
         if ($LASTEXITCODE -ne 0) { throw "Cannot initialize secret scan history." }
         # Read-only fetch from the same public repository as CI. No push or checkout.
@@ -132,8 +78,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "OCR dependency audit failed." }
     & (Join-Path $PSScriptRoot "test-ocr-release-trust.ps1")
     # Existing backup/restore regression tests create synthetic temporary DBs.
-    & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") backup_service::tests
-    if ($LASTEXITCODE -ne 0) { throw "Synthetic database backup and restore tests failed." }
+    $backupOutput = & cargo.exe test --locked --manifest-path (Join-Path $repo "crates\bando-data-access\Cargo.toml") --lib backup_service::operational_backup_tests:: 2>&1 | Out-String
+    $backupExit = $LASTEXITCODE
+    Write-Host $backupOutput
+    if ($backupExit -ne 0) { throw "Synthetic database backup and restore tests failed." }
+    $backupResults = [regex]::Matches($backupOutput, 'test result: ok\. (\d+) passed; 0 failed; 0 ignored')
+    if (!($backupResults | Where-Object { [int]$_.Groups[1].Value -ge 9 })) {
+        throw "Expected at least nine passing synthetic backup/restore tests; no ignored tests."
+    }
     Write-Host "[SECURITY] Required release checks passed."
     exit 0
 } catch {

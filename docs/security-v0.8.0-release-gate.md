@@ -41,3 +41,9 @@ The security-dependency-audit workflow runs on this branch's pushes and its same
 - SEC-05: direct pip-audit version is pinned, but transitive installer hashes remain unresolved. Do not invent hashes or claim the toolchain is fully locked. A reviewed lock generated from a trusted resolver and verified installation with `--require-hashes` remain required to close this item.
 
 Release remains BLOCKED; independent OCR input/output approval, actual Windows packaging, isolated production-backup restore, current CI evidence and integration remain outstanding. No operating data was accessed.
+
+### Follow-up on a45c328
+
+- CI evidence: four of five jobs passed. Windows XLSX (11), database path (7) and private storage (3) tests passed. The new backup check correctly blocked because the filter selected zero tests: the real module is `backup_service::operational_backup_tests`, not `backup_service::tests`. Both filters corrected, minimum nine unchanged.
+- Readback also found duplicated script sections caused by string substitution in the preceding Windows gate edit. Reconstructed the gate from the original and intended strict scan block, then added a non-executing PowerShell parser check to CI. Actual Windows gate execution remains outstanding.
+- SEC-05 remains open until independently reviewed pip-audit installer hashes are available. No approval inferred from the previous dependency audit.
