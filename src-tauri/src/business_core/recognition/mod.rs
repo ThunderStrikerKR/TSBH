@@ -2523,6 +2523,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // decisions have completed. They remain ordinary unassigned source
     // candidates for the existing manual classification path.
     let mut deferred:Vec<Evidence>=Vec::new();
+    // An unresolved type is not an ineligible source relationship.
+    // Keep its name hypothesis separately until the existing ownership
+    // graph is assembled. It cannot itself confirm a recipient.
+    let mut competing_names:Vec<Evidence>=Vec::new();
     let mut product_hits:Vec<ProductHit>=Vec::new();
     let mut note_continuation: Option<usize>=None;
     let mut field_selections=Vec::<Option<FieldTypeSelection>>::with_capacity(rows.len());
@@ -2682,7 +2686,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 other.kind=="address"&&candidate.competes(other)){
                 "독립 배송주소 상충; 확인 필요"
             }else{"정보 유형 상충; 확인 필요"};
-            add_match(&mut deferred,line,a,b,candidate.kind,value,reason);
+            let destination=if candidate.kind=="name"{&mut competing_names}else{&mut deferred};
+            add_match(destination,line,a,b,candidate.kind,value,reason);
         }
         if let Some((begin,end))=name_span{
             let span=DocumentSpan::in_record(line,(begin,end));
@@ -2859,7 +2864,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if non_recipient_field_prefix(line.text){continue;}
         let Some((a,b))=trim_span(line.text,0,line.text.len())else{continue;};
         let span=DocumentSpan::in_record(line,(a,b));
-        if events.iter().chain(deferred.iter()).any(|e|e.start<span.end&&span.start<e.end){
+        if events.iter().chain(deferred.iter()).chain(competing_names.iter()).any(|e|e.start<span.end&&span.start<e.end){
             continue;
         }
         if document.contains_span("unknown",span)||document.contains_span("name",span){
@@ -2869,6 +2874,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     }
     let mut anchors=recipient_name_candidates(&events);
     let named_composition=!anchors.is_empty();
+    // Retain the existing independent unnamed-destination path when
+    // no name type was established. Otherwise compare unresolved name
+    // alternatives against the established names using the same graph.
+    let mut provisional=HashSet::<usize>::new();
+    if named_composition{
+        for candidate in competing_names{
+            let before=events.len();
+            let index=add_evidence(&mut events,candidate);
+            if index==before{provisional.insert(index);}
+        }
+        anchors=recipient_name_candidates(&events);
+    }else{
+        for candidate in competing_names{add_evidence(&mut deferred,candidate);}
+    }
     if anchors.is_empty() {
         anchors = events.iter().enumerate()
             .filter_map(|(i,e)| (e.kind=="address").then_some(i)).collect();
@@ -2980,6 +2999,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let candidate_anchors=anchors.clone();
     let explicit=anchors.iter().map(|&a|events[a].kind=="name"&&
         events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
+    let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
     let common_order=product_hits.iter().any(|hit|hit.common);
     let mut independent=vec![Vec::<usize>::new();graph_size];
     let mut linked=vec![Vec::<usize>::new();graph_size];
@@ -3080,13 +3100,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if anchors.len()==1{vec![0]}
         else{explicit.iter().enumerate().filter_map(|(i,&v)|v.then_some(i)).collect()}
     }else{Vec::new()};
-    let has_order_relation=linked.iter().any(|edges|!edges.is_empty())||!shared_destinations.is_empty();
+    let has_order_relation=linked.iter().enumerate().any(|(i,edges)|
+        type_confirmed.get(i).copied().unwrap_or(true)&&!edges.is_empty())||!shared_destinations.is_empty();
     let manual_document=named_composition&&!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
         let present=!named_composition||!linked[i].is_empty()||
             shared_destinations.contains(&i)||explicit[i];
-        if manual_document||!present{return None;}
+        if manual_document||!present||!type_confirmed.get(i).copied().unwrap_or(true){return None;}
         let result=next_recipient;
         next_recipient+=1;
         Some(result)
@@ -3101,13 +3122,16 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                     .is_some_and(|(start,end)|events.iter().enumerate().any(|(i,e)|
                         matches!(e.kind,"address"|"phone"|"mobile")&&
                         e.start as u64==start&&e.end as u64==end&&
-                        owners[i].is_none_or(|owner|e.kind=="address"&&conflict[owner])));
+                        owners[i].is_none_or(|owner|e.kind=="address"&&conflict[owner]||
+                            candidate_to_recipient.get(owner).copied().flatten().is_none())));
                 if manual_document||withheld{
                     entry["selected"]=Value::Null;
                     entry["ambiguous"]=json!(true);
                     entry["confirmationBlocker"]=json!("recipient_composition_unconfirmed");
                 }
-            }else if manual_document&&entry["kind"]=="productOwner"{
+            }else if entry["kind"]=="productOwner"&&
+                (manual_document||entry["candidateRecipient"].as_u64().is_some_and(|owner|
+                    candidate_to_recipient.get(owner as usize).copied().flatten().is_none())){
                 entry["selected"]=json!(false);
             }
         }
@@ -3126,7 +3150,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                     "sharedOrder":shared_destinations.contains(&owner)},
                 "absent":{"unassignedRelationships":edges},
                 "selected":candidate_to_recipient[owner].is_some(),
-                "explicit":explicit.get(owner).copied().unwrap_or(false)}));
+                "explicit":explicit.get(owner).copied().unwrap_or(false),
+                "nameTypeConfirmed":type_confirmed.get(owner).copied().unwrap_or(true)}));
         }
     }
     if named_composition{
@@ -3135,13 +3160,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             if let Some(log)=trace.as_mut(){
                 log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
                     "candidateRecipient":i,"explicit":explicit[i],
+                    "nameTypeConfirmed":type_confirmed[i],
                     "independentRelationship":!linked[i].is_empty()||shared_destinations.contains(&i),
                     "selected":candidate_to_recipient[i].is_some(),
                     "projectedRecipient":candidate_to_recipient[i],
                     "reason":if candidate_to_recipient[i].is_some(){"supported_recipient_composition"}
                         else{"recipient_composition_unconfirmed"}}));
             }
-            if candidate_to_recipient[i].is_none(){e.reason="수취인 여부 미확정; 확인 필요";}
+            if candidate_to_recipient[i].is_none()&&type_confirmed[i]{e.reason="수취인 여부 미확정; 확인 필요";}
         }
     }
     anchors=candidate_anchors.iter().enumerate().filter_map(|(i,&a)|
