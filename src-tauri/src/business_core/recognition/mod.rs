@@ -1654,8 +1654,6 @@ fn evaluate_recipient_owner(
     }
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
-    let proximity=|r:&features::Relation|profile.distance*weights::proximity(profile.decay,
-        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize);
     let unit=weights::SCALE;
     let contact=matches!(candidate.kind,"phone"|"mobile");
     let same_field=|e:&Evidence|if contact{matches!(e.kind,"phone"|"mobile")}
@@ -1699,8 +1697,12 @@ fn evaluate_recipient_owner(
                 has_same_field|=same_field(e);
             }
         }
-        // Existing optional-field evidence remains soft. Absence is
-        // not a veto. Apply the same definition throughout the document.
+        // Distinguish prior delivery presence from a same-field repeat.
+        // The former measures existing block content, the latter a
+        // possible competing address. They can share a source occurrence;
+        // do not treat this heuristic score as independent probability.
+        // Retain the current coefficients pending independent evidence
+        // for a different context model. Absence is not a veto.
         let score=if before{
             (if has_delivery{-unit/2}else{unit/2})-unit/2*i64::from(has_address)
         }else{-unit*i64::from(has_same_field)};
@@ -1708,8 +1710,10 @@ fn evaluate_recipient_owner(
     }).collect::<Vec<_>>();
     let (initial_order,observed_order)=if contact{index.contact_order}else{index.address_order};
     let pattern_support=anchors.iter().map(|&a|{
-        // Only observed document order can support a candidate. The
-        // generic initial hypothesis is never added to ownership.
+        // Observed role order and membership in a repeated cycle are
+        // different facts, although derived from related observations.
+        // The generic initial hypothesis is never added to ownership.
+        // A shared source alone does not establish statistical independence.
         let before=events[a].start<candidate.start;
         unit*(1+profile.repetition)*i64::from(observed_order==Some(before))
     }).collect::<Vec<_>>();
@@ -1741,14 +1745,14 @@ fn evaluate_recipient_owner(
             let b=relation(candidate,&events[anchors[n]]);
             entry["previousScore"]=json!(scores[p]);
             entry["followingScore"]=json!(scores[n]);
-            entry["previousProximity"]=json!(proximity(&a));
-            entry["followingProximity"]=json!(proximity(&b));
-            entry["followingBlock"]=json!(!a.same_paragraph&&b.same_paragraph);
+            entry["previousProximity"]=json!(direct[p].distance);
+            entry["followingProximity"]=json!(direct[n].distance);
+            entry["followingBlock"]=json!(!direct[p].paragraph&&direct[n].paragraph);
             entry["previousHasDelivery"]=json!(context[p].0);
             entry["previousHasAddress"]=json!(context[p].1);
             entry["followingHasField"]=json!(context[n].2);
-            entry["previousRepeatCycle"]=json!(shared.and_then(|f|f.same_repeat_cycle(candidate.start,events[anchors[p]].start))==Some(true));
-            entry["followingRepeatCycle"]=json!(shared.and_then(|f|f.same_repeat_cycle(candidate.start,events[anchors[n]].start))==Some(true));
+            entry["previousRepeatCycle"]=json!(direct[p].cycle.is_some());
+            entry["followingRepeatCycle"]=json!(direct[n].cycle.is_some());
             entry["previousAddressSupport"]=json!(address_votes[p]);
             entry["independentAddressSupport"]=json!(address_votes[n]);
             entry["previousLineDistance"]=json!(a.line_delta.unsigned_abs());
