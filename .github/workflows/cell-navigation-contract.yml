@@ -20,6 +20,7 @@ on:
       - egui-app/src/manual_workspace.rs
       - egui-app/src/freight_manager.rs
       - egui-app/src/overlay.rs
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
