@@ -1248,8 +1248,10 @@ mod round87_phase5_modal_contract_tests {
 #[test]
 fn freight_modal_content_uses_shared_layout_and_controls(){
     let source=include_str!("../freight_manager.rs");
-    let rate=source.split("    fn rate_dialog(").nth(1).unwrap()
-        .split("    /// Global rate-basis changes").next().unwrap();
+    // Anchor on the production signature, not a test string containing the name.
+    let (group,rate)=source.split_once("fn group_rate_dialog(ui:").unwrap().1
+        .split_once("    fn rate_dialog(").unwrap();
+    let rate=rate.split_once("    /// Global rate-basis changes").unwrap().0;
     assert!(rate.contains("crate::popup::modal_form_stack("));
     assert!(rate.contains("form.section("));
     assert!(rate.contains("form.compact_group("));
@@ -1257,8 +1259,6 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
     assert!(!rate.contains("spacing_mut("));
     assert!(rate.contains("crate::table::registry_table_min_rows("));
     assert!(rate.contains("10,count,"));
-    let group=source.split("    fn group_rate_dialog(").nth(1).unwrap()
-        .split("    fn rate_dialog(").next().unwrap();
     assert!(group.contains("crate::popup::modal_body_pair("));
     assert!(group.contains("crate::table::registry_table_min_rows("));
     assert!(group.contains("10,names.len()"));

@@ -31,10 +31,17 @@ mod management_date_field_contract_tests {
     #[test]
     fn order_history_date_group_uses_shared_date_text_field(){
         let source=include_str!("../order_history_manager.rs");
-        let date=source.split("fn range_date_picker_rtl(").nth(1).unwrap()
-            .split("\nfn ").next().unwrap();
-        assert!(date.contains("crate::input::management_date_text_field("));
-        assert!(!date.contains("egui::TextEdit::singleline(date)"));
+        let date=source.split_once("fn history_date_range_start(").unwrap().1
+            .split_once("fn history_date_controls(").unwrap().0;
+        assert_eq!(date.matches("crate::navigation::range_date_picker(").count(),2);
+        assert!(!date.contains("TextEdit::singleline("));
+        let navigation=include_str!("../navigation.rs");
+        let picker=navigation.split_once("fn range_date_picker(").unwrap().1
+            .split_once("fn range_date_picker_with_notice(").unwrap();
+        assert!(picker.0.contains("range_date_picker_with_notice("));
+        let shared=picker.1.split_once("fn excel_export_date_controls(").unwrap().0;
+        assert!(shared.contains("crate::input::management_date_text_field("));
+        assert!(!shared.contains("TextEdit::singleline("));
     }
 }
 
@@ -98,10 +105,10 @@ mod management_search_caret_tests {
             ("clients",include_str!("../client_manager.rs"),1),
             ("excel",include_str!("../excel_manager.rs"),1),
             ("order history",include_str!("../order_history_manager.rs"),1),
-            // The narrow and wide branches are mutually exclusive render
-            // paths for the same logical search field.
-            ("categories",include_str!("../category_manager.rs"),2),
-            ("model groups",include_str!("../model_group_manager.rs"),2),
+            // Responsive category toolbar shares a single search callback;
+            // model-group membership uses the shared product picker.
+            ("categories",include_str!("../category_manager.rs"),1),
+            ("model groups",include_str!("../model_group_manager.rs"),1),
             ("aliases",include_str!("../alias_manager.rs"),1),
             ("automatic messages",include_str!("../automatic_message_manager.rs"),1),
             ("audit archive",include_str!("../settings_view.rs"),1),
@@ -111,6 +118,11 @@ mod management_search_caret_tests {
             let count=source.matches("crate::input::management_search_field(").count();
             assert_eq!(count,expected,"{screen} query did not use the shared field");
         }
+        let categories=include_str!("../category_manager.rs");
+        assert!(categories.contains("crate::ui_layout::management_toolbar_pair("));
+        let models=include_str!("../model_group_manager.rs");
+        assert!(models.contains("ProductManager::new_reference_selection("));
+        assert!(models.contains("picker.show_selection_modal(ctx,rect,\"model-group-product-picker\")"));
         // Manual classification uses the same product selector, not a
         // separate screen-local query or a second product search implementation.
         let manual=include_str!("../manual_workspace.rs");

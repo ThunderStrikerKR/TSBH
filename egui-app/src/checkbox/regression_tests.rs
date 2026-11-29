@@ -57,8 +57,11 @@ mod shared_checkbox_contract_tests {
 
         // OCR learning, category transfer consent and product filtering are
         // standard checkboxes too; none may construct a local egui checkbox.
-        assert!(main.contains("changed=crate::checkbox::checkbox("));
-        assert!(main.contains("&mut review.learned_analysis_enabled"));
+        let ocr=main.split_once("fn show_ocr_review(").unwrap().1;
+        let learning=ocr.split_once("let response=crate::checkbox::checkbox(").unwrap().1;
+        let learning=learning.split_once("if changed {").unwrap().0;
+        assert!(learning.contains("&mut review.learned_analysis_enabled"));
+        assert!(learning.contains("changed=response.changed();"));
         assert!(!main.contains("option.checkbox("));
 
         let category=include_str!("../category_manager.rs");

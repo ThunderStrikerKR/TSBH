@@ -140,15 +140,24 @@ mod management_dropdown_unification_tests {
         // These screens previously owned their own ComboBox triggers.
         // Keep UI choice styling and popup lifecycle in one component.
         let screens:[(&str,&str,usize);5]=[
-            ("alias_manager",include_str!("../alias_manager.rs"),3),
+            ("alias_manager",include_str!("../alias_manager.rs"),1),
             ("client_manager",include_str!("../client_manager.rs"),4),
-            ("freight_manager",include_str!("../freight_manager.rs"),5),
+            ("freight_manager",include_str!("../freight_manager.rs"),3),
             // Two product brand selectors now use this shared searchable
             // variant; four ordinary product selectors retain the original.
             ("product_manager",include_str!("../product_manager.rs"),4),
             ("main",include_str!("../main.rs"),1),
         ];
         assert!(include_str!("../manual_workspace.rs").contains(".show_selection_modal("));
+        // Alias product/category/brand selection now belongs to the shared product picker.
+        let aliases=include_str!("../alias_manager.rs");
+        assert!(aliases.contains("ProductManager::new_reference_selection("));
+        assert!(aliases.contains("picker.show_selection_modal(ctx,work_area,\"alias-product-search\")"));
+        // Value-rich labels use the same dropdown owner and inner renderer.
+        let dropdown=include_str!("mod.rs");
+        let values=dropdown.split_once("fn management_dropdown_values(").unwrap().1
+            .split_once("fn management_dropdown_trigger").unwrap().0;
+        assert!(values.contains("management_dropdown_inner("));
         // Both category selectors moved to the shared hierarchical
         // component; the six remaining standard product selectors still use
         // the original management-dropdown master.
@@ -165,7 +174,8 @@ mod management_dropdown_unification_tests {
             assert!(!source.contains("ComboBox::"),
                 "{name} still contains a screen-local native ComboBox");
             let shared=source.matches("management_dropdown(").count()
-                +source.matches("management_status_dropdown(").count();
+                +source.matches("management_status_dropdown(").count()
+                +source.matches("management_dropdown_values(").count();
             assert!(shared>=minimum,
                 "{name} lost a shared single-select call");
         }

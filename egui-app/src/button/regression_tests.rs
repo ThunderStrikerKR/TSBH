@@ -32,7 +32,9 @@ mod shared_ghost_action_contract_tests {
         let source=include_str!("../category_dropdown.rs");
         let back=source.split("fn category_back_button(").nth(1).unwrap()
             .split("fn motion_ms(").next().unwrap();
-        assert!(back.contains("crate::button::icon_action_button("));
+        assert!(back.contains("crate::button::action_with_min_width("));
+        assert!(back.contains("theme::ButtonRole::Standard"));
+        assert!(back.contains("theme::CATEGORY_EXPLORER_BACK_WIDTH"));
         assert!(!back.contains("egui::Button::new("));
 
         let nav=source.split("fn crumbs_row(").nth(1).unwrap()
