@@ -1753,32 +1753,6 @@ impl DeliveryOwnerIndex{
         Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
             preceding_core,following_core,paragraph_core}
     }
-    // Validate whether the document supplies a coherent order-record
-    // explanation. This is a document confirmation policy, not a name
-    // candidate filter; the full candidate graph remains intact.
-    fn insufficient_record_structure(&self,anchors:&[usize],events:&[Evidence],
-        deferred:&[Evidence],complete:bool)->bool{
-        if !complete||anchors.is_empty()||anchors.iter().any(|&a|events[a].kind!="name")||
-            events.iter().chain(deferred).any(|e|matches!(e.kind,"product"|"quantity")){
-            return false;
-        }
-        let shipping=|e:&Evidence|matches!(e.kind,"address"|"phone"|"mobile");
-        if !events.iter().chain(deferred).any(shipping){return true;}
-        // Independently grouped records permit partial documents. No
-        // particular optional shipping role is required.
-        if self.paragraph_core.values().any(|core|{
-            core.iter().filter(|&&i|events[i].kind=="name").count()==1&&
-            core.iter().any(|&i|shipping(&events[i]))
-        }){return false;}
-        let linked=self.explicit.iter().flatten().filter_map(|&owner|anchors.get(owner).copied())
-            .collect::<HashSet<_>>();
-        // A run of names without a distinguishing relationship admits
-        // competing record boundaries. A ranked owner is not proof that
-        // the document contains a valid order composition.
-        self.paragraph_core.values().any(|core|core.windows(2).any(|pair|
-            events[pair[0]].kind=="name"&&events[pair[1]].kind=="name"&&
-            !linked.contains(&pair[0])&&!linked.contains(&pair[1])))
-    }
     // Two consecutive contacts across a blank boundary may be one
     // recipient's additional number, or the beginning of another record.
     // A unique numerical winner does not resolve those two explanations.
@@ -1811,41 +1785,68 @@ impl DeliveryOwnerIndex{
         !distinct
     }
 }
+// Keep the actual relation comparison as typed data, independently of
+// optional diagnostics. Composition must see the alternatives, not just
+// the owner chosen by the local confirmation policy.
+#[derive(Clone,Debug,Default)]
+struct OwnerAssessment{
+    selected:Option<usize>,
+    recommended:Option<usize>,
+    scores:Vec<i64>,
+    separating:Vec<usize>,
+    constrained:bool,
+}
+impl OwnerAssessment{
+    fn fixed(owner:usize)->Self{
+        Self{selected:Some(owner),recommended:Some(owner),separating:vec![owner],
+            constrained:true,..Self::default()}
+    }
+    fn with_confirmation(mut self,confirmed:bool)->Self{
+        if !confirmed{self.selected=None;}
+        self
+    }
+    fn independently_distinguishes(&self,owner:usize)->bool{
+        self.selected==Some(owner)&&self.separating.contains(&owner)
+    }
+    fn eligible(&self,owner:usize)->bool{
+        if self.constrained{self.recommended==Some(owner)}
+        else{owner<self.scores.len()}
+    }
+}
 // All delivery candidates use the same scoring formula at every position.
 // Ranking is not confirmation: ties, incomplete evidence and explicit
 // conflicts use the existing unassigned/review path. No new thresholds.
-fn evaluate_recipient_owner(
+fn assess_recipient_owner(
     anchors:&[usize],events:&[Evidence],evidence_index:usize,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,index:&DeliveryOwnerIndex,
     complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
-)->Option<usize>{
+)->OwnerAssessment{
     let candidate=&events[evidence_index];
-    if !confirm_document&&trace.is_none(){return None;}
     let previous=owner_index(anchors,events,candidate.start);
     if candidate.kind=="name"{
-        return confirm_document.then_some(previous);
+        return OwnerAssessment::fixed(previous).with_confirmation(confirm_document);
     }
     // Notes are resolved after the independent delivery links, not by
     // the position of the previous name.
-    if !matches!(candidate.kind,"address"|"phone"|"mobile"){return None;}
+    if !matches!(candidate.kind,"address"|"phone"|"mobile"){return OwnerAssessment::default();}
     if let Some(owner)=index.explicit[evidence_index]{
         let selected=confirm_document.then_some(owner);
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
             "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
             "recommended":owner,"constraint":"explicit_selected_recipient_record"}));}
-        return selected;
+        return OwnerAssessment::fixed(owner).with_confirmation(confirm_document);
     }
     if !complete{
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
             "startByte":candidate.start,"endByte":candidate.end,"selected":null,
             "reason":"incomplete_common_evidence"}));}
-        return None;
+        return OwnerAssessment::default();
     }
     if anchors.len()<2{
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
             "startByte":candidate.start,"endByte":candidate.end,"selected":confirm_document.then_some(previous),
             "constraint":"single_recipient_candidate"}));}
-        return confirm_document.then_some(previous);
+        return OwnerAssessment::fixed(previous).with_confirmation(confirm_document);
     }
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
@@ -1947,7 +1948,7 @@ fn evaluate_recipient_owner(
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
-            "candidateScores":scores,"candidateAddressSupport":address_votes,
+            "candidateScores":&scores,"candidateAddressSupport":address_votes,
             "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
             "candidatePatternOrderSupport":pattern_support,
             "candidateContext":context.iter().map(|&(delivery,address,same_field,score)|
@@ -1983,7 +1984,20 @@ fn evaluate_recipient_owner(
         }
         log.push(entry);
     }
-    selected
+    let mut separating=[paragraph_owner,cycle_owner,pattern_owner].into_iter()
+        .flatten().collect::<Vec<_>>();
+    separating.sort_unstable();
+    separating.dedup();
+    OwnerAssessment{selected,recommended,scores,separating,constrained:false}
+}
+#[cfg(test)]
+fn evaluate_recipient_owner(
+    anchors:&[usize],events:&[Evidence],evidence_index:usize,geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,index:&DeliveryOwnerIndex,
+    complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
+)->Option<usize>{
+    assess_recipient_owner(anchors,events,evidence_index,geometry,shared,index,
+        complete,confirm_document,trace,profile).selected
 }
 #[cfg(test)]
 fn recipient_owner_index(
@@ -2057,11 +2071,11 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
 // direction evidence. A score winner alone is not a confirmed link.
 // Explicit or independently supported local relations remain eligible
 // even if a document convention points in the opposite direction.
-fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:Option<bool>,
+fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading:Option<bool>,
     local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
     resolved_cycle_owner:Option<usize>,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->Option<usize>{
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->OwnerAssessment{
     if anchors.len()<2{
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":"productOwner","startByte":offset,
@@ -2071,13 +2085,10 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
                 "constraint":"single_recipient_candidate",
                 "weightProfile":profile.id,"weightVersion":profile.version}));
         }
-        return Some(0);
+        return OwnerAssessment::fixed(0);
     }
-    if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){return None;}
-    if trace.is_none(){
-        if let Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=local_owner{
-            return Some(owner);
-        }
+    if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){
+        return OwnerAssessment::default();
     }
     let candidates=anchors.iter().enumerate().map(|(idx,&a)|{
         let anchor=&events[a];
@@ -2121,7 +2132,12 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
                 "scoreRole":"competitive","weightProfile":profile.id,"weightVersion":profile.version}));
         }
     }
-    selected
+    let mut separating=[repeated,patterned,local_owner.map(|(owner,_)|owner)].into_iter()
+        .flatten().collect::<Vec<_>>();
+    separating.sort_unstable();
+    separating.dedup();
+    OwnerAssessment{selected,recommended,scores:candidates.iter().map(|c|c.3).collect(),
+        separating,constrained:local_owner.is_some_and(|(_,reason)|reason=="explicit_selected_recipient_record")}
 }
 fn unique_candidate(mut candidates:impl Iterator<Item=usize>)->Option<usize>{
     let first=candidates.next()?;
@@ -2778,17 +2794,18 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Resolve against every name hypothesis before deciding which
     // records the source actually supports. No recipient row exists yet.
     let graph_size=anchors.len().max(1);
-    let structure_unconfirmed=delivery_index.insufficient_record_structure(
-        &anchors,&events,&deferred,shared_features.is_some());
+    // Evaluate all delivery relationships before deciding whether the
+    // resulting document composition can be confirmed.
     // Resolve each delivery owner once against the immutable source
     // graph, then check whether distinct complete destination values
     // compete for the same single address field. Never concatenate
     // such values simply because they occur on separate physical rows.
-    let mut owners=events.iter().enumerate().map(|(i,e)|{
-        if matches!(e.kind,"product"|"quantity"){None}
-        else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
-            &delivery_index,shared_features.is_some(),!structure_unconfirmed,&mut trace,profile)}
+    let delivery_assessments=events.iter().enumerate().map(|(i,e)|{
+        if matches!(e.kind,"product"|"quantity"){OwnerAssessment::default()}
+        else{assess_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
+            &delivery_index,shared_features.is_some(),true,&mut trace,profile)}
     }).collect::<Vec<_>>();
+    let mut owners=delivery_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
     let mut addresses=vec![Vec::<usize>::new();graph_size];
     for (i,e) in events.iter().enumerate(){
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"&&
@@ -2837,7 +2854,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Notes inherit verified delivery relationships, not a bare name.
     // An unresolved or conflicting address/contact cannot establish an
     // owner for a note. Preserve unresolved notes for manual assignment.
-    if !structure_unconfirmed&&shared_features.is_some(){
+    if shared_features.is_some(){
         for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
             let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
                 .filter_map(|&j|{
@@ -2853,7 +2870,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }else{None};
         }
     }
-    drop(delivery_index);
     // Evaluate item relationships on the same unprojected candidate graph.
     let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
         &rows,&owners,&conflict)).collect::<Vec<_>>();
@@ -2872,68 +2888,144 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let product_lines=product_hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
     let quantity_leading=shared_features.as_ref().and_then(|f|
         f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
-    let detached_owners=events.iter().enumerate().map(|(i,e)|{
-        if e.kind!="quantity"||product_lines.contains(&e.line)||structure_unconfirmed{return None;}
+    let detached_assessments=events.iter().enumerate().map(|(i,e)|{
+        if e.kind!="quantity"||product_lines.contains(&e.line){return OwnerAssessment::default();}
         let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
             (events[a].paragraph==e.paragraph).then_some(i)))
             .map(|i|(i,"unambiguous_named_product_block"));
-        product_owner_index(&anchors,&events,e.start,quantity_leading,local,
+        assess_product_owner(&anchors,&events,e.start,quantity_leading,local,
             "observed_quantity_direction",resolved_cycle_owners[i],&geometry,shared_features.as_ref(),&mut None,profile)
     }).collect::<Vec<_>>();
-    let mut product_owners=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
-        if hit.common||structure_unconfirmed{return None;}
-        product_owner_index(&anchors,&events,events[hit.evidence].start,
+    let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
+        if hit.common{return OwnerAssessment::default();}
+        assess_product_owner(&anchors,&events,events[hit.evidence].start,
             document_leading,*local_owner,direction_evidence,resolved_cycle_owners[hit.evidence],
             &geometry,shared_features.as_ref(),&mut trace,profile)
     }).collect::<Vec<_>>();
-    // A recipient-present hypothesis is supported by a confirmed
-    // independent relationship, not by a name's spelling, position or
-    // a raw count of fields. The alternative leaves the name and all
-    // unresolved relations available for review. Each field has already
-    // competed against the full candidate graph; do not evaluate it a
-    // second time after removing a name and thereby manufacture a winner.
+    let mut product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
+    let mut detached_owners=detached_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
+    // Compare the present/absent explanations against the same immutable
+    // relationship alternatives. No field is re-ranked after a name is
+    // removed. Use independent source links, not a raw count of fields.
     let candidate_anchors=anchors.clone();
-    let mut supported=vec![false;graph_size];
+    let explicit=anchors.iter().map(|&a|events[a].kind=="name"&&
+        events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
+    let common_order=product_hits.iter().any(|hit|hit.common);
+    let mut independent=vec![Vec::<usize>::new();graph_size];
+    let mut linked=vec![Vec::<usize>::new();graph_size];
     for (i,e) in events.iter().enumerate(){
-        if matches!(e.kind,"address"|"phone"|"mobile"){
-            if let Some(owner)=owners[i]{
-                if e.kind!="address"||!conflict[owner]{supported[owner]=true;}
+        if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
+        if let Some(owner)=owners[i]{
+            if e.kind=="address"&&conflict[owner]{continue;}
+            linked[owner].push(i);
+            if delivery_assessments[i].independently_distinguishes(owner){
+                independent[owner].push(i);
             }
         }
     }
-    for owner in product_owners.iter().chain(&detached_owners).flatten(){
-        supported[*owner]=true;
+    for (i,decision) in detached_assessments.iter().enumerate(){
+        if let Some(owner)=decision.selected{
+            linked[owner].push(i);
+            if decision.independently_distinguishes(owner){independent[owner].push(i);}
+        }
     }
-    let common_order=product_hits.iter().any(|hit|hit.common);
-    let explicit=anchors.iter().map(|&a|events[a].kind=="name"&&
-        events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
-    // Shared goods establish an order, but do not establish additional
-    // recipients. A sole named destination or explicitly identified
-    // recipients can use the existing shared-product semantics.
-    if named_composition&&common_order&&anchors.len()==1{supported[0]=true;}
-    let has_order_relation=supported.iter().any(|&v|v)||
-        common_order&&explicit.iter().any(|&v|v);
-    // Incomplete discovery cannot certify the absence of relationships.
-    // Preserve an independently explicit name without projecting any
-    // unvalidated fields. On a complete document, a bare label is not
-    // sufficient to establish an order that has no supporting relations.
+    for (hit,decision) in product_hits.iter().zip(&product_assessments){
+        if let Some(owner)=decision.selected{
+            linked[owner].push(hit.evidence);
+            if decision.independently_distinguishes(owner){independent[owner].push(hit.evidence);}
+        }
+    }
+    // A consecutive run of name hypotheses is one competing source
+    // boundary, not a series of independently written shipment blocks.
+    // Compare each member's distinct, already evaluated relations. A
+    // neighbor-only link cannot distinguish two members if neither has
+    // independent evidence separating their records.
+    let mut groups=vec![Vec::<usize>::new();graph_size];
+    for core in delivery_index.paragraph_core.values(){
+        let mut run=Vec::<usize>::new();
+        for &event in core{
+            if let Some(owner)=anchors.iter().position(|&a|a==event&&events[a].kind=="name"){
+                run.push(owner);
+            }else{
+                for &owner in &run{groups[owner]=run.clone();}
+                run.clear();
+            }
+        }
+        for &owner in &run{groups[owner]=run.clone();}
+    }
+    let mut blocked=Vec::<(usize,usize,Vec<usize>)>::new();
+    for (owner,relations) in linked.iter().enumerate(){
+        for &source in relations{
+            if !matches!(events[source].kind,"address"|"phone"|"mobile"){continue;}
+            let decision=&delivery_assessments[source];
+            if decision.constrained||!independent[owner].is_empty(){continue;}
+            let rivals=groups[owner].iter().copied().filter(|&other|
+                other!=owner&&independent[other].is_empty()&&decision.eligible(other)).collect::<Vec<_>>();
+            if !rivals.is_empty(){blocked.push((source,owner,rivals));}
+        }
+    }
+    for (source,owner,rivals) in &blocked{
+        owners[*source]=None;
+        linked[*owner].retain(|i|i!=source);
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientCompositionConflict","sourceByte":events[*source].start,
+                "candidateRecipient":owner,"competingRecipients":rivals,
+                "confirmationBlocked":true,"reason":"indistinguishable_record_compositions"}));
+        }
+    }
+    drop(delivery_index);
+    // An independently explicit name is preserved for review when
+    // discovery is incomplete. It does not by itself prove an order.
     let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
-    let manual_document=structure_unconfirmed||
-        named_composition&&!has_order_relation&&!explicit_partial;
+    let shared_destinations=if common_order&&named_composition{
+        if anchors.len()==1{vec![0]}
+        else{explicit.iter().enumerate().filter_map(|(i,&v)|v.then_some(i)).collect()}
+    }else{Vec::new()};
+    let has_order_relation=linked.iter().any(|edges|!edges.is_empty())||!shared_destinations.is_empty();
+    let manual_document=named_composition&&!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
-        let selected=!manual_document&&(!named_composition||supported[i]||explicit[i]);
-        if !selected{return None;}
+        let present=!named_composition||!linked[i].is_empty()||
+            shared_destinations.contains(&i)||explicit[i];
+        if manual_document||!present{return None;}
         let result=next_recipient;
         next_recipient+=1;
         Some(result)
     }).collect::<Vec<_>>();
+    // Report final composition restrictions on the earlier local
+    // comparisons as well. A recommendation is not a confirmed owner.
+    if let Some(log)=trace.as_mut(){
+        for entry in log.iter_mut(){
+            if entry["kind"]=="recipientOwner"{
+                let blocked_here=entry["startByte"].as_u64().is_some_and(|start|
+                    blocked.iter().any(|(i,_,_)|events[*i].start as u64==start));
+                if manual_document||blocked_here{
+                    entry["selected"]=Value::Null;
+                    entry["ambiguous"]=json!(true);
+                    entry["confirmationBlocker"]=json!("recipient_composition_unconfirmed");
+                }
+            }else if manual_document&&entry["kind"]=="productOwner"{
+                entry["selected"]=json!(false);
+            }
+        }
+        for (owner,relations) in linked.iter().enumerate(){
+            let edges=relations.iter().map(|&i|json!({"kind":events[i].kind,
+                "startByte":events[i].start,"endByte":events[i].end})).collect::<Vec<_>>();
+            log.push(json!({"kind":"recipientComposition","candidateRecipient":owner,
+                "present":{"relationships":edges,"independentSources":&independent[owner],
+                    "sharedOrder":shared_destinations.contains(&owner)},
+                "absent":{"unassignedRelationships":edges},
+                "selected":candidate_to_recipient[owner].is_some(),
+                "explicit":explicit.get(owner).copied().unwrap_or(false)}));
+        }
+    }
     if named_composition{
         for (i,&a) in candidate_anchors.iter().enumerate(){
             let e=&mut events[a];
             if let Some(log)=trace.as_mut(){
                 log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
-                    "candidateRecipient":i,"explicit":explicit[i],"independentRelationship":supported[i],
+                    "candidateRecipient":i,"explicit":explicit[i],
+                    "independentRelationship":!linked[i].is_empty()||shared_destinations.contains(&i),
                     "selected":candidate_to_recipient[i].is_some(),
                     "projectedRecipient":candidate_to_recipient[i],
                     "reason":if candidate_to_recipient[i].is_some(){"supported_recipient_composition"}
@@ -2948,7 +3040,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         candidate_to_recipient.get(i).copied().flatten());
     for owner in &mut owners{*owner=project(*owner);}
     for owner in &mut product_owners{*owner=project(*owner);}
-    let detached_owners=detached_owners.into_iter().map(project).collect::<Vec<_>>();
+    for owner in &mut detached_owners{*owner=project(*owner);}
     let conflict=conflict.into_iter().enumerate().filter_map(|(i,value)|
         candidate_to_recipient[i].map(|_|value)).collect::<Vec<_>>();
     let mut recipients=anchors.iter().enumerate().map(|(i,&a)|{
