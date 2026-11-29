@@ -682,9 +682,10 @@ impl FieldTypeCandidate{
     fn overlaps(a:(usize,usize),b:(usize,usize))->bool{a.0<b.1&&b.0<a.1}
     fn competes(&self,other:&Self)->bool{
         if self.kind==other.kind{
-            // A record has one name slot; separate contacts or quantities
-            // may coexist. Repeated occurrences are deduplicated separately.
-            return self.kind=="name"&&self.span!=other.span;
+            // A record has one name and one destination slot. Alternative
+            // address extents compete for that slot; separate contacts
+            // and quantities may coexist.
+            return matches!(self.kind,"name"|"address")&&self.span!=other.span;
         }
         // The collected address value masks independently parsed phones.
         // Their envelope can overlap without consuming the same characters.
@@ -701,6 +702,11 @@ impl FieldTypeCandidate{
     // traversal of surviving candidates.
     fn dominates(&self,other:&Self,pool:&[Self])->bool{
         if !self.competes(other)||self.rank()<=other.rank(){return false;}
+        // Different independently delimited destinations are alternatives,
+        // not a longer-address contest. Extent evidence can refine a
+        // nested span, but cannot select a different destination.
+        if self.kind=="address"&&other.kind=="address"&&
+            !(self.span.0<=other.span.0&&other.span.1<=self.span.1){return false;}
         if self.structural&&!other.structural{return true;}
         !pool.iter().any(|third|third!=self&&third!=other&&
             self.competes(third)&&!other.competes(third))
@@ -717,7 +723,7 @@ impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
         let candidate=FieldTypeCandidate{kind,span,priority:0,score:0,structural:false};
         !self.rejected.iter().any(|c|c.kind==kind&&c.span==span)&&
-            !self.unresolved.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span))&&
+            !self.unresolved.iter().any(|c|(c.kind==kind&&c.span==span)||c.competes(&candidate))&&
             !self.selected.iter().any(|c|c.structural&&c.competes(&candidate))
     }
 }
@@ -725,7 +731,8 @@ type FieldBoundary=(&'static str,(usize,usize));
 
 fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>,
-    boundaries:&[FieldBoundary],quantities:&[quantity::Quantity])->FieldTypeSelection{
+    boundaries:&[FieldBoundary],quantities:&[quantity::Quantity],
+    address_row:Option<&LineCandidates<'_>>)->FieldTypeSelection{
     let mut candidates=Vec::<FieldTypeCandidate>::new();
     let mut incomplete=Vec::<FieldTypeCandidate>::new();
     let profile=search.profile;
@@ -736,6 +743,24 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     };
     for &(kind,span) in boundaries{
         candidates.push(offer(kind,span,3,true));
+    }
+    let mut invalid_addresses=Vec::new();
+    if let Some(row)=address_row{
+        // All independently collected extents enter the same graph.
+        // Reuse the established separate-destination constraint: an
+        // envelope covering two independently delimited addresses is
+        // not itself a single deliverable address.
+        let distinct=DocumentCandidates::conflicting_addresses(row);
+        for address in row.independent_addresses(){
+            let candidate=offer("address",address.span,3,true);
+            let covered=distinct.iter().filter(|other|
+                address.span.0<=other.span.0&&other.span.1<=address.span.1).count();
+            if covered>1{
+                invalid_addresses.push(candidate);
+            }else{
+                candidates.push(candidate);
+            }
+        }
     }
     for q in quantities{
         candidates.push(offer("quantity",(q.start,q.end),2,false));
@@ -795,6 +820,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     let dominated=candidates.iter().map(|candidate|candidates.iter().any(|other|
         other.dominates(candidate,&candidates))).collect::<Vec<_>>();
     let mut result=FieldTypeSelection::default();
+    result.rejected.extend(invalid_addresses.iter().copied());
     for (i,candidate) in candidates.iter().copied().enumerate(){
         if dominated[i]{result.rejected.push(candidate);continue;}
         let competing=candidates.iter().enumerate().any(|(j,other)|
@@ -816,6 +842,12 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     result.name=result.selected.iter().find(|c|c.kind=="name").map(|c|c.span);
     if let Some(log)=trace.as_mut(){
         let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
+        for candidate in &invalid_addresses{
+            log.push(json!({"kind":candidate.kind,"startByte":base+candidate.span.0,
+                "endByte":base+candidate.span.1,"eligible":false,"selected":false,
+                "decisionFamily":"informationType","constraint":"multiple_independent_destinations",
+                "weightProfile":profile.id}));
+        }
         for candidate in &candidates{
             let selected=result.selected.contains(candidate);
             log.push(json!({"kind":candidate.kind,"startByte":base+candidate.span.0,
@@ -835,7 +867,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
 #[cfg(test)]
 fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    evaluate_field_types(line,proposals,search,trace,&[],&[]).name
+    evaluate_field_types(line,proposals,search,trace,&[],&[],None).name
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -2522,7 +2554,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // become a confirmed dispatch request.
         if row.dispatch{
             let start=line.text.find(text).unwrap_or(0);
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities);
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities,None);
             add_match(&mut events,line,start,start+text.len(),"note",
                 text.to_owned(),"발송 요청일 원문 구간");
             note_continuation=None;
@@ -2554,7 +2586,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             debug_assert!(document.contains_span("note",span));
             // The explicit note boundary is an independently established
             // type decision; do not reinterpret its payload as item fields.
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities);
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None);
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
             note_continuation=Some(i);
@@ -2579,12 +2611,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
 
         let address=row.address;
-        // Independent recipient boundaries are handled by partition
-        // selection. Prefer the explicit address start and full extent;
-        // an ambiguous second address alone cannot create a recipient.
-        let conflicting=DocumentCandidates::conflicting_addresses(row);
-        let chosen_address=if conflicting.is_empty(){row.independent_addresses()
-            .max_by_key(|c|(address==Some(c.span.0),c.span.1-c.span.0))}else{None};
+        // Address candidates compete inside the common type assessment.
+        // The collected start remains a lexical hint for cached product
+        // slices; it no longer selects a destination value here.
         if let Some(log)=trace.as_mut(){
             for (kind,span) in row.address_candidates.iter().map(|c|("address",c.span))
                 .chain(row.contacts.iter().map(|c|(c.kind,c.span))){
@@ -2599,7 +2628,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // Existing independently established field boundaries enter the
         // same type competition before any of them is projected.
         let mut boundaries=Vec::<FieldBoundary>::new();
-        if let Some(candidate)=chosen_address{boundaries.push(("address",candidate.span));}
         if let Some(span)=row.postal_span{boundaries.push(("postcode",span));}
         for contact in &row.contacts{
             if row.independent_of_explicit_name(contact.span){
@@ -2607,18 +2635,19 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
         let field_selection=if row.explicit_zone==Some(SourceZone::Common){
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries,&row.quantities)
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries,&row.quantities,Some(row))
             }else if document.incomplete&&explicit_name.is_some(){
-                FieldTypeSelection{name:explicit_name,..Default::default()}
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries,&row.quantities)};
+                // Protect the explicit name and independently collected
+                // delivery fields without evaluating unavailable probes.
+                let proposal=NameProposal{span:explicit_name.expect("explicit name"),
+                    requirement:NameRequirement::Structural};
+                evaluate_field_types(line.text,&[proposal],&mut search,&mut trace,&boundaries,&[],Some(row))
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries,&row.quantities,Some(row))};
         *field_selections.last_mut().expect("selected record")=Some(field_selection);
         let field_selection=field_selections.last().and_then(Option::as_ref).expect("field decision");
-        if !conflicting.is_empty(){
-            for candidate in conflicting{
-                add_match(&mut deferred,line,candidate.span.0,candidate.span.1,"address",
-                    candidate.value.clone(),"독립 배송주소 상충; 확인 필요");
-            }
-        }else if let Some(candidate)=chosen_address.filter(|c|field_selection.permits("address",c.span)){
+        for selected in field_selection.selected.iter().filter(|c|c.kind=="address"){
+            let Some(candidate)=row.independent_addresses().find(|c|c.span==selected.span)else{continue;};
+            if !field_selection.permits("address",candidate.span){continue;}
             let span=DocumentSpan::in_record(line,candidate.span);
             debug_assert!(document.contains_span("address",span));
             add_match(&mut events,line,candidate.span.0,candidate.span.1,"address",
@@ -2630,8 +2659,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let name_span=field_selection.name;
         for candidate in &field_selection.unresolved{
             let (a,b)=candidate.span;
-            add_match(&mut deferred,line,a,b,candidate.kind,line.text[a..b].to_owned(),
-                "정보 유형 상충; 확인 필요");
+            let value=if candidate.kind=="address"{
+                row.independent_addresses().find(|c|c.span==candidate.span).map(|c|c.value.clone())
+                    .unwrap_or_else(||line.text[a..b].to_owned())
+            }else{line.text[a..b].to_owned()};
+            let reason=if candidate.kind=="address"&&field_selection.unresolved.iter().any(|other|
+                other.kind=="address"&&candidate.competes(other)){
+                "독립 배송주소 상충; 확인 필요"
+            }else{"정보 유형 상충; 확인 필요"};
+            add_match(&mut deferred,line,a,b,candidate.kind,value,reason);
         }
         if let Some((begin,end))=name_span{
             let span=DocumentSpan::in_record(line,(begin,end));
@@ -3836,7 +3872,17 @@ mod tests {
                 candidate.value==expected&&DocumentSpan::in_record(&row.line,candidate.span)==span));
         }
         assert!(search.probes.values().all(|p|p.evaluated.is_none()));
-        let out=analyze(&raw,&state,None).unwrap();
+        let out=analyze_with_trace(&raw,&state,None,true).unwrap();
+        let trace=out["decisionTrace"]["entries"].as_array().unwrap();
+        let types=trace.iter().filter(|e|e["kind"]=="address"&&
+            e["decisionFamily"]=="informationType").collect::<Vec<_>>();
+        assert!(types.iter().any(|e|e["constraint"]=="multiple_independent_destinations"&&
+            e["selected"]==false));
+        for expected in [first,second]{
+            let start=raw.find(expected).unwrap();
+            assert!(types.iter().any(|e|e["startByte"]==start&&
+                e["endByte"]==start+expected.len()&&e["unresolved"]==true));
+        }
         let addresses=out["candidates"].as_array().unwrap().iter()
             .filter(|c|c["kind"]=="address").collect::<Vec<_>>();
         // Independent, explicitly labelled geographic destinations
