@@ -15,6 +15,8 @@ try {
     Expand-Archive -LiteralPath $ZipPath -DestinationPath $root
     $exe = Join-Path $root "bando-hub-egui.exe"
     $python = Join-Path $root "ocr/runtime/python.exe"
+    . (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
+    Assert-ApprovedOcr (Join-Path $root "ocr") $env:BANDO_OCR_APPROVAL_MANIFEST $env:BANDO_OCR_APPROVAL_SHA256
     $info = Get-Content -Raw -LiteralPath (Join-Path $root "build-info.json") | ConvertFrom-Json
     if ($info.commit -ne $env:GITHUB_SHA) { throw "Build provenance mismatch" }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $info.executableSha256) { throw "Extracted EXE hash mismatch" }

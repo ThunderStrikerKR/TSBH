@@ -43,7 +43,9 @@ mod user_error;
 mod reception_service;
 mod review_panel;
 mod gateway;
+#[cfg(debug_assertions)]
 mod http_gateway;
+mod private_storage;
 mod preview_store;
 mod source_autosave;
 mod clipboard_intake;
@@ -10476,7 +10478,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 impl eframe::App for BandoEgui {
     fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){
         self.window_state.finish();
-        if let Err(error)=self.layout.save(){eprintln!("[BANDO HUB] 화면 분할 저장 실패: {error}");}
+        if self.layout.save().is_err(){eprintln!("[BANDO HUB] 화면 분할 저장 실패");}
         // eframe invokes this before the native HUB HWND is destroyed.
         // Kakao must lose its temporary owner BEFORE HUB teardown.
         self.kakao_dock.disconnect();
@@ -11020,8 +11022,10 @@ fn recognition_correction_audit_summary()->Result<serde_json::Value,String>{
         "rulesInstalled":false}))
 }
 
-fn startup_failure(message:&str,error:&str)->!{
-    eprintln!("[BANDO HUB] {message}: {error}");
+fn startup_failure(message:&str)->!{
+    eprintln!("[BANDO HUB] 실행 오류");
+    #[cfg(not(windows))]
+    let _=message;
     #[cfg(windows)]
     rfd::MessageDialog::new().set_title("BANDO HUB 실행 오류")
         .set_level(rfd::MessageLevel::Error).set_description(message).show();
@@ -11032,8 +11036,8 @@ fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
             Ok(summary)=>println!("{summary}"),
-            Err(error)=>{
-                eprintln!("[BANDO HUB] 분류 정정 감사 조회 실패: {error}");
+            Err(_)=>{
+                eprintln!("[BANDO HUB] 분류 정정 감사 조회 실패");
                 std::process::exit(2);
             }
         }
@@ -11044,26 +11048,26 @@ fn main() -> eframe::Result<()> {
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
             if !cfg!(debug_assertions) || business_state::test_launch() {
-                if let Err(error)=business_state::migrate_bound_product_colors() {
-                    startup_failure(&format!("상품 색상 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
+                if business_state::migrate_bound_product_colors().is_err() {
+                    startup_failure("상품 색상 데이터 정리를 완료하지 못했습니다. 기존 데이터 및 상품 수정 권한을 확인해 주세요.");
                 }
             }
         },
         Ok(None) => {},
         Err(error) => {
-            startup_failure(&error,&error);
+            startup_failure(&error);
         }
     }
     let backend = match gateway::from_environment() {
         Ok(backend) => backend,
-        Err(error) => {
-            startup_failure("서비스 연결 설정 또는 저장 폴더를 확인해 주세요.",&error.to_string());
+        Err(_) => {
+            startup_failure("서비스 연결 설정 또는 저장 폴더를 확인해 주세요.");
         }
     };
     let restored = match backend.load_working_source() {
         Ok(saved) => saved,
-        Err(error) => {
-            startup_failure("접수 원문을 복원하지 못했습니다. 기존 저장 데이터를 확인해 주세요.",&error.to_string());
+        Err(_) => {
+            startup_failure("접수 원문을 복원하지 못했습니다. 기존 저장 데이터를 확인해 주세요.");
         }
     };
     // Both the taskbar icon and the static left wordmark derive from the
@@ -11072,8 +11076,8 @@ fn main() -> eframe::Result<()> {
         include_bytes!("../../src-tauri/icons/icon.png")
     ) {
         Ok(icon) => icon,
-        Err(error) => {
-            startup_failure("프로그램 리소스를 불러오지 못했습니다. 배포 파일을 확인해 주세요.",&error.to_string());
+        Err(_) => {
+            startup_failure("프로그램 리소스를 불러오지 못했습니다. 배포 파일을 확인해 주세요.");
         }
     };
     let brand_image = egui::ColorImage::from_rgba_unmultiplied(
@@ -11109,8 +11113,8 @@ fn main() -> eframe::Result<()> {
             let source_editing = !restored.raw.is_empty();
             let saved_type = match OrderType::parse(&restored.order_type) {
                 Ok(kind) => kind,
-                Err(error) => {
-                    startup_failure("저장된 접수 유형을 복원하지 못했습니다. 기존 데이터를 확인해 주세요.",&error.to_string());
+                Err(_) => {
+                    startup_failure("저장된 접수 유형을 복원하지 못했습니다. 기존 데이터를 확인해 주세요.");
                 }
             };
             let mut app=BandoEgui {
@@ -11135,8 +11139,8 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app))
         }),
     );
-    if let Err(error)=&result{
-        startup_failure("화면을 초기화하지 못했습니다. Windows 그래픽 환경을 확인해 주세요.",&error.to_string());
+    if result.is_err(){
+        startup_failure("화면을 초기화하지 못했습니다. Windows 그래픽 환경을 확인해 주세요.");
     }
     result
 }

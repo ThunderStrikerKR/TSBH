@@ -2,6 +2,15 @@ name: Windows egui portable OCR acceptance
 # Heavy release candidate verification only; never publish or install automatically.
 on:
   workflow_dispatch:
+    inputs:
+      approved_runtime_run_id:
+        description: 'Run ID containing independently approved-ocr-runtime artifact (public components only)'
+        required: true
+        type: string
+      approved_manifest_sha256:
+        description: 'Independently obtained approval.json SHA256'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -9,41 +18,58 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows-egui-portable:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release'
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BANDO_OCR_APPROVAL_SHA256: ${{ inputs.approved_manifest_sha256 }}
+      APPROVED_RUNTIME_RUN_ID: ${{ inputs.approved_runtime_run_id }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Validate independent approval inputs
+        shell: pwsh
+        run: |
+          if ($env:APPROVED_RUNTIME_RUN_ID -notmatch '^[0-9]+$' -or $env:BANDO_OCR_APPROVAL_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'An approved artifact run ID and independently verified manifest SHA256 are required.' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: approved-ocr-runtime
+          run-id: ${{ inputs.approved_runtime_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/approved-ocr
+      - name: Verify approved OCR before any execution
+        shell: pwsh
+        run: |
+          . ./scripts/ocr-release-trust.ps1
+          $approval = Join-Path $env:RUNNER_TEMP 'approved-ocr/approval.json'
+          $runtime = Join-Path $env:RUNNER_TEMP 'approved-ocr/ocr'
+          Assert-ApprovedOcr $runtime $approval $env:BANDO_OCR_APPROVAL_SHA256
+          "BANDO_OCR_APPROVAL_MANIFEST=$approval" >> $env:GITHUB_ENV
+          "BANDO_APPROVED_OCR_ROOT=$runtime" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
       - name: Build the actual native egui Windows executable
         shell: pwsh
         run: |
-          cargo build --release --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui
+          cargo build --locked --release --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path "egui-app/target/release/bando-hub-egui.exe" -PathType Leaf)) { throw "Native egui executable missing" }
       - name: Build independent native OCR acceptance harness
         shell: pwsh
         run: |
-          $records = cargo test --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --test portable_ocr --release --no-run --message-format=json
+          $records = cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --test portable_ocr --release --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $harness = @($records | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq "compiler-artifact" -and $_.target.name -eq "portable_ocr" -and $_.executable
           })
           if ($harness.Count -ne 1) { throw "Expected exactly one OCR test executable" }
           "BANDO_CI_OCR_HARNESS=$($harness[0].executable)" >> $env:GITHUB_ENV
-      - name: Restore versioned private OCR runtime
-        id: ocr-cache
-        uses: actions/cache@v4
-        with:
-          path: ocr-build-cache
-          key: bando-egui-ocr-win-x64-v1-${{ hashFiles('scripts/package-ocr-runtime.ps1','scripts/prepare-ocr-bundle.py','src-tauri/resources/ocr/recognize.py') }}
-      - name: Bundle embedded Python and Korean PP-OCRv5 models
-        if: steps.ocr-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./scripts/package-ocr-runtime.ps1 -TargetDir "ocr-build-cache"
       - name: Package the actual egui executable and OCR folder
         shell: pwsh
         run: |
@@ -52,24 +78,19 @@ jobs:
           if ((Test-Path $root) -or (Test-Path $zip)) { throw "Unexpected existing package stage" }
           New-Item -ItemType Directory -Path $root | Out-Null
           Copy-Item "egui-app/target/release/bando-hub-egui.exe" (Join-Path $root "bando-hub-egui.exe")
-          Copy-Item "ocr-build-cache" (Join-Path $root "ocr") -Recurse
-          foreach ($model in @("PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec")) {
-            foreach ($name in @("inference.json","inference.pdiparams","inference.yml")) {
-              $file = Join-Path $root "ocr/models/$model/$name"
-              if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Missing or empty $file" }
-            }
-          }
-          if (!(Test-Path (Join-Path $root "ocr/runtime/python.exe"))) { throw "Bundled Python missing" }
-          if (!(Test-Path (Join-Path $root "ocr/bundle-info.json"))) { throw "Bundle metadata missing" }
+          . ./scripts/ocr-release-trust.ps1
+          Copy-Item -LiteralPath $env:BANDO_APPROVED_OCR_ROOT -Destination (Join-Path $root "ocr") -Recurse
+          Assert-ApprovedOcr (Join-Path $root "ocr") $env:BANDO_OCR_APPROVAL_MANIFEST $env:BANDO_OCR_APPROVAL_SHA256
           $info = [ordered]@{ commit = $env:GITHUB_SHA; executableSha256 = (Get-FileHash (Join-Path $root "bando-hub-egui.exe")).Hash; architecture = "Windows x64" }
           $info | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $root "build-info.json")
-          Compress-Archive -Path (Join-Path $root "*") -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($root, $zip)
           "BANDO_CI_PORTABLE_ZIP=$zip" >> $env:GITHUB_ENV
       - name: Verify relocated native OCR with outbound network blocked
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
       - name: Upload verified portable test distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: BANDO-HUB-egui-Windows-x64-portable-OCR
           path: ${{ runner.temp }}/BANDO-HUB-egui-Windows-x64-portable.zip

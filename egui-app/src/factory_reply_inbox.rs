@@ -23,7 +23,7 @@ pub(crate) fn open_db()->Result<(Connection,PathBuf),String>{
     if !excel_service::writable(){return Err(bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED.into())}
     let path=business_state::authorized_business_write_path()?;
     let base=path.parent().ok_or("업무 DB 경로 오류")?.to_path_buf();
-    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;
+    let conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;").map_err(|e|e.to_string())?;
     let v:i64=conn.query_row("SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if v!=2{return Err("지원하지 않는 업무 DB 버전".into())}
@@ -47,7 +47,7 @@ fn stamp(path:&Path)->Result<(u64,SystemTime),String>{
     if !m.file_type().is_file()||m.len()==0||m.len()>MAX_BYTES{return Err("회신 파일 크기 또는 형식 오류".into())}
     Ok((m.len(),m.modified().map_err(|e|e.to_string())?))
 }
-fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
+pub(crate) fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
     let mut bytes=Vec::new();
     fs::File::open(path).map_err(|e|e.to_string())?.take(MAX_BYTES+1)
         .read_to_end(&mut bytes).map_err(|e|e.to_string())?;
@@ -56,20 +56,19 @@ fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
 }
 fn preserve(base:&Path,bytes:&[u8])->Result<PathBuf,String>{
     let base=base.canonicalize().map_err(|e|e.to_string())?;
-    let dir=base.join("factory-replies");
-    fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-    let dir=dir.canonicalize().map_err(|e|e.to_string())?;
-    if !dir.starts_with(&base){return Err("회신 원본 보관 경로 오류".into())}
+    let dir=crate::private_storage::private_directory(&base.join("factory-replies"))?;
     let path=dir.join(format!("{}.xlsx",&id(bytes)["factory-reply-".len()..]));
     match fs::OpenOptions::new().create_new(true).write(true).open(&path){
         Ok(mut f)=>{
-            if let Err(e)=f.write_all(bytes).and_then(|_|f.sync_all()){
-                drop(f);let _=fs::remove_file(&path);return Err(e.to_string())
+            let outcome=crate::private_storage::protect_file(&path)
+                .and_then(|_|f.write_all(bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string()));
+            if let Err(e)=outcome{
+                drop(f);let _=fs::remove_file(&path);return Err(e)
             }
         },
         Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
-            if fs::symlink_metadata(&path).map_err(|e|e.to_string())?.file_type().is_symlink()||
-                read_bounded(&path)?!=bytes{return Err("기존 회신 원본과 일치하지 않습니다.".into())}
+            crate::private_storage::protect_file(&path)?;
+            if read_bounded(&path)?!=bytes{return Err("기존 회신 원본과 일치하지 않습니다.".into())}
         },
         Err(e)=>return Err(e.to_string()),
     }
@@ -197,8 +196,11 @@ fn approve_with_db(conn:&mut Connection,base:&Path,review:Value)->Result<Value,S
     let reply_id=text(&review,"id");
     let original_id=reply_id.strip_prefix("factory-reply-").filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_hexdigit()))
         .ok_or("원본 회신 ID 오류")?;
-    let dir=base.canonicalize().map_err(|e|e.to_string())?.join("factory-replies");
+    let expected=base.canonicalize().map_err(|e|e.to_string())?.join("factory-replies");
+    if !expected.is_dir(){return Err("회신 원본 보관 폴더 누락".into())}
+    let dir=crate::private_storage::private_directory(&expected)?;
     let path=dir.join(format!("{original_id}.xlsx"));
+    crate::private_storage::protect_file(&path)?;
     if id(&read_bounded(&path)?)!=reply_id{return Err("보관된 회신 원본이 일치하지 않습니다.".into())}
     let correction=format!("factory-correction-{}",Uuid::new_v4());
     let at=Utc::now().to_rfc3339();
@@ -381,6 +383,20 @@ mod tests{
         fs::write(&original,b"corrupted original").unwrap();
         assert!(preserve(&base.0,&bytes).is_err());
         assert_eq!(fs::read(&original).unwrap(),b"corrupted original");
+        #[cfg(unix)] {
+            use std::os::unix::fs::{symlink,PermissionsExt};
+            assert_eq!(fs::metadata(&original).unwrap().permissions().mode()&0o777,0o600);
+            assert_eq!(fs::metadata(original.parent().unwrap()).unwrap().permissions().mode()&0o777,0o700);
+            let other=base.0.join("other");
+            fs::create_dir(&other).unwrap();
+            fs::remove_file(&original).unwrap();
+            let target=other.join("existing.xlsx");
+            fs::write(&target,&bytes).unwrap();
+            symlink(&target,&original).unwrap();
+            assert!(preserve(&base.0,&bytes).is_err());
+            assert_eq!(fs::read(&target).unwrap(),bytes);
+            fs::remove_file(&original).unwrap();
+        }
     }
 
     #[test]

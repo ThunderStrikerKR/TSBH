@@ -1,0 +1,47 @@
+"""Run pip-audit using the committed platform lock in a disposable venv."""
+import argparse
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+def main():
+    parser = argparse.ArgumentParser()
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--requirements", type=Path)
+    target.add_argument("--site-packages", type=Path)
+    args = parser.parse_args()
+    if sys.version_info[:2] != (3, 11) or sys.platform not in ("linux", "win32") or platform.machine().lower() not in ("amd64", "x86_64"):
+        raise SystemExit("CPython 3.11 Linux/Windows x64 required")
+    lock = ROOT / "security" / "auditor" / (sys.platform + "-requirements.lock")
+    if not lock.is_file():
+        raise SystemExit("Committed auditor lock missing")
+    source = (args.requirements or args.site_packages).resolve(strict=True)
+    if args.requirements and not source.is_file() or args.site_packages and not source.is_dir():
+        raise SystemExit("Invalid audit target")
+    env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
+    with tempfile.TemporaryDirectory(prefix="bando-auditor-") as temporary:
+        venv = Path(temporary) / "venv"
+        def run(*command):
+            subprocess.run([str(x) for x in command], check=True, cwd=temporary, env=env)
+        run(sys.executable, "-I", "-m", "venv", venv)
+        python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        run(python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+            "--only-binary=:all:", "--require-hashes", "--force-reinstall", "-r", lock)
+        # Python 3.11 venv may seed setuptools; it is not a resolved dependency.
+        run(python, "-I", "-m", "pip", "--isolated", "uninstall", "-y", "setuptools")
+        run(python, "-I", "-m", "pip", "--isolated", "check")
+        run(python, "-I", "-m", "pip_audit", "--version")
+        run(python, "-I", "-m", "pip_audit", "--strict", "--disable-pip", "--require-hashes", "-r", lock)
+        if args.requirements:
+            run(python, "-I", "-m", "pip_audit", "--strict", "--disable-pip", "--require-hashes", "-r", source)
+        else:
+            run(python, "-I", "-m", "pip_audit", "--strict", "--path", source)
+
+if __name__ == "__main__":
+    main()
