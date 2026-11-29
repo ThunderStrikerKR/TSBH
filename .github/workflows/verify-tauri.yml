@@ -25,8 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust receipt boundary unit tests (no Tauri GUI libraries)
         run: cargo test --manifest-path tests/reception-rust/Cargo.toml
 
@@ -35,24 +37,28 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/bando-data-access -> target
       - name: Verify isolated native backup restore retention and transaction safety
-        run: cargo test --manifest-path crates/bando-data-access/Cargo.toml backup_service::operational_backup_tests -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml backup_service::operational_backup_tests -- --nocapture
 
   windows-native-sqlite:
     name: Windows SQLite persistence and Rust tests
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
           cache-targets: true
       - name: Test real app Rust / SQLite persistence on Windows
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --nocapture

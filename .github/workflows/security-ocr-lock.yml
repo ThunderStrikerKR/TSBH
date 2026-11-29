@@ -1,0 +1,48 @@
+name: OCR Windows dependency lock candidate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ocr-lock-candidate-${{ github.event_name }}
+  cancel-in-progress: true
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release' || github.ref == 'refs/heads/security/v0.8.0-integration'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Resolve Windows CPython 3.11 wheel candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          py -3.11 -m venv "$env:RUNNER_TEMP/ocr-resolve"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP/ocr-resolve/Scripts/python.exe"
+          & $python scripts/test-resolve-ocr-lock.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python scripts/resolve-ocr-lock.py "$env:RUNNER_TEMP/ocr-candidate"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python scripts/validate-ocr-audit-lock.py "$env:RUNNER_TEMP/ocr-candidate/requirements.lock"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ocr-lock-candidate
+          path: |
+            ${{ runner.temp }}/ocr-candidate/requirements.lock
+            ${{ runner.temp }}/ocr-candidate/wheel-inventory.json
+            ${{ runner.temp }}/ocr-candidate/resolution.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Audit candidate without installing OCR
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git ls-files --error-unmatch security/auditor/win32-requirements.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          py -3.11 -I scripts/run-locked-auditor.py --requirements "$env:RUNNER_TEMP/ocr-candidate/requirements.lock"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

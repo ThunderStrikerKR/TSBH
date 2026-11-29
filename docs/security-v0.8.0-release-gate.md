@@ -7,6 +7,9 @@ Status: BLOCKED. This branch is not merged to main. Current status below superse
 - Integration branch based on main `ceae0fc`; M01–02 scoped Windows regression passed at `26b3cd7`; M03–04 compiled and scoped regression passed at `d7a8e6c`, actual OCR inference pending.
 - M05–09: preserve direct EXE launch and mapped product images; reuse independent OCR approval; apply the already reviewed Rust lockfiles and dependency boundary fixes; Release HTTP disabled, debug redirect disabled. Integrated CI and actual package execution not yet verified. Remaining workflow integration, latest main reconciliation and operational acceptance remain open. BLOCKED.
 
+- M05–09 regression/audit checkpoint: `e5004ea` completed all six jobs; 401 existing work regression executions plus 45 security regression executions, no failures or ignored executions in reported test summaries. Native lock fetch and audits succeeded; actual portable OCR, release package and Tauri locked build remain pending.
+- M10–14: retain latest main workflow test lists and dispatch/PR policy; pin actions, disable checkout credential persistence, enforce existing committed locks on the three native modules. Four scoped workflows also accept integration-branch pushes for validation. Candidate resolver workflows stay manual-only; Dependabot config staged, repository settings not verified. Final CI and latest main reconciliation pending.
+
 ## Historical security branch status (round 177)
 
 - Verified CI baseline: `ac808be`, five successful jobs including 31 distinct Windows scoped regressions, no known Python findings. Earlier `e20a0ed` eight jobs passed. These are not release build or operational acceptance evidence.

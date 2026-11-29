@@ -1,7 +1,7 @@
 name: Cell navigation contract
 on:
   push:
-    branches: [main]
+    branches: [main, security/v0.8.0-integration]
     paths:
       - .github/workflows/cell-navigation-contract.yml
       - egui-app/src/cell_navigation.rs
@@ -31,15 +31,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Run shared cell navigation tests (compiles the egui test binary)
         run: |
-          cargo test --manifest-path egui-app/Cargo.toml cell_navigation:: -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml reception_arrow_navigation_preserves_section_local_geometry -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml reception_navigation_crosses_recipient_item_boundary_in_both_directions -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml confirmed_navigation_uses_shared_geometry_and_skips_ineligible_freight -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml price_grid_keyboard_navigation_uses_explicit_rows_and_columns -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml spreadsheet_navigation_keys_match_enter_tab_and_arrow_semantics -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml arrows_move_to_visible_adjacent_cells_not_text_caret_positions -- --nocapture
-          cargo test --manifest-path egui-app/Cargo.toml arrow_navigation_is_captured_before_text_edit_and_ime_is_respected -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml cell_navigation:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml reception_arrow_navigation_preserves_section_local_geometry -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml reception_navigation_crosses_recipient_item_boundary_in_both_directions -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml confirmed_navigation_uses_shared_geometry_and_skips_ineligible_freight -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml price_grid_keyboard_navigation_uses_explicit_rows_and_columns -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml spreadsheet_navigation_keys_match_enter_tab_and_arrow_semantics -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml arrows_move_to_visible_adjacent_cells_not_text_caret_positions -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml arrow_navigation_is_captured_before_text_edit_and_ime_is_respected -- --nocapture
