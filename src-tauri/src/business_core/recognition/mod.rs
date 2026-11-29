@@ -1809,7 +1809,7 @@ impl OwnerAssessment{
         self.selected==Some(owner)&&self.separating.contains(&owner)
     }
     fn eligible(&self,owner:usize)->bool{
-        if self.constrained{self.recommended==Some(owner)}
+        if self.constrained{self.selected.or(self.recommended)==Some(owner)}
         else{owner<self.scores.len()}
     }
 }
@@ -2851,25 +2851,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
     }
-    // Notes inherit verified delivery relationships, not a bare name.
-    // An unresolved or conflicting address/contact cannot establish an
-    // owner for a note. Preserve unresolved notes for manual assignment.
-    if shared_features.is_some(){
-        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
-            let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
-                .filter_map(|&j|{
-                    let field=&events[j];
-                    if !matches!(field.kind,"address"|"phone"|"mobile"){return None;}
-                    let owner=owners[j]?;
-                    (field.kind!="address"||!conflict[owner]).then_some(owner)
-                }).collect::<HashSet<_>>();
-            let local=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
-                (events[a].paragraph==e.paragraph).then_some(idx)));
-            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
-                linked.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
-            }else{None};
-        }
-    }
     // Evaluate item relationships on the same unprojected candidate graph.
     let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
         &rows,&owners,&conflict)).collect::<Vec<_>>();
@@ -2935,23 +2916,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             if decision.independently_distinguishes(owner){independent[owner].push(hit.evidence);}
         }
     }
-    // A consecutive run of name hypotheses is one competing source
-    // boundary, not a series of independently written shipment blocks.
-    // Compare each member's distinct, already evaluated relations. A
-    // neighbor-only link cannot distinguish two members if neither has
-    // independent evidence separating their records.
-    let mut groups=vec![Vec::<usize>::new();graph_size];
-    for core in delivery_index.paragraph_core.values(){
-        let mut run=Vec::<usize>::new();
-        for &event in core{
-            if let Some(owner)=anchors.iter().position(|&a|a==event&&events[a].kind=="name"){
-                run.push(owner);
-            }else{
-                for &owner in &run{groups[owner]=run.clone();}
-                run.clear();
-            }
-        }
-        for &owner in &run{groups[owner]=run.clone();}
+    // Share the existing paragraph membership index rather than a new
+    // name-run parser. A neighbor-only recommendation does not resolve
+    // a competing recipient composition inside the same observed block.
+    // Independently corroborated links remain eligible even when other
+    // hypotheses in that block are still unresolved.
+    let mut groups=HashMap::<usize,Vec<usize>>::new();
+    for (owner,&a) in anchors.iter().enumerate(){
+        groups.entry(events[a].paragraph).or_default().push(owner);
     }
     let mut blocked=Vec::<(usize,usize,Vec<usize>)>::new();
     for (owner,relations) in linked.iter().enumerate(){
@@ -2959,8 +2931,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             if !matches!(events[source].kind,"address"|"phone"|"mobile"){continue;}
             let decision=&delivery_assessments[source];
             if decision.constrained||!independent[owner].is_empty(){continue;}
-            let rivals=groups[owner].iter().copied().filter(|&other|
-                other!=owner&&independent[other].is_empty()&&decision.eligible(other)).collect::<Vec<_>>();
+            let Some(&anchor)=anchors.get(owner)else{continue;};
+            let mut rivals=groups.get(&events[anchor].paragraph).into_iter().flatten().copied()
+                .chain(decision.separating.iter().copied()).filter(|&other|
+                    other!=owner&&decision.eligible(other)&&
+                    (independent[other].is_empty()||decision.separating.contains(&other)))
+                .collect::<Vec<_>>();
+            rivals.sort_unstable();
+            rivals.dedup();
             if !rivals.is_empty(){blocked.push((source,owner,rivals));}
         }
     }
@@ -2970,7 +2948,27 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":"recipientCompositionConflict","sourceByte":events[*source].start,
                 "candidateRecipient":owner,"competingRecipients":rivals,
+                "candidateScores":&delivery_assessments[*source].scores,
                 "confirmationBlocked":true,"reason":"indistinguishable_record_compositions"}));
+        }
+    }
+    // Notes inherit verified delivery relationships, not a bare name.
+    // An unresolved or conflicting address/contact cannot establish an
+    // owner for a note. Preserve unresolved notes for manual assignment.
+    if shared_features.is_some(){
+        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
+            let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
+                .filter_map(|&j|{
+                    let field=&events[j];
+                    if !matches!(field.kind,"address"|"phone"|"mobile"){return None;}
+                    let owner=owners[j]?;
+                    (field.kind!="address"||!conflict[owner]).then_some(owner)
+                }).collect::<HashSet<_>>();
+            let local=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
+                (events[a].paragraph==e.paragraph).then_some(idx)));
+            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
+                linked.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
+            }else{None};
         }
     }
     drop(delivery_index);
@@ -2997,9 +2995,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     if let Some(log)=trace.as_mut(){
         for entry in log.iter_mut(){
             if entry["kind"]=="recipientOwner"{
-                let blocked_here=entry["startByte"].as_u64().is_some_and(|start|
-                    blocked.iter().any(|(i,_,_)|events[*i].start as u64==start));
-                if manual_document||blocked_here{
+                let withheld=entry["selected"].as_u64().is_some()&&
+                    entry["startByte"].as_u64().zip(entry["endByte"].as_u64())
+                    .is_some_and(|(start,end)|events.iter().enumerate().any(|(i,e)|
+                        matches!(e.kind,"address"|"phone"|"mobile")&&
+                        e.start as u64==start&&e.end as u64==end&&
+                        owners[i].is_none_or(|owner|e.kind=="address"&&conflict[owner])));
+                if manual_document||withheld{
                     entry["selected"]=Value::Null;
                     entry["ambiguous"]=json!(true);
                     entry["confirmationBlocker"]=json!("recipient_composition_unconfirmed");
