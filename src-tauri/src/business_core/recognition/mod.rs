@@ -4066,25 +4066,76 @@ mod tests {
         assert!(entry["followingScore"].as_i64()>entry["previousScore"].as_i64());
     }
     #[test]
-    fn distant_uncorroborated_contact_remains_with_previous_recipient(){
+    fn incomplete_explicit_recipient_does_not_invent_delivery_assignments(){
+        // The adjacent contacts can provisionally belong to Kim. Park
+        // has an explicit label, but no independent shipping information.
+        // Do not force a second complete shipment or allocate the notes
+        // to Park merely to fill the missing record.
         let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n010-3456-7890\n메모: 문 앞\n메모: 도착 전 연락\n메모: 부재 시 경비실\n메모: 평일 배송\n수취인: 박가상";
         let result=analyze(raw,&state(),None).unwrap();
         let rows=result["recipients"].as_array().unwrap();
-        assert_eq!(rows.len(),2);
-        assert_eq!(rows[0]["mobile"],"010-1234-5678");
-        assert_eq!(rows[0]["phone"],"010-3456-7890");
-        assert_eq!(rows[1]["mobile"],"");
+        let kim=rows.iter().find(|r|r["name"]=="김가상").expect("supported recipient");
+        assert_eq!(kim["mobile"],"010-1234-5678");
+        assert!(kim["address"].as_str().unwrap().contains("월드컵로 20"));
+        assert!(rows.iter().all(|r|r["name"]=="김가상"||r["name"]=="박가상"));
+        assert_eq!(rows.iter().filter(|r|r["name"]=="김가상").count(),1);
+        let candidates=result["candidates"].as_array().unwrap();
+        let unassigned=result["unassigned"].as_array().unwrap();
+        let park_rows=rows.iter().filter(|r|r["name"]=="박가상").collect::<Vec<_>>();
+        assert!(park_rows.len()<=1);
+        // Keep the explicit incomplete name visible, either as an
+        // incomplete row or as an unresolved source candidate.
+        assert!(!park_rows.is_empty()||candidates.iter().any(|c|
+            c["kind"]=="name"&&c["text"]=="박가상"&&c["recipientId"].is_null()
+                &&unassigned.contains(&c["id"])));
+        for park in park_rows{
+            for field in ["address","mobile","phone","note"]{
+                assert_eq!(park[field],"","no inferred delivery field for incomplete Park");
+            }
+            assert!(park["items"].as_array().unwrap().is_empty());
+        }
+        // The second contact must remain intact. An unresolved contact
+        // is acceptable; transferring it to the unsupported name is not.
+        let second=candidates.iter().find(|c|
+            matches!(c["kind"].as_str(),Some("phone"|"mobile"))&&c["text"]=="010-3456-7890")
+            .expect("preserve the additional contact");
+        if second["recipientId"].is_null(){
+            assert!(unassigned.contains(&second["id"]));
+            assert!(rows.iter().all(|r|r["mobile"]!="010-3456-7890"&&r["phone"]!="010-3456-7890"));
+        }else{
+            assert_eq!(second["recipientId"],kim["id"]);
+            assert_eq!(kim["phone"],"010-3456-7890");
+        }
+        for memo in ["문 앞","도착 전 연락","부재 시 경비실","평일 배송"]{
+            assert!(candidates.iter().any(|c|c["text"].as_str().is_some_and(|t|t.contains(memo))),
+                "preserve source note");
+        }
     }
     #[test]
-    fn uncorroborated_contact_before_next_name_does_not_jump_recipient(){
-        // A lone phone between blocks is not enough to infer its owner.
+    fn ambiguous_contact_between_recipients_remains_available_for_review(){
+        // No independently established owner exists for the isolated
+        // second contact. A numerical winner is a recommendation, not
+        // enough to make this source a confirmed recipient field.
         let raw="김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n\n010-3456-7890\n박가상";
-        let result=execute("analyze_order",json!({"raw":raw,"state":state()})).unwrap();
+        let result=analyze_with_trace(raw,&state(),None,true).unwrap();
         let rows=result["recipients"].as_array().unwrap();
-        assert_eq!(rows.len(),2);
-        assert_eq!(rows[0]["mobile"],"010-1234-5678");
-        assert_eq!(rows[0]["phone"],"010-3456-7890");
-        assert!(rows[1]["mobile"].as_str().unwrap_or("").is_empty());
+        let kim=rows.iter().find(|r|r["name"]=="김가상").expect("supported recipient");
+        assert_eq!(kim["mobile"],"010-1234-5678");
+        assert!(kim["address"].as_str().unwrap().contains("월드컵로 20"));
+        assert!(rows.iter().all(|r|r["mobile"]!="010-3456-7890"&&r["phone"]!="010-3456-7890"));
+        let candidates=result["candidates"].as_array().unwrap();
+        let second=candidates.iter().find(|c|
+            matches!(c["kind"].as_str(),Some("phone"|"mobile"))&&c["text"]=="010-3456-7890")
+            .expect("preserve ambiguous contact");
+        assert!(second["recipientId"].is_null());
+        assert!(result["unassigned"].as_array().unwrap().contains(&second["id"]));
+        assert!(second["reason"].as_str().unwrap_or("").contains("확인 필요"));
+        let start=raw.find("010-3456-7890").unwrap();
+        let entry=result["decisionTrace"]["entries"].as_array().unwrap().iter().find(|e|
+            e["kind"]=="recipientOwner"&&e["startByte"]==start)
+            .expect("retain ownership decision evidence");
+        assert!(entry["selected"].is_null());
+        assert_eq!(entry["ambiguous"],true);
     }
     #[test]
     fn second_contact_can_still_belong_to_same_recipient(){
@@ -4138,18 +4189,28 @@ mod tests {
         assert!(rows[0]["address"].as_str().unwrap().contains("월드컵로 20"));
     }
     #[test]
-    fn blank_after_first_name_must_not_steal_its_delivery_for_next_name() {
-        // No independent delivery evidence for the first name exists before
-        // this blank: proximity to the later name cannot prove ownership.
-        for blank in ["\n\n","\n  \t\n"] {
-            let raw=format!("김가상{blank}서울특별시 마포구 월드컵로 20\n010-1234-5678\n박가상");
+    fn isolated_unlabelled_name_does_not_create_a_shipping_recipient(){
+        // User-reviewed business meaning: the isolated name is an
+        // unrelated mention or unresolved text, not a confirmed recipient.
+        // The contiguous address/contact/name block belongs to Park.
+        for prefix in [
+            "김가상\n\n",
+            "김가상\n  \t\n",
+            "김가상(님은 오늘 말고 내일모레 발송 처리 해주세요\n입금은 오늘 진행됩니다)\n\n\n",
+        ]{
+            let raw=format!("{prefix}서울특별시 마포구 월드컵로 20\n010-1234-5678\n박가상");
             let result=execute("analyze_order",json!({"raw":raw,"state":state()})).unwrap();
             let rows=result["recipients"].as_array().unwrap();
-            assert_eq!(rows.len(),2);
+            assert_eq!(rows.len(),1);
+            assert_eq!(rows[0]["name"],"박가상");
             assert_eq!(rows[0]["mobile"],"010-1234-5678");
             assert!(rows[0]["address"].as_str().unwrap().contains("월드컵로 20"));
-            assert!(rows[1]["mobile"].as_str().unwrap_or("").is_empty());
-            assert!(rows[1]["address"].as_str().unwrap_or("").is_empty());
+            let candidates=result["candidates"].as_array().unwrap();
+            let unassigned=result["unassigned"].as_array().unwrap();
+            assert!(candidates.iter().any(|c|
+                c["text"].as_str().is_some_and(|t|t.contains("김가상"))
+                    &&c["recipientId"].is_null()&&unassigned.contains(&c["id"])),
+                "preserve the unrelated mention without assigning it");
         }
     }
     #[test]
