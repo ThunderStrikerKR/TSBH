@@ -4604,6 +4604,7 @@ mod tests {
             "메모: 문 앞\n메모: 평일 배송\n메모: 경비실\n메모: 부재 시 연락\n",
             "경기도 성남시 분당구 불정로 6\n수취인: 박가상");
         let out=analyze_with_trace(raw,&state(),None,true).unwrap();
+        eprintln!("B02_SYNTHETIC_RESULT {}",serde_json::json!({"recipients":out["recipients"],"unassigned":out["unassigned"],"candidates":out["candidates"],"trace":out["decisionTrace"]["entries"].as_array().unwrap().iter().filter(|e|matches!(e["kind"].as_str(),Some("recipientOwner"|"recipientComposition"|"recipientCompositionConflict"|"recipientAnchor"))).collect::<Vec<_>>() }));
         let rows=out["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),2);
         assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
@@ -4646,6 +4647,8 @@ mod tests {
         for raw in ["김가상\n이가상\n박가상\n서울시 가상로 1",
                     "김가상\n서울시 가상로 1\n이가상\n박가상"]{
             let out=analyze(raw,&state(),None).unwrap();
+            let diagnostic=analyze_with_trace(raw,&state(),None,true).unwrap();
+            eprintln!("B02_SYNTHETIC_RESULT {}",serde_json::json!({"recipients":out["recipients"],"unassigned":out["unassigned"],"candidates":out["candidates"],"trace":diagnostic["decisionTrace"]["entries"].as_array().unwrap().iter().filter(|e|matches!(e["kind"].as_str(),Some("recipientOwner"|"recipientComposition"|"recipientCompositionConflict"|"recipientAnchor"))).collect::<Vec<_>>() }));
             let candidates=out["candidates"].as_array().unwrap();
             assert!(candidates.iter().any(|c|c["kind"]=="address"&&
                 c["text"]=="서울시 가상로 1"&&c["recipientId"].is_null()&&
