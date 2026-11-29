@@ -11045,7 +11045,7 @@ fn main() -> eframe::Result<()> {
         Ok(Some(_)) => {
             if !cfg!(debug_assertions) || business_state::test_launch() {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
-                    startup_failure("상품 색상 데이터 정리를 완료하지 못했습니다. 기존 데이터 및 백업 상태를 확인해 주세요.",&error.to_string());
+                    startup_failure(&format!("상품 색상 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
                 }
             }
         },
