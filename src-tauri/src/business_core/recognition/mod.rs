@@ -678,14 +678,40 @@ struct FieldTypeCandidate{
     score:i64,
     structural:bool,
 }
+impl FieldTypeCandidate{
+    fn overlaps(a:(usize,usize),b:(usize,usize))->bool{a.0<b.1&&b.0<a.1}
+    fn competes(&self,other:&Self)->bool{
+        if self.kind==other.kind{
+            // A record has one name slot; separate contacts or quantities
+            // may coexist. Repeated occurrences are deduplicated separately.
+            return self.kind=="name"&&self.span!=other.span;
+        }
+        // The collected address value masks independently parsed phones.
+        // Their envelope can overlap without consuming the same characters.
+        if (self.kind=="address"&&matches!(other.kind,"phone"|"mobile"))||
+            (other.kind=="address"&&matches!(self.kind,"phone"|"mobile")){return false;}
+        Self::overlaps(self.span,other.span)
+    }
+    fn rank(&self)->(bool,i64){(self.structural,self.score)}
+}
 #[derive(Default)]
 struct FieldTypeSelection{
     name:Option<(usize,usize)>,
+    selected:Vec<FieldTypeCandidate>,
     unresolved:Vec<FieldTypeCandidate>,
 }
+impl FieldTypeSelection{
+    fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
+        let candidate=FieldTypeCandidate{kind,span,priority:0,score:0,structural:false};
+        !self.unresolved.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span))&&
+            !self.selected.iter().any(|c|c.structural&&c.competes(&candidate))
+    }
+}
+type FieldBoundary=(&'static str,(usize,usize));
+
 fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>,
-    postal_span:Option<(usize,usize)>)->FieldTypeSelection{
+    boundaries:&[FieldBoundary])->FieldTypeSelection{
     let mut candidates=Vec::<FieldTypeCandidate>::new();
     let mut incomplete=Vec::<FieldTypeCandidate>::new();
     let profile=search.profile;
@@ -694,30 +720,11 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
         FieldTypeCandidate{kind,span,priority,structural,
             score:profile.name(priority,line[span.0..span.1].chars().count(),line_length)}
     };
-    let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
-    if let Some((a,b))=postal_span{
-        if let Some(log)=trace.as_mut(){
-            log.push(json!({"kind":"postcode","startByte":base+a,"endByte":base+b,
-                "decisionFamily":"informationType","eligible":true,"selected":true,
-                "constraint":"address_postcode_boundary","weightProfile":profile.id}));
-        }
+    for &(kind,span) in boundaries{
+        candidates.push(offer(kind,span,3,true));
     }
     for proposal in proposals{
         let span=proposal.span;
-        // The independently identified postal marker belongs to the
-        // address, not to an extra name or item. Explicit name boundaries
-        // remain protected; disjoint name hypotheses compete as before.
-        if proposal.requirement!=NameRequirement::Structural&&
-            postal_span.is_some_and(|(a,b)|a<=span.0&&span.1<=b){
-            if let Some(log)=trace.as_mut(){
-                for kind in ["name","product"]{
-                    log.push(json!({"kind":kind,"startByte":base+span.0,"endByte":base+span.1,
-                        "decisionFamily":"informationType","eligible":false,"selected":false,
-                        "constraint":"address_postcode_boundary","weightProfile":profile.id}));
-                }
-            }
-            continue;
-        }
         match proposal.requirement{
             NameRequirement::Structural=>candidates.push(offer("name",span,3,true)),
             NameRequirement::ProductPrefix(_)=>{
@@ -762,29 +769,35 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     // strongest observation of a role/span, never sum duplicate votes.
     candidates.sort_by_key(|c|(c.span,c.kind,std::cmp::Reverse(c.structural),std::cmp::Reverse(c.score)));
     candidates.dedup_by_key(|c|(c.span,c.kind));
-    let rank=|c:&FieldTypeCandidate|(c.structural,c.score);
-    let best=candidates.iter().map(rank).max();
-    let winners=candidates.iter().copied().filter(|c|Some(rank(c))==best).collect::<Vec<_>>();
+    // Compare only incompatible interpretations, never unrelated fields.
+    // A rejected candidate still participates in this immutable comparison:
+    // its deletion must not manufacture a new winner.
     let mut result=FieldTypeSelection::default();
-    let protected=winners.len()==1&&winners[0].structural;
-    if !incomplete.is_empty()&&!protected{
-        result.unresolved.extend(candidates.iter().copied());
-        result.unresolved.extend(incomplete);
-    }else if winners.len()==1{
-        let winner=winners[0];
-        if winner.kind=="name"{result.name=Some(winner.span);}
-        // A product winner leaves the normal product evaluator in
-        // charge of identity, variant, quantity and ownership.
-    }else if winners.len()>1{
-        // No independent confidence threshold or first-candidate rule.
-        // Preserve all tied interpretations for existing review.
-        result.unresolved.extend(winners.iter().copied());
+    for candidate in candidates.iter().copied(){
+        let dominated=candidates.iter().any(|other|
+            candidate.competes(other)&&other.rank()>candidate.rank());
+        if dominated{continue;}
+        let tied=candidates.iter().any(|other|
+            candidate.competes(other)&&other.rank()==candidate.rank());
+        let missing=!candidate.structural&&incomplete.iter().any(|other|
+            FieldTypeCandidate::overlaps(candidate.span,other.span)||candidate.competes(other));
+        if tied||missing{
+            result.unresolved.push(candidate);
+        }else{
+            result.selected.push(candidate);
+        }
     }
+    for candidate in incomplete{
+        if !result.selected.iter().any(|other|other.structural&&
+            (FieldTypeCandidate::overlaps(candidate.span,other.span)||candidate.competes(other))){
+            if !result.unresolved.contains(&candidate){result.unresolved.push(candidate);}
+        }
+    }
+    result.name=result.selected.iter().find(|c|c.kind=="name").map(|c|c.span);
     if let Some(log)=trace.as_mut(){
         let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
         for candidate in &candidates{
-            let selected=result.unresolved.is_empty()&&
-                winners.len()==1&&winners[0]==*candidate;
+            let selected=result.selected.contains(candidate);
             log.push(json!({"kind":candidate.kind,"startByte":base+candidate.span.0,
                 "endByte":base+candidate.span.1,"eligible":true,"priority":candidate.priority,
                 "normalizedScore":candidate.score,"weightProfile":profile.id,
@@ -798,7 +811,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
 #[cfg(test)]
 fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    evaluate_field_types(line,proposals,search,trace,None).name
+    evaluate_field_types(line,proposals,search,trace,&[]).name
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -2434,6 +2447,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // become a confirmed dispatch request.
         if row.dispatch{
             let start=line.text.find(text).unwrap_or(0);
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))]);
             add_match(&mut events,line,start,start+text.len(),"note",
                 text.to_owned(),"발송 요청일 원문 구간");
             note_continuation=None;
@@ -2463,6 +2477,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if let Some(note)=&row.note{
             let span=DocumentSpan::in_record(line,note.span);
             debug_assert!(document.contains_span("note",span));
+            // The explicit note boundary is an independently established
+            // type decision; do not reinterpret its payload as item fields.
+            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)]);
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
             note_continuation=Some(i);
@@ -2491,13 +2508,29 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // selection. Prefer the explicit address start and full extent;
         // an ambiguous second address alone cannot create a recipient.
         let conflicting=DocumentCandidates::conflicting_addresses(row);
+        let chosen_address=if conflicting.is_empty(){row.address_candidates.iter()
+            .max_by_key(|c|(address==Some(c.span.0),c.span.1-c.span.0))}else{None};
+        // Existing independently established field boundaries enter the
+        // same type competition before any of them is projected.
+        let mut boundaries=Vec::<FieldBoundary>::new();
+        if let Some(candidate)=chosen_address{boundaries.push(("address",candidate.span));}
+        if let Some(span)=row.postal_span{boundaries.push(("postcode",span));}
+        for contact in &row.contacts{
+            if !row.explicit_name.is_some_and(|span|FieldTypeCandidate::overlaps(span,contact.span)){
+                boundaries.push((contact.kind,contact.span));
+            }
+        }
+        let field_selection=if row.explicit_zone==Some(SourceZone::Common){
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries)
+            }else if document.incomplete&&explicit_name.is_some(){
+                FieldTypeSelection{name:explicit_name,..Default::default()}
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries)};
         if !conflicting.is_empty(){
             for candidate in conflicting{
                 add_match(&mut deferred,line,candidate.span.0,candidate.span.1,"address",
                     candidate.value.clone(),"독립 배송주소 상충; 확인 필요");
             }
-        }else if let Some(candidate)=row.address_candidates.iter()
-            .max_by_key(|c|(address==Some(c.span.0),c.span.1-c.span.0)){
+        }else if let Some(candidate)=chosen_address.filter(|c|field_selection.permits("address",c.span)){
             let span=DocumentSpan::in_record(line,candidate.span);
             debug_assert!(document.contains_span("address",span));
             add_match(&mut events,line,candidate.span.0,candidate.span.1,"address",
@@ -2506,10 +2539,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 
         // A common-product label owns the field, not a recipient name.
         // Keep its competing name hypotheses in the shared document pool.
-        let field_selection=if row.explicit_zone==Some(SourceZone::Common){FieldTypeSelection::default()}
-            else if document.incomplete&&explicit_name.is_some(){
-                FieldTypeSelection{name:explicit_name,unresolved:Vec::new()}
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,row.postal_span)};
         let name_span=field_selection.name;
         for candidate in &field_selection.unresolved{
             let (a,b)=candidate.span;
@@ -2525,7 +2554,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
         for contact in &row.contacts{
             let (a,b)=contact.span;
-            if name_span.is_some_and(|(start,end)|start<b&&a<end){continue;}
+            if !field_selection.permits(contact.kind,contact.span)||
+                name_span.is_some_and(|(start,end)|start<b&&a<end){continue;}
             debug_assert!(document.contains_span(contact.kind,DocumentSpan::in_record(line,(a,b))));
             add_match(&mut events,line,a,b,contact.kind,contact.value.clone(),"연락처 원문 구간");
         }
@@ -2592,9 +2622,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 }
             }
         }
-        let mut quantity_indexes = Vec::new();
         let offset=slice.offset;
+        let mut quantity_indexes = Vec::new();
         for q in quantity_values {
+            if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
             debug_assert!(document.contains_span("quantity",
                 DocumentSpan::in_record(line,(offset+q.start,offset+q.end))));
             quantity_indexes.push(add_match(&mut events, line, offset+q.start,offset+q.end,
@@ -2657,8 +2688,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             debug_assert!(document.contains_span("quantity",span));
             let overlaps_field=events.iter().any(|e|
                 matches!(e.kind,"address"|"name"|"phone"|"mobile"|"note")
-                    && e.start < end && start < e.end);
-            if overlaps_field || deferred.iter().any(|e|e.start<end&&start<e.end) { continue; }
+                    && FieldTypeCandidate::overlaps((e.start,e.end),(start,end)));
+            if overlaps_field||row.labelled_postcode||row.postal_span.is_some_and(|p|
+                FieldTypeCandidate::overlaps(p,(q.start,q.end)))||
+                deferred.iter().any(|e|FieldTypeCandidate::overlaps((e.start,e.end),(start,end))) { continue; }
             add_match(&mut events,line,q.start,q.end,"quantity",q.value.to_string(),
                 "독립 수량 원문; 상품 연결은 별도 판정");
         }
