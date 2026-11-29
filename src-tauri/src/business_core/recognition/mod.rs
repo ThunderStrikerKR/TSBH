@@ -5194,6 +5194,15 @@ mod tests {
         })).expect("Rust actual document analysis");
         println!("NARRATIVE_CONDUCTOR_MATCH {}",match_result);
         println!("NARRATIVE_CONDUCTOR_ANALYSIS {}",result);
+        let diagnostic=execute("analyze_order",json!({
+            "raw":raw,"state":state,"includeDecisionTrace":true
+        })).expect("synthetic decision trace");
+        println!("B02_SYNTHETIC_TRACE {}",diagnostic["decisionTrace"]);
+        println!("B02_SYNTHETIC_RESULT_EQUAL {}",{
+            let mut traced=diagnostic.clone();
+            traced.as_object_mut().unwrap().remove("decisionTrace");
+            traced==result
+        });
         let rows=result["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),1);
         let row=&rows[0];
