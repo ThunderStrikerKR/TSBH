@@ -248,19 +248,29 @@ pub struct PreviewStore {
     path: PathBuf,
 }
 
+// Never interpret a missing or malformed user-data root relative to the
+// launcher's current working directory. Preserve valid existing locations.
+fn preview_data_root(local:Option<std::ffi::OsString>,home:Option<std::ffi::OsString>)->Result<PathBuf,String>{
+    if let Some(local)=local{
+        let path=PathBuf::from(local);
+        if !path.is_absolute(){return Err("LOCALAPPDATA 저장 경로가 올바르지 않습니다. 기존 접수 데이터 위치를 확인하세요.".into());}
+        return Ok(path);
+    }
+    if let Some(home)=home{
+        let path=PathBuf::from(home);
+        if !path.is_absolute(){return Err("HOME 저장 경로가 올바르지 않습니다. 기존 접수 데이터 위치를 확인하세요.".into());}
+        return Ok(path.join(".config"));
+    }
+    Err("egui 전용 DB 저장 폴더를 찾지 못했습니다.".into())
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
-        let root = if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            PathBuf::from(local)
-        } else if let Some(home) = std::env::var_os("HOME") {
-            PathBuf::from(home).join(".config")
-        } else {
-            return Err("egui 전용 DB 저장 폴더를 찾지 못했습니다.".into());
-        };
-        let directory = if crate::business_state::test_launch(){
-            crate::business_state::test_directory("preview")?
-        }else{root.join("BANDO-HUB-egui-preview")};
-        Ok(directory)
+        if crate::business_state::test_launch(){
+            return crate::business_state::test_directory("preview");
+        }
+        let root=preview_data_root(std::env::var_os("LOCALAPPDATA"),std::env::var_os("HOME"))?;
+        Ok(root.join("BANDO-HUB-egui-preview"))
     }
 
     pub fn initialize() -> Result<Self, String> {
@@ -1449,5 +1459,24 @@ mod cached_reception_roundtrip_tests {
             json!([{"recipientId":"r1","product":"yes",
                 "freight":true,"vat":false}]);
         assert!(validate_source(&source).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preview_data_root_tests{
+    use super::preview_data_root;
+    use std::{ffi::OsString,path::PathBuf};
+    #[test]
+    fn invalid_root_cannot_redirect_existing_reception_data_to_current_directory(){
+        let absolute=std::env::temp_dir();
+        assert!(absolute.is_absolute());
+        for invalid in ["","relative-data","."]{
+            assert!(preview_data_root(Some(OsString::from(invalid)),Some(absolute.clone().into_os_string())).is_err());
+            assert!(preview_data_root(None,Some(OsString::from(invalid))).is_err());
+        }
+        assert!(preview_data_root(None,None).is_err());
+        assert_eq!(preview_data_root(Some(absolute.clone().into_os_string()),None).unwrap(),absolute);
+        assert_eq!(preview_data_root(None,Some(absolute.clone().into_os_string())).unwrap(),absolute.join(".config"));
+        assert!(preview_data_root(Some(PathBuf::from("relative").into_os_string()),None).is_err());
     }
 }
