@@ -4,11 +4,6 @@ on:
   # Main pushes use the quick compile gate and scoped checks.
   # Run the complete integrated suite explicitly at a checkpoint.
   workflow_dispatch:
-  # Temporary trigger for this checkpoint; restore after runs register.
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/egui-targeted-check.yml'
 permissions:
   contents: read
 concurrency:

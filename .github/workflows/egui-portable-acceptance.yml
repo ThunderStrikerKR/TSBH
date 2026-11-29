@@ -2,11 +2,6 @@ name: Windows egui portable OCR acceptance
 # Heavy release candidate verification only; never publish or install automatically.
 on:
   workflow_dispatch:
-  # Temporary trigger for this checkpoint; restore after runs register.
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/egui-portable-acceptance.yml'
 permissions:
   contents: read
 concurrency:
