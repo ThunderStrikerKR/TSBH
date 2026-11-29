@@ -3680,7 +3680,7 @@ mod tests {
             .nth(1).unwrap().split("let headings=[").next().unwrap();
         assert!(!table.contains("self.price_mode"));
         // Stop at the test module, not an earlier test-only import or helper.
-        let production=source.split_once("\n#[cfg(test)]\nmod tests {").unwrap().0;
+        let production=source.split_once(concat!("mod ", "tests {")).expect("product tests module boundary").0;
         assert!(production.contains("self.excel.show_menu("));
         assert!(!production.contains("egui::Popup::"));
         let excel=include_str!("product_excel_ui.rs");
