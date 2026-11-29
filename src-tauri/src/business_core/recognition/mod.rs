@@ -2035,7 +2035,7 @@ fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<
         relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,
         features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start)))
 }
-fn select_quantity(hit:&ProductHit,events:&[Evidence],detached_owners:&[Option<usize>],
+fn select_quantity(hit:&ProductHit,events:&[Evidence],
     recipient:usize,trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->Option<usize>{
     // Direct item quantities and explicitly shared per-recipient quantities
@@ -2043,12 +2043,9 @@ fn select_quantity(hit:&ProductHit,events:&[Evidence],detached_owners:&[Option<u
     let direct=hit.quantities.iter().copied().filter(|&i|
         (!hit.common||hit.each)&&events[i].value.parse::<i64>().is_ok_and(|v|v>0)
         &&(events[i].item_id.is_none()||(hit.common&&hit.each))).collect::<Vec<_>>();
-    let detached=if hit.common{
-        events.iter().enumerate().filter_map(|(i,_)|
-            (available_detached_quantity(events,detached_owners,recipient,i)
-                &&!hit.quantities.contains(&i)).then_some(i)).collect::<Vec<_>>()
-    }else{Vec::new()};
-    let pool=if detached.is_empty(){&direct}else{&detached};
+    // Detached quantities compete across all projected items together.
+    // Do not let a common item consume them before those items exist.
+    let pool=&direct;
     let product=&events[hit.evidence];
     let scored=pool.iter().map(|&i|(i,quantity_score(product,&events[i],geometry,features,profile)))
         .collect::<Vec<_>>();
@@ -2059,7 +2056,7 @@ fn select_quantity(hit:&ProductHit,events:&[Evidence],detached_owners:&[Option<u
     // relationship, not permission to approve the highest score.
     let selected=recommended.filter(|_|pool.len()==1);
     if let Some(log)=trace.as_mut(){
-        for i in hit.quantities.iter().copied().chain(detached.iter().copied()){
+        for i in hit.quantities.iter().copied(){
             let quantity=&events[i];
             let score=scored.iter().find(|(j,_)|*j==i).map(|(_,s)|*s);
             log.push(json!({"kind":"quantityLink","productStartByte":product.start,
@@ -2809,7 +2806,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         product_owner_index(&anchors,&events,e.start,quantity_leading,local,
             "observed_quantity_direction",resolved_cycle_owners[i],&geometry,shared_features.as_ref(),&mut None,profile)
     }).collect::<Vec<_>>();
-    for (hit,local_owner) in product_hits.iter().zip(local_owners) {
+    let mut item_hits=vec![Vec::<usize>::new();recipients.len()];
+    for (hit_index,(hit,local_owner)) in product_hits.iter().zip(local_owners).enumerate() {
         let owner=product_owner_index(&anchors,&events,events[hit.evidence].start,
             document_leading,local_owner,direction_evidence,resolved_cycle_owners[hit.evidence],
             &geometry,shared_features.as_ref(),&mut trace,profile);
@@ -2829,7 +2827,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             // - common goods use a local detached quantity or an
             //   explicitly per-recipient ('각각'/'씩') source quantity
             // - a common document total must never be multiplied
-            let selected_qty=select_quantity(hit,&events,&detached_owners,idx,&mut trace,
+            let selected_qty=select_quantity(hit,&events,idx,&mut trace,
                 &geometry,shared_features.as_ref(),profile);
             let unique = selected_qty.is_some();
             let quantity_value = selected_qty
@@ -2965,29 +2963,74 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
             item["sources"] = json!(sources);
             recipients[idx]["items"].as_array_mut().expect("items").push(item);
+            item_hits[idx].push(hit_index);
             if events[hit.evidence].recipient.is_none() {
                 events[hit.evidence].recipient=Some(idx);
                 events[hit.evidence].item_id=Some(id.clone());
             }
         }
     }
-    // A detached quantity is attachable only when exactly one item and one quantity
-    // are unresolved within the same recipient. Otherwise it stays visible as evidence.
+    // Resolve the remaining product/quantity relationships together.
+    // A quantity cannot be consumed just because its item was evaluated
+    // first. Preserve explicit competing quantities and confirmed items.
     for idx in 0..recipients.len() {
-        let standalone: Vec<usize> = events.iter().enumerate().filter_map(|(i,_)|
+        let standalone:Vec<usize>=events.iter().enumerate().filter_map(|(i,_)|
             available_detached_quantity(&events,&detached_owners,idx,i).then_some(i)
         ).collect();
-        let pending: Vec<usize> = recipients[idx]["items"].as_array().expect("items")
-            .iter().enumerate().filter_map(|(i,it)|it["quantity"].is_null().then_some(i)).collect();
-        let detached_link=unique_candidate(standalone.iter().copied()).zip(unique_candidate(pending.iter().copied()));
-        if let Some(log)=trace.as_mut(){
-            for &q in &standalone{
+        let items=recipients[idx]["items"].as_array().expect("items");
+        if standalone.is_empty()||items.is_empty(){continue;}
+        let can_attach=item_hits[idx].iter().zip(items).map(|(&hit_index,item)|{
+            let hit=&product_hits[hit_index];
+            item["quantity"].is_null()&&
+                (hit.quantities.is_empty()||(hit.common&&!hit.each))
+        }).collect::<Vec<_>>();
+        // Include already linked items in competition: a detached quantity
+        // referring to one of them must not be diverted to a missing item.
+        // Use the existing structural facts, not distance cutoffs.
+        let pairs=standalone.iter().enumerate().flat_map(|(q_at,&q)|
+            item_hits[idx].iter().enumerate().map(move |(item_at,&hit)|(q_at,q,item_at,hit)))
+            .map(|(q_at,q,item_at,hit)|{
+                let product=&events[product_hits[hit].evidence];
+                let quantity=&events[q];
+                let same_cycle=shared_features.as_ref().and_then(|f|
+                    f.same_repeat_cycle(product.start,quantity.start))==Some(true);
+                let supported=items.len()==1&&standalone.len()==1||
+                    product.paragraph==quantity.paragraph||same_cycle;
+                (q_at,q,item_at,supported,
+                    quantity_score(product,quantity,&geometry,shared_features.as_ref(),profile))
+            }).collect::<Vec<_>>();
+        let mut q_best=vec![None;standalone.len()];
+        let mut item_best=vec![None;items.len()];
+        let mut q_support=vec![0usize;standalone.len()];
+        let mut item_support=vec![0usize;items.len()];
+        // Track unique best scores without source-order tie-breaking.
+        let update=|best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize|{
+            match *best{
+                Some((previous,_)) if previous>score=>{},
+                Some((previous,_)) if previous==score=>*best=Some((score,None)),
+                _=>*best=Some((score,Some(candidate))),
+            }
+        };
+        for &(q_at,_,item_at,supported,score) in &pairs{
+            update(&mut q_best[q_at],score,item_at);
+            update(&mut item_best[item_at],score,q_at);
+            if supported{q_support[q_at]+=1;item_support[item_at]+=1;}
+        }
+        let mut selected=Vec::new();
+        for (q_at,q,item_at,supported,score) in pairs{
+            let recommended=q_best[q_at].and_then(|(_,i)|i)==Some(item_at)&&
+                item_best[item_at].and_then(|(_,i)|i)==Some(q_at);
+            let confirmed=can_attach[item_at]&&supported&&recommended&&
+                q_support[q_at]==1&&item_support[item_at]==1;
+            if confirmed{selected.push((q,item_at));}
+            if let Some(log)=trace.as_mut(){
                 log.push(json!({"kind":"detachedQuantityLink","startByte":events[q].start,
-                    "endByte":events[q].end,"recipient":idx,"pendingItems":pending.len(),
-                    "eligibleQuantityCount":standalone.len(),"selected":detached_link.is_some_and(|(i,_)|i==q)}));
+                    "endByte":events[q].end,"recipient":idx,"candidateItem":item_at,
+                    "normalizedScore":score,"relationshipSupported":supported,
+                    "recommended":recommended,"selected":confirmed}));
             }
         }
-        if let Some((q,item_idx))=detached_link{
+        for (q,item_idx) in selected{
             let rid = recipients[idx]["id"].as_str().unwrap_or("").to_owned();
             let id = recipients[idx]["items"][item_idx]["id"].as_str().unwrap_or("").to_owned();
             if let Ok(value) = events[q].value.parse::<i64>() {
