@@ -1610,6 +1610,32 @@ impl DeliveryOwnerIndex{
         Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
             preceding_core,following_core,paragraph_core}
     }
+    // Validate whether the document supplies a coherent order-record
+    // explanation. This is a document confirmation policy, not a name
+    // candidate filter; the full candidate graph remains intact.
+    fn insufficient_record_structure(&self,anchors:&[usize],events:&[Evidence],
+        deferred:&[Evidence],complete:bool)->bool{
+        if !complete||anchors.is_empty()||anchors.iter().any(|&a|events[a].kind!="name")||
+            events.iter().chain(deferred).any(|e|matches!(e.kind,"product"|"quantity")){
+            return false;
+        }
+        let shipping=|e:&Evidence|matches!(e.kind,"address"|"phone"|"mobile");
+        if !events.iter().chain(deferred).any(shipping){return true;}
+        // Independently grouped records permit partial documents. No
+        // particular optional shipping role is required.
+        if self.paragraph_core.values().any(|core|{
+            core.iter().filter(|&&i|events[i].kind=="name").count()==1&&
+            core.iter().any(|&i|shipping(&events[i]))
+        }){return false;}
+        let linked=self.explicit.iter().flatten().filter_map(|&owner|anchors.get(owner).copied())
+            .collect::<HashSet<_>>();
+        // A run of names without a distinguishing relationship admits
+        // competing record boundaries. A ranked owner is not proof that
+        // the document contains a valid order composition.
+        self.paragraph_core.values().any(|core|core.windows(2).any(|pair|
+            events[pair[0]].kind=="name"&&events[pair[1]].kind=="name"&&
+            !linked.contains(&pair[0])&&!linked.contains(&pair[1])))
+    }
     // Two consecutive contacts across a blank boundary may be one
     // recipient's additional number, or the beginning of another record.
     // A unique numerical winner does not resolve those two explanations.
@@ -2556,6 +2582,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Resolve against every name hypothesis before deciding which
     // records the source actually supports. No recipient row exists yet.
     let graph_size=anchors.len().max(1);
+    let structure_unconfirmed=delivery_index.insufficient_record_structure(
+        &anchors,&events,&deferred,shared_features.is_some());
     // Resolve each delivery owner once against the immutable source
     // graph, then check whether distinct complete destination values
     // compete for the same single address field. Never concatenate
@@ -2563,7 +2591,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut owners=events.iter().enumerate().map(|(i,e)|{
         if matches!(e.kind,"product"|"quantity"){None}
         else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
-            &delivery_index,shared_features.is_some(),true,&mut trace,profile)}
+            &delivery_index,shared_features.is_some(),!structure_unconfirmed,&mut trace,profile)}
     }).collect::<Vec<_>>();
     let mut addresses=vec![Vec::<usize>::new();graph_size];
     for (i,e) in events.iter().enumerate(){
@@ -2581,7 +2609,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Notes inherit verified delivery relationships, not a bare name.
     // An unresolved or conflicting address/contact cannot establish an
     // owner for a note. Preserve unresolved notes for manual assignment.
-    if shared_features.is_some(){
+    if !structure_unconfirmed&&shared_features.is_some(){
         for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
             let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
                 .filter_map(|&j|{
@@ -2617,7 +2645,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let quantity_leading=shared_features.as_ref().and_then(|f|
         f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
     let detached_owners=events.iter().enumerate().map(|(i,e)|{
-        if e.kind!="quantity"||product_lines.contains(&e.line){return None;}
+        if e.kind!="quantity"||product_lines.contains(&e.line)||structure_unconfirmed{return None;}
         let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
             (events[a].paragraph==e.paragraph).then_some(i)))
             .map(|i|(i,"unambiguous_named_product_block"));
@@ -2625,7 +2653,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             "observed_quantity_direction",resolved_cycle_owners[i],&geometry,shared_features.as_ref(),&mut None,profile)
     }).collect::<Vec<_>>();
     let mut product_owners=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
-        if hit.common{return None;}
+        if hit.common||structure_unconfirmed{return None;}
         product_owner_index(&anchors,&events,events[hit.evidence].start,
             document_leading,*local_owner,direction_evidence,resolved_cycle_owners[hit.evidence],
             &geometry,shared_features.as_ref(),&mut trace,profile)
@@ -2657,7 +2685,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     if named_composition&&common_order&&anchors.len()==1{supported[0]=true;}
     let has_order_relation=supported.iter().any(|&v|v)||
         common_order&&explicit.iter().any(|&v|v);
-    let manual_document=named_composition&&!has_order_relation;
+    // Incomplete discovery cannot certify the absence of relationships.
+    // Preserve an independently explicit name without projecting any
+    // unvalidated fields. On a complete document, a bare label is not
+    // sufficient to establish an order that has no supporting relations.
+    let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
+    let manual_document=structure_unconfirmed||
+        named_composition&&!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
         let selected=!manual_document&&(!named_composition||supported[i]||explicit[i]);
