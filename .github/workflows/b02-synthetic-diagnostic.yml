@@ -1,0 +1,34 @@
+name: B02 isolated composition diagnostics
+on:
+  push:
+    branches: [diagnostic-b02-d4a1171]
+    paths:
+      - .github/workflows/b02-synthetic-diagnostic.yml
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/rust-migration/recognition -> target
+      - name: Run two existing synthetic fixtures with unchanged assertions
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          for test in delivery_owner_compares_nonadjacent_and_edge_candidates same_paragraph_independent_address_can_choose_following_recipient; do
+            result=0
+            cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib "recognition::tests::$test" -- --exact --nocapture > /tmp/b02-synthetic.log 2>&1 || result=$?
+            echo "SYNTHETIC_TEST $test"
+            grep -E '^(B02_SYNTHETIC_RESULT |thread .*panicked|assertion .*failed|  left:| right:|test result:|error\[)' /tmp/b02-synthetic.log || true
+            grep -E '^test result:.*1 (passed|failed)' /tmp/b02-synthetic.log || { echo "Targeted test execution not confirmed"; exit 1; }
+            if [ "$result" -ne 0 ]; then failed=1; fi
+          done
+          exit "$failed"
