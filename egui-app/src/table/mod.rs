@@ -486,10 +486,12 @@ fn viewport_scroll(ui:&Ui,viewport:Viewport,id:impl std::hash::Hash)->egui::Scro
     // A caller's requested rail is only a layout/trace hint, not an override
     // of the native track (especially when both axes are active).
     let _=viewport.rail;
-    // The requested row viewport owns its height, including one-row reports
-    // and short split-window slots; egui's default 64pt minimum must not expand it.
+    // Keep one shared compact row even in nested scroll layouts, where
+    // egui may report no remaining height. The native 64pt default would
+    // unnecessarily expand a single-row report; zero would collapse it.
     scroll.id_salt(id).max_height(viewport.height)
-        .min_scrolled_height(0.0).auto_shrink([false,false])
+        .min_scrolled_height(theme::MANAGEMENT_COMPACT_ROW_HEIGHT)
+        .auto_shrink([false,false])
 }
 pub(crate) fn fixed_rows<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
