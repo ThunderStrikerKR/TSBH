@@ -217,12 +217,21 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn between(&self,from:usize,to:usize)->Relation{relation(self.geometry,from,to)}
     // Evidence of a shared repeated cycle, not merely a shared document.
     // Unknown offsets or non-repeating sections provide no repeat vote.
-    pub(super) fn same_repeat_cycle(&self,a:usize,b:usize)->Option<bool>{
+    pub(super) fn repeat_relation(&self,a:usize,b:usize)->Option<(usize,usize,usize)>{
         let index=|at:usize|self.structural.partition_point(|t|t.span.start<=at)
             .checked_sub(1).filter(|&i|at<self.structural[i].span.end);
         let (a,b)=(index(a)?,index(b)?);
-        let r=self.repeats.iter().find(|r|r.start<=a&&a<r.end&&r.start<=b&&b<r.end)?;
-        Some((a-r.start)/r.period==(b-r.start)/r.period)
+        let (id,r)=self.repeats.iter().enumerate().find(|(_,r)|
+            r.start<=a&&a<r.end&&r.start<=b&&b<r.end)?;
+        Some((id,(a-r.start)/r.period,(b-r.start)/r.period))
+    }
+    pub(super) fn same_repeat_cycle(&self,a:usize,b:usize)->Option<bool>{
+        self.repeat_relation(a,b).map(|(_,a,b)|a==b)
+    }
+    // Identify the actual observed cycle rather than treating all
+    // positive repeat flags as the same fact across overlapping repeats.
+    pub(super) fn shared_cycle_identity(&self,a:usize,b:usize)->Option<(usize,usize)>{
+        self.repeat_relation(a,b).and_then(|(id,a,b)|(a==b).then_some((id,a)))
     }
     // Infer written order from the existing structural cycles and
     // single-name paragraphs, before any individual ownership decision.

@@ -1520,11 +1520,48 @@ fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
 // Use the same structural relation features for direct ownership and
 // independent address/contact corroboration. These are evidence scores,
 // not probabilities or eligibility boundaries.
-fn delivery_relation_score(profile:weights::Profile,r:&features::Relation,same_cycle:bool)->i64{
-    profile.distance*weights::proximity(profile.decay,
-        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize)
-        +weights::SCALE*(1+profile.paragraph)*i64::from(r.same_paragraph)
-        +weights::SCALE*(1+profile.repetition)*i64::from(same_cycle)
+#[derive(Clone,Copy,Default)]
+struct DeliveryRelationEvidence{
+    distance:i64,
+    paragraph:bool,
+    cycle:Option<(usize,usize)>,
+}
+impl DeliveryRelationEvidence{
+    fn score(self,profile:weights::Profile)->i64{
+        self.distance+weights::SCALE*(1+profile.paragraph)*i64::from(self.paragraph)
+            +weights::SCALE*(1+profile.repetition)*i64::from(self.cycle.is_some())
+    }
+    fn without_shared_structure(self,direct:Self)->Self{
+        // If both relations assert the same paragraph, their common
+        // endpoint identifies that paragraph. Repeat identity must also
+        // match: overlapping but distinct repeat observations are not
+        // interchangeable.
+        Self{distance:self.distance,paragraph:self.paragraph&&!direct.paragraph,
+            cycle:self.cycle.filter(|cycle|Some(*cycle)!=direct.cycle)}
+    }
+}
+fn delivery_relation_evidence(profile:weights::Profile,r:&features::Relation,
+    cycle:Option<(usize,usize)>)->DeliveryRelationEvidence{
+    DeliveryRelationEvidence{distance:profile.distance*weights::proximity(profile.decay,
+        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize),
+        paragraph:r.same_paragraph,cycle}
+}
+#[derive(Clone,Copy)]
+enum AddressAffinity{
+    Explicit,
+    Excluded,
+    Observed(DeliveryRelationEvidence),
+}
+fn address_chain_support(profile:weights::Profile,direct:DeliveryRelationEvidence,
+    local:DeliveryRelationEvidence,affinity:AddressAffinity)->i64{
+    let local=local.without_shared_structure(direct).score(profile);
+    match affinity{
+        // Explicit source ownership remains independently established.
+        // It is not another paragraph or repeat observation.
+        AddressAffinity::Explicit=>local,
+        AddressAffinity::Excluded=>0,
+        AddressAffinity::Observed(link)=>local.min(link.without_shared_structure(direct).score(profile)),
+    }
 }
 // Index existing evidence once per document. Positional context is a
 // soft feature; an explicit source link is the only ownership constraint.
@@ -1532,7 +1569,7 @@ fn delivery_relation_score(profile:weights::Profile,r:&features::Relation,same_c
 struct DeliveryOwnerIndex{
     explicit:Vec<Option<usize>>,
     local:Vec<Vec<usize>>,
-    addresses:Vec<(usize,Vec<i64>)>,
+    addresses:Vec<(usize,Vec<AddressAffinity>)>,
     contact_order:(bool,Option<bool>),
     address_order:(bool,Option<bool>),
 }
@@ -1562,13 +1599,9 @@ impl DeliveryOwnerIndex{
         }
         let affinity_score=|a:usize,b:usize|{
             let r=shared.map_or_else(||features::relation(geometry,a,b),|f|f.between(a,b));
-            delivery_relation_score(profile,&r,
-                shared.and_then(|f|f.same_repeat_cycle(a,b))==Some(true))
+            delivery_relation_evidence(profile,&r,
+                shared.and_then(|f|f.shared_cycle_identity(a,b)))
         };
-        // An explicit address link does not limit corroboration to a
-        // distance-only ceiling. It permits the contact/address evidence
-        // to pass through up to the existing relation score upper bound.
-        let explicit_strength=weights::SCALE*(profile.distance+1+profile.paragraph+1+profile.repetition);
         // Keep each address's affinity to every anchor. An uncertain
         // address must not first be assigned to an adjacent winner.
         // Explicit source links constrain only that address's affinity.
@@ -1577,9 +1610,9 @@ impl DeliveryOwnerIndex{
             .map(|(index,address)|{
                 let affinity=anchors.iter().enumerate().map(|(i,&a)|
                     match explicit[index]{
-                        Some(owner) if owner==i=>explicit_strength,
-                        Some(_)=>0,
-                        None=>affinity_score(events[a].start,address.start),
+                        Some(owner) if owner==i=>AddressAffinity::Explicit,
+                        Some(_)=>AddressAffinity::Excluded,
+                        None=>AddressAffinity::Observed(affinity_score(events[a].start,address.start)),
                     }).collect::<Vec<_>>();
                 (index,affinity)
             }).collect();
@@ -1628,17 +1661,25 @@ fn evaluate_recipient_owner(
     let same_field=|e:&Evidence|if contact{matches!(e.kind,"phone"|"mobile")}
         else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"};
     let boundary=anchors.partition_point(|&i|events[i].start<candidate.start);
+    // Compute direct evidence once; reuse it for the indirect chain
+    // and the final score, rather than counting a shared structural fact
+    // twice through an address.
+    let direct=anchors.iter().map(|&a|{
+        let anchor=&events[a];
+        delivery_relation_evidence(profile,&relation(anchor,candidate),
+            shared.and_then(|f|f.shared_cycle_identity(anchor.start,candidate.start)))
+    }).collect::<Vec<_>>();
     let mut address_votes=vec![0;anchors.len()];
     if contact{
         for (address,affinity) in &index.addresses{
             let address_event=&events[*address];
-            let local=delivery_relation_score(profile,&relation(candidate,address_event),
-                shared.and_then(|f|f.same_repeat_cycle(candidate.start,address_event.start))==Some(true));
-            // A relation chain can contribute no more than its weaker
-            // link. Each candidate retains its strongest such evidence,
-            // without a winner-take-all vote or duplicate summation.
-            for (vote,&strength) in address_votes.iter_mut().zip(affinity){
-                *vote=(*vote).max(local.min(strength));
+            let local=delivery_relation_evidence(profile,&relation(candidate,address_event),
+                shared.and_then(|f|f.shared_cycle_identity(candidate.start,address_event.start)));
+            // The strongest independent address chain can corroborate
+            // ownership. Remove only structure already counted directly,
+            // before applying the existing weaker-link bound.
+            for ((vote,&link),&direct_evidence) in address_votes.iter_mut().zip(affinity).zip(&direct){
+                *vote=(*vote).max(address_chain_support(profile,direct_evidence,local,link));
             }
         }
     }
@@ -1672,13 +1713,9 @@ fn evaluate_recipient_owner(
         let before=events[a].start<candidate.start;
         unit*(1+profile.repetition)*i64::from(observed_order==Some(before))
     }).collect::<Vec<_>>();
-    let scores=anchors.iter().enumerate().map(|(i,&a)|{
-        let anchor=&events[a];
-        let r=relation(anchor,candidate);
-        let cycle=shared.and_then(|f|f.same_repeat_cycle(candidate.start,anchor.start))==Some(true);
-        delivery_relation_score(profile,&r,cycle)+context[i].3+address_votes[i]
-            +pattern_support[i]
-    }).collect::<Vec<_>>();
+    let scores=direct.iter().enumerate().map(|(i,&evidence)|
+        evidence.score(profile)+context[i].3+address_votes[i]+pattern_support[i]
+    ).collect::<Vec<_>>();
     let best=scores.iter().copied().max();
     let recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
         (Some(s)==best).then_some(i)));
@@ -3955,6 +3992,24 @@ mod tests {
         let entries=trace.unwrap();
         assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
         assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
+    }
+    #[test]
+    fn address_chain_does_not_recount_direct_paragraph_or_repeat_cycle(){
+        let p=weights::BASELINE;
+        let direct=DeliveryRelationEvidence{distance:600,paragraph:true,cycle:Some((0,1))};
+        let local=DeliveryRelationEvidence{distance:800,paragraph:true,cycle:Some((0,1))};
+        let link=DeliveryRelationEvidence{distance:700,paragraph:true,cycle:Some((0,1))};
+        assert_eq!(direct.score(p),2600);
+        assert_eq!(address_chain_support(p,direct,local,AddressAffinity::Observed(link)),700);
+        assert_eq!(address_chain_support(p,direct,local,AddressAffinity::Explicit),800);
+        assert_eq!(address_chain_support(p,direct,local,AddressAffinity::Excluded),0);
+        // No duplicated structure: the existing weaker-link bound stays.
+        let independent=DeliveryRelationEvidence{distance:600,paragraph:false,cycle:None};
+        assert_eq!(address_chain_support(p,independent,local,AddressAffinity::Observed(link)),2700);
+        assert_eq!(address_chain_support(p,independent,local,AddressAffinity::Explicit),2800);
+        // A different observed repeat is not the same structural fact.
+        let another=DeliveryRelationEvidence{cycle:Some((1,1)),..local};
+        assert_eq!(address_chain_support(p,direct,another,AddressAffinity::Explicit),1800);
     }
     #[test]
     fn nonadjacent_verified_address_can_outscore_nearest_contact_anchor(){
