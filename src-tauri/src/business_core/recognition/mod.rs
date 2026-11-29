@@ -184,7 +184,13 @@ fn utf16(raw: &str, byte_index: usize) -> usize {
 /// internal Rust recognition diagnostics into the UI evidence list.
 const MANUAL_DOCUMENT_REASON:&str="발주서 구성 근거 부족; 확인 필요; 수동 분류";
 fn ts_evidence_reason(geometry:&SourceGeometry<'_>,e:&Evidence)->String {
-    if e.reason==MANUAL_DOCUMENT_REASON{return e.reason.to_owned();}
+    // Confirmation decisions must survive the legacy extraction-label
+    // projection. In particular an unassigned product is not just a
+    // recognized model: its unresolved relationship is review evidence.
+    if e.reason==MANUAL_DOCUMENT_REASON||
+        (e.recipient.is_none()&&e.reason.contains("확인 필요")){
+        return e.reason.to_owned();
+    }
     let line=geometry.evidence_line(e).trim();
     let base=match (e.kind,e.reason) {
         ("product",_)=>"상품 코드 / 별칭 / 옵션 인식 결과; 귀속은 별도 판정",
@@ -1489,16 +1495,16 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
     };
     // Competing unresolved facts must not be silently explained away.
     if deferred.iter().any(|e|role(e)!=0||e.kind=="name"){return anchors;}
-    // Preserve names involved in repeated record layouts, including
-    // layouts spanning blank lines. Existing shared features supply
-    // this protection; no alternate candidate combinations are searched.
-    let structural=shared.structural_order().collect::<Vec<_>>();
-    let name_role=features::learning_role("name");
-    let has_repeat=shared.repeats.iter().any(|r|{
-        let mask=structural[r.start..r.start+r.period].iter().fold(0,|mask,&roles|mask|roles);
-        mask&name_role!=0&&mask&!name_role!=0
-    });
-    if has_repeat{return anchors;}
+    // A repeat supports a particular name through its own observed
+    // cycle, not every name somewhere in a repeating document. Reuse
+    // the existing common repeat identity and actual type candidates.
+    let supported_cycles=events.iter().filter(|e|role(e)!=0)
+        .filter_map(|e|shared.shared_cycle_identity(e.start,e.start))
+        .collect::<HashSet<_>>();
+    let repeated_names=anchors.iter().copied().filter(|&i|
+        shared.shared_cycle_identity(events[i].start,events[i].start)
+            .is_some_and(|cycle|supported_cycles.contains(&cycle)))
+        .collect::<HashSet<_>>();
     let mut blocks=HashMap::<usize,(usize,u8)>::new();
     for &i in &anchors{blocks.entry(events[i].paragraph).or_default().0+=1;}
     for e in events.iter(){
@@ -1509,8 +1515,10 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
     // address/contact/product combination for each recipient. If a field
     // is outside a uniquely named block or the evidence is otherwise
     // insufficient, leave the existing candidates available for ownership.
+    // A uniquely named block can be supported by any independent
+    // delivery/item field. Do not demand two different field families.
     let corroborated_blocks=blocks.values().filter(|&&(names,fields)|
-        names==1&&fields.count_ones()>=2).count();
+        names==1&&fields!=0).count();
     // A detached product-only block does not itself make a bare name
     // a second shipping record when only one named block is supported.
     // All shipping fields must still have an independently named block.
@@ -1522,10 +1530,11 @@ fn select_recipient_anchors(events:&mut [Evidence],deferred:&[Evidence],
         let e=&mut events[i];
         let (names,fields)=blocks[&e.paragraph];
         let explicit=e.reason=="명시적 수취인 이름";
-        let keep=explicit||names!=1||fields!=0;
+        let keep=explicit||repeated_names.contains(&i)||names!=1||fields!=0;
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
-                "explicit":explicit,"localFieldFamilies":fields,"selected":keep,
+                "explicit":explicit,"localFieldFamilies":fields,
+                "repeatedRelationship":repeated_names.contains(&i),"selected":keep,
                 "reason":if keep{"retained_candidate"}else{"isolated_name_with_corroborated_alternative"}}));
         }
         if !keep{e.reason="수취인 여부 미확정; 확인 필요";}
