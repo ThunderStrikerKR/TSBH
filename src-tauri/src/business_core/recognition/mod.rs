@@ -381,6 +381,17 @@ fn address_begin(line: &str) -> Option<usize> {
     }
     address_pattern().find(line).map(|m| m.start())
 }
+// Reuse the postal boundary already recognized by address ownership.
+// Preserve the marker's source range (including brackets, if present).
+fn address_postcode_span(line:&str,address:Option<usize>)->Option<(usize,usize)>{
+    let prefix=&line[..address?];
+    let code=postcode::before_address(prefix)?;
+    let start=prefix.rfind(code)?;
+    let end=start+code.len();
+    let wrapped=matches!((prefix[..start].chars().next_back(),
+        prefix[end..].chars().next()),(Some('['),Some(']'))|(Some('('),Some(')')));
+    Some((start-usize::from(wrapped),end+usize::from(wrapped)))
+}
 fn address_pattern()->&'static Regex{
     static PATTERN:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     PATTERN.get_or_init(||Regex::new(concat!(
@@ -673,7 +684,8 @@ struct FieldTypeSelection{
     unresolved:Vec<FieldTypeCandidate>,
 }
 fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
-    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->FieldTypeSelection{
+    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>,
+    postal_span:Option<(usize,usize)>)->FieldTypeSelection{
     let mut candidates=Vec::<FieldTypeCandidate>::new();
     let mut incomplete=Vec::<FieldTypeCandidate>::new();
     let profile=search.profile;
@@ -682,8 +694,30 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
         FieldTypeCandidate{kind,span,priority,structural,
             score:profile.name(priority,line[span.0..span.1].chars().count(),line_length)}
     };
+    let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
+    if let Some((a,b))=postal_span{
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"postcode","startByte":base+a,"endByte":base+b,
+                "decisionFamily":"informationType","eligible":true,"selected":true,
+                "constraint":"address_postcode_boundary","weightProfile":profile.id}));
+        }
+    }
     for proposal in proposals{
         let span=proposal.span;
+        // The independently identified postal marker belongs to the
+        // address, not to an extra name or item. Explicit name boundaries
+        // remain protected; disjoint name hypotheses compete as before.
+        if proposal.requirement!=NameRequirement::Structural&&
+            postal_span.is_some_and(|(a,b)|a<=span.0&&span.1<=b){
+            if let Some(log)=trace.as_mut(){
+                for kind in ["name","product"]{
+                    log.push(json!({"kind":kind,"startByte":base+span.0,"endByte":base+span.1,
+                        "decisionFamily":"informationType","eligible":false,"selected":false,
+                        "constraint":"address_postcode_boundary","weightProfile":profile.id}));
+                }
+            }
+            continue;
+        }
         match proposal.requirement{
             NameRequirement::Structural=>candidates.push(offer("name",span,3,true)),
             NameRequirement::ProductPrefix(_)=>{
@@ -708,24 +742,18 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
                 }
                 let decision=search.decision(probe);
                 if search.signal(probe,&decision){
-                    // A complete written product identity or a semantic
-                    // identity independently validated by the existing
-                    // catalog evaluator is stronger type evidence than
-                    // a lexical name hint. A category or substring
-                    // alone is not a verified field interpretation.
-                    let complete_identity=search.probes.get(probe).is_some_and(|p|{
+                    // A full independently discovered model/alias is
+                    // stronger type evidence than a lexical name hint.
+                    // A category or substring alone is not a verified
+                    // field boundary. Compare it as a competing hint.
+                    let exact=search.probes.get(probe).is_some_and(|p|{
                         let mut found=false;
                         model::visit_occurrences(&p.hypotheses,|kind,_,_,(a,b)|{
                             if matches!(kind,"registered"|"alias")&&a==0&&b==probe.len(){found=true;}
                         });
                         found
                     });
-                    let validated_semantic=decision["match"]["kind"]=="SEMANTIC_NAME"
-                        &&decision["productId"].as_str().is_some()
-                        &&decision["evidence"]["start"].as_u64().zip(decision["evidence"]["end"].as_u64())
-                            .is_some_and(|(a,b)|a<b&&b<=probe.len() as u64);
-                    candidates.push(offer("product",span,
-                        if complete_identity||validated_semantic{2}else{1},false));
+                    candidates.push(offer("product",span,if exact{2}else{1},false));
                 }
             }
         }
@@ -770,7 +798,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
 #[cfg(test)]
 fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    evaluate_field_types(line,proposals,search,trace).name
+    evaluate_field_types(line,proposals,search,trace,None).name
 }
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
@@ -952,6 +980,7 @@ struct LineCandidates<'a>{
     address_detail:bool,
     ignored:bool,
     labelled_postcode:bool,
+    postal_span:Option<(usize,usize)>,
     product_slices:HashMap<Option<(usize,usize)>,ProductSlice<'a>>,
     model_before_address:bool,
 }
@@ -1022,6 +1051,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             if row.dispatch{add("dispatch",(begin,begin+trim.len()));}
             if row.address_detail{add("address_detail",(begin,begin+trim.len()));}
             if row.labelled_postcode{add("postcode",(begin,begin+trim.len()));}
+            if let Some(span)=row.postal_span{add("postcode",span); }
             for slice in row.product_slices.values(){
                 for q in slice.quantities.iter().chain(&slice.explicit_quantities)
                     .chain(slice.table_quantities.iter().map(|t|&t.quantity)){
@@ -1409,9 +1439,10 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             &&contact_spans.is_empty()&&!weak_recipient_hint(text)&&detail.is_match(text);
         let ignored=is_money_or_header(text);
         let labelled_postcode=postcode::labelled_line(text).is_some();
+        let postal_span=address_postcode_span(line.text,address);
         LineCandidates{line,raw_address,address,explicit_name,label_only,near_delivery:false,
             after_label:false,zone,explicit_zone,common_hint,names:vec![],contact_spans,contacts,quantities,
-            address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,
+            address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false}
     }).collect::<Vec<_>>();
     let contexts=physical_line_contexts(geometry,&rows);
@@ -1440,15 +1471,18 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             if let Some(probe)=proposal.probe(text){search.prepare(probe);}
         }
         let mut slices=HashMap::new();
+        // Exclude the address-associated postal marker from the item
+        // projection, while retaining the full-record catalog hypotheses.
+        let product_end=row.postal_span.map(|(a,_)|a).or(row.address);
         let mut boundaries=vec![None];
         boundaries.extend(names.iter().map(|p|Some(p.span)));
         for boundary in boundaries{
             if slices.contains_key(&boundary){continue;}
-            if let Some(slice)=product_slice(line,row.address,boundary,phone,search){
+            if let Some(slice)=product_slice(line,product_end,boundary,phone,search){
                 slices.insert(boundary,slice);
             }
         }
-        if let Some(begin)=row.address{
+        if let Some(begin)=product_end{
             let prefix=&line.text[..begin];
             let known=search.product_prefix_evidence(prefix);
             let has_quantity=!search.quantities(prefix).is_empty();
@@ -2475,7 +2509,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let field_selection=if row.explicit_zone==Some(SourceZone::Common){FieldTypeSelection::default()}
             else if document.incomplete&&explicit_name.is_some(){
                 FieldTypeSelection{name:explicit_name,unresolved:Vec::new()}
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace)};
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,row.postal_span)};
         let name_span=field_selection.name;
         for candidate in &field_selection.unresolved{
             let (a,b)=candidate.span;
