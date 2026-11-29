@@ -241,8 +241,13 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             Some(name<at)
         });
         if let Some(first)=compatible.next(){
-            if compatible.all(|order|order==first){return (initial,Some(first));}
+            // The document-wide compatible layouts are already competing
+            // explanations of the written order. A disagreement is not
+            // missing evidence: do not replace it with a local direction.
+            return (initial,compatible.all(|order|order==first).then_some(first));
         }
+        // No compatible layout supplies this role. Existing local and
+        // exact-repeat observations may still supply independent evidence.
         let mut observed=None;
         let mut conflict=false;
         let mut observe=|tokens:&[Token]|{
@@ -607,6 +612,29 @@ mod tests{
         let mut raw=token_sequence(&[CONTACT,CONTACT]);
         raw[1].paragraph=1;
         assert_eq!(group_delivery_roles(&raw,&[]).len(),2);
+    }
+    #[test]
+    fn conflicting_document_layouts_are_not_replaced_by_local_order(){
+        let raw="N\n\nA T N";
+        let geometry=SourceGeometry::new(raw);
+        let mut cursor=0;
+        let occurrences=[("N","name"),("A","address"),("T","mobile"),("N","name")]
+            .into_iter().map(|(text,kind)|{
+                let start=cursor+raw[cursor..].find(text).unwrap();
+                let end=start+text.len();cursor=end;
+                DocumentOccurrence{span:DocumentSpan{start,end},kind,product:None,alias:None}
+            }).collect();
+        let document=DocumentCandidates{rows:vec![],partitions:vec![],occurrences,incomplete:false};
+        let features=DocumentFeatures::build(&geometry,&document).unwrap();
+        let orders=features.delivery_patterns.iter().filter_map(|layout|{
+            let n=layout.iter().position(|&r|r==NAME)?;
+            let t=layout.iter().position(|&r|r==CONTACT)?;
+            Some(n<t)
+        }).collect::<Vec<_>>();
+        assert!(orders.contains(&true)&&orders.contains(&false));
+        assert_eq!(observed_delivery_order(&features.structural[1..],CONTACT),Some(false));
+        assert_eq!(features.delivery_order("mobile",1),(true,None));
+        assert_eq!(features.delivery_order("mobile",0),(false,None));
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
