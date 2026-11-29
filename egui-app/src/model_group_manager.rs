@@ -250,13 +250,12 @@ impl ModelGroupManager {
                                 .map(|p|text(p,"name")).unwrap_or(if text(g,"representativeColor").is_empty()
                                     &&text(g,"representativeProductId").is_empty(){"미지정"}else{"재지정 필요"});
                             let registered_count=registered_member_count(g,&products);
-                            let needs_cleanup=registered_count!=items(&g["productIds"]).len();
                             crate::table::registry_cell(row,cells[0],text(g,"name"),Role::Text,false,(id,0));
                             crate::table::registry_cell(row,cells[1],rep,Role::ProductName,false,(id,1));
                             crate::table::registry_cell(row,cells[2],&registered_count.to_string(),Role::Quantity,true,(id,2));
                             #[cfg(test)]
                             crate::ui_test_support::record("catalog data row",rect);
-                            crate::table::registry_cell(row,cells[3],if needs_cleanup{"연결 정리 필요"}else{""},Role::Text,false,(id,3));
+                            crate::table::registry_cell(row,cells[3],"",Role::Text,false,(id,3));
                             if response.clicked()&&!busy&&!self.editor_open{self.request_exit(Exit::Select(id.clone()));}
                         });
                     if visible.is_empty(){
