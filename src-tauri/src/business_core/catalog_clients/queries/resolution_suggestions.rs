@@ -31,7 +31,7 @@ fn product_codes(product:&Value)->Vec<String>{
     }).map(compact_code)
         .filter(|s|s.len()>=2&&s.len()<=32&&seen.insert(s.clone())).collect()
 }
-fn input_codes(raw:&str)->Vec<String>{
+pub(super) fn input_codes(raw:&str)->Vec<String>{
     let trimmed=Regex::new(r"(?i)\s+\d+\s*(?:ea|pcs|개|대|세트)\s*$")
         .expect("quantity suffix").replace(raw,"");
     let re=Regex::new(r"(?i)[A-Z0-9]+(?:-[A-Z0-9]+)*")
@@ -109,7 +109,7 @@ const CUES:&[(&[&str],&[&str])]=&[
     (&["마운트","브라켓","브래킷"],&["마운트","브라켓","브래킷"]),
     (&["클립","clip"],&["클립","clip"]),
 ];
-fn cue_set(raw:&str)->HashSet<usize> {
+pub(super) fn cue_set(raw:&str)->HashSet<usize> {
     let plain=no_space(raw);
     CUES.iter().enumerate().filter_map(|(i,(source,_))|
         source.iter().any(|term|plain.contains(&no_space(term))).then_some(i))

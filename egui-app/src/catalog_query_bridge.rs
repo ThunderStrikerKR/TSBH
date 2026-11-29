@@ -66,6 +66,10 @@ pub fn search_products(payload:&Value)->Result<Value,String>{
 
 /// Use React ProductManager's exact Rust query, not a second egui filter.
 /// The IDs are joined back to catalog rows for display only.
+pub fn review_product_recommendations(payload:&Value)->Result<Value,String>{
+    native_queries::execute("review_product_recommendations",payload)
+}
+
 pub fn management_products(payload:&Value)->Result<Value,String>{
     native_queries::execute("management_products",payload)
 }

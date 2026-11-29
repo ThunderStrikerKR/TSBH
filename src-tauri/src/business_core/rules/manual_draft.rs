@@ -134,6 +134,11 @@ fn set_item(payload:&Value,value:&str)->Result<Value,String>{
             "model":model,"cell":cell,"value":value}));
     }else if let Some(product)=payload.get("product").filter(|v|!v.is_null()){
         let state=req(payload,"state")?;
+        if payload["recommendedProduct"]==true &&
+            !rows(field(state,"products")).iter().any(|current|
+                current==product && super::catalog_membership::recommendable_product(current)){
+            return Err("판매중인 상품만 추천할 수 있습니다.".into());
+        }
         let client=rows(field(state,"clients")).iter().find(|c|
             str_field(c,"id")==str_field(req(payload,"order").unwrap_or(&Value::Null),"clientId"))
             .cloned().unwrap_or_else(||json!({"id":"","tier":"wholesale",

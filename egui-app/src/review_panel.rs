@@ -68,6 +68,7 @@ pub enum Action {
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
+    ChooseRecommendedProduct{recipient_id:String,item_id:String,product_id:String,variant_id:String},
     OpenFreightRate(Value),
     Candidate{recipient_id:String,field:String,value:String},
     ApproveOne{recipient_id:String,item_id:String},
@@ -190,6 +191,7 @@ impl ReviewPanel {
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
+                    attach_product_recommendations(gateway.as_ref(),&order,&mut issues);
                     let message=if render_message{(||->Result<String,String>{
                         let settings=gateway.load_settings()?;
                         let settings=settings.get("settings").filter(|v|v.is_object())
@@ -458,6 +460,44 @@ fn model_navigation(issue:&Value)->Action{
         item_id:issue.get("itemId").and_then(Value::as_str).map(str::to_owned),
         link_key:issue.get("linkKey").and_then(Value::as_str).map(str::to_owned)}
 }
+fn recommendation_issue(issue:&Value)->bool{
+    text(issue,"severity")!="INFO" &&
+    matches!(text(issue,"kind"),"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT") &&
+    !text(issue,"recipientId").is_empty() && !text(issue,"itemId").is_empty()
+}
+// Called only on the existing source-bound background review refresh.
+// A full operational read supplies order history; isolated preview has no
+// operating sales ledger. A failed operational read is not a seed fallback.
+fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value]){
+    if !issues.iter().any(recommendation_issue){return;}
+    let state=if gateway.isolated_client_identity_link(){gateway.load_catalog()}
+        else{gateway.load_business_state()};
+    let state=match state{
+        Ok(state)=>state,
+        Err(_)=>{
+            for issue in issues.iter_mut().filter(|issue|recommendation_issue(issue)){
+                issue["productRecommendationUnavailable"]=json!(true);
+            }
+            return;
+        }
+    };
+    for issue in issues.iter_mut().filter(|issue|recommendation_issue(issue)){
+        let rid=text(issue,"recipientId");
+        let iid=text(issue,"itemId");
+        let Some(item)=order["recipients"].as_array().into_iter().flatten()
+            .find(|row|text(row,"id")==rid).and_then(|row|row["items"].as_array())
+            .into_iter().flatten().find(|item|text(item,"id")==iid)else{continue;};
+        let raw=text(item,"raw");
+        if raw.trim().is_empty(){continue;}
+        match gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
+            "state":&state,"kind":text(issue,"kind"),"text":raw,
+            "clientId":text(order,"clientId"),"candidateIds":item["match"]["productIds"]
+        })){
+            Ok(value) if value.is_array()=>issue["productRecommendations"]=value,
+            _=>issue["productRecommendationUnavailable"]=json!(true),
+        }
+    }
+}
 fn issue_card(
     ui:&mut Ui,issue:&Value,analysis:&ReceptionAnalysis,
     enabled:bool,selected:&mut Option<Action>,
@@ -528,12 +568,32 @@ fn issue_card(
             let recipient=analysis.recognition.get("recipients")
                 .and_then(Value::as_array)
                 .and_then(|rows|rows.iter().find(|row|text(row,"id")==rid));
+            if issue["productRecommendationUnavailable"]==true{
+                cell.add(egui::Label::new(typography::review_detail("추천 상품을 조회할 수 없습니다.",tone)).wrap());
+            }
             // Keep all actions in one wrapping row, regardless of issue tone.
             cell.horizontal_wrapped(|buttons|{
                 if model_action && crate::button::review_action(
                     buttons,PRODUCT_ACTION,ButtonRole::Standard,enabled
                 ).clicked(){
                     *selected=Some(model_navigation(issue));
+                }
+                if recommendation_issue(issue){
+                    for candidate in issue["productRecommendations"].as_array().into_iter().flatten(){
+                        let pid=text(candidate,"productId");
+                        let vid=text(candidate,"variantId");
+                        let name=text(candidate,"name");
+                        let color=text(candidate,"color");
+                        if pid.is_empty()||vid.is_empty()||name.is_empty(){continue;}
+                        let label=if color.is_empty(){format!("추천: {name}")}
+                            else{format!("추천: {name} ({color})")};
+                        if crate::button::review_action(buttons,&label,ButtonRole::Quiet,enabled).clicked(){
+                            *selected=Some(Action::ChooseRecommendedProduct{
+                                recipient_id:rid.to_owned(),item_id:iid.unwrap_or("").to_owned(),
+                                product_id:pid.to_owned(),variant_id:vid.to_owned()
+                            });
+                        }
+                    }
                 }
                 if kind=="CLIENT_MATCH_CONFLICT" && severity!="INFO"{
                     if let Some(id)=issue.get("selectedClientId").and_then(Value::as_str).filter(|id|!id.is_empty()){

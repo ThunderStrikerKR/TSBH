@@ -37,6 +37,7 @@ pub enum ReadOperation {
     ManualClassification,
     SearchProductsWithUrls,
     ManagementProducts,
+    ReviewProductRecommendations,
     PreviewWorkflow,
     PreviewOrder,
     OrderIssuesWithActions,
@@ -64,7 +65,7 @@ impl ReadOperation {
             | Self::ValidateAutomaticTemplates | Self::ValidateProvisionalProductNotices => "rules",
             Self::AutoMatchReceptionClient | Self::ReceptionClientCandidates
             | Self::ClientCandidates | Self::SearchProductsWithUrls
-            | Self::ManagementProducts => "catalog_clients",
+            | Self::ManagementProducts | Self::ReviewProductRecommendations => "catalog_clients",
             Self::NewReception | Self::MergeReceptionAnalysis
             | Self::ChangeOrderClient
             | Self::CalculateReceptionQuote | Self::ManualClassification
@@ -93,6 +94,7 @@ impl ReadOperation {
             Self::ManualClassification => "apply_manual_classification",
             Self::SearchProductsWithUrls => "search_products_with_urls",
             Self::ManagementProducts => "management_products",
+            Self::ReviewProductRecommendations => "review_product_recommendations",
             Self::PreviewWorkflow => "preview_workflow",
             Self::PreviewOrder => "preview_order",
             Self::OrderIssuesWithActions => "order_issues_with_actions",
@@ -995,6 +997,9 @@ impl BandoGateway for LocalGateway {
             }
             ReadOperation::SearchProductsWithUrls => {
                 crate::catalog_query_bridge::search_products(&payload)
+            }
+            ReadOperation::ReviewProductRecommendations => {
+                crate::catalog_query_bridge::review_product_recommendations(&payload)
             }
             ReadOperation::ManagementProducts => {
                 crate::catalog_query_bridge::management_products(&payload)

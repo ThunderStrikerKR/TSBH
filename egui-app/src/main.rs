@@ -3212,6 +3212,13 @@ impl BandoEgui {
                 self.select_client_candidate(&id,ctx);
                 return;
             }
+            review_panel::Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id}=>{
+                self.start_review_inline_action(
+                    InlineTarget{recipient_id,item_id:Some(item_id),field:"product"},
+                    serde_json::json!({"recommendedProductId":product_id,"recommendedVariantId":variant_id}),ctx
+                );
+                return;
+            }
             review_panel::Action::CustomerInquiry{recipient_id,request,cancel}=>{
                 self.start_review_inline_action(InlineTarget{recipient_id,item_id:None,
                     field:if cancel{"cancelCustomerInquiry"}else{"requestCustomerInquiry"}},request,ctx);

@@ -903,6 +903,21 @@ pub fn apply_inline(
             .is_some_and(|value|!value.is_empty()){
             gateway.load_business_state()?
         }else{gateway.load_catalog()?};
+        if let Some(pid)=change.value["recommendedProductId"].as_str(){
+            let vid=change.value["recommendedVariantId"].as_str().unwrap_or("");
+            let product=state["products"].as_array().into_iter().flatten()
+                .find(|p|text(p,"id")==pid).ok_or("추천 상품이 최신 상품 목록에 없습니다.")?;
+            if !bando_data_access::recommendable_product(product) ||
+                product["requiresOption"]==true ||
+                !product["variants"].as_array().is_some_and(|v|
+                    v.len()==1 && text(&v[0],"id")==vid && !vid.is_empty()){
+                return Err("판매중인 독립 상품을 다시 선택하세요.".into());
+            }
+            payload["value"]=json!(text(product,"name"));
+            payload["product"]=product.clone();
+            payload["preserveExistingQuantity"]=json!(true);
+            payload["recommendedProduct"]=json!(true);
+        }
         payload["state"]=state;
         payload["candidateIds"]=json!((0..20).map(|_|unique_id()).collect::<Vec<_>>());
     }

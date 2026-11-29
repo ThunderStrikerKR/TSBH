@@ -230,6 +230,30 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
         field(p,"id")==rep && recommendable_product(p))else{return Value::Null};
     json!({"groupId":group_id,"productId":rep,"productName":field(product,"name")})
 }
+// One native read for the review card. Broad category requests and model
+// resolution remain distinct evidence paths; no automatic product assignment.
+fn review_recommendations(state:&Value,payload:&Value)->Value{
+    let raw=field(payload,"text");
+    let client=field(payload,"clientId");
+    let kind=field(payload,"kind");
+    if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
+        return json!([]);
+    }
+    let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
+        && resolution_suggestions::input_codes(raw).is_empty()
+        && resolution_suggestions::cue_set(raw).len()==1 && family_kind(raw).is_some();
+    let ids=if broad {representative_products(state,raw,client)}
+        else {resolution_suggestions::candidates(state,raw,client)};
+    json!(ids.iter().filter_map(|id|{
+        let p=items(state,"products").iter().find(|p|
+            field(p,"id")==id && recommendable_product(p))?;
+        let variants=items(p,"variants");
+        if variants.len()!=1 || p["requiresOption"]==true ||
+            field(&variants[0],"id").is_empty(){return None;}
+        Some(json!({"productId":id,"variantId":field(&variants[0],"id"),
+            "name":field(p,"name"),"color":field(&variants[0],"color")}))
+    }).collect::<Vec<_>>())
+}
 fn valid_official(link:&str)->Option<(String,String)>{
     let url=Url::parse(link).ok()?;
     let host=url.host_str()?;
@@ -328,6 +352,7 @@ pub(super) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
         "resolution_product_candidates"=>json!(resolution_suggestions::candidates(
             state,field(payload,"text"),field(payload,"clientId"))),
         "suggest_group_representative"=>suggest_group(state,items(payload,"candidateIds")),
+        "review_product_recommendations"=>review_recommendations(state,payload),
         "official_links"=>official_links(payload.get("report").unwrap_or(&Value::Null)),
         _=>return Err(format!("지원하지 않는 조회 업무입니다: {operation}")),
     };
@@ -354,6 +379,21 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn review_recommendations_are_sale_eligible_and_selectable(){
+        let state=json!({"products":[
+            {"id":"selling","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v1","color":"Black"}]},
+            {"id":"out","name":"BD 708 / 보면대","saleStatus":"품절","variants":[{"id":"v2"}]},
+            {"id":"option","name":"BD 707 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"v3"}]}
+        ]});
+        let run=|kind:&str,raw:&str|execute("review_product_recommendations",
+            &json!({"state":state,"kind":kind,"text":raw})).unwrap();
+        assert_eq!(run("MODEL_CHOICE","보면대 3개"),
+            json!([{"productId":"selling","variantId":"v1","name":"BD 709 / 보면대","color":"Black"}]));
+        assert_eq!(run("MODEL","BD 709 보면대 3개")[0]["productId"],"selling");
+        assert_eq!(run("MODEL_CONFIRM","보면대 3개"),json!([]));
+        assert_eq!(run("MODEL_CHOICE","마이크 가방 3개"),json!([]));
+    }
     #[test]
     fn recommendations_only_include_selling_registered_products(){
         let mut state=json!({"products":[
