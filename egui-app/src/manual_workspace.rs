@@ -913,6 +913,29 @@ pub fn apply_inline(
                     v.len()==1 && text(&v[0],"id")==vid && !vid.is_empty()){
                 return Err("판매중인 독립 상품을 다시 선택하세요.".into());
             }
+            if let Some(group)=change.value["representativeGroupId"].as_str(){
+                // Reuse the exact recommendation read against the current
+                // draft and catalog. A changed representative or candidate
+                // relation must not silently become an ordinary selection.
+                let item=model["rows"].as_array().into_iter().flatten()
+                    .find(|row|text(row,"id")==change.recipient_id)
+                    .and_then(|row|row["items"].as_array()).into_iter().flatten()
+                    .find(|item|Some(text(item,"id"))==change.item_id.as_deref())
+                    .ok_or("대표모델 추천 대상 품목을 확인하세요.")?;
+                if text(&item["match"],"kind")!="CATEGORY"{
+                    return Err("대표모델 추천 근거가 변경되었습니다.".into());
+                }
+                let current=gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
+                    "state":&state,"kind":"MODEL_CHOICE","text":text(item,"raw"),
+                    "clientId":text(&order,"clientId"),"candidateIds":item["match"]["productIds"],
+                    "color":text(item,"color")
+                }))?;
+                if !current.as_array().into_iter().flatten().any(|candidate|
+                    text(candidate,"representativeGroupId")==group &&
+                    text(candidate,"productId")==pid && text(candidate,"variantId")==vid){
+                    return Err("대표모델 추천 근거가 변경되었습니다.".into());
+                }
+            }
             payload["value"]=json!(text(product,"name"));
             payload["product"]=product.clone();
             payload["preserveExistingQuantity"]=json!(true);

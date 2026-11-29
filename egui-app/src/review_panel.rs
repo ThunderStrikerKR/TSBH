@@ -68,7 +68,7 @@ pub enum Action {
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
-    ChooseRecommendedProduct{recipient_id:String,item_id:String,product_id:String,variant_id:String},
+    ChooseRecommendedProduct{recipient_id:String,item_id:String,product_id:String,variant_id:String,representative_group_id:Option<String>},
     OpenFreightRate(Value),
     Candidate{recipient_id:String,field:String,value:String},
     ApproveOne{recipient_id:String,item_id:String},
@@ -491,7 +491,8 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
         if raw.trim().is_empty(){continue;}
         match gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
             "state":&state,"kind":text(issue,"kind"),"text":raw,
-            "clientId":text(order,"clientId"),"candidateIds":item["match"]["productIds"]
+            "clientId":text(order,"clientId"),"candidateIds":item["match"]["productIds"],
+            "color":text(item,"color")
         })){
             Ok(value) if value.is_array()=>issue["productRecommendations"]=value,
             _=>issue["productRecommendationUnavailable"]=json!(true),
@@ -585,12 +586,16 @@ fn issue_card(
                         let name=text(candidate,"name");
                         let color=text(candidate,"color");
                         if pid.is_empty()||vid.is_empty()||name.is_empty(){continue;}
-                        let label=if color.is_empty(){format!("추천: {name}")}
-                            else{format!("추천: {name} ({color})")};
+                        let group=candidate["representativeGroupId"].as_str()
+                            .filter(|id|!id.is_empty());
+                        let prefix=if group.is_some(){"대표모델 추천"}else{"추천"};
+                        let label=if color.is_empty(){format!("{prefix}: {name}")}
+                            else{format!("{prefix}: {name} ({color})")};
                         if crate::button::review_action(buttons,&label,ButtonRole::Quiet,enabled).clicked(){
                             *selected=Some(Action::ChooseRecommendedProduct{
                                 recipient_id:rid.to_owned(),item_id:iid.unwrap_or("").to_owned(),
-                                product_id:pid.to_owned(),variant_id:vid.to_owned()
+                                product_id:pid.to_owned(),variant_id:vid.to_owned(),
+                                representative_group_id:group.map(str::to_owned)
                             });
                         }
                     }
@@ -748,10 +753,11 @@ mod tests {
         let _=paint(vec![egui::Event::PointerMoved(pos),pointer(true)]);
         let _=paint(vec![pointer(false)]);
         drop(paint);
-        let Some(Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id})=selected else{
+        let Some(Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id,representative_group_id})=selected else{
             panic!("recommendation button must emit its exact selection");
         };
         assert_eq!((&*recipient_id,&*item_id,&*product_id,&*variant_id),("r","i","p","v"));
+        assert!(representative_group_id.is_none());
         let chosen=state["products"][0].clone();
         let mut payload=json!({"action":"set_manual_product","order":order,
             "model":{"rows":order["recipients"],"blocks":[],"assignments":{}},

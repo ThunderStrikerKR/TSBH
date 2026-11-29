@@ -174,6 +174,7 @@ jobs:
             'freight_manager::rate_toolbar_tests::rate_editor_members_reuse_snapshot_until_publication_and_skip_product_editor',
             'catalog_query_bridge::native_queries::tests::recommendations_only_include_selling_registered_products',
             'catalog_query_bridge::native_queries::tests::review_recommendations_are_sale_eligible_and_selectable',
+            'catalog_query_bridge::native_queries::tests::review_group_representative_uses_designation_not_popularity',
             'catalog_query_bridge::native_queries::sale_order_counts::tests::count_once_per_order_with_recency_and_cancelled_scope',
             'catalog_query_bridge::native_queries::resolution_suggestions::sales_balance_tests::popularity_breaks_evidence_ties_without_overriding_identity'
           )

@@ -251,16 +251,34 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
         let variants=items(p,"variants");
         variants.len()==1 && p["requiresOption"]!=true && !field(&variants[0],"id").is_empty()
     };
-    let ids=if broad {representative_products_filtered(state,raw,client,selectable)}
+    let mut ids=if broad {representative_products_filtered(state,raw,client,selectable)}
         else {resolution_suggestions::candidates_filtered(state,raw,client,selectable)};
+    // A designated representative is a separate, explicit catalog rule,
+    // not a popularity bonus. Never override an explicitly stated color or
+    // a model/category/alias conflict using the group default.
+    let group=if kind=="MODEL_CHOICE" &&
+        matches!(field(payload,"color"),""|"색상 미표기"|"단일") {
+        suggest_group(state,items(payload,"candidateIds"))
+    }else{Value::Null};
+    let representative=field(&group,"productId");
+    if !representative.is_empty() && items(state,"products").iter().any(|p|
+        field(p,"id")==representative && recommendable_product(p) && selectable(p)){
+        ids.retain(|id|id!=representative);
+        ids.insert(0,representative.to_owned());
+        ids.truncate(8);
+    }
     json!(ids.iter().filter_map(|id|{
         let p=items(state,"products").iter().find(|p|
             field(p,"id")==id && recommendable_product(p))?;
         let variants=items(p,"variants");
         if variants.len()!=1 || p["requiresOption"]==true ||
             field(&variants[0],"id").is_empty(){return None;}
-        Some(json!({"productId":id,"variantId":field(&variants[0],"id"),
-            "name":field(p,"name"),"color":field(&variants[0],"color")}))
+        let mut row=json!({"productId":id,"variantId":field(&variants[0],"id"),
+            "name":field(p,"name"),"color":field(&variants[0],"color")});
+        if id==representative{
+            row["representativeGroupId"]=group["groupId"].clone();
+        }
+        Some(row)
     }).collect::<Vec<_>>())
 }
 fn valid_official(link:&str)->Option<(String,String)>{
@@ -388,6 +406,33 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn review_group_representative_uses_designation_not_popularity(){
+        let mut state=json!({"products":[
+            {"id":"a","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v1","color":"Black"}]},
+            {"id":"b","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v2","color":"White"}]},
+            {"id":"c","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v3","color":"Brown"}]}
+        ],"settings":{"colorGuidanceGroups":{"g":{"productIds":["a","b"],"representativeProductId":"b"}}}});
+        let run=|state:&Value,kind:&str,color:&str,candidates:Value|execute("review_product_recommendations",
+            &json!({"state":state,"kind":kind,"text":"BD 709 보면대 3개","color":color,"candidateIds":candidates})).unwrap();
+        let result=run(&state,"MODEL_CHOICE","",json!(["a","b"]));
+        assert_eq!(result[0]["productId"],"b");
+        assert_eq!(result[0]["representativeGroupId"],"g");
+        assert_eq!(result.as_array().unwrap().iter().filter(|p|p["productId"]=="b").count(),1);
+        for (kind,color,ids) in [
+            ("MODEL_CHOICE","Black",json!(["a","b"])),
+            ("ALIAS_CONFLICT","",json!(["a","b"])),
+            ("MODEL_CHOICE","",json!(["a","c"])),
+            ("MODEL_CHOICE","",json!(["a"]))
+        ]{
+            assert!(run(&state,kind,color,ids).as_array().unwrap().iter()
+                .all(|row|row.get("representativeGroupId").is_none()));
+        }
+        state["products"][1]["saleStatus"]=json!("품절");
+        let result=run(&state,"MODEL_CHOICE","",json!(["a","b"]));
+        assert!(result.as_array().unwrap().iter().all(|row|row["productId"]!="b" &&
+            row.get("representativeGroupId").is_none()));
+    }
     #[test]
     fn review_recommendations_are_sale_eligible_and_selectable(){
         let state=json!({"products":[
