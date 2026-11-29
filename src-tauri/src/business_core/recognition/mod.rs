@@ -724,7 +724,7 @@ impl FieldTypeSelection{
         let candidate=FieldTypeCandidate{kind,span,priority:0,score:0,structural:false};
         !self.rejected.iter().any(|c|c.kind==kind&&c.span==span)&&
             !self.unresolved.iter().any(|c|(c.kind==kind&&c.span==span)||c.competes(&candidate))&&
-            !self.selected.iter().any(|c|c.structural&&c.competes(&candidate))
+            !self.selected.iter().any(|c|c.competes(&candidate))
     }
 }
 type FieldBoundary=(&'static str,(usize,usize));
@@ -805,6 +805,21 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
                     candidates.push(offer("product",span,if exact{2}else{1},false));
                 }
             }
+        }
+    }
+    // A product's independently discovered registered identity is
+    // also a type/extent hypothesis. Compare all cached boundary slices,
+    // not only the slice surviving name projection. Reuse the existing
+    // exact-model evidence tier; an arbitrary substring or a display
+    // envelope does not establish a new product field.
+    if let Some(row)=address_row{
+        for slice in row.product_slices.values(){
+            let Some(probe)=search.probes.get(slice.matching)else{continue;};
+            model::visit_occurrences(&probe.hypotheses,|kind,_,_,(a,b)|{
+                if matches!(kind,"registered"|"alias")&&a==0&&b==slice.matching.len(){
+                    candidates.push(offer("product",(slice.offset+a,slice.offset+b),2,false));
+                }
+            });
         }
     }
     // A duplicate occurrence is one piece of evidence. Keep the
@@ -2978,12 +2993,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
         }
     }
-    for (i,decision) in detached_assessments.iter().enumerate(){
-        if let Some(owner)=decision.selected{
-            linked[owner].push(i);
-            if decision.independently_distinguishes(owner){independent[owner].push(i);}
-        }
-    }
+    // A detached quantity is an evaluated ownership alternative, not
+    // an independent recipient-existence relation. Its actual endpoint
+    // is a product. Keep the cached owner candidates for the later
+    // quantity/product competition; only product ownership itself may
+    // establish a record here. Otherwise a quantity with no compatible
+    // item can manufacture an independent recipient.
     for (hit,decision) in product_hits.iter().zip(&product_assessments){
         if let Some(owner)=decision.selected{
             linked[owner].push(hit.evidence);
@@ -3099,8 +3114,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         for (owner,relations) in linked.iter().enumerate(){
             let edges=relations.iter().map(|&i|json!({"kind":events[i].kind,
                 "startByte":events[i].start,"endByte":events[i].end})).collect::<Vec<_>>();
+            let quantity_alternatives=detached_assessments.iter().enumerate()
+                .filter(|(_,decision)|decision.eligible(owner))
+                .map(|(i,decision)|json!({"startByte":events[i].start,"endByte":events[i].end,
+                    "recommended":decision.recommended==Some(owner),
+                    "ownerSelected":decision.selected==Some(owner),
+                    "itemLinkPending":true})).collect::<Vec<_>>();
             log.push(json!({"kind":"recipientComposition","candidateRecipient":owner,
                 "present":{"relationships":edges,"independentSources":&independent[owner],
+                    "pendingQuantityRelationships":quantity_alternatives,
                     "sharedOrder":shared_destinations.contains(&owner)},
                 "absent":{"unassignedRelationships":edges},
                 "selected":candidate_to_recipient[owner].is_some(),
