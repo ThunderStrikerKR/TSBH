@@ -1975,7 +1975,17 @@ fn product_owner_index(anchors:&[usize],events:&[Evidence],offset:usize,leading:
     resolved_cycle_owner:Option<usize>,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->Option<usize>{
-    if anchors.len()<2{return Some(0);}
+    if anchors.len()<2{
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"productOwner","startByte":offset,
+                "candidateRecipient":0,"selected":true,"recommended":true,
+                "directionEvidence":direction_evidence,
+                "scoreRole":"single_recipient_candidate",
+                "constraint":"single_recipient_candidate",
+                "weightProfile":profile.id,"weightVersion":profile.version}));
+        }
+        return Some(0);
+    }
     if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){return None;}
     if trace.is_none(){
         if let Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=local_owner{

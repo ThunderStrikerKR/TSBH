@@ -645,13 +645,22 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }
     entries.retain(|e| qualifies(e.p, proof, verified));
     let code_entries = entries.clone();
-    let first_alias=aliases.first().map(|a|a.alias);
+    // Existing dealer-specific scope has precedence over common aliases.
+    // Within the applicable scope retain every independently registered
+    // identity and occurrence. Array order is not an identity decision.
+    let client_scope=aliases.iter().any(|a|a.alias.get("clientId").and_then(Value::as_str).is_some());
+    let scoped_aliases=aliases.iter().filter(|a|
+        a.alias.get("clientId").and_then(Value::as_str).is_some()==client_scope
+    ).collect::<Vec<_>>();
+    let scoped_ids=scoped_aliases.iter().map(|a|str_field(a.product,"id"))
+        .collect::<HashSet<_>>();
     if entries.is_empty() {
-        if let Some(a)=aliases.first(){
-            if qualifies(a.product,proof,verified){
-                entries=vec![Entry{p:a.product,priority:1,span:a.spans[0]}];
-            }
-        }
+        let mut seen=HashSet::new();
+        // Alias ordering is used only to choose the representative span
+        // of an already identical product; never to choose another SKU.
+        entries=scoped_aliases.iter().filter(|a|qualifies(a.product,proof,verified)
+            &&seen.insert(str_field(a.product,"id")))
+            .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
     let explicit = hint.map(|h|h.color.clone())
         .or_else(||written.clone());
@@ -660,9 +669,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             .any(|v| norm_color(str_field(v, "color")) == *color))
             .cloned().collect()
     } else { entries.clone() };
-    let alias_selected = first_alias.and_then(|a| {
-        entries.iter().find(|e| str_field(e.p, "id") == str_field(a, "productId"))
-    }).cloned();
+    let alias_matches=entries.iter().filter(|e|scoped_ids.contains(str_field(e.p,"id")))
+        .collect::<Vec<_>>();
+    let alias_selected=if alias_matches.len()==1{
+        Some((*alias_matches[0]).clone())
+    }else{None};
     let mut chosen = if color_matched.len() == 1 { color_matched.first().cloned() }
         else if explicit.is_none() { alias_selected } else { None };
     let exact: Vec<_> = if let Some(ref color) = explicit {
@@ -675,13 +686,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else { code_entries.clone() };
     let alias_conflict = (!exact.is_empty() && aliases.iter()
             .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))))
-        || (exact.is_empty() && {
-            let priority = first_alias.and_then(|a| a.get("clientId").and_then(Value::as_str)).is_some();
-            let ids:HashSet<_>=aliases.iter().filter(|a|
-                a.alias.get("clientId").and_then(Value::as_str).is_some()==priority)
-                .map(|a|str_field(a.product,"id")).collect();
-            ids.len() > 1
-        });
+        || (exact.is_empty() && scoped_ids.len()>1);
     let category_mismatch = chosen.as_ref().map_or(false, |pick| {
         let declared = category(text);
         let item_type = category(&format!("{} {} {}",str_field(pick.p,"category"),
@@ -704,6 +709,12 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         chosen = available.first().cloned();
     }
     let ambiguous = chosen.is_none() && available.len() > 1;
+    // Metadata must describe the selected identity, or the sole alias
+    // identity if a literal conflict is being reported. An unresolved
+    // multi-identity alias conflict has no single alias ID.
+    let first_alias=chosen.as_ref().and_then(|e|scoped_aliases.iter().find(|a|
+        str_field(a.product,"id")==str_field(e.p,"id")).map(|a|a.alias))
+        .or_else(||(scoped_ids.len()==1).then(||scoped_aliases.first().map(|a|a.alias)).flatten());
     let kind = if alias_conflict { "CONFLICT" }
         else if category_mismatch { "CATEGORY_CONFLICT" }
         else if broad || ambiguous || branded_category { "CATEGORY" }
