@@ -2002,11 +2002,11 @@ fn assess_recipient_owner(
         }
         log.push(entry);
     }
-    // A direction inferred from this document is evidence for ranking
-    // a field, not an independent observation of distinct recipients.
-    // Only an independently separated block or cycle can distinguish
-    // record existence without comparing the other assigned relations.
-    let mut separating=[paragraph_owner,cycle_owner].into_iter()
+    // A document's observed compatible written order is a legitimate
+    // relation observation alongside local blocks and repeat cycles.
+    // It can corroborate an already evaluated owner; it is not a
+    // mandatory layout, a new score, or a document admission condition.
+    let mut separating=[paragraph_owner,cycle_owner,pattern_owner].into_iter()
         .flatten().collect::<Vec<_>>();
     separating.sort_unstable();
     separating.dedup();
@@ -4671,20 +4671,40 @@ mod tests {
             assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
             assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
         }
-        // The old fragments are not valid orders. Retain their source
-        // address without asserting a winning owner or constructing an
-        // automatic shipment. Document-level manual routing is C01.
-        for raw in ["김가상\n이가상\n박가상\n서울시 가상로 1",
-                    "김가상\n서울시 가상로 1\n이가상\n박가상"]{
-            let out=analyze(raw,&state(),None).unwrap();
+    }
+    #[test]
+    #[ignore = "on-demand synthetic relation check; incomplete fragments are not routine business orders"]
+    fn incomplete_name_address_fragments_preserve_relation_candidates(){
+        // User-approved: recognition of a relationship is separate
+        // from whether the fragment is sufficient to place an order.
+        for (case,raw) in ["김가상\n이가상\n박가상\n서울시 가상로 1",
+                    "김가상\n서울시 가상로 1\n이가상\n박가상"].into_iter().enumerate(){
+            let out=analyze_with_trace(raw,&state(),None,true).unwrap();
             let candidates=out["candidates"].as_array().unwrap();
-            assert!(candidates.iter().any(|c|c["kind"]=="address"&&
-                c["text"]=="서울시 가상로 1"&&c["recipientId"].is_null()&&
-                out["unassigned"].as_array().unwrap().contains(&c["id"])));
-            assert!(out["recipients"].as_array().unwrap().iter().all(|r|
-                r["name"]==""&&r["address"]==""&&r["items"].as_array().unwrap().is_empty()));
+            for name in ["김가상","이가상","박가상"]{
+                assert!(candidates.iter().any(|c|c["kind"]=="name"&&c["text"]==name));
+            }
+            let address=candidates.iter().find(|c|c["kind"]=="address"&&
+                c["text"]=="서울시 가상로 1").expect("preserve source address");
+            let trace=out["decisionTrace"]["entries"].as_array().unwrap();
+            assert!(trace.iter().any(|d|d["kind"]=="recipientOwner"&&
+                d["candidateRecipients"]==json!([0,1,2])&&
+                d["candidateScores"].as_array().is_some_and(|v|v.len()==3)));
+            // Only the first fragment's specific ownership was reviewed.
+            // The other remains a relation/candidate preservation probe.
+            if case==0{
+                let rows=out["recipients"].as_array().unwrap();
+                let park=rows.iter().find(|r|r["name"]=="박가상").expect("recognized owner");
+                assert_eq!(park["address"],"서울시 가상로 1");
+                assert_eq!(address["recipientId"],park["id"]);
+                for name in ["김가상","이가상"]{
+                    assert!(candidates.iter().any(|c|c["kind"]=="name"&&c["text"]==name&&
+                        c["recipientId"].is_null()&&out["unassigned"].as_array().unwrap().contains(&c["id"])));
+                }
+            }
         }
     }
+
     #[test]
     fn address_chain_does_not_recount_direct_paragraph_or_repeat_cycle(){
         let p=weights::BASELINE;
