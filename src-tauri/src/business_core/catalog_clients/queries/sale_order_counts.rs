@@ -15,7 +15,7 @@ fn order_day(raw:&str)->Option<NaiveDate>{
 }
 // Today is day 1. Fixed integer units avoid floating point rounding.
 fn weight(age:i64)->u64{
-    match age {0..=29=>100,30..=89=>70,90..=364=>40,365..=>10,_=>0}
+    match age {0..=29 => 100,30..=89 => 70,90..=364 => 40,365.. => 10,_ => 0}
 }
 #[derive(Default)]
 pub(super) struct SaleOrderCounts{
