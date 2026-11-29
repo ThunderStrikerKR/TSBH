@@ -23,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           result=0
-          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --locked --lib recognition::tests::incomplete_name_address_fragments_preserve_relation_candidates -- --ignored --exact --nocapture > /tmp/b02-optional.log 2>&1 || result=$?
-          grep -E '^(test recognition::tests::incomplete_name_address_fragments_preserve_relation_candidates |thread .*panicked|assertion .*failed|  left:| right:|test result:|error\[)' /tmp/b02-optional.log || true
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recognition::tests::incomplete_name_address_fragments_preserve_relation_candidates -- --ignored --exact --nocapture > /tmp/b02-optional.log 2>&1 || result=$?
+          grep -E '^(test recognition::tests::incomplete_name_address_fragments_preserve_relation_candidates |thread .*panicked|assertion .*failed|  left:| right:|test result:|error:|error\[)' /tmp/b02-optional.log || true
           grep -E '^test result:.*1 (passed|failed)' /tmp/b02-optional.log || { echo "Targeted test execution not confirmed"; exit 1; }
           exit "$result"
