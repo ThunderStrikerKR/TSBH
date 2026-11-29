@@ -744,7 +744,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     }else if winners.len()>1{
         // No independent confidence threshold or first-candidate rule.
         // Preserve all tied interpretations for existing review.
-        result.unresolved.extend(winners);
+        result.unresolved.extend(winners.iter().copied());
     }
     if let Some(log)=trace.as_mut(){
         let base=line.as_ptr() as usize-search.source.map_or(line.as_ptr() as usize,|raw|raw.as_ptr() as usize);
