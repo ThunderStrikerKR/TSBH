@@ -1480,11 +1480,9 @@ fn recipient_owner_index(
     if anchors.len()<2 || !matches!(candidate.kind,"address"|"phone"|"mobile") {
         return retain("existing_anchor_or_non_delivery_field");
     }
-    let Some(&next_anchor_index)=anchors.get(previous+1) else {return retain("no_following_anchor");};
-    let preceding=&events[anchors[previous]];
-    let following=&events[next_anchor_index];
-    if candidate.start<=preceding.start || candidate.start>=following.start {
-        return retain("outside_adjacent_anchor_range");
+    // Source identity is a verified link, not a distance heuristic.
+    if let Some(idx)=anchors.iter().position(|&i|i==evidence_index){
+        return idx;
     }
     // An explicitly named, selected record binds its own delivery fields.
     // A same physical line alone is not proof after record partitioning.
@@ -1495,8 +1493,8 @@ fn recipient_owner_index(
         let begin=row.line.start;
         let end=begin+row.line.text.len();
         if candidate.start<begin||candidate.end>end{return None;}
-        [previous,previous+1].into_iter().find(|&idx|{
-            let anchor=&events[anchors[idx]];
+        anchors.iter().position(|&i|{
+            let anchor=&events[i];
             anchor.kind=="name"&&anchor.start==begin+a&&anchor.end==begin+b
         })
     });
@@ -1508,21 +1506,46 @@ fn recipient_owner_index(
     }
     let relation=|a:&Evidence,b:&Evidence|features.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
-    let previous_relation=relation(preceding,candidate);
-    let following_relation=relation(candidate,following);
     let proximity=|r:&features::Relation|profile.distance*weights::proximity(profile.decay,
         r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize);
+    let unit=weights::SCALE;
+    let paragraph_weight=unit*(1+profile.paragraph);
+    let repetition_weight=unit*(1+profile.repetition);
+    // Every anchor gets the same relational features. Neighbouring
+    // fields supply directional context, not an eligibility boundary.
+    let relational=|anchor:&Evidence|{
+        let r=relation(anchor,candidate);
+        proximity(&r)+paragraph_weight*i64::from(r.same_paragraph)
+            +repetition_weight*i64::from(features.and_then(|f|
+                f.same_repeat_cycle(candidate.start,anchor.start))==Some(true))
+    };
+    let boundary=anchors.partition_point(|&i|events[i].start<candidate.start);
+    // At the document edges all anchors still compete. There is no
+    // opposite-side contextual evidence to manufacture a vote from.
+    if boundary==0||boundary==anchors.len(){
+        let scores=anchors.iter().map(|&i|relational(&events[i])+
+            unit*profile.direction*i64::from(events[i].start<candidate.start)).collect::<Vec<_>>();
+        let selected=(0..scores.len()).max_by_key(|&i|(scores[i],i==previous,std::cmp::Reverse(i))).unwrap_or(previous);
+        if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
+            "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
+            "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
+            "candidateScores":scores,"reason":"comparative_delivery_evidence",
+            "weightProfile":profile.id,"weightVersion":profile.version}));}
+        return selected;
+    }
+    let previous=boundary-1;
+    let preceding=&events[anchors[previous]];
+    let following=&events[anchors[boundary]];
+    let previous_relation=relation(preceding,candidate);
+    let following_relation=relation(candidate,following);
     let previous_proximity=proximity(&previous_relation);
     let following_proximity=proximity(&following_relation);
     // Both candidates receive the same continuous distance feature. A
     // conservative default preserves previous ownership in weak cases.
     // Evidence units are bounded, additive heuristic support, not calibrated
     // probabilities. No individual contextual flag is an eligibility gate.
-    let unit=weights::SCALE;
     // The baseline has one unit of prior, paragraph and repetition support.
     // Trial coefficients vary these existing terms without changing baseline-v1.
-    let paragraph_weight=unit*(1+profile.paragraph);
-    let repetition_weight=unit*(1+profile.repetition);
     let mut previous_score=unit*profile.direction+previous_proximity;
     let mut following_score=following_proximity;
     // Paragraph membership is one feature; blank lines are not counted
@@ -1589,10 +1612,22 @@ fn recipient_owner_index(
             following_score+=address_support;
         }
     }
-    let selected=if following_score>previous_score{previous+1}else{previous};
+    // Separate the existing contextual directional votes from the
+    // anchor-specific relation. Apply the same directional evidence
+    // and relational formula to every candidate on that side. This
+    // preserves the established coefficients, without a nearest-only
+    // eligibility rule or a Cartesian product of anchor pairs.
+    let preceding_context=previous_score-relational(preceding);
+    let following_context=following_score-relational(following);
+    let scores=anchors.iter().enumerate().map(|(i,&anchor)|
+        relational(&events[anchor])+if i<boundary{preceding_context}else{following_context}
+    ).collect::<Vec<_>>();
+    let selected=(0..scores.len()).max_by_key(|&i|(scores[i],i==previous,
+        std::cmp::Reverse(i.abs_diff(previous)),std::cmp::Reverse(i))).unwrap_or(previous);
     if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
         "startByte":candidate.start,"endByte":candidate.end,"selected":selected,
-        "candidateRecipients":[previous,previous+1],
+        "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
+        "candidateScores":scores,
         "reason":"comparative_delivery_evidence","weightProfile":profile.id,"weightVersion":profile.version,
         "previousScore":previous_score,
         "followingScore":following_score,"previousProximity":previous_proximity,
@@ -2323,14 +2358,17 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let rid = recipients[row_index]["id"].as_str().unwrap_or("").to_owned();
         let e = &events[index];
         let kind = e.kind;
-        // Record the actually compared adjacent anchors from the same
-        // production owner decision. No extra lexical scan or owner vote.
+        // The legacy learning trace represents a two-sided adjacent
+        // relation only. Do not claim that a non-adjacent selection
+        // belongs to that pair. Full competition is in decisionTrace;
+        // its learning representation belongs to the existing issue 6.
         if matches!(kind,"address"|"phone"|"mobile"){
             let boundary=anchors.partition_point(|&i|events[i].start<=e.start);
             if boundary>0&&boundary<anchors.len(){
                 let previous=&events[anchors[boundary-1]];
                 let next=&events[anchors[boundary]];
-                if previous.kind=="name"&&next.kind=="name"&&previous.start<e.start&&e.start<next.start{
+                if (row_index==boundary-1||row_index==boundary)&&
+                    previous.kind=="name"&&next.kind=="name"&&previous.start<e.start&&e.start<next.start{
                     let span=|x:&Evidence|json!({"kind":x.kind,
                         "start":geometry.utf16(x.start),"end":geometry.utf16(x.end)});
                     owner_trace.push(json!({"source":span(e),"selectedAnchor":span(&events[anchors[row_index]]),
@@ -3787,6 +3825,41 @@ mod tests {
         assert!(trace.iter().any(|e|e["kind"]=="recipientOwner"&&e["selected"]==1
             &&e["followingBlock"]==false&&e["previousHasAddress"]==true
             &&e["followingScore"].as_i64()>e["previousScore"].as_i64()));
+    }
+    #[test]
+    fn delivery_owner_compares_nonadjacent_and_edge_candidates(){
+        let raw="김가상\n이가상\n박가상\n서울시 가상로 1";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",
+                recipient:None,item_id:None}
+        };
+        let events=vec![make("name","김가상"),make("name","이가상"),
+            make("name","박가상"),make("address","서울시 가상로 1")];
+        let mut trace=Some(Vec::new());
+        let selected=recipient_owner_index(&[0,1,2],&events,3,&geometry,None,&[],
+            &mut trace,weights::BASELINE);
+        assert_eq!(selected,2);
+        let entries=trace.unwrap();
+        assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
+        assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
+        // Same candidates also compete with an interior delivery event.
+        let raw="김가상\n서울시 가상로 1\n이가상\n박가상";
+        let geometry=SourceGeometry::new(raw);
+        let events=events.into_iter().map(|mut e|{
+            e.start=raw.find(&e.value).unwrap();e.end=e.start+e.value.len();
+            let p=features::position(&geometry,e.start);
+            e.line=p.line;e.paragraph=p.paragraph;e
+        }).collect::<Vec<_>>();
+        let mut trace=Some(Vec::new());
+        recipient_owner_index(&[0,1,2],&events,3,&geometry,None,&[],
+            &mut trace,weights::BASELINE);
+        let entries=trace.unwrap();
+        assert_eq!(entries[0]["candidateRecipients"],json!([0,1,2]));
+        assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),3);
     }
     #[test]
     fn recipient_proximity_can_outweigh_missing_prior_delivery(){
