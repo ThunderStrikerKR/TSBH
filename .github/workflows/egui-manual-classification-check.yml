@@ -1,7 +1,7 @@
 name: Native egui interaction, management and workflow regression
 on:
   push:
-    branches: [main]
+    branches: [main, security/v0.8.0-integration]
     paths:
       - .github/workflows/egui-manual-classification-check.yml
       - egui-app/Cargo.toml
@@ -53,14 +53,33 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
       # cargo test compiles the current application; the independent quick compile gate remains.
       - name: Verify operating DB launch safeguards
         run: cargo test --locked --manifest-path egui-app/Cargo.toml production_launch_defaults_tests -- --nocapture
+      - name: Verify integrated DB path, private storage and cached reception fixtures
+        if: github.ref == 'refs/heads/security/v0.8.0-integration'
+        shell: pwsh
+        run: |
+          $groups = [ordered]@{
+            'business_state::auto_database_location_tests::' = 7
+            'private_storage::tests::' = 3
+            'cached_reception_roundtrip_tests::' = 1
+          }
+          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($group in $groups.Keys) {
+            $count = @($listed | Where-Object { $_ -like "*$group*" -and $_ -like "*: test" }).Count
+            if ($count -lt $groups[$group]) { throw "Missing existing regression cases: $group ($count)" }
+            cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $group -- --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Verify reception storage root
         run: cargo test --locked --manifest-path egui-app/Cargo.toml preview_data_root_tests -- --nocapture
       - name: Verify inline editing persists order-scoped recognition IDs and assignment links
