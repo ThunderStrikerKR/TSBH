@@ -145,6 +145,21 @@ jobs:
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml alias_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify registered product identity and archive-aware management totals
+        shell: pwsh
+        run: |
+          $names = @(
+            'product_manager::tests::registered_product_summary_matches_unfiltered_native_management_ids',
+            'freight_manager::rate_toolbar_tests::freight_registered_ids_match_unfiltered_management_query',
+            'freight_manager::rate_toolbar_tests::rate_editor_members_reuse_snapshot_until_publication_and_skip_product_editor'
+          )
+          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in $names) {
+            if ($listed -notcontains ("${name}: test")) { throw "Missing regression: $name" }
+            cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Shared table renderer geometry
         run: cargo test --locked --manifest-path egui-app/Cargo.toml table::regression_tests -- --nocapture
       - name: Compile egui and verify admission and scope contracts
