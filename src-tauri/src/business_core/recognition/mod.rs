@@ -1592,6 +1592,7 @@ struct DeliveryOwnerIndex{
     contact_order:(bool,Option<bool>),
     address_order:(bool,Option<bool>),
     preceding_core:Vec<Option<usize>>,
+    following_core:Vec<Option<usize>>,
     paragraph_core:HashMap<usize,Vec<usize>>,
 }
 impl DeliveryOwnerIndex{
@@ -1646,15 +1647,17 @@ impl DeliveryOwnerIndex{
                 e.reason!="수취인 여부 미확정; 확인 필요").then_some(i)).collect::<Vec<_>>();
         core.sort_by_key(|&i|(events[i].start,events[i].end));
         let mut preceding_core=vec![None;events.len()];
+        let mut following_core=vec![None;events.len()];
         let mut paragraph_core=HashMap::<usize,Vec<usize>>::new();
         let mut previous=None;
         for i in core{
             preceding_core[i]=previous;
+            if let Some(p)=previous{following_core[p]=Some(i);}
             paragraph_core.entry(events[i].paragraph).or_default().push(i);
             previous=Some(i);
         }
         Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
-            preceding_core,paragraph_core}
+            preceding_core,following_core,paragraph_core}
     }
     // A document consisting of detached names, rather than independently
     // supported order records, must not be converted into shipments.
@@ -1824,7 +1827,27 @@ fn evaluate_recipient_owner(
     // prevent confirmation. Do not invent a confidence threshold or
     // resolve an ambiguous contact by its numerical rank.
     let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
-    let selected=if competing_records||!confirm_document{None}else{recommended};
+    // A recommendation must also be supported by a distinct source
+    // relationship: a unique local block, a repeat, an observed order
+    // bracket, or a direct core-field link. Scores alone cannot confirm.
+    let paragraph_owner=unique_candidate(direct.iter().enumerate().filter_map(|(i,e)|
+        e.paragraph.then_some(i)));
+    let cycle_owner=unique_candidate(direct.iter().enumerate().filter_map(|(i,e)|
+        e.cycle.is_some().then_some(i)));
+    let pattern_owner=observed_order.and_then(|name_first|if name_first{
+        boundary.checked_sub(1)
+    }else{(boundary<anchors.len()).then_some(boundary)});
+    let neighboring=index.preceding_core[evidence_index].into_iter()
+        .chain(index.following_core[evidence_index]).filter_map(|j|{
+            if events[j].paragraph!=candidate.paragraph{return None;}
+            anchors.iter().position(|&a|a==j).or_else(||{
+                (contact&&events[j].kind=="address").then_some(index.explicit[j]).flatten()
+            })
+        }).collect::<HashSet<_>>();
+    let neighbor_owner=if neighboring.len()==1{neighboring.into_iter().next()}else{None};
+    let selected=if competing_records||!confirm_document{None}else{
+        recommended.filter(|&i|[paragraph_owner,cycle_owner,pattern_owner,neighbor_owner].contains(&Some(i)))
+    };
     if let Some(log)=trace.as_mut(){
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
@@ -1837,7 +1860,10 @@ fn evaluate_recipient_owner(
                     "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
             "confirmationBlocker":if !confirm_document{Some("insufficient_document_structure")}
-                else if competing_records{Some("competing_contact_record_explanations")}else{None},
+                else if competing_records{Some("competing_contact_record_explanations")}
+                else if selected.is_none(){Some("insufficient_independent_relationship")}else{None},
+            "confirmationEvidence":{"paragraphOwner":paragraph_owner,"cycleOwner":cycle_owner,
+                "patternOwner":pattern_owner,"neighborOwner":neighbor_owner},
             "weightProfile":profile.id,"weightVersion":profile.version});
         if boundary>0&&boundary<anchors.len(){
             let p=boundary-1;let n=boundary;
@@ -1990,40 +2016,54 @@ fn unique_candidate(mut candidates:impl Iterator<Item=usize>)->Option<usize>{
     let first=candidates.next()?;
     candidates.next().is_none().then_some(first)
 }
-fn available_detached_quantity(events:&[Evidence],hits:&[ProductHit],anchors:&[usize],recipient:usize,index:usize)->bool{
+fn available_detached_quantity(events:&[Evidence],detached_owners:&[Option<usize>],
+    recipient:usize,index:usize)->bool{
     let e=&events[index];
     e.kind=="quantity"&&e.item_id.is_none()&&e.value.parse::<i64>().is_ok_and(|v|v>0)
-        &&owner_index(anchors,events,e.start)==recipient&&!hits.iter().any(|h|h.line==e.line)
+        &&detached_owners[index]==Some(recipient)
 }
-fn select_quantity(hit:&ProductHit,events:&[Evidence],hits:&[ProductHit],anchors:&[usize],
+fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
+    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->i64{
+    let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
+        |f|f.between(product.start,quantity.start));
+    profile.quantity_link(relation.line_delta.unsigned_abs() as usize,
+        relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,
+        features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start)))
+}
+fn select_quantity(hit:&ProductHit,events:&[Evidence],detached_owners:&[Option<usize>],
     recipient:usize,trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->Option<usize>{
-    let mut detached=events.iter().enumerate().filter_map(|(i,_)|
-        (available_detached_quantity(events,hits,anchors,recipient,i)&&!hit.quantities.contains(&i)).then_some(i));
-    let first=if hit.common{detached.next()}else{None};
-    let ambiguous=hit.common&&first.is_some()&&detached.next().is_some();
-    let explicit=unique_candidate(hit.quantities.iter().copied())
-        .filter(|&i|events[i].value.parse::<i64>().is_ok_and(|v|v>0))
-        .filter(|&i|events[i].item_id.is_none()||(hit.common&&hit.each));
-    let selected=if ambiguous{None}else if hit.common{
-        first.or_else(||hit.each.then_some(explicit).flatten())
-    }else{explicit};
+    // Direct item quantities and explicitly shared per-recipient quantities
+    // are valid relationships. A document total is not a per-item quantity.
+    let direct=hit.quantities.iter().copied().filter(|&i|
+        (!hit.common||hit.each)&&events[i].value.parse::<i64>().is_ok_and(|v|v>0)
+        &&(events[i].item_id.is_none()||(hit.common&&hit.each))).collect::<Vec<_>>();
+    let detached=if hit.common{
+        events.iter().enumerate().filter_map(|(i,_)|
+            (available_detached_quantity(events,detached_owners,recipient,i)
+                &&!hit.quantities.contains(&i)).then_some(i)).collect::<Vec<_>>()
+    }else{Vec::new()};
+    let pool=if detached.is_empty(){&direct}else{&detached};
+    let product=&events[hit.evidence];
+    let scored=pool.iter().map(|&i|(i,quantity_score(product,&events[i],geometry,features,profile)))
+        .collect::<Vec<_>>();
+    let best=scored.iter().map(|(_,score)|*score).max();
+    let recommended=unique_candidate(scored.iter().filter_map(|&(i,score)|
+        (Some(score)==best).then_some(i)));
+    // Multiple independently written quantities are a real competing
+    // relationship, not permission to approve the highest score.
+    let selected=recommended.filter(|_|pool.len()==1);
     if let Some(log)=trace.as_mut(){
-        for i in hit.quantities.iter().copied().chain(events.iter().enumerate().filter_map(|(i,_)|
-            (hit.common&&available_detached_quantity(events,hits,anchors,recipient,i)&&!hit.quantities.contains(&i)).then_some(i))){
-            let product=&events[hit.evidence];
+        for i in hit.quantities.iter().copied().chain(detached.iter().copied()){
             let quantity=&events[i];
-            let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
-                |f|f.between(product.start,quantity.start));
-            let normalized_score=profile.quantity_link(relation.line_delta.unsigned_abs() as usize,
-                relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,
-                features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start)));
+            let score=scored.iter().find(|(j,_)|*j==i).map(|(_,s)|*s);
             log.push(json!({"kind":"quantityLink","productStartByte":product.start,
                 "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
-                "normalizedScore":normalized_score,"weightVersion":profile.version,"weightProfile":profile.id,
-                "scoreRole":"diagnostic_only_quantity_uniqueness_required",
-                "selected":selected==Some(i),"explicitEach":hit.each,"common":hit.common,
-                "ambiguous":ambiguous||hit.quantities.len()>1}));
+                "normalizedScore":score,"weightVersion":profile.version,"weightProfile":profile.id,
+                "scoreRole":"competitive","eligible":score.is_some(),
+                "recommended":recommended==Some(i),"selected":selected==Some(i),
+                "explicitEach":hit.each,"common":hit.common,
+                "ambiguous":pool.len()>1}));
         }
     }
     selected
@@ -2596,26 +2636,6 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         else{evaluate_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
             &delivery_index,shared_features.is_some(),!manual_document,&mut trace,profile)}
     }).collect::<Vec<_>>();
-    // A note can follow or precede a record. Reuse confirmed source
-    // relations and explicit paragraph membership, not a second parser.
-    if !manual_document&&shared_features.is_some(){
-        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
-            let local=anchors.iter().enumerate().filter_map(|(idx,&a)|
-                (events[a].paragraph==e.paragraph).then_some(idx));
-            let local=unique_candidate(local);
-            let mut linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
-                .filter_map(|&j|owners[j]).collect::<HashSet<_>>();
-            if let Some(owner)=local{linked.insert(owner);}
-            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
-                linked.into_iter().next()
-            }else{
-                unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
-                    shared_features.as_ref().and_then(|f|f.shared_cycle_identity(e.start,events[a].start))
-                        .is_some().then_some(idx)))
-            };
-        }
-    }
-    drop(delivery_index);
     let mut addresses=vec![Vec::<usize>::new();recipients.len()];
     for (i,e) in events.iter().enumerate(){
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"&&
@@ -2629,6 +2649,26 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             let b=events[j].value.trim();
             a!=b&&!a.contains(b)&&!b.contains(a)
         }))).collect::<Vec<_>>();
+    // Notes inherit verified delivery relationships, not a bare name.
+    // An unresolved or conflicting address/contact cannot establish an
+    // owner for a note. Preserve unresolved notes for manual assignment.
+    if !manual_document&&shared_features.is_some(){
+        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
+            let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
+                .filter_map(|&j|{
+                    let field=&events[j];
+                    if !matches!(field.kind,"address"|"phone"|"mobile"){return None;}
+                    let owner=owners[j]?;
+                    (field.kind!="address"||!conflict[owner]).then_some(owner)
+                }).collect::<HashSet<_>>();
+            let local=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
+                (events[a].paragraph==e.paragraph).then_some(idx)));
+            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
+                linked.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
+            }else{None};
+        }
+    }
+    drop(delivery_index);
     for index in 0..events.len() {
         let Some(row_index)=owners[index]else{
             if matches!(events[index].kind,"address"|"phone"|"mobile"|"note"){
@@ -2743,6 +2783,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         &rows)).collect::<Vec<_>>();
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
         &product_hits,&local_owners,shared_features.as_ref(),profile);
+    // Detached quantity ownership uses the same observed source
+    // relationships as item ownership, not the nearest preceding name.
+    // Compute once before projection; never multiply a document total.
+    let product_lines=product_hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
+    let quantity_leading=shared_features.as_ref().and_then(|f|
+        f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
+    let detached_owners=events.iter().map(|e|{
+        if e.kind!="quantity"||product_lines.contains(&e.line)||manual_document{return None;}
+        let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
+            (events[a].paragraph==e.paragraph).then_some(i)))
+            .map(|i|(i,"unambiguous_named_product_block"));
+        product_owner_index(&anchors,&events,e.start,quantity_leading,local,
+            "observed_quantity_direction",&geometry,shared_features.as_ref(),&mut None,profile)
+    }).collect::<Vec<_>>();
     for (hit,local_owner) in product_hits.iter().zip(local_owners) {
         let owner=product_owner_index(&anchors,&events,events[hit.evidence].start,
             document_leading,local_owner,direction_evidence,&geometry,shared_features.as_ref(),&mut trace,profile);
@@ -2762,7 +2816,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             // - common goods use a local detached quantity or an
             //   explicitly per-recipient ('각각'/'씩') source quantity
             // - a common document total must never be multiplied
-            let selected_qty=select_quantity(hit,&events,&product_hits,&anchors,idx,&mut trace,
+            let selected_qty=select_quantity(hit,&events,&detached_owners,idx,&mut trace,
                 &geometry,shared_features.as_ref(),profile);
             let unique = selected_qty.is_some();
             let quantity_value = selected_qty
@@ -2908,7 +2962,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // are unresolved within the same recipient. Otherwise it stays visible as evidence.
     for idx in 0..recipients.len() {
         let standalone: Vec<usize> = events.iter().enumerate().filter_map(|(i,_)|
-            available_detached_quantity(&events,&product_hits,&anchors,idx,i).then_some(i)
+            available_detached_quantity(&events,&detached_owners,idx,i).then_some(i)
         ).collect();
         let pending: Vec<usize> = recipients[idx]["items"].as_array().expect("items")
             .iter().enumerate().filter_map(|(i,it)|it["quantity"].is_null().then_some(i)).collect();
@@ -4357,7 +4411,7 @@ mod tests {
             assert!(trace.iter().any(|e|e["kind"]=="recipientOwner"&&e["reason"]=="comparative_delivery_evidence"
                 &&e["weightProfile"]==profile.id));
             assert!(trace.iter().any(|e|e["kind"]=="quantityLink"&&e["ambiguous"]==true
-                &&e["selected"]==false&&e["scoreRole"]=="diagnostic_only_quantity_uniqueness_required"));
+                &&e["selected"]==false&&e["scoreRole"]=="competitive"));
             assert!(out["recipients"].as_array().unwrap().iter().flat_map(|r|r["items"].as_array().unwrap())
                 .any(|i|i["productId"]=="pgt"&&i["quantity"].is_null()&&i["quantityConfirmed"]==false));
         }
