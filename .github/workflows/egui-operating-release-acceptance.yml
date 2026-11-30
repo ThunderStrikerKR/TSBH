@@ -40,20 +40,13 @@ jobs:
           if ($release.tag_name -ne $tag -or $assets.Count -ne 1) { throw 'Expected pinned Mesa asset missing' }
           $asset = $assets[0]
           $url = "https://github.com/mmozeiko/build-mesa/releases/download/$tag/$name"
-          if ($asset.browser_download_url -ne $url -or $asset.digest -notmatch '^sha256:[0-9a-fA-F]{64}
-        shell: pwsh
-        run: |
-          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1 2>&1
-          $code = $LASTEXITCODE
-          $result | ForEach-Object { Write-Host $_ }
-          if ($code -ne 0) { exit $code }
-          if (($result | Out-String) -notmatch '1 passed; 0 failed' -or ($result | Out-String) -notmatch 'ENV14: actual SQLite group registration persisted') { throw 'Release acceptance did not execute successfully' }
-) { throw 'Mesa asset integrity metadata missing' }
+          $expected = '08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12'
+          if ($asset.browser_download_url -ne $url -or $asset.digest -ne "sha256:$expected") { throw 'Mesa asset identity or pinned digest mismatch' }
           $archive = Join-Path $env:RUNNER_TEMP $name
           $dest = Join-Path $env:RUNNER_TEMP 'env14-mesa'
           Invoke-WebRequest -Uri $url -OutFile $archive
           $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
-          if ($actual -ne $asset.digest.Substring(7)) { throw 'Mesa SHA256 mismatch' }
+          if ($actual -ne $expected) { throw 'Mesa SHA256 mismatch' }
           Write-Host "CI-only Mesa $tag SHA256: $actual"
           New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
           & 7z.exe x $archive "-o$dest" -y
