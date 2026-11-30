@@ -38,10 +38,6 @@ fn using_business()->bool {
 pub fn writable_business()->bool{
     business_state::authorized_business_write_path().is_ok()
 }
-/// Display-only hint; actual writes use guarded open.
-pub(crate) fn ui_writable_business()->bool{
-    business_state::ui_business_write_available()
-}
 /// Full SQLite backups and archive reads use the shared in-process Rust
 /// service. No separate Tauri executable is required for these operations.
 pub fn data_service_available()->bool{
