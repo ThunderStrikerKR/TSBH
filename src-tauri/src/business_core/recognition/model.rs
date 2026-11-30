@@ -466,14 +466,29 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
                 str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
             (entry,score)
         }).collect::<Vec<_>>();
-    // Compare competing overlapping evidence; a score on one written
-    // occurrence cannot erase a separately written literal model.
-    // Do not add votes for repeated appearances of one identity.
+    // Score orders recommendations only. Automatic identity narrowing
+    // requires strictly more specific written evidence at the same
+    // occurrence, not a higher normalized score from catalog metadata.
+    let descriptors=ranked.iter().map(|(e,_)|{
+        str_field(e.p,"name").split('/').skip(1).map(str::trim)
+            .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
+            .collect::<HashSet<_>>()
+    }).collect::<Vec<_>>();
     let mut representatives=HashMap::<&str,(usize,i64)>::new();
     for (i,(entry,score)) in ranked.iter().enumerate(){
-        let dominated=ranked.iter().any(|(other,other_score)|
-            other_score>score&&(!literal||
-                (other.span.0<entry.span.1&&entry.span.0<other.span.1)));
+        let dominated=ranked.iter().enumerate().any(|(j,(other,_))|{
+            if i==j||str_field(other.p,"id")==str_field(entry.p,"id"){return false;}
+            let contains=other.span.0<=entry.span.0&&entry.span.1<=other.span.1;
+            // Full registered literal model/name covering a shorter
+            // occurrence is independent evidence of greater specificity.
+            // A longer weak description is not a stronger model identity.
+            let extended=literal&&contains&&other.span!=entry.span&&
+                (other.priority==3||model_names(other.p).iter().any(|name|
+                    model_key(name)==model_key(&text[other.span.0..other.span.1])));
+            let explicit_descriptors=literal&&other.span==entry.span&&
+                descriptors[i].is_subset(&descriptors[j])&&descriptors[i]!=descriptors[j];
+            extended||explicit_descriptors
+        });
         if dominated{continue;}
         let id=str_field(entry.p,"id");
         let replace=representatives.get(id).is_none_or(|&(j,best)|
@@ -481,7 +496,9 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
         if replace{representatives.insert(id,(i,*score));}
     }
     let mut indices=representatives.into_values().map(|(i,_)|i).collect::<Vec<_>>();
-    indices.sort_unstable();
+    indices.sort_by(|&a,&b|ranked[b].1.cmp(&ranked[a].1)
+        .then_with(||ranked[a].0.span.cmp(&ranked[b].0.span))
+        .then_with(||str_field(ranked[a].0.p,"id").cmp(str_field(ranked[b].0.p,"id"))));
     indices.into_iter().map(|i|ranked[i].0.clone()).collect()
 }
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
@@ -827,10 +844,16 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else if category_mismatch { exact.clone() } else { entries };
     if alias_conflict || category_mismatch || broad || branded_category { chosen = None; }
     if broad { available.clear(); }
-    if chosen.is_none() && available.len() == 1 && !alias_conflict
-        && !category_mismatch && !broad && !branded_category && !independent_models && color_matched.len() == 1 {
-        chosen = available.first().cloned();
+    // A descriptive fragment alone is a recommendation, not a
+    // registered identity assertion. The established vocabulary-level
+    // semantic rule and explicit registered aliases remain eligible.
+    if chosen.as_ref().is_some_and(|e|e.priority<2&&!semantic_name&&
+        !scoped_ids.contains(str_field(e.p,"id"))){
+        chosen=None;
     }
+    let recommendation_only=chosen.is_none()&&available.len()==1&&
+        available[0].priority<2&&!semantic_name&&!scoped_ids.contains(str_field(available[0].p,"id"))&&
+        !alias_conflict&&!category_mismatch&&!broad&&!branded_category;
     let ambiguous = chosen.is_none() && available.len() > 1;
     // Metadata must describe the selected identity, or the sole alias
     // identity if a literal conflict is being reported. An unresolved
@@ -840,7 +863,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         .or_else(||(chosen.is_none()&&scoped_ids.len()==1).then(||scoped_aliases.first().map(|a|a.alias)).flatten());
     let kind = if alias_conflict { "CONFLICT" }
         else if category_mismatch { "CATEGORY_CONFLICT" }
-        else if broad || ambiguous || branded_category { "CATEGORY" }
+        else if broad || ambiguous || branded_category || recommendation_only { "CATEGORY" }
         else if let Some(ref e) = chosen {
             if semantic_name {
                 "SEMANTIC_NAME"
@@ -856,6 +879,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         else if category_mismatch { Some("모델 코드와 상품 종류가 일치하는지 확인하세요.".to_owned()) }
         else if alias_registration_warning.is_some() { alias_registration_warning.clone() }
         else if broad || branded_category { Some("상품 종류는 인식했지만 모델명은 확정되지 않았습니다. 발주서에 맞는 상품을 선택하세요.".to_owned()) }
+        else if recommendation_only { Some("상품 설명과 일치하는 후보가 있으나 모델명이 확정되지 않았습니다.".to_owned()) }
         else if ambiguous { Some("여러 독립 상품 후보가 있습니다. 발주서의 상품과 색상을 확인하세요.".to_owned()) }
         else if chosen.is_none() { Some("등록된 모델명 또는 별칭과 일치하지 않습니다.".to_owned()) }
         else { None };
@@ -1058,6 +1082,31 @@ mod option_boundary_tests {
         let d=decide("GT-1 가방 포함 화이트",&state,"");
         assert!(d.product_id.is_none());
         assert!(d.variant_id.is_none());
+    }
+    #[test]
+    fn higher_normalized_score_alone_cannot_confirm_product(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1 / 접이식","variants":[]},
+            {"id":"b","name":"GT-1 / 접이식 / 기타 스탠드","variants":[]}
+        ],"aliases":[]});
+        let raw="GT-1 접이식";
+        for profile in super::super::weights::EXPERIMENTS{
+            let d=evaluate_with_profile(raw,&collect(raw,&state,""),true,profile);
+            assert!(d.product_id.is_none(),"{}",profile.id);
+            assert_eq!(d.candidates.len(),2);
+        }
+        let d=decide("GT-1 접이식 기타 스탠드",&state,"");
+        assert_eq!(d.product_id.as_deref(),Some("b"));
+    }
+    #[test]
+    fn descriptive_fragment_is_recommendation_not_identity(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1 / 휴대용 기타 스탠드","variants":[]}
+        ],"aliases":[]});
+        let d=decide("휴대용 기타 스탠드",&state,"");
+        assert!(d.product_id.is_none());
+        assert_eq!(d.candidates.len(),1);
+        assert_eq!(decide("GT-1",&state,"").product_id.as_deref(),Some("a"));
     }
     #[test]
     fn product_rank_preserves_ties_and_explicit_constraints(){
