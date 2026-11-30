@@ -91,9 +91,10 @@ jobs:
             'ENV14: exact Release EXE booted against isolated standard DB',
             'ENV14: both originally reported actions opened real native editor paths',
             'ENV14: actual SQLite group registration persisted',
-            'ENV14: actual SQLite product registration persisted; explicit deny preserved',
-            'ENV14: actual SQLite client registration persisted; explicit deny preserved',
-            'ENV14: actual SQLite settings change persisted; Excel permission dependency verified',
+            'ENV14: actual SQLite product registration persisted',
+            'ENV14: actual SQLite client registration persisted',
+            'ENV14: actual SQLite settings change persisted; retired flags ignored',
+            'ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged',
             '1 passed; 0 failed'
           )
           foreach ($marker in $required) {

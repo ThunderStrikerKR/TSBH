@@ -56,7 +56,9 @@ fn checked_test_database(roaming:&std::path::Path)->Result<PathBuf,String>{
 }
 fn test_path()->Result<PathBuf,String>{
     let roaming=std::env::var_os("APPDATA").ok_or("APPDATA 누락")?;
-    checked_test_database(std::path::Path::new(&roaming))
+    let root=std::path::Path::new(&roaming);
+    if !root.is_absolute(){return Err("테스트 데이터 폴더가 절대 경로가 아닙니다.".into());}
+    checked_test_database(root)
 }
 pub fn test_directory(name:&str)->Result<PathBuf,String>{
     if !matches!(name,"Excel"|"factory-inbox"|"order-image-inbox"|"preview"){
@@ -120,6 +122,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     if std::env::var("BANDO_EGUI_DEVELOPER_TEST").ok().as_deref()==Some("1"){
         if !test_launch(){return Err("테스트 실행은 Windows 디버그 빌드에서만 허용됩니다.".into());}
         let roaming=std::env::var_os("APPDATA").ok_or("APPDATA 누락")?;
+        if !std::path::Path::new(&roaming).is_absolute(){return Err("테스트 데이터 폴더가 절대 경로가 아닙니다.".into());}
         let candidate=test_database_path(std::path::Path::new(&roaming))?;
         if !candidate.exists(){
             // Never clone the operating DB. Only a new dedicated test file
@@ -166,45 +169,30 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
         return Ok(None);
     }
     if cfg!(debug_assertions){return Ok(explicit);}
-    let standard=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
-        .map(|roaming|tauri_database_path(std::path::Path::new(&roaming))).transpose();
-    let (path,standard_binding)=select_existing_operating_db(explicit,standard)?;
-    if standard_binding{
-        // These flags authorize operations, not filesystem writes. A
-        // temporary writer lock must not prevent an otherwise readable
-        // operating DB from being selected. Each writer checks its own
-        // connection, transaction, and revision at operation time.
-        apply_production_write_defaults(
-            |name| std::env::var_os(name).is_some(),
-            |name| std::env::set_var(name,"1"),
-        );
-    }
+    // Explicit nonstandard DB selection remains read-only even when
+    // automatic APPDATA discovery is unavailable or invalid.
+    let path=match explicit{
+        Some(path)=>path,
+        None=>std::env::var_os("APPDATA").filter(|v|!v.is_empty())
+            .ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")
+            .and_then(|roaming|tauri_database_path(std::path::Path::new(&roaming)))?,
+    };
+    validate_existing_operating_db(&path)?;
+    // Bind the validated absolute file. Only the standard operating path
+    // may be written; an explicit nonstandard connection is read-only.
+    let path=path.canonicalize().map_err(|e|e.to_string())?;
     std::env::set_var("BANDO_EGUI_BUSINESS_DB",&path);
     Ok(Some(path))
 }
 
-/// Explicit DB selection wins over automatic discovery. Only a verified
-/// standard identity may receive the default production write flags.
-fn select_existing_operating_db(
-    explicit:Option<PathBuf>,standard:Result<Option<PathBuf>,String>
-)->Result<(PathBuf,bool),String>{
-    let (path,standard)=match explicit{
-        Some(path)=>(path,standard.ok().flatten()),
-        None=>{
-            let standard=standard?.ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?;
-            (standard.clone(),Some(standard))
-        }
-    };
-    validate_existing_operating_db(&path)?;
-    let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
-    Ok((path,standard_binding))
-}
-
-fn same_existing_path(a:&std::path::Path,b:&std::path::Path)->bool{
-    match (a.canonicalize(),b.canonicalize()){
-        (Ok(a),Ok(b))=>a==b,
-        _=>false,
+fn standard_write_path(path:&std::path::Path,standard:&std::path::Path)->Result<PathBuf,String>{
+    let actual=path.canonicalize().map_err(|e|e.to_string())?;
+    let expected=standard.canonicalize().map_err(|_|"표준 운영 DB 경로를 확인하지 못했습니다.")?;
+    if actual!=expected || !actual.is_file(){
+        return Err("표준 운영 DB 이외의 연결은 읽기 전용입니다.".into());
     }
+    reject_retired_workspace(&actual)?;
+    Ok(actual)
 }
 
 fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
@@ -228,59 +216,23 @@ fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
-const PRODUCTION_WRITE_FLAGS:[(&str,&str);5]=[
-    ("BANDO_EGUI_ENABLE_CLIENT_WRITE","거래처 관리"),
-    ("BANDO_EGUI_ENABLE_PRODUCT_WRITE","상품 관리"),
-    ("BANDO_EGUI_ENABLE_SHIPPING_WRITE","운임 관리"),
-    ("BANDO_EGUI_ENABLE_SETTINGS_WRITE","설정 관리"),
-    ("BANDO_EGUI_ENABLE_EXCEL_WRITE","Excel 관리"),
-];
-
 fn clear_local_binding(mut remove:impl FnMut(&str)){
     remove("BANDO_EGUI_BUSINESS_DB");
     remove("BANDO_EGUI_CLIENT_INDEX");
-    for (name,_) in PRODUCTION_WRITE_FLAGS{remove(name);}
 }
 
-fn apply_production_write_defaults(
-    mut has_value:impl FnMut(&str)->bool,
-    mut enable:impl FnMut(&str),
-){
-    for (name,_) in PRODUCTION_WRITE_FLAGS{
-        if !has_value(name){enable(name);}
-    }
-}
-
-/// Session-only explanation, not a persisted factory reply or a write grant.
+/// Session-only explanation of the actual DB boundary, not a write grant.
 pub(crate) fn production_write_warning()->Option<String>{
     if !cfg!(windows)||cfg!(debug_assertions)||
         std::env::var("BANDO_HUB_GATEWAY").ok().is_some_and(|mode|mode.trim().eq_ignore_ascii_case("http")){
         return None;
     }
-    if let Err(reason)=authorized_business_write_path(){
-        return Some(format!("업무 기능 수정 제한: {reason}"));
-    }
-    let blocked=PRODUCTION_WRITE_FLAGS.iter().filter_map(|(name,label)|
-        (std::env::var(name).ok().as_deref()!=Some("1")).then_some(*label))
-        .collect::<Vec<_>>();
-    if blocked.is_empty(){None}else{
-        Some(format!("실행 권한 설정으로 다음 업무가 제한되어 있습니다: {}",blocked.join(", ")))
-    }
+    authorized_business_write_path().err().map(|reason|format!("업무 기능 수정 제한: {reason}"))
 }
 
 #[cfg(test)]
 mod production_launch_defaults_tests{
-    use super::{apply_production_write_defaults,clear_local_binding,same_existing_path,validate_existing_operating_db,PRODUCTION_WRITE_FLAGS};
-    #[test]
-    fn standard_operating_db_rejects_relative_appdata(){
-        assert!(super::tauri_database_path(std::path::Path::new("relative-appdata")).is_err());
-        let absolute=std::env::temp_dir();
-        assert!(absolute.is_absolute());
-        let path=super::tauri_database_path(&absolute).unwrap();
-        assert!(path.is_absolute());
-        assert!(path.starts_with(&absolute));
-        assert_eq!(path.file_name().and_then(|s|s.to_str()),Some("bando-hub-v001.sqlite"));
-    }
+    use super::{checked_write_target,clear_local_binding,standard_write_path,validate_existing_operating_db};
     use rusqlite::{Connection,ErrorCode};
     // Explicit CI-only Release acceptance. A single isolated test process owns
     // its environment; ordinary Debug and production executables have no test mode.
@@ -346,7 +298,7 @@ mod production_launch_defaults_tests{
         }
         println!("ENV14: exact Release EXE booted against isolated standard DB");
         // Same Release configuration and native startup policy, not a fake gateway.
-        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.clone()));
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
         super::migrate_bound_product_colors().unwrap();
         let gateway=crate::gateway::from_environment().unwrap();
         assert!(gateway.product_write_enabled());
@@ -354,6 +306,13 @@ mod production_launch_defaults_tests{
         assert!(gateway.excel_write_enabled());
         assert!(crate::client_master::editable());
         assert!(crate::settings_store::writable_business());
+        // The retired feature toggles must not disable a valid standard DB.
+        for name in ["CLIENT","PRODUCT","SHIPPING","SETTINGS","EXCEL"]{
+            std::env::set_var(format!("BANDO_EGUI_ENABLE_{name}_WRITE"),"0");
+        }
+        assert!(gateway.product_write_enabled()&&gateway.shipping_write_enabled()
+            &&gateway.excel_write_enabled()&&crate::client_master::editable()
+            &&crate::settings_store::writable_business());
         // Reuse loaded management fixtures solely to isolate the button
         // admission path. The authorization gateway is the real local service.
         fn probe(
@@ -400,19 +359,13 @@ mod production_launch_defaults_tests{
         let revision=state["revision"].as_u64().unwrap();
         let name=format!("ENV14-{}",&uuid::Uuid::new_v4().simple().to_string()[..8]);
         let group_request=serde_json::json!({"name":name});
-        std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","0");
-        assert!(!gateway.shipping_write_enabled());
-        assert!(gateway.mutate_shipping(revision,"create_group",group_request.clone()).is_err());
-        assert_eq!(super::load().unwrap(),state);
-        std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","1");
         gateway.mutate_shipping(revision,"create_group",group_request).unwrap();
         let saved=super::load().unwrap();
         assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
         println!("ENV14: actual SQLite group registration persisted");
 
-        // Each permission must authorize a real write, not just an enabled
-        // button. Use the same canonical gateway and isolated DB; verify a
-        // denied request leaves the revision and records unchanged.
+        // Verify real persistence through the canonical gateway with all
+        // retired flags set to zero; the DB identity is the write boundary.
         use serde_json::{json,Value};
         let before=super::load().unwrap();
         let revision=before["revision"].as_u64().unwrap();
@@ -425,19 +378,14 @@ mod production_launch_defaults_tests{
             "variants":[{"id":"","color":"","option":"","wholesale":1000,"semi":1500,
                 "retail":2000,"url":"","source":"MANUAL"}]});
         let request=json!({"product":product,"expectedEntity":null});
-        std::env::set_var("BANDO_EGUI_ENABLE_PRODUCT_WRITE","0");
-        assert!(!gateway.product_write_enabled());
-        assert!(gateway.mutate_product(revision,"upsert_product",request.clone()).is_err());
-        assert_eq!(super::load().unwrap(),before);
-        std::env::set_var("BANDO_EGUI_ENABLE_PRODUCT_WRITE","1");
-        gateway.mutate_product(revision,"upsert_product",request).unwrap();
+        gateway.mutate_product(revision,"upsert_product",request.clone()).unwrap();
         let after=super::load().unwrap();
         let registered=after["products"].as_array().unwrap().iter()
             .find(|p|p["name"].as_str()==Some(product_name.as_str())).expect("product must persist in SQLite");
         assert!(!registered["id"].as_str().unwrap().is_empty());
         assert_eq!(registered["variants"][0]["retail"],2000);
         assert!(after["revision"].as_u64().unwrap()>revision);
-        println!("ENV14: actual SQLite product registration persisted; explicit deny preserved");
+        println!("ENV14: actual SQLite product registration persisted");
 
         let client_id=uuid::Uuid::new_v4().to_string();
         // Match the actual new-client editor's complete registration fields.
@@ -447,50 +395,62 @@ mod production_launch_defaults_tests{
             "phone":"02-0000-0000","mobile":"","tier":"wholesale","payment":"PREPAID",
             "preferredAccountId":null,"shippingFeeExcluded":false,
             "defaultApplyVat":false,"active":true,"contact":"","overrides":{}});
-        std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","0");
-        assert!(!crate::client_master::editable());
-        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client.clone()).is_err());
-        assert_eq!(super::load().unwrap(),after);
-        std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","1");
         let mut invalid_client=client.clone();
         invalid_client.as_object_mut().unwrap().remove("tier");
         let invalid=gateway.mutate_client_master(Value::Null,"upsert_client",invalid_client)
             .expect_err("new client without a tier must be rejected");
         assert!(invalid.contains("거래처 가격 등급"),"{invalid}");
         assert_eq!(super::load().unwrap(),after);
-        gateway.mutate_client_master(Value::Null,"upsert_client",client).unwrap();
+        gateway.mutate_client_master(Value::Null,"upsert_client",client.clone()).unwrap();
         let after_client=super::load().unwrap();
         assert!(after_client["clients"].as_array().unwrap().iter().any(|c|
             c["id"].as_str()==Some(client_id.as_str())&&c["name"]=="ENV14 테스트 거래처"
             &&c["tier"]=="wholesale"&&c["payment"]=="PREPAID"));
-        println!("ENV14: actual SQLite client registration persisted; explicit deny preserved");
+        println!("ENV14: actual SQLite client registration persisted");
 
         let old_operator=after_client["settings"]["operatorName"].clone();
         let expected=json!({"operatorName":old_operator});
         let changes=json!({"operatorName":"ENV14 테스트"});
-        std::env::set_var("BANDO_EGUI_ENABLE_SETTINGS_WRITE","0");
-        assert!(!crate::settings_store::writable_business());
-        assert!(!gateway.excel_write_enabled());
-        assert!(gateway.patch_settings(changes.clone(),expected.clone()).is_err());
-        assert_eq!(super::load().unwrap(),after_client);
-        std::env::set_var("BANDO_EGUI_ENABLE_SETTINGS_WRITE","1");
         gateway.patch_settings(changes,expected).unwrap();
         let after_settings=super::load().unwrap();
         assert_eq!(after_settings["settings"]["operatorName"],"ENV14 테스트");
         assert!(gateway.excel_write_enabled());
-        std::env::set_var("BANDO_EGUI_ENABLE_EXCEL_WRITE","0");
-        assert!(!gateway.excel_write_enabled());
-        std::env::set_var("BANDO_EGUI_ENABLE_EXCEL_WRITE","1");
-        assert!(gateway.excel_write_enabled());
-        println!("ENV14: actual SQLite settings change persisted; Excel permission dependency verified");
+        println!("ENV14: actual SQLite settings change persisted; retired flags ignored");
+        // The alternate file is schema-valid and readable but cannot be
+        // modified through any business writer. Release tests do not use
+        // the Debug fixture-only authorization exception.
+        let alternate=root.join("readonly-copy.sqlite");
+        std::fs::copy(&db,&alternate).unwrap();
+        let standard_snapshot=super::load().unwrap();
+        std::env::set_var("BANDO_EGUI_BUSINESS_DB",&alternate);
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(alternate.canonicalize().unwrap()));
+        let readonly=super::load().unwrap();
+        let readonly_revision=readonly["revision"].as_u64().unwrap();
+        assert!(!gateway.product_write_enabled()&&!gateway.shipping_write_enabled()
+            &&!gateway.excel_write_enabled()&&!crate::client_master::editable()
+            &&!crate::settings_store::writable_business());
+        assert!(gateway.mutate_shipping(readonly_revision,"create_group",json!({"name":"denied"})).is_err());
+        assert!(gateway.mutate_product(readonly_revision,"upsert_product",request).is_err());
+        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client).is_err());
+        assert!(gateway.patch_settings(json!({"operatorName":"denied"}),
+            json!({"operatorName":readonly["settings"]["operatorName"]})).is_err());
+        assert!(gateway.export_excel("FACTORY",&[]).is_err());
+        assert_eq!(super::load().unwrap(),readonly);
+        std::env::set_var("BANDO_EGUI_BUSINESS_DB",&db);
+        assert_eq!(super::load().unwrap(),standard_snapshot);
+        println!("ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged");
     }
     #[test]
-    fn remote_mode_detaches_only_local_paths_and_write_flags(){
+    fn standard_operating_db_rejects_relative_appdata(){
+        assert!(super::tauri_database_path(std::path::Path::new("relative-appdata")).is_err());
+        let absolute=std::env::temp_dir();
+        assert!(super::tauri_database_path(&absolute).unwrap().starts_with(&absolute));
+    }
+    #[test]
+    fn remote_mode_detaches_local_paths(){
         let mut removed=Vec::new();
         clear_local_binding(|name|removed.push(name.to_owned()));
-        let mut expected=vec!["BANDO_EGUI_BUSINESS_DB".to_owned(),"BANDO_EGUI_CLIENT_INDEX".to_owned()];
-        expected.extend(PRODUCTION_WRITE_FLAGS.iter().map(|(name,_)|name.to_string()));
-        assert_eq!(removed,expected);
+        assert_eq!(removed,["BANDO_EGUI_BUSINESS_DB","BANDO_EGUI_CLIENT_INDEX"]);
     }
     #[test]
     fn existing_standard_identity_and_read_validation_preserve_data(){
@@ -503,23 +463,30 @@ mod production_launch_defaults_tests{
         conn.execute_batch("CREATE TABLE core_schema(key TEXT PRIMARY KEY,version INTEGER); INSERT INTO core_schema VALUES('business-core',2); CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES(7);").unwrap();
         drop(conn);
         drop(Connection::open(&other).unwrap());
-        assert!(same_existing_path(&path,&root.join(".").join("standard.sqlite")));
-        assert!(!same_existing_path(&path,&other));
-        assert!(!same_existing_path(&path,&missing));
-        validate_existing_operating_db(&path).unwrap();
-        // An invalid automatic root must not veto a valid explicit DB or
-        // grant it standard-path write defaults. Without an override, fail.
-        let invalid_standard=||super::tauri_database_path(std::path::Path::new("relative-appdata")).map(Some);
-        assert_eq!(super::select_existing_operating_db(Some(path.clone()),invalid_standard()).unwrap(),(path.clone(),false));
-        assert!(super::select_existing_operating_db(None,invalid_standard()).is_err());
-        assert_eq!(super::select_existing_operating_db(None,Ok(Some(path.clone()))).unwrap(),(path.clone(),true));
-        assert_eq!(super::select_existing_operating_db(Some(path.clone()),Ok(Some(path.clone()))).unwrap(),(path.clone(),true));
-        assert_eq!(super::select_existing_operating_db(Some(path.clone()),Ok(Some(other.clone()))).unwrap(),(path.clone(),false));
-        assert!(super::select_existing_operating_db(Some(missing.clone()),Ok(Some(path.clone()))).is_err());
-        assert!(super::select_existing_operating_db(Some(other.clone()),invalid_standard()).is_err());
+        assert_eq!(standard_write_path(&root.join(".").join("standard.sqlite"),&path).unwrap(),path.canonicalize().unwrap());
+        assert!(standard_write_path(&other,&path).is_err());
+        assert!(standard_write_path(&missing,&path).is_err());
         assert!(validate_existing_operating_db(&other).is_err());
+        // A schema-valid backup is still not an authorized operating target.
+        std::fs::copy(&path,&other).unwrap();
+        validate_existing_operating_db(&other).unwrap();
+        assert!(standard_write_path(&other,&path).is_err());
+        validate_existing_operating_db(&path).unwrap();
         assert!(validate_existing_operating_db(&missing).is_err());
         assert!(!missing.exists());
+        let test_dir=root.join("developer-test");
+        std::fs::create_dir(&test_dir).unwrap();
+        let test_db=test_dir.join("bando-hub-test.sqlite");
+        std::fs::copy(&path,&test_db).unwrap();
+        let isolated=test_db.canonicalize().unwrap();
+        // Run the same production target check for each supported mode.
+        assert!(checked_write_target(&path,None,false,Some(&path)).is_ok());
+        assert!(checked_write_target(&other,None,false,Some(&path)).is_err());
+        assert!(checked_write_target(&test_db,None,false,Some(&path)).is_err());
+        assert!(checked_write_target(&path,None,true,None).is_err());
+        assert!(checked_write_target(&test_db,Some(&isolated),true,None).is_ok());
+        assert!(checked_write_target(&path,Some(&isolated),true,None).is_err());
+        assert!(checked_write_target(&missing,None,false,Some(&path)).is_err());
         // An existing writer owns a RESERVED lock in rollback-journal
         // mode. Startup's read-only validation must still succeed.
         let owner=Connection::open(&path).unwrap();
@@ -536,39 +503,12 @@ mod production_launch_defaults_tests{
         drop(owner);
         std::fs::remove_dir_all(root).unwrap();
     }
-    #[test]
-    fn direct_release_launch_enables_all_five_missing_capabilities(){
-        let mut enabled=Vec::new();
-        apply_production_write_defaults(|_|false,|name|enabled.push(name.to_owned()));
-        assert_eq!(enabled,[
-            "BANDO_EGUI_ENABLE_CLIENT_WRITE",
-            "BANDO_EGUI_ENABLE_PRODUCT_WRITE",
-            "BANDO_EGUI_ENABLE_SHIPPING_WRITE",
-            "BANDO_EGUI_ENABLE_SETTINGS_WRITE",
-            "BANDO_EGUI_ENABLE_EXCEL_WRITE",
-        ]);
-    }
-    #[test]
-    fn explicit_flags_are_not_overwritten(){
-        let mut enabled=Vec::new();
-        apply_production_write_defaults(
-            |name|matches!(name,"BANDO_EGUI_ENABLE_PRODUCT_WRITE"|"BANDO_EGUI_ENABLE_EXCEL_WRITE"),
-            |name|enabled.push(name.to_owned()),
-        );
-        assert_eq!(enabled,[
-            "BANDO_EGUI_ENABLE_CLIENT_WRITE",
-            "BANDO_EGUI_ENABLE_SHIPPING_WRITE",
-            "BANDO_EGUI_ENABLE_SETTINGS_WRITE",
-        ]);
-        enabled.clear();
-        apply_production_write_defaults(|_|true,|name|enabled.push(name.to_owned()));
-        assert!(enabled.is_empty());
-    }
+
 }
 
-/// Client writes require a pre-existing explicitly bound business database.
-/// Debug application builds are read-only; compiled test harnesses retain
-/// explicitly supplied isolated fixtures. No retired developer workspace.
+/// All local business writes require the standard operating DB or the
+/// verified isolated developer TEST DB. Ordinary Debug is read-only.
+/// Debug unit-test harnesses retain explicitly supplied isolated fixtures.
 pub fn authorized_business_write_path() -> Result<PathBuf,String> {
     if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into())
         .trim().eq_ignore_ascii_case("local"){
@@ -580,19 +520,39 @@ pub fn authorized_business_write_path() -> Result<PathBuf,String> {
     if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
         return Err("거래처 JSON 인덱스를 운영 DB 저장과 함께 사용할 수 없습니다.".into());
     }
+    let isolated=if test_launch(){Some(test_path()?)}else{None};
+    // Debug unit-test harnesses may use explicitly supplied fixtures.
+    // Release acceptance must exercise the same boundary as the deployed EXE.
+    if cfg!(all(test,debug_assertions)) && isolated.is_none(){
+        if !path.is_file(){return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());}
+        reject_retired_workspace(&path)?;
+        return Ok(path);
+    }
+    let standard=if isolated.is_none()&&!cfg!(debug_assertions){
+        let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
+            .ok_or("표준 운영 데이터 폴더를 확인할 수 없습니다.")?;
+        let root=std::path::Path::new(&roaming);
+        if !root.is_absolute(){return Err("운영 데이터 폴더가 절대 경로가 아닙니다.".into());}
+        Some(tauri_database_path(root)?)
+    }else{None};
+    checked_write_target(&path,isolated.as_deref(),cfg!(debug_assertions),standard.as_deref())
+}
+
+fn checked_write_target(path:&std::path::Path,isolated:Option<&std::path::Path>,debug:bool,
+    standard:Option<&std::path::Path>)->Result<PathBuf,String>{
     if !path.is_file(){
         return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());
     }
-    if test_launch(){
+    if let Some(expected)=isolated{
         let actual=path.canonicalize().map_err(|e|e.to_string())?;
-        if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
+        if actual!=expected{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
         return Ok(actual);
     }
-    reject_retired_workspace(&path)?;
-    if cfg!(debug_assertions) && !cfg!(test){
+    reject_retired_workspace(path)?;
+    if debug{
         return Err("디버그 빌드에서는 운영 DB에 저장할 수 없습니다. Release 실행파일을 사용하세요.".into());
     }
-    Ok(path)
+    standard_write_path(path,standard.ok_or("표준 운영 DB 경로를 확인하지 못했습니다.")?)
 }
 
 /// Explicit startup maintenance, separate from read-only DB binding.
@@ -605,12 +565,6 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     // contract if normalization is required.
     let mut catalog=load_catalog()?;
     if bando_data_access::product_colors::normalize_catalog_attributes(&mut catalog)?==0{return Ok(0);}
-    if !test_launch() && std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
-        // Shared business writers may also normalize legacy colors. Do not
-        // start an ostensibly unrestricted session on an unnormalized
-        // catalog when the required maintenance is explicitly prohibited.
-        return Err("상품 색상/옵션 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
-    }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
@@ -736,8 +690,8 @@ mod auto_database_location_tests {
     use super::*;
     #[test]
     fn resolves_only_the_existing_operating_database(){
-        let root=std::path::Path::new("roaming-root");
-        let production=tauri_database_path(root).unwrap();
+        let root=std::env::temp_dir().join("roaming-root");
+        let production=tauri_database_path(&root).unwrap();
         assert!(production.ends_with(
             std::path::Path::new("com.bandostand.bandohub.tauri")
                 .join("bando-hub-v001.sqlite")));
@@ -745,10 +699,10 @@ mod auto_database_location_tests {
     }
     #[test]
     fn developer_test_location_is_distinct_from_operating_database(){
-        let root=std::path::Path::new("roaming-root");
-        let test=test_database_path(root).unwrap();
+        let root=std::env::temp_dir().join("roaming-root");
+        let test=test_database_path(&root).unwrap();
         assert!(test.ends_with("developer-test/bando-hub-test.sqlite"));
-        assert_ne!(test,tauri_database_path(root).unwrap());
+        assert_ne!(test,tauri_database_path(&root).unwrap());
         assert!(reject_retired_workspace(&test).is_err());
     }
     #[test]

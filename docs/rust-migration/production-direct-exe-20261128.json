@@ -4,18 +4,19 @@
   "baseline": "e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3",
   "scope": [
     "standard Windows Release DB binding",
-    "client/product/shipping/settings/excel flags",
-    "factory reply polling via Excel flag",
+    "single standard/isolated TEST DB write boundary",
+    "all five business write domains",
+    "factory reply, backup and export guards",
     "optional CMD"
   ],
-  "patch": "defaults only after standard existing v2 database validation; preserve explicit flags, explicit alternate paths, HTTP/index and debug isolation; no working commit activation; no operational DB edits in this task",
+  "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
     "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
-    "unit": "Five existing workflows PASS on bd9f1ab; extended Release client fixture rejected missing required tier; corrected fixture pending.",
-    "ci": "FAILED_ON_bd9f1ab; FIX_PENDING_RETEST",
+    "unit": "Previous flags policy acceptance passed on f59150b. Reconciled common DB policy pending.",
+    "ci": "PR74 and PR76 passed separately; new integration PENDING",
     "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Integrated CI, exact distribution ZIP validation, actual non-test EXE input and persistence (including Excel), and store PC confirmation are open. Update evidence after each verified result; no final completion from CI alone.",
+  "remaining": "Combined CI, actual EXE UI, actual Excel output/factory reply, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -52,6 +53,17 @@
       "commit": "b119498261d7acee68ccb41d7eedc2a0448e04b6",
       "status": "PENDING_CI",
       "scope": "Use complete actual client editor payload, assert missing tier rejection without DB change, verify persisted tier/payment, add shipping deny and DB invariance. Production validator unchanged."
+    },
+    "pr76_final": {
+      "commit": "f59150bc44bfbdfad2e90f8f03e8c5f64e28f5ff",
+      "ci": "6/6 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46444336761",
+      "scope": "Hosted actual EXE start, separate Release UI fixtures, real shipping/product/client/settings persistence and retired-policy explicit deny tests."
+    },
+    "pr74": {
+      "commit": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+      "ci": "8/8 PASS",
+      "scope": "Latest approved SAFE-P01~P05 common standard/isolated TEST DB write boundary."
     }
   },
   "acceptance": {
@@ -61,15 +73,15 @@
     "checks": [
       {
         "id": "LAUNCH",
-        "scope": "Standard v2 DB binding, no creation on missing/incompatible DB, explicit DB/deny precedence, debug/remote/index isolation, alternate CWD, direct EXE",
+        "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
         "status": "INTEGRATED_CI_PENDING",
-        "evidence": "bd9f1ab: exact hosted Release startup passed; revised source requires CI. Actual package/store still unverified."
+        "evidence": "PR74+PR76 passed separately; new integration pending."
       },
       {
         "id": "WRITES",
-        "scope": "Actual SQLite shipping, product, client, settings operations; explicit deny must leave DB unchanged; Excel permission depends on settings and Excel flag",
-        "status": "PARTIAL_RETEST_PENDING",
-        "evidence": "bd9f1ab: shipping/product persistence confirmed; client rejected invalid fixture; downstream checks not executed. b119498: corrected client fixture, negative validation and shipping deny added; not yet verified."
+        "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
+        "status": "INTEGRATED_CI_PENDING",
+        "evidence": "Release harness now enforces production boundary; new integrated run pending."
       },
       {
         "id": "EXCEL",
@@ -95,6 +107,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "PR74 proposes removal of feature flags and a different DB-write boundary, overlapping business_state.rs and gateway-related callers. Do not merge together without explicit design reconciliation and revalidation; this PR retains approved direct-EXE defaults and explicit deny."
+    "integration_risk": "Resolved in integration source by adopting PR74 policy and preserving PR75 APPDATA checks and PR76 real Release tests. Pending combined CI, review, and merge. PR74/75 original branch refs unchanged."
   }
 }
