@@ -3077,6 +3077,10 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     let base_links=independent_composition_links(&base,anchors,events,shared);
     let mut quantity_scores=HashMap::new();
     let mut independent_pairs=None;
+    // Every alternative compares against the same immutable base graph.
+    // Compute the base quantity plan lazily at most once, regardless
+    // of how many conflicting representative coordinates are considered.
+    let mut base_quantity_plan=None;
     let mut winning:Option<(Vec<usize>,Vec<Vec<usize>>,HashSet<usize>,Vec<ProductHit>,CompositionEvaluation,Option<Vec<Value>>)>=None;
     let mut ambiguous=false;
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
@@ -3102,7 +3106,8 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let protected_item_pair=if conflicting.is_empty(){false}else{
             let pairs=independent_pairs.get_or_insert_with(||independent_quantity_pairs(
                 hits,events,geometry,shared,profile,&mut quantity_scores));
-            let plan=composition_quantity_plan(&base,hits,events,geometry,shared,profile,&mut quantity_scores);
+            let plan=base_quantity_plan.get_or_insert_with(||
+                composition_quantity_plan(&base,hits,events,geometry,shared,profile,&mut quantity_scores));
             conflicting.iter().any(|&i|plan.attachments[i].iter().any(|&(owner,item)|
                 plan.quantity_links[owner][item].is_some_and(|quantity|
                     hits[i].quantities.contains(&quantity)||pairs.contains(&(i,quantity)))))
