@@ -1100,15 +1100,6 @@ fn confirmation_result(cancelled:bool,confirmed:bool)->ConfirmDecision{
     else{ConfirmDecision::Pending}
 }
 
-/// Shared registration/rename form; the owner retains the draft and command.
-/// Validate the edited value in the same frame, without changing its content.
-pub(crate) fn show_name_confirmation(
-    ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
-    label:&str,value:&mut String,hint:&str,action_label:&str,enabled:bool
-)->ConfirmDecision{
-    show_name_confirmation_with_cancel(ctx,area,id,title,label,value,hint,action_label,enabled,enabled)
-}
-
 /// Separate editing permission from escape from a blocked or stale draft.
 pub(crate) fn show_name_confirmation_with_cancel(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,

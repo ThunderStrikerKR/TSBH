@@ -1266,7 +1266,7 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
     assert!(source.contains("crate::popup::modal_wide_content_width(area.width())"));
     assert!(!rate.contains("count.min(10)"));
     assert!(!rate.contains("ui.add_space("));
-    assert_eq!(source.matches("crate::popup::show_name_confirmation(").count(),1);
+    assert_eq!(source.matches("crate::popup::show_name_confirmation_with_cancel(").count(),1);
     assert_eq!(source.matches("crate::popup::show_management_menu(").count(),0);
     assert!(!source.contains("menu.close("));
     assert!(source.contains("crate::popup::modal_compact_table_height("));
@@ -1452,7 +1452,7 @@ mod shared_popup_rendered_geometry_tests{
 #[test]
 fn shared_name_and_delete_confirmation_callers(){
     let freight=include_str!("../freight_manager.rs");
-    assert_eq!(freight.matches("crate::popup::show_name_confirmation(").count(),1);
+    assert_eq!(freight.matches("crate::popup::show_name_confirmation_with_cancel(").count(),1);
     for (source,expected) in [
         (freight,1),
         (include_str!("../client_manager.rs"),1),
@@ -1487,8 +1487,8 @@ fn shared_confirmation_requires_explicit_action_and_cancel_wins(){
     let area=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
     let mut value="   ".to_owned();
     let _=ctx.run(egui::RawInput{screen_rect:Some(area),..Default::default()},|ctx|{
-        assert_eq!(show_name_confirmation(ctx,area,"shared-name-test","이름 입력",
-            "이름",&mut value,"이름 입력","등록",true),ConfirmDecision::Pending);
+        assert_eq!(show_name_confirmation_with_cancel(ctx,area,"shared-name-test","이름 입력",
+            "이름",&mut value,"이름 입력","등록",true,true),ConfirmDecision::Pending);
     });
     assert_eq!(value,"   ");
 }
@@ -1651,8 +1651,8 @@ fn actual_common_popup_families_keep_geometry_during_feedback_and_permissions(){
                                 });
                             }
                             3=>{
-                                show_name_confirmation(ctx,area,"common-family-name","이름 편집","이름",
-                                    &mut value,"입력","저장",enabled);
+                                show_name_confirmation_with_cancel(ctx,area,"common-family-name","이름 편집","이름",
+                                    &mut value,"입력","저장",enabled,enabled);
                             }
                             4|5=>{
                                 show_delete_confirmation(ctx,area,"common-family-delete","삭제 확인","삭제",
