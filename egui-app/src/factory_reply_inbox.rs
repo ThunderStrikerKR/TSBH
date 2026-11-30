@@ -291,7 +291,8 @@ impl Inbox{
                 _=>{}
             }
         }
-        let enabled=!cfg!(test)&&excel_service::writable();
+        // Scheduling hint only; scan/open_db always reauthorizes the write.
+        let enabled=!cfg!(test)&&business_state::ui_business_write_available();
         if self.receiver.is_none()&&self.last.is_none_or(|t|t.elapsed()>=INTERVAL)&&enabled{
             self.last=Some(Instant::now());
             let mut cache=self.cache.take().unwrap_or_default();

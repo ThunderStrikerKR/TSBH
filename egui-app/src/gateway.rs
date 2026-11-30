@@ -399,9 +399,8 @@ impl BandoGateway for LocalGateway {
         self.product_write_enabled()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
-        if !self.model_group_write_enabled(){
-            return Err("모델군 설정 변경 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()
+            .map_err(|_|"모델군 설정 변경 권한이 없습니다.".to_owned())?;
         if !groups.is_object() {
             return Err("모델군 목록은 객체여야 합니다.".into());
         }
@@ -447,17 +446,14 @@ impl BandoGateway for LocalGateway {
             .is_none_or(|value|value.is_empty())
     }
     fn product_write_enabled(&self)->bool{
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
         use rusqlite::{Connection,OpenFlags};
-        if !self.product_write_enabled(){
-            return Err("운영 상품을 수정할 수 있는 연결이 아닙니다.".into());
-        }
-        // The explicit path is validated against the Tauri test DB in
-        // debug/developer mode; never fall back to egui's preview SQLite.
-        let path=crate::business_state::authorized_business_write_path()?;
+        // Never use a cached display hint to authorize an operation.
+        let path=crate::business_state::authorized_business_write_path()
+            .map_err(|_|"운영 상품을 수정할 수 있는 연결이 아닙니다.".to_owned())?;
         let request=serde_json::json!({
             "expectedRevision":revision,"action":action,"data":data,
         });
@@ -485,9 +481,9 @@ impl BandoGateway for LocalGateway {
             revision,action,shipment_id,queue_id,origin,value
         )
     }
-    fn excel_write_enabled(&self)->bool{crate::excel_service::writable()}
+    fn excel_write_enabled(&self)->bool{crate::business_state::ui_business_write_available()}
     fn shipment_memo_write_enabled(&self)->bool{
-        crate::order_history_memo::writable()
+        crate::business_state::ui_business_write_available()
     }
     fn save_shipment_management_memo(
         &self,revision:u64,shipment_id:&str,memo:&str
@@ -527,9 +523,8 @@ impl BandoGateway for LocalGateway {
         bando_data_access::preview_unified_product_workbook(&snapshot,&source)
     }
     fn apply_product_workbook(&self,preview:Value)->Result<Value,String>{
-        if !self.product_write_enabled(){
-            return Err("운영 상품 변경 저장 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()
+            .map_err(|_|"운영 상품 변경 저장 권한이 없습니다.".to_owned())?;
         let revision=preview["revision"].as_u64()
             .ok_or("상품 Excel 검토 리비전을 확인할 수 없습니다.")?;
         let now=self.load_business_state()?;
@@ -565,15 +560,13 @@ impl BandoGateway for LocalGateway {
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }
     fn shipping_write_enabled(&self) -> bool {
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
         use rusqlite::{Connection,OpenFlags};
-        if !self.shipping_write_enabled() {
-            return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
-        }
-        let path=crate::business_state::authorized_business_write_path()?;
+        let path=crate::business_state::authorized_business_write_path()
+            .map_err(|_|"운영 운임을 변경할 수 있는 연결이 아닙니다.".to_owned())?;
         if !path.is_file(){
             return Err("운영 DB 파일이 없습니다.".into());
         }
@@ -639,9 +632,8 @@ impl BandoGateway for LocalGateway {
         rules::refresh_pending_freight_preview(state)
     }
     fn workflow_write_enabled(&self)->bool{
-        // A named, pre-existing v2 database is the user's explicit binding.
-        // The writer guard restricts debug Windows to the developer TEST DB.
-        crate::business_state::authorized_business_write_path().is_ok()
+        // UI availability only. mutate_workflow checks the actual path.
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_workflow(
         &self,expected_revision:u64,action:&str,args:Value

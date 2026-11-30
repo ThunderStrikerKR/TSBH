@@ -13,7 +13,7 @@
   "verification": {
     "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
     "unit": "Previous flags policy acceptance passed on f59150b. Reconciled common DB policy pending.",
-    "ci": "e0f4eec: compilation failed (E0308); correction pending CI",
+    "ci": "10dfe49: 9/9 PASS. UI write-probe optimization pending CI.",
     "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Combined CI, actual EXE UI, actual Excel output/factory reply, exact distribution ZIP and store PC confirmation remain OPEN.",
@@ -72,6 +72,17 @@
       "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46447642645",
       "cause": "business_state.rs:178 Result error type &str instead of String in APPDATA discovery",
       "correction": "Construct owned String via ok_or_else; keep all authorization decisions, precedence, tests and failure messages unchanged."
+    },
+    "combined_success": {
+      "commit": "10dfe497b0652e7c45061d468448ffdf7c641690",
+      "ci": "9/9 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46448605727",
+      "scope": "Hosted exact EXE startup; separate Release egui action fixture; SQLite shipping/product/client/settings persistence; retired flags ignored; nonstandard DB denies five write domains and both snapshots unchanged; invalid APPDATA checks."
+    },
+    "ui_write_probe": {
+      "origin": "192차 integration/v0.8.0-security-i09 existing display-only TTL probe; adapted to common DB boundary without importing other security policy changes",
+      "scope": "250ms per-thread boolean hint keyed by binding/gateway/index/test/APPDATA; actual authorization never cached; relative bindings and tests uncached; gateway operation entry checks fresh; factory reply scheduling hint only, scan/open_db fresh",
+      "status": "PENDING_CI"
     }
   },
   "acceptance": {
@@ -82,14 +93,14 @@
       {
         "id": "LAUNCH",
         "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
-        "status": "COMPILE_FIX_RETEST_PENDING",
-        "evidence": "e0f4eec did not compile; correction preserves common DB boundary; actual integrated Release execution not yet verified."
+        "status": "PRIOR_INTEGRATED_PASS_OPTIMIZATION_RETEST_PENDING",
+        "evidence": "10dfe49 Release CI passed; changed source must be re-tested."
       },
       {
         "id": "WRITES",
         "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
-        "status": "COMPILE_FIX_RETEST_PENDING",
-        "evidence": "e0f4eec did not compile; correction preserves common DB boundary; actual integrated Release execution not yet verified."
+        "status": "PRIOR_INTEGRATED_PASS_OPTIMIZATION_RETEST_PENDING",
+        "evidence": "10dfe49 Release CI passed; changed source must be re-tested."
       },
       {
         "id": "EXCEL",
