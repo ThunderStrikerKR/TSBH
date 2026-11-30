@@ -759,9 +759,9 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         if source.parent()!=Some(inbox.as_path())||!supported(&source){
             return Err("저장된 수신 원본 경로를 확인하지 못했습니다.".into())
         }
-        let observed=read_image(&inbox,&source);
+        let observed=read_archive_source(&inbox,&source);
         match observed{
-            Ok((actual,bytes)) if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key=>found=Some((actual,bytes)),
+            Ok((actual,bytes,handle)) if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key=>found=Some((actual,bytes,handle)),
             other=>{
                 // After a completed copy, the original path may be reused
                 // by a new image before the completion status is recorded.
@@ -783,15 +783,18 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
             let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
             if let Ok((actual,bytes))=read_image(&inbox,&path){
-                if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key{found=Some((actual,bytes));break;}
+                if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key{
+                    // Legacy jobs have no source path. Only acquire DELETE
+                    // access for the matching file, not every scanned image.
+                    let locked=read_archive_source(&inbox,&actual)?;
+                    if locked.1!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+                    found=Some(locked);break;
+                }
             }
         }
     }
-    let (source,bytes)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
+    let (source,bytes,source_handle)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
     let ext=source.extension().and_then(|v|v.to_str()).ok_or("이미지 확장자 오류")?;
-    let source_handle=lock_source_for_move(&source)?;
-    let (_,latest)=read_image(&inbox,&source)?;
-    if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
     // If staging copied the file but could not remove the original, use
     // the exact original rather than creating a second inbox image.
     if returning&&job["destination"].is_null()&&job["tempPath"].is_null(){
@@ -926,12 +929,59 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     Ok(())
 }
 
+// Read the exact Windows handle that will later be deleted. Check its
+// normalized path and reject reparse points before reading any bytes.
+#[cfg(windows)]
+fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File),String>{
+    use std::os::windows::{ffi::OsStringExt,fs::MetadataExt,io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    if !supported(path){return Err("지원하지 않는 발주 이미지 형식입니다.".into())}
+    let metadata=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !metadata.is_file()||metadata.file_attributes()&0x400!=0||metadata.len()==0||metadata.len()>MAX_FILE{
+        return Err("발주 이미지 파일 형식 또는 크기를 확인하세요.".into())
+    }
+    let actual=path.canonicalize().map_err(|e|e.to_string())?;
+    if actual.parent()!=Some(root){return Err("설정한 수신 폴더 밖의 파일은 읽지 않습니다.".into())}
+    let mut file=lock_source_for_move(&actual)?;
+    let handle=file.as_raw_handle() as _;
+    let needed=unsafe{GetFinalPathNameByHandleW(handle,std::ptr::null_mut(),0,0)};
+    if needed==0||needed>32768{return Err("잠긴 원본 이미지 경로 확인 실패".into())}
+    let mut name=vec![0u16;needed as usize];
+    let written=unsafe{GetFinalPathNameByHandleW(handle,name.as_mut_ptr(),needed,0)};
+    if written==0||written>=needed{return Err("잠긴 원본 이미지 경로 확인 실패".into())}
+    let opened=PathBuf::from(std::ffi::OsString::from_wide(&name[..written as usize]));
+    let locked=file.metadata().map_err(|e|e.to_string())?;
+    if opened!=actual||!locked.is_file()||locked.file_attributes()&0x400!=0
+        ||locked.len()!=metadata.len()||locked.modified().ok()!=metadata.modified().ok(){
+        return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())
+    }
+    let mut bytes=Vec::with_capacity(locked.len() as usize);
+    (&mut file).take(MAX_FILE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if bytes.len() as u64!=locked.len()||after.len()!=locked.len()
+        ||after.modified().ok()!=locked.modified().ok()
+        ||path.canonicalize().ok().as_ref()!=Some(&actual){
+        return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())
+    }
+    Ok((actual,bytes,file))
+}
+
+#[cfg(not(windows))]
+fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File),String>{
+    // Synthetic non-Windows runs have no Windows deny-write/delete handle.
+    let (actual,bytes)=read_image(root,path)?;
+    let file=lock_source_for_move(&actual)?;
+    let (_,latest)=read_image(root,&actual)?;
+    if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+    Ok((actual,bytes,file))
+}
+
 #[cfg(windows)]
 fn lock_source_for_move(path:&Path)->Result<fs::File,String>{
     use std::os::windows::fs::OpenOptionsExt;
     // GENERIC_READ | DELETE, FILE_SHARE_READ: no new writer or renamer.
     fs::OpenOptions::new().read(true).access_mode(0x8000_0000|0x0001_0000)
-        .share_mode(1).open(path)
+        .share_mode(1).custom_flags(0x0020_0000).open(path)
         .map_err(|_|"원본 이미지가 사용 중이거나 이동 권한이 없습니다. 원본을 유지했습니다.".into())
 }
 #[cfg(not(windows))]
@@ -1022,7 +1072,10 @@ mod folder_image_inbox_tests{
         fs::create_dir(&dir).unwrap();
         let source=dir.join("source.png");
         fs::write(&source,b"original").unwrap();
-        let handle=lock_source_for_move(&source).unwrap();
+        let root=dir.canonicalize().unwrap();
+        let (actual,bytes,handle)=read_archive_source(&root,&source).unwrap();
+        assert_eq!(actual,source.canonicalize().unwrap());
+        assert_eq!(bytes,b"original");
         assert!(fs::rename(&source,dir.join("different.png")).is_err());
         assert!(fs::write(&source,b"replacement").is_err());
         assert_eq!(fs::read(&source).unwrap(),b"original");

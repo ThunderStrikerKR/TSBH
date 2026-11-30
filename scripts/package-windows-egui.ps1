@@ -83,6 +83,9 @@ try {
     $exe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\bando-hub-egui.exe"
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Release EXE missing." }
 
+    # Capture the build identity once; verify the independently extracted
+    # output against these exact bytes, not a later mutable source file.
+    $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage "BANDO-HUB.exe")
     $ocrFingerprint | Set-Content -LiteralPath (Join-Path $stage "ocr-required-id.txt") -Encoding Ascii
     if ($ImportProductImages) {
@@ -97,8 +100,8 @@ try {
             if ($name -notmatch '^[a-zA-Z0-9_.-]+$' -or $name -eq "." -or $name -eq "..") { throw "Invalid mapped product image name." }
             $source = Join-Path $imageSource $name
             if (!(Test-Path -LiteralPath $source -PathType Leaf) -or (Get-Item -LiteralPath $source).Length -eq 0) { throw "Missing mapped product image: $name" }
-            Copy-Item -LiteralPath $source -Destination (Join-Path $imageStage $name)
             $imageHashes[$name] = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            Copy-Item -LiteralPath $source -Destination (Join-Path $imageStage $name)
         }
         $imageHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Encoding UTF8
     }
@@ -119,7 +122,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw "Cannot verify source checkout." }
     [ordered]@{
         commit = $commit
-        executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        executableSha256 = $exeHash
         architecture = "Windows x64"
         version = $version
         packageType = $packageType
@@ -134,12 +137,12 @@ try {
     $unpackedExe = Join-Path $extracted "BANDO-HUB.exe"
     if (!(Test-Path -LiteralPath (Join-Path $extracted "RUN_BANDO_HUB.cmd") -PathType Leaf)) { throw "Packaged launcher missing." }
     if (!(Test-Path -LiteralPath $unpackedExe -PathType Leaf)) { throw "Packaged EXE missing." }
-    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash) { throw "Extracted EXE hash mismatch." }
+    if ($exeHash -ne (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash) { throw "Extracted EXE hash mismatch." }
     if ($ImportProductImages) {
         foreach ($name in $imageNames) {
             $unpacked = Join-Path (Join-Path $extracted "product-images") $name
             if (!(Test-Path -LiteralPath $unpacked -PathType Leaf)) { throw "Extracted product image missing: $name" }
-            if ((Get-FileHash -LiteralPath (Join-Path $imageSource $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
+            if ($imageHashes[$name] -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
         }
         $packedImageManifest = Join-Path $extracted "product-images\bando-image-pack.json"
         if ((Get-FileHash -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $packedImageManifest -Algorithm SHA256).Hash) { throw "Extracted image manifest hash mismatch." }
