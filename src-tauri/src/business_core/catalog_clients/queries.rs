@@ -433,6 +433,33 @@ mod tests{
         assert!(result.as_array().unwrap().iter().all(|p|p["productId"]!="old"&&p["productId"]!="out"));
     }
     #[test]
+    fn stale_recommendation_recognition_ignores_unregistered_catalog_evidence(){
+        let mut state=json!({"revision":18,"categories":[{"id":"c","name":"기타 스탠드"}],
+            "products":[{"id":"live","name":"X100","categories":["c"],"variants":[{"id":"v1","color":"Black"}]}]});
+        let raw="X100 기타 스탠드";
+        let run=|state:&Value|execute("review_product_recommendations",&json!({
+            "state":state,"kind":"MODEL","text":raw,"refreshRecognition":true,
+            "recognitionContext":{"catalogRevision":17,"clientId":""}
+        })).unwrap();
+        let expected=run(&state);
+        assert_eq!(expected[0]["productId"],"live");
+        let clean=bando_data_access::CatalogIndex::for_registered_products(&state).match_text(raw,"");
+        for (id,field,value) in [
+            ("demo","catalog",json!("DEMO")),
+            ("retired","deletedAt",json!("2026-11-30")),
+            ("merged","supersededBy",json!("live")),
+            ("demo-variant","variants",json!([{"id":"v","color":"White","source":"DEMO"}]))
+        ]{
+            let mut excluded=json!({"id":id,"name":"X100","categories":["c"],"variants":[{"id":"v","color":"White"}]});
+            excluded[field]=value;
+            state["products"].as_array_mut().unwrap().push(excluded);
+        }
+        let index=bando_data_access::CatalogIndex::for_registered_products(&state);
+        assert_eq!(index.match_text(raw,""),clean);
+        assert_eq!(index.products.len(),1);
+        assert_eq!(run(&state),expected);
+    }
+    #[test]
     fn review_text_evidence_is_reused_only_for_current_catalog_and_source(){
         let mut state=json!({"revision":17,"categories":[{"id":"c","name":"신규 분류"}],
             "products":[{"id":"a","name":"X100","categories":["c"],"variants":[{"id":"v1"}]}]});

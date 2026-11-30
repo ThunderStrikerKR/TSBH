@@ -500,10 +500,18 @@ pub struct CatalogIndex<'a>{
 }
 impl<'a> CatalogIndex<'a>{
     pub fn new(state:&'a Value)->Self{
-        let ps=products(state);
+        Self::with_membership(state, |_| true)
+    }
+    /// Operational recognition scope shared with reception: archived or
+    /// synthetic records cannot contribute even intermediate match evidence.
+    pub fn for_registered_products(state:&'a Value)->Self{
+        Self::with_membership(state,super::catalog_membership::registered_product)
+    }
+    fn with_membership(state:&'a Value,include:impl Fn(&Value)->bool)->Self{
+        let ps=products(state).into_iter().filter(|p|include(p)).collect::<Vec<_>>();
         let verified=verified_bases(&ps);
-        let category=super::category_evidence::CategoryEvidence::new(state);
-        let indexed=state["products"].as_array().into_iter().flatten().map(|p|{
+        let category=super::category_evidence::CategoryEvidence::with_membership(state,&include);
+        let indexed=state["products"].as_array().into_iter().flatten().filter(|p|include(p)).map(|p|{
             let names=model_names(p);
             CatalogProduct{product:p,categories:category.product_ids(p),
                 codes:product_codes(p,&names),colors:product_colors(p),

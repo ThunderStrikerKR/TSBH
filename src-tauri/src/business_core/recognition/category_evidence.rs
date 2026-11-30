@@ -14,6 +14,9 @@ pub struct CategoryEvidence{
 }
 impl CategoryEvidence{
     pub fn new(state:&Value)->Self{
+        Self::with_membership(state, |_| true)
+    }
+    pub(crate) fn with_membership(state:&Value,include:impl Fn(&Value)->bool)->Self{
         let legacy=!state["categories"].is_array();
         let mut nodes=HashMap::new();
         for row in rows(state,"categories"){
@@ -26,7 +29,7 @@ impl CategoryEvidence{
         // Old parser inputs without a structured category array can carry
         // persisted category paths. Never override the live ID-based catalog.
         if legacy{
-            for p in rows(state,"products"){
+            for p in rows(state,"products").iter().filter(|p|include(p)){
                 let mut parent=String::new();
                 for part in text(p,"category").split('>').map(key).filter(|s|!s.is_empty()){
                     let id=if parent.is_empty(){part.clone()}else{format!("{parent}>{part}")};

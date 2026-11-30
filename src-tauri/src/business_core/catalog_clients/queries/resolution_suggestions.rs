@@ -52,7 +52,7 @@ pub(super) struct RecommendationContext<'a>{
 }
 impl<'a> RecommendationContext<'a>{
     pub(super) fn new(state:&'a Value,client:&str)->Self{
-        Self{catalog:bando_data_access::CatalogIndex::new(state),
+        Self{catalog:bando_data_access::CatalogIndex::for_registered_products(state),
             history:SelectionHistory::new(state,client),sold:SaleOrderCounts::current(state,client)}
     }
 }
