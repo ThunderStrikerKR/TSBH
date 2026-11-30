@@ -106,6 +106,7 @@ jobs:
         run: |
           $names = @(
             'business_state::auto_database_location_tests::existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files',
+            'business_state::auto_database_location_tests::external_database_backups_are_isolated_without_adopting_legacy_files',
             'business_state::restore_access_tests::restore_admission_excludes_active_connections_without_serializing_normal_access',
             'business_state::ui_write_probe_tests::display_probe_expires_and_never_reuses_a_different_binding',
             'business_state::startup_backup_result_tests::early_result_and_worker_disconnect_are_consumed_once',

@@ -549,6 +549,43 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
 }
 
+/// Standard operating and isolated TEST backups retain their historical
+/// directory. Explicit nonstandard DB files get a separate backup workspace.
+/// Never adopt unidentified legacy backups from a shared external parent.
+fn backup_workspace_base(path:&std::path::Path,legacy:bool,create:bool)->Result<Option<PathBuf>,String>{
+    let parent=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
+    if legacy{return Ok(Some(parent.to_path_buf()));}
+    let mut name=path.file_name().ok_or("업무 DB 파일 이름 오류")?.to_os_string();
+    name.push(".backup-workspace");
+    let base=parent.join(name);
+    match std::fs::symlink_metadata(&base){
+        Ok(_)=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound && create=>{
+            match std::fs::create_dir(&base){
+                Ok(())=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+                Err(_)=>return Err("외부 DB 백업 폴더 생성 실패".into()),
+            }
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err("외부 DB 백업 폴더 확인 실패".into()),
+    }
+    plain_entry(&base,true)?;
+    if base.canonicalize().map_err(|_|"외부 DB 백업 폴더 확인 실패")?!=base{
+        return Err("외부 DB 백업 폴더 경로가 변경되었습니다.".into());
+    }
+    Ok(Some(base))
+}
+
+// The caller supplies the canonical DB path already checked by the live
+// business authorization and connection boundary.
+pub(crate) fn business_backup_base(path:&std::path::Path,create:bool)->Result<Option<PathBuf>,String>{
+    let standard=std::env::var_os("APPDATA").filter(|p|!p.is_empty())
+        .map(|root|tauri_database_path(std::path::Path::new(&root))).transpose()?;
+    let legacy=test_launch()||standard.as_ref().is_some_and(|p|same_existing_path(p,path));
+    backup_workspace_base(path,legacy,create)
+}
+
 /// Existing operating DB automatic backup: once per normal application
 /// launch, after binding and startup maintenance, outside the GUI thread.
 /// The shared backup service owns the daily/monthly/retention policy.
@@ -564,10 +601,10 @@ pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context)->Option<Startup
     if std::thread::Builder::new().name("bando-startup-backup".into()).spawn(move||{
         let result=(||{
             let path=authorized_business_write_path()?;
-            let base=path.parent().ok_or("백업 폴더를 확인할 수 없습니다.")?;
             let conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let base=business_backup_base(&path,true)?.ok_or("백업 폴더를 확인할 수 없습니다.")?;
             bando_data_access::backup_service::automatic_backup_if_needed(
-                &conn,base,chrono::Local::now().date_naive())?;
+                &conn,&base,chrono::Local::now().date_naive())?;
             Ok::<(),String>(())
         })();
         // The GUI receives only the outcome, never sensitive diagnostics.
@@ -744,6 +781,48 @@ mod auto_database_location_tests {
             std::fs::remove_file(&side).unwrap();
         }
         assert_eq!(std::fs::read(&path).unwrap(),b"synthetic");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn external_database_backups_are_isolated_without_adopting_legacy_files(){
+        use bando_data_access::backup_service as backups;
+        let root=std::env::temp_dir().join(format!("bando-backup-workspace-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let a=root.join("external-a.sqlite");
+        let b=root.join("external-b.sqlite");
+        test_workspace_init::initialize_new(&a).unwrap();
+        test_workspace_init::initialize_new(&b).unwrap();
+        let a_conn=Connection::open_with_flags(&a,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let mut b_conn=Connection::open_with_flags(&b,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let legacy=backup_workspace_base(&a,true,true).unwrap().unwrap();
+        assert_eq!(legacy,root);
+        let legacy_file=backups::manual_backup(&a_conn,&legacy).unwrap();
+        assert!(backup_workspace_base(&a,false,false).unwrap().is_none());
+        assert!(backup_workspace_base(&b,false,false).unwrap().is_none());
+        let a_base=backup_workspace_base(&a,false,true).unwrap().unwrap();
+        let b_base=backup_workspace_base(&b,false,true).unwrap().unwrap();
+        assert_ne!(a_base,b_base);
+        assert!(backups::list_backups(&a_base).unwrap().is_empty());
+        assert!(backups::list_backups(&b_base).unwrap().is_empty());
+        let day=chrono::NaiveDate::from_ymd_opt(2026,12,1).unwrap();
+        let a_file=backups::automatic_backup_if_needed(&a_conn,&a_base,day).unwrap().unwrap();
+        let b_file=backups::automatic_backup_if_needed(&b_conn,&b_base,day).unwrap().unwrap();
+        assert_ne!(a_file,b_file);
+        assert_eq!(backups::list_backups(&a_base).unwrap(),vec![a_file.clone()]);
+        assert_eq!(backups::list_backups(&b_base).unwrap(),vec![b_file.clone()]);
+        assert_eq!(backups::list_backups(&legacy).unwrap(),vec![legacy_file.clone()]);
+        let before=bando_data_access::read_v2_snapshot(&b_conn).unwrap();
+        assert!(backups::restore_backup(&mut b_conn,&b_base,&a_file).is_err());
+        assert!(backups::restore_backup(&mut b_conn,&b_base,&legacy_file).is_err());
+        assert_eq!(bando_data_access::read_v2_snapshot(&b_conn).unwrap(),before);
+        assert_eq!(backups::list_backups(&b_base).unwrap(),vec![b_file]);
+        let blocked=root.join("blocked.sqlite");
+        let blocked_base=root.join("blocked.sqlite.backup-workspace");
+        std::fs::write(&blocked_base,b"preserve").unwrap();
+        assert!(backup_workspace_base(&blocked,false,true).is_err());
+        assert_eq!(std::fs::read(&blocked_base).unwrap(),b"preserve");
+        drop(a_conn);drop(b_conn);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

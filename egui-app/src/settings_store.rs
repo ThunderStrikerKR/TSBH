@@ -283,7 +283,6 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
         business_state::authorized_business_read_path()?
     };
     if !path.is_file(){return Err("운영 DB 파일이 없습니다.".into());}
-    let base=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}
         else{OpenFlags::SQLITE_OPEN_READ_ONLY};
     let mut conn=if operation=="restore"{
@@ -294,12 +293,19 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     }
     let result=match operation{
         "archive"=>bando_data_access::audit_service::receipt_archive_from_conn(&conn)?,
-        "backups"=>json!(bando_data_access::backup_service::list_backups(base)?),
-        "backup"=>json!(bando_data_access::backup_service::manual_backup(&conn,base)?),
+        "backups"=>match business_state::business_backup_base(&path,false)?{
+            Some(base)=>json!(bando_data_access::backup_service::list_backups(&base)?),
+            None=>json!([]),
+        },
+        "backup"=>{
+            let base=business_state::business_backup_base(&path,true)?.ok_or("백업 폴더 누락")?;
+            json!(bando_data_access::backup_service::manual_backup(&conn,&base)?)
+        },
         "restore"=>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
-            bando_data_access::backup_service::restore_backup(&mut conn,base,file)?;
+            let base=business_state::business_backup_base(&path,false)?.ok_or("백업 폴더 누락")?;
+            bando_data_access::backup_service::restore_backup(&mut conn,&base,file)?;
             crate::excel_aggregate::notify(true);
             json!({"restored":true})
         },

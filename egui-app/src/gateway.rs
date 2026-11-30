@@ -562,8 +562,9 @@ impl BandoGateway for LocalGateway {
         )?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
-        let base=path.parent().ok_or("운영 백업 폴더를 확인할 수 없습니다.")?;
-        bando_data_access::backup_service::manual_backup(&conn,base)?;
+        let base=crate::business_state::business_backup_base(&path,true)?
+            .ok_or("운영 백업 폴더를 확인할 수 없습니다.")?;
+        bando_data_access::backup_service::manual_backup(&conn,&base)?;
         drop(conn);
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }

@@ -128,11 +128,11 @@ pub fn preview_workbook(mut source:Value)->Result<Value,String>{
 pub fn apply_workbook(reviewed:Value)->Result<Value,String>{
     if !editable(){return Err("거래처 Excel 저장 권한이 없습니다.".into());}
     let path=crate::business_state::authorized_client_write_path()?;
-    let base=path.parent().ok_or("백업 경로 누락")?;
     let mut conn=crate::business_state::open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
-    let committed=bando_data_access::commit_client_workbook_v2(&mut conn,base,&reviewed)?;
+    let base=crate::business_state::business_backup_base(&path,true)?.ok_or("백업 경로 누락")?;
+    let committed=bando_data_access::commit_client_workbook_v2(&mut conn,&base,&reviewed)?;
     let revision=committed["revision"].as_u64().ok_or("거래처 저장 리비전 누락")?;
     drop(conn);
     let current=load()?;
