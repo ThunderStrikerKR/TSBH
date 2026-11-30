@@ -264,6 +264,43 @@ fn preview_data_root(local:Option<std::ffi::OsString>,home:Option<std::ffi::OsSt
     Err("egui 전용 DB 저장 폴더를 찾지 못했습니다.".into())
 }
 
+// Reject orphan SQLite sidecars instead of silently creating a new primary.
+fn prepare_preview_primary(path:&std::path::Path)->Result<bool,String>{
+    let existed=match fs::symlink_metadata(path){
+        Ok(_)=>true,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+        Err(_)=>return Err("egui 전용 DB 경로 확인 실패".into()),
+    };
+    if !existed{
+        for suffix in ["-wal","-shm","-journal"]{
+            let mut name=path.as_os_str().to_os_string();name.push(suffix);
+            match fs::symlink_metadata(PathBuf::from(name)){
+                Ok(_)=>return Err("접수·학습 DB가 누락되었습니다. 기존 보조 파일을 보존하고 복구하세요.".into()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return Err("기존 접수·학습 DB 보조 파일 확인 실패".into()),
+            }
+        }
+        fs::OpenOptions::new().write(true).create_new(true).open(path)
+            .map_err(|_|"egui 전용 DB 생성 실패")?;
+    }
+    if let Err(error)=crate::private_storage::protect_sqlite_files(path){
+        // Only the new, still empty primary belongs to this attempt.
+        if !existed{let _=fs::remove_file(path);}
+        return Err(error)
+    }
+    Ok(existed)
+}
+
+fn verify_preview_identity(path:&std::path::Path)->Result<(),String>{
+    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_|"기존 egui 전용 DB 조회 실패")?;
+    let signature:Option<String>=conn.query_row(
+        "SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0)
+    ).optional().map_err(|_|"기존 egui 전용 DB 식별자 확인 실패")?;
+    if signature.as_deref()!=Some(SIGNATURE){return Err("egui 전용 DB 식별자가 다릅니다.".into())}
+    Ok(())
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
         if crate::business_state::test_launch(){
@@ -275,11 +312,13 @@ impl PreviewStore {
 
     pub fn initialize() -> Result<Self, String> {
         let directory=Self::directory()?;
-        fs::create_dir_all(&directory)
-            .map_err(|e| format!("egui 전용 DB 폴더를 만들지 못했습니다: {e}"))?;
+        #[cfg(unix)]
+        if let Some(parent)=directory.parent(){fs::create_dir_all(parent).map_err(|_|"egui 전용 상위 폴더 생성 실패")?;}
+        let directory=crate::private_storage::private_directory(&directory)?;
         let path = directory.join("egui-preview.sqlite3");
         let store = Self { path };
-        let existed = store.path.exists();
+        let existed = prepare_preview_primary(&store.path)?;
+        if existed{verify_preview_identity(&store.path)?;}
         let conn = store.open_connection()?;
         if existed {
             let signature: Option<String> = conn.query_row(
@@ -494,7 +533,8 @@ impl PreviewStore {
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        crate::private_storage::protect_sqlite_files(&self.path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let conn = Connection::open_with_flags(&self.path, flags)
             .map_err(|e| format!("egui 전용 SQLite 접근 오류: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
@@ -833,7 +873,11 @@ impl PreviewStore {
 
     // Read the existing isolated audit DB without initializing or migrating it.
     pub(crate) fn read_reception_audit_page(query:&Value)->Result<Value,String>{
-        let path=Self::directory()?.join("egui-preview.sqlite3");
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let directory=crate::private_storage::private_directory(&directory)?;
+        let path=directory.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|format!("정정 이력 읽기 실패: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -1478,5 +1522,52 @@ mod preview_data_root_tests{
         assert_eq!(preview_data_root(Some(absolute.clone().into_os_string()),None).unwrap(),absolute);
         assert_eq!(preview_data_root(None,Some(absolute.clone().into_os_string())).unwrap(),absolute.join(".config"));
         assert!(preview_data_root(Some(PathBuf::from("relative").into_os_string()),None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preview_security_tests{
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("bando-preview-security-{}",uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();Self(root)
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn missing_primary_with_sidecar_is_not_recreated(){
+        let f=Fixture::new();
+        let path=f.0.join("egui-preview.sqlite3");
+        let side=f.0.join("egui-preview.sqlite3-wal");
+        fs::write(&side,b"synthetic recovery bytes").unwrap();
+        assert!(prepare_preview_primary(&path).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery bytes");
+        assert!(PreviewStore{path}.open_connection().is_err());
+    }
+    #[test]
+    fn existing_identity_is_checked_before_wal_and_bytes_are_preserved(){
+        let f=Fixture::new();
+        let base=crate::private_storage::private_directory(&f.0.join("preview")).unwrap();
+        let path=base.join("egui-preview.sqlite3");
+        assert!(!prepare_preview_primary(&path).unwrap());
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('synthetic');").unwrap();
+        drop(conn);
+        let bytes=fs::read(&path).unwrap();
+        assert!(prepare_preview_primary(&path).unwrap());
+        assert!(verify_preview_identity(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+        assert!(!base.join("egui-preview.sqlite3-wal").exists());
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+        conn.execute("INSERT INTO preview_meta VALUES('signature',?1)",[SIGNATURE]).unwrap();
+        drop(conn);
+        verify_preview_identity(&path).unwrap();
+        let conn=PreviewStore{path}.open_connection().unwrap();
+        let value:String=conn.query_row("SELECT value FROM unrelated",[],|r|r.get(0)).unwrap();
+        assert_eq!(value,"synthetic");
     }
 }
