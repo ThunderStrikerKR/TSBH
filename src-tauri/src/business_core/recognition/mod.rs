@@ -61,6 +61,8 @@ struct SourceGeometry<'a>{
     raw:&'a str,
     lines:Vec<PhysicalLine<'a>>,
     utf16_boundaries:Vec<(usize,usize)>,
+    blank_prefix:Vec<usize>,
+    blank_runs:Vec<std::ops::Range<usize>>,
 }
 impl<'a> SourceGeometry<'a>{
     fn new(raw:&'a str)->Self{
@@ -73,7 +75,20 @@ impl<'a> SourceGeometry<'a>{
         utf16_boundaries.push((raw.len(),units));
         let lines=physical_lines(raw);
         debug_assert_eq!(lines.last().map(|line|line.terminator_end),Some(raw.len()));
-        Self{raw,lines,utf16_boundaries}
+        // Immutable physical-line facts are shared by every partition.
+        // Build once; never trim all intervening text per relation.
+        let mut blank_prefix=Vec::with_capacity(lines.len()+1);
+        let mut blank_runs=Vec::<std::ops::Range<usize>>::new();
+        blank_prefix.push(0);
+        for (i,line) in lines.iter().enumerate(){
+            let blank=line.text.trim().is_empty();
+            blank_prefix.push(blank_prefix[i]+usize::from(blank));
+            if blank{
+                if let Some(run)=blank_runs.last_mut().filter(|r|r.end==i){run.end=i+1;}
+                else{blank_runs.push(i..i+1);}
+            }
+        }
+        Self{raw,lines,utf16_boundaries,blank_prefix,blank_runs}
     }
     fn utf16(&self,offset:usize)->usize{
         let index=self.utf16_boundaries.binary_search_by_key(&offset,|&(byte,_)|byte)
@@ -91,7 +106,17 @@ impl<'a> SourceGeometry<'a>{
         &self.raw[start..last.start+last.text.len()]
     }
     fn gap(&self,earlier:usize,later:usize)->InterveningLines{
-        intervening_lines(&self.lines,earlier,later)
+        let start=earlier.saturating_add(1).min(self.lines.len());
+        let end=later.min(self.lines.len());
+        if start>=end{return InterveningLines::default();}
+        let blank_lines=self.blank_prefix[end]-self.blank_prefix[start];
+        let max_consecutive_blank_lines=if blank_lines==0{0}else{
+            let first=self.blank_runs.partition_point(|r|r.end<=start);
+            let last=self.blank_runs.partition_point(|r|r.start<end);
+            self.blank_runs[first..last].iter().map(|r|
+                r.end.min(end)-r.start.max(start)).max().unwrap_or(0)
+        };
+        InterveningLines{content_lines:end-start-blank_lines,blank_lines,max_consecutive_blank_lines}
     }
 }
 
@@ -332,6 +357,7 @@ struct InterveningLines {
     blank_lines: usize,
     max_consecutive_blank_lines: usize,
 }
+#[cfg(test)]
 fn intervening_lines(lines:&[PhysicalLine<'_>], earlier:usize, later:usize)->InterveningLines {
     let mut result = InterveningLines::default();
     if later <= earlier + 1 { return result; }
@@ -1961,7 +1987,7 @@ impl DeliveryOwnerIndex{
         // Explicit source links constrain only that address's affinity.
         // Single-candidate ownership never consumes an address affinity.
         // Nor does a document with no unconstrained contact.
-        let needs_affinity=anchors.len()>1&&shared.is_some()&&events.iter().enumerate().any(|(i,e)|
+        let needs_affinity=anchors.len()>1&&events.iter().enumerate().any(|(i,e)|
             matches!(e.kind,"phone"|"mobile")&&explicit[i].is_none());
         let addresses=events.iter().enumerate().filter(|(_,e)|needs_affinity&&
             e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행")
@@ -4786,6 +4812,19 @@ mod tests {
         assert!(validate_assignment_graph("1",&[event.clone()],&recipients).is_ok());
         event.end=2;
         assert!(validate_assignment_graph("1",&[event],&recipients).is_err());
+    }
+    #[test]
+    fn indexed_source_gap_matches_direct_line_scan(){
+        for raw in ["", "한 줄", "\n\n가\n \n\n나\n\t\n다\n",
+            "가\r\n\r\n \r\n나\r다\r\r끝", " \t\n\n\n"]{
+            let geometry=SourceGeometry::new(raw);
+            for earlier in 0..geometry.lines.len(){
+                for later in 0..geometry.lines.len(){
+                    assert_eq!(geometry.gap(earlier,later),
+                        intervening_lines(&geometry.lines,earlier,later));
+                }
+            }
+        }
     }
     #[test]
     fn address_format_is_not_directory_validation(){
