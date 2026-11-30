@@ -2989,12 +2989,18 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             overlaps(name,a)||(events[a].kind=="name"&&events[a].line==events[name].line)||
             ((events[a].kind!="name"||provisional.contains(&a))&&same_block(name,a)))
             .collect::<Vec<_>>();
-        match competing.as_slice(){
-            []=>{proposals.insert((name,None));}
-            [a] if events[*a].reason!="명시적 수취인 이름"=>{
-                proposals.insert((name,Some(*a)));
+        if competing.is_empty(){
+            proposals.insert((name,None));
+        }else{
+            // The number of competing compositions is not an
+            // eligibility constraint. Compare each compatible local
+            // replacement; never discard a name simply because two
+            // existing explanations compete for it.
+            for &a in &competing{
+                if events[a].reason=="명시적 수취인 이름"||
+                    anchors.iter().any(|&b|b!=a&&overlaps(name,b)){continue;}
+                proposals.insert((name,Some(a)));
             }
-            _=>{}
         }
     }
     // A provisional name in a block is not a reason to suppress

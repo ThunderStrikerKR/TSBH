@@ -199,6 +199,9 @@ jobs:
           # Catalog diagnostics are generated only from the committed product seed.
           # Do not expose arbitrary assertion messages or raw customer orders.
           if [[ "$result" -ne 0 ]]; then
+            # Only the test identifier and Rust source location; never
+            # publish assertion values, fixture text or arbitrary messages.
+            grep -E "^thread '[a-zA-Z0-9_:]+' (\([0-9]+\) )?panicked at [a-zA-Z0-9_./-]+\.rs:[0-9]+:[0-9]+:$" /tmp/recognition-regressions.log || true
             grep -E '^(CATALOG_MODEL_COLOR_SUMMARY|MODEL_OUTSIDE|MODEL_UNSAFE_GUESS|COLOR_OUTSIDE|COLOR_UNSAFE_GUESS) \{' /tmp/recognition-regressions.log || true
           fi
           # The experiment reports only aggregate metrics, never raw orders.
