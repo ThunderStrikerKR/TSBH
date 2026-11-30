@@ -2989,18 +2989,28 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             overlaps(name,a)||(events[a].kind=="name"&&events[a].line==events[name].line)||
             ((events[a].kind!="name"||provisional.contains(&a))&&same_block(name,a)))
             .collect::<Vec<_>>();
-        if competing.is_empty(){
+        // A separate written source may support a separate recipient
+        // even within the same paragraph. Only overlapping name slots
+        // exclude the add hypothesis, not an existing local anchor.
+        let same_record=|a:usize,b:usize|rows.iter().any(|selection|{
+            let line=&selection.row.line;
+            let end=line.start+line.text.len();
+            events[a].start>=line.start&&events[a].end<=end&&
+                events[b].start>=line.start&&events[b].end<=end
+        });
+        let incompatible_name=|a:usize|overlaps(name,a)||
+            events[a].kind=="name"&&same_record(name,a);
+        if !anchors.iter().copied().any(incompatible_name){
             proposals.insert((name,None));
-        }else{
-            // The number of competing compositions is not an
-            // eligibility constraint. Compare each compatible local
-            // replacement; never discard a name simply because two
-            // existing explanations compete for it.
-            for &a in &competing{
-                if events[a].reason=="명시적 수취인 이름"||
-                    anchors.iter().any(|&b|b!=a&&overlaps(name,b)){continue;}
-                proposals.insert((name,Some(a)));
-            }
+        }
+        for &a in &competing{
+            if events[a].reason=="명시적 수취인 이름"||
+                anchors.iter().any(|&b|b!=a&&incompatible_name(b)){continue;}
+            proposals.insert((name,Some(a)));
+        }
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientRoleCandidate","sourceByte":events[name].start,
+                "proposalCount":proposals.iter().filter(|(source,_)|*source==name).count()}));
         }
     }
     // A provisional name in a block is not a reason to suppress
@@ -3028,16 +3038,26 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         // the alternative graph; preserve actual independent quantities.
         if is_name&&events.iter().enumerate().any(|(i,e)|
             matches!(e.kind,"address"|"phone"|"mobile"|"quantity"|"note")&&overlaps(source,i)){
+            if let Some(log)=comparisons.as_mut(){
+                log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
+                    "sourceKind":events[source].kind,"evaluated":false,
+                    "constraint":"overlapping_delivery_or_quantity_source","viable":false}));
+            }
             continue;
         }
         let conflicting=hits.iter().enumerate().filter_map(|(i,h)|
             (is_name&&overlaps(source,h.evidence)).then_some(i)).collect::<HashSet<_>>();
-        if !conflicting.is_empty(){
+        // A tentative item quantity is not a reason to skip the
+        // recipient composition evaluation. Compare the alternative
+        // first, then protect actual confirmed independent item pairs.
+        let protected_item_pair=if conflicting.is_empty(){false}else{
             let pairs=independent_pairs.get_or_insert_with(||independent_quantity_pairs(
                 hits,events,geometry,shared,profile,&mut quantity_scores));
-            if conflicting.iter().any(|&i|!hits[i].quantities.is_empty()||
-                pairs.iter().any(|&(hit,_)|hit==i)){continue;}
-        }
+            let plan=composition_quantity_plan(&base,hits,events,geometry,shared,profile,&mut quantity_scores);
+            conflicting.iter().any(|&i|plan.attachments[i].iter().any(|&(owner,item)|
+                plan.quantity_links[owner][item].is_some_and(|quantity|
+                    hits[i].quantities.contains(&quantity)||pairs.contains(&(i,quantity)))))
+        };
         let mut next_anchors=anchors.clone();
         let mut next_reps=representatives.clone();
         let mut next_provisional=provisional.clone();
@@ -3065,13 +3085,14 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let next_links=independent_composition_links(&next,&next_anchors,&next_events,shared);
         let (preserves,new_relation)=compare_recipient_role_links(&base_links,&next_links,
             source,replaced);
-        let viable=preserves&&new_relation&&next.candidate_to_recipient[at].is_some()&&
+        let viable=preserves&&new_relation&&!protected_item_pair&&
+            next.candidate_to_recipient[at].is_some()&&
             !next.conflict[at]&&next.contact_conflict_sources[at].is_empty();
         if let Some(log)=comparisons.as_mut(){
             log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
                 "sourceKind":events[source].kind,"replacedByte":replaced.map(|a|events[a].start),
                 "preservesIndependentRelations":preserves,"newIndependentRelation":new_relation,
-                "viable":viable}));
+                "evaluated":true,"protectedItemQuantity":protected_item_pair,"viable":viable}));
         }
         if viable{
             if winning.is_some(){ambiguous=true;}
@@ -4686,7 +4707,8 @@ mod tests {
         // comparison without automatically becoming a recipient.
         let result=analyze_with_trace(raw,&state,None,true).unwrap();
         assert!(result["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
-            e["kind"]=="recipientRoleAlternative"&&e["sourceKind"]=="name"&&e["sourceByte"]==0));
+            e["kind"]=="recipientRoleAlternative"&&e["sourceKind"]=="name"&&e["sourceByte"]==0&&
+            e["evaluated"]==true));
         let plain=analyze(raw,&state,None).unwrap();
         assert_eq!(plain["recipients"],result["recipients"]);
     }
