@@ -55,4 +55,4 @@ jobs:
           workspaces: src-tauri -> target
           cache-targets: true
       - name: Test real app Rust / SQLite persistence on Windows
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --nocapture

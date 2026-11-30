@@ -81,6 +81,58 @@ try {
         "The app binds its existing standard production database; the developer TEST launcher is not included."
     ) | Set-Content -LiteralPath (Join-Path $stage "README.txt") -Encoding UTF8
 
+    # Record the actual checkout and EXE identity in the production ZIP.
+    $commit = (& git rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipStage)
+    [IO.Compression.ZipFile]::ExtractToDirectory($zipStage, $extracted)
+    $unpackedExe = Join-Path $extracted "BANDO-HUB.exe"
+    if (!(Test-Path -LiteralPath (Join-Path $extracted "RUN_BANDO_HUB.cmd") -PathType Leaf)) { throw "Packaged launcher missing." }
+    if (!(Test-Path -LiteralPath $unpackedExe -PathType Leaf)) { throw "Packaged EXE missing." }
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash) { throw "Extracted EXE hash mismatch." }
+    foreach ($name in $imageNames) {
+        $unpacked = Join-Path (Join-Path $extracted "product-images") $name
+        if (!(Test-Path -LiteralPath $unpacked -PathType Leaf)) { throw "Extracted product image missing: $name" }
+        if ((Get-FileHash -LiteralPath (Join-Path $imageSource $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
+    }
+    & (Join-Path $PSScriptRoot "verify-packaged-ocr.ps1") -OcrRoot (Join-Path $extracted "ocr")
+    if ($LASTEXITCODE -ne 0) { throw "Extracted OCR verification failed." }
+    # Save a newly prepared OCR cache only if there is no existing cache.
+    $cache = Join-Path $release "ocr"
+    if (($ocrSource -eq $ocrStage) -and !(Test-Path -LiteralPath $cache)) {
+        Move-Item -LiteralPath $ocrStage -Destination $cache
+    }
+
+    # Publish only the verified archive; keep any previous same-version ZIP as backup.
+    if (Test-Path -LiteralPath $zip) {
+        $backup = $zip + "." + $nonce + ".bak"
+        [IO.File]::Replace($zipStage, $zip, $backup)
+    } else {
+        [IO.File]::Move($zipStage, $zip)
+    }
+    Write-Host "[RELEASE] $zip"
+    Write-Host "[SHA256] $((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)"
+    Write-Host "[NOTE] Windows application interaction and operational DB compatibility still require separate verification."
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+} finally {
+    Pop-Location
+    foreach ($temp in @($stage, $zipStage, $ocrStage, $extracted)) {
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+) { throw "Cannot verify source checkout." }
+    [ordered]@{
+        commit = $commit
+        executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        architecture = "Windows x64"
+        version = $version
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage "build-info.json") -Encoding UTF8
+
     # Include all files (including hidden files), then verify the relocated ZIP.
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipStage)

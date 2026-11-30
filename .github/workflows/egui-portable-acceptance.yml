@@ -1,7 +1,24 @@
-name: Windows egui portable OCR acceptance
-# Heavy release candidate verification only; never publish or install automatically.
+name: Windows egui production package acceptance
+# Verify actual release packaging on packaging changes or explicit dispatch.
+# Never publish to GitHub Releases, install or open a business DB.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/egui-portable-acceptance.yml'
+      - 'scripts/package-windows-egui.ps1'
+      - 'scripts/verify-egui-portable-ocr.ps1'
+      - 'scripts/verify-packaged-ocr.ps1'
+      - 'scripts/verify-portable-ocr.py'
+      - 'scripts/package-ocr-runtime.ps1'
+      - 'scripts/prepare-ocr-bundle.py'
+      - 'scripts/RUN_BANDO_HUB.cmd'
+      - 'egui-app/tests/portable_ocr.rs'
+      - 'egui-app/Cargo.lock'
+      - 'src-tauri/resources/ocr/**'
+      - 'src/tauri-product-images.json'
+      - 'public/product-images/**'
 permissions:
   contents: read
 concurrency:
@@ -18,16 +35,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: egui-app -> target
-      - name: Build the actual native egui Windows executable
-        shell: pwsh
-        run: |
-          cargo build --release --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path "egui-app/target/release/bando-hub-egui.exe" -PathType Leaf)) { throw "Native egui executable missing" }
       - name: Build independent native OCR acceptance harness
         shell: pwsh
         run: |
-          $records = cargo test --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --test portable_ocr --release --no-run --message-format=json
+          $records = cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --target x86_64-pc-windows-msvc --test portable_ocr --release --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $harness = @($records | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq "compiler-artifact" -and $_.target.name -eq "portable_ocr" -and $_.executable
@@ -44,34 +55,22 @@ jobs:
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./scripts/package-ocr-runtime.ps1 -TargetDir "ocr-build-cache"
-      - name: Package the actual egui executable and OCR folder
+      - name: Run the actual Windows production packaging script
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "bando-egui-portable-stage"
-          $zip = Join-Path $env:RUNNER_TEMP "BANDO-HUB-egui-Windows-x64-portable.zip"
-          if ((Test-Path $root) -or (Test-Path $zip)) { throw "Unexpected existing package stage" }
-          New-Item -ItemType Directory -Path $root | Out-Null
-          Copy-Item "egui-app/target/release/bando-hub-egui.exe" (Join-Path $root "bando-hub-egui.exe")
-          Copy-Item "ocr-build-cache" (Join-Path $root "ocr") -Recurse
-          foreach ($model in @("PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec")) {
-            foreach ($name in @("inference.json","inference.pdiparams","inference.yml")) {
-              $file = Join-Path $root "ocr/models/$model/$name"
-              if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw "Missing or empty $file" }
-            }
-          }
-          if (!(Test-Path (Join-Path $root "ocr/runtime/python.exe"))) { throw "Bundled Python missing" }
-          if (!(Test-Path (Join-Path $root "ocr/bundle-info.json"))) { throw "Bundle metadata missing" }
-          $info = [ordered]@{ commit = $env:GITHUB_SHA; executableSha256 = (Get-FileHash (Join-Path $root "bando-hub-egui.exe")).Hash; architecture = "Windows x64" }
-          $info | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $root "build-info.json")
-          Compress-Archive -Path (Join-Path $root "*") -DestinationPath $zip
-          "BANDO_CI_PORTABLE_ZIP=$zip" >> $env:GITHUB_ENV
+          $env:BANDO_OCR_RUNTIME_DIR = (Resolve-Path "ocr-build-cache").Path
+          ./scripts/package-windows-egui.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem -LiteralPath release -Filter "BANDO-HUB-v*-windows-x64.zip" -File)
+          if ($packages.Count -ne 1) { throw "Expected exactly one verified production ZIP" }
+          "BANDO_CI_PORTABLE_ZIP=$($packages[0].FullName)" >> $env:GITHUB_ENV
       - name: Verify relocated native OCR with outbound network blocked
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@v4
         with:
-          name: BANDO-HUB-egui-Windows-x64-portable-OCR
-          path: ${{ runner.temp }}/BANDO-HUB-egui-Windows-x64-portable.zip
+          name: BANDO-HUB-Windows-x64-verified-package
+          path: ${{ env.BANDO_CI_PORTABLE_ZIP }}
           if-no-files-found: error
           retention-days: 7
