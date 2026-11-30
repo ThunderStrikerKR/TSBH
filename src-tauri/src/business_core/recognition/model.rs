@@ -261,6 +261,7 @@ pub(crate) fn norm_color(source: &str) -> String {
 }
 /// parser.ts::modelColorHint / registeredColorHint: a model-associated
 /// color suffix or prefix is stronger evidence than an unqualified color word.
+#[derive(Clone)]
 struct ColorHint{base:String,color:String,term:String,span:(usize,usize)}
 fn code_color_hints<'m>(text:&str,models:impl Iterator<Item=&'m str>,cache:&mut TermMatches)->Vec<ColorHint>{
     let mut found=Vec::new();
@@ -638,6 +639,7 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
     }
     entries
 }
+#[derive(Clone)]
 struct AliasEntry<'a>{
     alias:&'a Value,
     product:&'a Value,
@@ -688,7 +690,8 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
 }
 // The five candidate families are collected before any identity is
 // selected. The evaluator cannot create a new catalog hypothesis.
-// Preserve main's selection policy until independently calibrated.
+// The common evaluator applies business constraints to source-backed candidates.
+#[derive(Clone)]
 pub(super) struct ProductHypotheses<'a>{
     verified:Arc<HashSet<String>>,
     names:Vec<Entry<'a>>,
@@ -845,6 +848,34 @@ pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(
     identities.sort_unstable();identities.dedup();
     configuration.sort_unstable();configuration.dedup();
     (identities,configuration)
+}
+// Restrict a single common hypothesis pool by source-role conflicts
+// BEFORE evaluating product identity. The original pool is immutable.
+// A rejected representative cannot veto another eligible occurrence.
+// Returning None means every positioned identity is in conflict, not
+// a new unknown product. No rank, selected SKU or display list is used.
+pub(super) fn source_scope<'a>(pool:&ProductHypotheses<'a>,
+    permits:impl Fn((usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
+    let mut any=false;
+    let mut excluded=false;
+    visit_occurrences(pool,|_,_,_,span|{any=true;excluded|=!permits(span);});
+    visit_lexical_occurrences(pool,|_,span|{excluded|=!permits(span);});
+    if !excluded{return Some(None);}
+    let mut scoped=pool.clone();
+    scoped.names.retain(|e|permits(e.span));
+    scoped.color_codes.retain(|e|permits(e.span));
+    scoped.semantic.retain(|e|permits(e.span));
+    scoped.aliases.retain_mut(|a|{
+        a.spans.retain(|&span|permits(span));
+        !a.spans.is_empty()
+    });
+    scoped.lead_spans.retain(|_,span|permits(*span));
+    scoped.color_hints.retain(|h|permits(h.span));
+    scoped.written.retain(|(_,span)|permits(*span));
+    scoped.lexical.retain(|(_,span)|permits(*span));
+    if any&&scoped.names.is_empty()&&scoped.color_codes.is_empty()&&
+        scoped.semantic.is_empty()&&scoped.aliases.is_empty(){return None;}
+    Some(Some(scoped))
 }
 pub(super) fn has_any_model_name(pool:&ProductHypotheses<'_>)->bool{pool.registered_model}
 pub(super) fn has_registered_model(pool:&ProductHypotheses<'_>)->bool{
@@ -1276,6 +1307,26 @@ mod option_boundary_tests {
             assert!(d.product_id.is_none(),"{raw}");
             assert_eq!(d.candidates.len(),2,"{raw}");
         }
+    }
+    #[test]
+    fn source_scope_compares_eligible_occurrences_before_identity_selection(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[{"id":"va","color":"Black"}]},
+            {"id":"b","name":"GT-2","variants":[{"id":"vb","color":"White"}]}
+        ],"aliases":[{"id":"alias","text":"가상별칭","productId":"b"}]});
+        let raw="GT-1 GT-2";
+        let pool=collect(raw,&state,"");
+        for profile in super::super::weights::EXPERIMENTS{
+            assert!(evaluate_with_profile(raw,&pool,false,profile).product_id.is_none());
+            let scoped=source_scope(&pool,|(a,_)|a>=5).unwrap().unwrap();
+            assert_eq!(evaluate_with_profile(raw,&scoped,false,profile).product_id.as_deref(),Some("b"));
+            assert!(source_scope(&pool,|_|false).is_none());
+            assert!(source_scope(&pool,|_|true).unwrap().is_none());
+        }
+        let raw="GT-1 가상별칭";
+        let pool=collect(raw,&state,"");
+        let scoped=source_scope(&pool,|(a,_)|a>=5).unwrap().unwrap();
+        assert_eq!(evaluate(raw,&scoped).product_id.as_deref(),Some("b"));
     }
     #[test]
     fn independent_model_occurrences_survive_family_and_option_constraints(){
