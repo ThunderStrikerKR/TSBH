@@ -156,6 +156,24 @@ mod tests {
             assert_eq!(run(&compact),expected);
         }
         conn.execute_batch("COMMIT").unwrap();
+        conn.execute_batch("PRAGMA query_only=OFF;").unwrap();
+        // Non-string identifiers must never be converted into valid products.
+        conn.execute("INSERT INTO core_items VALUES ('bad','a1-r0',3,?1)",
+            [json!({"id":"bad","productId":{"id":"b"}}).to_string()]).unwrap();
+        let full=bando_data_access::read_v2_snapshot(&conn).unwrap();
+        let compact=bando_data_access::read_v2_recommendation_snapshot(&conn,"c").unwrap();
+        let run=|state:&Value|review_product_recommendations(&json!({
+            "state":state,"clientId":"c","requests":[{"kind":"MODEL","text":"GT150H 기타 스탠드 1EA"}]
+        })).unwrap();
+        assert_eq!(run(&compact),run(&full));
+        // Missing owner and mismatched recipient identity remain read errors.
+        conn.execute("INSERT INTO core_items VALUES ('orphan','missing',0,?1)",
+            [json!({"id":"orphan","productId":"a"}).to_string()]).unwrap();
+        assert!(bando_data_access::read_v2_recommendation_snapshot(&conn,"c").is_err());
+        conn.execute("DELETE FROM core_items WHERE id='orphan'",[]).unwrap();
+        conn.execute("UPDATE core_recipients SET payload=?1 WHERE id='a1-r0'",
+            [json!({"id":"mismatched"}).to_string()]).unwrap();
+        assert!(bando_data_access::read_v2_recommendation_snapshot(&conn,"c").is_err());
     }
 
     #[test]

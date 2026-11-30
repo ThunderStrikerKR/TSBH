@@ -247,32 +247,73 @@ pub fn read_v2_catalog_snapshot(conn: &Connection) -> Result<Value, String> {
     Ok(state)
 }
 
-/// Read only the order evidence used by recommendation ranking. SQL removes
-/// unrelated payload fields and duplicate product IDs within a recipient.
-/// The existing Rust reducers still own admission, per-order deduplication,
-/// recency and confirmed expression matching. Keep the catalog, workflow
-/// and evidence in the caller's single read transaction.
+/// Read only the order evidence used by recommendation ranking. Project
+/// scalar fields directly instead of generating SQL JSON objects to reparse.
+/// Only the chosen client's original confirmation snapshot needs JSON parsing.
+/// The existing Rust reducers own all admission, deduplication and weights.
 pub fn read_v2_recommendation_snapshot(conn:&Connection,client:&str)->Result<Value,String>{
     let mut state=read_v2_catalog_snapshot(conn)?;
-    let orders=read_entities_with(conn,"SELECT json_object(
-        'id',json_extract(payload,'$.id'),
-        'clientId',json_extract(payload,'$.clientId'),
-        'confirmedAt',json_extract(payload,'$.confirmedAt'),
-        'deletedAt',json_extract(payload,'$.deletedAt'),
-        'status',json_extract(payload,'$.status'),
-        'confirmationSnapshot',json(CASE
-            WHEN ?1<>'' AND json_type(payload,'$.clientId')='text'
-                AND json_extract(payload,'$.clientId')=?1
-            THEN coalesce(payload -> '$.confirmationSnapshot','null')
-            ELSE 'null' END))
-        FROM core_orders ORDER BY position,id",[client])?;
-    let recipients=read_entities(conn,"SELECT json_object('id',json_extract(payload,'$.id'))
-        FROM core_recipients ORDER BY position,id")?;
-    let items=read_children(conn,"SELECT DISTINCT recipient_id,
-        json_object('productId',json_extract(payload,'$.productId'))
-        FROM core_items ORDER BY recipient_id,2")?;
-    let orders=attach_order_children(conn,orders,recipients,items,
-        "SELECT order_id,id FROM core_recipients ORDER BY order_id,position,id",[])?;
+    // Payload remains authoritative, as in full hydration. JSON type guards
+    // preserve the reducers' string-only field semantics (never coerce numbers
+    // or object/array text into a business identifier).
+    let mut orders_stmt=conn.prepare("SELECT
+        CASE WHEN json_type(payload,'$.id')='text' THEN json_extract(payload,'$.id') END,
+        CASE WHEN json_type(payload,'$.clientId')='text' THEN json_extract(payload,'$.clientId') END,
+        CASE WHEN json_type(payload,'$.confirmedAt')='text' THEN json_extract(payload,'$.confirmedAt') END,
+        CASE WHEN json_type(payload,'$.deletedAt')='text' THEN json_extract(payload,'$.deletedAt') END,
+        CASE WHEN json_type(payload,'$.status')='text' THEN json_extract(payload,'$.status') END,
+        CASE WHEN ?1<>'' AND json_type(payload,'$.clientId')='text'
+            AND json_extract(payload,'$.clientId')=?1
+            THEN payload -> '$.confirmationSnapshot' END
+        FROM core_orders ORDER BY position,id").map_err(|e|e.to_string())?;
+    let mut query=orders_stmt.query([client]).map_err(|e|e.to_string())?;
+    let mut orders=Vec::new();
+    while let Some(row)=query.next().map_err(|e|e.to_string())?{
+        let text=|column|row.get::<_,Option<String>>(column).map_err(|e|e.to_string());
+        let snapshot=match text(5)?{
+            Some(raw)=>serde_json::from_str::<Value>(&raw).map_err(|e|e.to_string())?,
+            None=>Value::Null,
+        };
+        orders.push(serde_json::json!({"id":text(0)?,"clientId":text(1)?,
+            "confirmedAt":text(2)?,"deletedAt":text(3)?,"status":text(4)?,
+            "confirmationSnapshot":snapshot}));
+    }
+    drop(query);drop(orders_stmt);
+
+    // DISTINCT now operates on scalar product IDs rather than serialized
+    // JSON objects. Order of product IDs within a recipient is irrelevant
+    // to the existing per-order set-based reducer, so no extra sort.
+    let mut item_stmt=conn.prepare("SELECT DISTINCT recipient_id,
+        CASE WHEN json_type(payload,'$.productId')='text'
+            THEN json_extract(payload,'$.productId') END FROM core_items")
+        .map_err(|e|e.to_string())?;
+    let mut items=HashMap::<String,Vec<Value>>::new();
+    let rows=item_stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,
+        row.get::<_,Option<String>>(1)?))).map_err(|e|e.to_string())?;
+    for row in rows{
+        let (owner,product)=row.map_err(|e|e.to_string())?;
+        items.entry(owner).or_default().push(serde_json::json!({"productId":product}));
+    }
+    drop(item_stmt);
+
+    // Read recipient identity and ownership together, rather than reading
+    // the recipient table twice and building an additional ID-to-row map.
+    let mut recipient_stmt=conn.prepare("SELECT order_id,id,
+        CASE WHEN json_type(payload,'$.id')='text' THEN json_extract(payload,'$.id') END
+        FROM core_recipients ORDER BY order_id,position,id").map_err(|e|e.to_string())?;
+    let rows=recipient_stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,
+        row.get::<_,String>(1)?,row.get::<_,Option<String>>(2)?))).map_err(|e|e.to_string())?;
+    let mut grouped=HashMap::<String,Vec<Value>>::new();
+    for row in rows{
+        let (owner,id,payload_id)=row.map_err(|e|e.to_string())?;
+        if id.is_empty()||payload_id.as_deref()!=Some(id.as_str()){
+            return Err("수취인 소속 기록 불일치".into());
+        }
+        let children=items.remove(&id).unwrap_or_default();
+        grouped.entry(owner).or_default().push(serde_json::json!({"id":id,"items":children}));
+    }
+    if !items.is_empty(){return Err("운영 업무자료에 소속되지 않은 하위 기록이 있습니다.".into());}
+    attach(&mut orders,"recipients",grouped)?;
     state["orders"]=Value::Array(orders);
     Ok(state)
 }
