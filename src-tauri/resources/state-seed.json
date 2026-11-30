@@ -63,7 +63,7 @@
         {
           "id": "bando-351-P00000NN000B",
           "color": "클리어",
-          "option": "BD707A (클리어)",
+          "option": "",
           "siteOptionId": "P00000NN000B",
           "wholesale": null,
           "semi": null,
@@ -111,7 +111,7 @@
         {
           "id": "bando-351-P00000NN000C",
           "color": "프로스트",
-          "option": "BD707A1(프로스트)",
+          "option": "",
           "siteOptionId": "P00000NN000C",
           "wholesale": null,
           "semi": null,
@@ -159,7 +159,7 @@
         {
           "id": "bando-348-P00000NK000B",
           "color": "클리어",
-          "option": "BD777A(클리어)",
+          "option": "",
           "siteOptionId": "P00000NK000B",
           "wholesale": null,
           "semi": null,
@@ -207,7 +207,7 @@
         {
           "id": "bando-348-P00000NK000C",
           "color": "프로스트",
-          "option": "BD777A1(프로스트)",
+          "option": "",
           "siteOptionId": "P00000NK000C",
           "wholesale": null,
           "semi": null,
@@ -255,7 +255,7 @@
         {
           "id": "bando-347-P00000NJ000B",
           "color": "클리어",
-          "option": "BD705A (클리어)",
+          "option": "",
           "siteOptionId": "P00000NJ000B",
           "wholesale": null,
           "semi": null,
@@ -303,7 +303,7 @@
         {
           "id": "bando-347-P00000NJ000C",
           "color": "프로스트",
-          "option": "BD705A1(프로스트)",
+          "option": "",
           "siteOptionId": "P00000NJ000C",
           "wholesale": null,
           "semi": null,
@@ -351,7 +351,7 @@
         {
           "id": "bando-346-P00000NI000B",
           "color": "투명",
-          "option": "BD MusicTrayA4 투명아크릴",
+          "option": "",
           "siteOptionId": "P00000NI000B",
           "wholesale": null,
           "semi": null,
@@ -399,7 +399,7 @@
         {
           "id": "bando-346-P00000NI000C",
           "color": "불투명",
-          "option": "BD MusicTrayA9 불투명아크릴",
+          "option": "",
           "siteOptionId": "P00000NI000C",
           "wholesale": null,
           "semi": null,
@@ -447,7 +447,7 @@
         {
           "id": "bando-343-P00000NF000B",
           "color": "Black",
-          "option": "BD708A5 Black",
+          "option": "",
           "siteOptionId": "P00000NF000B",
           "wholesale": null,
           "semi": null,
@@ -495,7 +495,7 @@
         {
           "id": "bando-343-P00000NF000C",
           "color": "White",
-          "option": "BD708A6 White",
+          "option": "",
           "siteOptionId": "P00000NF000C",
           "wholesale": null,
           "semi": null,
@@ -543,7 +543,7 @@
         {
           "id": "bando-343-P00000NF000D",
           "color": "Brown",
-          "option": "BD708A7 Brown",
+          "option": "",
           "siteOptionId": "P00000NF000D",
           "wholesale": null,
           "semi": null,
@@ -591,7 +591,7 @@
         {
           "id": "bando-343-P00000NF000E",
           "color": "Gray",
-          "option": "BD708A8 Gray",
+          "option": "",
           "siteOptionId": "P00000NF000E",
           "wholesale": null,
           "semi": null,
@@ -639,7 +639,7 @@
         {
           "id": "bando-342-P00000NE000B",
           "color": "Black",
-          "option": "BD708A Black",
+          "option": "",
           "siteOptionId": "P00000NE000B",
           "wholesale": null,
           "semi": null,
@@ -687,7 +687,7 @@
         {
           "id": "bando-342-P00000NE000C",
           "color": "White",
-          "option": "BD708A1 White",
+          "option": "",
           "siteOptionId": "P00000NE000C",
           "wholesale": null,
           "semi": null,
@@ -735,7 +735,7 @@
         {
           "id": "bando-342-P00000NE000D",
           "color": "Brown",
-          "option": "BD708A2 Brown",
+          "option": "",
           "siteOptionId": "P00000NE000D",
           "wholesale": null,
           "semi": null,
@@ -783,7 +783,7 @@
         {
           "id": "bando-342-P00000NE000E",
           "color": "Gray",
-          "option": "BD708A3 Gray",
+          "option": "",
           "siteOptionId": "P00000NE000E",
           "wholesale": null,
           "semi": null,
@@ -1243,7 +1243,7 @@
         {
           "id": "bando-266-P00000KF000B",
           "color": "Chrome",
-          "option": "크롬",
+          "option": "",
           "siteOptionId": "P00000KF000B",
           "wholesale": null,
           "semi": null,
@@ -1292,7 +1292,7 @@
         {
           "id": "bando-266-P00000KF000C",
           "color": "Black",
-          "option": "블랙",
+          "option": "",
           "siteOptionId": "P00000KF000C",
           "wholesale": null,
           "semi": null,
@@ -1591,7 +1591,7 @@
         {
           "id": "bando-237-P00000JC000H",
           "color": "다크 그린",
-          "option": "다크 그린",
+          "option": "",
           "siteOptionId": "P00000JC000H",
           "wholesale": null,
           "semi": null,
@@ -1639,7 +1639,7 @@
         {
           "id": "bando-237-P00000JC000I",
           "color": "와인",
-          "option": "와인",
+          "option": "",
           "siteOptionId": "P00000JC000I",
           "wholesale": null,
           "semi": null,
@@ -1687,7 +1687,7 @@
         {
           "id": "bando-237-P00000JC000J",
           "color": "Gray",
-          "option": "그레이",
+          "option": "",
           "siteOptionId": "P00000JC000J",
           "wholesale": null,
           "semi": null,
@@ -2011,7 +2011,7 @@
         {
           "id": "bando-76-P00000CX000B",
           "color": "Chrome",
-          "option": "Chrome",
+          "option": "",
           "siteOptionId": "P00000CX000B",
           "wholesale": null,
           "semi": null,
@@ -2059,7 +2059,7 @@
         {
           "id": "bando-76-P00000CX000C",
           "color": "Black",
-          "option": "Black",
+          "option": "",
           "siteOptionId": "P00000CX000C",
           "wholesale": null,
           "semi": null,
@@ -2107,7 +2107,7 @@
         {
           "id": "bando-75-P00000CW000C",
           "color": "Chrome",
-          "option": "25cm 크롬",
+          "option": "25cm",
           "siteOptionId": "P00000CW000C",
           "wholesale": null,
           "semi": null,
@@ -2158,7 +2158,7 @@
         {
           "id": "bando-75-P00000CW000D",
           "color": "Chrome",
-          "option": "35cm크롬",
+          "option": "35cm",
           "siteOptionId": "P00000CW000D",
           "wholesale": null,
           "semi": null,
@@ -2209,7 +2209,7 @@
         {
           "id": "bando-75-P00000CW000E",
           "color": "Chrome",
-          "option": "43cm 크롬",
+          "option": "43cm",
           "siteOptionId": "P00000CW000E",
           "wholesale": null,
           "semi": null,
@@ -2260,7 +2260,7 @@
         {
           "id": "bando-75-P00000CW000F",
           "color": "Chrome",
-          "option": "60cm 크롬",
+          "option": "60cm",
           "siteOptionId": "P00000CW000F",
           "wholesale": null,
           "semi": null,
@@ -2311,7 +2311,7 @@
         {
           "id": "bando-75-P00000CW000G",
           "color": "Black",
-          "option": "35cm 검정",
+          "option": "35cm",
           "siteOptionId": "P00000CW000G",
           "wholesale": null,
           "semi": null,
@@ -2362,7 +2362,7 @@
         {
           "id": "bando-75-P00000CW000H",
           "color": "Black",
-          "option": "43cm 검정",
+          "option": "43cm",
           "siteOptionId": "P00000CW000H",
           "wholesale": null,
           "semi": null,
@@ -2413,7 +2413,7 @@
         {
           "id": "bando-75-P00000CW000I",
           "color": "Black",
-          "option": "60cm 검정",
+          "option": "60cm",
           "siteOptionId": "P00000CW000I",
           "wholesale": null,
           "semi": null,
@@ -6339,7 +6339,7 @@
         {
           "id": "bando-299-P00000LM000A",
           "color": "Black",
-          "option": "블랙",
+          "option": "",
           "siteOptionId": "P00000LM000A",
           "wholesale": null,
           "semi": null,
@@ -6387,7 +6387,7 @@
         {
           "id": "bando-299-P00000LM000B",
           "color": "Silver",
-          "option": "실버",
+          "option": "",
           "siteOptionId": "P00000LM000B",
           "wholesale": null,
           "semi": null,
@@ -10131,7 +10131,7 @@
         {
           "id": "bando-217-P00000II000C",
           "color": "Chrome",
-          "option": "25cm 크롬",
+          "option": "25cm",
           "siteOptionId": "P00000II000C",
           "wholesale": null,
           "semi": null,
@@ -10182,7 +10182,7 @@
         {
           "id": "bando-217-P00000II000D",
           "color": "Chrome",
-          "option": "35cm 크롬",
+          "option": "35cm",
           "siteOptionId": "P00000II000D",
           "wholesale": null,
           "semi": null,
@@ -10233,7 +10233,7 @@
         {
           "id": "bando-217-P00000II000E",
           "color": "Chrome",
-          "option": "43cm 크롬",
+          "option": "43cm",
           "siteOptionId": "P00000II000E",
           "wholesale": null,
           "semi": null,
@@ -10284,7 +10284,7 @@
         {
           "id": "bando-217-P00000II000F",
           "color": "Chrome",
-          "option": "60cm 크롬",
+          "option": "60cm",
           "siteOptionId": "P00000II000F",
           "wholesale": null,
           "semi": null,
@@ -10335,7 +10335,7 @@
         {
           "id": "bando-217-P00000II000G",
           "color": "Black",
-          "option": "35cm 검정",
+          "option": "35cm",
           "siteOptionId": "P00000II000G",
           "wholesale": null,
           "semi": null,
@@ -10386,7 +10386,7 @@
         {
           "id": "bando-217-P00000II000H",
           "color": "Black",
-          "option": "43cm 검정",
+          "option": "43cm",
           "siteOptionId": "P00000II000H",
           "wholesale": null,
           "semi": null,
@@ -10437,7 +10437,7 @@
         {
           "id": "bando-217-P00000II000I",
           "color": "Black",
-          "option": "60cm 검정",
+          "option": "60cm",
           "siteOptionId": "P00000II000I",
           "wholesale": null,
           "semi": null,
@@ -13283,7 +13283,7 @@
         {
           "id": "bando-244-P00000JJ000B",
           "color": "Chrome",
-          "option": "크롬 25cm 2개",
+          "option": "25cm 2개",
           "siteOptionId": "P00000JJ000B",
           "wholesale": null,
           "semi": null,
@@ -13330,7 +13330,7 @@
         {
           "id": "bando-244-P00000JJ000C",
           "color": "Chrome",
-          "option": "크롬 35cm 2개",
+          "option": "35cm 2개",
           "siteOptionId": "P00000JJ000C",
           "wholesale": null,
           "semi": null,
@@ -13377,7 +13377,7 @@
         {
           "id": "bando-244-P00000JJ000D",
           "color": "Black",
-          "option": "블랙 35cm 2개",
+          "option": "35cm 2개",
           "siteOptionId": "P00000JJ000D",
           "wholesale": null,
           "semi": null,
@@ -13424,7 +13424,7 @@
         {
           "id": "bando-244-P00000JJ000E",
           "color": "Chrome",
-          "option": "크롬 43cm 2개",
+          "option": "43cm 2개",
           "siteOptionId": "P00000JJ000E",
           "wholesale": null,
           "semi": null,
@@ -13471,7 +13471,7 @@
         {
           "id": "bando-244-P00000JJ000F",
           "color": "Black",
-          "option": "블랙 43cm 2개",
+          "option": "43cm 2개",
           "siteOptionId": "P00000JJ000F",
           "wholesale": null,
           "semi": null,
@@ -13518,7 +13518,7 @@
         {
           "id": "bando-244-P00000JJ000G",
           "color": "Chrome",
-          "option": "크롬 60cm 2개",
+          "option": "60cm 2개",
           "siteOptionId": "P00000JJ000G",
           "wholesale": null,
           "semi": null,
@@ -13565,7 +13565,7 @@
         {
           "id": "bando-244-P00000JJ000H",
           "color": "Black",
-          "option": "블랙 60cm 2개",
+          "option": "60cm 2개",
           "siteOptionId": "P00000JJ000H",
           "wholesale": null,
           "semi": null,

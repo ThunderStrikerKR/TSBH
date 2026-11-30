@@ -367,12 +367,12 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     // The shared migration rechecks current data and keeps its backup/CAS
     // contract if normalization is required.
     let mut catalog=load_catalog()?;
-    if bando_data_access::product_colors::normalize_products(&mut catalog)?==0{return Ok(0);}
+    if bando_data_access::product_colors::normalize_catalog_attributes(&mut catalog)?==0{return Ok(0);}
     if !test_launch() && std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
         // Shared business writers may also normalize legacy colors. Do not
         // start an ostensibly unrestricted session on an unnormalized
         // catalog when the required maintenance is explicitly prohibited.
-        return Err("상품 색상 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
+        return Err("상품 색상/옵션 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
     }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
