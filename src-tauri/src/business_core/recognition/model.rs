@@ -10,6 +10,7 @@ pub(crate) struct Decision {
     pub(crate) variant_id: Option<String>,
     pub(crate) name: String,
     pub(crate) color: String,
+    color_conflict: bool,
     pub(crate) origin: String,
     pub(crate) kind: String,
     pub(crate) term: String,
@@ -447,7 +448,7 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     winners
 }
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
-    verified: &HashSet<String>,written:&Option<String>,profile:Profile,proof:&HashSet<String>) -> Vec<Entry<'a>> {
+    verified: &HashSet<String>,written:&Option<String>,color_conflict:bool,profile:Profile,proof:&HashSet<String>) -> Vec<Entry<'a>> {
     if no_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
     } else if with_holes(text) {
@@ -468,6 +469,8 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                         family.into_iter().filter(|e| variants(e.p).iter().any(|v|
                             norm_color(str_field(v, "color")) == *color) ||
                             norm_color(str_field(e.p, "name")) == *color).collect()
+                    } else if color_conflict {
+                        family
                     } else {
                         let defaults: Vec<_> = family.iter().filter(|e|
                             score_model(e.p).map_or(false, |(_,_,suffix)| suffix.is_empty()))
@@ -540,7 +543,7 @@ pub(super) struct ProductHypotheses<'a>{
     semantic:Vec<Entry<'a>>,
     semantic_allowed:bool,
     lexical:Vec<(&'static str,(usize,usize))>,
-    written:Option<String>,
+    written:Vec<(String,(usize,usize))>,
     proof:HashSet<String>,
     registered_model:bool,
     branded:Vec<&'a Value>,
@@ -590,10 +593,13 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let options=OPTIONS.get_or_init(||Regex::new(r"(?i)(?:가방|바퀴)\s*(?:미포함|포함|미장착|장착)|민판|무타공\s*상판|무타공|비타공\s*상판|타공\s*상판|\d+(?:\.\d+)?\s*cm|[ab]\s*타입|타입\s*[:：]?\s*[ab]").expect("option spans"));
     lexical.extend(options.find_iter(text).filter(|m|is_boundary(text,m.start(),m.end()))
         .map(|m|("option",(m.start(),m.end()))));
-    let mut written=None;
+    let mut written=Vec::new();
     for word in ["rose gold","로즈골드","cosmo black","cosmoblack","코스모블랙","gold","골드","black","블랙","검정","gray","grey","그레이","회색","white","화이트","흰색","brown","브라운","clear","클리어","frost","프로스트","silver","실버","blue","블루","red","레드","pink","핑크"]{
         let spans=all_terms(text,word,false,&mut cache);
-        if !spans.is_empty()&&written.is_none(){written=Some(norm_color(word));}
+        if !spans.is_empty(){
+            let color=norm_color(word);
+            written.extend(spans.iter().map(|&span|(color.clone(),span)));
+        }
         lexical.extend(spans.iter().map(|&span|("color_word",span)));
     }
     let model_spans=ps.iter().flat_map(|p|model_names(p)).flat_map(|name|
@@ -637,23 +643,39 @@ pub(super) fn evaluate(text:&str,hypotheses:&ProductHypotheses<'_>)->Decision{
 pub(super) fn evaluate_with_trace(text:&str,hypotheses:&ProductHypotheses<'_>,trace:bool)->Decision{
     evaluate_with_profile(text,hypotheses,trace,BASELINE)
 }
+// Nested lexical color names describe one source occurrence (e.g.
+// "rose gold" contains "gold"). Separate occurrences remain competitors.
+fn explicit_color<'a>(words:&'a [(String,(usize,usize))],hints:&[&'a ColorHint])->(Option<String>,bool){
+    let mut colors=HashSet::<&str>::new();
+    for (color,span) in words{
+        if !words.iter().any(|(_,other)|other!=span&&other.0<=span.0&&span.1<=other.1){
+            colors.insert(color.as_str());
+        }
+    }
+    colors.extend(hints.iter().map(|h|h.color.as_str()));
+    (if colors.len()==1{colors.iter().next().map(|c|(*c).to_owned())}else{None},colors.len()>1)
+}
 pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,trace:bool,profile:Profile)->Decision{
     let ProductHypotheses{verified,names,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
-    let mut hint=color_hints.first();
-    let mut entries=filter_business_candidates(text,branded,name_entries(text,names.clone(),verified,written,profile,proof));
-    if let Some(h)=hint{
-        // A registered full model protects its suffix from being read as color.
-        let protected=entries.iter().any(|e|model_names(e.p).iter()
-            .any(|name|model_key(name)==model_key(&h.term)));
-        if protected{hint=None;}else{
-            let mut seen=HashSet::new();
-            let preferred=color_codes.iter().filter(|e|e.span==h.span&&seen.insert(str_field(e.p,"id"))).collect::<Vec<_>>();
-            let prefer_real=preferred.iter().any(|e|!variants(e.p).iter()
-                .any(|v|str_field(v,"source")=="DEMO"));
-            entries=preferred.into_iter().filter(|e|!prefer_real||!variants(e.p).iter()
-                .any(|v|str_field(v,"source")=="DEMO")).cloned().collect();
-        }
+    let hints=color_hints.iter().filter(|h|{
+        // Protect every full registered model occurrence, not merely
+        // the first color hint or the previously selected identity.
+        !names.iter().any(|e|e.priority>=2&&e.span==h.span&&model_names(e.p).iter()
+            .any(|name|model_key(name)==model_key(&h.term)))
+    }).collect::<Vec<_>>();
+    let (explicit,color_conflict)=explicit_color(written,&hints);
+    let (written_color,written_conflict)=explicit_color(written,&[]);
+    let mut entries=filter_business_candidates(text,branded,
+        name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict,profile,proof));
+    if !hints.is_empty(){
+        let mut seen=HashSet::new();
+        let preferred=color_codes.iter().filter(|e|hints.iter().any(|h|e.span==h.span)&&
+            seen.insert(str_field(e.p,"id"))).cloned().collect::<Vec<_>>();
+        let prefer_real=preferred.iter().any(|e|!variants(e.p).iter()
+            .any(|v|str_field(v,"source")=="DEMO"));
+        entries=preferred.into_iter().filter(|e|!prefer_real||!variants(e.p).iter()
+            .any(|v|str_field(v,"source")=="DEMO")).collect();
     }
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
@@ -684,8 +706,6 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             &&seen.insert(str_field(a.product,"id")))
             .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
-    let explicit = hint.map(|h|h.color.clone())
-        .or_else(||written.clone());
     let color_matched: Vec<_> = if let Some(ref color) = explicit {
         entries.iter().filter(|e| variants(e.p).iter()
             .any(|v| norm_color(str_field(v, "color")) == *color))
@@ -697,7 +717,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         Some((*alias_matches[0]).clone())
     }else{None};
     let mut chosen = if color_matched.len() == 1 { color_matched.first().cloned() }
-        else if explicit.is_none() { alias_selected } else { None };
+        else if explicit.is_none()&&!color_conflict { alias_selected } else { None };
     let exact: Vec<_> = if let Some(ref color) = explicit {
         code_entries.iter().filter(|e| variants(e.p).iter()
             .any(|v| norm_color(str_field(v, "color")) == *color))
@@ -786,7 +806,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         let p = entry.p;
         // domain.ts::itemFromProduct: only a single sale variant without
         // a configuration requirement may be selected automatically.
-        let selected_variant=single_sale_variant(p,explicit.as_deref());
+        let selected_variant=if color_conflict{None}else{single_sale_variant(p,explicit.as_deref())};
         (Some(str_field(p,"id").to_owned()),
             selected_variant.map(|v| str_field(v,"id").to_owned()),
             str_field(p,"name").to_owned(),
@@ -834,7 +854,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         out
     });
     Decision {
-        product_id, variant_id, name, color: explicit.unwrap_or_default(),
+        product_id, variant_id, name, color: explicit.unwrap_or_default(),color_conflict,
         origin, kind: kind.to_owned(),
         term: first_alias.map(|a| str_field(a,"text").to_owned())
             .unwrap_or_else(|| span.map(|(a,b)| text[a..b].to_owned())
@@ -856,6 +876,7 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
         "productCandidates":decision.candidates,
         "evidence":decision.span.map(|(start,end)| json!({"start":start,"end":end}))
     });
+    if decision.color_conflict{result["colorConflict"]=json!(true);}
     if let Some(trace)=&decision.trace{result["decisionTrace"]=json!(trace);}
     result
 }
@@ -990,6 +1011,30 @@ mod option_boundary_tests {
             .map(|e|e.span).collect::<HashSet<_>>(),literal);
         let repeated=collect("GT-1 / GT-1",&state,"");
         assert_eq!(evaluate("GT-1 / GT-1",&repeated).product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn explicit_colors_compete_without_vocabulary_or_hint_order(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","defaultColor":"Black","variants":[{"id":"black","color":"Black"}]},
+            {"id":"b","name":"GT-1","defaultColor":"White","variants":[{"id":"white","color":"White"}]},
+            {"id":"c","name":"GT-2","defaultColor":"Black","variants":[{"id":"v","color":"Black"}]}
+        ],"aliases":[]});
+        for raw in ["GT-1 블랙 화이트","GT-1 화이트 블랙","GT-1 BK GT-1 W"]{
+            let d=decide(raw,&state,"");
+            assert!(d.color_conflict,"{raw}");
+            assert!(d.product_id.is_none(),"{raw}");
+            assert!(d.variant_id.is_none(),"{raw}");
+            assert_eq!(d.candidates.len(),2,"{raw}");
+        }
+        let d=decide("GT-2 블랙 화이트",&state,"");
+        assert!(d.color_conflict);
+        assert_eq!(d.product_id.as_deref(),Some("c"));
+        assert!(d.variant_id.is_none());
+        let words=vec![("Rose Gold".into(),(0,9)),("Gold".into(),(5,9))];
+        assert_eq!(explicit_color(&words,&[]),(Some("Rose Gold".into()),false));
+        let d=decide("GT-1 검정 블랙",&state,"");
+        assert!(!d.color_conflict);
+        assert_eq!(d.product_id.as_deref(),Some("a"));
     }
     #[test]
     fn automatic_sale_variant_requires_unique_compatible_unit(){
