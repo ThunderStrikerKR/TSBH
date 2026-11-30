@@ -48,6 +48,7 @@ mod gateway;
 mod http_gateway;
 mod preview_store;
 mod source_autosave;
+mod private_storage;
 mod clipboard_intake;
 mod folder_image_inbox;
 mod ocr_learning;

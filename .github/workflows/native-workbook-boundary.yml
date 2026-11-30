@@ -2,7 +2,7 @@
 name: Native client and factory XLSX boundary
 on:
   push:
-    branches: [main]
+    branches: [main, integration/v0.8.0-security-i09]
     paths:
       - 'egui-app/src/excel_aggregate.rs'
       - 'egui-app/src/native_workbooks.rs'
