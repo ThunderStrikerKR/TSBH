@@ -180,7 +180,22 @@ jobs:
               throw "Capture manifest mismatch: $name"
             }
           }
-          Write-Host 'ENV14-UI: capture files and build identity verified; visual and interaction checks remain OPEN'
+          foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
+            foreach ($page in @('products','freight')) {
+              $entries = @($manifest.navigation | Where-Object { $_.viewport -eq $case.label -and $_.page -eq $page })
+              if ($entries.Count -ne 1) { throw "Missing or ambiguous navigation evidence: $($case.label) / $page" }
+              $entry = $entries[0]
+              $capture = $entry.capture
+              $name = "$($case.label)-$page.png"
+              if ($entry.status -ne 'NATIVE_NAV_CAPTURED_NOT_REVIEWED' -or $entry.input -ne 'Win32 SendInput' -or
+                  $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or $capture.width -ne $case.width -or
+                  $capture.height -ne $case.height -or $capture.dpi -ne 96 -or $capture.png -ne $name -or
+                  $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash) {
+                throw "Native navigation evidence mismatch: $name"
+              }
+            }
+          }
+          Write-Host 'ENV14-UI: four native navigation captures and initial captures verified; add/save/reopen and visual review remain OPEN'
       - name: Upload actual EXE evidence including any blocker manifest
         if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
