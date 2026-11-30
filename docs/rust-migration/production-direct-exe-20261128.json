@@ -16,7 +16,7 @@
     "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Complete any pending CI for verified source 89ee4e82807d2c6de2565674b1788a93da8bab77; actual EXE UI, exact distribution ZIP and store PC confirmation remain OPEN. Factory Excel guarded service acceptance passed in isolated Release; STORE origin and automatic inbox scheduler timing not demonstrated.",
+  "remaining": "Parent b6a1093: 14/14 CI PASS. Actual EXE capture/input, exact distribution ZIP and store PC remain OPEN. Staged capture harness needs its own CI and manual Windows evidence.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1054,7 +1054,7 @@
       }
     },
     "ui_acceptance_196": {
-      "status": "CAPTURE_HARNESS_STAGED_NOT_EXECUTED",
+      "status": "CAPTURE_HARNESS_READY_FOR_PR_INTEGRATION_NOT_EXECUTED",
       "base": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
       "staged_branch": "test/196-exe-ui-evidence",
       "source_commit": "8c1618215ec03c2e903084bcbbb2ade8d523819e",
@@ -1067,9 +1067,26 @@
         "conclusion": "cancelled",
         "replacement_source": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
         "replacement_run": 46511346999,
-        "status": "in_progress"
+        "status": "completed_success",
+        "job_id": 142175258003,
+        "parity": "6/6 true",
+        "paired_wall_change_percent": {
+          "P01_acl": -2.08375675574783,
+          "P01_preview": -21.183103278467446,
+          "P02_path": -41.60173578121491,
+          "P03_reply_open": -62.40365264819895,
+          "P04_read": -7.681036839927711,
+          "P04_shipping": 0.39835717768528295
+        }
       },
-      "branch_decision": "Stage separately while PR #76 current performance and Release workflows run, to avoid superseding/cancelling them again. Fast-forward only after verifying parent head, completed CI and branch diff."
+      "branch_decision": "Stage separately while PR #76 current performance and Release workflows run, to avoid superseding/cancelling them again. Fast-forward only after verifying parent head, completed CI and branch diff.",
+      "parent_ci": {
+        "source": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+        "total": 14,
+        "passed": 14,
+        "release_run": 46511347307,
+        "performance_run": 46511346999
+      }
     }
   },
   "acceptance": {
