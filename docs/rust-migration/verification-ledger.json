@@ -1737,7 +1737,7 @@
             "patchCommit": "5670a399ccc0b10ca2bca2ef618558c3b08370de",
             "tests": "CI 46477606134 및 46477606290 최종 success, 4/4 jobs. 실제 XLSX, 거래처 CAS, 승인 UI, factory_reply_inbox 18개(신규 protected_original_read_uses_existing_inbox_size_boundary 포함), 일별 집계·파일 손상 복구·SQLite 복원, Windows 컴파일·보안·필수 설계/업무 검증 통과. 기존 전체 조회 대비 범위 조회 중앙값(ms): STORE 10k 176.273→47.741, 100k 1749.955→442.745; REPLY 10k 205.702→118.103, 100k 2046.939→1133.158. XLSX 전체 생성·검증·저장 중앙값 STORE 139.373/557.530, REPLY 172.868/968.084 (10k/100k, 당일 100건). 기존 최적화 비교이며 보안 패치 단독 전후 성능 또는 메모리 비교는 아님.",
             "ciEvidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46477606134/job/142055890141",
-            "remaining": "Windows CI https://github.com/ThunderStrikerKR/TSBH/actions/runs/46477606290 success. F16 전체 baseline, ACTION/WINDOWS/PACKAGE 및 실제 매장 운영 ACL·공유폴더 성능 검증은 OPEN. 배포 승인 아님. 다른 기능의 기존 판정 유지."
+            "remaining": "Windows CI https://github.com/ThunderStrikerKR/TSBH/actions/runs/46477606290 success. F16 전체 baseline, ACTION/WINDOWS/PACKAGE 및 실제 매장 운영 ACL·공유폴더 성능 검증은 OPEN. 배포 승인 아님. 다른 기능의 기존 판정 유지. S08-08 정적 성능/설계 감사: scan의 완료 stamp 캐시로 동일 회신 재처리 차단, DB 중복 ID 선검사 후 신규 정상 후보만 preserve, 일별 legacy row resolver의 원본 ID별 캐시로 동일 XLSX ACL/읽기/파싱 1회(투영 작업 내), 최신 aggregateValues 보유 건은 원본 재읽기 불필요. private_storage는 원본별 디렉터리/파일 ACL을 다시 설정하며 보안 목적상 임의 제거하지 않음. 기존 10k/100k XLSX 성능 fixture의 REPLY 행 모두 aggregateValues 포함하므로 신규 ACL/legacy 원본 읽기 비용을 측정하지 않음. 별도 실제 Windows 원본 보호 전후 측정 없이는 S08-08 성능 완료 판정 금지. 외부 공유폴더·업무 알고리즘 변경 없음(검토 범위)."
           }
         }
       ],
