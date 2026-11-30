@@ -1,4 +1,4 @@
-name: D14 SQLite end-to-end performance
+name: D14 SQLite read and recommendation performance
 on:
   workflow_dispatch:
   push:
@@ -8,24 +8,33 @@ permissions:
   contents: read
 jobs:
   measure:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        products: [258, 5000, 10000]
+        include:
+          - {case: empty, os: ubuntu-latest, products: 258, orders: 0, requests: 1, stale: 0, distribution: balanced}
+          - {case: small, os: ubuntu-latest, products: 258, orders: 1000, requests: 5, stale: 0, distribution: balanced}
+          - {case: medium, os: ubuntu-latest, products: 1000, orders: 10000, requests: 20, stale: 0, distribution: balanced}
+          - {case: large, os: ubuntu-latest, products: 5000, orders: 100000, requests: 5, stale: 0, distribution: balanced}
+          - {case: concentrated, os: ubuntu-latest, products: 5000, orders: 100000, requests: 5, stale: 0, distribution: concentrated}
+          - {case: maximum, os: ubuntu-latest, products: 10000, orders: 100000, requests: 50, stale: 1, distribution: concentrated}
+          - {case: windows-normal, os: windows-latest, products: 258, orders: 10000, requests: 5, stale: 0, distribution: balanced}
+          - {case: windows-large, os: windows-latest, products: 10000, orders: 100000, requests: 20, stale: 1, distribution: concentrated}
     env:
       D14_PRODUCTS: ${{ matrix.products }}
-      D14_ORDERS: 100000
-      D14_REQUESTS: 5
-      D14_SAMPLES: 20
+      D14_ORDERS: ${{ matrix.orders }}
+      D14_REQUESTS: ${{ matrix.requests }}
+      D14_STALE: ${{ matrix.stale }}
+      D14_DISTRIBUTION: ${{ matrix.distribution }}
+      D14_CLIENTS: 250
+      D14_SAMPLES: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Set isolated database path
-        shell: bash
-        run: echo "D14_DB=$RUNNER_TEMP/d14-synthetic.sqlite" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: egui-app -> target
@@ -34,45 +43,53 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked --manifest-path egui-app/Cargo.toml --release --test recommendation_performance --no-run --message-format=json > build.jsonl
-          python3 - <<'PY' > test-executable.txt
-          import json
-          with open("build.jsonl") as f:
-              matches = [r["executable"] for line in f if (r := json.loads(line)).get("reason") == "compiler-artifact" and r.get("target", {}).get("name") == "recommendation_performance" and r.get("executable")]
+      - name: Seed and measure in counterbalanced fresh processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, pathlib, statistics, subprocess, math
+          matches = [r["executable"] for line in open("build.jsonl",encoding="utf-8") if (r := json.loads(line)).get("reason") == "compiler-artifact" and r.get("target", {}).get("name") == "recommendation_performance" and r.get("executable")]
           assert len(matches) == 1, matches
-          print(matches[0])
-          PY
-      - name: Create synthetic database outside timed process
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$(cat test-executable.txt)" --ignored --exact recommendation_sqlite_seed --nocapture --test-threads=1
-      - name: Compare full and compact reads in separate processes
-        shell: bash
-        run: |
-          set -euo pipefail
-          : > sqlite-results.jsonl
-          for stale in 0 1; do
-            for mode in full compact; do
-              D14_SQLITE_MODE="$mode" D14_STALE="$stale" "$(cat test-executable.txt)" --ignored --exact recommendation_sqlite_release_scale --nocapture --test-threads=1 | tee "sqlite-$mode-$stale.log"
-              grep -o 'D14_SQLITE_RESULT .*' "sqlite-$mode-$stale.log" | sed 's/^D14_SQLITE_RESULT //' >> sqlite-results.jsonl
-            done
-          done
-          python3 - <<'PY'
-          import json
-          rows=[json.loads(line) for line in open("sqlite-results.jsonl")]
-          assert len(rows)==4
-          for stale in (False,True):
-              a,b=[r for r in rows if r["stale"]==stale]
-              assert a["mode"]=="full" and b["mode"]=="compact"
-              assert a["result_sha256"]==b["result_sha256"], (a,b)
-              print(json.dumps({"stale":stale,"full":a,"compact":b}))
+          exe=matches[0]
+          env=dict(os.environ, D14_DB=str(pathlib.Path(os.environ["RUNNER_TEMP"])/"d14-synthetic.sqlite"))
+          def run(test, env, log, marker):
+              output=subprocess.check_output([exe,"--ignored","--exact",test,"--nocapture","--test-threads=1"], env=env, stderr=subprocess.STDOUT, text=True, encoding="utf-8",errors="replace")
+              pathlib.Path(log).write_text(output,encoding="utf-8")
+              print(output,flush=True)
+              lines=[line.split(marker,1)[1] for line in output.splitlines() if marker in line]
+              assert len(lines)==1, lines
+              return json.loads(lines[0])
+          fixture=run("recommendation_sqlite_seed",env,"sqlite-seed.log","D14_SQLITE_FIXTURE ")
+          rows=[]
+          # ABBA: two fresh processes per mode; 10 timed repeats each.
+          # Each process warms the same catalog and executes one excluded first request.
+          # OS caches are NOT flushed; no claim of cold-disk timing.
+          for index,mode in enumerate(("full","compact","compact","full")):
+              row=run("recommendation_sqlite_release_scale",dict(env,D14_SQLITE_MODE=mode),f"sqlite-{index}-{mode}.log","D14_SQLITE_RESULT ")
+              rows.append(row)
+          assert len({r["result_sha256"] for r in rows})==1
+          assert {r["kst_day"] for r in rows}=={fixture["fixture_kst_day"]}, "KST date changed during measurement"
+          def stats(values):
+              values=sorted(values)
+              return {"median_ms":statistics.median(values),"p95_ms":values[math.ceil(len(values)*.95)-1],"max_ms":values[-1]}
+          report={"scope":rows[0]["scope"],"fixture":fixture,"products":rows[0]["products"],"requests":rows[0]["requests"],"stale":rows[0]["stale"],"os":os.environ["RUNNER_OS"],"order":"ABBA","modes":{}}
+          for mode in ("full","compact"):
+              rr=[r for r in rows if r["mode"]==mode]
+              assert sum(r["samples"] for r in rr)==20
+              report["modes"][mode]={key:stats([v for r in rr for v in r[key]]) for key in ("read_hydrate_ms","native_query_ms","total_ms")}
+              report["modes"][mode].update({key:[r[key] for r in rr] for key in ("first_after_setup_ms","rss_after_setup_kib","peak_after_setup_kib","peak_rss_kib","rss_end_kib")})
+          pathlib.Path("sqlite-results.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows),encoding="utf-8")
+          pathlib.Path("sqlite-summary.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+          print("D14_SQLITE_SUMMARY "+json.dumps(report),flush=True)
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: d14-sqlite-${{ matrix.products }}
+          name: d14-sqlite-${{ matrix.case }}
           path: |
             sqlite-results.jsonl
+            sqlite-summary.json
             sqlite-*.log
             build.jsonl
           if-no-files-found: warn

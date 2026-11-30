@@ -11,11 +11,35 @@ fn env_count(name: &str, default: usize) -> usize {
     std::env::var(name).ok().map(|s| s.parse().expect(name)).unwrap_or(default)
 }
 
+#[cfg(not(windows))]
 fn memory_kib(key: &str) -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     status.lines().find_map(|line| {
         line.strip_prefix(key)?.split_whitespace().next()?.parse().ok()
     })
+}
+
+#[cfg(windows)]
+fn memory_kib(key:&str)->Option<u64>{
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Counters{
+        cb:u32,page_faults:u32,peak_working_set:usize,working_set:usize,
+        peak_paged_pool:usize,paged_pool:usize,peak_nonpaged_pool:usize,nonpaged_pool:usize,
+        pagefile:usize,peak_pagefile:usize,
+    }
+    #[link(name="kernel32")]
+    extern "system"{
+        #[link_name="GetCurrentProcess"]
+        fn current_process()->*mut c_void;
+        #[link_name="K32GetProcessMemoryInfo"]
+        fn process_memory(handle:*mut c_void,counters:*mut Counters,size:u32)->i32;
+    }
+    let mut c:Counters=unsafe{std::mem::zeroed()};
+    c.cb=std::mem::size_of::<Counters>() as u32;
+    if unsafe{process_memory(current_process(),&mut c,std::mem::size_of::<Counters>() as u32)}==0{return None;}
+    match key{"VmRSS:"=>Some((c.working_set/1024) as u64),
+        "VmHWM:"=>Some((c.peak_working_set/1024) as u64),_=>None}
 }
 
 fn fixture(n: usize, orders: usize) -> Value {
@@ -150,6 +174,9 @@ fn recommendation_sqlite_seed() {
         CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER NOT NULL,code TEXT NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)));
         CREATE TABLE core_product_prices(product_id TEXT PRIMARY KEY REFERENCES core_products(id),price_record_id TEXT NOT NULL UNIQUE,color TEXT NOT NULL,wholesale INTEGER,semi INTEGER,retail INTEGER,payload TEXT NOT NULL CHECK(json_valid(payload)));
         CREATE TABLE core_clients(id TEXT PRIMARY KEY,position INTEGER NOT NULL,name TEXT NOT NULL,tier TEXT NOT NULL,address TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE INDEX idx_core_products_name ON core_products(name);
+        CREATE INDEX idx_core_products_code ON core_products(code);
+        CREATE INDEX idx_core_clients_name ON core_clients(name);
         CREATE TABLE core_orders(id TEXT PRIMARY KEY,position INTEGER NOT NULL,client_id TEXT,created_at TEXT,confirmed_at TEXT,status TEXT,payload TEXT NOT NULL CHECK(json_valid(payload)));
         CREATE INDEX idx_core_orders_created ON core_orders(created_at);
         CREATE INDEX idx_core_orders_client ON core_orders(client_id);
@@ -174,41 +201,87 @@ fn recommendation_sqlite_seed() {
         tx.execute("INSERT INTO core_product_prices VALUES (?1,?2,?3,NULL,NULL,NULL,?4)",
             params![id,v["id"].as_str().unwrap(),"Black",v.to_string()]).unwrap();
     }
-    let raw="Synthetic order text. ".repeat(40);
-    for i in 0..orders{
-        let p=match i%10{0=>0,1|2=>1,3|4|5=>2,_=>5+i%(n-5)};
-        let pid=products[p]["id"].as_str().unwrap();
-        let vid=products[p]["variants"][0]["id"].as_str().unwrap();
-        let oid=format!("o{i}");
-        let rid=format!("r{i}");
-        let client=if i%2==0{"c1"}else{"c2"};
-        let confirmed=(day-chrono::Duration::days((i%730) as i64)).to_string();
-        let item=json!({"productId":pid,"variantId":vid,"quantity":if p==0{1000}else{1},
-            "selectionEvidence":{"productId":pid,"variantId":vid,"expression":"이전 확정 표현 1개"}});
-        let recipient=json!({"id":rid,"name":"Synthetic recipient","address":"Synthetic address, not real",
-            "phone":"fixture-only","message":"Synthetic shipment message"});
-        let order=json!({"id":oid,"clientId":client,"confirmedAt":confirmed,"raw":raw,
-            "confirmationSnapshot":{"recipients":[{"id":rid,"items":[item]}]}});
-        tx.execute("INSERT INTO core_orders VALUES (?1,?2,?3,?4,?4,'',?5)",
-            params![oid,i as i64,client,confirmed,order.to_string()]).unwrap();
-        tx.execute("INSERT INTO core_recipients VALUES (?1,?2,0,'Synthetic',?3)",
-            params![rid,oid,recipient.to_string()]).unwrap();
-        for j in 0..2{
-            let iid=format!("{rid}-i{j}");
-            let mut row=item.clone();row["id"]=json!(iid);
-            tx.execute("INSERT INTO core_items VALUES (?1,?2,?3,?4,?5,?6)",
-                params![iid,rid,j,pid,vid,row.to_string()]).unwrap();
-        }
-        state["workflow"]["shipments"].as_array_mut().unwrap().push(
-            json!({"orderId":oid,"recipientId":rid,"step":1}));
+    let clients=env_count("D14_CLIENTS",250);
+    assert!(clients>=2);
+    let distribution=std::env::var("D14_DISTRIBUTION").unwrap_or_else(|_|"balanced".into());
+    assert!(matches!(distribution.as_str(),"balanced"|"concentrated"));
+    for i in 1..=clients{
+        let id=format!("c{i}");
+        let name=format!("Synthetic client {i}");
+        tx.execute("INSERT INTO core_clients VALUES (?1,?2,?3,'wholesale','Synthetic address',?4)",
+            params![id,i as i64,name,json!({"id":id,"name":name,"tier":"wholesale","address":"Synthetic address"}).to_string()]).unwrap();
     }
+    state["workflow"]["groups"]=json!([{"id":"live"},{"id":"deleted","deletedAt":"2026-01-01"}]);
+    let mut recipient_count=0usize;let mut item_count=0usize;let mut own_count=0usize;
+    for i in 0..orders{
+        let mix=i.wrapping_mul(2654435761usize);
+        let ci=if distribution=="concentrated"{
+            if mix%5==0{1}else{2+(mix/5)%(clients-1)}
+        }else{1+mix%clients};
+        let client=format!("c{ci}");
+        if ci==1{own_count+=1;}
+        let oid=format!("o{i}");
+        let day_text=(day-chrono::Duration::days((i%730) as i64)).to_string();
+        let draft=i%23==0;
+        let cancelled=i%37==0;
+        let deleted=i%53==0;
+        let status=if cancelled{"CANCELLED"}else{""};
+        let confirmed=if draft{""}else{day_text.as_str()};
+        let group=if i%47==0{"deleted"}else{"live"};
+        let recipients=if i%17==0{3}else if i%7==0{2}else{1};
+        tx.execute("INSERT INTO core_orders VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![oid,i as i64,client,day_text,confirmed,status,json!({"id":oid}).to_string()]).unwrap();
+        let mut snapshot=Vec::new();
+        for r in 0..recipients{
+            let rid=format!("{oid}-r{r}");
+            let recipient=json!({"id":rid,"name":"Synthetic recipient","address":"Synthetic address, not real",
+                "phone":"fixture-only","message":"Synthetic shipment message"});
+            tx.execute("INSERT INTO core_recipients VALUES (?1,?2,?3,'Synthetic',?4)",
+                params![rid,oid,r,recipient.to_string()]).unwrap();
+            recipient_count+=1;
+            let count=if (i+r)%11==0{4}else if (i+r)%3==0{2}else{1};
+            let mut snapshot_items=Vec::new();
+            let mut previous=0usize;
+            for j in 0..count{
+                let p=if j>0&&(i+j)%5==0{previous}else{
+                    match (mix+r+j)%10{0=>0,1|2=>1,3|4|5=>2,_=>5+(mix+r*31+j*17)%(n-5)}
+                };
+                previous=p;
+                let pid=products[p]["id"].as_str().unwrap();
+                let vid=products[p]["variants"][0]["id"].as_str().unwrap();
+                let iid=format!("{rid}-i{j}");
+                let expression=if p==0||p==1{"GT150H 기타 스탠드 1EA".into()}
+                    else if (i+j)%3==0{format!("PX{p:06} 2개")}else{format!("거래처 표현 {p} 1개")};
+                let mut item=json!({"id":iid,"productId":pid,"variantId":vid,"quantity":1+(mix+j)%100,
+                    "raw":expression});
+                if (i+j)%4!=0{item["selectionEvidence"]=json!({"productId":pid,"variantId":vid,"expression":expression});}
+                tx.execute("INSERT INTO core_items VALUES (?1,?2,?3,?4,?5,?6)",
+                    params![iid,rid,j,pid,vid,item.to_string()]).unwrap();
+                snapshot_items.push(item);item_count+=1;
+            }
+            snapshot.push(json!({"id":rid,"items":snapshot_items}));
+            state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+                "orderId":oid,"recipientId":rid,"groupId":group,"step":if (i+r)%13==0{0}else{1},
+                "transferred":(i+r)%19==0,"status":if (i+r)%41==0{"CANCELLED"}else{""},
+                "deletedAt":if (i+r)%67==0{"2026-01-01"}else{""}
+            }));
+        }
+        let mut order=json!({"id":oid,"clientId":client,"confirmedAt":confirmed,"status":status,
+            "raw":"Synthetic order text. ".repeat(1+(i%40)),
+            "deletedAt":if deleted{"2026-01-01"}else{""}});
+        if !draft{order["confirmationSnapshot"]=json!({"recipients":snapshot});}
+        tx.execute("UPDATE core_orders SET payload=?2 WHERE id=?1",params![oid,order.to_string()]).unwrap();
+    }
+    println!("D14_SQLITE_FIXTURE {}",json!({"clients":clients,"distribution":distribution,
+        "target_client_orders":own_count,"orders":orders,"recipients":recipient_count,"items":item_count,
+        "fixture_kst_day":day.to_string()}));
     tx.execute("INSERT INTO app_state VALUES (1,?1)",[state.to_string()]).unwrap();
     tx.commit().unwrap();
     println!("D14_SQLITE_DB_BYTES {}",std::fs::metadata(path).unwrap().len());
 }
 
 #[test]
-#[ignore = "D14 SQLite end-to-end benchmark"]
+#[ignore = "D14 SQLite read and recommendation query benchmark"]
 fn recommendation_sqlite_release_scale(){
     use rusqlite::{Connection,OpenFlags};
     use sha2::{Digest,Sha256};
@@ -218,11 +291,13 @@ fn recommendation_sqlite_release_scale(){
     assert!(matches!(mode.as_str(),"full"|"compact"));
     let count=env_count("D14_REQUESTS",5);
     let samples=env_count("D14_SAMPLES",20);
-    assert!(count>0&&count<=50&&samples>=20);
+    assert!(count>0&&count<=50&&samples>=10);
     let stale=std::env::var("D14_STALE").as_deref()==Ok("1");
     let open=||{
         let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED;").unwrap();
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000; BEGIN DEFERRED;").unwrap();
+        let version:i64=conn.query_row("SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)).unwrap();
+        assert_eq!(version,2);
         conn
     };
     let conn=open();
@@ -230,15 +305,17 @@ fn recommendation_sqlite_release_scale(){
     conn.execute_batch("COMMIT").unwrap();
     drop(conn);
     let batch=requests(&catalog,count,stale);
-    let rss_before=memory_kib("VmRSS:");
+    let rss_before=memory_kib("VmRSS:").expect("platform process working set");
+    let peak_before=memory_kib("VmHWM:").expect("platform peak working set");
     let mut projection=Vec::new();let mut ranking=Vec::new();let mut total=Vec::new();
     let mut first:Option<Value>=None;
-    let mut cold_ms=0.0;
+    let mut first_after_setup_ms=0.0;
     for i in 0..=samples{
         let start=Instant::now();
         let conn=open();
         let state=if mode=="full"{bando_data_access::read_v2_snapshot(&conn)}
             else{bando_data_access::read_v2_recommendation_snapshot(&conn,"c1")}.unwrap();
+        assert_eq!(state["revision"].as_u64(),Some(17));
         conn.execute_batch("COMMIT").unwrap();drop(conn);
         let read_ms=start.elapsed().as_secs_f64()*1000.0;
         let rank_start=Instant::now();
@@ -247,21 +324,21 @@ fn recommendation_sqlite_release_scale(){
         let result=catalog_query_bridge::review_product_recommendations(&payload).unwrap();
         let rank_ms=rank_start.elapsed().as_secs_f64()*1000.0;
         let total_ms=start.elapsed().as_secs_f64()*1000.0;
-        if i==0{cold_ms=total_ms;validate(&result,&catalog,count);first=Some(result);}
+        if i==0{first_after_setup_ms=total_ms;validate(&result,&catalog,count);first=Some(result);}
         else{
             assert_eq!(Some(&result),first.as_ref());
             projection.push(read_ms);ranking.push(rank_ms);total.push(total_ms);
         }
     }
-    fn stats(mut v:Vec<f64>)->Value{
-        v.sort_by(f64::total_cmp);let n=v.len();
-        json!({"median_ms":(v[(n-1)/2]+v[n/2])/2.0,
-            "p95_ms":v[(n*95).div_ceil(100)-1],"max_ms":v[n-1]})
-    }
     let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(&first.unwrap()).unwrap()));
     println!("D14_SQLITE_RESULT {}",json!({"mode":mode,"products":catalog["products"].as_array().unwrap().len(),
         "orders":env_count("D14_ORDERS",100000),"requests":count,"stale":stale,"samples":samples,
-        "db_bytes":std::fs::metadata(path).unwrap().len(),"first_ms":cold_ms,
-        "projection":stats(projection),"ranking":stats(ranking),"total":stats(total),
-        "rss_before_kib":rss_before,"peak_rss_kib":memory_kib("VmHWM:"),"result_sha256":digest}));
+        "scope":"sqlite_open_read_hydrate_and_native_query_not_ui",
+        "clients":env_count("D14_CLIENTS",250),"distribution":std::env::var("D14_DISTRIBUTION").unwrap(),
+        "kst_day":chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9*3600).unwrap()).date_naive().to_string(),
+        "db_bytes":std::fs::metadata(path).unwrap().len(),"first_after_setup_ms":first_after_setup_ms,
+        "read_hydrate_ms":projection,"native_query_ms":ranking,"total_ms":total,
+        "rss_after_setup_kib":rss_before,"peak_after_setup_kib":peak_before,
+        "peak_rss_kib":memory_kib("VmHWM:").expect("platform peak working set"),
+        "rss_end_kib":memory_kib("VmRSS:").expect("platform process working set"),"result_sha256":digest}));
 }
