@@ -32,5 +32,8 @@ jobs:
       - name: Verify actual Release startup and first reported management action admission
         shell: pwsh
         run: |
-          cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $result | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          if (($result | Out-String) -notmatch '1 passed; 0 failed' -or ($result | Out-String) -notmatch 'ENV14: actual SQLite group registration persisted') { throw 'Release acceptance did not execute successfully' }
