@@ -68,7 +68,10 @@ fn compare_native_boundaries(){
     std::fs::write(&file,b"synthetic").unwrap();
     crate::private_storage::protect_sqlite_files(&file).unwrap();
     let case=std::env::var("BANDO_PAIRED_CASE").unwrap();
+    let isolation=std::env::var_os("BANDO_PAIRED_ISOLATION_VARIANT").is_some();
     let (warm,iterations)=match case.as_str(){
+        "P01_preview" if isolation=>(10,160),
+        "P04_shipping" if isolation=>(4,60),
         "P01_acl"=>(10,500),
         "P01_preview"=>(5,80),
         "P02_path"=>(10,1000),

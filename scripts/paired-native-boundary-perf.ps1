@@ -1,3 +1,4 @@
+param([switch]$Isolate)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = (Resolve-Path '.').Path
@@ -8,7 +9,9 @@ $baselineSha = (& git -C $baseline rev-parse HEAD).Trim()
 $candidateSha = (& git -C $candidate rev-parse HEAD).Trim()
 if ($baselineSha -ne '04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd') { throw 'Unexpected baseline' }
 if ($candidateSha -ne $env:BANDO_PAIRED_HEAD) { throw 'Unexpected candidate' }
-Write-Host "PAIRED_SOURCE baseline=$baselineSha candidate=$candidateSha"
+if ($Isolate) { $baselineSha = $candidateSha; $rounds = 15; $cases = @('P01_preview','P04_shipping'); $versions = @('candidate') }
+else { $rounds = 7; $cases = @('P01_acl','P01_preview','P02_path','P03_reply_open','P04_read','P04_shipping'); $versions = @('baseline','candidate') }
+Write-Host "PAIRED_SOURCE baseline=$baselineSha candidate=$candidateSha isolation=$Isolate"
 rustc -Vv
 $target = Join-Path $candidate 'egui-app/target'
 $env:CARGO_TARGET_DIR = $target
@@ -24,8 +27,118 @@ function Run-TestProcess($exe, $arguments, $label) {
     if ($proc.ExitCode -ne 0) { throw "Benchmark process failed: $label ($($proc.ExitCode))" }
     return $out
 }
-foreach ($version in @('baseline','candidate')) {
+# Applied only to the disposable candidate checkout for a same-binary A/B
+# experiment. Never edit the repository or alter production authorization.
+function Replace-Exact($text, $old, $new, $label) {
+    $count = [regex]::Matches($text, [regex]::Escape($old)).Count
+    if ($count -ne 1) { throw "Expected exactly one source anchor: $label ($count)" }
+    return $text.Replace($old, $new)
+}
+function Prepare-IsolatedVariants($checkout) {
+    $preview = Join-Path $checkout 'egui-app/src/preview_store.rs'
+    $p = [IO.File]::ReadAllText($preview).Replace("`r`n","`n")
+    $p = Replace-Exact $p @'
+    fn initialize_in(directory:PathBuf) -> Result<Self,String>{
+'@ @'
+    fn initialize_in(directory:PathBuf) -> Result<Self,String>{
+        Self::initialize_open(directory).map(|(store,_)|store)
+    }
+
+    fn initialize_open(directory:PathBuf) -> Result<(Self,Connection),String>{
+'@ 'preview initializer'
+    $p = Replace-Exact $p @'
+        crate::private_storage::protect_sqlite_files(&store.path)?;
+        Ok(store)
+    }
+'@ @'
+        crate::private_storage::protect_sqlite_files(&store.path)?;
+        Ok((store,conn))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paired_load_initialized_source()->Result<WorkingSource,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::load_source_using(||Ok(conn))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn paired_save_initialized_source(source:&WorkingSource)->Result<u64,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::save_source_using(source,||Ok(conn))
+    }
+'@ 'same initialized handle'
+    $p = Replace-Exact $p @'
+    pub fn load_source(&self) -> Result<WorkingSource, String> {
+        let conn = self.open_connection()?;
+'@ @'
+    pub fn load_source(&self) -> Result<WorkingSource, String> {
+        Self::load_source_using(||self.open_connection())
+    }
+
+    fn load_source_using(open:impl FnOnce()->Result<Connection,String>)->Result<WorkingSource,String>{
+        let conn = open()?;
+'@ 'load source existing body'
+    $p = Replace-Exact $p @'
+    pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        validate_source(source)?;
+'@ @'
+    pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        Self::save_source_using(source,||self.open_connection())
+    }
+
+    fn save_source_using(source:&WorkingSource,open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
+        validate_source(source)?;
+'@ 'save source existing body'
+    $p = Replace-Exact $p @'
+        let encoded = payload.to_string();
+        let mut conn = self.open_connection()?;
+'@ @'
+        let encoded = payload.to_string();
+        let mut conn = open()?;
+'@ 'save source connection'
+    [IO.File]::WriteAllText($preview,$p,[Text.UTF8Encoding]::new($false))
+    $gateway = Join-Path $checkout 'egui-app/src/gateway.rs'
+    $g = [IO.File]::ReadAllText($gateway).Replace("`r`n","`n")
+    $g = Replace-Exact $g @'
+        PreviewStore::initialize()?.load_source()
+'@ @'
+        #[cfg(test)]
+        if std::env::var("BANDO_PAIRED_ISOLATION_VARIANT").as_deref()==Ok("candidate"){
+            return PreviewStore::paired_load_initialized_source();
+        }
+        PreviewStore::initialize()?.load_source()
+'@ 'gateway preview load'
+    $g = Replace-Exact $g @'
+        PreviewStore::initialize()?.save_source(source)
+'@ @'
+        #[cfg(test)]
+        if std::env::var("BANDO_PAIRED_ISOLATION_VARIANT").as_deref()==Ok("candidate"){
+            return PreviewStore::paired_save_initialized_source(source);
+        }
+        PreviewStore::initialize()?.save_source(source)
+'@ 'gateway preview save'
+    $g = Replace-Exact $g @'
+        // The guarded connection has already verified the required v2 schema.
+        let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{
+'@ @'
+        // The guarded connection has already verified the required v2 schema.
+        #[cfg(test)]
+        if std::env::var("BANDO_PAIRED_ISOLATION_VARIANT").as_deref()==Ok("baseline"){
+            let version:i64=conn.query_row(
+                "SELECT version FROM core_schema WHERE key='business-core'",
+                [],|row|row.get(0),
+            ).map_err(|_|"운영 DB 스키마를 확인할 수 없습니다.".to_owned())?;
+            if !bando_data_access::supported_relational_version(version){return Err("지원하지 않는 운영 DB 버전입니다.".into());}
+        }
+        let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{
+'@ 'restore original shipping query for baseline only'
+    [IO.File]::WriteAllText($gateway,$g,[Text.UTF8Encoding]::new($false))
+    Write-Host 'ISOLATION: test-only variants prepared; schema migrations, CAS, ACL and shipping rules preserved'
+}
+
+foreach ($version in $versions) {
     $checkout = Join-Path $root $version
+    if ($Isolate) { Prepare-IsolatedVariants $checkout }
     $source = Join-Path $checkout 'egui-app/src/business_state.rs'
     # The production Release binary is a GUI-subsystem executable. Only the
     # injected test binary in the disposable checkout needs console output.
@@ -58,14 +171,17 @@ mod paired_native_boundary_perf;
     if (@($listed | Where-Object { $_ -eq "${testName}: test" }).Count -ne 1) { throw "Expected benchmark test missing: $version" }
     $bins[$version] = $dest
 }
+if ($Isolate) { $bins['baseline'] = $bins['candidate'] }
 $rows = [System.Collections.Generic.List[object]]::new()
-foreach ($case in @('P01_acl','P01_preview','P02_path','P03_reply_open','P04_read','P04_shipping')) {
+foreach ($case in $cases) {
     $env:BANDO_PAIRED_CASE = $case
-    for ($round=0; $round -lt 7; $round++) {
+    for ($round=0; $round -lt $rounds; $round++) {
         # Alternate the order in the same runner to reduce drift; fresh process
         # and independently seeded isolated fixtures for every sample.
         $order = if ($round % 2 -eq 0) { @('baseline','candidate') } else { @('candidate','baseline') }
         foreach ($version in $order) {
+            if ($Isolate) { $env:BANDO_PAIRED_ISOLATION_VARIANT = $version }
+            else { Remove-Item Env:BANDO_PAIRED_ISOLATION_VARIANT -ErrorAction SilentlyContinue }
             $exe = $bins[$version]
             $output = @(Run-TestProcess $exe @($testName,'--exact','--nocapture','--test-threads=1') "$case-$round-$version")
             if (-not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Benchmark did not execute exactly one successful test: $case $version" }
@@ -90,9 +206,9 @@ $summary = @()
 foreach ($case in @($rows.case | Select-Object -Unique)) {
     $a = @($rows | Where-Object { $_.case -eq $case -and $_.version -eq 'baseline' })
     $b = @($rows | Where-Object { $_.case -eq $case -and $_.version -eq 'candidate' })
-    if ($a.Count -ne 7 -or $b.Count -ne 7 -or @(@($a.outcome_digest)+@($b.outcome_digest) | Select-Object -Unique).Count -ne 1) { throw "Outcome parity or sample count failed: $case" }
+    if ($a.Count -ne $rounds -or $b.Count -ne $rounds -or @(@($a.outcome_digest)+@($b.outcome_digest) | Select-Object -Unique).Count -ne 1) { throw "Outcome parity or sample count failed: $case" }
     $delta = @()
-    foreach ($i in 0..6) {
+    foreach ($i in 0..($rounds-1)) {
         $delta += [double]($b[$i].wall_ns - $a[$i].wall_ns) / $a[$i].wall_ns * 100.0
     }
     $entry = [ordered]@{case=$case; iterations=$a[0].iterations; parity=$true;
@@ -104,4 +220,4 @@ foreach ($case in @($rows.case | Select-Object -Unique)) {
     $summary += $entry
     Write-Host ('PAIRED_SUMMARY=' + ($entry | ConvertTo-Json -Compress))
 }
-@{baseline=$baselineSha; candidate=$candidateSha; samples=$rows.ToArray(); summary=$summary} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'paired-native-boundary-perf.json') -Encoding utf8
+@{baseline=$baselineSha; candidate=$candidateSha; isolation=[bool]$Isolate; samples=$rows.ToArray(); summary=$summary} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'paired-native-boundary-perf.json') -Encoding utf8
