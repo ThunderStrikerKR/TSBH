@@ -212,7 +212,7 @@ pub(crate) fn norm_color(source: &str) -> String {
 /// parser.ts::modelColorHint / registeredColorHint: a model-associated
 /// color suffix or prefix is stronger evidence than an unqualified color word.
 struct ColorHint{base:String,color:String,term:String,span:(usize,usize)}
-fn code_color_hints(text:&str,ps:&[&Value],cache:&mut TermMatches)->Vec<ColorHint>{
+fn code_color_hints<'m>(text:&str,models:impl Iterator<Item=&'m str>,cache:&mut TermMatches)->Vec<ColorHint>{
     let mut found=Vec::new();
     static NUMBER_SUFFIX:OnceLock<Regex>=OnceLock::new();
     let number_suffix=NUMBER_SUFFIX.get_or_init(||Regex::new(concat!(
@@ -242,20 +242,20 @@ fn code_color_hints(text:&str,ps:&[&Value],cache:&mut TermMatches)->Vec<ColorHin
     static COLOR_CODE:OnceLock<Regex>=OnceLock::new();
     let color_code=COLOR_CODE.get_or_init(||Regex::new(r"(?i)\s*(?:\(\s*(BK|BR|B|C|W|G)\s*\)|(BK|BR|B|C|W|G))")
         .expect("registered color suffix"));
-    for p in ps {
-        for model in model_names(p) {
-            for &(begin,end) in all_terms(text,&model,true,cache){
+    let mut scanned=HashSet::new();
+    for model in models {
+        if !scanned.insert(model){continue;}
+            for &(begin,end) in all_terms(text,model,true,cache){
                 if let Some(c)=color_code.captures(&text[end..]) {
                     let Some(m)=c.get(0)else{continue;};
                     if m.start()!=0 {continue;}
                     let end=end+m.end();
                     if !color_suffix_boundary(text,begin,end) {continue;}
                     let Some(color)=c.get(1).or_else(||c.get(2))else{continue;};
-                    found.push(ColorHint{base:model.clone(),color:norm_color(color.as_str()),
+                    found.push(ColorHint{base:model.to_owned(),color:norm_color(color.as_str()),
                         term:text[begin..end].to_owned(),span:(begin,end)});
                 }
             }
-        }
     }
     let mut seen=HashSet::new();
     found.retain(|h|seen.insert((h.base.clone(),h.color.clone(),h.span)));
@@ -263,8 +263,10 @@ fn code_color_hints(text:&str,ps:&[&Value],cache:&mut TermMatches)->Vec<ColorHin
 }
 /// Learning proof uses the same attached-color candidates as recognition.
 pub(super) fn audit_attached_color(text:&str,item:&Value,source:(usize,usize))->Option<(String,(usize,usize))>{
-    let mut hints=code_color_hints(text,&[item],&mut TermMatches::new()).into_iter()
-        .filter(|h|model_names(item).iter().any(|name|model_key(name)==model_key(&h.base))
+    let models=model_names(item);
+    let keys=models.iter().map(|name|model_key(name)).collect::<HashSet<_>>();
+    let mut hints=code_color_hints(text,models.iter().map(String::as_str),&mut TermMatches::new()).into_iter()
+        .filter(|h|keys.contains(&model_key(&h.base))
             &&h.span.0<source.1&&h.span.1>source.0);
     let first=hints.next()?;
     if hints.any(|h|h.span!=first.span||h.color!=first.color){return None;}
@@ -272,7 +274,8 @@ pub(super) fn audit_attached_color(text:&str,item:&Value,source:(usize,usize))->
 }
 #[cfg(test)]
 fn code_color_hint(text:&str,ps:&[&Value])->Option<(String,String,String)>{
-    code_color_hints(text,ps,&mut TermMatches::new()).into_iter().next()
+    let models=ps.iter().flat_map(|p|model_names(p)).collect::<Vec<_>>();
+    code_color_hints(text,models.iter().map(String::as_str),&mut TermMatches::new()).into_iter().next()
         .map(|h|(h.base,h.color,h.term))
 }
 fn model_key(source: &str) -> String {
@@ -452,24 +455,34 @@ fn color_compatible(p:&Value,color:Option<&str>)->bool{
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
-    let compatible=entries.iter().any(|e|(e.priority>=2)==literal&&qualifies(e.p,proof,verified));
+    let mut compatibility=HashMap::<&str,(bool,bool)>::new();
+    for e in entries.iter().filter(|e|(e.priority>=2)==literal){
+        compatibility.entry(str_field(e.p,"id")).or_insert_with(||{
+            let option=qualifies(e.p,proof,verified);
+            (option,if color.is_none(){option}else{configuration_compatible(e.p,proof,verified,color)})
+        });
+    }
+    let compatible=compatibility.values().any(|&(option,_)|option);
     let full_length=text.chars().filter(|c|!c.is_whitespace()).count();
     // Evaluate explicit compatibility at the original model occurrence,
     // before ranking. A compatible color on the same written identity
     // may distinguish independent sale units; it cannot replace a
     // different, longer registered model or an independent occurrence.
     let eligible=entries.into_iter().filter(|e|(e.priority>=2)==literal
-        &&(!compatible||qualifies(e.p,proof,verified))).collect::<Vec<_>>();
+        &&(!compatible||compatibility[str_field(e.p,"id")].0)).collect::<Vec<_>>();
     let matching_spans=if color.is_some(){
-        eligible.iter().filter(|e|configuration_compatible(e.p,proof,verified,color)).map(|e|e.span)
+        eligible.iter().filter(|e|compatibility[str_field(e.p,"id")].1).map(|e|e.span)
             .collect::<HashSet<_>>()
     }else{HashSet::new()};
+    let mut score_options=HashMap::<&str,(usize,usize)>::new();
     let ranked=eligible.into_iter().filter(|e|
-        !matching_spans.contains(&e.span)||configuration_compatible(e.p,proof,verified,color))
+        !matching_spans.contains(&e.span)||compatibility[str_field(e.p,"id")].1)
         .map(|entry|{
-            let rank=candidate_rank(text,&entry);
-            let score=profile.sku(rank.1,rank.2,full_length,
-                str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
+            let (matched,total)=*score_options.entry(str_field(entry.p,"id")).or_insert_with(||
+                (option_score(text,entry.p),
+                    str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count()));
+            let length=text[entry.span.0..entry.span.1].chars().filter(|c|!c.is_whitespace()).count();
+            let score=profile.sku(length,if entry.priority>=2{matched}else{0},full_length,total);
             (entry,score)
         }).collect::<Vec<_>>();
     // Score orders recommendations only. Automatic identity narrowing
@@ -680,7 +693,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let lead_spans=ps.iter().filter_map(|p|
         all_terms(text,lead(p),true,&mut cache).first().copied()
             .map(|span|(str_field(p,"id"),span))).collect();
-    let color_hints=code_color_hints(text,ps,&mut cache);
+    let color_hints=code_color_hints(text,catalog.names.iter().flatten().map(String::as_str),&mut cache);
     let color_codes=color_hints.iter().flat_map(|h|
         catalog.model_index.get(&model_key(&h.base)).into_iter().flatten().copied()
         .map(move |p|Entry{p,priority:2,span:h.span})).collect();
