@@ -53,7 +53,9 @@ fn checked_test_database(roaming:&std::path::Path)->Result<PathBuf,String>{
 }
 fn test_path()->Result<PathBuf,String>{
     let roaming=std::env::var_os("APPDATA").ok_or("APPDATA 누락")?;
-    checked_test_database(std::path::Path::new(&roaming))
+    let root=std::path::Path::new(&roaming);
+    if !root.is_absolute(){return Err("테스트 데이터 폴더가 절대 경로가 아닙니다.".into());}
+    checked_test_database(root)
 }
 pub fn test_directory(name:&str)->Result<PathBuf,String>{
     if !matches!(name,"Excel"|"factory-inbox"|"order-image-inbox"|"preview"){
@@ -117,6 +119,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     if std::env::var("BANDO_EGUI_DEVELOPER_TEST").ok().as_deref()==Some("1"){
         if !test_launch(){return Err("테스트 실행은 Windows 디버그 빌드에서만 허용됩니다.".into());}
         let roaming=std::env::var_os("APPDATA").ok_or("APPDATA 누락")?;
+        if !std::path::Path::new(&roaming).is_absolute(){return Err("테스트 데이터 폴더가 절대 경로가 아닙니다.".into());}
         let candidate=test_database_path(std::path::Path::new(&roaming))?;
         if !candidate.exists(){
             // Never clone the operating DB. Only a new dedicated test file
@@ -224,7 +227,7 @@ pub(crate) fn production_write_warning()->Option<String>{
 
 #[cfg(test)]
 mod production_launch_defaults_tests{
-    use super::{clear_local_binding,standard_write_path,validate_existing_operating_db};
+    use super::{checked_write_target,clear_local_binding,standard_write_path,validate_existing_operating_db};
     use rusqlite::{Connection,ErrorCode};
     #[test]
     fn remote_mode_detaches_local_paths(){
@@ -254,6 +257,19 @@ mod production_launch_defaults_tests{
         validate_existing_operating_db(&path).unwrap();
         assert!(validate_existing_operating_db(&missing).is_err());
         assert!(!missing.exists());
+        let test_dir=root.join("developer-test");
+        std::fs::create_dir(&test_dir).unwrap();
+        let test_db=test_dir.join("bando-hub-test.sqlite");
+        std::fs::copy(&path,&test_db).unwrap();
+        let isolated=test_db.canonicalize().unwrap();
+        // Run the same production target check for each supported mode.
+        assert!(checked_write_target(&path,None,false,Some(&path)).is_ok());
+        assert!(checked_write_target(&other,None,false,Some(&path)).is_err());
+        assert!(checked_write_target(&test_db,None,false,Some(&path)).is_err());
+        assert!(checked_write_target(&path,None,true,None).is_err());
+        assert!(checked_write_target(&test_db,Some(&isolated),true,None).is_ok());
+        assert!(checked_write_target(&path,Some(&isolated),true,None).is_err());
+        assert!(checked_write_target(&missing,None,false,Some(&path)).is_err());
         // An existing writer owns a RESERVED lock in rollback-journal
         // mode. Startup's read-only validation must still succeed.
         let owner=Connection::open(&path).unwrap();
@@ -287,24 +303,39 @@ pub fn authorized_business_write_path() -> Result<PathBuf,String> {
     if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
         return Err("거래처 JSON 인덱스를 운영 DB 저장과 함께 사용할 수 없습니다.".into());
     }
+    let isolated=if test_launch(){Some(test_path()?)}else{None};
+    // Only the compiled unit-test harness (never the deployed executable)
+    // may explicitly supply a synthetic fixture instead of the standard DB.
+    if cfg!(test) && isolated.is_none(){
+        if !path.is_file(){return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());}
+        reject_retired_workspace(&path)?;
+        return Ok(path);
+    }
+    let standard=if isolated.is_none()&&!cfg!(debug_assertions){
+        let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
+            .ok_or("표준 운영 데이터 폴더를 확인할 수 없습니다.")?;
+        let root=std::path::Path::new(&roaming);
+        if !root.is_absolute(){return Err("운영 데이터 폴더가 절대 경로가 아닙니다.".into());}
+        Some(tauri_database_path(root)?)
+    }else{None};
+    checked_write_target(&path,isolated.as_deref(),cfg!(debug_assertions),standard.as_deref())
+}
+
+fn checked_write_target(path:&std::path::Path,isolated:Option<&std::path::Path>,debug:bool,
+    standard:Option<&std::path::Path>)->Result<PathBuf,String>{
     if !path.is_file(){
         return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());
     }
-    if test_launch(){
+    if let Some(expected)=isolated{
         let actual=path.canonicalize().map_err(|e|e.to_string())?;
-        if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
+        if actual!=expected{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
         return Ok(actual);
     }
-    reject_retired_workspace(&path)?;
-    if cfg!(test){return Ok(path);}
-    if cfg!(debug_assertions){
+    reject_retired_workspace(path)?;
+    if debug{
         return Err("디버그 빌드에서는 운영 DB에 저장할 수 없습니다. Release 실행파일을 사용하세요.".into());
     }
-    let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
-        .ok_or("표준 운영 데이터 폴더를 확인할 수 없습니다.")?;
-    let root=std::path::Path::new(&roaming);
-    if !root.is_absolute(){return Err("운영 데이터 폴더가 절대 경로가 아닙니다.".into());}
-    standard_write_path(&path,&tauri_database_path(root)?)
+    standard_write_path(path,standard.ok_or("표준 운영 DB 경로를 확인하지 못했습니다.")?)
 }
 
 /// Explicit startup maintenance, separate from read-only DB binding.
