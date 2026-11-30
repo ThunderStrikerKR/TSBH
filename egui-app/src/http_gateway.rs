@@ -1,8 +1,8 @@
 //! Opt-in HTTPS transport implementing the same BandoGateway boundary.
 //! The server contract is documented in egui-app/API-CONTRACT.md.
-//! No server is currently deployed by this repository. This adapter is NOT
-//! compiled into release builds. Debug-only, explicitly selected with
+//! No server is currently deployed by this repository. Explicit opt-in via
 //! BANDO_HUB_GATEWAY=http; use synthetic data until server approval.
+//! Release transport admission is reviewed separately at I09 integration.
 
 use crate::gateway::{BandoGateway, ReadOperation};
 use crate::preview_store::{WorkingReception, WorkingSource};
