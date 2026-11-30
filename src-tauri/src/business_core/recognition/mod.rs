@@ -2411,6 +2411,253 @@ fn unique_candidate(mut candidates:impl Iterator<Item=usize>)->Option<usize>{
     let first=candidates.next()?;
     candidates.next().is_none().then_some(first)
 }
+// A composition is evaluated without changing the discovered evidence.
+// Alternative partitions use this same evaluator and are projected once,
+// after comparison. Only the selected graph can alter source assignments.
+struct CompositionEvaluation{
+    delivery_index:DeliveryOwnerIndex,
+    owners:Vec<Option<usize>>,
+    conflict:Vec<bool>,
+    addresses:Vec<Vec<usize>>,
+    contact_conflict_sources:Vec<Vec<usize>>,
+    product_owners:Vec<Option<usize>>,
+    detached_owners:Vec<Option<usize>>,
+    detached_assessments:Vec<OwnerAssessment>,
+    independent:Vec<Vec<usize>>,
+    linked:Vec<Vec<usize>>,
+    explicit:Vec<bool>,
+    type_confirmed:Vec<bool>,
+    shared_destinations:Vec<usize>,
+    composition_supported:Vec<bool>,
+    supported_composition:Vec<bool>,
+    candidate_to_recipient:Vec<Option<usize>>,
+    manual_document:bool,
+}
+impl CompositionEvaluation{
+    fn confirmed_links(&self)->HashMap<usize,usize>{
+        self.linked.iter().enumerate().filter(|(owner,_)|
+            self.candidate_to_recipient[*owner].is_some())
+            .flat_map(|(owner,links)|links.iter().map(move |&source|(source,owner))).collect()
+    }
+}
+fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[Evidence],
+    rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],provisional:&HashSet<usize>,
+    geometry:&SourceGeometry<'_>,shared_features:Option<&features::DocumentFeatures<'_,'_,'_>>,
+    cycles:Option<&features::DeliveryCycles>,trace:&mut Option<Vec<Value>>,
+    profile:weights::Profile)->CompositionEvaluation{
+    let delivery_index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared_features,
+        cycles,Some(representatives),profile);
+    // Resolve against the shared delivery composition hypotheses before deciding which
+    // records the source actually supports. No recipient row exists yet.
+    let graph_size=anchors.len().max(1);
+    // Evaluate all delivery relationships before deciding whether the
+    // resulting document composition can be confirmed.
+    // Resolve each delivery owner once against the immutable source
+    // graph, then check whether distinct complete destination values
+    // compete for the same single address field. Never concatenate
+    // such values simply because they occur on separate physical rows.
+    let delivery_assessments=events.iter().enumerate().map(|(i,e)|{
+        if matches!(e.kind,"product"|"quantity"){OwnerAssessment::default()}
+        else{assess_recipient_owner(anchors,events,i,geometry,shared_features,
+            &delivery_index,shared_features.is_some(),true,trace,profile)}
+    }).collect::<Vec<_>>();
+    let mut owners=delivery_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
+    let mut addresses=vec![Vec::<usize>::new();graph_size];
+    for (i,e) in events.iter().enumerate(){
+        if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"&&
+            address_format(&e.value)!="UNKNOWN"{
+            if let Some(owner)=owners[i]{addresses[owner].push(i);}
+        }
+    }
+    let conflict=addresses.iter().map(|indexes|indexes.iter().enumerate().any(|(at,&i)|
+        indexes[at+1..].iter().any(|&j|
+            incompatible_destinations(&events[i],&events[j])))).collect::<Vec<_>>();
+    // Check the combined recipient composition before a local winner
+    // can establish a record. The existing two contact slots can
+    // represent two distinct values, regardless of their lexical type.
+    // More values have no verified slot allocation; do not choose a
+    // subset by insertion order or mark a dropped value as confirmed.
+    let mut contact_values=vec![HashSet::<&str>::new();graph_size];
+    for (i,e) in events.iter().enumerate(){
+        if matches!(e.kind,"phone"|"mobile"){
+            if let Some(owner)=owners[i]{contact_values[owner].insert(e.value.as_str());}
+        }
+    }
+    let contact_conflict=contact_values.iter().map(|values|values.len()>2).collect::<Vec<_>>();
+    drop(contact_values);
+    let mut contact_conflict_sources=vec![Vec::new();graph_size];
+    for (i,e) in events.iter().enumerate(){
+        if !matches!(e.kind,"phone"|"mobile"){continue;}
+        if let Some(owner)=owners[i]{
+            if contact_conflict[owner]{
+                owners[i]=None;
+                contact_conflict_sources[owner].push(i);
+            }
+        }
+    }
+    if let Some(log)=trace.as_mut(){
+        for (owner,(&address_conflict,&contact_conflict)) in conflict.iter().zip(&contact_conflict).enumerate(){
+            if address_conflict||contact_conflict{
+                log.push(json!({"kind":"recipientCompositionConflict","candidateRecipient":owner,
+                    "addressConflict":address_conflict,"contactConflict":contact_conflict,
+                    "confirmationBlocked":true,
+                    "reason":"incompatible_recipient_field_values"}));
+            }
+        }
+    }
+    // Evaluate item relationships on the same unprojected candidate graph.
+    let local_owners=product_hits.iter().map(|hit|local_product_owner(anchors,events,hit,
+        rows,&owners,&conflict,&delivery_index.cycles)).collect::<Vec<_>>();
+    // Linked quantities are not separate pattern slots. Common products
+    // are not individual recipient records. The remaining resolved roles
+    // restrict the shared feature view without re-reading raw text.
+    let resolved_direction=cycles.and_then(|c|c.name_direction);
+    let (document_leading,direction_evidence)=document_product_direction(anchors,events,
+        product_hits,&local_owners,shared_features,profile,resolved_direction);
+    // Detached quantity ownership uses the same observed source
+    // relationships as item ownership, not the nearest preceding name.
+    // Compute once before projection; never multiply a document total.
+    let product_lines=product_hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
+    let quantity_leading=shared_features.and_then(|f|
+        f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
+    let detached_assessments=events.iter().enumerate().map(|(i,e)|{
+        if e.kind!="quantity"||product_lines.contains(&e.line){return OwnerAssessment::default();}
+        let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
+            (events[a].paragraph==e.paragraph).then_some(i)))
+            .map(|i|(i,"unambiguous_named_product_block"));
+        assess_product_owner(anchors,events,e.start,quantity_leading,local,
+            "observed_quantity_direction",i,&delivery_index,geometry,shared_features,&mut None,profile)
+    }).collect::<Vec<_>>();
+    let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
+        if hit.common{return OwnerAssessment::default();}
+        assess_product_owner(anchors,events,events[hit.evidence].start,
+            document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index,
+            geometry,shared_features,trace,profile)
+    }).collect::<Vec<_>>();
+    let product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
+    let detached_owners=detached_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
+    // Compare the present/absent explanations against the same immutable
+    // relationship alternatives. No field is re-ranked after a name is
+    // removed. Use independent source links, not a raw count of fields.
+    let candidate_anchors=anchors;
+    let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&events[a].kind=="name"&&
+        events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
+    let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
+    let common_order=product_hits.iter().any(|hit|hit.common);
+    let mut independent=vec![Vec::<usize>::new();graph_size];
+    let mut linked=vec![Vec::<usize>::new();graph_size];
+    for (i,e) in events.iter().enumerate(){
+        if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
+        if let Some(owner)=owners[i]{
+            if e.kind=="address"&&conflict[owner]{continue;}
+            linked[owner].push(i);
+            if delivery_assessments[i].independently_distinguishes(owner){
+                independent[owner].push(i);
+            }
+        }
+    }
+    // A detached quantity is an evaluated ownership alternative, not
+    // an independent recipient-existence relation. Its actual endpoint
+    // is a product. Keep the cached owner candidates for the later
+    // quantity/product competition; only product ownership itself may
+    // establish a record here. Otherwise a quantity with no compatible
+    // item can manufacture an independent recipient.
+    for (hit,decision) in product_hits.iter().zip(&product_assessments){
+        if let Some(owner)=decision.selected{
+            linked[owner].push(hit.evidence);
+            if decision.independently_distinguishes(owner){independent[owner].push(hit.evidence);}
+        }
+    }
+    // Share the existing paragraph membership index rather than a new
+    // name-run parser. A neighbor-only recommendation does not resolve
+    // a competing recipient composition inside the same observed block.
+    // Independently corroborated links remain eligible even when other
+    // hypotheses in that block are still unresolved.
+    let mut groups=HashMap::<usize,Vec<usize>>::new();
+    for (owner,&a) in anchors.iter().enumerate(){
+        groups.entry(events[a].paragraph).or_default().push(owner);
+    }
+    let mut blocked=Vec::<(usize,usize,Vec<usize>)>::new();
+    for (owner,relations) in linked.iter().enumerate(){
+        for &source in relations{
+            if !matches!(events[source].kind,"address"|"phone"|"mobile"){continue;}
+            let decision=&delivery_assessments[source];
+            if decision.constrained||!independent[owner].is_empty(){continue;}
+            let Some(&anchor)=anchors.get(owner)else{continue;};
+            let mut rivals=groups.get(events[anchor].paragraph).into_iter().flatten().copied()
+                .chain(decision.separating.iter().copied()).filter(|&other|
+                    other!=owner&&decision.eligible(other)&&
+                    (independent[other].is_empty()||decision.separating.contains(&other)))
+                .collect::<Vec<_>>();
+            rivals.sort_unstable();
+            rivals.dedup();
+            // An alternative must preserve all compatible independent
+            // links, not merely explain this source in isolation. If the
+            // rival already has a distinct destination and both original
+            // edges strictly prefer their own owners, moving this source
+            // there either loses an established edge or makes both edges
+            // worse in a swap. The combined assignment distinguishes the
+            // records. Reuse the existing one-destination constraint.
+            rivals.retain(|&other|{
+                !decision.prefers(owner,other)||!linked[other].iter().any(|&j|
+                    incompatible_destinations(&events[source],&events[j])&&
+                    delivery_assessments[j].prefers(other,owner))
+            });
+            if !rivals.is_empty(){blocked.push((source,owner,rivals));}
+        }
+    }
+    for (source,owner,rivals) in &blocked{
+        owners[*source]=None;
+        linked[*owner].retain(|i|i!=source);
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientCompositionConflict","sourceByte":events[*source].start,
+                "candidateRecipient":owner,"competingRecipients":rivals,
+                "candidateScores":&delivery_assessments[*source].scores,
+                "confirmationBlocked":true,"reason":"indistinguishable_record_compositions"}));
+        }
+    }
+     // An independently explicit name is preserved for review when
+    // discovery is incomplete. It does not by itself prove an order.
+    let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
+    let shared_destinations=if common_order{
+        if graph_size==1{vec![0]}
+        else{anchors.iter().enumerate().filter_map(|(i,&a)|
+            (explicit[i]||matches!(events[a].kind,"address"|"phone"|"mobile")).then_some(i)).collect()}
+    }else{Vec::new()};
+    // A representative is not independent proof of its own existence.
+    // In a multi-candidate document, an address/contact alternative
+    // must retain an additional source relation before projection.
+    // A lone partial delivery remains editable via the existing route.
+    let composition_supported=linked.iter().enumerate().map(|(i,edges)|
+        edges.iter().any(|&e|graph_size==1||candidate_anchors.get(i).copied()!=Some(e)))
+        .collect::<Vec<_>>();
+    // Existence of a shipment and the type of its representative are
+    // separate conclusions. An unresolved name may locate a delivery
+    // composition, but only independent established edges can confirm
+    // that composition, and the name itself remains unassigned.
+    let supported_composition=composition_supported.iter().enumerate().map(|(i,&supported)|
+        supported&&(type_confirmed.get(i).copied().unwrap_or(true)||
+            independent[i].iter().any(|&e|candidate_anchors.get(i).copied()!=Some(e))))
+        .collect::<Vec<_>>();
+    let has_order_relation=supported_composition.iter().any(|&supported|supported)||
+        shared_destinations.iter().any(|&i|type_confirmed.get(i).copied().unwrap_or(true));
+    let manual_document=!has_order_relation&&!explicit_partial;
+    let mut next_recipient=0;
+    let candidate_to_recipient=(0..graph_size).map(|i|{
+        let present=supported_composition[i]||
+            shared_destinations.contains(&i)&&type_confirmed.get(i).copied().unwrap_or(true)||
+            explicit.get(i).copied().unwrap_or(false);
+        if manual_document||!present{return None;}
+        let result=next_recipient;
+        next_recipient+=1;
+        Some(result)
+    }).collect::<Vec<_>>();
+
+    CompositionEvaluation{delivery_index,owners,conflict,addresses,contact_conflict_sources,
+        product_owners,detached_owners,detached_assessments,independent,linked,explicit,
+        type_confirmed,shared_destinations,composition_supported,supported_composition,
+        candidate_to_recipient,manual_document}
+}
 fn available_detached_quantity(events:&[Evidence],detached_owners:&[Option<usize>],
     recipient:usize,index:usize)->bool{
     let e=&events[index];
@@ -3106,216 +3353,16 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             "pattern":null,"complete":!document.incomplete});}
         return Ok(empty);
     }
-    let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),
-        cycles.as_ref(),Some(&representatives),profile);
-    // Resolve against the shared delivery composition hypotheses before deciding which
-    // records the source actually supports. No recipient row exists yet.
+    let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
+        mut product_owners,mut detached_owners,detached_assessments,independent,linked,explicit,
+        type_confirmed,shared_destinations,composition_supported,supported_composition,
+        candidate_to_recipient,manual_document}=evaluate_composition(&anchors,&representatives,&events,
+            &rows,&product_hits,&provisional,&geometry,shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
     let graph_size=anchors.len().max(1);
-    // Evaluate all delivery relationships before deciding whether the
-    // resulting document composition can be confirmed.
-    // Resolve each delivery owner once against the immutable source
-    // graph, then check whether distinct complete destination values
-    // compete for the same single address field. Never concatenate
-    // such values simply because they occur on separate physical rows.
-    let delivery_assessments=events.iter().enumerate().map(|(i,e)|{
-        if matches!(e.kind,"product"|"quantity"){OwnerAssessment::default()}
-        else{assess_recipient_owner(&anchors,&events,i,&geometry,shared_features.as_ref(),
-            &delivery_index,shared_features.is_some(),true,&mut trace,profile)}
-    }).collect::<Vec<_>>();
-    let mut owners=delivery_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
-    let mut addresses=vec![Vec::<usize>::new();graph_size];
-    for (i,e) in events.iter().enumerate(){
-        if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"&&
-            address_format(&e.value)!="UNKNOWN"{
-            if let Some(owner)=owners[i]{addresses[owner].push(i);}
-        }
-    }
-    let conflict=addresses.iter().map(|indexes|indexes.iter().enumerate().any(|(at,&i)|
-        indexes[at+1..].iter().any(|&j|
-            incompatible_destinations(&events[i],&events[j])))).collect::<Vec<_>>();
-    // Check the combined recipient composition before a local winner
-    // can establish a record. The existing two contact slots can
-    // represent two distinct values, regardless of their lexical type.
-    // More values have no verified slot allocation; do not choose a
-    // subset by insertion order or mark a dropped value as confirmed.
-    let mut contact_values=vec![HashSet::<&str>::new();graph_size];
-    for (i,e) in events.iter().enumerate(){
-        if matches!(e.kind,"phone"|"mobile"){
-            if let Some(owner)=owners[i]{contact_values[owner].insert(e.value.as_str());}
-        }
-    }
-    let contact_conflict=contact_values.iter().map(|values|values.len()>2).collect::<Vec<_>>();
-    drop(contact_values);
-    for (i,e) in events.iter_mut().enumerate(){
-        if !matches!(e.kind,"phone"|"mobile"){continue;}
-        if let Some(owner)=owners[i]{
-            if contact_conflict[owner]{
-                owners[i]=None;
-                e.reason="연락처 구성 상충; 확인 필요";
-            }
-        }
-    }
-    if let Some(log)=trace.as_mut(){
-        for (owner,(&address_conflict,&contact_conflict)) in conflict.iter().zip(&contact_conflict).enumerate(){
-            if address_conflict||contact_conflict{
-                log.push(json!({"kind":"recipientCompositionConflict","candidateRecipient":owner,
-                    "addressConflict":address_conflict,"contactConflict":contact_conflict,
-                    "confirmationBlocked":true,
-                    "reason":"incompatible_recipient_field_values"}));
-            }
-        }
-    }
-    // Evaluate item relationships on the same unprojected candidate graph.
-    let local_owners=product_hits.iter().map(|hit|local_product_owner(&anchors,&events,hit,
-        &rows,&owners,&conflict,&delivery_index.cycles)).collect::<Vec<_>>();
-    // Linked quantities are not separate pattern slots. Common products
-    // are not individual recipient records. The remaining resolved roles
-    // restrict the shared feature view without re-reading raw text.
-    let resolved_direction=cycles.as_ref().and_then(|c|c.name_direction);
-    let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
-        &product_hits,&local_owners,shared_features.as_ref(),profile,resolved_direction);
-    // Detached quantity ownership uses the same observed source
-    // relationships as item ownership, not the nearest preceding name.
-    // Compute once before projection; never multiply a document total.
-    let product_lines=product_hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
-    let quantity_leading=shared_features.as_ref().and_then(|f|
-        f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
-    let detached_assessments=events.iter().enumerate().map(|(i,e)|{
-        if e.kind!="quantity"||product_lines.contains(&e.line){return OwnerAssessment::default();}
-        let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
-            (events[a].paragraph==e.paragraph).then_some(i)))
-            .map(|i|(i,"unambiguous_named_product_block"));
-        assess_product_owner(&anchors,&events,e.start,quantity_leading,local,
-            "observed_quantity_direction",i,&delivery_index,&geometry,shared_features.as_ref(),&mut None,profile)
-    }).collect::<Vec<_>>();
-    let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
-        if hit.common{return OwnerAssessment::default();}
-        assess_product_owner(&anchors,&events,events[hit.evidence].start,
-            document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index,
-            &geometry,shared_features.as_ref(),&mut trace,profile)
-    }).collect::<Vec<_>>();
-    let mut product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
-    let mut detached_owners=detached_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
-    // Compare the present/absent explanations against the same immutable
-    // relationship alternatives. No field is re-ranked after a name is
-    // removed. Use independent source links, not a raw count of fields.
     let candidate_anchors=anchors.clone();
-    let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&&events[a].kind=="name"&&
-        events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
-    let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
-    let common_order=product_hits.iter().any(|hit|hit.common);
-    let mut independent=vec![Vec::<usize>::new();graph_size];
-    let mut linked=vec![Vec::<usize>::new();graph_size];
-    for (i,e) in events.iter().enumerate(){
-        if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
-        if let Some(owner)=owners[i]{
-            if e.kind=="address"&&conflict[owner]{continue;}
-            linked[owner].push(i);
-            if delivery_assessments[i].independently_distinguishes(owner){
-                independent[owner].push(i);
-            }
-        }
+    for source in contact_conflict_sources.into_iter().flatten(){
+        events[source].reason="연락처 구성 상충; 확인 필요";
     }
-    // A detached quantity is an evaluated ownership alternative, not
-    // an independent recipient-existence relation. Its actual endpoint
-    // is a product. Keep the cached owner candidates for the later
-    // quantity/product competition; only product ownership itself may
-    // establish a record here. Otherwise a quantity with no compatible
-    // item can manufacture an independent recipient.
-    for (hit,decision) in product_hits.iter().zip(&product_assessments){
-        if let Some(owner)=decision.selected{
-            linked[owner].push(hit.evidence);
-            if decision.independently_distinguishes(owner){independent[owner].push(hit.evidence);}
-        }
-    }
-    // Share the existing paragraph membership index rather than a new
-    // name-run parser. A neighbor-only recommendation does not resolve
-    // a competing recipient composition inside the same observed block.
-    // Independently corroborated links remain eligible even when other
-    // hypotheses in that block are still unresolved.
-    let mut groups=HashMap::<usize,Vec<usize>>::new();
-    for (owner,&a) in anchors.iter().enumerate(){
-        groups.entry(events[a].paragraph).or_default().push(owner);
-    }
-    let mut blocked=Vec::<(usize,usize,Vec<usize>)>::new();
-    for (owner,relations) in linked.iter().enumerate(){
-        for &source in relations{
-            if !matches!(events[source].kind,"address"|"phone"|"mobile"){continue;}
-            let decision=&delivery_assessments[source];
-            if decision.constrained||!independent[owner].is_empty(){continue;}
-            let Some(&anchor)=anchors.get(owner)else{continue;};
-            let mut rivals=groups.get(&events[anchor].paragraph).into_iter().flatten().copied()
-                .chain(decision.separating.iter().copied()).filter(|&other|
-                    other!=owner&&decision.eligible(other)&&
-                    (independent[other].is_empty()||decision.separating.contains(&other)))
-                .collect::<Vec<_>>();
-            rivals.sort_unstable();
-            rivals.dedup();
-            // An alternative must preserve all compatible independent
-            // links, not merely explain this source in isolation. If the
-            // rival already has a distinct destination and both original
-            // edges strictly prefer their own owners, moving this source
-            // there either loses an established edge or makes both edges
-            // worse in a swap. The combined assignment distinguishes the
-            // records. Reuse the existing one-destination constraint.
-            rivals.retain(|&other|{
-                !decision.prefers(owner,other)||!linked[other].iter().any(|&j|
-                    incompatible_destinations(&events[source],&events[j])&&
-                    delivery_assessments[j].prefers(other,owner))
-            });
-            if !rivals.is_empty(){blocked.push((source,owner,rivals));}
-        }
-    }
-    for (source,owner,rivals) in &blocked{
-        owners[*source]=None;
-        linked[*owner].retain(|i|i!=source);
-        if let Some(log)=trace.as_mut(){
-            log.push(json!({"kind":"recipientCompositionConflict","sourceByte":events[*source].start,
-                "candidateRecipient":owner,"competingRecipients":rivals,
-                "candidateScores":&delivery_assessments[*source].scores,
-                "confirmationBlocked":true,"reason":"indistinguishable_record_compositions"}));
-        }
-    }
-    // Notes consume the same established source relations as the
-    // composition decision, but never establish a delivery themselves.
-    // Evaluate after composition confirmation, before projecting IDs.
-
-    // An independently explicit name is preserved for review when
-    // discovery is incomplete. It does not by itself prove an order.
-    let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
-    let shared_destinations=if common_order{
-        if graph_size==1{vec![0]}
-        else{anchors.iter().enumerate().filter_map(|(i,&a)|
-            (explicit[i]||matches!(events[a].kind,"address"|"phone"|"mobile")).then_some(i)).collect()}
-    }else{Vec::new()};
-    // A representative is not independent proof of its own existence.
-    // In a multi-candidate document, an address/contact alternative
-    // must retain an additional source relation before projection.
-    // A lone partial delivery remains editable via the existing route.
-    let composition_supported=linked.iter().enumerate().map(|(i,edges)|
-        edges.iter().any(|&e|graph_size==1||candidate_anchors.get(i).copied()!=Some(e)))
-        .collect::<Vec<_>>();
-    // Existence of a shipment and the type of its representative are
-    // separate conclusions. An unresolved name may locate a delivery
-    // composition, but only independent established edges can confirm
-    // that composition, and the name itself remains unassigned.
-    let supported_composition=composition_supported.iter().enumerate().map(|(i,&supported)|
-        supported&&(type_confirmed.get(i).copied().unwrap_or(true)||
-            independent[i].iter().any(|&e|candidate_anchors.get(i).copied()!=Some(e))))
-        .collect::<Vec<_>>();
-    let has_order_relation=supported_composition.iter().any(|&supported|supported)||
-        shared_destinations.iter().any(|&i|type_confirmed.get(i).copied().unwrap_or(true));
-    let manual_document=!has_order_relation&&!explicit_partial;
-    let mut next_recipient=0;
-    let candidate_to_recipient=(0..graph_size).map(|i|{
-        let present=supported_composition[i]||
-            shared_destinations.contains(&i)&&type_confirmed.get(i).copied().unwrap_or(true)||
-            explicit.get(i).copied().unwrap_or(false);
-        if manual_document||!present{return None;}
-        let result=next_recipient;
-        next_recipient+=1;
-        Some(result)
-    }).collect::<Vec<_>>();
     // Every note compares the same source-backed compositions. Prefer
     // a unique paragraph/repeat relation; if none is observed, only a
     // unique supported document composition may inherit a general note.
