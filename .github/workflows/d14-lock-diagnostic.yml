@@ -1,0 +1,23 @@
+name: D14 Tauri lock diagnostic
+on:
+  push:
+    branches: [fix/d14-tauri-lock-refresh]
+    paths: ['.github/workflows/d14-lock-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve existing lockfile against manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo update --workspace --manifest-path src-tauri/Cargo.toml
+          cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
+          echo 'D14_LOCK_DIFF_BEGIN'
+          git diff --no-ext-diff -- src-tauri/Cargo.lock
+          echo 'D14_LOCK_DIFF_END'
