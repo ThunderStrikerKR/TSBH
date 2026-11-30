@@ -18,7 +18,7 @@ fn order_day(raw:&str)->Option<NaiveDate>{
         .or_else(||NaiveDate::parse_from_str(raw,"%Y-%m-%d").ok())
 }
 pub fn weight(age:i64)->u64{
-    match age{0..=29=>100,30..=89=>70,90..=364=>40,365..=>10,_=>0}
+    match age { 0..=29 => 100, 30..=89 => 70, 90..=364 => 40, 365.. => 10, _ => 0 }
 }
 fn eligible_order(id:&str,deleted:&str,status:&str)->bool{
     !id.is_empty()&&deleted.is_empty()&&!matches!(status,"CANCELLED"|"CANCELED")
