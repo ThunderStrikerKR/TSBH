@@ -491,6 +491,24 @@ fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
 fn color_compatible(p:&Value,color:Option<&str>)->bool{
     color.is_none_or(|c|variants(p).iter().any(|v|norm_color(str_field(v,"color"))==c))
 }
+// Score counts repeated written descriptors, while specificity uses a set.
+// Collect both from the same literal scan without changing either meaning.
+struct DescriptorFeatures<'a>{
+    matched:usize,
+    total:usize,
+    proof:HashSet<&'a str>,
+}
+fn descriptor_features<'a>(text:&str,p:&'a Value)->DescriptorFeatures<'a>{
+    let mut features=DescriptorFeatures{matched:0,total:0,proof:HashSet::new()};
+    for descriptor in str_field(p,"name").split('/').skip(1).map(str::trim).filter(|s|!s.is_empty()){
+        features.total+=1;
+        if find_term(text,descriptor,false).is_some(){
+            features.matched+=1;
+            features.proof.insert(descriptor);
+        }
+    }
+    features
+}
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
@@ -513,26 +531,20 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
         eligible.iter().filter(|e|compatibility[str_field(e.p,"id")].1).map(|e|e.span)
             .collect::<HashSet<_>>()
     }else{HashSet::new()};
-    let mut score_options=HashMap::<&str,(usize,usize)>::new();
+    let mut descriptors=HashMap::<&str,DescriptorFeatures<'a>>::new();
     let ranked=eligible.into_iter().filter(|e|
         !matching_spans.contains(&e.span)||compatibility[str_field(e.p,"id")].1)
         .map(|entry|{
-            let (matched,total)=*score_options.entry(str_field(entry.p,"id")).or_insert_with(||
-                (option_score(text,entry.p),
-                    str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count()));
+            let features=descriptors.entry(str_field(entry.p,"id")).or_insert_with(||
+                descriptor_features(text,entry.p));
             let length=text[entry.span.0..entry.span.1].chars().filter(|c|!c.is_whitespace()).count();
-            let score=profile.sku(length,if entry.priority>=2{matched}else{0},full_length,total);
+            let score=profile.sku(length,if entry.priority>=2{features.matched}else{0},full_length,features.total);
             (entry,score)
         }).collect::<Vec<_>>();
     // Score orders recommendations only. Automatic identity narrowing
     // requires strictly more specific written evidence at the same
     // occurrence, not a higher normalized score from catalog metadata.
-    let mut descriptor_cache=HashMap::<&str,HashSet<&str>>::new();
     let explicit_literal=ranked.iter().map(|(e,_)|{
-        descriptor_cache.entry(str_field(e.p,"id")).or_insert_with(||
-            str_field(e.p,"name").split('/').skip(1).map(str::trim)
-                .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
-                .collect());
         literal&&(e.priority==3||model_names(e.p).iter().any(|name|
             model_key(name)==model_key(&text[e.span.0..e.span.1])))
     }).collect::<Vec<_>>();
@@ -545,8 +557,8 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
             // occurrence is independent evidence of greater specificity.
             // A longer weak description is not a stronger model identity.
             let extended=contains&&other.span!=entry.span&&explicit_literal[j];
-            let a=&descriptor_cache[str_field(entry.p,"id")];
-            let b=&descriptor_cache[str_field(other.p,"id")];
+            let a=&descriptors[str_field(entry.p,"id")].proof;
+            let b=&descriptors[str_field(other.p,"id")].proof;
             let explicit_descriptors=literal&&other.span==entry.span&&
                 a.is_subset(b)&&a!=b;
             extended||explicit_descriptors
@@ -1235,6 +1247,22 @@ mod option_boundary_tests {
         assert!(d.product_id.is_none());
         assert_eq!(d.candidates.len(),1);
         assert_eq!(decide("GT-1",&state,"").product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn descriptor_features_preserve_score_multiplicity_and_unique_proof(){
+        let p=json!({"name":"GT-1 / 가방 포함 / 가방 포함 / 접이식 / / 크롬 /"});
+        for text in ["GT-1 가방 포함", "GT-1 접이식 크롬", "GT-1", "GT-1 가방 포함 접이식 크롬"]{
+            let features=descriptor_features(text,&p);
+            let expected=str_field(&p,"name").split('/').skip(1).map(str::trim)
+                .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
+                .collect::<HashSet<_>>();
+            assert_eq!(features.matched,option_score(text,&p));
+            assert_eq!(features.total,4);
+            assert_eq!(features.proof,expected);
+        }
+        let features=descriptor_features("GT-1 가방 포함",&p);
+        assert_eq!(features.matched,2);
+        assert_eq!(features.proof.len(),1);
     }
     #[test]
     fn prepared_catalog_shares_model_terms_in_original_order_and_verified_set(){
