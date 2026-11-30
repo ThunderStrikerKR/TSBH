@@ -326,6 +326,18 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
     Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients)})))
 }
 
+// Operation-level flags are always read live. The UI's cached availability
+// hint must not accept or reject an actual write request.
+fn product_write_requested()->bool{
+    std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()==Some("1")
+}
+fn shipping_write_requested()->bool{
+    std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE").ok().as_deref()==Some("1")
+}
+fn model_group_write_requested()->bool{
+    product_write_requested() && crate::settings_store::settings_write_requested()
+}
+
 #[derive(Default)]
 pub struct LocalGateway;
 
@@ -395,11 +407,11 @@ impl BandoGateway for LocalGateway {
     fn model_group_write_enabled(&self)->bool{
         // Retain the required manual backup permission until backup itself
         // is migrated. The model-family SAVE no longer uses settings CLI.
-        self.product_write_enabled() &&
-        crate::settings_store::ui_writable_business()
+        model_group_write_requested() &&
+        crate::business_state::ui_business_write_available()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
-        if !self.model_group_write_enabled(){
+        if !model_group_write_requested(){
             return Err("모델군 설정 변경 권한이 없습니다.".into());
         }
         if !groups.is_object() {
@@ -443,14 +455,13 @@ impl BandoGateway for LocalGateway {
             .is_none_or(|value|value.is_empty())
     }
     fn product_write_enabled(&self)->bool{
-        std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE")
-            .ok().as_deref()==Some("1") &&
+        product_write_requested() &&
         crate::business_state::ui_business_write_available()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
         use rusqlite::{Connection,OpenFlags};
-        if !self.product_write_enabled(){
+        if !product_write_requested(){
             return Err("운영 상품을 수정할 수 있는 연결이 아닙니다.".into());
         }
         // The explicit path is validated against the Tauri test DB in
@@ -521,7 +532,7 @@ impl BandoGateway for LocalGateway {
         bando_data_access::preview_unified_product_workbook(&snapshot,&source)
     }
     fn apply_product_workbook(&self,preview:Value)->Result<Value,String>{
-        if !self.product_write_enabled(){
+        if !product_write_requested(){
             return Err("운영 상품 변경 저장 권한이 없습니다.".into());
         }
         let revision=preview["revision"].as_u64()
@@ -557,14 +568,13 @@ impl BandoGateway for LocalGateway {
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }
     fn shipping_write_enabled(&self) -> bool {
-        std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE")
-            .ok().as_deref()==Some("1") &&
+        shipping_write_requested() &&
         crate::business_state::ui_business_write_available()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
         use rusqlite::{Connection,OpenFlags};
-        if !self.shipping_write_enabled() {
+        if !shipping_write_requested() {
             return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
         }
         // Preserve the existing helper's request-size contract.
