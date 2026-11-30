@@ -221,30 +221,43 @@ impl std::ops::DerefMut for BusinessConnection{
 /// Open an already authorized business DB without CREATE, then validate the
 /// schema on that same handle before any business mutation or query.
 pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<BusinessConnection,String>{
-    open_business_connection_with_access(Some(path.as_ref()),flags,false)
+    open_business_connection_with_access(Some(path.as_ref()),flags,false,false,None)
 }
 /// Open the configured DB directly when the caller does not need a prior
 /// path for filesystem work. Authorization is checked once, at open time.
 pub(crate) fn open_bound_business_connection(flags:OpenFlags)->Result<BusinessConnection,String>{
-    open_business_connection_with_access(None,flags,false)
+    open_business_connection_with_access(None,flags,false,false,None)
 }
 pub(crate) fn open_restore_connection(path:impl AsRef<std::path::Path>)->Result<BusinessConnection,String>{
-    open_business_connection_with_access(Some(path.as_ref()),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
+    open_business_connection_with_access(Some(path.as_ref()),OpenFlags::SQLITE_OPEN_READ_WRITE,true,false,None)
 }
-fn open_business_connection_with_access(supplied:Option<&std::path::Path>,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
+/// Return the guarded connection and its canonical authorized parent path.
+pub(crate) fn open_bound_business_write_connection(denied:&str)->Result<(BusinessConnection,PathBuf),String>{
+    let conn=open_business_connection_with_access(None,OpenFlags::SQLITE_OPEN_READ_WRITE,false,false,Some(denied))?;
+    let path=conn.bound_path.clone();
+    Ok((conn,path))
+}
+fn open_business_connection_with_access(supplied:Option<&std::path::Path>,flags:OpenFlags,restore:bool,
+    read_snapshot:bool,denied:Option<&str>)->Result<BusinessConnection,String>{
     if flags!=OpenFlags::SQLITE_OPEN_READ_ONLY&&flags!=OpenFlags::SQLITE_OPEN_READ_WRITE{
         return Err("업무 DB 연결 모드가 올바르지 않습니다.".into())
     }
     let access=acquire_business_access(&BUSINESS_ACCESS,restore)?;
     let allowed=if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{
-        authorized_business_write_path()?
-    }else{authorized_business_read_path()?};
+        authorized_business_write_path()
+    }else{authorized_business_read_path()}
+        .map_err(|error|denied.map(str::to_owned).unwrap_or(error))?;
     if supplied.is_some_and(|path|path!=allowed){return Err("업무 DB 연결 경로가 변경되었습니다.".into())}
     let conn=Connection::open_with_flags(&allowed,flags)
         .map_err(|_|"기존 업무 DB를 열지 못했습니다.")?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
     if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+    }
+    if read_snapshot{
+        // Validate inside the same consistent read snapshot.
+        conn.execute_batch("PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
+            .map_err(|_|"운영 DB 읽기 전용 트랜잭션을 열지 못했습니다.".to_owned())?;
     }
     validate_business_schema(&conn)?;
     Ok(BusinessConnection{connection:conn,_access:access,bound_path:allowed})
@@ -955,16 +968,7 @@ pub fn load_recommendation_state(client:&str)
 enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
 fn open_read_projection()->Result<BusinessConnection,String>{
-    let conn=open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.execute_batch("PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
-        .map_err(|_|"운영 DB 읽기 전용 트랜잭션을 열지 못했습니다.".to_owned())?;
-    // Keep all table reads inside ONE consistent snapshot. Concurrent
-    // production writes cannot mix old orders with new prices.
-    let version:i64=conn.query_row(
-        "SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)
-    ).map_err(|_|"운영 DB 스키마 버전을 확인하지 못했습니다.".to_owned())?;
-    if version!=2 {return Err("지원되지 않는 운영 DB 스키마입니다. 아무 것도 저장하지 않았습니다.".into());}
-    Ok(conn)
+    open_business_connection_with_access(None,OpenFlags::SQLITE_OPEN_READ_ONLY,false,true,None)
 }
 fn load_projection(scope:ReadScope)->Result<Value,String>{
     let conn=open_read_projection()?;

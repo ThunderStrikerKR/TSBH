@@ -1300,12 +1300,18 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Strin
 
 // Legacy events have unknown context. Never synthesize historical evidence.
 fn ensure_reception_audit_context(conn:&Connection)->Result<(),String>{
-    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
-    let result=(||->Result<(),String>{
+    let has_context=||->Result<bool,String>{
         let exists:i64=conn.query_row(
             "SELECT count(*) FROM pragma_table_info('reception_edit_audit') WHERE name='context_json'",
             [],|row|row.get(0)).map_err(|e|e.to_string())?;
-        if exists==0{
+        Ok(exists!=0)
+    };
+    // The ordinary initialized path is read-only. A missing column still
+    // obtains the original writer reservation and rechecks under that lock.
+    if has_context()?{return Ok(())}
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{
+        if !has_context()?{
             conn.execute_batch("ALTER TABLE reception_edit_audit ADD COLUMN context_json TEXT
                 CHECK(context_json IS NULL OR json_valid(context_json));")
                 .map_err(|e|e.to_string())?;
@@ -2030,6 +2036,24 @@ mod preview_security_tests{
         drop(exclusive);
         assert!(preview_process_access(&base,false).is_ok());
     }
+    #[test]
+    fn initialized_audit_context_does_not_take_another_writer_reservation(){
+        let root=std::env::temp_dir().join(format!("bando-preview-audit-lock-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("fixture.sqlite");
+        let writer=rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE reception_edit_audit(id TEXT PRIMARY KEY);").unwrap();
+        super::ensure_reception_audit_context(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let reader=rusqlite::Connection::open(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        super::ensure_reception_audit_context(&reader).unwrap();
+        assert!(reader.execute_batch("BEGIN IMMEDIATE;").is_err());
+        writer.execute_batch("ROLLBACK;").unwrap();
+        drop(reader);drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn automatic_backup_preserves_preview_records_and_never_recreates_missing_primary(){
         let f=Fixture::new();
