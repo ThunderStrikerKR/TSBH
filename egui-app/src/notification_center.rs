@@ -1,4 +1,4 @@
-//! Global explicit-open factory-reply notification center.
+//! Global explicit-open factory-reply and image notification center.
 use crate::ui_layout::geometry::UiWidthPolicyExt as _;
 use eframe::egui::{self,Context,Rect,Ui};
 use serde_json::Value;
@@ -11,7 +11,7 @@ pub(crate) struct Center{
     launch_warning:Option<Option<String>>,
     folder_warnings:Option<Vec<String>>,
 }
-enum Action{Load,Read(Option<String>),Dismiss(Option<String>)}
+enum Action{Load,Read(Option<String>),Dismiss(Option<String>),RetryImage(String)}
 pub(crate) fn open_notification_db(write:bool)->Result<crate::business_state::BusinessConnection,String>{
     use rusqlite::{Connection,OpenFlags};
     if !write&&!crate::settings_store::data_service_available(){
@@ -50,12 +50,22 @@ impl Center{
         let check_folders=cfg!(windows)&&!cfg!(debug_assertions)&&self.folder_warnings.is_none();
         std::thread::spawn(move||{
             let result=(||{
+                // Retry opens its own bound connections; do not hold an
+                // outer connection across the file-worker lock.
+                let action=match action{
+                    Action::RetryImage(id)=>{
+                        crate::folder_image_inbox::retry_archive(&id)?;
+                        Action::Load
+                    }
+                    other=>other,
+                };
                 let conn=open_notification_db(!matches!(&action,Action::Load))?;
                 use bando_data_access::notification_store as store;
                 match action{
                     Action::Load=>{},
                     Action::Read(id)=>store::mark_read(&conn,id.as_deref())?,
                     Action::Dismiss(id)=>store::dismiss(&conn,id.as_deref())?,
+                    Action::RetryImage(_)=>unreachable!("retry handled before connection"),
                 }
                 let items=store::load(&conn)?;
                 let warnings=if check_folders{Some(configured_folder_warnings(&conn)?)}else{None};
@@ -102,7 +112,7 @@ impl Center{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     let (closed,())=workspace.header_with_toolbar("알림","닫기",true,|toolbar|{
                         toolbar.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{
-                            if crate::button::action(bar,"전체 삭제",theme::ButtonRole::Standard,!busy&&writable&&!self.items.is_empty()).clicked(){action=Some(Action::Dismiss(None));}
+                            if crate::button::action(bar,"전체 삭제",theme::ButtonRole::Standard,!busy&&writable&&self.items.iter().any(|n|n["archivePending"]!=true)).clicked(){action=Some(Action::Dismiss(None));}
                             if crate::button::action(bar,"모두 읽음",theme::ButtonRole::Standard,!busy&&writable&&!self.items.is_empty()).clicked(){action=Some(Action::Read(None));}
                             // One stable status slot; native elision is the only tooltip owner.
                             let error=self.error.as_deref().unwrap_or("");
@@ -135,7 +145,9 @@ impl Center{
                                     // The action column has a stable width for both read states.
                                     card.horizontal(|row|{
                                         row.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{
-                                            if crate::button::action(bar,"삭제",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::Dismiss(Some(text("id").to_owned())));}
+                                            if n["archivePending"]==true{
+                                                if crate::button::action(bar,"보관 재시도",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::RetryImage(text("id").to_owned()));}
+                                            }else if crate::button::action(bar,"삭제",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::Dismiss(Some(text("id").to_owned())));}
                                             if crate::button::action_with_min_width(bar,if n["read"]==true{"읽음 완료"}else{"읽음"},theme::ButtonRole::Standard,!busy&&writable&&n["read"]!=true,theme::NOTIFICATION_READ_ACTION_WIDTH).clicked(){action=Some(Action::Read(Some(text("id").to_owned())));}
                                             bar.add(crate::ui_primitives::truncated_label(typography::field_label(text("title"))));
                                         });

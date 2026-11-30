@@ -138,7 +138,7 @@ pub fn load(conn:&Connection)->Result<Vec<Value>,String>{
         [],|row|row.get(0)).map_err(err)?;
     if !exists{return Ok(Vec::new());}
     let mut stmt=conn.prepare("SELECT payload,read FROM hub_notifications
-        WHERE json_extract(payload,'$.source')='공장 회신'
+        WHERE json_extract(payload,'$.source') IN ('공장 회신','발주 이미지')
         AND COALESCE(json_extract(payload,'$.dismissed'),0)=0 ORDER BY rowid DESC").map_err(err)?;
     let items=stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?))).map_err(err)?;
     let mut result=Vec::new();
@@ -149,7 +149,7 @@ pub fn load(conn:&Connection)->Result<Vec<Value>,String>{
 }
 pub fn mark_read(conn:&Connection,id:Option<&str>)->Result<(),String>{
     initialize(conn)?;
-    conn.execute("UPDATE hub_notifications SET read=1 WHERE json_extract(payload,'$.source')='공장 회신'
+    conn.execute("UPDATE hub_notifications SET read=1 WHERE json_extract(payload,'$.source') IN ('공장 회신','발주 이미지')
         AND (?1 IS NULL OR id=?1)",params![id]).map_err(err)?;
     Ok(())
 }
@@ -157,7 +157,9 @@ pub fn dismiss(conn:&Connection,id:Option<&str>)->Result<(),String>{
     initialize(conn)?;
     // Keep the identity to suppress repeated delivery of the same event.
     conn.execute("UPDATE hub_notifications SET read=1,payload=json_set(payload,'$.dismissed',1)
-        WHERE json_extract(payload,'$.source')='공장 회신' AND (?1 IS NULL OR id=?1)",params![id]).map_err(err)?;
+        WHERE (json_extract(payload,'$.source')='공장 회신' OR
+            (json_extract(payload,'$.source')='발주 이미지' AND COALESCE(json_extract(payload,'$.archivePending'),0)=0))
+        AND (?1 IS NULL OR id=?1)",params![id]).map_err(err)?;
     Ok(())
 }
 #[cfg(test)]
@@ -185,9 +187,15 @@ mod tests{
         job["archivePending"]=json!(true);
         job["dismissed"]=json!(false);
         update_image_archive(&conn,&job).unwrap();
-        // Factory-only UI is intentionally unchanged until image retry UI is integrated.
-        assert_eq!(load(&conn).unwrap(),factory);
+        let visible=load(&conn).unwrap();
+        assert_eq!(visible.len(),2);
+        assert!(visible.contains(&factory[0]));
+        mark_read(&conn,Some("image-processing:one")).unwrap();
         dismiss(&conn,None).unwrap();
+        let visible=load(&conn).unwrap();
+        assert_eq!(visible.len(),1);
+        assert_eq!(visible[0]["id"],"image-processing:one");
+        assert_eq!(visible[0]["read"],true);
         assert_eq!(image_archive_job(&conn,"image-processing:one").unwrap(),job);
         let return_job=json!({"id":"image-return:one","at":"2026-11-30","source":"발주 이미지",
             "orderId":"one","imageKey":"synthetic-key","phase":"return","archivePending":true});
@@ -198,7 +206,7 @@ mod tests{
         preserve_image_archive_jobs(&mut restored,&conn).unwrap();
         assert_eq!(image_archive_job(&restored,"image-processing:one").unwrap(),job);
         assert_eq!(image_archive_job(&restored,"image-return:one").unwrap(),return_job);
-        assert!(load(&restored).unwrap().is_empty());
+        assert_eq!(load(&restored).unwrap().len(),2);
     }
 
     #[test]

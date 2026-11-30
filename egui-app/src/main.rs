@@ -11157,6 +11157,7 @@ fn main() -> eframe::Result<()> {
                 }
             }
             app.startup_backup_receiver=business_state::start_automatic_backup(&cc.egui_ctx);
+            folder_image_inbox::start_archive_reconciliation(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );

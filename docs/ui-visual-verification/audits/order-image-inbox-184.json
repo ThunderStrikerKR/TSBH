@@ -10,9 +10,10 @@
     "egui-app/src/manual_workspace.rs",
     "egui-app/src/native_order_change.rs",
     "egui-app/src/source_autosave.rs",
-    "egui-app/src/workflow_board_ui.rs"
+    "egui-app/src/workflow_board_ui.rs",
+    "egui-app/src/notification_center.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "실제 Windows 이벤트, OCR 및 UI 확인 전",
+  "reason": "이미지 보관/반환 재시도 버튼, 실제 Windows 및 공유 폴더 확인 전",
   "releaseDecision": "NOT_APPROVED"
 }

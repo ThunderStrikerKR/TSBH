@@ -780,6 +780,18 @@ impl PreviewStore {
             params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
+    pub(crate) fn pending_image_stages(conn:&Connection)->Result<Vec<Value>,String>{
+        let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key LIKE 'image-stage:%'").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_returns(conn:&Connection)->Result<Vec<(String,String)>,String>{
+        let mut stmt=conn.prepare("SELECT substr(key,14),value FROM preview_meta WHERE key LIKE 'image-return:%'").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e|e.to_string())?;
+        rows.map(|row|row.map_err(|e|e.to_string())).collect()
+    }
+
     pub(crate) fn pending_image_stage(conn:&Connection,id:&str)->Result<Option<Value>,String>{
         let raw:Option<String>=conn.query_row("SELECT value FROM preview_meta WHERE key=?1",
             [format!("image-stage:{id}")],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
@@ -1864,6 +1876,8 @@ mod preview_security_tests{
         assert_eq!(store.save_source_with_images(&source,Some("order"),&[]).unwrap(),2);
         let conn=store.open_connection().unwrap();
         assert_eq!(conn.query_row("SELECT value FROM preview_meta WHERE key='image-return:order'",[],|r|r.get::<_,String>(0)).unwrap(),key);
+        assert_eq!(PreviewStore::pending_image_returns(&conn).unwrap(),vec![("order".to_owned(),key.clone())]);
+        assert_eq!(PreviewStore::pending_image_stages(&conn).unwrap().len(),1);
         assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         drop(conn);
         let mut conn=store.open_connection().unwrap();
