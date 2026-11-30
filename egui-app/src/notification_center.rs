@@ -13,7 +13,7 @@ pub(crate) struct Center{
 }
 enum Action{Load,Read(Option<String>),Dismiss(Option<String>),RetryImage(String)}
 pub(crate) fn open_notification_db(write:bool)->Result<crate::business_state::BusinessConnection,String>{
-    use rusqlite::{Connection,OpenFlags};
+    use rusqlite::OpenFlags;
     if !write&&!crate::settings_store::data_service_available(){
         return Err("업무 데이터가 연결되지 않았습니다.".into());
     }

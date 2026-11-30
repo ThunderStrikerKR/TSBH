@@ -6,7 +6,7 @@ use chrono::{Datelike,Local};
 use rusqlite::OpenFlags;
 use rust_xlsxwriter::{Format,Workbook};
 use serde_json::{json,Value};
-use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
+use std::{fs,io::Write,path::{Path,PathBuf}};
 use uuid::Uuid;
 
 #[path = "../../src-tauri/src/export_file.rs"]

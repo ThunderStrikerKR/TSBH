@@ -430,7 +430,7 @@ impl BandoGateway for LocalGateway {
         // The settings CLI is no longer involved in saving model families.
         // The shared service implements the original per-key CAS + native
         // Rust model-group validation inside one revision-checked writer.
-        use rusqlite::{Connection,OpenFlags};
+        use rusqlite::OpenFlags;
         let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
@@ -465,7 +465,7 @@ impl BandoGateway for LocalGateway {
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
-        use rusqlite::{Connection,OpenFlags};
+        use rusqlite::OpenFlags;
         if !product_write_requested(){
             return Err("운영 상품을 수정할 수 있는 연결이 아닙니다.".into());
         }
@@ -579,7 +579,7 @@ impl BandoGateway for LocalGateway {
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
-        use rusqlite::{Connection,OpenFlags};
+        use rusqlite::OpenFlags;
         if !shipping_write_requested() {
             return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
         }
@@ -648,7 +648,7 @@ impl BandoGateway for LocalGateway {
     fn mutate_workflow(
         &self,expected_revision:u64,action:&str,args:Value
     )->Result<Value,String>{
-        use rusqlite::{Connection,OpenFlags};
+        use rusqlite::OpenFlags;
         // These are the existing React/Rust actions, not UI-invented stages.
         let group_delete=matches!(action,"delete_group"|"restore_group");
         if !group_delete && !matches!(

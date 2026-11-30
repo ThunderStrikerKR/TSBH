@@ -489,7 +489,7 @@ fn verify_unmoved_return(inbox:&Path,path:Option<&str>,key:&str)->Result<(),Stri
 }
 
 fn paid_orders<'a>(state:&'a serde_json::Value,group:Option<&str>)->HashSet<&'a str>{
-    let mut orders:std::collections::HashMap<&str,(bool,bool,bool)>=HashMap::new();
+    let mut orders:std::collections::HashMap<&str,(bool,bool,bool)>=std::collections::HashMap::new();
     for shipment in state["workflow"]["shipments"].as_array().into_iter().flatten(){
         let Some(id)=shipment["orderId"].as_str() else{continue};
         let (in_group,active,all_paid)=orders.entry(id).or_insert((false,false,true));
