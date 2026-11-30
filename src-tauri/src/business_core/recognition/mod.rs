@@ -3561,7 +3561,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                     .then_some(owner)).collect::<Vec<_>>();
             let owner=match local.as_slice(){
                 [owner] if local_anchors.is_empty()||local_anchors.contains(owner)=>Some(*owner),
-                [] if local_anchors.is_empty()=>unique_candidate((0..graph_size).filter(|&o|eligible(o))),
+                [] if local_anchors.is_empty()=>unique_candidate((0..graph_size).filter(|&o|
+                    eligible(o)&&!anchors.get(o).is_some_and(|&a|
+                        delivery_repeat_relation(&delivery_index.cycles,&events,i,a,shared_features.as_ref())
+                            .is_some_and(|(_,a,b)|a!=b))&&
+                    !linked[o].iter().any(|&j|
+                        delivery_repeat_relation(&delivery_index.cycles,&events,i,j,shared_features.as_ref())
+                            .is_some_and(|(_,a,b)|a!=b)))),
                 _=>None,
             };
             // An isolated local name without a source-backed delivery
@@ -5013,6 +5019,21 @@ mod tests {
         assert_eq!(rows[1]["name"],"");
         assert_eq!(rows[1]["address"],"경기도 성남시 분당구 불정로 6");
         assert_eq!(rows[1]["items"][0]["productId"],"pgt");
+        assert_eq!(rows[1]["items"][0]["quantity"],3);
+    }
+    #[test]
+    fn notes_inside_distinct_repeated_deliveries_share_the_existing_cycle(){
+        let raw=concat!(
+            "수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n메모: 문 앞 배송\n709 2개\n",
+            "수취인: 박가상\n주소: 경기도 성남시 분당구 불정로 6\n메모: 경비실 배송\nGT-1 3개");
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["note"],"문 앞 배송");
+        assert_eq!(rows[0]["items"][0]["quantity"],2);
+        assert_eq!(rows[1]["name"],"박가상");
+        assert_eq!(rows[1]["note"],"경비실 배송");
         assert_eq!(rows[1]["items"][0]["quantity"],3);
     }
     #[test]
