@@ -25,6 +25,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 bando-data-access = { path = "../crates/bando-data-access" }
 calamine = "0.38"
 sha2 = "0.10"
+# Already locked transitively; compare physical operating/TEST file identity.
+same-file = "=1.0.6"
 open = "5"
 rust_xlsxwriter = "0.91"
 uuid = { version = "1", features = ["v4"] }

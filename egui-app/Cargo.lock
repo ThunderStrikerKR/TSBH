@@ -350,6 +350,7 @@ dependencies = [
  "rfd",
  "rusqlite",
  "rust_xlsxwriter",
+ "same-file",
  "serde_json",
  "sha2",
  "unicode-normalization",

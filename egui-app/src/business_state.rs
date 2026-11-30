@@ -48,9 +48,20 @@ fn checked_test_database(roaming:&std::path::Path)->Result<PathBuf,String>{
     let expected=root.join("developer-test").join("bando-hub-test.sqlite");
     let db=test_database_path(roaming)?;
     let actual=db.canonicalize().map_err(|_|"기존 테스트 DB가 없습니다. 운영 DB를 사용하지 않습니다.")?;
-    if actual!=expected || !actual.is_file() ||
-        production.canonicalize().ok().as_ref()==Some(&actual){
+    if actual!=expected || !actual.is_file(){
         return Err("테스트 DB 경로가 격리된 위치와 일치하지 않습니다.".into());
+    }
+    // Canonical paths resolve junctions/symlinks but not hard links.
+    // Never open a developer TEST writer on the same physical operating DB.
+    match std::fs::metadata(&production){
+        Ok(_)=>{
+            if same_file::is_same_file(&production,&actual)
+                .map_err(|_|"운영 DB와 테스트 DB의 파일 동일성을 확인하지 못했습니다.")?{
+                return Err("운영 DB와 테스트 DB가 동일한 파일입니다. 테스트 저장을 중단했습니다.".into());
+            }
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("운영 DB의 파일 동일성을 확인하지 못했습니다.".into()),
     }
     Ok(actual)
 }
@@ -454,6 +465,24 @@ mod production_launch_defaults_tests{
         assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
         assert_eq!(super::load().unwrap(),standard_snapshot);
         println!("ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged");
+    }
+    #[test]
+    fn developer_test_rejects_hard_link_to_operating_db(){
+        let root=std::env::temp_dir().join(format!("bando-test-file-identity-{}",uuid::Uuid::new_v4()));
+        let operating=super::tauri_database_path(&root).unwrap();
+        let isolated=super::test_database_path(&root).unwrap();
+        std::fs::create_dir_all(isolated.parent().unwrap()).unwrap();
+        std::fs::write(&operating,b"operating fixture").unwrap();
+        std::fs::hard_link(&operating,&isolated).unwrap();
+        assert_ne!(operating.canonicalize().unwrap(),isolated.canonicalize().unwrap());
+        assert!(super::checked_test_database(&root).unwrap_err().contains("동일한 파일"));
+        assert_eq!(std::fs::read(&operating).unwrap(),b"operating fixture");
+        std::fs::remove_file(&isolated).unwrap();
+        std::fs::write(&isolated,b"independent test fixture").unwrap();
+        assert_eq!(super::checked_test_database(&root).unwrap(),isolated.canonicalize().unwrap());
+        std::fs::remove_file(&operating).unwrap();
+        assert_eq!(super::checked_test_database(&root).unwrap(),isolated.canonicalize().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn standard_operating_db_rejects_relative_appdata(){

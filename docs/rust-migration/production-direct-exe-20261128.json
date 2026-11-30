@@ -13,7 +13,7 @@
   "verification": {
     "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
     "unit": "Previous flags policy acceptance passed on f59150b. Reconciled common DB policy pending.",
-    "ci": "10dfe49: 9/9 PASS. UI write-probe optimization pending CI.",
+    "ci": "cda9d95: 9/9 PASS; TEST file identity protection pending CI",
     "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Combined CI, actual EXE UI, actual Excel output/factory reply, exact distribution ZIP and store PC confirmation remain OPEN.",
@@ -82,7 +82,17 @@
     "ui_write_probe": {
       "origin": "192차 integration/v0.8.0-security-i09 existing display-only TTL probe; adapted to common DB boundary without importing other security policy changes",
       "scope": "250ms per-thread boolean hint keyed by binding/gateway/index/test/APPDATA; actual authorization never cached; relative bindings and tests uncached; gateway operation entry checks fresh; factory reply scheduling hint only, scan/open_db fresh",
-      "status": "PENDING_CI"
+      "status": "CI_PASS_9_OF_9",
+      "commit": "cda9d95b9f3a525161ad2611facfd19c69617d95",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46452053561"
+    },
+    "write_path_audit": {
+      "base": "cda9d95b9f3a525161ad2611facfd19c69617d95",
+      "scope": "Local gateway catalog/product/alias/category, client, settings, order workflow, freight, memo, notification, export history, factory inbox, aggregate, backup/restore and startup migration connections; display hint not used for final permission; separate preview DB and file-only export distinguished",
+      "finding": "Developer TEST canonical path comparison did not detect two hard-linked names for the same physical operating file",
+      "fix": "Use existing locked same-file 1.0.6 to check file identity, fail closed on identity inspection errors, keep missing operating DB permitted for isolated developer workspace; add isolated hard-link rejection and independent/missing DB positive tests",
+      "status": "PENDING_CI",
+      "remaining": "Separate preview storage path/reparse-point checks and security-branch I09 connection lifecycle need integrated verification; no claim of full repository security audit."
     }
   },
   "acceptance": {
