@@ -1282,8 +1282,8 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
 #[test]
 fn change_confirmation_callers_use_shared_decision_and_keep_distinct_ids(){
     let callers=[
-        (include_str!("../main.rs"),2,1),
-        (include_str!("../settings_view.rs"),1,0),
+        (include_str!("../main.rs"),1,1),
+        (include_str!("../settings_view.rs"),0,0),
         (include_str!("../automatic_message_manager.rs"),1,0),
         (include_str!("../freight_manager.rs"),2,0),
         (include_str!("../category_manager.rs"),1,0),
@@ -1295,6 +1295,9 @@ fn change_confirmation_callers_use_shared_decision_and_keep_distinct_ids(){
         (include_str!("../item_editor.rs"),0,1),
         (include_str!("../manual_workspace.rs"),0,1),
     ];
+    for source in [include_str!("../main.rs"),include_str!("../settings_view.rs")]{
+        assert_eq!(source.matches("crate::popup::show_settings_save_confirmation(").count(),1);
+    }
     for (source,save,discard) in callers{
         assert_eq!(source.matches("crate::popup::show_save_confirmation(").count(),save);
         assert_eq!(source.matches("crate::popup::show_discard_confirmation(").count(),discard);
@@ -1331,6 +1334,47 @@ fn unsaved_changes_prompt_keeps_all_choices_visible_and_escape_preserves_draft()
             result=draw(ctx);
         });
         assert_eq!(result,ChangeDecision::Cancel);
+    }
+}
+
+#[test]
+fn settings_unsaved_choices_receive_pointer_input_and_busy_cancel_stays_available(){
+    for (busy,label,expected) in [
+        (false,"취소",ChangeDecision::Cancel),
+        (false,"저장 안 함",ChangeDecision::Discard),
+        (false,"저장하고 이동",ChangeDecision::Save),
+        (true,"취소",ChangeDecision::Cancel),
+    ]{
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
+        let area=screen.shrink(30.0);
+        let mut result=ChangeDecision::Pending;
+        let mut point=egui::Pos2::ZERO;
+        let draw=|ctx:&egui::Context|{
+            modal_backdrop(ctx,"settings-choices-click-dim",false);
+            show_settings_save_confirmation(ctx,area,"settings-choices-click","저장하지 않은 변경사항",
+                "설정에서 수정한 내용이 있습니다. 변경사항을 저장할까요?",
+                "저장하고 이동",!busy,!busy)
+        };
+        for frame in 0..6{
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.1),..Default::default()},|ctx|{
+                result=draw(ctx);
+            });
+            assert_eq!(result,ChangeDecision::Pending);
+            if frame==5{
+                point=crate::ui_test_support::assert_painted_caption(&output,label,area).center();
+            }
+        }
+        for (time,event) in [
+            (1.0,egui::Event::PointerMoved(point)),
+            (1.1,egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}),
+            (1.2,egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}),
+        ]{
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events:vec![event],..Default::default()},|ctx|{
+                result=draw(ctx);
+            });
+        }
+        assert_eq!(result,expected,"busy={busy}, choice={label}");
     }
 }
 
