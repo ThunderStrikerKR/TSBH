@@ -12,6 +12,7 @@ use super::{field,items};
 mod resolution_suggestions;
 #[path = "queries/sale_order_counts.rs"]
 mod sale_order_counts;
+use bando_data_access::category_evidence;
 
 fn active(p:&Value)->bool{
     p.get("active")!=Some(&Value::Bool(false)) &&
@@ -122,16 +123,6 @@ fn product_search<'a>(state:&'a Value,query:&str,client:&str,category:&str)
         })
     }).collect()
 }
-fn family_kind(text:&str)->Option<&'static str>{
-    let key=no_whitespace(text);
-    if key.contains("키보드스탠드")||key.contains("건반스탠드")||key.contains("키보드"){
-        Some("키보드")
-    }else if key.contains("마이크스탠드")||key.contains("마이크"){
-        Some("마이크")
-    }else if key.contains("보면대")||key.contains("악보대"){
-        Some("보면대")
-    }else{None}
-}
 // The JS modelKey drops only an initial BD; keep the original key when there
 // is no prefix (not an empty identity).
 fn model_expression(text:&str)->String{
@@ -163,10 +154,11 @@ fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
 }
 fn representative_products_filtered(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool)->Vec<String>{
-    let Some(family)=family_kind(raw)else{return vec![]};
+    let category=category_evidence::CategoryEvidence::new(state);
+    let categories=category.matching(raw);
+    if categories.is_empty(){return vec![];}
     let mut pool=items(state,"products").iter()
-        .filter(|p|recommendable_product(p)&&selectable(p)&&search_key(&format!("{} {} {}",field(p,"category"),
-            field(p,"name"),field(p,"subtitle"))).contains(family))
+        .filter(|p|recommendable_product(p)&&selectable(p)&&category.matches(&categories,p))
         .collect::<Vec<_>>();
     let mut history=HashMap::<String,u64>::new();
     let requested=model_expression(raw);
@@ -243,9 +235,12 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
     if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
         return json!([]);
     }
+    let category=category_evidence::CategoryEvidence::new(state);
+    let category_text=Regex::new(r"(?i)\s*\d+\s*(?:ea|pcs|개|대|세트)\s*$")
+        .unwrap().replace(raw,"");
     let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
         && resolution_suggestions::input_codes(raw).is_empty()
-        && resolution_suggestions::cue_set(raw).len()==1 && family_kind(raw).is_some();
+        && category.generic(&category_text);
     // Exclude non-selectable records before ranking/capping, not after.
     let selectable=|p:&Value|{
         let variants=items(p,"variants");
@@ -434,35 +429,53 @@ mod tests{
             row.get("representativeGroupId").is_none()));
     }
     #[test]
+    fn category_recommendations_follow_live_ids_and_rename(){
+        let mut state=json!({"categories":[{"id":"root","name":"새로운 악기"},
+            {"id":"leaf","name":"전자 악기","parentId":"root"},
+            {"id":"other","name":"기타 분류"}],
+            "products":[
+                {"id":"valid","name":"X100","categories":["leaf"],"saleStatus":"판매중","variants":[{"id":"v"}]},
+                {"id":"wrong","name":"전자 악기","categories":["other"],"saleStatus":"판매중","variants":[{"id":"w"}]},
+                {"id":"out","name":"X200","categories":["leaf"],"saleStatus":"품절","variants":[{"id":"o"}]}
+            ]});
+        let query=|state:&Value,raw:&str|execute("review_product_recommendations",
+            &json!({"state":state,"text":raw,"kind":"MODEL_CHOICE"})).unwrap();
+        assert_eq!(query(&state,"전자 악기 3개")[0]["productId"],"valid");
+        assert_eq!(query(&state,"새로운 악기 3개").as_array().unwrap().len(),1);
+        state["categories"][1]["name"]=json!("새 이름");
+        assert_eq!(query(&state,"새 이름 3개")[0]["productId"],"valid");
+        assert!(query(&state,"전자 악기 3개").as_array().unwrap().is_empty());
+    }
+    #[test]
     fn review_recommendations_are_sale_eligible_and_selectable(){
-        let state=json!({"products":[
-            {"id":"option1","name":"BD 701 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o1"}]},
-            {"id":"option2","name":"BD 702 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o2"}]},
-            {"id":"option3","name":"BD 703 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o3"}]},
-            {"id":"selling","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"id":"v1","color":"Black"}]},
-            {"id":"out","name":"BD 708 / 보면대","saleStatus":"품절","variants":[{"id":"v2"}]},
-            {"id":"option","name":"BD 707 / 보면대","saleStatus":"판매중","requiresOption":true,"variants":[{"id":"v3"}]}
+        let state=json!({"categories":[{"id":"music","name":"보면대"}],"products":[
+            {"id":"option1","name":"BD 701 / 보면대","categories":["music"],"saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o1"}]},
+            {"id":"option2","name":"BD 702 / 보면대","categories":["music"],"saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o2"}]},
+            {"id":"option3","name":"BD 703 / 보면대","categories":["music"],"saleStatus":"판매중","requiresOption":true,"variants":[{"id":"o3"}]},
+            {"id":"selling","name":"BD 709 / 보면대","categories":["music"],"saleStatus":"판매중","variants":[{"id":"v1","color":"Black"}]},
+            {"id":"out","name":"BD 708 / 보면대","categories":["music"],"saleStatus":"품절","variants":[{"id":"v2"}]},
+            {"id":"option","name":"BD 707 / 보면대","categories":["music"],"saleStatus":"판매중","requiresOption":true,"variants":[{"id":"v3"}]}
         ]});
         let run=|kind:&str,raw:&str|execute("review_product_recommendations",
             &json!({"state":state,"kind":kind,"text":raw})).unwrap();
         assert_eq!(run("MODEL_CHOICE","보면대 3개"),
-            json!([{"productId":"selling","variantId":"v1","name":"BD 709 / 보면대","color":"Black"}]));
+            json!([{"productId":"selling","variantId":"v1","name":"BD 709 / 보면대","categories":["music"],"color":"Black"}]));
         assert_eq!(run("MODEL","BD 709 보면대 3개")[0]["productId"],"selling");
         assert_eq!(run("MODEL_CONFIRM","보면대 3개"),json!([]));
         assert_eq!(run("MODEL_CHOICE","마이크 가방 3개"),json!([]));
     }
     #[test]
     fn recommendations_only_include_selling_registered_products(){
-        let mut state=json!({"products":[
-            {"id":"selling","name":"BD 709 / 보면대","active":true,"saleStatus":"판매중","variants":[{"id":"v1","source":"OFFICIAL"}]},
-            {"id":"sold-out","name":"BD 709 / 보면대","active":true,"saleStatus":"품절","variants":[{"id":"v2","source":"OFFICIAL"}]},
-            {"id":"preparing","name":"BD 709 / 보면대","active":true,"saleStatus":"판매준비중","variants":[{"id":"v3","source":"OFFICIAL"}]},
-            {"id":"stopped","name":"BD 709 / 보면대","active":true,"saleStatus":"판매중지","variants":[{"id":"v4","source":"OFFICIAL"}]},
-            {"id":"inactive","name":"BD 709 / 보면대","active":false,"saleStatus":"판매중"},
-            {"id":"archived","name":"BD 709 / 보면대","saleStatus":"판매중","deletedAt":"old"},
-            {"id":"superseded","name":"BD 709 / 보면대","saleStatus":"판매중","supersededBy":"selling"},
-            {"id":"demo","name":"BD 709 / 보면대","saleStatus":"판매중","catalog":"DEMO"},
-            {"id":"demo-variant","name":"BD 709 / 보면대","saleStatus":"판매중","variants":[{"source":"DEMO"}]}
+        let mut state=json!({"categories":[{"id":"music","name":"보면대"}],"products":[
+            {"id":"selling","name":"BD 709 / 보면대","categories":["music"],"active":true,"saleStatus":"판매중","variants":[{"id":"v1","source":"OFFICIAL"}]},
+            {"id":"sold-out","name":"BD 709 / 보면대","categories":["music"],"active":true,"saleStatus":"품절","variants":[{"id":"v2","source":"OFFICIAL"}]},
+            {"id":"preparing","name":"BD 709 / 보면대","categories":["music"],"active":true,"saleStatus":"판매준비중","variants":[{"id":"v3","source":"OFFICIAL"}]},
+            {"id":"stopped","name":"BD 709 / 보면대","categories":["music"],"active":true,"saleStatus":"판매중지","variants":[{"id":"v4","source":"OFFICIAL"}]},
+            {"id":"inactive","name":"BD 709 / 보면대","categories":["music"],"active":false,"saleStatus":"판매중"},
+            {"id":"archived","name":"BD 709 / 보면대","categories":["music"],"saleStatus":"판매중","deletedAt":"old"},
+            {"id":"superseded","name":"BD 709 / 보면대","categories":["music"],"saleStatus":"판매중","supersededBy":"selling"},
+            {"id":"demo","name":"BD 709 / 보면대","categories":["music"],"saleStatus":"판매중","catalog":"DEMO"},
+            {"id":"demo-variant","name":"BD 709 / 보면대","categories":["music"],"saleStatus":"판매중","variants":[{"source":"DEMO"}]}
         ],"settings":{"colorGuidanceGroups":{"g":{"productIds":["selling","sold-out"],"representativeProductId":"sold-out"}}}});
         assert_eq!(representative_products(&state,"보면대",""),vec!["selling"]);
         assert_eq!(resolution_suggestions::candidates(&state,"BD 709 보면대",""),vec!["selling"]);

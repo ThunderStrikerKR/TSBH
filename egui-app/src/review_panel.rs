@@ -719,7 +719,9 @@ mod tests {
         }
         let product=json!({"id":"p","name":"BD 709 / 보면대","saleStatus":"판매중",
             "origin":"FACTORY","variants":[{"id":"v","color":"Black","wholesale":30000}]});
-        let state=json!({"products":[product,{"id":"out","name":"BD 708 / 보면대",
+        let mut product=product;
+        product["categories"]=json!(["music"]);
+        let state=json!({"categories":[{"id":"music","name":"보면대"}],"products":[product,{"id":"out","name":"BD 708 / 보면대","categories":["music"],
             "saleStatus":"품절","variants":[{"id":"v2"}]}],
             "clients":[{"id":"c","tier":"wholesale"}]});
         let fixture=Fixture(state.clone());

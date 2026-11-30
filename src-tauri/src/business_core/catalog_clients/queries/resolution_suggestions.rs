@@ -86,41 +86,19 @@ fn code_points(input:&[String],product:&Value)->i32{
     }
     best
 }
-// Only vocabulary equivalences, NOT product identity guesses. An exact code
-// carries stronger evidence than any of these coarse category cues.
-const CUES:&[(&[&str],&[&str])]=&[
-    (&["가방","케이스","파우치","bag","case"], &["가방","케이스","파우치","bag","case"]),
-    (&["스피커","speaker","pa용"],&["스피커","speaker","pa용"]),
-    (&["마이크","mic","microphone"],&["마이크","mic","microphone"]),
-    (&["보면대","악보대","악보스탠드"],&["보면대","악보대","악보스탠드"]),
-    (&["뮤직트레이","뮤직 트레이","악보트레이"],&["뮤직트레이","뮤직트레이","악보트레이"]),
-    (&["건반","키보드","keyboard"],&["건반","키보드","keyboard"]),
-    (&["기타","guitar"],&["기타","guitar"]),
-    (&["첼로","cello"],&["첼로","cello"]),
-    (&["색소폰","sax"],&["색소폰","sax"]),
-    (&["노트북","notebook","laptop"],&["노트북","notebook","laptop"]),
-    (&["태블릿","tablet","아이패드"],&["태블릿","tablet","아이패드"]),
-    (&["카트","cart"],&["카트","cart"]),
-    (&["바퀴","caster"],&["바퀴","caster"]),
-    (&["홀더","holder"],&["홀더","holder"]),
-    (&["조명","라이트","led"],&["조명","라이트","led"]),
-    (&["의자","스툴","chair"],&["의자","스툴","chair"]),
-    (&["발판","footrest"],&["발판","footrest"]),
-    (&["마운트","브라켓","브래킷"],&["마운트","브라켓","브래킷"]),
-    (&["클립","clip"],&["클립","clip"]),
-];
-pub(super) fn cue_set(raw:&str)->HashSet<usize> {
-    let plain=no_space(raw);
-    CUES.iter().enumerate().filter_map(|(i,(source,_))|
-        source.iter().any(|term|plain.contains(&no_space(term))).then_some(i))
-        .collect()
-}
-fn semantic_points(cues:&HashSet<usize>,product:&Value)->(i32,usize){
-    let product_text=no_space(&format!("{} {} {}",field(product,"category"),
-        field(product,"name"),field(product,"subtitle")));
-    let matched=cues.iter().filter(|i|CUES[**i].1.iter()
-        .any(|word|product_text.contains(&no_space(word)))).count();
-    (matched as i32*30,matched)
+// Category membership and supplementary product-description evidence are
+// separate. Description tokens are derived from the registered text.
+fn semantic_points(raw:&str,category:&super::category_evidence::CategoryEvidence,
+    categories:&HashSet<String>,product:&Value)->(i32,usize){
+    let category_match=usize::from(category.matches(categories,product));
+    let description=no_space(&format!("{} {}",field(product,"name"),field(product,"subtitle")));
+    let remainder=category.residual(raw,categories);
+    let words=Regex::new(r"[가-힣]{2,}").unwrap();
+    let mut seen=HashSet::new();
+    let descriptors=words.find_iter(&remainder).filter(|w|
+        seen.insert(w.as_str()) && description.contains(w.as_str())).count();
+    let matched=category_match+descriptors;
+    (matched.min(4) as i32*30,matched)
 }
 fn selected_history(state:&Value,raw:&str,client:&str)->HashMap<String,u32>{
     let requested=no_space(raw);
@@ -183,14 +161,15 @@ pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
 pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool)->Vec<String>{
     let input=input_codes(raw);
-    let cues=cue_set(raw);
+    let category=super::category_evidence::CategoryEvidence::new(state);
+    let categories=category.matching(raw);
     let history=selected_history(state,raw,client);
     let hint=color_hint(raw);
     let sold=SaleOrderCounts::current(state,client);
     let mut scored=Vec::new();
     for p in items(state,"products").iter().filter(|p|recommendable_product(p)&&selectable(p)) {
         let code=code_points(&input,p);
-        let (semantic,matched)=semantic_points(&cues,p);
+        let (semantic,matched)=semantic_points(raw,&category,&categories,p);
         let previous=history.get(field(p,"id")).copied().unwrap_or(0);
         // Without a model or verified past selection, a single generic word
         // such as "가방" cannot nominate dozens of unrelated catalog items.

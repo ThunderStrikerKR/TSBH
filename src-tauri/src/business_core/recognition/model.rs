@@ -156,23 +156,6 @@ pub(crate) fn model_names(p: &Value) -> Vec<String> {
     if bare == name { vec![name.to_owned()] }
     else { vec![name.to_owned(), bare.into_owned()] }
 }
-pub(crate) fn category(text: &str) -> Option<&'static str> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let key = text.to_lowercase();
-    if key.contains("키보드스탠드") || key.contains("건반스탠드") || key.contains("키보드") {
-        Some("키보드")
-    } else if key.contains("마이크스탠드") || key.contains("마이크") {
-        Some("마이크")
-    } else if key.contains("보면대") || key.contains("악보대") {
-        Some("보면대")
-    } else { None }
-}
-fn generic(text: &str) -> bool {
-    let key: String = text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    matches!(key.as_str(), "보면대" | "악보대" | "반도보면대" | "반도악보대"
-        | "마이크스탠드" | "반도마이크스탠드"
-        | "키보드스탠드" | "건반스탠드" | "반도키보드스탠드")
-}
 pub(crate) fn norm_color(source: &str) -> String {
     match source.trim().to_lowercase().as_str() {
         "black" | "블랙" | "검정" | "검정색" | "b" | "bk" => "Black",
@@ -340,15 +323,15 @@ fn option_score(text: &str, p: &Value) -> usize {
         .filter(|s| !s.trim().is_empty() && find_term(text, s.trim(), false).is_some())
         .count()
 }
-fn terms(p: &Value) -> Vec<(String, u8, bool)> {
+fn terms(p: &Value, category:&super::category_evidence::CategoryEvidence) -> Vec<(String, u8, bool)> {
     let mut xs = vec![(str_field(p, "name").to_owned(), 3, false)];
     xs.extend(model_names(p).into_iter().map(|s| (s, 2, true)));
     for segment in str_field(p, "name").split('/').skip(1) {
         let s = segment.trim();
         if s.chars().any(|c| ('가'..='힣').contains(&c)) &&
             s.chars().filter(|c| !c.is_whitespace()).count() >= 4 &&
-            ["보면대","악보대","마이크 스탠드","키보드 스탠드","건반 스탠드",
-                "의자","카트","블랙","검정","화이트","실버","그레이","브라운",
+            !category.generic(s) &&
+            ["의자","카트","블랙","검정","화이트","실버","그레이","브라운",
                 "타공 상판","비타공 상판","가방 포함","가방 미포함"].contains(&s) == false &&
             ["스탠드","트레이","홀더","마운트","발판","거치대","어댑터",
                 "테이블","마그네틱","클립"].iter().any(|w| s.contains(w)) {
@@ -360,8 +343,8 @@ fn terms(p: &Value) -> Vec<(String, u8, bool)> {
 }
 #[derive(Clone)]
 struct Entry<'a> { p: &'a Value, priority: u8, span: (usize, usize) }
-fn evidence<'a>(text: &str, p: &'a Value, verified: &HashSet<String>) -> Option<Entry<'a>> {
-    for (term, priority, model) in terms(p) {
+fn evidence<'a>(text: &str, p: &'a Value, verified: &HashSet<String>,category:&super::category_evidence::CategoryEvidence) -> Option<Entry<'a>> {
+    for (term, priority, model) in terms(p,category) {
         if let Some(span) = find_term(text, &term, model) {
             return Some(Entry { p, priority, span });
         }
@@ -395,8 +378,8 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
     xs
 }
 fn name_entries<'a>(text: &str, ps: &[&'a Value],
-    verified: &HashSet<String>) -> Vec<Entry<'a>> {
-    let mut entries: Vec<_> = ps.iter().filter_map(|p| evidence(text, p, verified)).collect();
+    verified: &HashSet<String>,category:&super::category_evidence::CategoryEvidence) -> Vec<Entry<'a>> {
+    let mut entries: Vec<_> = ps.iter().filter_map(|p| evidence(text, p, verified,category)).collect();
     if no_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
     } else if with_holes(text) {
@@ -431,12 +414,12 @@ fn name_entries<'a>(text: &str, ps: &[&'a Value],
     strongest(text, entries)
 }
 fn alias_entries<'a>(text: &str, state: &'a Value, client_id: &str,
-    ps: &[&'a Value]) -> Vec<(&'a Value, &'a Value)> {
+    ps: &[&'a Value],category:&super::category_evidence::CategoryEvidence) -> Vec<(&'a Value, &'a Value)> {
     let mut aliases: Vec<&Value> = state.get("aliases").and_then(Value::as_array)
         .map(|xs| xs.iter().filter(|a| {
             let scope = a.get("clientId").and_then(Value::as_str);
             (scope.is_none() || scope == Some(client_id)) &&
-                !generic(str_field(a,"text")) &&
+                !category.generic(str_field(a,"text")) &&
                 find_term(text, str_field(a,"text"), true).is_some()
         }).collect()).unwrap_or_default();
     aliases.sort_by(|a,b| {
@@ -473,11 +456,13 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> Vec<Entry<'a>
 pub(crate) fn decide(text: &str, state: &Value, client_id: &str) -> Decision {
     let ps = products(state);
     let verified = verified_bases(&ps);
-    let entries = name_entries(text, &ps, &verified);
+    let category=super::category_evidence::CategoryEvidence::new(state);
+    let declared=category.matching(text);
+    let entries = name_entries(text, &ps, &verified,&category);
     // parser.ts:487-510 filters brand/catalog and DEMO before options.
     let (mut entries,known_brand) =
         filter_business_candidates(text,state,&ps,entries);
-    let aliases = alias_entries(text, state, client_id, &ps);
+    let aliases = alias_entries(text, state, client_id, &ps,&category);
     let mut hint=code_color_hint(text,&ps);
     if let Some((base,_,term))=hint.clone() {
         // parser.ts::protectedCode guards against reinterpreting the final
@@ -570,12 +555,10 @@ pub(crate) fn decide(text: &str, state: &Value, client_id: &str) -> Decision {
             ids.len() > 1
         });
     let category_mismatch = chosen.as_ref().map_or(false, |pick| {
-        let declared = category(text);
-        let item_type = category(&format!("{} {} {}",str_field(pick.p,"category"),
-            str_field(pick.p,"subtitle"),str_field(pick.p,"name")));
-        declared.is_some() && item_type.is_some() && declared != item_type
+        let item_type=category.product_ids(pick.p);
+        !declared.is_empty() && !item_type.is_empty() && !category.matches(&declared,pick.p)
     });
-    let broad = category(text).is_some() && code_entries.is_empty() && aliases.is_empty();
+    let broad = !declared.is_empty() && code_entries.is_empty() && aliases.is_empty();
     let mut available = if alias_conflict {
         let mut seen = HashSet::new();
         exact.iter().map(|e| e.p).chain(aliases.iter().map(|(_,p)| *p))

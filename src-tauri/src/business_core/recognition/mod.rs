@@ -1,6 +1,7 @@
 //! Standalone recognition engine. Integration with Tauri and price/freight lives elsewhere.
 //! All spans exposed to TypeScript use UTF-16 offsets, not Rust byte positions.
 mod model;
+pub mod category_evidence;
 mod quantity;
 mod corrections;
 mod ts_semantics;
@@ -450,7 +451,7 @@ fn unlabelled_recipient_span(
     Some((a,b))
 }
 fn is_money_or_header(text: &str) -> bool { ts_semantics::ignored_document_line(text) }
-fn product_signal(text: &str, decision: &Value, _state: &Value) -> bool {
+fn product_signal(text: &str, decision: &Value, state: &Value) -> bool {
     // From parser.ts:479-570: only registered identity, aliases, quantity,
     // a genuine unknown model, or a product category can form a product row.
     let t=text.trim();
@@ -465,7 +466,7 @@ fn product_signal(text: &str, decision: &Value, _state: &Value) -> bool {
     let model=Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
         .expect("unknown model");
     if model.is_match(t) { return true; }
-    if model::category(t).is_some() { return true; }
+    if !category_evidence::CategoryEvidence::new(state).matching(t).is_empty() { return true; }
     let product_category=Regex::new(
         r"(?i)보면대|악보대|스탠드|뮤직트레이|스테레오바|홀더|카트|의자|가방|발판|거치대|SSB"
     ).expect("product category");
@@ -848,7 +849,7 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
                 || (near_delivery && !other_recipient_field(text))
                 || weak_recipient_hint(text)
                 || (quantity::extract(line.text).len()>0
-                    && model::category(line.text).is_some())
+                    && !category_evidence::CategoryEvidence::new(state).matching(line.text).is_empty())
                 || product_signal(line.text,
                     &model::decision_json(&model::decide(line.text,state,client_id)),state);
             if !field && line.paragraph==events[i].paragraph {

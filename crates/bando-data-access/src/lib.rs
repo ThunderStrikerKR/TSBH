@@ -38,6 +38,7 @@ mod rules;
 pub use rules::terminology;
 #[path = "../../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
+pub use recognition::category_evidence;
 mod reception_manual;
 mod reception_commands;
 mod recovery;
