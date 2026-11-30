@@ -343,14 +343,14 @@ fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(
     // Cancel any outstanding stage retry before returning a file. Its
     // durable source/destination fields remain available to this job.
     if let Some(mut stage)=stage.clone(){
+        if stage["imageKey"].as_str()!=Some(key.as_str()){
+            return Err("처리 중 이미지 식별자가 일치하지 않습니다.".into())
+        }
         stage["archivePending"]=json!(false);stage["dismissed"]=json!(true);
         store::update_image_archive(conn,&stage)?;
     }
     if job["identityPath"].is_null(){
         if let Some(stage)=stage.as_ref(){
-            if stage["imageKey"].as_str()!=Some(key.as_str()){
-                return Err("처리 중 이미지 식별자가 일치하지 않습니다.".into())
-            }
             if let (Some(original),Some(staged))=(stage["sourcePath"].as_str(),stage["destination"].as_str()){
                 job["identityPath"]=json!(original);
                 job["sourcePath"]=json!(staged);
@@ -489,12 +489,18 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         if source.parent()!=Some(inbox.as_path())||!supported(&source){
             return Err("저장된 수신 원본 경로를 확인하지 못했습니다.".into())
         }
-        match read_image(&inbox,&source){
+        let observed=read_image(&inbox,&source);
+        match observed{
             Ok((actual,bytes)) if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key=>found=Some((actual,bytes)),
-            _=>{
-                // Crash or status-write failure after removal: the saved
-                // destination proves completion using the original identity.
-                if matches!(fs::symlink_metadata(&source),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound){
+            other=>{
+                // After a completed copy, the original path may be reused
+                // by a new image before the completion status is recorded.
+                // A verified recorded destination proves that the old
+                // bytes are safe; never delete the unrelated replacement.
+                // An unreadable source is not evidence of a replacement.
+                let absent_or_replaced=other.is_ok()||
+                    matches!(fs::symlink_metadata(&source),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound);
+                if absent_or_replaced{
                     if let Some(dest)=job["destination"].as_str(){
                         let dest=PathBuf::from(dest);
                         if verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){return Ok(())}
@@ -736,6 +742,18 @@ mod folder_image_inbox_tests{
         assert!(!source.exists());
         let target=shared.join("발주 이미지").join("2026년").join("11월").join("거래처");
         assert_eq!(fs::read(target.join("2026-11-30-거래처.png")).unwrap(),b"original");
+        // The old move finished but its completion status was not saved;
+        // a new image now occupies the original path. A retry must not
+        // delete it or create another archive copy.
+        fs::write(&source,b"replacement").unwrap();
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
+        assert_eq!(fs::read(&source).unwrap(),b"replacement");
+        assert_eq!(fs::read_dir(&target).unwrap().count(),1);
+        let mut wrong_destination=job.clone();
+        wrong_destination["destination"]=json!(target.join("missing.png").to_string_lossy());
+        assert!(archive_job_at(&shared,&mut wrong_destination,|_|Ok(())).is_err());
+        assert_eq!(fs::read(&source).unwrap(),b"replacement");
+        fs::remove_file(&source).unwrap();
         // Repeating the same completed move, or retrying an interrupted
         // deletion, must not create another archive copy.
         archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
