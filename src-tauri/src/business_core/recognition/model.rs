@@ -36,6 +36,15 @@ fn variants(p: &Value) -> Vec<&Value> {
     p.get("variants").and_then(Value::as_array)
         .map(|xs| xs.iter().collect()).unwrap_or_default()
 }
+// The same registered-sale-unit constraint governs the identity
+// evaluator and final item projection. Multiple or configurable variants
+// must not acquire a first-array-entry default.
+pub(super) fn single_sale_variant<'a>(p:&'a Value,color:Option<&str>)->Option<&'a Value>{
+    let variants=p.get("variants").and_then(Value::as_array)?;
+    let [v]=variants.as_slice()else{return None;};
+    if p.get("requiresOption").and_then(Value::as_bool)==Some(true){return None;}
+    color.is_none_or(|c|norm_color(str_field(v,"color"))==c).then_some(v)
+}
 fn lead(p: &Value) -> &str { str_field(p, "name").split('/').next().unwrap_or("").trim() }
 fn score_stand(p: &Value) -> bool {
     let c = str_field(p, "category").trim();
@@ -777,14 +786,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         let p = entry.p;
         // domain.ts::itemFromProduct: only a single sale variant without
         // a configuration requirement may be selected automatically.
-        let variants=variants(p);
-        let selectable=variants.len()==1
-            && p.get("requiresOption").and_then(Value::as_bool)!=Some(true);
-        let selected_variant=if selectable {
-            variants.into_iter().find(|v|
-                explicit.as_ref().map_or(true,|c|
-                    norm_color(str_field(v,"color"))==*c))
-        } else {None};
+        let selected_variant=single_sale_variant(p,explicit.as_deref());
         (Some(str_field(p,"id").to_owned()),
             selected_variant.map(|v| str_field(v,"id").to_owned()),
             str_field(p,"name").to_owned(),
@@ -988,6 +990,17 @@ mod option_boundary_tests {
             .map(|e|e.span).collect::<HashSet<_>>(),literal);
         let repeated=collect("GT-1 / GT-1",&state,"");
         assert_eq!(evaluate("GT-1 / GT-1",&repeated).product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn automatic_sale_variant_requires_unique_compatible_unit(){
+        let single=json!({"variants":[{"id":"v","color":"Black"}]});
+        assert_eq!(single_sale_variant(&single,None).map(|v|str_field(v,"id")),Some("v"));
+        assert!(single_sale_variant(&single,Some("White")).is_none());
+        assert!(single_sale_variant(&single,Some("Black")).is_some());
+        let configurable=json!({"requiresOption":true,"variants":[{"id":"v","color":"Black"}]});
+        assert!(single_sale_variant(&configurable,Some("Black")).is_none());
+        let multiple=json!({"variants":[{"id":"v","color":"Black"},{"id":"w","color":"White"}]});
+        assert!(single_sale_variant(&multiple,Some("Black")).is_none());
     }
     #[test]
     fn type_evidence_cannot_bridge_model_code_boundary() {
