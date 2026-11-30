@@ -7261,22 +7261,25 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         );
                         intake.add_space(theme::SPACE_8);
                         let configured=inbox_path.is_some();
-                        let (copy,open)=intake.add_visible_ui(configured,|buttons|{
-                            crate::button::paired_actions(
-                                buttons,
-                                ("경로 복사",ButtonRole::Standard,configured),
-                                ("폴더 열기",ButtonRole::Standard,configured),
-                            )
+                        // All folder actions share one wrapped toolbar row.
+                        // Keep the existing content-width buttons and spacing;
+                        // only wrap when the pane cannot fit the three labels.
+                        let (copy,open,retry)=intake.add_visible_ui(configured,|buttons|{
+                            buttons.horizontal_wrapped(|row|{
+                                (
+                                    crate::button::action(row,"경로 복사",ButtonRole::Standard,configured),
+                                    crate::button::action(row,"폴더 열기",ButtonRole::Standard,configured),
+                                    crate::button::action(row,
+                                        if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"},
+                                        ButtonRole::Standard,folder_retry_available),
+                                )
+                            }).inner
                         }).inner;
                         if let Some(path)=inbox_path.as_deref(){
                             if copy.clicked(){inbox_copy_request=Some(path.to_owned());}
                             if open.clicked(){inbox_open_request=Some(path.to_owned());}
                         }
-                        intake.add_visible_ui(configured,|buttons|{
-                            if crate::button::action(buttons,if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"},ButtonRole::Standard,folder_retry_available).clicked(){
-                                folder_retry_requested=true;
-                            }
-                        });
+                        if retry.clicked(){folder_retry_requested=true;}
                         intake.add_space(theme::SPACE_8);
                     });
             }
