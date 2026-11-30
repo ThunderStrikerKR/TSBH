@@ -136,14 +136,53 @@ fn spell(term: &str, is_model: bool) -> String {
     }
     result
 }
+// Dynamic patterns are reusable across orders, but catalog edits must not
+// retain every historical spelling for the lifetime of the application.
+// Limits govern retention only, never whether a pattern may be matched.
+const TERM_CACHE_LIMIT:usize=16_384;
+const TERM_CACHE_MAX_KEY_BYTES:usize=1024;
+struct TermPatternCache{
+    entries:HashMap<String,(Regex,u64)>,
+    generation:u64,
+    limit:usize,
+}
+impl TermPatternCache{
+    fn new(limit:usize)->Self{
+        assert!(limit>0);
+        Self{entries:HashMap::new(),generation:0,limit}
+    }
+    fn compile(pattern:&str)->Option<Regex>{
+        RegexBuilder::new(pattern).case_insensitive(true).build().ok()
+    }
+    fn get(&mut self,pattern:&str)->Option<Regex>{
+        // Very long patterns may still match, but do not occupy the cache.
+        if pattern.len()>TERM_CACHE_MAX_KEY_BYTES{return Self::compile(pattern);}
+        self.generation=self.generation.wrapping_add(1);
+        if let Some((regex,last_used))=self.entries.get_mut(pattern){
+            *last_used=self.generation;
+            return Some(regex.clone());
+        }
+        let compiled=Self::compile(pattern)?;
+        if self.entries.len()>=self.limit{
+            // Evict the least-recently-used eighth in one pass. A hit only
+            // updates a counter; a full-cache miss amortizes the scan.
+            let count=(self.limit/8).max(1);
+            let mut ages=self.entries.values().map(|(_,age)|*age).collect::<Vec<_>>();
+            let cutoff=*ages.select_nth_unstable(count-1).1;
+            self.entries.retain(|_,(_,age)|*age>cutoff);
+        }
+        self.entries.insert(pattern.to_owned(),(compiled.clone(),self.generation));
+        Some(compiled)
+    }
+}
 fn term_regex(pattern:&str)->Option<Regex>{
-    static PATTERNS:OnceLock<Mutex<HashMap<String,Regex>>>=OnceLock::new();
-    let cache=PATTERNS.get_or_init(||Mutex::new(HashMap::new()));
-    let mut lock=cache.lock().ok()?;
-    if let Some(existing)=lock.get(pattern){return Some(existing.clone());}
-    let compiled=RegexBuilder::new(pattern).case_insensitive(true).build().ok()?;
-    lock.insert(pattern.to_owned(),compiled.clone());
-    Some(compiled)
+    static PATTERNS:OnceLock<Mutex<TermPatternCache>>=OnceLock::new();
+    let cache=PATTERNS.get_or_init(||Mutex::new(TermPatternCache::new(TERM_CACHE_LIMIT)));
+    match cache.lock(){
+        Ok(mut lock)=>lock.get(pattern),
+        // A cache failure must not become a negative recognition result.
+        Err(_)=>TermPatternCache::compile(pattern),
+    }
 }
 pub(crate) fn find_term(text:&str,term:&str,is_model:bool)->Option<(usize,usize)>{
     if term.trim().is_empty(){return None;}
@@ -1031,6 +1070,42 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
 #[cfg(test)]
 mod option_boundary_tests {
     use super::*;
+
+    #[test]
+    fn dynamic_term_cache_eviction_preserves_matching_and_bounds_retention(){
+        let mut cache=TermPatternCache::new(8);
+        let kept=cache.get("GT-1").unwrap();
+        for i in 0..7{
+            cache.get(&format!("MODEL-{i}")).unwrap();
+        }
+        cache.get("GT-1").unwrap();
+        cache.get("MODEL-7").unwrap();
+        assert!(cache.entries.contains_key("GT-1"));
+        assert!(!cache.entries.contains_key("MODEL-0"));
+        for i in 8..128{
+            let pattern=format!("MODEL-{i}");
+            assert!(cache.get(&pattern).unwrap().is_match(&pattern.to_lowercase()));
+            assert!(cache.entries.len()<=8);
+        }
+        assert!(kept.is_match("gt-1")); // Eviction does not invalidate live handles.
+        for (term,model,text) in [("GT-1",true,"BD GT-1"),
+            ("가방 포함",false,"가방  포함"),("A+B",false,"A+B")]{
+            let pattern=spell(term,model);
+            let uncached=TermPatternCache::compile(&pattern).unwrap();
+            let cached=cache.get(&pattern).unwrap();
+            assert_eq!(uncached.find(text).map(|m|m.range()),
+                cached.find(text).map(|m|m.range()));
+        }
+    }
+    #[test]
+    fn dynamic_term_cache_bypasses_long_patterns_and_rejects_invalid_regex(){
+        let mut cache=TermPatternCache::new(2);
+        let long="a".repeat(TERM_CACHE_MAX_KEY_BYTES+1);
+        assert!(cache.get(&long).unwrap().is_match(&long));
+        assert!(cache.entries.is_empty());
+        assert!(cache.get("(").is_none());
+        assert!(cache.entries.is_empty());
+    }
 
     #[test]
     fn explicit_option_eligibility_precedes_same_tier_weighted_sku_ranking(){
