@@ -11,6 +11,7 @@ pub(crate) struct Decision {
     pub(crate) name: String,
     pub(crate) color: String,
     color_conflict: bool,
+    alias_registration_warning: Option<String>,
     pub(crate) origin: String,
     pub(crate) kind: String,
     pub(crate) term: String,
@@ -674,8 +675,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             seen.insert(str_field(e.p,"id"))).cloned().collect::<Vec<_>>();
         let prefer_real=preferred.iter().any(|e|!variants(e.p).iter()
             .any(|v|str_field(v,"source")=="DEMO"));
-        entries=preferred.into_iter().filter(|e|!prefer_real||!variants(e.p).iter()
-            .any(|v|str_field(v,"source")=="DEMO")).collect();
+        // A color-qualified model cannot consume an independently
+        // written registered model elsewhere in the same candidate field.
+        let mut combined=preferred.into_iter().filter(|e|!prefer_real||!variants(e.p).iter()
+            .any(|v|str_field(v,"source")=="DEMO")).collect::<Vec<_>>();
+        let mut included=combined.iter().map(|e|str_field(e.p,"id")).collect::<HashSet<_>>();
+        combined.extend(entries.into_iter().filter(|e|e.priority>=2&&
+            hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0)&&
+            included.insert(str_field(e.p,"id"))));
+        entries=combined;
     }
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
@@ -781,9 +789,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
                 "CLIENT_ALIAS"
             } else { "COMMON_ALIAS" }
         } else { "UNKNOWN" };
+    let alias_registration_warning=(!bad_aliases.is_empty())
+        .then(||bad_aliases.into_iter().collect::<Vec<_>>().join("\n"));
     let reason = if alias_conflict { Some("정확한 SKU 후보와 등록된 별칭이 서로 다른 상품을 가리킵니다.".to_owned()) }
         else if category_mismatch { Some("모델 코드와 상품 종류가 일치하는지 확인하세요.".to_owned()) }
-        else if !bad_aliases.is_empty() { Some(bad_aliases.into_iter().collect::<Vec<_>>().join("\n")) }
+        else if alias_registration_warning.is_some() { alias_registration_warning.clone() }
         else if broad || branded_category { Some("상품 종류는 인식했지만 모델명은 확정되지 않았습니다. 발주서에 맞는 상품을 선택하세요.".to_owned()) }
         else if ambiguous { Some("여러 독립 상품 후보가 있습니다. 발주서의 상품과 색상을 확인하세요.".to_owned()) }
         else if chosen.is_none() { Some("등록된 모델명 또는 별칭과 일치하지 않습니다.".to_owned()) }
@@ -855,7 +865,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     });
     Decision {
         product_id, variant_id, name, color: explicit.unwrap_or_default(),color_conflict,
-        origin, kind: kind.to_owned(),
+        alias_registration_warning,origin, kind: kind.to_owned(),
         term: first_alias.map(|a| str_field(a,"text").to_owned())
             .unwrap_or_else(|| span.map(|(a,b)| text[a..b].to_owned())
                 .unwrap_or_else(|| text.to_owned())),
@@ -877,6 +887,10 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
         "evidence":decision.span.map(|(start,end)| json!({"start":start,"end":end}))
     });
     if decision.color_conflict{result["colorConflict"]=json!(true);}
+    if let Some(warning)=decision.alias_registration_warning.as_ref().filter(|w|
+        decision.reason.as_ref()!=Some(*w)||decision.product_id.is_none()){
+        result["aliasRegistrationWarning"]=json!(warning);
+    }
     if let Some(trace)=&decision.trace{result["decisionTrace"]=json!(trace);}
     result
 }
@@ -1011,6 +1025,21 @@ mod option_boundary_tests {
             .map(|e|e.span).collect::<HashSet<_>>(),literal);
         let repeated=collect("GT-1 / GT-1",&state,"");
         assert_eq!(evaluate("GT-1 / GT-1",&repeated).product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn independent_alias_warning_survives_another_alias_conflict(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[]},
+            {"id":"b","name":"GT-2","variants":[]},
+            {"id":"c","name":"GT-3","variants":[]}
+        ],"aliases":[{"id":"bad","text":"GT-1","productId":"b"},
+            {"id":"other","text":"가상별칭","productId":"c"}]});
+        let raw="GT-1 가상별칭";
+        let d=decide(raw,&state,"");
+        assert_eq!(d.kind,"CONFLICT");
+        assert!(d.product_id.is_none());
+        assert!(decision_json(&d)["aliasRegistrationWarning"].as_str()
+            .is_some_and(|s|s.contains("GT-1")&&s.contains("GT-2")));
     }
     #[test]
     fn explicit_colors_compete_without_vocabulary_or_hint_order(){
