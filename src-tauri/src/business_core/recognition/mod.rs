@@ -2022,17 +2022,13 @@ impl DeliveryOwnerIndex{
             .unwrap_or_else(||anchors.iter().map(|&a|vec![a]).collect());
         let cycle_ids=(0..events.len()).map(|i|cycles.and_then(|c|c.cycle_of(i))).collect::<Vec<_>>();
         let mut explicit=vec![None;events.len()];
-        let mut sole_representative=vec![None;events.len()];
-        for (owner,reps) in representatives.iter().enumerate(){
-            if let [source]=reps.as_slice(){
-                if sole_representative[*source].is_none(){sole_representative[*source]=Some(owner);}
-            }
-        }
+        // A representative is a proposed composition coordinate, not
+        // an explicit source assignment. Its own address/contact must
+        // compete with the other delivery hypotheses as well.
         let mut local=vec![Vec::new();anchors.len()];
         for (index,e) in events.iter().enumerate(){
             if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
-            explicit[index]=explicit_recipient_anchor(anchors,events,index,rows)
-                .or(sole_representative[index]);
+            explicit[index]=explicit_recipient_anchor(anchors,events,index,rows);
             let position=anchors.partition_point(|&i|events[i].start<e.start).checked_sub(1);
             if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
@@ -2289,7 +2285,8 @@ fn assess_recipient_owner(
         }).collect::<HashSet<_>>();
     let neighbor_owner=if neighboring.len()==1{neighboring.into_iter().next()}else{None};
     let selected=if competing_records||!confirm_document{None}else{
-        recommended.filter(|&i|[paragraph_owner,cycle_owner,pattern_owner,neighbor_owner].contains(&Some(i)))
+        recommended.filter(|&i|[paragraph_owner,cycle_owner,pattern_owner,neighbor_owner].contains(&Some(i))
+            ||index.representatives[i].contains(&evidence_index))
     };
     if let Some(log)=trace.as_mut(){
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
@@ -2336,7 +2333,8 @@ fn assess_recipient_owner(
     // It can corroborate an already evaluated owner; it is not a
     // mandatory layout, a new score, or a document admission condition.
     let mut separating=[paragraph_owner,cycle_owner,pattern_owner].into_iter()
-        .flatten().collect::<Vec<_>>();
+        .flatten().filter(|&owner|!index.representatives[owner].contains(&evidence_index))
+        .collect::<Vec<_>>();
     separating.sort_unstable();
     separating.dedup();
     OwnerAssessment{selected,recommended,scores,separating,constrained:false}
@@ -5935,6 +5933,33 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn proposed_delivery_representative_does_not_preassign_its_own_field(){
+        let raw="김가상\n서울특별시 마포구 월드컵로 20\n\n경기도 성남시 분당구 불정로 6\n010-2345-6789";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("name","김가상"),make("address","서울특별시 마포구 월드컵로 20"),
+            make("address","경기도 성남시 분당구 불정로 6"),make("mobile","010-2345-6789")];
+        let anchors=[0,2];
+        let reps=vec![vec![0],vec![2]];
+        for profile in weights::EXPERIMENTS{
+            let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,Some(&reps),profile);
+            assert_eq!(index.explicit[2],None);
+            let mut trace=Some(Vec::new());
+            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,true,true,&mut trace,profile);
+            assert!(!decision.constrained);
+            assert!(decision.eligible(0)&&decision.eligible(1));
+            assert_eq!(decision.scores.len(),2);
+            assert!(!decision.independently_distinguishes(1));
+            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,false,true,&mut None,profile);
+            assert_eq!(decision.selected,None);
+        }
     }
     #[test]
     fn equal_delivery_evidence_and_incomplete_analysis_do_not_confirm_an_owner(){
