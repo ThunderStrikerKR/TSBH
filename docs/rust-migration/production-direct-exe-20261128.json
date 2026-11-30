@@ -16,7 +16,7 @@
     "ci": "f360e2c: 13/13 PASS, including final six-case paired benchmark.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "P05-P06 optimization necessity audit; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "P05 paired workbook performance decision; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -626,6 +626,27 @@
         },
         "decision": "Close targeted P01-P04 optimization. Keep P01 ACL no-op and writer reservation avoidance, adopted same-operation connection reuse, P02 canonical path reuse, P03 guarded connection and P04 read snapshot validation. P04 shipping original version query restored; isolated experiment did not demonstrate material benefit. No additional code changes justified.",
         "limitations": "Synthetic hosted Windows microbenchmarks, not whole application or employee data; no significant memory change demonstrated; CPU tick granularity and run variation limit small effects. Semantic assertions/digests and existing regression suite are not universal return-value equivalence proof. Full initializer migration/backfill and fresh security checks remain intact; no caching or skipping protection."
+      },
+      "p05_p06": {
+        "status": "P05_MEASUREMENT_PENDING_P06_NO_CHANGE",
+        "base": "f13da09c4d1be772b8ce65292eeace5679196f6c",
+        "findings": {
+          "P05": {
+            "path": "egui-app/src/native_workbooks.rs",
+            "security": "Keep declared-size preflight, actual bounded decompression, XML coordinate probe, implicit/parser-position dense guard, formula and merge rules, numeric tracking format checks and workbook parse separate. Each covers a different validation boundary; no weakening or memory-heavy archive cache.",
+            "duplicate": "read_factory_reply converts 7 named fields (A,C,D,E,G,I,Q) to strings, then converts the same 7 cells again in the 17-column aggregateValues vector. Candidate computes aggregate once and serializes the named fields from it. Same trim/type/default conversion, tracking style logic and full result.",
+            "experiment": "Same Release integration test binary, test-only exact patched module; 100/1000/10000 synthetic rows, mixed numeric/text waybills, 9 alternating pairs per size, full Value equality after every read, timings include full archive and parser. No operational source changes. Wall latency only, no CPU/memory inference from single-process paired sample. Adopt only if consistent material end-to-end gain."
+          },
+          "P06": {
+            "paths": [
+              "egui-app/src/business_state.rs",
+              "crates/bando-data-access/src/backup_service.rs"
+            ],
+            "finding": "Once per normal startup on background worker, current authorization checked again in worker. Day presence short-circuit, separate monthly scan only if no daily file, retention scan after successful write or when today already exists. Typical retained auto snapshots <=30 days plus monthly/manual/safety files; no assumption about actual folder size. Full VACUUM INTO, integrity/schema verification, sync and atomic rename are necessary durability checks.",
+            "decision": "NO_CHANGE: separate scan avoids removing post-publication pruning or changing failure order and shared Tauri behavior. No evidence of user-visible delay; do not combine destructive traversal with stale cached paths, do not relax authority or retention. Reconsider only with measured large-directory or startup contention evidence."
+          }
+        },
+        "remaining": "P05 paired measurement and keep/reject decision. P06 targeted necessity audit complete; no change justified."
       }
     }
   },
