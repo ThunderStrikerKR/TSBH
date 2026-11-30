@@ -9387,8 +9387,23 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }),receiver
         });
         std::thread::spawn(move||{
-            let result=gateway.mutate_workflow(revision,&operation,args);
-            let _=sender.send(result);
+            let group_id=args["groupId"].as_str().unwrap_or("").to_owned();
+            match gateway.mutate_workflow(revision,&operation,args){
+                Ok(saved)=>{
+                    let ids=if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
+                        folder_image_inbox::paid_order_ids(&saved,&group_id)
+                    }else{Vec::new()};
+                    let _=sender.send(Ok(saved));
+                    context.request_repaint();
+                    if !ids.is_empty(){
+                        if let Err(error)=folder_image_inbox::archive_paid(&ids){
+                            floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                                format!("업무 처리 완료 · 이미지 보관 실패: {error}"));
+                        }
+                    }
+                }
+                Err(error)=>{let _=sender.send(Err(error));}
+            }
             context.request_repaint();
         });
     }

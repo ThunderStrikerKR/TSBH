@@ -363,6 +363,152 @@ pub(crate) fn stage_received(order_id:&str,key:&str)->Result<(),String>{
     crate::preview_store::PreviewStore::complete_image_stage(&preview,order_id,key)
 }
 
+fn paid_orders<'a>(state:&'a serde_json::Value,group:Option<&str>)->HashSet<&'a str>{
+    let mut orders:std::collections::HashMap<&str,(bool,bool,bool)>=HashMap::new();
+    for shipment in state["workflow"]["shipments"].as_array().into_iter().flatten(){
+        let Some(id)=shipment["orderId"].as_str() else{continue};
+        let (in_group,active,all_paid)=orders.entry(id).or_insert((false,false,true));
+        *in_group|=group.is_none()||shipment["groupId"].as_str()==group;
+        if shipment["legacyArchived"]!=true{
+            *active=true;
+            *all_paid&=shipment["step"].as_i64()==Some(4)||shipment["transferred"]==true;
+        }
+    }
+    orders.into_iter().filter_map(|(id,(in_group,active,all_paid))|
+        (in_group&&active&&all_paid).then_some(id)).collect()
+}
+
+pub(crate) fn paid_order_ids(state:&serde_json::Value,group_id:&str)->Vec<String>{
+    paid_orders(state,Some(group_id)).into_iter().map(str::to_owned).collect()
+}
+
+fn create_library_job(conn:&rusqlite::Connection,state:&serde_json::Value,order_id:&str,stage:&serde_json::Value)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let final_id=format!("image-archive:{order_id}");
+    let order=state["orders"].as_array().into_iter().flatten()
+        .find(|o|o["id"].as_str()==Some(order_id));
+    let client_id=order.and_then(|o|o["clientId"].as_str()).unwrap_or("");
+    let client=state["clients"].as_array().into_iter().flatten()
+        .find(|v|v["id"].as_str()==Some(client_id))
+        .and_then(|v|v["name"].as_str()).unwrap_or("");
+    let now=chrono::Local::now();
+    let job=json!({
+        "id":final_id,"at":now.to_rfc3339(),"source":"발주 이미지","tone":"error",
+        "title":"발주 이미지 보관 미완료","detail":format!("{client}\n입금완료 · 이미지 보관 미완료"),
+        "phase":"library","archivePending":true,"orderId":order_id,
+        "imageKey":stage["imageKey"],"inbox":stage["inbox"],
+        "clientId":client_id,"client":client,"day":stage["day"]
+    });
+    store::begin_image_archive(conn,&job)?;
+    Ok(())
+}
+
+pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use crate::preview_store::PreviewStore;
+    use serde_json::json;
+    if ids.is_empty(){return Ok(())}
+    let preview=PreviewStore::existing_image_connection()?;
+    let mut candidates=Vec::new();
+    {
+        let conn=crate::notification_center::open_notification_db(false)?;
+        for id in ids{
+            let stage=store::find_image_archive_job(&conn,&format!("image-processing:{id}"))?;
+            let final_job=store::find_image_archive_job(&conn,&format!("image-archive:{id}"))?;
+            let intent=PreviewStore::pending_image_stage(&preview,id)?;
+            if let Some(job)=final_job.or(stage).or(intent){
+                let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
+                candidates.push((id.as_str(),key.to_owned()));
+            }
+        }
+    }
+    if candidates.is_empty(){return Ok(())}
+    let mut errors=Vec::new();
+    let mut ready=Vec::new();
+    for (id,key) in &candidates{
+        // Existing stage worker owns its own cross-process lock. Do not
+        // acquire the same lock recursively. It also verifies receipt ownership.
+        match stage_received(id,key){
+            Ok(())=>ready.push(*id),
+            Err(error)=>errors.push(error),
+        }
+    }
+    if !ready.is_empty(){
+        let conn=crate::notification_center::open_notification_db(true)?;
+        let _access=lock_archive_file(&crate::business_state::authorized_business_write_path()?)?;
+        let state={
+            let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+            let state=bando_data_access::read_v2_image_archive_projection(&tx,&ready)?;
+            tx.commit().map_err(|e|e.to_string())?;
+            state
+        };
+        let paid=paid_orders(&state,None);
+        for id in ready.into_iter().filter(|id|paid.contains(id)){
+            let result=(||->Result<(),String>{
+                let stage=store::image_archive_job(&conn,&format!("image-processing:{id}"))?;
+                let key=stage["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
+                if !PreviewStore::owns_folder_image(&preview,key,id)?||
+                    PreviewStore::pending_image_return(&preview,key,id)?||
+                    store::find_image_archive_job(&conn,&format!("image-return:{id}"))?.is_some()||
+                    !confirmed_order_exists(&conn,id)?{
+                    return Err("확정된 이미지 접수 기록을 확인하지 못했습니다.".into())
+                }
+                if stage["archivePending"]==true||stage["destination"].is_null()||stage["sourcePath"].is_null(){
+                    return Err("처리 중 이미지의 보관 위치를 확인하지 못했습니다.".into())
+                }
+                let final_id=format!("image-archive:{id}");
+                if store::find_image_archive_job(&conn,&final_id)?.is_none(){
+                    create_library_job(&conn,&state,id,&stage)?;
+                }
+                let mut job=store::image_archive_job(&conn,&final_id)?;
+                if job["imageKey"]!=stage["imageKey"]||job["inbox"]!=stage["inbox"]{
+                    return Err("공동 보관 작업의 원본 식별자가 일치하지 않습니다.".into())
+                }
+                if job["archivePending"]!=true{return Ok(())}
+                let moved=(||->Result<(),String>{
+                    if job["client"].as_str().is_none_or(|v|v.trim().is_empty()){
+                        return Err("확정 거래처명을 확인하지 못했습니다.".into())
+                    }
+                    if job["identityPath"].is_null(){
+                        job["identityPath"]=stage["sourcePath"].clone();
+                        job["sourcePath"]=stage["destination"].clone();
+                        store::update_image_archive(&conn,&job)?;
+                    }
+                    let root=if let Some(saved)=job["archiveRoot"].as_str(){
+                        let path=PathBuf::from(saved);
+                        if !path.is_absolute()||path.canonicalize().ok().as_ref()!=Some(&path)||!path.is_dir(){
+                            return Err("기존 공동 보관함 경로를 확인하지 못했습니다. 원본을 유지했습니다.".into())
+                        }
+                        path
+                    }else{
+                        let root=crate::excel_service::archive_root(&state)?;
+                        job["archiveRoot"]=json!(root.to_string_lossy());
+                        store::update_image_archive(&conn,&job)?;
+                        root
+                    };
+                    archive_job_at(&root,&mut job,|progress|store::update_image_archive(&conn,progress))
+                })();
+                match moved{
+                    Ok(())=>{
+                        job["archivePending"]=json!(false);
+                        job["dismissed"]=json!(true);
+                        store::update_image_archive(&conn,&job)
+                    }
+                    Err(error)=>{
+                        job["title"]=json!("발주 이미지 보관 실패");
+                        job["detail"]=json!(error);
+                        store::update_image_archive(&conn,&job)?;
+                        Err(error)
+                    }
+                }
+            })();
+            if let Err(error)=result{errors.push(error)}
+        }
+    }
+    if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
+}
+
 fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&serde_json::Value)->Result<(),String>)->Result<(),String>{
     use std::io::Write;
     use serde_json::json;
@@ -697,6 +843,35 @@ fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
 #[cfg(test)]
 mod folder_image_inbox_tests{
     use super::*;
+    #[test]
+    fn paid_library_requires_every_active_shipment_and_preserves_stage_identity(){
+        use serde_json::json;
+        let state=json!({"workflow":{"shipments":[
+            {"orderId":"one","groupId":"g","step":4},{"orderId":"one","groupId":"other","step":3},
+            {"orderId":"two","groupId":"g","step":4},{"orderId":"two","groupId":"other","legacyArchived":true,"step":1},
+            {"orderId":"three","groupId":"g","legacyArchived":true,"step":4}
+        ]}});
+        assert_eq!(paid_order_ids(&state,"g"),vec!["two".to_string()]);
+        let dir=std::env::temp_dir().join(format!("bando-library-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.join("inbox");let shared=dir.join("shared");
+        fs::create_dir(&inbox).unwrap();fs::create_dir(&shared).unwrap();
+        let inbox=inbox.canonicalize().unwrap();
+        let source=inbox.join("one.png");fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        let mut stage=json!({"inbox":inbox,"imageKey":key,"sourcePath":source,"phase":"processing","day":"2026-11-30"});
+        archive_job_at(&inbox,&mut stage,|_|Ok(())).unwrap();
+        let staged=PathBuf::from(stage["destination"].as_str().unwrap());
+        let mut job=json!({"inbox":inbox,"imageKey":key,"identityPath":source,
+            "sourcePath":staged,"phase":"library","day":"2026-11-30","client":"거래처"});
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
+        let target=shared.join("발주 이미지").join("2026년").join("11월").join("거래처").join("2026-11-30-거래처.png");
+        assert_eq!(fs::read(&target).unwrap(),b"original");
+        assert!(!staged.exists());
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(),1);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn processing_move_preserves_original_on_failed_journal_and_resumes_without_duplicate(){
         use serde_json::json;

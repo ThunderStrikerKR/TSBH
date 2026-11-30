@@ -119,6 +119,7 @@ jobs:
             'preview_store::preview_security_tests::preview_recovery_lock_excludes_active_processes',
             'preview_store::preview_security_tests::image_intent_and_receipt_follow_source_cas_and_explicit_deletion',
             'folder_image_inbox::folder_image_inbox_tests::processing_move_preserves_original_on_failed_journal_and_resumes_without_duplicate',
+            'folder_image_inbox::folder_image_inbox_tests::paid_library_requires_every_active_shipment_and_preserves_stage_identity',
             'preview_store::preview_security_tests::existing_identity_is_checked_before_wal_and_bytes_are_preserved',
             'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
             'user_error::tests::business_guidance_survives_unchanged',
@@ -151,6 +152,14 @@ jobs:
           }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify targeted image archive projection
+        shell: pwsh
+        run: |
+          $name = 'metadata_snapshot_cost_tests::image_archive_projection_reads_only_requested_orders_and_shipments'
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $name -- --exact --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Image archive projection regression not passed" }
       - name: Mandatory popup geometry and editor placement contracts
         shell: pwsh
         run: |
