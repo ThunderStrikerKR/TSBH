@@ -167,13 +167,8 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     }
     if cfg!(debug_assertions){return Ok(explicit);}
     let standard=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
-        .map(|roaming|tauri_database_path(std::path::Path::new(&roaming))).transpose()?;
-    let path=match explicit.as_ref(){
-        Some(path)=>path.clone(),
-        None=>standard.clone().ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?,
-    };
-    validate_existing_operating_db(&path)?;
-    let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
+        .map(|roaming|tauri_database_path(std::path::Path::new(&roaming))).transpose();
+    let (path,standard_binding)=select_existing_operating_db(explicit,standard)?;
     if standard_binding{
         // These flags authorize operations, not filesystem writes. A
         // temporary writer lock must not prevent an otherwise readable
@@ -186,6 +181,23 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     }
     std::env::set_var("BANDO_EGUI_BUSINESS_DB",&path);
     Ok(Some(path))
+}
+
+/// Explicit DB selection wins over automatic discovery. Only a verified
+/// standard identity may receive the default production write flags.
+fn select_existing_operating_db(
+    explicit:Option<PathBuf>,standard:Result<Option<PathBuf>,String>
+)->Result<(PathBuf,bool),String>{
+    let (path,standard)=match explicit{
+        Some(path)=>(path,standard.ok().flatten()),
+        None=>{
+            let standard=standard?.ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?;
+            (standard.clone(),Some(standard))
+        }
+    };
+    validate_existing_operating_db(&path)?;
+    let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
+    Ok((path,standard_binding))
 }
 
 fn same_existing_path(a:&std::path::Path,b:&std::path::Path)->bool{
@@ -293,6 +305,16 @@ mod production_launch_defaults_tests{
         assert!(!same_existing_path(&path,&other));
         assert!(!same_existing_path(&path,&missing));
         validate_existing_operating_db(&path).unwrap();
+        // An invalid automatic root must not veto a valid explicit DB or
+        // grant it standard-path write defaults. Without an override, fail.
+        let invalid_standard=||super::tauri_database_path(std::path::Path::new("relative-appdata")).map(Some);
+        assert_eq!(super::select_existing_operating_db(Some(path.clone()),invalid_standard()).unwrap(),(path.clone(),false));
+        assert!(super::select_existing_operating_db(None,invalid_standard()).is_err());
+        assert_eq!(super::select_existing_operating_db(None,Ok(Some(path.clone()))).unwrap(),(path.clone(),true));
+        assert_eq!(super::select_existing_operating_db(Some(path.clone()),Ok(Some(path.clone()))).unwrap(),(path.clone(),true));
+        assert_eq!(super::select_existing_operating_db(Some(path.clone()),Ok(Some(other.clone()))).unwrap(),(path.clone(),false));
+        assert!(super::select_existing_operating_db(Some(missing.clone()),Ok(Some(path.clone()))).is_err());
+        assert!(super::select_existing_operating_db(Some(other.clone()),invalid_standard()).is_err());
         assert!(validate_existing_operating_db(&other).is_err());
         assert!(validate_existing_operating_db(&missing).is_err());
         assert!(!missing.exists());
