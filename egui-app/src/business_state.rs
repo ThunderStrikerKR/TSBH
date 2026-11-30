@@ -461,6 +461,27 @@ mod production_launch_defaults_tests{
             assert!(status.success(),"Actual Release window did not become responsive");
             assert!(app.0.try_wait().unwrap().is_none(),"Release EXE exited unexpectedly");
             assert!(local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
+            // Explicit evidence-only invocation of the exact non-test EXE.
+            // No application instrumentation, synthetic pointer events or
+            // capture claims from the in-process egui geometry fixtures.
+            if let Some(value)=std::env::var_os("BANDO_ENV14_UI_EVIDENCE_DIR"){
+                let output=PathBuf::from(value);
+                assert!(output.is_absolute(),"capture output must be absolute");
+                let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../scripts/env14-capture-real-window.ps1");
+                assert!(script.is_file());
+                let status=Command::new("powershell.exe")
+                    .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
+                    .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
+                    .arg("-OutputDirectory").arg(&output).status().unwrap();
+                assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
+                assert!(output.join("manifest.json").is_file());
+                for name in ["default-1920x1080.png","small-1440x900.png"]{
+                    assert!(output.join(name).is_file());
+                }
+                println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
+                return;
+            }
         }
         println!("ENV14: exact Release EXE booted against isolated standard DB");
         // Same Release configuration and native startup policy, not a fake gateway.
