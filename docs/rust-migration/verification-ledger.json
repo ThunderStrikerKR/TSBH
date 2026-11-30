@@ -3784,5 +3784,18 @@
     "verdict": "SCOPED_CI_PASS_STATIC_REVIEW_PERFORMANCE_AND_RUNTIME_OPEN",
     "runtime": "NOT_EXECUTED: 실 Windows GUI, 실제 공유폴더 및 패키지 Release 미검증.",
     "changes": "이번 감사에서 확인된 신규 확정 결함 없음; 업무 소스 변경 없음. 이 기록만 추가. 기존 feature/activeUnresolved 판정과 배포 차단 유지."
+  },
+  "orderImageLifecyclePerformance20261201": {
+    "task": "IMG-08 정량 성능 측정",
+    "benchmarkCommit": "3d3f1993576e8dc3baf47889f7fe7557b8e1b61e",
+    "ci": {
+      "id": 46513394352,
+      "url": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46513394352",
+      "observedStatus": "in_progress"
+    },
+    "method": "Windows Debug / isolated local synthetic files and disk SQLite / warmup 1, samples 7 per series, 17 series, 119 measured samples planned. Actual production scan, receipt lookup, archive_job_at/archive_job_with_removal and paid removal guard; synthetic notification DB with WAL/FULL. Does not measure network share, OCR inference, Release, full UI path, or memory. No timing threshold, no ordinary test execution.",
+    "status": "MEASUREMENT_PENDING",
+    "productionChanges": "NONE: cfg(test,windows) fixture and ignored test only; separate workflow; no security checks removed.",
+    "decision": "Do not claim performance pass or optimize until measured logs are available. Runtime and overall deployment gates remain open."
   }
 }
