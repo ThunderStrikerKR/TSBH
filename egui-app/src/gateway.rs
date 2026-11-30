@@ -272,6 +272,11 @@ pub trait BandoGateway: Send + Sync {
     fn load_working_source(&self) -> Result<WorkingSource, String>;
     /// Conditional write: another process may not overwrite a newer source.
     fn save_working_source(&self, source: &WorkingSource) -> Result<u64, String>;
+    fn save_working_source_with_images(&self,source:&WorkingSource,_deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        if !images.is_empty(){return Err("이 연결에서는 발주 이미지 작업 기록을 저장할 수 없습니다.".into())}
+        self.save_working_source(source)
+    }
     /// Edit-only native preview. HTTP and test adapters retain the full quote.
     fn calculate_reception_edit_quote(&self,payload:Value)->Result<Value,String>{
         self.execute(ReadOperation::CalculateReceptionQuote,payload)
@@ -938,6 +943,10 @@ impl BandoGateway for LocalGateway {
 
     fn save_working_source(&self, source: &WorkingSource) -> Result<u64, String> {
         PreviewStore::initialize()?.save_source(source)
+    }
+    fn save_working_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        PreviewStore::initialize()?.save_source_with_images(source,deleted,images)
     }
 
     fn render_automatic_preview(&self,payload:Value)->Result<Value,String>{

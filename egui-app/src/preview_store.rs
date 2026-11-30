@@ -772,7 +772,15 @@ impl PreviewStore {
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        self.save_source_with_images(source,None,&[])
+    }
+
+    pub(crate) fn save_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
         validate_source(source)?;
+        if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
+            return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
+        }
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
         let next = expected.checked_add(1).ok_or("egui 접수 revision 한도 초과")?;
@@ -811,6 +819,29 @@ impl PreviewStore {
         ).map_err(|e| format!("egui 접수 목록 저장 실패: {e}"))?;
         if affected != 1 {
             return Err("다른 egui 창에서 원문이 변경됐습니다. 저장을 덮어쓰지 않았습니다.".into());
+        }
+        // Commit local image intentions with the exact source CAS. No file
+        // movement, operating DB access or archive lock in this transaction.
+        if let Some(id)=deleted{
+            tx.execute("INSERT OR IGNORE INTO preview_meta(key,value)
+                SELECT ?1,image_key FROM folder_image_receipts WHERE order_id=?2",
+                params![format!("image-return:{id}"),id]).map_err(|e|e.to_string())?;
+        }
+        for (id,image) in images{
+            if !source.drafts.iter().any(|row|row.id==*id&&row.folder_image_key.as_deref()==Some(image.key.as_str())){
+                return Err("발주 이미지와 저장 대상이 일치하지 않습니다.".into())
+            }
+            let key=format!("image-stage:{id}");
+            let intent=json!({"orderId":id,"imageKey":image.key,"inbox":image.inbox(),
+                "sourcePath":image.source_path(),"day":chrono::Local::now().format("%Y-%m-%d").to_string()});
+            tx.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+                params![key,intent.to_string()]).map_err(|e|e.to_string())?;
+            let saved:String=tx.query_row("SELECT value FROM preview_meta WHERE key=?1",[&key],|r|r.get(0))
+                .map_err(|e|e.to_string())?;
+            let saved:Value=serde_json::from_str(&saved).map_err(|_|"기존 이미지 작업 기록 형식 오류")?;
+            if ["orderId","imageKey","inbox","sourcePath"].iter().any(|field|saved[*field]!=intent[*field]){
+                return Err("기존 이미지 작업 기록과 충돌합니다.".into())
+            }
         }
         // Only audit snapshots submitted with a successful source CAS may
         // become durable. INSERT OR IGNORE makes retry/coalescing idempotent.
@@ -1740,6 +1771,39 @@ mod preview_security_tests{
         assert!(!path.exists());
         assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery bytes");
         assert!(PreviewStore{path}.open_connection().is_err());
+    }
+    #[test]
+    fn image_intent_and_receipt_follow_source_cas_and_explicit_deletion(){
+        let f=Fixture::new();
+        let store=PreviewStore::initialize_at(f.0.join("preview")).unwrap();
+        let key="a".repeat(64);
+        let image=crate::folder_image_inbox::Candidate::synthetic(f.0.clone(),key.clone());
+        let mut source=store.load_source().unwrap();
+        source.raw="synthetic".into();source.active_id=Some("order".into());
+        source.drafts.push(WorkingReception{
+            id:"order".into(),raw:"synthetic".into(),order_type:"AGENCY".into(),
+            source_input_method:None,last_input_method:None,analysis_raw:None,analysis_evidence:None,
+            analysis_view:None,client_match:None,chat_handle:None,chat_title:None,client_id:None,
+            client_selection:None,pricing_preview:None,working_version:None,working_synced:false,
+            manual_model:None,folder_image_key:Some(key.clone()),edit_history:vec![]
+        });
+        let images=vec![("order".into(),image)];
+        assert_eq!(store.save_source_with_images(&source,None,&images).unwrap(),1);
+        assert!(store.save_source_with_images(&source,None,&images).is_err());
+        source.revision=1;
+        let wrong=crate::folder_image_inbox::Candidate::synthetic(f.0.clone(),"b".repeat(64));
+        assert!(store.save_source_with_images(&source,None,&[("order".into(),wrong)]).is_err());
+        assert_eq!(store.load_source().unwrap().revision,1);
+        let conn=store.open_connection().unwrap();
+        let raw:String=conn.query_row("SELECT value FROM preview_meta WHERE key='image-stage:order'",[],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["imageKey"],key);
+        assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(conn);
+        source.drafts.clear();source.active_id=None;source.raw.clear();
+        assert_eq!(store.save_source_with_images(&source,Some("order"),&[]).unwrap(),2);
+        let conn=store.open_connection().unwrap();
+        assert_eq!(conn.query_row("SELECT value FROM preview_meta WHERE key='image-return:order'",[],|r|r.get::<_,String>(0)).unwrap(),key);
+        assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
     #[test]
     fn learning_recovery_is_atomic_idempotent_and_preserves_current_source(){

@@ -117,6 +117,7 @@ jobs:
             'preview_store::preview_security_tests::automatic_backup_preserves_preview_records_and_never_recreates_missing_primary',
             'preview_store::preview_security_tests::learning_recovery_is_atomic_idempotent_and_preserves_current_source',
             'preview_store::preview_security_tests::preview_recovery_lock_excludes_active_processes',
+            'preview_store::preview_security_tests::image_intent_and_receipt_follow_source_cas_and_explicit_deletion',
             'preview_store::preview_security_tests::existing_identity_is_checked_before_wal_and_bytes_are_preserved',
             'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
             'user_error::tests::business_guidance_survives_unchanged',

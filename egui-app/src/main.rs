@@ -1500,7 +1500,7 @@ impl BandoEgui {
     // Run parsing outside the egui frame loop. Any changed source invalidates
     // the previous result and its request sequence, so stale replies are ignored.
     fn queue_source_save(&mut self) {
-        self.queue_source_save_with_feedback(None);
+        self.queue_source_save_with_feedback(None,None);
     }
 
     fn source_snapshot(&mut self)->Result<WorkingSource,String>{
@@ -1537,16 +1537,19 @@ impl BandoEgui {
         })
     }
 
-    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>) {
+    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>,image:Option<folder_image_inbox::Candidate>) {
         self.source_save_error = None;
         let source=match self.source_snapshot(){
             Ok(source)=>source,
             Err(error)=>{self.source_save_error=Some(error);return;}
         };
         if let Some(worker) = &self.source_autosave {
-            if let Err(error) = worker.queue_with_feedback(
-                source, feedback.into_iter().collect()
-            ) {
+            let feedback=feedback.into_iter().collect();
+            let result=match image{
+                Some(image)=>worker.queue_image_with_feedback(source,feedback,image),
+                None=>worker.queue_with_feedback(source,feedback),
+            };
+            if let Err(error)=result{
                 self.source_save_error = Some(error);
             }
         } else {
@@ -5155,14 +5158,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.analysis_due_at = Some(Instant::now() + Duration::from_millis(250));
             ctx.request_repaint_after(Duration::from_millis(260));
         }
-        if let Some(item)=self.folder_inflight.take(){
+        let folder_candidate=self.folder_inflight.take().map(|item|item.candidate);
+        if let Some(item)=folder_candidate.as_ref(){
             if let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id)){
-                row.folder_image_key=Some(item.candidate.key);
+                row.folder_image_key=Some(item.key.clone());
             }
         }
         // Pair the audit with the same worker batch as the approved source.
         // A failed source save must not produce an accepted OCR audit.
-        self.queue_source_save_with_feedback(feedback);
+        self.queue_source_save_with_feedback(feedback,folder_candidate);
         // A successful enqueue is not a durable reception. Only clear
         // after source_autosave explicitly acknowledges this exact snapshot.
         self.pending_clipboard_clear=if self.source_save_error.is_none(){

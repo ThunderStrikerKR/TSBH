@@ -46,6 +46,12 @@ fn read_image(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>),String>{
 #[derive(Clone,Debug)]
 pub(crate) struct Candidate{root:PathBuf,path:PathBuf,pub key:String}
 impl Candidate{
+    pub(crate) fn inbox(&self)->String{self.root.to_string_lossy().into_owned()}
+    pub(crate) fn source_path(&self)->String{self.path.to_string_lossy().into_owned()}
+    #[cfg(test)]
+    pub(crate) fn synthetic(root:PathBuf,key:String)->Self{
+        Self{path:root.join("synthetic.png"),root,key}
+    }
     pub(crate) fn decode(&self)->Result<ClipboardImage,String>{
         let (path,bytes)=read_image(&self.root,&self.path)?;
         if fingerprint(&path,&bytes)!=self.key{return Err("수신 이미지가 변경되었습니다. 다시 확인하세요.".into());}
