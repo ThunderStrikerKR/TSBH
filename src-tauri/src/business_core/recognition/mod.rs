@@ -2296,7 +2296,7 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
 // even if a document convention points in the opposite direction.
 fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading:Option<bool>,
     local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
-    resolved_cycle_owner:Option<usize>,
+    evidence_index:usize,cycle_ids:&[Option<usize>],
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->OwnerAssessment{
     if anchors.len()<2{
@@ -2313,15 +2313,15 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){
         return OwnerAssessment::default();
     }
-    let candidates=anchors.iter().enumerate().map(|(idx,&a)|{
+    let candidates=anchors.iter().map(|&a|{
         let anchor=&events[a];
         let r=features.map_or_else(||features::relation(geometry,offset,anchor.start),
             |f|f.between(offset,anchor.start));
         let direct=delivery_relation_evidence(profile,&r,
-            features.and_then(|f|f.shared_cycle_identity(offset,anchor.start)));
-        // The narrowed repeat and raw-candidate repeat describe the same
-        // structural fact. Do not count both or favor two conflicting cycles.
-        let in_cycle=resolved_cycle_owner.map_or(direct.cycle.is_some(),|owner|owner==idx);
+            delivery_cycle_identity(cycle_ids,events,evidence_index,a,features));
+        // Multiple candidates within one cycle compete; a unique cycle
+        // relation is not manufactured by falling back to raw offsets.
+        let in_cycle=direct.cycle.is_some();
         let preferred=anchor.kind=="name"&&leading.is_some_and(|l|l==(anchor.start>offset));
         let score=profile.relation_score(direct.distance,direct.paragraph,in_cycle)
             +profile.observed_direction(preferred);
@@ -3130,8 +3130,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Linked quantities are not separate pattern slots. Common products
     // are not individual recipient records. The remaining resolved roles
     // restrict the shared feature view without re-reading raw text.
-    let (resolved_direction,resolved_cycle_owners)=cycles.as_ref().map_or_else(
-        ||(None,vec![None;events.len()]),|c|(c.name_direction,c.resolve_owners(&anchors)));
+    let resolved_direction=cycles.as_ref().and_then(|c|c.name_direction);
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
         &product_hits,&local_owners,shared_features.as_ref(),profile,resolved_direction);
     // Detached quantity ownership uses the same observed source
@@ -3146,12 +3145,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             (events[a].paragraph==e.paragraph).then_some(i)))
             .map(|i|(i,"unambiguous_named_product_block"));
         assess_product_owner(&anchors,&events,e.start,quantity_leading,local,
-            "observed_quantity_direction",resolved_cycle_owners[i],&geometry,shared_features.as_ref(),&mut None,profile)
+            "observed_quantity_direction",i,&delivery_index.cycles,&geometry,shared_features.as_ref(),&mut None,profile)
     }).collect::<Vec<_>>();
     let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
         if hit.common{return OwnerAssessment::default();}
         assess_product_owner(&anchors,&events,events[hit.evidence].start,
-            document_leading,*local_owner,direction_evidence,resolved_cycle_owners[hit.evidence],
+            document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index.cycles,
             &geometry,shared_features.as_ref(),&mut trace,profile)
     }).collect::<Vec<_>>();
     let mut product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
@@ -3269,12 +3268,19 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         else{anchors.iter().enumerate().filter_map(|(i,&a)|
             (explicit[i]||matches!(events[a].kind,"address"|"phone"|"mobile")).then_some(i)).collect()}
     }else{Vec::new()};
-    let has_order_relation=linked.iter().enumerate().any(|(i,edges)|
-        type_confirmed.get(i).copied().unwrap_or(true)&&!edges.is_empty())||!shared_destinations.is_empty();
+    // A representative is not independent proof of its own existence.
+    // In a multi-candidate document, an address/contact alternative
+    // must retain an additional source relation before projection.
+    // A lone partial delivery remains editable via the existing route.
+    let composition_supported=linked.iter().enumerate().map(|(i,edges)|
+        edges.iter().any(|&e|graph_size==1||candidate_anchors.get(i).copied()!=Some(e)))
+        .collect::<Vec<_>>();
+    let has_order_relation=composition_supported.iter().enumerate().any(|(i,&supported)|
+        type_confirmed.get(i).copied().unwrap_or(true)&&supported)||!shared_destinations.is_empty();
     let manual_document=!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
-        let present=!linked[i].is_empty()||
+        let present=composition_supported[i]||
             shared_destinations.contains(&i)||explicit.get(i).copied().unwrap_or(false);
         if manual_document||!present||!type_confirmed.get(i).copied().unwrap_or(true){return None;}
         let result=next_recipient;
@@ -3332,7 +3338,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
                     "candidateRecipient":i,"explicit":explicit[i],"anchorKind":e.kind,
                     "nameTypeConfirmed":e.kind=="name"&&type_confirmed[i],
-                    "independentRelationship":!linked[i].is_empty()||shared_destinations.contains(&i),
+                    "independentRelationship":composition_supported[i]||shared_destinations.contains(&i),
                     "selected":candidate_to_recipient[i].is_some(),
                     "projectedRecipient":candidate_to_recipient[i],
                     "reason":if candidate_to_recipient[i].is_some(){"supported_recipient_composition"}
