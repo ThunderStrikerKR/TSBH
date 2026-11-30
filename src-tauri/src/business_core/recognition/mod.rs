@@ -6318,15 +6318,30 @@ mod tests {
             }
         }
         assert_eq!(rows.len(),3);
-        for (i,(name,mobile,quantity)) in [
-            ("김가상","010-1234-5678",2),("가상상사","010-2345-6789",1),
-            ("박가상","010-3456-7890",3)].into_iter().enumerate(){
-            assert_eq!(rows[i]["name"],name);
-            assert_eq!(rows[i]["mobile"],mobile);
-            let items=rows[i]["items"].as_array().unwrap();
+        for (i,(name,address,mobile,quantity)) in [
+            ("김가상","서울특별시 마포구 월드컵로 20","010-1234-5678",2),
+            ("가상상사","경기도 성남시 분당구 불정로 6","010-2345-6789",1),
+            ("박가상","부산광역시 해운대구 센텀로 10","010-3456-7890",3)].into_iter().enumerate(){
+            let row=&rows[i];
+            assert_eq!(row["name"],name);
+            assert_eq!(row["address"],address);
+            assert_eq!(row["mobile"],mobile);
+            let sources=row["sources"].as_array().unwrap();
+            for (field,value) in [("name",name),("address",address),("mobile",mobile)]{
+                assert!(sources.iter().any(|s|s["field"]==field&&s["text"]==value&&
+                    s["recipientId"]==row["id"]&&s["targetId"]==row["id"]));
+            }
+            let items=row["items"].as_array().unwrap();
             assert_eq!(items.len(),1);
-            assert_eq!(items[0]["productId"],"p709");
-            assert_eq!(items[0]["quantity"],quantity);
+            let item=&items[0];
+            assert_eq!(item["productId"],"p709");
+            assert_eq!(item["quantity"],quantity);
+            assert_eq!(item["quantityConfirmed"],true);
+            let sources=item["sources"].as_array().unwrap();
+            for (field,value) in [("product","709".to_owned()),("quantity",format!("{quantity}개"))]{
+                assert!(sources.iter().any(|s|s["field"]==field&&s["text"]==value&&
+                    s["recipientId"]==row["id"]&&s["targetId"]==item["id"]));
+            }
         }
         assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
             e["kind"]=="recipientRoleAlternative"&&e["sourceByte"]==raw.find("가상상사").unwrap()&&
