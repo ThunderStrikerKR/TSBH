@@ -4075,5 +4075,93 @@
       }
     ],
     "sampleCount": 119
+  },
+  "i09IntegrationScopeAudit20261201": {
+    "task": "I09 통합 설계이탈 및 업무 기능 보존 종합 범위 감사",
+    "reviewedHead": "f413c3963727c1d18c822765803f422125dabe18",
+    "baseline": {
+      "ancestor": "fa10569",
+      "business": "7cab7e7",
+      "security": "1f71f98",
+      "currentMain": "e1a49ab"
+    },
+    "inventory": {
+      "securityChanged": 77,
+      "integrationChanged": 47,
+      "commonBusinessSecurity": 26,
+      "integrationCommits": 52,
+      "securityAndIntegrationChanged": 40,
+      "unchangedFromBusiness": [
+        ".github/workflows/egui-portable-acceptance.yml",
+        ".github/workflows/egui-state-layout.yml",
+        ".github/workflows/egui-unused-code.yml",
+        ".github/workflows/migration-output.yml",
+        ".github/workflows/ui-terminology.yml",
+        ".github/workflows/ui-visual-evidence.yml",
+        ".github/workflows/workflow-performance.yml",
+        ".gitignore",
+        "PACKAGE_WINDOWS_EGUI.cmd",
+        "crates/bando-data-access/src/settings_commands.rs",
+        "docs/windows-egui-release.md",
+        "egui-app/API-CONTRACT.md",
+        "egui-app/src/settings_view.rs",
+        "scripts/ensure-ocr-package.ps1",
+        "scripts/ocr-package-identity.ps1",
+        "scripts/package-ocr-runtime.ps1",
+        "scripts/package-windows-egui.ps1",
+        "scripts/verify-egui-portable-ocr.ps1"
+      ],
+      "missingPaths": [
+        ".github/dependabot.yml",
+        ".github/workflows/security-auditor-lock.yml",
+        ".github/workflows/security-dependency-audit.yml",
+        ".github/workflows/security-gitleaks.yml",
+        ".github/workflows/security-ocr-lock.yml",
+        "docs/security-v0.8.0-release-gate.md",
+        "scripts/check-release-security.ps1",
+        "scripts/ocr-release-trust.ps1",
+        "scripts/resolve-auditor-lock.py",
+        "scripts/resolve-ocr-lock.py",
+        "scripts/run-locked-auditor.py",
+        "scripts/test-ocr-release-trust.ps1",
+        "scripts/test-resolve-ocr-lock.py",
+        "scripts/validate-ocr-audit-lock.py",
+        "security/auditor/linux-requirements.lock",
+        "security/auditor/win32-requirements.lock",
+        "security/ocr/README.md",
+        "security/ocr/requirements.in",
+        "security/ocr/requirements.lock"
+      ]
+    },
+    "findings": [
+      "기준 업무 소스 대비 src-tauri/src/business_core 및 주요 가격/추천/운임/설정 UI 파일 직접 변경 없음. 전체 변경 경로 인벤토리 및 주요 패치 검토이며 모든 행 또는 실제 업무 동일성 입증 아님.",
+      "현재 main 추가 변경은 AGENTS.md. 통합 브랜치에서도 공통 지침 변경 존재; 내용 동일성은 별도 확인.",
+      "기존 main Full/Update 및 선택적 상품 이미지 이전 패키징 스크립트는 동일 blob. 기존 보안 브랜치의 OCR 승인/잠금/CI 릴리즈 게이트 미이식. 파일 단순 덮어쓰기 금지.",
+      "37개 보안 변경 경로가 I09에서 미변경(18개 기준 파일 존재, 19개 경로 부재). 각 경로별 이식 필요 여부 판단 전이며 37개 결함으로 세지 않음."
+    ],
+    "ci": {
+      "compile": {
+        "run": 46513393840,
+        "head": "3d3f199",
+        "result": "success 3/3 jobs"
+      },
+      "performance": {
+        "run": 46513394352,
+        "head": "3d3f199",
+        "result": "success 17 series"
+      },
+      "priorIntegration": {
+        "head": "4c6cf46",
+        "runs": [
+          46501899258,
+          46501899259,
+          46501899244
+        ],
+        "result": "success historical; not current combined gate"
+      }
+    },
+    "status": "OPEN_INTEGRATION_PACKAGING_AND_SECURITY_GATE",
+    "next": "I09-03-05/06 및 I09-04: 미통합 경로별 보안 변경 필요성, latest main Full/Update/maintenance 계약, settings UI 복원 금지, exact SHA 보안/업무 CI. I10 actual locked Release, isolated restore/SMB/GUI remain open.",
+    "decision": "No source edits in this audit; no merge/release. Do not count unchanged files as lost functionality or imply complete behavioral audit. Preserve previous ledger entries."
   }
 }
