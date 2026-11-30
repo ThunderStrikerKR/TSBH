@@ -191,12 +191,23 @@ pub(crate) fn find_term(text:&str,term:&str,is_model:bool)->Option<(usize,usize)
         .map(|m|(m.start(),m.end()));
     found
 }
+// spell() can relax whitespace/slashes and an initial BD prefix, but
+// every contiguous ASCII digit run remains a mandatory literal. Unicode
+// case folding does not change ASCII digits. Absence proves no match;
+// presence never proves identity, and the original regex/boundary checks
+// still decide every possible match. Leave terms without such a run alone.
+fn required_digits_present(text:&str,term:&str)->bool{
+    term.split(|c:char|!c.is_ascii_digit())
+        .find(|run|run.len()>=2)
+        .is_none_or(|run|text.contains(run))
+}
 // Equivalent registered spellings share a single scan within this probe.
 // Store every accepted occurrence rather than only the first match.
 type TermMatches=HashMap<String,Vec<(usize,usize)>>;
 fn all_terms<'a>(text:&str,term:&str,is_model:bool,cache:&'a mut TermMatches)->&'a [(usize,usize)]{
-    if term.trim().is_empty(){return &[];}
-    let pattern=spell(term.trim(),is_model);
+    let term=term.trim();
+    if term.is_empty()||!required_digits_present(text,term){return &[];}
+    let pattern=spell(term,is_model);
     cache.entry(pattern.clone()).or_insert_with(||{
         term_regex(&pattern).map_or_else(Vec::new,|re|
             re.find_iter(text).filter(|m|is_boundary(text,m.start(),m.end()))
@@ -1077,6 +1088,36 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
 #[cfg(test)]
 mod option_boundary_tests {
     use super::*;
+
+    #[test]
+    fn mandatory_digit_prefilter_preserves_all_original_regex_spans(){
+        let terms=["BD 709-1","BD-709W","QZXSCL-003600","모델 12 / 34 cm",
+            "12 34","A+12","9","12/34","12 / 색상","00000","０１２",
+            "KK12","가방 포함","BD 12\t34","BD", "A1B23",""];
+        let texts=["BD 709-1 2개","709-1, BD709-1","BD709W","709W",
+            "QZXSCL-003600 QZXSCL-003601","모델12/34cm","모델 12 / 34 cm",
+            "12 34","1234","A+12","A+12 A+12","9","12/34","12 / 색상",
+            "０１２","１２","12","kK12","KK12","가방  포함","BD12\n34",
+            "BD","a1b23","001200000","no match",""];
+        for term in terms {
+            for model in [false,true] {
+                let re=TermPatternCache::compile(&spell(term.trim(),model)).unwrap();
+                for raw in texts {
+                    let original:Vec<_>=if term.trim().is_empty(){vec![]}else{
+                        re.find_iter(raw).filter(|m|is_boundary(raw,m.start(),m.end()))
+                            .map(|m|(m.start(),m.end())).collect()
+                    };
+                    let mut cache=TermMatches::new();
+                    assert_eq!(all_terms(raw,term,model,&mut cache),original.as_slice(),
+                        "term={term:?}, model={model}, raw={raw:?}");
+                    if !required_digits_present(raw,term){
+                        assert!(original.is_empty());
+                        assert!(cache.is_empty());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn dynamic_term_cache_eviction_preserves_matching_and_bounds_retention(){
