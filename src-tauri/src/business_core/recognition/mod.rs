@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Evidence {
     kind: &'static str,
     value: String,
@@ -120,7 +120,7 @@ impl<'a> SourceGeometry<'a>{
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct ProductHit {
     evidence: usize,
     source_start: usize,
@@ -3052,6 +3052,146 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
     }
     result
 }
+// An accepted local alternative is still a hypothesis until all
+// compatible changes have been evaluated together. Keep its original
+// source coordinates and actual projected relations, not a score sum.
+struct RoleComposition {
+    source:usize,
+    anchors:Vec<usize>,
+    representatives:Vec<Vec<usize>>,
+    provisional:HashSet<usize>,
+    hits:Vec<ProductHit>,
+    evaluation:CompositionEvaluation,
+    trace:Option<Vec<Value>>,
+    events:Option<Vec<Evidence>>,
+}
+type RoleRelations=HashMap<(u8,usize,usize),usize>;
+fn projected_role_relations(c:&CompositionEvaluation,anchors:&[usize],hits:&[ProductHit],
+    events:&[Evidence],geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->RoleRelations{
+    let mut out=HashMap::new();
+    for (i,&a) in anchors.iter().enumerate(){
+        if c.candidate_to_recipient[i].is_some(){
+            out.insert((0,a,0),usize::from(c.type_confirmed[i]));
+        }
+    }
+    for (e,owner) in c.confirmed_links(){
+        if let Some(&a)=anchors.get(owner){out.insert((1,e,0),a);}
+    }
+    let mut scores=HashMap::new();
+    let plan=composition_quantity_plan(c,hits,events,geometry,shared,profile,&mut scores);
+    let projected=anchors.iter().enumerate().filter_map(|(i,&a)|
+        c.candidate_to_recipient[i].map(|_|a)).collect::<Vec<_>>();
+    for (i,h) in hits.iter().enumerate(){
+        for &(row,item) in &plan.attachments[i]{
+            let a=projected[row];
+            out.insert((2,h.evidence,a),plan.quantity_links[row][item].map_or(0,|q|q+1));
+        }
+    }
+    out
+}
+// Merge changes against one immutable baseline. Agreement on a change
+// is not two votes. Opposite values for the same source are a genuine
+// conflict. No ordering of candidates can change the merged result.
+fn merge_role_delta<K:std::hash::Hash+Eq+Clone,V:PartialEq+Clone>(
+    base:&HashMap<K,V>,candidate:&HashMap<K,V>,changes:&mut HashMap<K,Option<V>>)->bool{
+    for key in base.keys().chain(candidate.keys()){
+        if base.get(key)==candidate.get(key){continue;}
+        let value=candidate.get(key).cloned();
+        if changes.get(key).is_some_and(|old|old!=&value){return false;}
+        changes.insert(key.clone(),value);
+    }
+    true
+}
+fn apply_role_delta<K:std::hash::Hash+Eq,V>(base:&mut HashMap<K,V>,changes:HashMap<K,Option<V>>){
+    for (key,value) in changes{
+        if let Some(value)=value{base.insert(key,value);}else{base.remove(&key);}
+    }
+}
+fn merge_recipient_role_compositions(base:&CompositionEvaluation,anchors:&[usize],
+    representatives:&[Vec<usize>],events:&[Evidence],hits:&[ProductHit],provisional:&HashSet<usize>,
+    alternatives:&[RoleComposition],rows:&[SelectedRecord<'_,'_>],geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,trace:bool,
+    profile:weights::Profile)->Option<RoleComposition>{
+    let reps=|a:&[usize],r:&[Vec<usize>]|a.iter().copied().zip(r.iter().cloned()).collect::<HashMap<_,_>>();
+    let item_map=|h:&[ProductHit]|h.iter().cloned().map(|h|(h.evidence,h)).collect::<HashMap<_,_>>();
+    let pending=|p:&HashSet<usize>|p.iter().copied().map(|i|(i,())).collect::<HashMap<_,_>>();
+    let mut anchor_map=reps(anchors,representatives);
+    let mut hit_map=item_map(hits);
+    let mut pending_map=pending(provisional);
+    let mut expected=projected_role_relations(base,anchors,hits,events,geometry,shared,profile);
+    let mut anchor_delta=HashMap::new();
+    let mut hit_delta=HashMap::new();
+    let mut pending_delta=HashMap::new();
+    let mut relation_delta=HashMap::new();
+    let mut event_delta=HashMap::<usize,Evidence>::new();
+    for alt in alternatives{
+        let alt_events=alt.events.as_deref().unwrap_or(events);
+        // Forward alternatives remove a competing hit only in the
+        // evaluation view; the original source remains available for review.
+        if !merge_role_delta(&anchor_map,&reps(&alt.anchors,&alt.representatives),&mut anchor_delta)||
+            !merge_role_delta(&hit_map,&item_map(&alt.hits),&mut hit_delta)||
+            !merge_role_delta(&pending_map,&pending(&alt.provisional),&mut pending_delta)||
+            !merge_role_delta(&expected,&projected_role_relations(&alt.evaluation,
+                &alt.anchors,&alt.hits,alt_events,geometry,shared,profile),&mut relation_delta){
+            return None;
+        }
+        for (i,e) in alt_events.iter().enumerate(){
+            if e==&events[i]{continue;}
+            if event_delta.get(&i).is_some_and(|old|old!=e){return None;}
+            event_delta.insert(i,e.clone());
+        }
+    }
+    apply_role_delta(&mut anchor_map,anchor_delta);
+    apply_role_delta(&mut hit_map,hit_delta);
+    apply_role_delta(&mut pending_map,pending_delta);
+    apply_role_delta(&mut expected,relation_delta);
+    let mut next_events=events.to_vec();
+    for (i,e) in event_delta{next_events[i]=e;}
+    let mut next_anchors=anchor_map.keys().copied().collect::<Vec<_>>();
+    next_anchors.sort_by_key(|&i|(next_events[i].start,i));
+    let next_reps=next_anchors.iter().map(|i|anchor_map.remove(i).unwrap()).collect::<Vec<_>>();
+    // Retain original item order for the common-order inheritance rule.
+    // New items use the same insertion position as a single reverse role.
+    let mut next_hits=hits.iter().filter_map(|h|hit_map.remove(&h.evidence)).collect::<Vec<_>>();
+    let mut added=hit_map.into_values().collect::<Vec<_>>();
+    added.sort_by_key(|h|(h.source_start,h.evidence));
+    for hit in added{
+        let at=next_hits.partition_point(|h|h.source_start<hit.source_start);
+        next_hits.insert(at,hit);
+    }
+    let next_provisional=pending_map.into_keys().collect::<HashSet<_>>();
+    let mut evaluation_events=next_events.clone();
+    for h in hits{
+        if !next_hits.iter().any(|other|other.evidence==h.evidence){
+            evaluation_events[h.evidence].kind="unknown";
+        }
+    }
+    // Check actual overlapping source consumption before comparing
+    // relations. Two different roles cannot consume the same characters.
+    for &a in &next_anchors{
+        if evaluation_events[a].kind!="name"{continue;}
+        if next_hits.iter().any(|h|{
+            let p=&evaluation_events[h.evidence];
+            FieldTypeCandidate::overlaps((evaluation_events[a].start,evaluation_events[a].end),(p.start,p.end))
+        }){return None;}
+    }
+    let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
+        .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+        .collect::<HashSet<_>>();
+    let cycles=shared.and_then(|f|f.delivery_cycles(&evaluation_events,&excluded));
+    let mut next_trace=trace.then(Vec::new);
+    let next=evaluate_composition(&next_anchors,&next_reps,&evaluation_events,rows,&next_hits,
+        &next_provisional,geometry,shared,cycles.as_ref(),&mut next_trace,profile);
+    // The combined graph must actually reproduce the compatible
+    // relation changes, including quantity endpoints. Neither local
+    // viability nor the sum of local ranks authorizes the combination.
+    if projected_role_relations(&next,&next_anchors,&next_hits,&evaluation_events,
+        geometry,shared,profile)!=expected{return None;}
+    Some(RoleComposition{source:alternatives[0].source,anchors:next_anchors,
+        representatives:next_reps,provisional:next_provisional,hits:next_hits,
+        evaluation:next,trace:next_trace,events:Some(next_events)})
+}
 fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
     events:&mut Vec<Evidence>,rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
     provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,
@@ -3119,8 +3259,8 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     // Compute the base quantity plan lazily at most once, regardless
     // of how many conflicting representative coordinates are considered.
     let mut base_quantity_plan=None;
-    let mut winning:Option<(Vec<usize>,Vec<Vec<usize>>,HashSet<usize>,Vec<ProductHit>,CompositionEvaluation,Option<Vec<Value>>,Option<Vec<Evidence>>)>=None;
-    let mut ambiguous=false;
+    let mut viable_roles=Vec::<RoleComposition>::new();
+    let mut ambiguous_sources=HashSet::new();
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     for (source,replaced) in proposals{
         let is_name=events[source].kind=="name";
@@ -3240,11 +3380,15 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
                 let quantities=c.detached_owners.iter().copied().map(project).collect::<Vec<_>>();
                 (accepted,owners,items,quantities)
             };
-            if let Some((a,_,_,h,result,_,_))=&winning{
-                if signature(result,a,h)!=signature(&next,&next_anchors,&next_hits){
-                    ambiguous=true;
+            if let Some(existing)=viable_roles.iter().find(|alt|alt.source==source){
+                if signature(&existing.evaluation,&existing.anchors,&existing.hits)!=
+                    signature(&next,&next_anchors,&next_hits){
+                    ambiguous_sources.insert(source);
                 }
-            }else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace,None));}
+            }else{
+                viable_roles.push(RoleComposition{source,anchors:next_anchors,representatives:next_reps,
+                    provisional:next_provisional,hits:next_hits,evaluation:next,trace:next_trace,events:None});
+            }
         }
     }
     // The reverse role uses precisely the same composition and item
@@ -3323,22 +3467,40 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
                 "viable":viable}));
         }
         if viable{
-            if winning.is_some(){ambiguous=true;}
-            else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace,Some(next_events)));}
+            if viable_roles.iter().any(|alt|alt.source==source){ambiguous_sources.insert(source);}
+            else{
+                viable_roles.push(RoleComposition{source,anchors:next_anchors,representatives:next_reps,
+                    provisional:next_provisional,hits:next_hits,evaluation:next,trace:next_trace,events:Some(next_events)});
+            }
         }
     }
+    // Different viable source changes are not mutually exclusive just
+    // because they were originally evaluated against the same base.
+    // Combine actual relation deltas and re-evaluate together. A source
+    // with incompatible own alternatives is not selected by rank/order.
+    let count=viable_roles.len();
+    let winning=if ambiguous_sources.is_empty(){
+        match count{
+            0=>None,
+            1=>viable_roles.pop(),
+            _=>merge_recipient_role_compositions(&base,anchors,representatives,events,hits,
+                provisional,&viable_roles,rows,geometry,shared,trace.is_some(),profile),
+        }
+    }else{None};
+    let ambiguous=!ambiguous_sources.is_empty()||count>1&&winning.is_none();
     if let Some(log)=trace.as_mut(){
         if let Some(entries)=comparisons{log.extend(entries);}
-        log.push(json!({"kind":"recipientRoleDecision","alternativeSelected":winning.is_some()&&!ambiguous,
-            "multipleSupportedAlternatives":ambiguous}));
+        log.push(json!({"kind":"recipientRoleDecision","alternativeSelected":winning.is_some(),
+            "multipleSupportedAlternatives":ambiguous,"viableSourceCount":count,
+            "jointCompositionEvaluated":count>1&&ambiguous_sources.is_empty(),
+            "jointCompositionSelected":count>1&&winning.is_some()}));
     }
-    if !ambiguous{
-        if let Some((a,r,p,h,result,entries,selected_events))=winning{
-            *anchors=a;*representatives=r;*provisional=p;*hits=h;
-            if let Some(e)=selected_events{*events=e;}
-            if let (Some(log),Some(entries))=(trace.as_mut(),entries){log.extend(entries);}
-            return result;
-        }
+    if let Some(winner)=winning{
+        *anchors=winner.anchors;*representatives=winner.representatives;
+        *provisional=winner.provisional;*hits=winner.hits;
+        if let Some(e)=winner.events{*events=e;}
+        if let (Some(log),Some(entries))=(trace.as_mut(),winner.trace){log.extend(entries);}
+        return winner.evaluation;
     }
     if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
     base
@@ -6387,6 +6549,45 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn distinct_role_changes_share_one_document_composition(){
+        let catalog=state();
+        let raw=concat!(
+            "수취인: 김가상\n서울특별시 마포구 월드컵로 20\nGT-1 블랙\n010-1234-5678\n2개\n\n",
+            "수취인: 박가상\n부산광역시 해운대구 센텀로 10\n709 블랙\n010-2345-6789\n3개");
+        let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        for (i,(name,address,mobile,id,quantity)) in [
+            ("김가상","서울특별시 마포구 월드컵로 20","010-1234-5678","pgt",2),
+            ("박가상","부산광역시 해운대구 센텀로 10","010-2345-6789","p709",3)].into_iter().enumerate(){
+            let row=&rows[i];
+            assert_eq!(row["name"],name);
+            assert_eq!(row["address"],address);
+            assert_eq!(row["mobile"],mobile);
+            assert_eq!(row["items"].as_array().unwrap().len(),1);
+            assert_eq!(row["items"][0]["productId"],id);
+            assert_eq!(row["items"][0]["quantity"],quantity);
+            assert_eq!(row["items"][0]["quantityConfirmed"],true);
+        }
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recipientRoleDecision"&&e["jointCompositionSelected"]==true));
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
+    }
+    #[test]
+    fn role_deltas_compete_only_on_changed_relationships(){
+        let base=HashMap::from([(1,10),(2,20),(3,30)]);
+        let a=HashMap::from([(1,11),(2,20),(3,30)]);
+        let b=HashMap::from([(1,10),(2,22),(3,30)]);
+        let conflict=HashMap::from([(1,12),(2,20),(3,30)]);
+        let mut changes=HashMap::new();
+        assert!(merge_role_delta(&base,&a,&mut changes));
+        assert!(merge_role_delta(&base,&b,&mut changes));
+        assert!(!merge_role_delta(&base,&conflict,&mut changes));
+        let mut next=base;
+        apply_role_delta(&mut next,changes);
+        assert_eq!(next,HashMap::from([(1,11),(2,22),(3,30)]));
     }
     #[test]
     fn independent_quantity_reconsiders_competing_recipient_as_product(){
