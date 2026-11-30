@@ -68,6 +68,8 @@ fn bytes_for_product(product:&Value)->Option<Vec<u8>>{
     if text(product,"imageOverride")=="HIDDEN" {return None;}
     let manual=||embedded_data(text(product,"imageData"));
     if text(product,"imageOverride")=="MANUAL" {return manual();}
+    // Stored photos are authoritative; the shipped bundle is only a legacy fallback.
+    if let Some(bytes)=manual(){return Some(bytes);}
     if let Some(filename)=historical_filename(product) {
         for path in product_image_paths(&filename){
             if let Ok(metadata)=fs::metadata(&path) {
@@ -79,6 +81,85 @@ fn bytes_for_product(product:&Value)->Option<Vec<u8>>{
     }
     manual()
 }
+
+fn default_import_filename(product:&Value)->Option<String>{
+    // Never alter an existing photo, a deliberate hide, or an archived product.
+    if matches!(text(product,"imageOverride"),"HIDDEN"|"MANUAL")
+        || product.get("imageData").is_some_and(|v| !v.is_null() && v.as_str()!=Some(""))
+        || product.get("deletedAt").is_some_and(|v|!v.is_null())
+        || product.get("supersededBy").is_some_and(|v|!v.is_null()) {
+        return None;
+    }
+    historical_filename(product)
+}
+
+fn import_default_photos(state:&mut Value,mut load:impl FnMut(&str)->Result<String,String>)
+    ->Result<usize,String>{
+    let products=state["products"].as_array_mut().ok_or("상품 이미지 이전 대상 목록이 없습니다.")?;
+    let mut count=0;
+    for product in products{
+        if let Some(filename)=default_import_filename(product){
+            product["imageData"]=serde_json::Value::String(load(&filename)?);
+            count+=1;
+        }
+    }
+    Ok(count)
+}
+
+fn packaged_photo_data(filename:&str)->Result<String,String>{
+    let path=std::env::current_exe().map_err(|e|e.to_string())?
+        .parent().ok_or("프로그램 폴더를 확인할 수 없습니다.")?
+        .join("product-images").join(filename);
+    let metadata=fs::metadata(&path).map_err(|e|format!("{filename}: {e}"))?;
+    // Match the existing editor's persisted data-URI size ceiling.
+    if !metadata.is_file() || metadata.len()==0 || metadata.len()>1_100_000{
+        return Err(format!("상품 이미지 이전 파일 크기 오류: {filename}"));
+    }
+    let bytes=fs::read(&path).map_err(|e|format!("{filename}: {e}"))?;
+    if bytes.is_empty() || bytes.len()>1_100_000 || decode(&bytes).is_none(){
+        return Err(format!("상품 이미지 이전 파일 형식 오류: {filename}"));
+    }
+    let mime=match image::guess_format(&bytes).map_err(|e|e.to_string())?{
+        image::ImageFormat::Jpeg=>"image/jpeg",
+        image::ImageFormat::Png=>"image/png",
+        image::ImageFormat::WebP=>"image/webp",
+        _=>return Err(format!("지원하지 않는 상품 이미지 형식: {filename}")),
+    };
+    let data=format!("data:{mime};base64,{}",STANDARD.encode(&bytes));
+    if data.len()>1_500_000{return Err(format!("상품 이미지 이전 저장 크기 오류: {filename}"));}
+    Ok(data)
+}
+
+/// One-time per-product import, not a second image database. Keep source
+/// files for compatibility and rollback; never mutate a debug or TEST DB.
+pub fn migrate_bound_default_photos()->Result<usize,String>{
+    if cfg!(debug_assertions)||crate::business_state::test_launch()
+        || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+        return Ok(0);
+    }
+    let db=crate::business_state::authorized_business_write_path()?;
+    let catalog=crate::business_state::load_catalog()?;
+    if !catalog["products"].as_array().ok_or("상품 목록 오류")?.iter()
+        .any(|p|default_import_filename(p).is_some()){
+        return Ok(0);
+    }
+    drop(catalog);
+    let root=db.parent().ok_or("상품 이미지 이전 백업 경로 오류")?;
+    let mut conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e|e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
+    let mut state=bando_data_access::read_v2_snapshot(&conn)?;
+    let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;
+    let changed=import_default_photos(&mut state,packaged_photo_data)?;
+    if changed==0{return Ok(0);}
+    bando_data_access::backup_service::manual_backup(&conn,root)?;
+    // Reuse the canonical revision-CAS writer, including relational/index
+    // consistency checks. A concurrent edit rejects the entire import.
+    bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
+    Ok(changed)
+}
+
 fn cache_identity(product:&Value)->String{
     use std::hash::{Hash,Hasher};
     let mut hasher=std::collections::hash_map::DefaultHasher::new();
@@ -205,6 +286,27 @@ impl ProductImageCache {
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]
+    fn default_import_preserves_existing_photos_hidden_and_archived_products(){
+        let mut state=json!({"products":[
+            {"id":"a","siteId":"100"},
+            {"id":"b","siteId":"100","imageOverride":"MANUAL","imageData":"existing"},
+            {"id":"c","siteId":"100","imageOverride":"HIDDEN"},
+            {"id":"d","siteId":"100","imageData":"legacy"},
+            {"id":"e","siteId":"100","deletedAt":"old"},
+            {"id":"f","siteId":"unmapped"}
+        ],"orders":[{"id":"unchanged"}]});
+        let mut expected=state.clone();
+        let data="data:image/png;base64,aGVsbG8=";
+        expected["products"][0]["imageData"]=json!(data);
+        assert_eq!(import_default_photos(&mut state,|filename|{
+            assert_eq!(filename,"100.jpg"); Ok(data.to_owned())
+        }).unwrap(),1);
+        assert_eq!(state,expected);
+        assert_eq!(bytes_for_product(&state["products"][0]),Some(b"hello".to_vec()));
+        assert_eq!(import_default_photos(&mut state,|_|panic!("already imported")).unwrap(),0);
+    }
+
     #[test]
     fn legacy_site_images_only_resolve_from_known_bundle_ids(){
         assert_eq!(historical_filename(&json!({"siteId":"100"})).as_deref(),

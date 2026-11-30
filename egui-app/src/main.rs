@@ -11003,6 +11003,15 @@ fn main() -> eframe::Result<()> {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
                     startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
                 }
+                // Photo import is optional maintenance: a missing bundle must
+                // not prevent access to existing business records.
+                if let Err(error)=product_images::migrate_bound_default_photos(){
+                    eprintln!("[BANDO HUB] 상품 이미지 이전 실패: {error}");
+                    #[cfg(windows)]
+                    rfd::MessageDialog::new().set_title("BANDO HUB 상품 이미지")
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_description(format!("상품 이미지 이전을 완료하지 못했습니다. 기존 상품 데이터는 유지됩니다.\n{error}")).show();
+                }
             }
         },
         Ok(None) => {},
