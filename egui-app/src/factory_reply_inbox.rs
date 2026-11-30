@@ -413,6 +413,101 @@ mod tests{
         assert_eq!(fs::metadata(&original).unwrap().len(),MAX_BYTES+1);
     }
 
+    // Isolated comparison against the pre-5670a39 original-file paths.
+    // Historical routines are test-only and must never be used for production.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "isolated Windows original protection benchmark"]
+    fn s08_original_protection_windows_benchmark(){
+        fn legacy_preserve(base:&Path,bytes:&[u8])->Result<PathBuf,String>{
+            let base=base.canonicalize().map_err(|e|e.to_string())?;
+            let dir=base.join("factory-replies");
+            fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+            let dir=dir.canonicalize().map_err(|e|e.to_string())?;
+            if !dir.starts_with(&base){return Err("legacy path mismatch".into())}
+            let path=dir.join(format!("{}.xlsx",&id(bytes)["factory-reply-".len()..]));
+            match fs::OpenOptions::new().create_new(true).write(true).open(&path){
+                Ok(mut f)=>{
+                    if let Err(e)=f.write_all(bytes).and_then(|_|f.sync_all()){
+                        drop(f);let _=fs::remove_file(&path);return Err(e.to_string())
+                    }
+                },
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
+                    if fs::symlink_metadata(&path).map_err(|e|e.to_string())?.file_type().is_symlink()||
+                        read_bounded(&path)?!=bytes{return Err("legacy bytes mismatch".into())}
+                },
+                Err(e)=>return Err(e.to_string()),
+            }
+            Ok(path)
+        }
+        fn legacy_read(base:&Path,digest:&str)->Result<Vec<u8>,String>{
+            let dir=base.canonicalize().map_err(|e|e.to_string())?.join("factory-replies");
+            let path=dir.join(format!("{digest}.xlsx"));
+            if dir.canonicalize().map_err(|e|e.to_string())?!=dir||path.canonicalize().map_err(|e|e.to_string())?!=path{
+                return Err("legacy path mismatch".into())
+            }
+            let file=fs::File::open(&path).map_err(|e|e.to_string())?;
+            let mut bytes=Vec::new();file.take(10*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+            if bytes.len()>10*1024*1024||format!("{:x}",Sha256::digest(&bytes))!=digest{
+                return Err("legacy hash mismatch".into())
+            }
+            Ok(bytes)
+        }
+        fn report(kind:&str,size:usize,operation:&str,mode:&str,values:&mut [Duration]){
+            values.sort_unstable();
+            eprintln!("S08_ORIGINAL kind={kind} bytes={size} operation={operation} mode={mode} samples={} min_ms={:.6} median_ms={:.6} max_ms={:.6}",
+                values.len(),values[0].as_secs_f64()*1000.,values[values.len()/2].as_secs_f64()*1000.,
+                values[values.len()-1].as_secs_f64()*1000.);
+        }
+        let mut book=rust_xlsxwriter::Workbook::new();
+        let sheet=book.add_worksheet();
+        sheet.write_string(0,0,"수하인명").unwrap();
+        sheet.write_string(0,16,"운송장번호").unwrap();
+        for row in 1..=100_u32{
+            sheet.write_string(row,0,format!("합성 수취인{row}")).unwrap();
+            sheet.write_string(row,16,format!("{row:012}")).unwrap();
+        }
+        let actual=book.save_to_buffer().unwrap();
+        eprintln!("S08_ORIGINAL_BENCH profile={} platform=windows synthetic_only=true order=alternating warmup=1",
+            if cfg!(debug_assertions){"debug"}else{"release"});
+        for (kind,bytes) in [("xlsx100",actual),("raw1MiB",vec![0x5a;1024*1024]),("raw10MiB",vec![0x5a;10*1024*1024])]{
+            let key=id(&bytes);
+            let digest=&key["factory-reply-".len()..];
+            let mut samples:[[Vec<Duration>;3];2]=std::array::from_fn(|_|std::array::from_fn(|_|Vec::new()));
+            for sample in 0..10{
+                for mode in [sample%2,1-sample%2]{
+                    let base=Temp::new();
+                    let write=if mode==0{legacy_preserve}else{preserve};
+                    let read=if mode==0{legacy_read}else{read_protected_original};
+                    let start=Instant::now();
+                    let original=write(&base.0,&bytes).unwrap();
+                    let created=start.elapsed();
+                    let start=Instant::now();
+                    let duplicate=write(&base.0,&bytes).unwrap();
+                    let repeated=start.elapsed();
+                    let start=Instant::now();
+                    let result=read(&base.0,digest).unwrap();
+                    let loaded=start.elapsed();
+                    assert_eq!(original,duplicate);
+                    assert_eq!(result,bytes);
+                    assert_eq!(fs::read(&original).unwrap(),bytes);
+                    assert_eq!(fs::read_dir(original.parent().unwrap()).unwrap().count(),1);
+                    if sample>0{
+                        for (operation,elapsed) in [created,repeated,loaded].into_iter().enumerate(){
+                            samples[mode][operation].push(elapsed);
+                        }
+                    }
+                }
+            }
+            for (mode,operations) in samples.iter_mut().enumerate(){
+                for (operation,values) in operations.iter_mut().enumerate(){
+                    report(kind,bytes.len(),["create","duplicate","verified_read"][operation],
+                        ["legacy","protected"][mode],values);
+                }
+            }
+        }
+    }
+
     #[test]
     fn inbox_ignores_temporary_names_and_rejects_empty_or_oversized_files(){
         assert!(valid_name("회신.XLSX"));
