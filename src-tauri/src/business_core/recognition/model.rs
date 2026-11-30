@@ -469,10 +469,14 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     // Score orders recommendations only. Automatic identity narrowing
     // requires strictly more specific written evidence at the same
     // occurrence, not a higher normalized score from catalog metadata.
-    let descriptors=ranked.iter().map(|(e,_)|{
-        str_field(e.p,"name").split('/').skip(1).map(str::trim)
-            .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
-            .collect::<HashSet<_>>()
+    let mut descriptor_cache=HashMap::<&str,HashSet<&str>>::new();
+    let explicit_literal=ranked.iter().map(|(e,_)|{
+        descriptor_cache.entry(str_field(e.p,"id")).or_insert_with(||
+            str_field(e.p,"name").split('/').skip(1).map(str::trim)
+                .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
+                .collect());
+        literal&&(e.priority==3||model_names(e.p).iter().any(|name|
+            model_key(name)==model_key(&text[e.span.0..e.span.1])))
     }).collect::<Vec<_>>();
     let mut representatives=HashMap::<&str,(usize,i64)>::new();
     for (i,(entry,score)) in ranked.iter().enumerate(){
@@ -482,11 +486,11 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
             // Full registered literal model/name covering a shorter
             // occurrence is independent evidence of greater specificity.
             // A longer weak description is not a stronger model identity.
-            let extended=literal&&contains&&other.span!=entry.span&&
-                (other.priority==3||model_names(other.p).iter().any(|name|
-                    model_key(name)==model_key(&text[other.span.0..other.span.1])));
+            let extended=contains&&other.span!=entry.span&&explicit_literal[j];
+            let a=&descriptor_cache[str_field(entry.p,"id")];
+            let b=&descriptor_cache[str_field(other.p,"id")];
             let explicit_descriptors=literal&&other.span==entry.span&&
-                descriptors[i].is_subset(&descriptors[j])&&descriptors[i]!=descriptors[j];
+                a.is_subset(b)&&a!=b;
             extended||explicit_descriptors
         });
         if dominated{continue;}
@@ -791,7 +795,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         a.priority>=2&&code_entries[i+1..].iter().any(|b|b.priority>=2&&
             str_field(a.p,"id")!=str_field(b.p,"id")&&
             (a.span.1<=b.span.0||b.span.1<=a.span.0)));
-    let alias_matches=entries.iter().filter(|e|scoped_ids.contains(str_field(e.p,"id")))
+    let alias_matches=color_matched.iter().filter(|e|scoped_ids.contains(str_field(e.p,"id")))
         .collect::<Vec<_>>();
     let alias_selected=if alias_matches.len()==1{
         Some((*alias_matches[0]).clone())
