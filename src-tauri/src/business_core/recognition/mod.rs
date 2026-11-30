@@ -3077,7 +3077,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     let base_links=independent_composition_links(&base,anchors,events,shared);
     let mut quantity_scores=HashMap::new();
     let mut independent_pairs=None;
-    let mut winning=None;
+    let mut winning:Option<(Vec<usize>,Vec<Vec<usize>>,HashSet<usize>,Vec<ProductHit>,CompositionEvaluation,Option<Vec<Value>>)>=None;
     let mut ambiguous=false;
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     for (source,replaced) in proposals{
@@ -3142,9 +3142,34 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let comparable_links=base_links.iter().filter(|(e,_)|
             !pattern_improves||!conflicting_sources.contains(*e))
             .map(|(&e,&a)|(e,a)).collect::<HashMap<_,_>>();
-        let (preserves,new_relation)=compare_recipient_role_links(&comparable_links,&next_links,
+        let (_,new_relation)=compare_recipient_role_links(&comparable_links,&next_links,
             source,replaced);
-        let viable=preserves&&(new_relation||pattern_improves)&&!protected_item_pair&&
+        // Compare actual established membership, not whether the same
+        // inferred edge has the same confirmation mechanism in both
+        // graphs. A local relation recovered by the competing role
+        // may replace a cross-block inference. Explicit membership and
+        // independent local relationships remain constraints.
+        let confirmed=next.confirmed_links();
+        let mut corrected_relations=0usize;
+        let mut lost_relations=Vec::new();
+        let preserves=comparable_links.iter().all(|(&e,&old_anchor)|{
+            if e==source&&replaced==Some(old_anchor){return true;}
+            let expected=if replaced==Some(old_anchor){source}else{old_anchor};
+            let actual=confirmed.get(&e).and_then(|&i|next_anchors.get(i)).copied();
+            if actual==Some(expected){return true;}
+            let explicit=anchors.iter().position(|&a|a==old_anchor)
+                .is_some_and(|i|explicit_recipient_anchor(anchors,events,e,rows)==Some(i));
+            let corrected=!explicit&&actual==Some(source)&&next_links.get(&e)==Some(&source)&&
+                events[e].paragraph!=events[old_anchor].paragraph&&
+                events[e].paragraph==events[source].paragraph&&
+                same_delivery_block(&next.delivery_index.cycles,&next_events,e,source,shared);
+            if corrected{corrected_relations+=1;}else{
+                lost_relations.push((events[e].start,events[old_anchor].start,
+                    actual.map(|a|events[a].start)));
+            }
+            corrected
+        });
+        let viable=preserves&&(new_relation||pattern_improves||corrected_relations>0)&&!protected_item_pair&&
             next.candidate_to_recipient[at].is_some()&&
             !next.conflict[at]&&next.contact_conflict_sources[at].is_empty();
         if let Some(log)=comparisons.as_mut(){
@@ -3152,11 +3177,31 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
                 "sourceKind":events[source].kind,"replacedByte":replaced.map(|a|events[a].start),
                 "preservesIndependentRelations":preserves,"newIndependentRelation":new_relation,
                 "evaluated":true,"protectedItemQuantity":protected_item_pair,
-                "independentNamePatternImproves":pattern_improves,"viable":viable}));
+                "independentNamePatternImproves":pattern_improves,
+                "correctedRelations":corrected_relations,"lostRelations":lost_relations,"viable":viable}));
         }
         if viable{
-            if winning.is_some(){ambiguous=true;}
-            else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace));}
+            // Unconfirmed hypotheses are not output records. Two
+            // alternative coordinates can yield the same accepted
+            // source graph; they do not constitute two different
+            // business decisions. Compare the projected endpoints,
+            // including item and detached quantity assignments.
+            let signature=|c:&CompositionEvaluation,a:&[usize],h:&[ProductHit]|{
+                let project=|o:Option<usize>|o.and_then(|i|
+                    c.candidate_to_recipient.get(i).copied().flatten().and_then(|_|a.get(i).copied()));
+                let accepted=a.iter().enumerate().filter_map(|(i,&anchor)|
+                    c.candidate_to_recipient[i].map(|_|anchor)).collect::<Vec<_>>();
+                let owners=c.owners.iter().copied().map(project).collect::<Vec<_>>();
+                let items=h.iter().zip(&c.product_owners).map(|(hit,&owner)|
+                    (hit.evidence,project(owner))).collect::<Vec<_>>();
+                let quantities=c.detached_owners.iter().copied().map(project).collect::<Vec<_>>();
+                (accepted,owners,items,quantities)
+            };
+            if let Some((a,_,_,h,result,_))=&winning{
+                if signature(result,a,h)!=signature(&next,&next_anchors,&next_hits){
+                    ambiguous=true;
+                }
+            }else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace));}
         }
     }
     if let Some(log)=trace.as_mut(){
@@ -6250,6 +6295,15 @@ mod tests {
                     usize::from(e["protectedItemQuantity"]==true),
                     usize::from(e["viable"]==true)];
                 println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={}",numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+                if let Some(lost)=e["lostRelations"].as_array(){
+                    for link in lost{
+                        println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={},{},{},{}",
+                            e["sourceByte"].as_u64().unwrap_or(0),
+                            link[0].as_u64().unwrap_or(0),
+                            link[1].as_u64().unwrap_or(0),
+                            link[2].as_u64().map_or(0,|v|v+1));
+                    }
+                }
             }
             for e in entries.iter().filter(|e|e["kind"]=="recipientRoleDecision"){
                 println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice={},{}",usize::from(e["alternativeSelected"]==true),
