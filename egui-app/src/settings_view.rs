@@ -127,18 +127,9 @@ fn account_table_min_width()->f32{
         +2.0*(theme::SECTION_PADDING+theme::FRAME_STROKE_WIDTH)
         +crate::scrollbar::management_table_scroll_style().allocated_width()
 }
-fn account_visible_rows(count:usize,budget:f32,wide_recommendations:bool)->usize{
-    // One header, two section boundaries, the recommendation controls and
-    // the card insets precede/follow the fixed-height row viewport.
-    let recommendation_rows=if wide_recommendations{1.0}else{2.0};
-    let chrome=2.0*(theme::SECTION_PADDING+theme::FRAME_STROKE_WIDTH)
-        +theme::SECTION_HEADER_HEIGHT+2.0*theme::SECTION_DIVIDER_HEIGHT
-        +theme::MANAGEMENT_TABLE_HEADER_HEIGHT
-        +recommendation_rows*(theme::INPUT_HEIGHT+theme::SPACING);
-    let capacity=((budget-chrome)/theme::MANAGEMENT_COMPACT_ROW_HEIGHT)
-        .floor().max(1.0) as usize;
-    count.max(1).min(capacity).min(6)
-}
+// Keep ten account slots regardless of list length or window width.
+const ACCOUNT_VISIBLE_ROWS:usize=10;
+
 fn section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
     crate::popup::modal_form_row_spacing(ui);
     crate::settings_help::heading(ui,title);
@@ -597,11 +588,11 @@ impl SettingsView{
             .max_height(body_height)
             .auto_shrink([false,false])
             .show(ui,|body|{
-                self.show_basic_body(body,editable,Arc::clone(&gateway),body_height);
+                self.show_basic_body(body,editable,Arc::clone(&gateway));
             });
         self.save_bar(ui,gateway);
     }
-    fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>,body_height:f32){
+    fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         let available_width=ui.available_width();
         // Keep the existing compact settings pane width; it now sits on the right.
         if let Some((right_width,left_width))=crate::card::fixed_and_remaining_columns(
@@ -612,7 +603,7 @@ impl SettingsView{
                 crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::FormColumns);
                 row.vertical(|left|{
                     left.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,left_width);
-                    self.show_accounts(left,editable,body_height);
+                    self.show_accounts(left,editable);
                 });
                 row.vertical(|right|{
                     right.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,right_width);
@@ -622,7 +613,7 @@ impl SettingsView{
                 });
             });
         }else{
-            self.show_accounts(ui,editable,body_height);
+            self.show_accounts(ui,editable);
             ui.add_space(theme::SPACE_12);
             self.show_work_settings(ui,editable,Arc::clone(&gateway));
             ui.add_space(theme::SPACE_12);
@@ -687,7 +678,7 @@ impl SettingsView{
             self.save_keys(gateway,ui.ctx().clone(),SaveKind::Scale);
         }
     }
-    fn show_accounts(&mut self,ui:&mut Ui,editable:bool,card_budget:f32){
+    fn show_accounts(&mut self,ui:&mut Ui,editable:bool){
         crate::card::measured_management_section_card(ui,|card|{
             card.add_enabled_ui(editable,|form|{
                 crate::popup::modal_form_row_spacing(form);
@@ -708,32 +699,14 @@ impl SettingsView{
                     });
                 });
                 crate::ui_primitives::section_divider(form);
-                let picker_width=theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH+
-                    theme::MODAL_FORM_WIDE_LABEL_WIDTH+theme::SPACE_8;
-                let wide_recommendations=form.available_width()>=2.0*picker_width+theme::SPACE_12;
-                let count=self.draft.get("accounts").and_then(Value::as_array).map_or(0,Vec::len);
-                let visible=account_visible_rows(count,card_budget,wide_recommendations);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
-                self.show_account_rows(form,visible);
+                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS);
                 crate::ui_primitives::section_divider(form);
-                let recommendations=[
+                for (key,label) in [
                     ("BANDOSTAND","반도스탠드 추천 계좌"),
                     ("BANDOMALL","반도몰 추천 계좌")
-                ];
-                if wide_recommendations{
-                    form.horizontal(|row|{
-                        crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::FormColumns);
-                        for (key,label) in recommendations{
-                            row.vertical(|col|{
-                                col.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,picker_width);
-                                recommendation_picker(col,&mut self.draft,key,label);
-                            });
-                        }
-                    });
-                }else{
-                    for (key,label) in recommendations{
-                        recommendation_picker(form,&mut self.draft,key,label);
-                    }
+                ]{
+                    recommendation_picker(form,&mut self.draft,key,label);
                 }
             });
         });
@@ -1106,11 +1079,7 @@ mod management_async_layout_tests{
 
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){
-        assert_eq!(account_visible_rows(0,700.0,false),1);
-        assert_eq!(account_visible_rows(100,1.0,false),1);
-        assert_eq!(account_visible_rows(100,10000.0,true),6);
-        assert_eq!(account_visible_rows(2,10000.0,false),2);
-        assert!(account_visible_rows(100,420.0,true)>=account_visible_rows(100,420.0,false));
+        assert_eq!(ACCOUNT_VISIBLE_ROWS,10);
         assert_eq!(settings_save_reserve(),
             crate::button::action_style(ButtonRole::Primary,true,false).0+theme::SPACE_8);
     }
