@@ -1,12 +1,12 @@
 //! Explicit new-order folder intake and confirmed-order image archival.
 //! Only stable local images reach OCR; cancellation never removes a file.
-use crate::clipboard_intake::ClipboardImage;
+use crate::{clipboard_intake::ClipboardImage,preview_store::PreviewStore};
 use eframe::egui::Context;
 use sha2::{Digest,Sha256};
-use std::{collections::{HashSet,VecDeque},fs,io::{Cursor,Read},
+use std::{collections::{HashMap,HashSet,VecDeque},fs,io::{Cursor,Read},
     path::{Path,PathBuf},sync::{Arc,mpsc,atomic::{AtomicBool,Ordering}}};
 #[cfg(windows)]
-use std::{collections::HashMap,time::{Duration,Instant,SystemTime}};
+use std::time::{Duration,Instant,SystemTime};
 
 const MAX_FILE:u64=15_000_000;
 const MAX_PIXELS:u64=6_000_000;
@@ -199,13 +199,13 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context,singl
     if !path.is_absolute(){return Err("발주 이미지 수신 폴더는 절대 경로여야 합니다.".into());}
     let root=path.canonicalize().map_err(|_|"발주 이미지 수신 폴더를 찾을 수 없습니다.")?;
     if !root.is_dir(){return Err("발주 이미지 수신 폴더가 아닙니다.".into());}
-    let store=crate::preview_store::PreviewStore::initialize()?;
+    let preview=PreviewStore::existing_image_connection()?;
     let mut seen=HashMap::new();
     let mut due=Instant::now();
     let mut first=true;
     while !stop.load(Ordering::Acquire){
         if Instant::now()>=due{
-            let pending=scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?;
+            let pending=scan(&root,&mut seen,|key|PreviewStore::folder_image_accepted(&preview,key),stop,tx,ctx)?;
             // The first explicit attempt can verify a file's stability
             // promptly; subsequent idle checks occur every five seconds.
             // Manual retry is one attempt: a second observation is only
@@ -253,9 +253,9 @@ fn lock_archive_file(db:&Path)->Result<fs::File,String>{
     }
     Err("다른 발주 이미지 보관 작업이 진행 중입니다. 잠시 후 다시 시도하세요.".into())
 }
-fn archive_access()->Result<fs::File,String>{
+fn archive_access(_preview:&rusqlite::Connection)->Result<fs::File,String>{
     #[cfg(windows)]
-    if crate::preview_store::PreviewStore::folder_review_pending()?{
+    if crate::preview_store::folder_review_pending(_preview)?{
         return Err("백업 복구 후 발주 이미지 확인을 완료한 다음 보관을 재시도하세요.".into())
     }
     lock_archive_file(&crate::business_state::authorized_business_write_path()?)
@@ -294,18 +294,18 @@ fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,
     }
     Ok(())
 }
-fn activate_stage(conn:&rusqlite::Connection,preview:&crate::preview_store::PreviewStore,
+fn activate_stage(conn:&rusqlite::Connection,preview:&rusqlite::Connection,
     job:&mut serde_json::Value,known_draft:Option<bool>)->Result<bool,String>{
     use serde_json::json;
     let id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
     let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
-    if !preview.owns_folder_image(key,id)?{return Ok(false)}
+    if !PreviewStore::owns_folder_image(preview,key,id)?{return Ok(false)}
     // A receipt key may outlive an operating order removed by DB restore.
     // Only current drafts or current authoritative history permit staging.
     if !confirmed_order_exists(conn,id)?{
         let draft=match known_draft{
             Some(value)=>value,
-            None=>preview.load_source()?.drafts.iter().any(|row|row.id==id),
+            None=>PreviewStore::read_source(preview)?.drafts.iter().any(|row|row.id==id),
         };
         if !draft{return Ok(false)}
     }
@@ -322,12 +322,12 @@ pub(crate) fn stage_received(candidate:&Candidate,order_id:&str)->Result<(),Stri
 }
 fn stage_received_key(fallback_inbox:Option<&str>,key:&str,order_id:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    let _access=archive_access()?;
+    let mut preview=PreviewStore::existing_image_connection()?;
+    let _access=archive_access(&preview)?;
     let conn=crate::notification_center::open_notification_db(true)?;
     if store::find_image_archive_job(&conn,&format!("image-return:{order_id}"))?.is_some(){return Ok(())}
-    let preview=crate::preview_store::PreviewStore::initialize()?;
     let id=format!("image-processing:{order_id}");
-    let intent=preview.pending_image_stage(order_id)?;
+    let intent=PreviewStore::pending_image_stage(&preview,order_id)?;
     let existing=store::find_image_archive_job(&conn,&id)?;
     if let Some(saved)=existing.as_ref().or(intent.as_ref()){
         if saved["imageKey"].as_str()!=Some(key){return Err("발주 이미지 식별자가 일치하지 않습니다.".into())}
@@ -338,8 +338,8 @@ fn stage_received_key(fallback_inbox:Option<&str>,key:&str,order_id:&str)->Resul
         prepare_stage(&conn,inbox,key,order_id,intent.as_ref())?;
     }
     // The retry validates ownership and activates the durable business job.
-    retry_archive_inner(&conn,&id,&serde_json::Value::Null)?;
-    preview.complete_image_stage(order_id,key)
+    retry_archive_inner(&conn,&mut preview,&id,&serde_json::Value::Null,&HashSet::new())?;
+    PreviewStore::complete_image_stage(&preview,order_id,key)
 }
 
 pub(crate) fn archive_confirmed(settings:&serde_json::Value,key:&str,order_id:&str)->Result<(),String>{
@@ -348,19 +348,25 @@ pub(crate) fn archive_confirmed(settings:&serde_json::Value,key:&str,order_id:&s
     stage_received_key(inbox,key,order_id)
 }
 
-fn fully_paid(state:&serde_json::Value,order_id:&str)->bool{
-    let mut ships=state["workflow"]["shipments"].as_array().into_iter().flatten()
-        .filter(|s|s["orderId"].as_str()==Some(order_id)&&s["legacyArchived"]!=true);
-    let Some(first)=ships.next() else{return false};
-    let paid=|s:&serde_json::Value|s["step"].as_i64()==Some(4)||s["transferred"]==true;
-    paid(first)&&ships.all(paid)
+// Each shipment is visited once. An archived row can identify the selected
+// group, but only active shipments count toward the all-paid decision.
+fn paid_orders<'a>(state:&'a serde_json::Value,group:Option<&str>)->HashSet<&'a str>{
+    let mut orders:HashMap<&str,(bool,bool,bool)>=HashMap::new();
+    for shipment in state["workflow"]["shipments"].as_array().into_iter().flatten(){
+        let Some(id)=shipment["orderId"].as_str() else{continue};
+        let (in_group,active,all_paid)=orders.entry(id).or_insert((false,false,true));
+        *in_group|=group.is_none()||shipment["groupId"].as_str()==group;
+        if shipment["legacyArchived"]!=true{
+            *active=true;
+            *all_paid&=shipment["step"].as_i64()==Some(4)||shipment["transferred"]==true;
+        }
+    }
+    orders.into_iter().filter_map(|(id,(in_group,active,all_paid))|
+        (in_group&&active&&all_paid).then_some(id)).collect()
 }
 
 pub(crate) fn paid_order_ids(state:&serde_json::Value,group_id:&str)->Vec<String>{
-    let ids:HashSet<&str>=state["workflow"]["shipments"].as_array().into_iter().flatten()
-        .filter(|s|s["groupId"].as_str()==Some(group_id))
-        .filter_map(|s|s["orderId"].as_str()).filter(|id|fully_paid(state,id)).collect();
-    ids.into_iter().map(str::to_owned).collect()
+    paid_orders(state,Some(group_id)).into_iter().map(str::to_owned).collect()
 }
 
 pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
@@ -378,17 +384,17 @@ pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
             }
         }
     }
+    let mut preview=PreviewStore::existing_image_connection()?;
     let missing:Vec<&str>=ids.iter().map(String::as_str).filter(|id|!candidates.contains(id)).collect();
     if !missing.is_empty(){
         // Read the already-initialized preview DB only; never migrate it
         // as a side effect of a normal payment acknowledgement.
-        let pending=crate::preview_store::PreviewStore::pending_image_stage_ids(&missing)?;
+        let pending=PreviewStore::pending_image_stage_ids(&preview,&missing)?;
         candidates.extend(missing.into_iter().filter(|id|pending.contains(*id)));
     }
     if candidates.is_empty(){return Ok(())}
-    let _access=archive_access()?;
+    let _access=archive_access(&preview)?;
     let conn=crate::notification_center::open_notification_db(true)?;
-    let preview=crate::preview_store::PreviewStore::initialize()?;
     let ids:Vec<&str>=candidates.into_iter().collect();
     // Re-read the current committed payment state after acknowledgement,
     // rather than move files using a stale UI/workflow result.
@@ -398,18 +404,19 @@ pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
         tx.commit().map_err(|e|e.to_string())?;
         state
     };
+    let paid=paid_orders(&state,None);
     let mut errors=Vec::new();
-    for order_id in ids.into_iter().filter(|id|fully_paid(&state,id)){
+    for order_id in ids.into_iter().filter(|id|paid.contains(id)){
         let stage_id=format!("image-processing:{order_id}");
         let final_id=format!("image-archive:{order_id}");
         if store::find_image_archive_job(&conn,&final_id)?.is_some(){
-            if let Err(error)=retry_archive_inner(&conn,&final_id,&state){errors.push(error);}
+            if let Err(error)=retry_archive_inner(&conn,&mut preview,&final_id,&state,&paid){errors.push(error);}
             continue;
         }
         let stage=match store::find_image_archive_job(&conn,&stage_id)?{
             Some(stage)=>stage,
             None=>{
-                let Some(intent)=preview.pending_image_stage(order_id)? else{continue};
+                let Some(intent)=PreviewStore::pending_image_stage(&preview,order_id)? else{continue};
                 let key=intent["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
                 let inbox=intent["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?;
                 prepare_stage(&conn,inbox,key,order_id,Some(&intent))?;
@@ -417,7 +424,7 @@ pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
             }
         };
         create_library_job(&conn,&state,order_id,&stage)?;
-        if let Err(error)=retry_archive_inner(&conn,&final_id,&state){errors.push(error);}
+        if let Err(error)=retry_archive_inner(&conn,&mut preview,&final_id,&state,&paid){errors.push(error);}
     }
     if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
 }
@@ -454,23 +461,24 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
         let result=(||->Result<(),String>{
             use bando_data_access::notification_store as store;
             let Ok(path)=crate::business_state::authorized_business_write_path() else{return Ok(())};
+            let preview=PreviewStore::existing_image_connection()?;
             #[cfg(windows)]
-            if crate::preview_store::PreviewStore::folder_review_pending()?{return Ok(())}
+            if crate::preview_store::folder_review_pending(&preview)?{return Ok(())}
             let _access=lock_archive_file(&path)?;
             let conn=crate::notification_center::open_notification_db(true)?;
-            let preview=crate::preview_store::PreviewStore::initialize()?;
-            let drafts=preview.load_source()?.drafts;
+            let source=PreviewStore::read_source(&preview)?;
+            let drafts:HashSet<&str>=source.drafts.iter().map(|row|row.id.as_str()).collect();
             // Recreate missing business intents from the committed local
             // receipt, never from an inbox scan or a guessed current path.
-            for intent in preview.pending_image_stages()?{
+            for intent in PreviewStore::pending_image_stages(&preview)?{
                 let id=intent["orderId"].as_str().ok_or("발주서 ID 누락")?;
                 let key=intent["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
                 let inbox=intent["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?;
-                if preview.pending_image_return(key,id)?&&!drafts.iter().any(|row|row.id==id)
+                if PreviewStore::pending_image_return(&preview,key,id)?&&!drafts.contains(id)
                     &&!confirmed_order_exists(&conn,id)?{
                     create_return_job(&conn,id,key,inbox)?;
-                }else if preview.owns_folder_image(key,id)? &&
-                    (drafts.iter().any(|row|row.id==id)||confirmed_order_exists(&conn,id)?){
+                }else if PreviewStore::owns_folder_image(&preview,key,id)? &&
+                    (drafts.contains(id)||confirmed_order_exists(&conn,id)?){
                     prepare_stage(&conn,inbox,key,id,Some(&intent))?;
                 }
             }
@@ -480,15 +488,15 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
             for mut job in jobs{
                 let id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
                 let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
-                if preview.pending_image_return(key,id)?&&!drafts.iter().any(|row|row.id==id)
+                if PreviewStore::pending_image_return(&preview,key,id)?&&!drafts.contains(id)
                     &&!confirmed_order_exists(&conn,id)?{
                     let inbox=job["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?;
                     create_return_job(&conn,id,key,inbox)?;
                     continue;
                 }
-                let known_draft=drafts.iter().any(|row|row.id==id);
+                let known_draft=drafts.contains(id);
                 if activate_stage(&conn,&preview,&mut job,Some(known_draft))?{
-                    preview.complete_image_stage(job["orderId"].as_str().ok_or("발주서 ID 누락")?,
+                    PreviewStore::complete_image_stage(&preview,job["orderId"].as_str().ok_or("발주서 ID 누락")?,
                         job["imageKey"].as_str().ok_or("이미지 식별자 누락")?)?;
                     accepted.push(job);
                 }
@@ -501,9 +509,10 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
                 tx.commit().map_err(|e|e.to_string())?;
                 state
             };
+            let paid=paid_orders(&state,None);
             for job in accepted{
                 let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
-                if fully_paid(&state,order_id){
+                if paid.contains(order_id){
                     create_library_job(&conn,&state,order_id,&job)?;
                 }
             }
@@ -522,11 +531,11 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
 // source is safely back in the intake directory.
 pub(crate) fn return_deleted(order_id:&str,key:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    let _access=archive_access()?;
+    let mut preview=PreviewStore::existing_image_connection()?;
+    let _access=archive_access(&preview)?;
     let conn=crate::notification_center::open_notification_db(true)?;
     let stage=store::find_image_archive_job(&conn,&format!("image-processing:{order_id}"))?;
-    let preview=crate::preview_store::PreviewStore::initialize()?;
-    let intent=preview.pending_image_stage(order_id)?;
+    let intent=PreviewStore::pending_image_stage(&preview,order_id)?;
     let inbox=if let Some(inbox)=stage.as_ref().filter(|v|v["imageKey"].as_str()==Some(key))
         .or(intent.as_ref().filter(|v|v["imageKey"].as_str()==Some(key))).and_then(|v|v["inbox"].as_str()){
         inbox.to_owned()
@@ -537,7 +546,7 @@ pub(crate) fn return_deleted(order_id:&str,key:&str)->Result<(),String>{
             .unwrap_or("").to_owned()
     };
     create_return_job(&conn,order_id,key,&inbox)?;
-    retry_archive_inner(&conn,&format!("image-return:{order_id}"),&serde_json::Value::Null)
+    retry_archive_inner(&conn,&mut preview,&format!("image-return:{order_id}"),&serde_json::Value::Null,&HashSet::new())
 }
 
 fn create_return_job(conn:&rusqlite::Connection,order_id:&str,key:&str,inbox:&str)->Result<(),String>{
@@ -558,20 +567,19 @@ fn confirmed_order_exists(conn:&rusqlite::Connection,id:&str)->Result<bool,Strin
         .map_err(|_|"확정 주문 이력 확인 실패".into())
 }
 
-fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(),String>{
+fn return_image(conn:&rusqlite::Connection,preview:&mut rusqlite::Connection,job:&mut serde_json::Value)->Result<(),String>{
     use bando_data_access::notification_store as store;
     use serde_json::json;
     let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?.to_owned();
     let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?.to_owned();
-    let preview=crate::preview_store::PreviewStore::initialize()?;
-    if preview.load_source()?.drafts.iter().any(|row|row.id==order_id){
+    if PreviewStore::read_source(preview)?.drafts.iter().any(|row|row.id==order_id){
         return Err("발주서가 아직 접수 목록에 있습니다.".into())
     }
     if confirmed_order_exists(conn,&order_id)?{return Err("이미 확정된 발주서의 이미지는 반환하지 않습니다.".into())}
     // A restored pending return may refer to a file already returned and
     // accepted by a different order. Never move that file again.
-    if preview.folder_image_returned(&key,&order_id)?{return Ok(())}
-    if !preview.owns_folder_image(&key,&order_id)?{
+    if PreviewStore::folder_image_returned(preview,&key,&order_id)?{return Ok(())}
+    if !PreviewStore::owns_folder_image(preview,&key,&order_id)?{
         return Err("현재 이미지 접수 소유권을 확인하지 못했습니다. 기존 파일을 유지했습니다.".into())
     }
     let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
@@ -627,22 +635,24 @@ fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(
             archive_job_at(&inbox,job,|progress|store::update_image_archive(conn,progress))?;
         }
     }
-    crate::preview_store::PreviewStore::release_returned_image(&key,&order_id)
+    PreviewStore::release_returned_image(preview,&key,&order_id)
 }
 
 /// The operation never mutates a confirmed order, and only changes the
 /// original notification record and its explicitly discarded image receipt.
 pub(crate) fn retry_archive(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
-    let _access=archive_access()?;
-    retry_archive_inner(conn,id,state)
+    let mut preview=PreviewStore::existing_image_connection()?;
+    let _access=archive_access(&preview)?;
+    let paid=paid_orders(state,None);
+    retry_archive_inner(conn,&mut preview,id,state,&paid)
 }
-fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
+fn retry_archive_inner(conn:&rusqlite::Connection,preview:&mut rusqlite::Connection,id:&str,
+    state:&serde_json::Value,paid:&HashSet<&str>)->Result<(),String>{
     use bando_data_access::notification_store as store;
     use serde_json::json;
     let mut job=store::image_archive_job(conn,id)?;
     if job["phase"]=="processing"{
-        let preview=crate::preview_store::PreviewStore::initialize()?;
-        if !activate_stage(conn,&preview,&mut job,None)?{
+        if !activate_stage(conn,preview,&mut job,None)?{
             return Err("저장된 발주 이미지 접수 식별자를 확인하지 못했습니다.".into())
         }
     }
@@ -651,7 +661,7 @@ fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Val
     let processing=job["phase"]=="processing";
     let returning=job["phase"]=="return";
     let result=(||{
-        if returning{return return_image(conn,&mut job)}
+        if returning{return return_image(conn,preview,&mut job)}
         if processing{
             let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
             if store::find_image_archive_job(conn,&format!("image-return:{order_id}"))?.is_some(){
@@ -661,10 +671,10 @@ fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Val
             return archive_job_at(&inbox,&mut job,|progress|store::update_image_archive(conn,progress));
         }
         let order_id=job["orderId"].as_str().ok_or("발주 이미지 주문 ID 확인 실패")?.to_owned();
-        if !fully_paid(state,&order_id){return Err("해당 발주서의 모든 배송 건이 입금완료된 후 보관할 수 있습니다.".into())}
+        if !paid.contains(order_id.as_str()){return Err("해당 발주서의 모든 배송 건이 입금완료된 후 보관할 수 있습니다.".into())}
         if job["phase"]=="library"&&job["identityPath"].is_null(){
             let stage_id=format!("image-processing:{order_id}");
-            retry_archive_inner(conn,&stage_id,state)?;
+            retry_archive_inner(conn,preview,&stage_id,state,paid)?;
             let stage=store::image_archive_job(conn,&stage_id)?;
             if stage["imageKey"]!=job["imageKey"]||stage["sourcePath"].is_null()||stage["destination"].is_null(){
                 return Err("처리 중 이미지의 보관 위치를 확인하지 못했습니다.".into())
@@ -1143,12 +1153,25 @@ mod folder_image_inbox_tests{
         assert_eq!(fs::read(&staged).unwrap(),b"synthetic");
         assert_eq!(fs::read(inbox.join("unrelated.png")).unwrap(),b"unrelated");
         let mut state=json!({"workflow":{"shipments":[{"orderId":"a","groupId":"g","step":4},{"orderId":"a","groupId":"g","step":3}]}});
-        assert!(!fully_paid(&state,"a"));
+        assert!(!paid_orders(&state,None).contains("a"));
         assert!(paid_order_ids(&state,"g").is_empty());
         state["workflow"]["shipments"][1]["step"]=json!(4);
-        assert!(fully_paid(&state,"a"));
+        assert!(paid_orders(&state,None).contains("a"));
         assert_eq!(paid_order_ids(&state,"g"),vec!["a".to_owned()]);
         assert!(paid_order_ids(&state,"unrelated").is_empty());
+        // Split across groups: one unpaid active shipment blocks the order.
+        // Archived rows never count as paid shipments but can identify a group.
+        let state=json!({"workflow":{"shipments":[
+            {"orderId":"a","groupId":"g","step":4},
+            {"orderId":"a","groupId":"other","step":3},
+            {"orderId":"b","groupId":"g","legacyArchived":true,"step":1},
+            {"orderId":"b","groupId":"other","transferred":true},
+            {"orderId":"c","groupId":"g","legacyArchived":true,"step":4},
+            {"orderId":"d","groupId":"g","step":4},
+            {"orderId":"d","groupId":"other","legacyArchived":true,"step":1}
+        ]}});
+        assert_eq!(paid_orders(&state,Some("g")),HashSet::from(["b","d"]));
+        assert_eq!(paid_orders(&state,None),HashSet::from(["b","d"]));
         let mut job=json!({"phase":"library","inbox":inbox,"imageKey":key,
             "identityPath":stage["sourcePath"],"sourcePath":stage["destination"],
             "client":"거래처","day":"2026-11-30"});

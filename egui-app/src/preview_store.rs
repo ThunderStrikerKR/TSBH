@@ -313,7 +313,7 @@ fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File
 }
 
 #[cfg(any(windows,test))]
-fn folder_review_pending(conn:&Connection)->Result<bool,String>{
+pub(crate) fn folder_review_pending(conn:&Connection)->Result<bool,String>{
     let value:Option<String>=conn.query_row(
         "SELECT value FROM preview_meta WHERE key=?1",[FOLDER_REVIEW_KEY],|r|r.get(0))
         .optional().map_err(|_|"복구 후 이미지 확인 상태 조회 실패")?;
@@ -632,7 +632,7 @@ impl PreviewStore {
         Self::read_source(&conn)
     }
 
-    fn read_source(conn:&Connection)->Result<WorkingSource,String>{
+    pub(crate) fn read_source(conn:&Connection)->Result<WorkingSource,String>{
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -712,63 +712,62 @@ impl PreviewStore {
         Ok(result)
     }
 
+    // An image worker uses the initialized, signature-checked existing DB.
+    // No CREATE, schema migration, or WAL mode rewrite; do not hold a
+    // transaction across file I/O. Keep the existing private-file checks.
+    pub(crate) fn existing_image_connection()->Result<Connection,String>{
+        let (conn,_)=Self::existing_backup_source()?;
+        conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
+        Ok(conn)
+    }
+
     /// This receipt is independent of the inbox file and survives draft removal.
     #[cfg(any(windows,test))]
-    pub(crate) fn folder_image_accepted(&self,key:&str)->Result<bool,String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn folder_image_accepted(conn:&Connection,key:&str)->Result<bool,String>{
         conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1)",[key],|row|row.get(0))
             .map_err(|e|e.to_string())
     }
 
-    pub(crate) fn owns_folder_image(&self,key:&str,id:&str)->Result<bool,String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn owns_folder_image(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
         conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2)",
             params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
-    pub(crate) fn folder_image_returned(&self,key:&str,id:&str)->Result<bool,String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn folder_image_returned(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
         conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
             params![image_returned_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
-    pub(crate) fn pending_image_stage_ids(ids:&[&str])->Result<HashSet<String>,String>{
-        let (conn,_)=Self::existing_backup_source()?;
-        pending_image_stage_ids(&conn,ids)
+    pub(crate) fn pending_image_stage_ids(conn:&Connection,ids:&[&str])->Result<HashSet<String>,String>{
+        pending_image_stage_ids(conn,ids)
     }
 
-    pub(crate) fn pending_image_stages(&self)->Result<Vec<Value>,String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn pending_image_stages(conn:&Connection)->Result<Vec<Value>,String>{
         let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key LIKE 'image-stage:%'")
             .map_err(|e|e.to_string())?;
         let rows=stmt.query_map([],|row|row.get::<_,String>(0)).map_err(|e|e.to_string())?;
         rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
     }
 
-    pub(crate) fn pending_image_stage(&self,id:&str)->Result<Option<Value>,String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn pending_image_stage(conn:&Connection,id:&str)->Result<Option<Value>,String>{
         let raw:Option<String>=conn.query_row("SELECT value FROM preview_meta WHERE key=?1",
             [image_stage_key(id)],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         raw.map(|s|serde_json::from_str(&s).map_err(|e|e.to_string())).transpose()
     }
 
-    pub(crate) fn complete_image_stage(&self,id:&str,key:&str)->Result<(),String>{
-        let conn=self.open_connection()?;
+    pub(crate) fn complete_image_stage(conn:&Connection,id:&str,key:&str)->Result<(),String>{
         conn.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
             params![image_stage_key(id),key]).map_err(|e|e.to_string())?;
         Ok(())
     }
 
-    pub(crate) fn pending_image_return(&self,key:&str,id:&str)->Result<bool,String>{
-        let conn=self.open_connection()?;
-        pending_image_return(&conn,key,id)
+    pub(crate) fn pending_image_return(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        pending_image_return(conn,key,id)
     }
 
     // Explicitly discarded, unconfirmed image orders may be accepted again.
     // Release only the deleted order's own receipt, after the file is back.
-    pub(crate) fn release_returned_image(key:&str,id:&str)->Result<(),String>{
-        let store=Self::initialize()?;
-        let mut conn=store.open_connection()?;
+    pub(crate) fn release_returned_image(conn:&mut Connection,key:&str,id:&str)->Result<(),String>{
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e|e.to_string())?;
         if Self::read_source(&tx)?.drafts.iter().any(|row|row.id==id){
@@ -2237,19 +2236,20 @@ mod reception_edit_audit_tests {
         // No operational DB or filesystem archive access is needed for
         // this source transaction, including a nonexistent inbox.
         assert_eq!(store.save_source_with_images(&source,None,&images).unwrap(),1);
-        let intent=store.pending_image_stage("order-1").unwrap().unwrap();
+        let mut image_conn=store.open_connection().unwrap();
+        let intent=PreviewStore::pending_image_stage(&image_conn,"order-1").unwrap().unwrap();
         assert_eq!(intent["inbox"],inbox.to_string_lossy().as_ref());
         assert_eq!(intent["sourcePath"],inbox.join("synthetic.png").to_string_lossy().as_ref());
         assert_eq!(intent["imageKey"],"a".repeat(64));
-        assert_eq!(store.pending_image_stages().unwrap(),vec![intent.clone()]);
+        assert_eq!(PreviewStore::pending_image_stages(&image_conn).unwrap(),vec![intent.clone()]);
         let conn=store.open_connection().unwrap();
         assert_eq!(pending_image_stage_ids(&conn,&["order-1","text-only"]).unwrap(),
             HashSet::from(["order-1".to_owned()]));
         assert!(pending_image_stage_ids(&conn,&["text-only"]).unwrap().is_empty());
         drop(conn);
         assert!(store.save_source_with_images(&source,None,&images).is_err());
-        assert_eq!(store.pending_image_stage("order-1").unwrap(),Some(intent));
-        assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
+        assert_eq!(PreviewStore::pending_image_stage(&image_conn,"order-1").unwrap(),Some(intent));
+        assert!(PreviewStore::folder_image_accepted(&image_conn,&"a".repeat(64)).unwrap());
         let mut duplicate=source.clone();
         duplicate.revision=1;
         duplicate.active_id=Some("another-order".into());
@@ -2268,20 +2268,20 @@ mod reception_edit_audit_tests {
         drop(conn);
         let deleted=WorkingSource{raw:"".into(),order_type:"AGENCY".into(),revision:1,
             active_id:None,drafts:vec![]};
-        assert!(!store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
+        assert!(!PreviewStore::pending_image_return(&image_conn,&"a".repeat(64),"order-1").unwrap());
         let mut stale=deleted.clone();stale.revision=0;
         assert!(store.save_deleted_source(&stale,"order-1").is_err());
-        assert!(!store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
+        assert!(!PreviewStore::pending_image_return(&image_conn,&"a".repeat(64),"order-1").unwrap());
         assert_eq!(store.save_deleted_source(&deleted,"order-1").unwrap(),2);
         let conn=store.open_connection().unwrap();
-        assert!(store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
-        assert!(!store.pending_image_return(&"b".repeat(64),"order-1").unwrap());
-        assert!(store.pending_image_stage("order-1").unwrap().is_some());
-        store.complete_image_stage("order-1",&"b".repeat(64)).unwrap();
-        assert!(store.pending_image_stage("order-1").unwrap().is_some());
-        store.complete_image_stage("order-1",&"a".repeat(64)).unwrap();
-        assert!(store.pending_image_stage("order-1").unwrap().is_none());
-        assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
+        assert!(PreviewStore::pending_image_return(&image_conn,&"a".repeat(64),"order-1").unwrap());
+        assert!(!PreviewStore::pending_image_return(&image_conn,&"b".repeat(64),"order-1").unwrap());
+        assert!(PreviewStore::pending_image_stage(&image_conn,"order-1").unwrap().is_some());
+        PreviewStore::complete_image_stage(&image_conn,"order-1",&"b".repeat(64)).unwrap();
+        assert!(PreviewStore::pending_image_stage(&image_conn,"order-1").unwrap().is_some());
+        PreviewStore::complete_image_stage(&image_conn,"order-1",&"a".repeat(64)).unwrap();
+        assert!(PreviewStore::pending_image_stage(&image_conn,"order-1").unwrap().is_none());
+        assert!(PreviewStore::folder_image_accepted(&image_conn,&"a".repeat(64)).unwrap());
         let preserved:i64=conn.query_row(
             "SELECT count(*) FROM reception_edit_audit WHERE order_id='order-1'",
             [],|row|row.get(0)
@@ -2295,6 +2295,13 @@ mod reception_edit_audit_tests {
         assert_eq!(context["afterClassification"]["assignments"]["0:3"]["field"],"product");
         assert_eq!(context["clientId"],"c1");
         drop(conn);
+        // Reuse the same handle for the return transaction; the previous
+        // receipt and audit checks must remain visible across source saves.
+        PreviewStore::release_returned_image(&mut image_conn,&"a".repeat(64),"order-1").unwrap();
+        assert!(PreviewStore::folder_image_returned(&image_conn,&"a".repeat(64),"order-1").unwrap());
+        assert!(!PreviewStore::owns_folder_image(&image_conn,&"a".repeat(64),"order-1").unwrap());
+        assert!(!PreviewStore::folder_image_accepted(&image_conn,&"a".repeat(64)).unwrap());
+        drop(image_conn);
         let _=std::fs::remove_file(&path);
     }
 }
