@@ -115,7 +115,10 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
         .filter(|value|!value.is_empty()).collect();
     if parts.len()<2 {return false;}
     let normalized=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized(&parts.join(" "))!=normalized(address){return false;}
+    let complete=normalized(address);
+    if parts.iter().all(|part|complete.starts_with(&normalized(part)))&&
+        parts.iter().any(|part|normalized(part)==complete){return true;}
+    if normalized(&parts.join(" "))!=complete{return false;}
     if parts.iter().filter(|value|valid_address(value)).count()>1{return false;}
 
     // Two different administrative starts or two districts are not one

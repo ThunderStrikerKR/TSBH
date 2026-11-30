@@ -915,6 +915,23 @@ fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity])
     // complete quantity-ending alternatives regardless of field words.
     // Whether a split is justified is decided after discovery.
     if quantities.len()<2||text.contains('|'){return None;}
+    let mut separated=Vec::new();
+    let mut segment_start=0;
+    for segment_end in text.char_indices().filter(|(_,c)|matches!(c,'/'|';'|'；'))
+        .map(|(at,_)|at).chain(std::iter::once(text.len())){
+        if let Some((begin,end))=trim_span(text,segment_start,segment_end){
+            let qs=quantities.iter().filter(|q|begin<=q.start&&q.end<=end).collect::<Vec<_>>();
+            if qs.len()!=1||qs[0].start<=begin||
+                !matches!(text[qs[0].end..end].trim(),""|"구성"){separated.clear();break;}
+            let q=qs[0];
+            separated.push((record_slice(line,begin,end),vec![quantity::Quantity{
+                value:q.value,start:q.start-begin,end:q.end-begin}]));
+        }else{separated.clear();break;}
+        if segment_end<text.len(){
+            segment_start=segment_end+text[segment_end..].chars().next().unwrap().len_utf8();
+        }
+    }
+    if separated.len()>1&&separated.len()==quantities.len(){return Some(separated);}
     if !text[quantities.last()?.end..].trim().is_empty(){return None;}
     let mut records=Vec::with_capacity(quantities.len());
     let mut start=0;
@@ -943,6 +960,9 @@ struct SelectedRecord<'d,'a>{
     // The whole row is only a source carrier in this case. Its
     // competing interpretations must not produce confirmed fields.
     unresolved:bool,
+    // Explicitly delimited item clauses can carry an unregistered model
+    // for review without withholding independently supported siblings.
+    product_clause:bool,
 }
 type RecordCandidate<'a>=(RecordSlice<'a>,Vec<quantity::Quantity>,SourceZone);
 fn insert_record<'a>(records:&mut Vec<RecordCandidate<'a>>,seen:&mut HashMap<(usize,usize,SourceZone),usize>,
@@ -1008,6 +1028,12 @@ fn address_text_candidate(line:&str,start:usize,phone:&Regex)->Option<TextCandid
     let spans:Vec<_>=phone.find_iter(original).map(|m|(m.start(),m.end())).collect();
     for (from,to) in spans.into_iter().rev(){
         masked.replace_range(from..to,&" ".repeat(to-from));
+    }
+    let end=masked.trim_end().len();
+    if let Some(q)=quantity::extract(&masked[..end]).into_iter().find(|q|
+        q.end==end&&masked[..q.start].chars().next_back().is_some_and(char::is_whitespace)&&
+        address_format(masked[..q.start].trim())!="UNKNOWN"){
+        masked.truncate(q.start);
     }
     let value=masked.trim();
     if value.is_empty(){return None;}
@@ -1250,13 +1276,26 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         ||r.product_slices.values().any(|s|
                             !search.probes.contains_key(s.text)||!search.probes.contains_key(s.matching)))
             };
+            let explicit_product_partition=|partition:&RecordPartition|{
+                partition.rows.len()>1&&partition.rows.iter().any(|&i|supported(&self.rows[i]))&&
+                    partition.rows.iter().all(|&i|{
+                        let row=&self.rows[i];
+                        row.explicit_zone.is_none()&&!row.ignored&&row.note.is_none()&&!row.dispatch&&
+                            row.raw_address.is_none()&&row.contacts.is_empty()&&row.quantities.len()==1
+                    })&&partition.rows.windows(2).all(|pair|{
+                        let (a,b)=(span(pair[0]),span(pair[1]));
+                        a.end<=b.start&&search.source.and_then(|raw|raw.get(a.end..b.start))
+                            .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
+                    })
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
                     let evidence=partition.rows.windows(2).filter_map(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
-                            supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]]))
+                            (explicit_product_partition(partition)||
+                                supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]])))
                             .then_some((a,b))
                     }).collect::<BTreeSet<_>>();
                     alternatives.push((partition,evidence));
@@ -1287,7 +1326,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                 }
             }
             if ambiguous{
-                selected.push(SelectedRecord{row:whole,zone:SourceZone::Unspecified,unresolved:true});
+                selected.push(SelectedRecord{row:whole,zone:SourceZone::Unspecified,unresolved:true,product_clause:false});
                 // Rejected alternatives must not change the active zone.
                 // If a competing heading could change it, subsequent
                 // unlabelled rows cannot inherit a confirmed zone.
@@ -1310,7 +1349,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     else if row.common_hint{SourceZone::Common}
                     else{SourceZone::Unspecified}
                 });
-                selected.push(SelectedRecord{row,zone,unresolved});
+                selected.push(SelectedRecord{row,zone,unresolved,product_clause:explicit_product_partition(best)});
             }
         }
         selected
@@ -2648,7 +2687,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 boundaries.push((contact.kind,contact.span));
             }
         }
-        let field_selection=if row.explicit_zone==Some(SourceZone::Common){
+        let field_selection=if row.explicit_zone==Some(SourceZone::Common)||selection.product_clause{
                 evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries,&row.quantities,Some(row))
             }else if document.incomplete&&explicit_name.is_some(){
                 // Protect the explicit name and independently collected
@@ -2666,6 +2705,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             debug_assert!(document.contains_span("address",span));
             add_match(&mut events,line,candidate.span.0,candidate.span.1,"address",
                 candidate.value.clone(),"배송주소 원문 구간");
+            for q in &row.quantities{
+                if q.start>=candidate.span.1&&line.text[candidate.span.1..q.start].trim().is_empty()&&
+                    line.text[q.end..].trim().is_empty(){
+                    add_match(&mut deferred,line,q.start,q.end,"quantity",q.value.to_string(),
+                        "주소 뒤 수량 후보; 확인 필요");
+                }
+            }
         }
 
         // A common-product label owns the field, not a recipient name.
@@ -2736,14 +2782,26 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             && decision.pointer("/match/kind").and_then(Value::as_str)==Some("UNKNOWN") {
             continue;
         }
-        if !search.signal(trimmed,&decision){continue;}
+        if !search.signal(trimmed,&decision)&&!selection.product_clause{continue;}
         if trimmed.contains("발주일")||trimmed.contains("발송일"){continue;}
         let skip_until=slice.matching;
         let matched=search.decision(skip_until);
         let mut quantity_values=if trimmed.contains('|'){
             let model_end=matched.pointer("/evidence/end").and_then(Value::as_u64).unwrap_or(0) as usize;
-            slice.table_quantities.iter().find(|q|q.pipe>=model_end)
-                .map_or_else(Vec::new,|q|vec![q.quantity.clone()])
+            // Header-defined columns are independent evidence. In a
+            // headerless table retain all competing numeric cells.
+            let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
+            let header_quantity=geometry.lines[..line.number].iter().rev()
+                .filter(|l|l.text.contains('|')).find_map(|l|{
+                    let cells=l.text.split('|').map(str::trim).collect::<Vec<_>>();
+                    (cells.len()==bars.len()+1&&cells.iter().any(|c|
+                        matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
+                        .then(||cells.iter().position(|&c|c=="수량")).flatten()
+                });
+            slice.table_quantities.iter().filter(|q|q.pipe>=model_end&&
+                header_quantity.is_none_or(|column|column.checked_sub(1)
+                    .and_then(|at|bars.get(at)).copied()==Some(q.pipe)))
+                .map(|q|q.quantity.clone()).collect()
         }else{slice.quantities.clone()};
         // parser.ts:537-552: a compound sale-unit phrase containing
         // "2개" is part of the option name, not an order quantity.
@@ -2760,6 +2818,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                     quantity_values.clear();
                 }
             }
+        }
+        // A quantity followed by a configuration expression is not
+        // independent proof of how many sale units were ordered.
+        if quantity_values.len()==1&&skip_until.get(quantity_values[0].end..)
+            .is_some_and(|tail|tail.trim()=="구성"){
+            let q=&quantity_values[0];
+            add_match(&mut deferred,line,slice.offset+q.start,slice.offset+q.end,
+                "quantity",q.value.to_string(),"상품 구성과 주문 수량 상충; 확인 필요");
+            quantity_values.clear();
         }
         let offset=slice.offset;
         let term_span = matched.get("evidence").and_then(Value::as_object)
@@ -3252,7 +3319,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if previous.is_empty() {
             recipients[row_index][kind] = json!(v);
         } else if kind=="address" && !previous.contains(&v) {
-            recipients[row_index]["address"] = json!(format!("{previous} {v}"));
+            recipients[row_index]["address"] = if v.contains(&previous){json!(v)}
+                else{json!(format!("{previous} {v}"))};
         } else if kind=="note" && !previous.lines().any(|line|line==v.as_str()) && previous!=v {
             // Multiple independent delivery instructions share the existing
             // note field. Preserve order and avoid duplicate exact lines.
@@ -3838,7 +3906,14 @@ mod tests {
         assert_eq!(items[1]["quantity"],3);
         let ambiguous="709 2개 구성 / GT-1 3개";
         let mut other=ProductSearch::new(&state,"");
-        assert_eq!(collect_document(&SourceGeometry::new(ambiguous),&phone_regex(),&recipient_label(),&mut other).selected_rows(&other).len(),1);
+        assert_eq!(collect_document(&SourceGeometry::new(ambiguous),&phone_regex(),&recipient_label(),&mut other).selected_rows(&other).len(),2);
+        let result=analyze(ambiguous,&state,None).unwrap();
+        let items=result["recipients"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),2);
+        assert_eq!(items[0]["productId"],"p709");
+        assert!(items[0]["quantity"].is_null());
+        assert_eq!(items[1]["productId"],"pgt");
+        assert_eq!(items[1]["quantity"],3);
     }
     #[test]
     fn sender_candidates_survive_discovery_without_leaking_into_recipient_projection(){
@@ -3957,11 +4032,16 @@ mod tests {
         let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
         let shared=features::DocumentFeatures::build(&geometry,&doc);
         let rows=doc.evaluate_rows(&search,shared.as_ref());
-        assert_eq!(rows.len(),1);
-        assert!(rows[0].unresolved);
+        assert_eq!(rows.len(),3);
         let out=analyze(raw,&state,None).unwrap();
-        assert!(out["recipients"][0]["items"].as_array().unwrap().is_empty());
-        assert!(out["candidates"].as_array().unwrap().iter().any(|c|c["kind"]=="product"&&c["recipientId"].is_null()));
+        let items=out["recipients"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),3);
+        assert_eq!(items[0]["productId"],"p709");
+        assert_eq!(items[0]["quantity"],1);
+        assert_eq!(items[1]["productId"],"pgt");
+        assert_eq!(items[1]["quantity"],2);
+        assert!(items[2]["productId"].is_null());
+        assert_eq!(items[2]["quantity"],3);
     }
     #[test]
     fn candidate_discovery_does_not_inherit_rejected_zone_labels(){
@@ -4156,7 +4236,7 @@ mod tests {
         let raw="709 2개 구성 / GT-1 3개";
         let mut search=ProductSearch::new(&state,"");
         let document=collect_document(&SourceGeometry::new(raw),&phone_regex(),&recipient_label(),&mut search);
-        assert_eq!(document.selected_rows(&search).len(),1);
+        assert_eq!(document.selected_rows(&search).len(),2);
         for term in ["709 2개","GT-1 3개"]{
             let start=raw.find(term).unwrap();
             assert!(document.contains_span("record_boundary",DocumentSpan{start,end:start+term.len()}));
@@ -4656,8 +4736,11 @@ mod tests {
         // span when an address legitimately contains a stand-like number.
         let raw="김가상\n서울특별시 마포구 월드컵로 20 한개";
         let output=execute("analyze_order",json!({"raw":raw,"state":state()})).unwrap();
-        assert!(output["candidates"].as_array().unwrap().iter().all(|c|
-            c["kind"]!="quantity"),"Quantity spans already owned by an address must be excluded: {output}");
+        assert_eq!(output["recipients"][0]["address"],"서울특별시 마포구 월드컵로 20");
+        let q=output["candidates"].as_array().unwrap().iter().find(|c|
+            c["kind"]=="quantity"&&c["text"]=="한개").expect("preserve independent candidate");
+        assert!(q["recipientId"].is_null());
+        assert!(output["unassigned"].as_array().unwrap().contains(&q["id"]));
     }
     #[test]
     fn nearby_contacts_follow_their_recipient_block_across_blank_lines(){
@@ -4929,7 +5012,8 @@ mod tests {
         let candidates=result["candidates"].as_array().unwrap();
         let unassigned=result["unassigned"].as_array().unwrap();
         let park_rows=rows.iter().filter(|r|r["name"]=="박가상").collect::<Vec<_>>();
-        assert!(park_rows.len()<=1);
+        assert_eq!(park_rows.len(),1);
+        assert_eq!(kim["note"],"");
         // Keep the explicit incomplete name visible, either as an
         // incomplete row or as an unresolved source candidate.
         assert!(!park_rows.is_empty()||candidates.iter().any(|c|
@@ -4954,8 +5038,9 @@ mod tests {
             assert_eq!(kim["phone"],"010-3456-7890");
         }
         for memo in ["문 앞","도착 전 연락","부재 시 경비실","평일 배송"]{
-            assert!(candidates.iter().any(|c|c["text"].as_str().is_some_and(|t|t.contains(memo))),
-                "preserve source note");
+            assert!(candidates.iter().any(|c|c["kind"]=="note"&&
+                c["text"].as_str().is_some_and(|t|t.contains(memo))&&c["recipientId"].is_null()
+                &&unassigned.contains(&c["id"])), "preserve unassigned source note");
         }
     }
     #[test]

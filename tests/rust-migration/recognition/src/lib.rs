@@ -489,6 +489,10 @@ mod regressions {
         let result=recognition::execute("match_products",json!({
             "text":"709 1개","state":catalog
         })).unwrap();
+        assert_eq!(result["productId"],"mall");
+        let result=recognition::execute("match_products",json!({
+            "text":"반도스탠드 709 1개","state":catalog
+        })).unwrap();
         assert_eq!(result["productId"],"factory");
     }
 

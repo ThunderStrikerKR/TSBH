@@ -122,6 +122,15 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         parts.extend(notices);
         lines.push(parts.join("\n"));
     }
+    if list(order,"recipients").is_empty()&&!s(order,"raw").trim().is_empty()&&
+        s(order,"analysisRaw")==s(order,"raw")&&issues.iter().any(|issue|
+            s(issue,"kind")=="RECIPIENT"&&s(issue,"severity")=="ACTION"){
+        lines.push(render(settings,"requestRecipient",&json!({
+            "번호":(lines.len()+1).to_string(),"수취인":"발주서",
+            "확인항목":"수취인 및 주문 정보"
+        }))?);
+        requires_response=true;
+    }
     let phase=if step>=2&&!requires_response{"payment"}else{"request"};
     let request_text=if lines.is_empty(){String::new()}
         else if requires_response{format!("{}\n\n{}",lines.join("\n\n"),

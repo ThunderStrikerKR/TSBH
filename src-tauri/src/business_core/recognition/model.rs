@@ -286,10 +286,12 @@ fn filter_business_candidates<'a>(
 ) -> Vec<Entry<'a>> {
     if !branded.is_empty() {
         entries.retain(|e|branded.iter().any(|p|str_field(p,"id")==str_field(e.p,"id")));
-    } else if entries.iter().any(|e|str_field(e.p,"catalog")!="BANDOMALL")
-        && Regex::new(r"(?i)^(?:BD\s*)?\d{3}[A-Za-z-]*(?:\s|$)")
-            .expect("factory catalog code").is_match(text) {
-        entries.retain(|e|str_field(e.p,"catalog")!="BANDOMALL");
+    } else if entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")&&
+        entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL"){
+        let catalog=if brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]){
+            "BANDOSTAND"
+        }else{"BANDOMALL"};
+        entries.retain(|e|str_field(e.p,"catalog")==catalog);
     }
     if entries.iter().any(|e|!variants(e.p).iter()
         .any(|v|str_field(v,"source")=="DEMO")) {
