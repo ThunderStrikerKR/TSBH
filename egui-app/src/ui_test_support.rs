@@ -117,8 +117,13 @@ fn assert_unaligned_warnings_empty(warnings:&[(Rect,Rect)],case:&str){
         warnings.len(),warnings);
 }
 pub(crate) fn enable_unaligned_diagnostics(ctx:&egui::Context){
-    assert!(cfg!(debug_assertions),"Unaligned audit requires a debug test build");
+    #[cfg(debug_assertions)]
     ctx.style_mut(|style|style.debug.show_unaligned=true);
+    #[cfg(not(debug_assertions))]
+    {
+        let _=ctx;
+        panic!("Unaligned audit requires a debug test build");
+    }
 }
 
 #[cfg(test)]
