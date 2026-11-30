@@ -10,6 +10,9 @@ mod observations;
 mod learning_context;
 #[path = "../postcode.rs"]
 mod postcode;
+#[path = "../address_relation.rs"]
+mod address_relation;
+use address_relation::extends as address_extends;
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -1929,12 +1932,6 @@ impl OwnerAssessment{
 // A recipient has one destination; nested/identical address values
 // can describe the same destination. Reuse this constraint when
 // comparing alternative ownership compositions.
-fn address_extends(short:&str,long:&str)->bool{
-    let short=short.trim();
-    let long=long.trim();
-    !short.is_empty()&&long.strip_prefix(short).is_some_and(|tail|
-        tail.is_empty()||tail.chars().next().is_some_and(|c|c.is_whitespace()||c=='('))
-}
 fn incompatible_destinations(a:&Evidence,b:&Evidence)->bool{
     if a.kind!="address"||b.kind!="address"||
         a.reason=="들여쓰기된 상세주소 연속 행"||b.reason=="들여쓰기된 상세주소 연속 행"||
