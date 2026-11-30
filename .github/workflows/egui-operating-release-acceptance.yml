@@ -161,7 +161,7 @@ jobs:
             exit $code
           }
           $log = $result | Out-String
-          if (!$log.Contains('ENV14-UI: actual EXE desktop captures saved; visual review pending') -or !$log.Contains('1 passed; 0 failed')) {
+          if (!$log.Contains('ENV14-UI: actual EXE desktop captures saved; visual review pending') -or !$log.Contains('ENV14-UI: native product registration persisted exactly once; all three prices verified after EXE close') -or !$log.Contains('1 passed; 0 failed')) {
             throw 'Actual EXE desktop capture evidence missing'
           }
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
@@ -196,8 +196,8 @@ jobs:
             }
           }
           foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
-            foreach ($control in @('freight-rates-tab','product-add')) {
-              $suffix = if ($control -eq 'freight-rates-tab') {'freight-rates'} else {'product-add'}
+            foreach ($control in @('freight-rates-tab','product-add','freight-add')) {
+              $suffix = if ($control -eq 'freight-rates-tab') {'freight-rates'} else {$control}
               $name = "$($case.label)-$suffix.png"
               $entries = @($manifest.controls | Where-Object { $_.control -eq $control -and $_.capture.png -eq $name })
               if ($entries.Count -ne 1) { throw "Missing observed control capture: $name" }
@@ -210,7 +210,27 @@ jobs:
               }
             }
           }
-          Write-Host 'ENV14-UI: navigation and observed control captures verified; modal pixel review and native save/reopen remain OPEN'
+          foreach ($spec in @(@{control='product-filled';png='small-1440x900-product-filled.png'},@{control='product-submit';png='small-1440x900-product-submitted.png'})) {
+            $entries = @($manifest.controls | Where-Object { $_.control -eq $spec.control -and $_.capture.png -eq $spec.png })
+            if ($entries.Count -ne 1) { throw "Missing native registration evidence: $($spec.png)" }
+            $entry = $entries[0]
+            $capture = $entry.capture
+            if ($entry.status -ne 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED' -or $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or
+                $capture.width -ne 1440 -or $capture.height -ne 900 -or $capture.dpi -ne 96 -or
+                $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $spec.png) -Algorithm SHA256).Hash) {
+              throw "Native registration evidence mismatch: $($spec.png)"
+            }
+          }
+          if ($manifest.syntheticProductName -notmatch '^ENV14UI[0-9a-f]{32}
+      - name: Upload actual EXE evidence including any blocker manifest
+        if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: env14-actual-ui-evidence
+          path: ${{ runner.temp }}/env14-actual-ui
+          if-no-files-found: error
+) { throw 'Synthetic product token missing' }
+          Write-Host 'ENV14-UI: product native save and isolated DB reopen verified; freight modal review and native group save remain OPEN'
       - name: Upload actual EXE evidence including any blocker manifest
         if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
