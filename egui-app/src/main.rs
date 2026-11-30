@@ -4937,8 +4937,20 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             && self.reception_metadata_ready && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
             && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type)
     }
+    fn cancel_image_analysis(&mut self,ctx:&egui::Context){
+        // Cancellation wins even if OCR completes concurrently. Reuse the
+        // existing explicit intake request and watcher retry state.
+        self.clipboard_cancel.store(true,Ordering::Release);
+        self.folder_intake_requested=false;
+        self.folder_watch.sync(None,ctx);
+        if self.inbox_folder_path.is_some(){
+            self.folder_watch.defer(None);
+        }
+        ctx.request_repaint();
+    }
     fn finish_folder_intake(&mut self,error:Option<String>){
         if let Some(item)=self.folder_inflight.take(){
+            self.folder_intake_requested=false;
             if self.inbox_folder_path.as_deref()==Some(item.configured.as_str()){
                 self.folder_watch.defer(error);
             }
@@ -6794,7 +6806,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.clipboard_monitor.kind().has_intake() && !self.clipboard_busy;
         let ocr_processing = self.ocr_processing;
         let processing_preview=self.ocr_processing_preview.clone();
-        let cancel_ocr = Arc::clone(&self.clipboard_cancel);
+        let mut cancel_ocr_requested=false;
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
         let inbox_load_error = if self.folder_recovery_review{
@@ -6896,7 +6908,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         if crate::button::action(
                             progress,"취소",ButtonRole::Standard,true
                         ).clicked(){
-                            cancel_ocr.store(true,Ordering::Release);
+                            cancel_ocr_requested=true;
                         }
                     },
                 );
@@ -7302,7 +7314,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // Keep the existing content-width buttons and spacing;
                         // only wrap when the pane cannot fit the three labels.
                         let (copy,open,retry)=intake.add_visible_ui(configured,|buttons|{
-                            let retry_label=if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"};
+                            let retry_label=if self.folder_recovery_review{"수신 재개"}else{"재인식"};
                             if buttons.available_width()>=330.0{
                                 buttons.horizontal_wrapped(|row|{
                                     (
@@ -7335,6 +7347,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
+        if cancel_ocr_requested{self.cancel_image_analysis(ui.ctx());}
         if folder_retry_requested{
             if self.folder_recovery_review{
                 #[cfg(windows)]
@@ -12167,6 +12180,31 @@ mod reception_workflow_admission_integration_tests {
         assert!(analysis.linked_spans.is_empty());
         assert!(app.drafts[0].analysis_evidence.is_none());
         assert!(app.drafts[0].analysis_view.is_none());
+    }
+
+    #[test]
+    fn cancelled_image_analysis_disarms_polling_until_explicit_new_order(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source.clear();
+        app.drafts[0].raw.clear();
+        app.source_editing=false;
+        app.direct_source_entry=false;
+        app.inbox_folder_path=Some("synthetic-inbox".into());
+        app.folder_intake_requested=true;
+        app.clipboard_busy=true;
+        app.cancel_image_analysis(&ctx);
+        assert!(app.clipboard_cancel.load(Ordering::Acquire));
+        assert!(!app.folder_intake_requested);
+        assert!(app.folder_watch.retry_available());
+        app.clipboard_busy=false;
+        app.clipboard_cancel.store(false,Ordering::Release);
+        for _ in 0..3{app.poll_folder_intake(&ctx);}
+        assert!(!app.folder_intake_requested);
+        assert!(app.folder_watch.retry_available());
+        app.new_reception_from_button(&ctx);
+        assert!(app.folder_intake_requested);
+        assert!(!app.folder_watch.retry_available());
     }
 
     #[test]
