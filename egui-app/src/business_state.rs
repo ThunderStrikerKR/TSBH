@@ -165,6 +165,75 @@ pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
     Ok(actual)
 }
 
+fn validate_business_schema(conn:&Connection)->Result<(),String>{
+    let version:i64=conn.query_row(
+        "SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)
+    ).map_err(|_|"운영 DB 스키마 버전을 확인하지 못했습니다.")?;
+    if version!=2{return Err("지원되지 않는 운영 DB 스키마입니다. 자동 변경하지 않았습니다.".into())}
+    Ok(())
+}
+// Every native egui business connection retains a shared admission token
+// until its SQLite handle closes. Only an explicit restore needs exclusive
+// admission. Ordinary readers/writers remain concurrent; SQLite still owns
+// their transaction ordering. Try rather than block the UI or nested callers.
+static BUSINESS_ACCESS:std::sync::RwLock<()>=std::sync::RwLock::new(());
+pub(crate) const RESTORE_IN_PROGRESS:&str="업무 DB 복원 중입니다. 복원이 끝난 후 다시 시도하세요.";
+struct BusinessAccess<'a>{
+    _shared:Option<std::sync::RwLockReadGuard<'a,()>>,
+    _restore:Option<std::sync::RwLockWriteGuard<'a,()>>,
+}
+fn acquire_business_access(gate:&std::sync::RwLock<()>,restore:bool)->Result<BusinessAccess<'_>,String>{
+    if restore{
+        let guard=gate.try_write().map_err(|_|"다른 업무 작업이 진행 중입니다. 작업이 끝난 후 복원을 다시 시도하세요.")?;
+        Ok(BusinessAccess{_shared:None,_restore:Some(guard)})
+    }else{
+        let guard=gate.try_read().map_err(|error|match error{
+            std::sync::TryLockError::WouldBlock=>RESTORE_IN_PROGRESS,
+            std::sync::TryLockError::Poisoned(_)=>"업무 DB 접근 상태를 확인하지 못했습니다.",
+        })?;
+        Ok(BusinessAccess{_shared:Some(guard),_restore:None})
+    }
+}
+pub(crate) struct BusinessConnection{
+    // Field drop order closes SQLite before releasing the admission token.
+    connection:Connection,
+    _access:BusinessAccess<'static>,
+}
+impl std::ops::Deref for BusinessConnection{
+    type Target=Connection;
+    fn deref(&self)->&Connection{&self.connection}
+}
+impl std::ops::DerefMut for BusinessConnection{
+    fn deref_mut(&mut self)->&mut Connection{&mut self.connection}
+}
+
+/// Open an already authorized business DB without CREATE, then validate the
+/// schema on that same handle before any business mutation or query.
+pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(path.as_ref(),flags,false)
+}
+pub(crate) fn open_restore_connection(path:impl AsRef<std::path::Path>)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(path.as_ref(),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
+}
+fn open_business_connection_with_access(supplied:&std::path::Path,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
+    let allowed=if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE){
+        authorized_business_write_path()?
+    }else{authorized_business_read_path()?};
+    if supplied!=allowed{return Err("업무 DB 연결 경로가 변경되었습니다.".into())}
+    if flags!=OpenFlags::SQLITE_OPEN_READ_ONLY&&flags!=OpenFlags::SQLITE_OPEN_READ_WRITE{
+        return Err("업무 DB 연결 모드가 올바르지 않습니다.".into())
+    }
+    let access=acquire_business_access(&BUSINESS_ACCESS,restore)?;
+    let conn=Connection::open_with_flags(&allowed,flags)
+        .map_err(|_|"기존 업무 DB를 열지 못했습니다.")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
+        conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+    }
+    validate_business_schema(&conn)?;
+    Ok(BusinessConnection{connection:conn,_access:access})
+}
+
 /// Existing DB read-only auto-binding happens once at the app entrypoint,
 /// before any workers start. Explicit configured DB/index or HTTP gateway wins.
 /// Debug builds cannot silently bind the production database.
@@ -414,8 +483,7 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
         return Err("상품 색상/옵션 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
     }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
-    let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|e|e.to_string())?;
+    let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
@@ -461,10 +529,9 @@ pub fn load_recommendation_state(client:&str)
 
 enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
-fn open_read_projection()->Result<Connection,String>{
+fn open_read_projection()->Result<BusinessConnection,String>{
     let path=authorized_business_read_path()?;
-    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_|"운영 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
+    let conn=open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
         .map_err(|_|"운영 DB 읽기 전용 트랜잭션을 열지 못했습니다.".to_owned())?;
     // Keep all table reads inside ONE consistent snapshot. Concurrent
@@ -569,5 +636,23 @@ mod auto_database_location_tests {
         assert!(reject_retired_workspace(&root.join("developer-test").join("other.sqlite")).is_err());
         assert!(reject_retired_workspace(&root.join("BANDO-HUB-TEST.SQLITE")).is_err());
         assert!(reject_retired_workspace(&root.join("bando-freight-gateway-e2e.sqlite")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod restore_access_tests {
+    use super::*;
+    #[test]
+    fn restore_admission_excludes_active_connections_without_serializing_normal_access(){
+        let gate=std::sync::RwLock::new(());
+        let first=acquire_business_access(&gate,false).unwrap();
+        let second=acquire_business_access(&gate,false).unwrap();
+        assert!(acquire_business_access(&gate,true).is_err());
+        drop(first);drop(second);
+        let restore=acquire_business_access(&gate,true).unwrap();
+        assert!(acquire_business_access(&gate,false).is_err());
+        assert!(acquire_business_access(&gate,true).is_err());
+        drop(restore);
+        assert!(acquire_business_access(&gate,false).is_ok());
     }
 }

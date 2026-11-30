@@ -50,7 +50,7 @@ fn load_business_db(file: &std::path::Path) -> Result<(Value, Value), String> {
     if !file.is_file() {
         return Err("지정한 운영 DB 파일을 찾을 수 없습니다.".into());
     }
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let conn = crate::business_state::open_business_connection(file, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| "운영 DB 읽기 전용 열기에 실패했습니다.".to_owned())?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000;")
         .map_err(|_| "운영 DB 읽기 전용 설정에 실패했습니다.".to_owned())?;

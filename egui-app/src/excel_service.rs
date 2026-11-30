@@ -109,10 +109,9 @@ pub(crate) fn save_factory_test_export(root:&Path,preview:&Value)->Result<PathBu
     // Use the exact production serializer and exclusive archive writer.
     save(root,"FACTORY",&encode(preview)?)
 }
-fn conn()->Result<Connection,String>{
+fn conn()->Result<business_state::BusinessConnection,String>{
     let path=business_state::authorized_business_write_path()?;
-    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|_|"운영 Excel 이력 DB를 열지 못했습니다.")?;
+    let db=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
     db.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     let version:i64=db.query_row(

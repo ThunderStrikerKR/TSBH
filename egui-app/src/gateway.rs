@@ -344,7 +344,7 @@ impl BandoGateway for LocalGateway {
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
         }
         let path=crate::business_state::authorized_business_read_path()?;
-        let mut conn=rusqlite::Connection::open_with_flags(path,
+        let mut conn=crate::business_state::open_business_connection(path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
@@ -418,8 +418,7 @@ impl BandoGateway for LocalGateway {
         // Rust model-group validation inside one revision-checked writer.
         use rusqlite::{Connection,OpenFlags};
         let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
+        let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -470,8 +469,7 @@ impl BandoGateway for LocalGateway {
         if request.to_string().len()>limit{
             return Err("상품 변경 요청이 허용 크기를 초과했습니다.".into());
         }
-        let mut conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
+        let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -557,9 +555,9 @@ impl BandoGateway for LocalGateway {
         // Use the native backup service, the same authorized business DB
         // path, and then the existing revision-checked product writer.
         let path=crate::business_state::authorized_business_write_path()?;
-        let conn=rusqlite::Connection::open_with_flags(
+        let conn=crate::business_state::open_business_connection(
             &path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
+        )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -592,9 +590,9 @@ impl BandoGateway for LocalGateway {
             return Err("운임 변경 요청 크기가 허용 범위를 초과했습니다.".into());
         }
         // Direct native Rust call. No Tauri EXE or process IPC is involved.
-        let mut conn=Connection::open_with_flags(
+        let mut conn=crate::business_state::open_business_connection(
             &path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
+        )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -666,9 +664,9 @@ impl BandoGateway for LocalGateway {
             return Err("지원하지 않는 주문 묶음 작업입니다.".into());
         }
         let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=Connection::open_with_flags(
+        let mut conn=crate::business_state::open_business_connection(
             path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"업무 DB를 쓰기 모드로 열 수 없습니다.".to_owned())?;
+        )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|error|error.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")

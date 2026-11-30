@@ -226,9 +226,9 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
         return Err("설정 변경 내용이 너무 큽니다.".into());
     }
     let path=business_state::authorized_business_write_path()?;
-    let mut conn=Connection::open_with_flags(
+    let mut conn=crate::business_state::open_business_connection(
         path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-    ).map_err(|_|"운영 설정 DB를 열지 못했습니다.".to_owned())?;
+    )?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -285,8 +285,9 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let base=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}
         else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-    let mut conn=Connection::open_with_flags(&path,flags)
-        .map_err(|_|"데이터 관리 DB를 열지 못했습니다.".to_owned())?;
+    let mut conn=if operation=="restore"{
+        crate::business_state::open_restore_connection(&path)?
+    }else{crate::business_state::open_business_connection(&path,flags)?};
     conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
     if !write {
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
@@ -296,7 +297,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let version:i64=conn.query_row(
         "SELECT version FROM core_schema WHERE key='business-core'",
         [],|row|row.get(0),
-    ).map_err(|_|"DB 스키마 버전을 확인할 수 없습니다.".to_owned())?;
+    )?;
     if version!=2{return Err("지원하지 않는 업무 DB 버전입니다.".into());}
     let result=match operation{
         "archive"=>bando_data_access::audit_service::receipt_archive_from_conn(&conn)?,
