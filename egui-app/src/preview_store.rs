@@ -264,6 +264,26 @@ fn preview_data_root(local:Option<std::ffi::OsString>,home:Option<std::ffi::OsSt
     Err("egui 전용 DB 저장 폴더를 찾지 못했습니다.".into())
 }
 
+// A missing primary file is a recovery case, not a first run, when
+// previous SQLite files or managed backups still exist. Never open or
+// remove these files while deciding whether initialization is safe.
+fn ensure_new_preview_is_safe(path:&std::path::Path)->Result<(),String>{
+    let base=path.parent().ok_or("접수·학습 DB 저장 폴더 오류")?;
+    let recover="접수·학습 DB가 누락되었습니다. 기존 DB 보조 파일과 백업을 보존하고 복구하세요.";
+    for suffix in ["-wal","-shm","-journal"]{
+        let mut name=path.as_os_str().to_os_string();name.push(suffix);
+        match fs::symlink_metadata(PathBuf::from(name)){
+            Ok(_)=>return Err(recover.into()),
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err("기존 접수·학습 DB 보조 파일 확인 실패".into()),
+        }
+    }
+    if !bando_data_access::backup_service::list_backups(base)?.is_empty(){
+        return Err(recover.into());
+    }
+    Ok(())
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
         if crate::business_state::test_launch(){
@@ -286,6 +306,7 @@ impl PreviewStore {
             Err(_)=>return Err("egui 전용 DB 경로 확인 실패".into()),
         };
         if !existed{
+            ensure_new_preview_is_safe(&store.path)?;
             fs::OpenOptions::new().write(true).create_new(true).open(&store.path)
                 .map_err(|_|"egui 전용 DB 생성 실패")?;
         }
@@ -1555,8 +1576,34 @@ mod cached_reception_roundtrip_tests {
 
 #[cfg(test)]
 mod preview_data_root_tests{
-    use super::preview_data_root;
-    use std::{ffi::OsString,path::PathBuf};
+    use super::{preview_data_root,ensure_new_preview_is_safe};
+    use std::{ffi::OsString,fs,path::PathBuf};
+
+    #[test]
+    fn missing_primary_with_recovery_evidence_is_not_a_fresh_workspace(){
+        let root=std::env::temp_dir().join(format!("bando-preview-recovery-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let path=root.join("egui-preview.sqlite3");
+        assert!(ensure_new_preview_is_safe(&path).is_ok());
+        for suffix in ["-wal","-shm","-journal"]{
+            let mut name=path.as_os_str().to_os_string();name.push(suffix);
+            let side=PathBuf::from(name);
+            fs::write(&side,b"synthetic recovery evidence").unwrap();
+            assert!(ensure_new_preview_is_safe(&path).is_err());
+            assert!(!path.exists());
+            assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery evidence");
+            fs::remove_file(side).unwrap();
+        }
+        let backups=root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        assert!(ensure_new_preview_is_safe(&path).is_ok());
+        let backup=backups.join("manual-20261130-synthetic.sqlite");
+        fs::write(&backup,b"synthetic backup evidence").unwrap();
+        assert!(ensure_new_preview_is_safe(&path).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&backup).unwrap(),b"synthetic backup evidence");
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn invalid_root_cannot_redirect_existing_reception_data_to_current_directory(){
         let absolute=std::env::temp_dir();
