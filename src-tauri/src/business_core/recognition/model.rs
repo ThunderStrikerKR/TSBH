@@ -749,19 +749,30 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             &&seen.insert(str_field(a.product,"id")))
             .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
-    let color_matched: Vec<_> = if let Some(ref color) = explicit {
-        entries.iter().filter(|e| variants(e.p).iter()
-            .any(|v| norm_color(str_field(v, "color")) == *color))
-            .cloned().collect()
-    } else { entries.clone() };
+    let color_matched=entries.iter().filter(|e|color_compatible(e.p,explicit.as_deref()))
+        .cloned().collect::<Vec<_>>();
+    // Color/alias evidence can refine competing identities at one
+    // occurrence, but cannot erase an independently written literal
+    // occurrence of another item. This field needs composition review.
+    let independent_models=code_entries.iter().enumerate().any(|(i,a)|
+        a.priority>=2&&code_entries[i+1..].iter().any(|b|b.priority>=2&&
+            str_field(a.p,"id")!=str_field(b.p,"id")&&
+            (a.span.1<=b.span.0||b.span.1<=a.span.0)));
     let alias_matches=entries.iter().filter(|e|scoped_ids.contains(str_field(e.p,"id")))
         .collect::<Vec<_>>();
     let alias_selected=if alias_matches.len()==1{
         Some((*alias_matches[0]).clone())
     }else{None};
-    let mut chosen = if color_matched.len() == 1 { color_matched.first().cloned() }
-        else if explicit.is_none()&&!color_conflict { alias_selected } else { None };
-    let exact: Vec<_> = if let Some(ref color) = explicit {
+    let mut chosen = if independent_models{None}
+        else if color_matched.len()==1 {color_matched.first().cloned()}
+        else if !color_conflict {
+            // A scoped alias can distinguish already color-compatible
+            // competing sale units. It cannot substitute an incompatible
+            // identity when the requested color is explicit.
+            alias_selected.filter(|e|color_compatible(e.p,explicit.as_deref()))
+        }else{None};
+    let exact: Vec<_> = if independent_models {code_entries.clone()}
+        else if let Some(ref color) = explicit {
         code_entries.iter().filter(|e| variants(e.p).iter()
             .any(|v| norm_color(str_field(v, "color")) == *color))
             .cloned().collect()
@@ -802,7 +813,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     if alias_conflict || category_mismatch || broad || branded_category { chosen = None; }
     if broad { available.clear(); }
     if chosen.is_none() && available.len() == 1 && !alias_conflict
-        && !category_mismatch && !broad && !branded_category && color_matched.len() == 1 {
+        && !category_mismatch && !broad && !branded_category && !independent_models && color_matched.len() == 1 {
         chosen = available.first().cloned();
     }
     let ambiguous = chosen.is_none() && available.len() > 1;
@@ -842,7 +853,9 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             "start": text[..e.span.0].encode_utf16().count(),
             "end": text[..e.span.1].encode_utf16().count(),
             "productId": str_field(p,"id"),
-            "variantId": variants(p).first().map(|v| str_field(v,"id"))
+            "variantId": if color_conflict{None}else{
+                single_sale_variant(p,explicit.as_deref()).map(|v|str_field(v,"id"))
+            }
         }));
     }
     let candidates: Vec<_> = available.iter()
@@ -994,6 +1007,26 @@ mod option_boundary_tests {
             assert!(d.product_id.is_none(),"{raw}");
             assert_eq!(d.candidates.len(),2,"{raw}");
         }
+    }
+    #[test]
+    fn color_and_scoped_alias_can_jointly_distinguish_same_model(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[{"id":"a-v","color":"White"}]},
+            {"id":"b","name":"GT-1","variants":[{"id":"b-v","color":"White"}]}
+        ],"aliases":[{"id":"alias","text":"가상별칭","productId":"b","clientId":"dealer"}]});
+        let d=decide("GT-1 화이트 가상별칭",&state,"dealer");
+        assert_eq!(d.product_id.as_deref(),Some("b"));
+        assert_eq!(d.variant_id.as_deref(),Some("b-v"));
+    }
+    #[test]
+    fn color_cannot_erase_independent_registered_item(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[{"id":"a-v","color":"Black"}]},
+            {"id":"b","name":"GT-2","variants":[{"id":"b-v","color":"White"}]}
+        ],"aliases":[]});
+        let d=decide("GT-1 GT-2 화이트",&state,"");
+        assert!(d.product_id.is_none());
+        assert_eq!(d.candidates.len(),2);
     }
     #[test]
     fn product_rank_preserves_ties_and_explicit_constraints(){
