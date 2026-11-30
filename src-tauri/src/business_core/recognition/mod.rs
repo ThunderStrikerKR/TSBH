@@ -2792,6 +2792,109 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usi
     }
     true
 }
+// Consider a merge only for an existing independent item/quantity
+// relationship whose endpoints are separated by the current composition.
+// Neither a missing name nor matching address strings is merge evidence.
+fn merge_pair_compatible(anchors:&[usize],representatives:&[Vec<usize>],
+    events:&[Evidence],left:usize,right:usize,cycles:&[Option<usize>],
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
+    if left==right||events[anchors[left]].kind=="name"&&events[anchors[right]].kind=="name"{
+        return false;
+    }
+    representatives[left].iter().all(|&a|representatives[right].iter().all(|&b|
+        !incompatible_destinations(&events[a],&events[b])&&
+        !delivery_repeat_relation(cycles,events,a,b,shared).is_some_and(|(_,a,b)|a!=b)))
+}
+fn merge_quantity_bridges(base:&CompositionEvaluation,anchors:&[usize],representatives:&[Vec<usize>],
+    hits:&[ProductHit],events:&[Evidence],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)
+    ->Vec<(usize,usize)>{
+    if anchors.len()<2||anchors.iter().all(|&a|events[a].kind=="name"){return Vec::new();}
+    let mut pairs=BTreeSet::new();
+    // Inspect only actual detached sources with a projected owner.
+    // A shared local source relation is a cheap necessary condition
+    // for the independent quantity evaluator used below.
+    let mut by_paragraph=HashMap::<usize,Vec<usize>>::new();
+    for (hit,item) in hits.iter().enumerate(){
+        if !item.common&&base.product_owners[hit].is_some_and(|o|base.candidate_to_recipient[o].is_some()){
+            by_paragraph.entry(events[item.evidence].paragraph).or_default().push(hit);
+        }
+    }
+    for (source,&owner) in base.detached_owners.iter().enumerate(){
+        let Some(right)=owner.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
+        // Same observed block, not proximity alone. The paragraph
+        // index avoids comparing unrelated product/quantity pairs.
+        for &hit in by_paragraph.get(&events[source].paragraph).into_iter().flatten(){
+            let left=base.product_owners[hit].expect("indexed owner");
+            if left==right||!same_delivery_block(&base.delivery_index.cycles,events,
+                hits[hit].evidence,source,shared){continue;}
+            let (a,b)=(left.min(right),left.max(right));
+            if merge_pair_compatible(anchors,representatives,events,a,b,
+                &base.delivery_index.cycles,shared){pairs.insert((a,b));}
+        }
+    }
+    pairs.into_iter().collect()
+}
+fn merge_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
+    merged:&CompositionEvaluation,merged_anchors:&[usize],merged_owner:usize,
+    left:usize,right:usize,events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
+    if merged.candidate_to_recipient[merged_owner].is_none()||merged.conflict[merged_owner]||
+        !merged.contact_conflict_sources[merged_owner].is_empty(){return false;}
+    // Preserve independent destination boundaries even if their
+    // representatives were not address fields.
+    let related=base.linked[left].iter().chain(&base.linked[right]).copied().collect::<Vec<_>>();
+    if related.iter().enumerate().any(|(i,&a)|related[i+1..].iter().any(|&b|
+        incompatible_destinations(&events[a],&events[b]))){return false;}
+    let links=merged.confirmed_links();
+    for (evidence,owner) in base.confirmed_links(){
+        let actual=links.get(&evidence).copied();
+        if owner==left||owner==right{
+            if actual==Some(merged_owner){continue;}
+            if actual.is_some()||explicit_recipient_anchor(base_anchors,events,evidence,rows)==Some(owner)||
+                base_anchors[owner]==evidence||
+                local_delivery_owner(merged_anchors,events,evidence,&merged.delivery_index.cycles,shared)==Some(merged_owner){
+                return false;
+            }
+        }else if actual.is_none_or(|o|base_anchors.get(owner)!=merged_anchors.get(o)){return false;}
+    }
+    for (owner,&anchor) in base_anchors.iter().enumerate(){
+        if owner==left||owner==right{continue;}
+        let Some(other)=merged_anchors.iter().position(|&a|a==anchor)else{return false;};
+        if base.candidate_to_recipient[owner].is_some()!=merged.candidate_to_recipient[other].is_some()||
+            (!base.conflict[owner]&&merged.conflict[other])||
+            (base.contact_conflict_sources[owner].is_empty()&&!merged.contact_conflict_sources[other].is_empty()){
+            return false;
+        }
+    }
+    for (source,&owner) in base.detached_owners.iter().enumerate(){
+        let Some(owner)=owner.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
+        let actual=merged.detached_owners[source].filter(|&o|merged.candidate_to_recipient[o].is_some());
+        if owner==left||owner==right{
+            if actual.is_some_and(|o|o!=merged_owner){return false;}
+        }else if actual.is_none_or(|o|base_anchors.get(owner)!=merged_anchors.get(o)){return false;}
+    }
+    true
+}
+fn merge_quantity_rows(base:&CompositionEvaluation,base_anchors:&[usize],
+    merged:&CompositionEvaluation,merged_anchors:&[usize],left:usize,right:usize,owner:usize)
+    ->(Vec<Vec<usize>>,Vec<usize>){
+    let mut allowed=vec![Vec::new();base.candidate_to_recipient.iter().flatten().count()];
+    let mut affected=Vec::new();
+    for (old,&anchor) in base_anchors.iter().enumerate(){
+        let Some(row)=base.candidate_to_recipient[old]else{continue;};
+        let target=if old==left||old==right{
+            affected.push(row);Some(owner)
+        }else{merged_anchors.iter().position(|&a|a==anchor)};
+        if let Some(next)=target.and_then(|o|merged.candidate_to_recipient[o]){
+            allowed[row].push(next);
+        }
+    }
+    (allowed,affected)
+}
+fn plan_has_quantity_pair(plan:&ItemQuantityPlan,hit:usize,source:usize,row:usize)->bool{
+    plan.attachments[hit].iter().any(|&(r,item)|
+        r==row&&plan.quantity_links[r][item]==Some(source))
+}
 fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],
     provisional:&HashSet<usize>,geometry:&SourceGeometry<'_>,
@@ -2806,6 +2909,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     let mut winning=None;
     let mut multiple=false;
+    let mut winning_merge=false;
     // The fused graph's confirmed links are invariant across all splits.
     // Build this index lazily only for a conflicting document.
     let mut base_links=None;
@@ -2844,7 +2948,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                         geometry,shared,profile,&mut quantity_scores);
                     let allowed=split_quantity_rows(&base,anchors,&split,&split_anchors,parent,source);
                     Some(split_preserves_item_quantities(original,&alternative,&allowed,
-                        base.candidate_to_recipient[parent],product_hits,|hit,quantity|{
+                        &base.candidate_to_recipient[parent].into_iter().collect::<Vec<_>>(),product_hits,|hit,quantity|{
                             independent_quantities.get_or_insert_with(||independent_quantity_pairs(
                                 product_hits,events,geometry,shared,profile,&mut quantity_scores))
                                 .contains(&(hit,quantity))
@@ -2868,12 +2972,70 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
             }
         }
     }
+    if shared.is_some()&&!multiple{
+        let pairs=merge_quantity_bridges(&base,anchors,representatives,product_hits,events,shared);
+        if !pairs.is_empty(){
+            let independent=independent_quantities.get_or_insert_with(||independent_quantity_pairs(
+                product_hits,events,geometry,shared,profile,&mut quantity_scores));
+            for (left,right) in pairs{
+                // A positive cross-composition source pair is required,
+                // not just an ambiguous owner or equal address.
+                let bridges=independent.iter().filter_map(|&(hit,source)|{
+                    let a=base.product_owners[hit]?;
+                    let b=base.detached_owners[source]?;
+                    (!product_hits[hit].common&&((a==left&&b==right)||(a==right&&b==left))&&
+                        base.candidate_to_recipient[a].is_some()&&base.candidate_to_recipient[b].is_some())
+                        .then_some((hit,source))
+                }).collect::<Vec<_>>();
+                if bridges.is_empty(){continue;}
+                // Keep an existing name coordinate if present, otherwise
+                // retain the earlier coordinate and every source rep.
+                let (keep,drop)=if events[anchors[right]].kind=="name"{(right,left)}else{(left,right)};
+                let mut next_anchors=anchors.clone();
+                let mut next_reps=representatives.clone();
+                let extras=next_reps[drop].clone();
+                next_reps[keep].extend(extras);
+                next_reps[keep].sort_unstable();
+                next_reps[keep].dedup();
+                next_anchors.remove(drop);next_reps.remove(drop);
+                let owner=if drop<keep{keep-1}else{keep};
+                let mut next_trace=trace.as_ref().map(|_|Vec::new());
+                let next=evaluate_composition(&next_anchors,&next_reps,events,rows,product_hits,
+                    provisional,geometry,shared,cycles,&mut next_trace,profile);
+                let structural=merge_preserves_relations(&base,anchors,&next,&next_anchors,
+                    owner,left,right,events,rows,shared);
+                let quantity=if structural{
+                    let original=base_quantities.get_or_insert_with(||composition_quantity_plan(
+                        &base,product_hits,events,geometry,shared,profile,&mut quantity_scores));
+                    let alternative=composition_quantity_plan(&next,product_hits,events,
+                        geometry,shared,profile,&mut quantity_scores);
+                    let (allowed,affected)=merge_quantity_rows(&base,anchors,&next,&next_anchors,left,right,owner);
+                    let row=next.candidate_to_recipient[owner].expect("supported merge");
+                    Some(bridges.iter().all(|&(hit,source)|plan_has_quantity_pair(&alternative,hit,source,row))&&
+                        split_preserves_item_quantities(original,&alternative,&allowed,&affected,product_hits,
+                            |hit,source|independent.contains(&(hit,source))))
+                }else{None};
+                let viable=structural&&quantity==Some(true);
+                if let Some(log)=comparisons.as_mut(){
+                    log.push(json!({"kind":"recipientMergeAlternative",
+                        "leftAnchorByte":events[anchors[left]].start,"rightAnchorByte":events[anchors[right]].start,
+                        "bridgeCount":bridges.len(),"preservesIndependentRelations":structural,
+                        "restoresItemQuantityRelations":quantity}));
+                }
+                if viable{
+                    if winning.is_some(){multiple=true;if trace.is_none(){break;}}
+                    else{winning=Some((next_anchors,next_reps,next,next_trace));winning_merge=true;}
+                }
+            }
+        }
+    }
     let selected=!multiple&&winning.is_some();
     if let Some(log)=trace.as_mut(){
         if let Some(entries)=comparisons{
             if !entries.is_empty(){
                 log.extend(entries);
-                log.push(json!({"kind":"recipientPartitionDecision","splitSelected":selected,
+                log.push(json!({"kind":"recipientPartitionDecision","splitSelected":selected&&!winning_merge,
+                    "mergeSelected":selected&&winning_merge,
                     "multipleSupportedAlternatives":multiple}));
             }
         }
@@ -3097,7 +3259,7 @@ fn independent_quantity_pairs(hits:&[ProductHit],events:&[Evidence],geometry:&So
 // inherit their recipient scope from the existing projection policy;
 // a changed inheritance within the split is not a hard source link.
 fn split_preserves_item_quantities(base:&ItemQuantityPlan,split:&ItemQuantityPlan,
-    allowed_rows:&[Vec<usize>],parent_row:Option<usize>,hits:&[ProductHit],
+    allowed_rows:&[Vec<usize>],affected_rows:&[usize],hits:&[ProductHit],
     mut independently_supported:impl FnMut(usize,usize)->bool)->bool{
     base.attachments.iter().enumerate().all(|(hit,attachments)|
         attachments.iter().all(|&(row,item)|{
@@ -3105,7 +3267,7 @@ fn split_preserves_item_quantities(base:&ItemQuantityPlan,split:&ItemQuantityPla
             let preserved=split.attachments[hit].iter().any(|&(other,other_item)|
                 allowed_rows[row].contains(&other)&&split.quantity_links[other][other_item]==Some(source));
             if preserved{return true;}
-            if Some(row)!=parent_row{return false;}
+            if !affected_rows.contains(&row){return false;}
             let product=&hits[hit];
             if product.common{return true;}
             !product.quantities.contains(&source)&&!independently_supported(hit,source)
@@ -5096,15 +5258,50 @@ mod tests {
                 &[None,None,Some(0),Some(0)],&mut None,&geometry,None,profile,&mut scores);
             let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
             assert_eq!(independent,HashSet::from([(0,2),(1,3)]));
-            assert!(!split_preserves_item_quantities(&base,&broken,&[vec![0,1]],Some(0),&hits,
+            assert!(!split_preserves_item_quantities(&base,&broken,&[vec![0,1]],&[0],&hits,
                 |h,q|independent.contains(&(h,q))));
             // A genuine split carries the original pairs with it.
             let supported=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
                 &[None,None,Some(0),Some(1)],&mut None,&geometry,None,profile,&mut scores);
             assert_eq!(supported.quantity_links,vec![vec![Some(2)],vec![Some(3)]]);
-            assert!(split_preserves_item_quantities(&base,&supported,&[vec![0,1]],Some(0),&hits,
+            assert!(split_preserves_item_quantities(&base,&supported,&[vec![0,1]],&[0],&hits,
                 |h,q|independent.contains(&(h,q))));
-            assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]],None,&hits,
+            assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]],&[],&hits,
+                |h,q|independent.contains(&(h,q))));
+        }
+    }
+    #[test]
+    fn merge_requires_independent_quantity_bridge_and_compatible_destinations(){
+        let raw="가\n709\n3\n나\n서울특별시 종로구 삼일대로 428\n경기도 성남시 분당구 불정로 6";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("name","가"),make("product","709"),make("quantity","3"),
+            make("name","나"),make("address","서울특별시 종로구 삼일대로 428"),
+            make("address","경기도 성남시 분당구 불정로 6")];
+        let cycles=vec![None;events.len()];
+        assert!(merge_pair_compatible(&[0,4],&[vec![0],vec![4]],&events,0,1,&cycles,None));
+        assert!(!merge_pair_compatible(&[0,3],&[vec![0],vec![3]],&events,0,1,&cycles,None));
+        assert!(!merge_pair_compatible(&[4,5],&[vec![4],vec![5]],&events,0,1,&cycles,None));
+        let mut repeated=cycles.clone();repeated[0]=Some(0);repeated[4]=Some(1);
+        assert!(!merge_pair_compatible(&[0,4],&[vec![0],vec![4]],&events,0,1,&repeated,None));
+        let hits=vec![ProductHit{evidence:1,source_start:events[1].start,line:events[1].line,
+            raw:"709".into(),decision:Value::Null,quantities:vec![],common:false,each:false}];
+        for profile in weights::EXPERIMENTS{
+            let mut scores=HashMap::new();
+            let before=plan_item_quantities(&hits,&events,2,&[Some(0)],
+                &[None,None,Some(1),None,None,None],&mut None,&geometry,None,profile,&mut scores);
+            assert!(!plan_has_quantity_pair(&before,0,2,0));
+            let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
+            assert_eq!(independent,HashSet::from([(0,2)]));
+            let after=plan_item_quantities(&hits,&events,1,&[Some(0)],
+                &[None,None,Some(0),None,None,None],&mut None,&geometry,None,profile,&mut scores);
+            assert!(plan_has_quantity_pair(&after,0,2,0));
+            assert!(split_preserves_item_quantities(&before,&after,&[vec![0],vec![0]],&[0,1],&hits,
                 |h,q|independent.contains(&(h,q))));
         }
     }
@@ -5174,15 +5371,15 @@ mod tests {
             let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
             assert_eq!(independent,HashSet::from([(1,2)]));
             assert!(split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
-                Some(0),&hits,|h,q|independent.contains(&(h,q))));
+                &[0],&hits,|h,q|independent.contains(&(h,q))));
             // An unrelated established pair cannot be silently removed.
             assert!(!split_preserves_item_quantities(&base,&split,&[vec![0],vec![1,2]],
-                Some(1),&hits,|h,q|independent.contains(&(h,q))));
+                &[1],&hits,|h,q|independent.contains(&(h,q))));
             // Direct non-common quantity links remain hard evidence.
             let mut direct=hits.clone();
             direct[0].quantities.push(2);
             assert!(!split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
-                Some(0),&direct,|_,_|false));
+                &[0],&direct,|_,_|false));
         }
     }
     #[test]
