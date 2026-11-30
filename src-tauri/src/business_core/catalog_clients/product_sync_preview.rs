@@ -12,9 +12,7 @@ fn raw(v:&Value)->Vec<String>{
 fn cell<'a>(values:&'a [String],index:usize)->&'a str{
     values.get(index).map(String::as_str).unwrap_or("")
 }
-fn archived(product:&Value)->bool{
-    !field(product,"deletedAt").is_empty()||!field(product,"supersededBy").is_empty()
-}
+use bando_data_access::archived_product as archived;
 fn optional(raw:&str,previous:&str)->String{
     if raw==EMPTY{"".into()}else if raw.is_empty(){previous.to_owned()}else{raw.to_owned()}
 }
@@ -466,7 +464,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
                 }
                 let mut validation=state.clone();
                 validation["products"]=json!(initial.iter().filter(|old|
-                    old.get("active")!=Some(&Value::Bool(false))&&!archived(old))
+                    bando_data_access::active_catalog_record(old))
                     .collect::<Vec<_>>());
                 validate_product(&validation,p)?;
             }

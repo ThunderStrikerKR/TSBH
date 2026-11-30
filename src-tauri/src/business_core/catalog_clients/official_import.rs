@@ -7,10 +7,7 @@ use std::collections::HashSet;
 use super::{field,items,product_url_ok,validate_product};
 use super::registration::registry_key;
 
-fn active(p:&Value)->bool {
-    p.get("active")!=Some(&Value::Bool(false)) &&
-        field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty()
-}
+use bando_data_access::active_catalog_record as active;
 fn catalog(p:&Value)->&str{
     if field(p,"catalog").is_empty(){"BANDOSTAND"}else{field(p,"catalog")}
 }

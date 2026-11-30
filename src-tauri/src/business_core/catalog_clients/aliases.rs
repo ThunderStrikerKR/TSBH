@@ -19,9 +19,7 @@ fn model_names(product:&Value)->Vec<String>{
     let no_brand=PREFIX.replace(lead,"").to_string();
     if no_brand==lead{vec![lead.to_owned()]}else{vec![lead.to_owned(),no_brand]}
 }
-fn visible(product:&Value)->bool{
-    field(product,"deletedAt").is_empty()&&field(product,"supersededBy").is_empty()
-}
+use bando_data_access::registered_product;
 pub(super) fn alias_problem(record:&Value,aliases:&[Value],products:&[Value])->Vec<String>{
     let mut messages=Vec::new();
     for (_,_,message) in alias_findings(record,aliases,products){
@@ -42,8 +40,9 @@ pub(super) fn alias_findings(record:&Value,aliases:&[Value],products:&[Value])->
         path
     };
     if field(record,"text").trim().is_empty() ||
-        target.is_none_or(|p|!field(p,"deletedAt").is_empty()){
-        out.push((identity("target",None),json!([basis,target.map(|p|&p["deletedAt"])]),"별칭과 연결할 상품을 입력하세요.".to_owned()));
+        target.is_none_or(|p|!registered_product(p)){
+        out.push((identity("target",None),json!([basis,target.map(|p|json!([p.get("deletedAt"),p.get("supersededBy"),p.get("catalog"),
+            items(p,"variants").iter().map(|v|v.get("source")).collect::<Vec<_>>()]))]),"별칭과 연결할 상품을 입력하세요.".to_owned()));
     }
     for peer in aliases.iter().filter(|a|field(a,"id")!=field(record,"id")&&
         a.get("clientId")==record.get("clientId")&&
@@ -55,7 +54,7 @@ pub(super) fn alias_findings(record:&Value,aliases:&[Value],products:&[Value])->
             bando_data_access::terminology::ALIAS_SCOPE_CONFLICT.to_owned()));
     }
     if let Some(target)=target{
-        for peer in products.iter().filter(|p|visible(p)&&
+        for peer in products.iter().filter(|p|registered_product(p)&&
             model_names(p).iter().chain(std::iter::once(&field(p,"name").to_owned()))
                 .any(|name|model_key(name)==key) &&field(p,"id")!=field(target,"id")){
             out.push((identity("product-conflict",Some(field(peer,"id"))),
@@ -68,9 +67,9 @@ pub(super) fn alias_findings(record:&Value,aliases:&[Value],products:&[Value])->
     let suffix=&*SUFFIX;
     if let Some(captures)=suffix.captures(&key){
         let base=captures.get(1).unwrap().as_str();
-        if !products.iter().any(|p|field(p,"deletedAt").is_empty()&&
+        if !products.iter().any(|p|registered_product(p)&&
             model_names(p).iter().any(|n|model_key(n)==key)){
-            let bases=products.iter().filter(|p|field(p,"deletedAt").is_empty()&&
+            let bases=products.iter().filter(|p|registered_product(p)&&
                 model_names(p).iter().any(|n|model_key(n)==base)).collect::<Vec<_>>();
             let variant=target.and_then(|p|items(p,"variants").iter()
                 .find(|v|field(v,"id")==field(record,"variantId")));

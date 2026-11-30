@@ -21,11 +21,7 @@ pub(crate) struct Decision {
 fn str_field<'a>(v: &'a Value, name: &str) -> &'a str {
     v.get(name).and_then(Value::as_str).unwrap_or("")
 }
-fn registered(p: &Value) -> bool {
-    p.get("active").and_then(Value::as_bool) != Some(false)
-        && p.get("deletedAt").map_or(true, Value::is_null)
-        && p.get("supersededBy").map_or(true, Value::is_null)
-}
+use super::catalog_membership::active_catalog_record as registered;
 pub(crate) fn products(state: &Value) -> Vec<&Value> {
     state.get("products").and_then(Value::as_array)
         .map(|v| v.iter().filter(|p| registered(p)).collect()).unwrap_or_default()

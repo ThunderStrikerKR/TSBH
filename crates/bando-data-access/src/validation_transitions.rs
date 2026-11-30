@@ -8,7 +8,7 @@ type CheckResult=Result<(),String>;
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn list(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}
 fn find<'a>(v:&'a Value,id:&str)->Option<&'a Value>{list(v).iter().find(|r|text(r,"id")==id)}
-fn archived(p:&Value)->bool{!text(p,"deletedAt").is_empty()||!text(p,"supersededBy").is_empty()}
+use crate::archived_product as archived;
 fn changed_ids<'a>(before:&'a Value,next:&'a Value)->CheckResult{
     if before==next{return Ok(());}
     if !next.is_array(){return Err("업무 목록 형식 오류".into());}

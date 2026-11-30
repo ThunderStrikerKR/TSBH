@@ -76,7 +76,7 @@ fn exported_row(product:&Value)->Result<Vec<String>,String>{
         category,field(product,"brandId").to_owned(),field(product,"specification").to_owned(),
         field(product,"sellingUnit").to_owned(),
         if product["active"]==Value::Bool(false){"중지"}else{"사용"}.into(),
-        if !field(product,"deletedAt").is_empty()||!field(product,"supersededBy").is_empty(){
+        if bando_data_access::archived_product(product){
             "보관"
         }else{"정상"}.into(),
         field(v,"id").to_owned(),field(v,"option").to_owned(),

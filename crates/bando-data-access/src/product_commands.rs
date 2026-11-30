@@ -333,8 +333,7 @@ fn apply_category_moves(before:&Value,data:&Value)->Result<Value,String>{
         if !seen.insert(id.to_owned())||source==target{return Err("중복 또는 동일 카테고리 이동입니다.".into());}
         let (position,actual)=before["products"].as_array().into_iter().flatten().enumerate()
             .find(|(_,p)|p["id"].as_str()==Some(id)).ok_or("이동할 상품이 삭제되었습니다.")?;
-        if actual!=original||actual["deletedAt"].as_str().is_some_and(|v|!v.is_empty())
-            ||actual["supersededBy"].as_str().is_some_and(|v|!v.is_empty()){
+        if actual!=original||crate::archived_product(actual){
             return Err("선택 상품이 변경되었습니다. 전체 이동을 취소합니다.".into());
         }
         next["products"][position]=moved_product(before,actual,source,target,&at)?;

@@ -194,8 +194,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
                 let mut validation=state.clone();
                 validation["products"]=json!(prior.iter().filter(|other|
                     other.get("active")!=Some(&Value::Bool(false))
-                    && field(other,"deletedAt").is_empty()
-                    && field(other,"supersededBy").is_empty()).collect::<Vec<_>>());
+                    && !bando_data_access::archived_product(other)).collect::<Vec<_>>());
                 if let Err(err)=validate_product(&validation,p){errors.push(err)}
             }
         }

@@ -15,10 +15,7 @@ mod sale_order_counts;
 #[path = "queries/selection_history.rs"]
 mod selection_history;
 
-fn active(p:&Value)->bool{
-    p.get("active")!=Some(&Value::Bool(false)) &&
-    field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty()
-}
+use bando_data_access::{archived_product,active_catalog_record as active,selectable_product};
 pub(crate) use bando_data_access::registered_product;
 use bando_data_access::recommendable_product;
 fn no_whitespace(text:&str)->String {
@@ -91,7 +88,7 @@ pub(crate) const UNASSIGNED_BRAND_FILTER:&str="filter:brand-unassigned";
 fn classified<'a>(state:&'a Value,major:&str,minor:&str,brand:&str)->Vec<&'a Value>{
     let ids=category_ids(state,major,minor);
     items(state,"products").iter().filter(|p|{
-        field(p,"deletedAt").is_empty()&&field(p,"supersededBy").is_empty()&&
+        !archived_product(p)&&
         (brand.is_empty()||if brand==UNASSIGNED_BRAND_FILTER{
             field(p,"brandId").trim().is_empty()
         }else{field(p,"brandId")==brand})&&
@@ -189,9 +186,7 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
     if members.len()<2 || members.iter().filter_map(Value::as_str).collect::<HashSet<_>>().len()!=members.len() ||
         !members.iter().any(|m|m.as_str()==Some(rep)) {return Value::Null}
     for id in members.iter().filter_map(Value::as_str){
-        let Some(p)=items(state,"products").iter().find(|p|active(p)&&field(p,"id")==id &&
-            field(p,"catalog")!="DEMO"&&items(p,"variants").len()==1&&
-            items(p,"variants").iter().all(|v|field(v,"source")!="DEMO"))else{return Value::Null};
+        let Some(p)=items(state,"products").iter().find(|p|selectable_product(p)&&field(p,"id")==id &&items(p,"variants").len()==1)else{return Value::Null};
         let _=p;
     }
     let Some(product)=items(state,"products").iter().find(|p|
@@ -325,8 +320,7 @@ fn filtered_product_search<'a>(state: &'a Value,payload:&Value)->Vec<&'a Value>{
         .into_iter().filter(|p|
             permitted.as_ref().is_none_or(|set|set.contains(field(p,"id"))) &&
             (payload.get("excludeDemo")!=Some(&Value::Bool(true)) ||
-             (field(p,"catalog")!="DEMO"&&
-              !items(p,"variants").iter().any(|v|field(v,"source")=="DEMO"))))
+             registered_product(p)))
         .collect()
 }
 pub(super) fn execute(operation:&str,payload:&Value)->Result<Value,String>{

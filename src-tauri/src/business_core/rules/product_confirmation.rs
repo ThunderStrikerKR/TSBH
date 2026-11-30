@@ -6,11 +6,7 @@ use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 use super::{field,find_by_id,flag,has_value,req,required_str,rows,set,str_field};
 
-fn active(product:&Value)->bool {
-    product.get("active").and_then(Value::as_bool)!=Some(false)
-        &&!has_value(field(product,"deletedAt"))
-        &&!has_value(field(product,"supersededBy"))
-}
+use super::catalog_membership::{active_catalog_record,registered_product,selectable_product};
 fn color(value:&str)->String {
     let v=value.trim();
     let normalized=match v.to_lowercase().as_str(){
@@ -60,7 +56,7 @@ fn alias_problems(record:&Value,state:&Value)->Vec<String>{
     let alias_key=key(str_field(record,"text"));
     let mut problems=Vec::new();
     if str_field(record,"text").trim().is_empty()||
-        target.is_none_or(|p|has_value(field(p,"deletedAt"))){
+        target.is_none_or(|p|!registered_product(p)){
         problems.push("별칭과 연결할 상품을 입력하세요.".to_string());
     }
     if aliases.iter().any(|x|str_field(x,"id")!=str_field(record,"id")&&
@@ -70,8 +66,7 @@ fn alias_problems(record:&Value,state:&Value)->Vec<String>{
          field(x,"variantId")!=field(record,"variantId"))){
         problems.push(super::terminology::ALIAS_SCOPE_CONFLICT.to_string());
     }
-    if products.iter().any(|p|!has_value(field(p,"deletedAt"))&&
-        !has_value(field(p,"supersededBy"))&&
+    if products.iter().any(|p|registered_product(p)&&
         (key(str_field(p,"name"))==alias_key||
          model_names(p).iter().any(|name|key(name)==alias_key))&&
         target.is_some()&&str_field(p,"id")!=str_field(record,"productId")){
@@ -79,11 +74,11 @@ fn alias_problems(record:&Value,state:&Value)->Vec<String>{
     }
     let suffix=Regex::new(r"^(\d{3}(?:-\d+)?)(BK|BR|B|C|W|G)$").expect("literal");
     if let Some(m)=suffix.captures(&alias_key){
-        let exact=products.iter().any(|p|!has_value(field(p,"deletedAt"))&&
+        let exact=products.iter().any(|p|registered_product(p)&&
             model_names(p).iter().any(|name|key(name)==alias_key));
         if !exact {
             let base=m.get(1).map(|m|m.as_str()).unwrap_or("");
-            let bases=products.iter().filter(|p|!has_value(field(p,"deletedAt"))&&
+            let bases=products.iter().filter(|p|registered_product(p)&&
                 model_names(p).iter().any(|name|key(name)==base)).collect::<Vec<_>>();
             let colors=match m.get(2).map(|m|m.as_str()).unwrap_or(""){
                 "BK"|"B"=>"black","BR"=>"brown","C"=>"chrome",
@@ -145,10 +140,8 @@ fn save_alias(state:&mut Value,record:&Value)->Result<(),String>{
 }
 fn registered_independent<'a>(state:&'a Value,id:&str,exclude_demo:bool)->Option<&'a Value>{
     find_by_id(field(state,"products"),id).filter(|p|
-        active(p)&&rows(field(p,"variants")).len()==1&&
-        (!exclude_demo||
-         (str_field(p,"catalog")!="DEMO"&&
-          rows(field(p,"variants")).iter().all(|v|str_field(v,"source")!="DEMO"))))
+        rows(field(p,"variants")).len()==1&&
+        (if exclude_demo{selectable_product(p)}else{active_catalog_record(p)}))
 }
 fn validate_model_group(state:&Value,ids:&Value,representative:&str)->Result<(),String>{
     let all=rows(ids);
@@ -256,7 +249,7 @@ fn resolve(payload:&Value)->Result<Value,String>{
     if !["once","client","common"].contains(&scope){
         return Err("별칭 저장 범위를 확인하세요.".into());
     }
-    let product=find_by_id(field(&state,"products"),pid).filter(|p|active(p))
+    let product=find_by_id(field(&state,"products"),pid).filter(|p|selectable_product(p))
         .cloned();
     let client=if str_field(&order,"orderType")=="RETAIL"{
         field(&order,"clientSnapshot").clone()

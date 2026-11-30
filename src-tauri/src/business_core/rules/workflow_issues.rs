@@ -21,8 +21,7 @@ pub(super) fn historical_product<'a>(state:&'a Value,pid:&str,vid:&str)->Option<
 }
 pub(super) fn sale_problem(p:Option<&Value>)->&str{
     let Some(p)=p else{return "상품 연결 확인 필요";};
-    if has_value(field(p,"deletedAt"))||has_value(field(p,"supersededBy")) ||
-        field(p,"active").as_bool()==Some(false){return "판매중지";}
+    if !super::catalog_membership::active_catalog_record(p){return "판매중지";}
     match str_field(p,"saleStatus"){
         ""|"판매중"|"SELLING"|"판매 표시"=>"",other=>other
     }
@@ -45,8 +44,7 @@ fn sale_issue_detail_distinguishes_connection_from_sale_status(){
 // disconnected product. Compare the live catalog as well as the actual item.
 fn sale_basis(row:&Value,item:&Value,product:Option<&Value>)->Option<Value>{
     let p=product?;
-    if sale_problem(Some(p)).is_empty() || has_value(field(p,"deletedAt"))
-        || has_value(field(p,"supersededBy")) || field(p,"active")==&Value::Bool(false){
+    if sale_problem(Some(p)).is_empty() || !super::catalog_membership::active_catalog_record(p){
         return None;
     }
     Some(json!({"itemId":field(item,"id"),"kind":"SALE_STATUS",
@@ -362,9 +360,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
             let vid=str_field(item,"variantId");
             if pid.is_empty()||vid.is_empty()||has_value(field(order,"confirmedAt")){continue;}
             let valid=rows(field(state,"products")).iter().any(|p|
-                str_field(p,"id")==pid&&!has_value(field(p,"deletedAt"))&&
-                field(p,"active").as_bool()!=Some(false)&&
-                !has_value(field(p,"supersededBy"))&&
+                str_field(p,"id")==pid&&super::catalog_membership::selectable_product(p)&&
                 rows(field(p,"variants")).iter().any(|v|str_field(v,"id")==vid));
             if !valid&&!issues.iter().any(|i|
                 str_field(i,"itemId")==str_field(item,"id")&&str_field(i,"kind")=="MODEL"){

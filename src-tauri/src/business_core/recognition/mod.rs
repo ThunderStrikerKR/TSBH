@@ -1,6 +1,8 @@
 //! Standalone recognition engine. Integration with Tauri and price/freight lives elsewhere.
 //! All spans exposed to TypeScript use UTF-16 offsets, not Rust byte positions.
 pub(crate) mod model;
+#[path = "../rules/catalog_membership.rs"]
+pub(crate) mod catalog_membership;
 pub mod category_evidence;
 pub mod product_text_evidence;
 mod quantity;
@@ -59,12 +61,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             let mut reception = state.clone();
             reception["products"].as_array_mut()
                 .ok_or("state products must be an array")?
-                .retain(|product| {
-                    product.get("catalog").and_then(Value::as_str)!=Some("DEMO") &&
-                    !product.get("variants").and_then(Value::as_array)
-                        .is_some_and(|variants|variants.iter().any(|variant|
-                            variant.get("source").and_then(Value::as_str)==Some("DEMO")))
-                });
+                .retain(catalog_membership::registered_product);
             analyze_with_text_evidence(raw,&reception,payload.get("client"),
                 payload["includeRecommendationTextEvidence"]==true)
         }

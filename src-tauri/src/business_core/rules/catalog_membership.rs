@@ -2,21 +2,36 @@
 //! Shared by catalog views, shipping, output and transactional storage.
 use serde_json::Value;
 
+/// Logical retirement is independent of synthetic catalog and sale state.
+pub fn archived_product(p:&Value)->bool{
+    !p["deletedAt"].as_str().unwrap_or("").is_empty() ||
+    !p["supersededBy"].as_str().unwrap_or("").is_empty()
+}
+
+/// Raw record eligibility includes explicitly requested synthetic fixtures.
+pub fn active_catalog_record(p:&Value)->bool{
+    !archived_product(p) && p.get("active")!=Some(&Value::Bool(false))
+}
+
 /// Catalog membership is independent of sale eligibility. Archived and
 /// superseded products remain in storage for historical references, but are
 /// not registered products for management lists or summary counts.
 pub fn registered_product(p:&Value)->bool{
-    p["deletedAt"].as_str().unwrap_or("").is_empty() &&
-    p["supersededBy"].as_str().unwrap_or("").is_empty() &&
+    !archived_product(p) &&
     p["catalog"].as_str().unwrap_or("")!="DEMO" &&
     !p["variants"].as_array().into_iter().flatten().any(|v|v["source"].as_str()==Some("DEMO"))
+}
+
+/// Explicit selection permits registered active products with a sale review.
+pub fn selectable_product(p:&Value)->bool{
+    registered_product(p) && active_catalog_record(p)
 }
 
 /// Recommendation eligibility is narrower than catalog membership or explicit
 /// product identification. Legacy empty/SELLING/판매 표시 values are shown
 /// as 판매중 by the existing sale-status contract.
 pub fn recommendable_product(p:&Value)->bool{
-    registered_product(p) && p.get("active")!=Some(&Value::Bool(false)) &&
+    selectable_product(p) &&
     matches!(p["saleStatus"].as_str().unwrap_or(""),""|"판매중"|"SELLING"|"판매 표시")
 }
 
@@ -58,3 +73,25 @@ pub fn validate_provisional_notice_transition(before:&Value,next:&Value)->Result
     Ok(())
 }
 
+
+#[cfg(test)]
+#[test]
+fn catalog_status_roles_are_independent(){
+    use serde_json::json;
+    for (p,archived,registered,selectable,recommendable) in [
+        (json!({"saleStatus":"판매중"}),false,true,true,true),
+        (json!({"saleStatus":"품절"}),false,true,true,false),
+        (json!({"saleStatus":"판매중지"}),false,true,true,false),
+        (json!({"active":false}),false,true,false,false),
+        (json!({"deletedAt":"old"}),true,false,false,false),
+        (json!({"supersededBy":"new"}),true,false,false,false),
+        (json!({"catalog":"DEMO"}),false,false,false,false),
+        (json!({"variants":[{"source":"DEMO"}]}),false,false,false,false),
+        (json!({"deletedAt":"","supersededBy":null}),false,true,true,true)
+    ]{
+        assert_eq!(archived_product(&p),archived);
+        assert_eq!(registered_product(&p),registered);
+        assert_eq!(selectable_product(&p),selectable);
+        assert_eq!(recommendable_product(&p),recommendable);
+    }
+}

@@ -4,15 +4,8 @@ use serde_json::{json,Value};
 use std::collections::HashSet;
 use super::{field,items};
 
-fn registered(p:&Value)->bool{
-    p.get("active")!=Some(&Value::Bool(false)) &&
-    field(p,"deletedAt").is_empty() &&
-    field(p,"supersededBy").is_empty()
-}
 fn eligible_product(p:&Value)->bool{
-    registered(p) && field(p,"catalog")!="DEMO" &&
-    items(p,"variants").len()==1 &&
-    items(p,"variants").iter().all(|v|field(v,"source")!="DEMO")
+    bando_data_access::selectable_product(p) && items(p,"variants").len()==1
 }
 fn validate_product_ids(state:&Value,ids:&[Value],rep:&str)->Result<(),String>{
     if ids.len()<2{

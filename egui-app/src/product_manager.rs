@@ -1249,8 +1249,7 @@ impl ProductManager {
                     }else{self.error=Some("선택 상품 또는 이동 대상이 변경되었습니다. 다시 확인해 주세요.".into());}
                 }else if let Some(id)=requested.filter(|_|!blocked){
                     let product=rows(&catalog["products"]).iter().find(|product|
-                        field(product,"id")==id.as_str()&&field(product,"deletedAt").is_empty()
-                            &&field(product,"supersededBy").is_empty()
+                        field(product,"id")==id.as_str()&&crate::catalog_query_bridge::registered_product(product)
                     ).cloned();
                     if let Some(product)=product{self.begin_edit(product);}
                 }
@@ -2001,8 +2000,7 @@ impl ProductManager {
         if rows(&catalog["categories"]).iter().any(|c|
             field(c,"id")==request.target.as_str()&&c["active"]==false){return None;}
         let original=rows(&catalog["products"]).iter().find(|product|
-            field(product,"id")==request.id.as_str()&&field(product,"deletedAt").is_empty()
-                &&field(product,"supersededBy").is_empty()
+            field(product,"id")==request.id.as_str()&&crate::catalog_query_bridge::registered_product(product)
                 &&rows(&product["categories"]).iter().any(|id|id.as_str()==Some(request.source.as_str()))
         )?.clone();
         Some(original)

@@ -63,7 +63,7 @@ fn direct_product_ids(input:&Value,target:&str)->Result<HashSet<String>,String>{
     let cats=items(input,"categories");
     let mut ids=HashSet::new();
     for product in items(input,"products"){
-        if !field(product,"deletedAt").is_empty()||!field(product,"supersededBy").is_empty(){continue;}
+        if bando_data_access::archived_product(product){continue;}
         let memberships=category_ids(product);
         if !memberships.iter().any(|id|id==target){continue;}
         let mut has_deeper=false;
@@ -141,8 +141,7 @@ fn change(input:&Value,id:&str,name:&str,parent:Option<&str>,transfer:bool,
         if let Some(catalog)=destination_catalog {
             let linked=descendants(cats,id)?;
             let mismatch=items(input,"products").iter().any(|p|{
-                field(p,"deletedAt").is_empty() &&
-                field(p,"supersededBy").is_empty() &&
+                !bando_data_access::archived_product(p) &&
                 category_ids(p).iter().any(|cat|linked.contains(cat)) &&
                 !field(p,"catalog").is_empty() && field(p,"catalog")!="DEMO" &&
                 field(p,"catalog")!=catalog

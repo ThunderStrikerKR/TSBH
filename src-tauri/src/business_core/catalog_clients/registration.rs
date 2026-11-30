@@ -56,7 +56,7 @@ pub(super) fn commit(payload:&Value)->Result<Value,String>{
         }
         // Original TS validates only against registered/active products.
         let valid=existing.iter().filter(|p|p.get("active")!=Some(&Value::Bool(false))
-            && field(p,"deletedAt").is_empty() && field(p,"supersededBy").is_empty())
+            && !bando_data_access::archived_product(p))
             .cloned().collect::<Vec<_>>();
         let mut validation_state=next.clone();
         validation_state["products"]=json!(valid);
