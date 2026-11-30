@@ -130,19 +130,117 @@ fn packaged_photo_data(filename:&str)->Result<String,String>{
     Ok(data)
 }
 
-/// One-time per-product import, not a second image database. Keep source
-/// files for compatibility and rollback; never mutate a debug or TEST DB.
+
+const PACK_MANIFEST:&str="bando-image-pack.json";
+
+fn ordinary_entry(meta:&fs::Metadata)->bool{
+    if meta.file_type().is_symlink(){return false;}
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Reject junctions and every other Windows reparse point.
+        if meta.file_attributes() & 0x400 != 0{return false;}
+    }
+    true
+}
+
+fn sha256_hex(bytes:&[u8])->String{
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(bytes))
+}
+
+// Only a real, manifested distribution directory beside the running EXE
+// may be cleaned. Never recurse or remove unrelated user files.
+fn pack_cleanup_plan(root:&Path)->Result<Option<Vec<PathBuf>>,String>{
+    let metadata=match fs::symlink_metadata(root){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    if !metadata.is_dir() || !ordinary_entry(&metadata){return Ok(None);}
+    let manifest=root.join(PACK_MANIFEST);
+    let metadata=match fs::symlink_metadata(&manifest){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    if !metadata.is_file() || !ordinary_entry(&metadata) || metadata.len()>128*1024{return Ok(None);}
+    let raw=fs::read_to_string(&manifest).map_err(|e|e.to_string())?;
+    let hashes:HashMap<String,String>=serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e|e.to_string())?;
+    let mapped:HashMap<String,String>=serde_json::from_str(BUNDLED).map_err(|e|e.to_string())?;
+    let names:std::collections::HashSet<&str>=mapped.values().map(String::as_str).collect();
+    if hashes.len()!=names.len() || !names.iter().all(|name|hashes.contains_key(*name)){
+        return Err("배포 이미지 목록 검증 실패: 원본을 유지합니다.".into());
+    }
+    let mut files=Vec::new();
+    for (name,hash) in hashes{
+        if !name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))
+            || matches!(name.as_str(),"."|"..") || hash.len()!=64
+            || !hash.bytes().all(|b|b.is_ascii_hexdigit()){
+            return Err("배포 이미지 목록 형식 오류: 원본을 유지합니다.".into());
+        }
+        let path=root.join(name);
+        let metadata=match fs::symlink_metadata(&path){
+            Ok(m)=>m,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue, // interrupted cleanup
+            Err(e)=>return Err(e.to_string()),
+        };
+        if !metadata.is_file() || !ordinary_entry(&metadata) || metadata.len()>MAX_IMAGE_BYTES as u64{
+            return Err("배포 이미지 외부 파일 또는 링크 발견: 원본을 유지합니다.".into());
+        }
+        if !sha256_hex(&fs::read(&path).map_err(|e|e.to_string())?).eq_ignore_ascii_case(&hash){
+            return Err("배포 이미지가 변경되었습니다: 원본을 유지합니다.".into());
+        }
+        files.push(path);
+    }
+    Ok(Some(files))
+}
+
+fn all_live_mapped_photos_stored(state:&Value)->Result<(),String>{
+    for product in state["products"].as_array().ok_or("상품 이미지 조회 오류")?{
+        if historical_filename(product).is_none()
+            || text(product,"imageOverride")=="HIDDEN"
+            || product.get("deletedAt").is_some_and(|v|!v.is_null())
+            || product.get("supersededBy").is_some_and(|v|!v.is_null()){
+            continue;
+        }
+        if embedded_data(text(product,"imageData")).and_then(|b|decode(&b)).is_none(){
+            return Err("SQLite 상품 이미지 재조회 검증 실패: 배포 이미지 원본을 유지합니다.".into());
+        }
+    }
+    Ok(())
+}
+
+fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
+    for path in files{
+        fs::remove_file(path).map_err(|e|e.to_string())?;
+    }
+    fs::remove_file(root.join(PACK_MANIFEST)).map_err(|e|e.to_string())?;
+    // Only remove an empty directory. Unknown user files are never deleted.
+    if fs::read_dir(root).map_err(|e|e.to_string())?.next().is_none(){
+        fs::remove_dir(root).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+/// One-time per-product import and verified distribution cleanup.
+/// Never mutate a debug or TEST DB.
 pub fn migrate_bound_default_photos()->Result<usize,String>{
     if cfg!(debug_assertions)||crate::business_state::test_launch()
         || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
         return Ok(0);
     }
     let db=crate::business_state::authorized_business_write_path()?;
+    let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+    let pack=exe.parent().ok_or("프로그램 폴더 확인 실패")?.join("product-images");
+    let plan=if exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("BANDO-HUB.exe")){
+        pack_cleanup_plan(&pack)?
+    }else{None};
     let catalog=crate::business_state::load_catalog()?;
-    if !catalog["products"].as_array().ok_or("상품 목록 오류")?.iter()
-        .any(|p|default_import_filename(p).is_some()){
-        return Ok(0);
-    }
+    let needed=catalog["products"].as_array().ok_or("상품 목록 오류")?.iter()
+        .any(|p|default_import_filename(p).is_some());
+    if !needed && plan.is_none(){return Ok(0);}
     drop(catalog);
     let root=db.parent().ok_or("상품 이미지 이전 백업 경로 오류")?;
     let mut conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -152,11 +250,22 @@ pub fn migrate_bound_default_photos()->Result<usize,String>{
     let mut state=bando_data_access::read_v2_snapshot(&conn)?;
     let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;
     let changed=import_default_photos(&mut state,packaged_photo_data)?;
-    if changed==0{return Ok(0);}
-    bando_data_access::backup_service::manual_backup(&conn,root)?;
-    // Reuse the canonical revision-CAS writer, including relational/index
-    // consistency checks. A concurrent edit rejects the entire import.
-    bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
+    if changed>0{
+        bando_data_access::backup_service::manual_backup(&conn,root)?;
+        // Canonical revision-CAS writer rejects concurrent changes atomically.
+        bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
+    }
+    if plan.is_some(){
+        // Read the committed SQLite data, not a display fallback or draft.
+        let stored=bando_data_access::read_v2_snapshot(&conn)?;
+        all_live_mapped_photos_stored(&stored)?;
+        // Preserve a verified post-import recovery point before any deletion.
+        bando_data_access::backup_service::manual_backup(&conn,root)?;
+        // Recheck source identity immediately before cleanup.
+        if let Some(files)=pack_cleanup_plan(&pack)?{
+            remove_verified_pack(&pack,files)?;
+        }
+    }
     Ok(changed)
 }
 
@@ -286,6 +395,37 @@ impl ProductImageCache {
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]
+    fn pack_cleanup_only_removes_manifested_original_files_and_empty_directory(){
+        let root=std::env::temp_dir().join(format!("bando-photo-test-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let names:HashMap<String,String>=serde_json::from_str(BUNDLED).unwrap();
+        let hashes:HashMap<String,String>=names.into_values()
+            .map(|name|(name,sha256_hex(b"original"))).collect();
+        fs::write(root.join(PACK_MANIFEST),serde_json::to_vec(&hashes).unwrap()).unwrap();
+        fs::write(root.join("100.jpg"),b"modified").unwrap();
+        assert!(pack_cleanup_plan(&root).is_err());
+        assert!(root.join("100.jpg").exists());
+        fs::write(root.join("100.jpg"),b"original").unwrap();
+        fs::write(root.join("user.txt"),b"keep").unwrap();
+        let plan=pack_cleanup_plan(&root).unwrap().unwrap();
+        remove_verified_pack(&root,plan).unwrap();
+        assert!(!root.join("100.jpg").exists());
+        assert!(root.join("user.txt").exists());
+        fs::remove_file(root.join("user.txt")).unwrap();
+        fs::write(root.join(PACK_MANIFEST),serde_json::to_vec(&hashes).unwrap()).unwrap();
+        remove_verified_pack(&root,pack_cleanup_plan(&root).unwrap().unwrap()).unwrap();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn cleanup_requires_decodable_stored_photo_and_respects_hidden_products(){
+        let mut state=json!({"products":[{"siteId":"100"}]});
+        assert!(all_live_mapped_photos_stored(&state).is_err());
+        state["products"][0]["imageOverride"]=json!("HIDDEN");
+        assert!(all_live_mapped_photos_stored(&state).is_ok());
+    }
+
     #[test]
     fn default_import_preserves_existing_photos_hidden_and_archived_products(){
         let mut state=json!({"products":[

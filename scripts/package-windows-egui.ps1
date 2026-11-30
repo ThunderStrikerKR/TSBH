@@ -65,17 +65,20 @@ try {
     if ($imageNames.Count -eq 0) { throw "Product image map is empty." }
     $imageStage = Join-Path $stage "product-images"
     New-Item -ItemType Directory -Path $imageStage | Out-Null
+    $imageHashes = [ordered]@{}
     foreach ($name in $imageNames) {
         if ($name -notmatch '^[a-zA-Z0-9_.-]+$' -or $name -eq "." -or $name -eq "..") { throw "Invalid mapped product image name." }
         $source = Join-Path $imageSource $name
         if (!(Test-Path -LiteralPath $source -PathType Leaf) -or (Get-Item -LiteralPath $source).Length -eq 0) { throw "Missing mapped product image: $name" }
         Copy-Item -LiteralPath $source -Destination (Join-Path $imageStage $name)
+        $imageHashes[$name] = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
     }
+    $imageHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Encoding UTF8
     Copy-Item -LiteralPath (Join-Path $repo "scripts\RUN_BANDO_HUB.cmd") -Destination $stage
     @(
         "BANDO HUB v$version - Windows x64",
         "Extract the entire ZIP before use. Run BANDO-HUB.exe directly (RUN_BANDO_HUB.cmd is optional).",
-        "Keep the ocr and product-images folders next to BANDO-HUB.exe.",
+        "Keep the ocr folder next to BANDO-HUB.exe. Product images are imported into the existing database on first run; the verified image pack is then removed.",
         "Close the old app and back up existing business data before upgrading.",
         "This package does not contain, initialize or replace a business database.",
         "The app binds its existing standard production database; the developer TEST launcher is not included."
@@ -104,6 +107,8 @@ try {
         if (!(Test-Path -LiteralPath $unpacked -PathType Leaf)) { throw "Extracted product image missing: $name" }
         if ((Get-FileHash -LiteralPath (Join-Path $imageSource $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
     }
+    $packedImageManifest = Join-Path $extracted "product-images\bando-image-pack.json"
+    if ((Get-FileHash -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $packedImageManifest -Algorithm SHA256).Hash) { throw "Extracted image manifest hash mismatch." }
     & (Join-Path $PSScriptRoot "verify-packaged-ocr.ps1") -OcrRoot (Join-Path $extracted "ocr")
     if ($LASTEXITCODE -ne 0) { throw "Extracted OCR verification failed." }
     # Save a newly prepared OCR cache only if there is no existing cache.
