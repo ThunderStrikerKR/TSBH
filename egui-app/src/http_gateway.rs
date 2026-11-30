@@ -2,7 +2,7 @@
 //! The server contract is documented in egui-app/API-CONTRACT.md.
 //! No server is currently deployed by this repository. Explicit opt-in via
 //! BANDO_HUB_GATEWAY=http; use synthetic data until server approval.
-//! Release transport admission is reviewed separately at I09 integration.
+//! Release builds do not include or admit this adapter.
 
 use crate::gateway::{BandoGateway, ReadOperation};
 use crate::preview_store::{WorkingReception, WorkingSource};

@@ -1,0 +1,84 @@
+# Synthetic only: no production paths, executables or customer data.
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
+$base = Join-Path ([IO.Path]::GetTempPath()) ("bando-trust-test-" + [guid]::NewGuid().ToString("N"))
+$root = Join-Path $base "bundle"
+$manifest = Join-Path $base "approved.json"
+function Expect-Rejected([scriptblock]$Action,[string]$Case) {
+    $rejected = $false
+    try { & $Action } catch { $rejected = $true }
+    if (!$rejected) { throw "Expected rejection: $Case" }
+    Write-Host "[PASS] $Case"
+}
+try {
+    New-Item -ItemType Directory -Path (Join-Path $root "runtime") -Force | Out-Null
+    $file = Join-Path $root "runtime\fixture.bin"
+    Set-Content -LiteralPath $file -Value "synthetic" -Encoding Ascii
+    @{schemaVersion=1;files=@(@{path="runtime/fixture.bin";sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash})} |
+        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+    Assert-ApprovedTree $root $manifest $digest @('runtime')
+    Write-Host "[PASS] approved synthetic tree"
+    Expect-Rejected { Assert-ApprovedTree $root $manifest ('0'*64) @('runtime') } "wrong approval hash"
+    Set-Content -LiteralPath $file -Value "changed" -Encoding Ascii
+    Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "modified file"
+    Set-Content -LiteralPath $file -Value "synthetic" -Encoding Ascii
+    $extra = Join-Path $root "runtime\extra.bin"
+    Set-Content -LiteralPath $extra -Value "extra" -Encoding Ascii
+    Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "unlisted file"
+    Remove-Item -LiteralPath $extra
+    Remove-Item -LiteralPath $file
+    Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "missing approved file"
+    Set-Content -LiteralPath $file -Value "synthetic" -Encoding Ascii
+    $outside = Join-Path $base "outside"
+    New-Item -ItemType Directory -Path $outside | Out-Null
+    $junction = Join-Path $root "runtime\junction"
+    New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+    try {
+        Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "directory junction"
+    } finally {
+        [IO.Directory]::Delete($junction)
+    }
+    Assert-ApprovedTree $root $manifest $digest @('runtime')
+    # Baseline ZIP inspection exercises only dummy files, never OCR.
+    $full = Join-Path $base "full"
+    $ocr = Join-Path $full "ocr"
+    $fingerprint = 'a'*64
+    $components = @('runtime/python.exe','bundle-info.json','bando-runtime-id.txt',
+        'models/PP-OCRv5_mobile_det/inference.json','models/PP-OCRv5_mobile_det/inference.pdiparams','models/PP-OCRv5_mobile_det/inference.yml',
+        'models/korean_PP-OCRv5_mobile_rec/inference.json','models/korean_PP-OCRv5_mobile_rec/inference.pdiparams','models/korean_PP-OCRv5_mobile_rec/inference.yml')
+    $entries = @(foreach ($relative in $components) {
+        $path = Join-Path $ocr $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        Set-Content -LiteralPath $path -Value $(if ($relative -eq 'bando-runtime-id.txt') { $fingerprint } else { 'synthetic' }) -Encoding Ascii
+        @{path=$relative;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
+    })
+    @{schemaVersion=1;files=$entries} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Join-Path $base "baseline.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$zip)
+    Assert-ApprovedOcrBaseline $zip $fingerprint $manifest $digest
+    Expect-Rejected { Assert-ApprovedOcrBaseline $zip ('b'*64) $manifest $digest } "incompatible baseline identity"
+    Set-Content -LiteralPath (Join-Path $ocr 'runtime/python.exe') -Value 'tampered' -Encoding Ascii
+    $changed = Join-Path $base "changed.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$changed)
+    Expect-Rejected { Assert-ApprovedOcrBaseline $changed $fingerprint $manifest $digest } "modified baseline entry"
+    . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+    $fixtureRepo = Join-Path $base "fingerprint-repo"
+    foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/package-ocr-runtime.ps1')) {
+        $filePath = Join-Path $fixtureRepo $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $filePath) -Force | Out-Null
+        Set-Content -LiteralPath $filePath -Value 'synthetic' -Encoding Ascii
+    }
+    $before = Get-BandoOcrFingerprint $fixtureRepo
+    Set-Content -LiteralPath (Join-Path $fixtureRepo 'scripts/package-ocr-runtime.ps1') -Value 'security-only change' -Encoding Ascii
+    if ((Get-BandoOcrFingerprint $fixtureRepo) -cne $before) { throw "Packaging-only edit changed OCR identity." }
+    Set-Content -LiteralPath (Join-Path $fixtureRepo 'security/ocr/requirements.lock') -Value 'dependency change' -Encoding Ascii
+    if ((Get-BandoOcrFingerprint $fixtureRepo) -ceq $before) { throw "Dependency change did not change OCR identity." }
+    Write-Host "[PASS] OCR identity depends on compatibility inputs, not packaging script changes"
+    Write-Host "[PASS] all synthetic integrity checks"
+} finally {
+    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+}

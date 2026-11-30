@@ -1,7 +1,7 @@
 name: Native Rust output and dispatcher regression
 on:
   push:
-    branches: [main]
+    branches: [main, integration/v0.8.0-security, integration/v0.8.0-security-i09]
     paths:
       - 'src-tauri/src/business_core/**'
       - 'src-tauri/resources/state-seed.json'
@@ -30,11 +30,13 @@ jobs:
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Preserve compiled Rust dependencies in the actual shared Cargo target.
       # The previous registry-only cache still recompiled dependencies each run.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: bando-rust-core-parity
           workspaces: |

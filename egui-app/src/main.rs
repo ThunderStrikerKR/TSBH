@@ -45,6 +45,7 @@ mod user_error;
 mod reception_service;
 mod review_panel;
 mod gateway;
+#[cfg(debug_assertions)]
 mod http_gateway;
 mod preview_store;
 mod source_autosave;

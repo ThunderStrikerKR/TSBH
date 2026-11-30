@@ -1063,7 +1063,10 @@ pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
             PreviewStore::initialize()?;
             Ok(Arc::new(LocalGateway))
         },
+        #[cfg(debug_assertions)]
         "http" => Ok(Arc::new(crate::http_gateway::HttpGateway::from_environment()?)),
+        #[cfg(not(debug_assertions))]
+        "http" => Err("운영 배포본에서는 HTTP 연결을 지원하지 않습니다. 로컬 실행을 사용하세요.".into()),
         _ => Err("BANDO_HUB_GATEWAY는 local 또는 http여야 합니다.".into()),
     }
 }

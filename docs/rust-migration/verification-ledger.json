@@ -4163,5 +4163,68 @@
     "status": "OPEN_INTEGRATION_PACKAGING_AND_SECURITY_GATE",
     "next": "I09-03-05/06 및 I09-04: 미통합 경로별 보안 변경 필요성, latest main Full/Update/maintenance 계약, settings UI 복원 금지, exact SHA 보안/업무 CI. I10 actual locked Release, isolated restore/SMB/GUI remain open.",
     "decision": "No source edits in this audit; no merge/release. Do not count unchanged files as lost functionality or imply complete behavioral audit. Preserve previous ledger entries."
+  },
+  "i09RemainingSecurityPort20261201": {
+    "task": "I09 remaining 37-path selective security integration round 197",
+    "sourceSecurityHead": "d403db382baf8a5e156d6d757efdfd1648142665",
+    "priorIntegrationHead": "3e6ba1ad5c0cef2dfaf94df7140c7a0cce9eaf5b",
+    "inventoryCount": 37,
+    "portedPaths": [
+      ".github/workflows/egui-portable-acceptance.yml",
+      ".github/workflows/egui-state-layout.yml",
+      ".github/workflows/egui-unused-code.yml",
+      ".github/workflows/migration-output.yml",
+      ".github/workflows/ui-terminology.yml",
+      ".github/workflows/ui-visual-evidence.yml",
+      ".github/workflows/workflow-performance.yml",
+      ".gitignore",
+      "docs/windows-egui-release.md",
+      "egui-app/API-CONTRACT.md",
+      "scripts/ensure-ocr-package.ps1",
+      "scripts/ocr-package-identity.ps1",
+      "scripts/package-ocr-runtime.ps1",
+      "scripts/package-windows-egui.ps1",
+      "scripts/verify-egui-portable-ocr.ps1",
+      ".github/dependabot.yml",
+      ".github/workflows/security-auditor-lock.yml",
+      ".github/workflows/security-dependency-audit.yml",
+      ".github/workflows/security-gitleaks.yml",
+      ".github/workflows/security-ocr-lock.yml",
+      "docs/security-v0.8.0-release-gate.md",
+      "scripts/check-release-security.ps1",
+      "scripts/ocr-release-trust.ps1",
+      "scripts/resolve-auditor-lock.py",
+      "scripts/resolve-ocr-lock.py",
+      "scripts/run-locked-auditor.py",
+      "scripts/test-ocr-release-trust.ps1",
+      "scripts/test-resolve-ocr-lock.py",
+      "scripts/validate-ocr-audit-lock.py",
+      "security/auditor/linux-requirements.lock",
+      "security/auditor/win32-requirements.lock",
+      "security/ocr/README.md",
+      "security/ocr/requirements.in",
+      "security/ocr/requirements.lock"
+    ],
+    "preservedPaths": [
+      {
+        "path": "PACKAGE_WINDOWS_EGUI.cmd",
+        "reason": "already identical, retains %* forwarding"
+      },
+      {
+        "path": "crates/bando-data-access/src/settings_commands.rs",
+        "reason": "paused-directory keys belong to older pause UI; not necessary for security gate"
+      },
+      {
+        "path": "egui-app/src/settings_view.rs",
+        "reason": "avoid reintroducing removed data-management tab and unapproved pause/recovery controls"
+      }
+    ],
+    "supplemental": [
+      "gateway.rs: debug-only HTTP admission",
+      "main.rs: exclude HTTP adapter in Release",
+      "http_gateway.rs: update comment"
+    ],
+    "verification": "Source changes pending CI. No approved OCR inputs, real Release package or live DB accessed; no main merge or branch protection changes. Exact-commit security evidence required. Existing settings UI and business rules unchanged.",
+    "status": "SOURCE_PORT_PENDING_CI"
   }
 }

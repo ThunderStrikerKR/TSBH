@@ -24,6 +24,8 @@ BandoGateway (gateway.rs)  — catalog / read-only Rust operations / revisioned 
 
 ## 2. 설정
 
+**v0.8.0 보안 브랜치 제한:** HTTP 어댑터는 디버그 빌드에만 포함한다. Release 실행파일에서 `BANDO_HUB_GATEWAY=http`를 지정하면 시작 오류로 종료하며 로컬로 자동 전환하지 않는다. 디버그 HTTP 검증에는 합성 데이터만 사용하고, 리디렉션은 허용하지 않는다. 운영 서버 계약과 응답 한도, 인증·개인정보 보호 정책을 검증하기 전에는 원격 운영을 활성화하지 않는다.
+
 기본 실행 (환경변수 미설정):
 
 ```powershell

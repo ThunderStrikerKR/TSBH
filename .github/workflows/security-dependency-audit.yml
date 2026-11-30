@@ -1,0 +1,177 @@
+name: Native dependency security audit
+on:
+  push:
+    branches: [main, security/v0.8.0-pre-release, integration/v0.8.0-security, integration/v0.8.0-security-i09]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dependency-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [egui-app, crates/bando-data-access]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require tracked lockfile and validate resolved graph
+        env:
+          CRATE_DIR: ${{ matrix.crate }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch "$CRATE_DIR/Cargo.lock"
+          test -f "$CRATE_DIR/Cargo.lock"
+          cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "$CRATE_DIR/Cargo.toml"
+          git diff --exit-code -- "$CRATE_DIR/Cargo.lock"
+      - name: Install pinned RustSec auditor
+        working-directory: ${{ runner.temp }}
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Audit exact committed lockfile (RustSec)
+        env:
+          CRATE_DIR: ${{ matrix.crate }}
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo audit --version
+          cargo audit --file "$GITHUB_WORKSPACE/$CRATE_DIR/Cargo.lock"
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+      - name: Require exact OCR dependency inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch security/ocr/requirements.lock
+          python3 scripts/validate-ocr-audit-lock.py security/ocr/requirements.lock --self-test
+      - name: Audit using hash-locked Python scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --error-unmatch security/auditor/linux-requirements.lock
+          python -I scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
+
+  xlsx-resource:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+      - name: Verify Windows hash-locked Python scanner
+        shell: pwsh
+        run: |
+          git ls-files --error-unmatch security/auditor/win32-requirements.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Require actual XLSX boundary regression execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml native_workbooks::xlsx_resource_tests:: 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          $matches = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
+          if (!($matches | Where-Object { [int]$_.Groups[1].Value -ge 11 })) { throw 'Expected at least eleven passing XLSX resource regression tests.' }
+
+      - name: Verify standard operating DB path on isolated fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml business_state::auto_database_location_tests:: 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          $results = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
+          if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 7 })) { throw 'Expected at least seven passing database-path tests.' }
+
+      - name: Verify private data file permissions on synthetic fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml private_storage::tests:: 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          $results = [regex]::Matches($output,'test result: ok\. (\d+) passed; 0 failed')
+          if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 3 })) { throw 'Expected at least three private storage regression tests.' }
+
+      - name: Verify internal factory reply archive protection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml factory_reply_inbox::tests::original_archive_is_content_addressed_and_never_overwrites_mismatch 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          if ($output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Factory archive regression did not execute.' }
+
+      - name: Parse Windows release security gate without executing it
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          foreach ($script in @('check-release-security.ps1','package-windows-egui.ps1','package-ocr-runtime.ps1','ocr-package-identity.ps1','ocr-release-trust.ps1')) {
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "scripts/$script"), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Release script syntax invalid: $script" }
+          }
+
+      - name: Verify existing OCR integrity fixtures
+        shell: pwsh
+        run: ./scripts/test-ocr-release-trust.ps1
+
+      - name: Verify normal 5000-row aggregate with existing XLSX guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml large_daily_workbook_roundtrip_without_individual_files 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          if ($output -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored') { throw 'Normal aggregate regression did not execute.' }
+
+      - name: Verify existing error presentation and archive reuse regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($filter in @('user_error::tests::','legacy_original_is_verified_and_read_from_exact_row')) {
+            $output = cargo test --locked --manifest-path egui-app/Cargo.toml $filter 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host $output
+            if ($code -ne 0) { exit $code }
+            if ($output -notmatch 'test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored') { throw "Existing regression did not execute: $filter" }
+          }
+
+      - name: Verify actual synthetic backup and restore regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib backup_service::operational_backup_tests:: 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $output
+          if ($code -ne 0) { exit $code }
+          $results = [regex]::Matches($output, 'test result: ok\. (\d+) passed; 0 failed; 0 ignored')
+          if (!($results | Where-Object { [int]$_.Groups[1].Value -ge 9 })) { throw 'Expected at least nine passing backup/restore tests; no ignored tests.' }
