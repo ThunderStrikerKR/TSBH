@@ -400,89 +400,126 @@ pub(crate) fn production_write_warning()->Option<String>{
 mod production_launch_defaults_tests{
     use super::{checked_write_target,clear_local_binding,standard_write_path,validate_existing_operating_db};
     use rusqlite::{Connection,ErrorCode};
-    // Explicit CI-only Release acceptance. A single isolated test process owns
-    // its environment; ordinary Debug and production executables have no test mode.
+    // The exact non-test EXE is shared setup only. Each acceptance test
+    // runs in its own process and has an independent, unconditional contract.
     #[cfg(all(windows,not(debug_assertions)))]
-    #[test]
-    #[ignore = "requires the real Windows Release executable and interactive runner"]
-    fn isolated_release_first_reported_buttons(){
-        use std::{process::{Child,Command},sync::Arc,time::Duration};
-        use eframe::egui;
-        let exe=std::path::PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE")
-            .expect("CI must provide the exact built Release executable"));
-        assert!(exe.is_absolute()&&exe.is_file());
-        let root=std::env::temp_dir().join(format!("bando-env14-{}",uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
-        use std::path::PathBuf;
-        let _cleanup=Cleanup(root.clone());
-        let roaming=root.join("Roaming");
-        let local=root.join("Local");
-        let work=root.join("working");
-        std::fs::create_dir_all(&local).unwrap();
-        std::fs::create_dir_all(&work).unwrap();
-        let db=super::tauri_database_path(&roaming).unwrap();
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        super::test_workspace_init::initialize_new(&db).unwrap();
-        let packaged=root.join("BANDO-HUB.exe");
-        std::fs::copy(&exe,&packaged).unwrap();
-        // Hosted Windows runners lack a suitable OpenGL ICD. The CI-only
-        // software driver is staged beside this disposable EXE, never installed
-        // into Windows or included in the distributed application.
-        if let Some(value)=std::env::var_os("BANDO_ENV14_MESA_DIR"){
-            let driver=PathBuf::from(value);
-            assert!(driver.is_absolute()&&driver.join("opengl32.dll").is_file());
-            for entry in std::fs::read_dir(&driver).unwrap(){
-                let entry=entry.unwrap();
-                let source=entry.path();
-                if entry.file_type().unwrap().is_file()&&source.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("dll")){
-                    std::fs::copy(&source,root.join(entry.file_name())).unwrap();
+    struct ReleaseCleanup(std::path::PathBuf);
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl Drop for ReleaseCleanup{
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    struct ReleaseApp(std::process::Child);
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl Drop for ReleaseApp{
+        fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    struct ReleaseFixture{
+        root:std::path::PathBuf,
+        roaming:std::path::PathBuf,
+        local:std::path::PathBuf,
+        work:std::path::PathBuf,
+        db:std::path::PathBuf,
+        packaged:std::path::PathBuf,
+        _cleanup:ReleaseCleanup,
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl ReleaseFixture{
+        fn new()->Self{
+            use std::path::PathBuf;
+            let exe=std::path::PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE")
+                .expect("CI must provide the exact built Release executable"));
+            assert!(exe.is_absolute()&&exe.is_file());
+            let root=std::env::temp_dir().join(format!("bando-env14-{}",uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let cleanup=ReleaseCleanup(root.clone());
+            let roaming=root.join("Roaming");
+            let local=root.join("Local");
+            let work=root.join("working");
+            std::fs::create_dir_all(&local).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            let db=super::tauri_database_path(&roaming).unwrap();
+            std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+            super::test_workspace_init::initialize_new(&db).unwrap();
+            let packaged=root.join("BANDO-HUB.exe");
+            std::fs::copy(&exe,&packaged).unwrap();
+            // Hosted Windows runners lack a suitable OpenGL ICD. The CI-only
+            // software driver is staged beside this disposable EXE, never installed
+            // into Windows or included in the distributed application.
+            if let Some(value)=std::env::var_os("BANDO_ENV14_MESA_DIR"){
+                let driver=PathBuf::from(value);
+                assert!(driver.is_absolute()&&driver.join("opengl32.dll").is_file());
+                for entry in std::fs::read_dir(&driver).unwrap(){
+                    let entry=entry.unwrap();
+                    let source=entry.path();
+                    if entry.file_type().unwrap().is_file()&&source.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("dll")){
+                        std::fs::copy(&source,root.join(entry.file_name())).unwrap();
+                    }
                 }
             }
-        }
-        // Never inherit an employee DB, developer profile or forced write flag.
-        for (name,_) in std::env::vars_os(){
-            let key=name.to_string_lossy().to_ascii_uppercase();
-            if key.starts_with("BANDO_EGUI_")||key.starts_with("BANDO_HUB_")||key.starts_with("BANDO_OCR_"){
-                std::env::remove_var(name);
+            // Never inherit an employee DB, developer profile or forced write flag.
+            for (name,_) in std::env::vars_os(){
+                let key=name.to_string_lossy().to_ascii_uppercase();
+                if key.starts_with("BANDO_EGUI_")||key.starts_with("BANDO_HUB_")||key.starts_with("BANDO_OCR_"){
+                    std::env::remove_var(name);
+                }
             }
+            std::env::set_var("APPDATA",&roaming);
+            std::env::set_var("LOCALAPPDATA",&local);
+            Self{root,roaming,local,work,db,packaged,_cleanup:cleanup}
         }
-        std::env::set_var("APPDATA",&roaming);
-        std::env::set_var("LOCALAPPDATA",&local);
-        struct App(Child);
-        impl Drop for App{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
-        {
+        fn launch(&self)->ReleaseApp{
+            use std::process::Command;
             // The exact non-test EXE must start without the DEV launcher
             // and with a different current working directory.
-            let mut app=App(Command::new(&packaged).current_dir(&work).spawn().unwrap());
+            let mut app=ReleaseApp(Command::new(&self.packaged).current_dir(&self.work).spawn().unwrap());
             let script=format!(r#"$deadline=(Get-Date).AddSeconds(45); do {{ $p=Get-Process -Id {} -ErrorAction Stop; if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -eq 'BANDO HUB' -and $p.Responding) {{ Start-Sleep -Seconds 2; $p.Refresh(); if (!$p.HasExited -and $p.Responding) {{ exit 0 }} }}; Start-Sleep -Milliseconds 250 }} while ((Get-Date) -lt $deadline); exit 1"#,app.0.id());
             let status=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",&script]).status().unwrap();
             assert!(status.success(),"Actual Release window did not become responsive");
             assert!(app.0.try_wait().unwrap().is_none(),"Release EXE exited unexpectedly");
-            assert!(local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
-            // Explicit evidence-only invocation of the exact non-test EXE.
-            // No application instrumentation, synthetic pointer events or
-            // capture claims from the in-process egui geometry fixtures.
-            if let Some(value)=std::env::var_os("BANDO_ENV14_UI_EVIDENCE_DIR"){
-                let output=PathBuf::from(value);
-                assert!(output.is_absolute(),"capture output must be absolute");
-                let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../scripts/env14-capture-real-window.ps1");
-                assert!(script.is_file());
-                let status=Command::new("powershell.exe")
-                    .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
-                    .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
-                    .arg("-OutputDirectory").arg(&output).status().unwrap();
-                assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
-                assert!(output.join("manifest.json").is_file());
-                for name in ["default-1920x1080.png","small-1440x900.png"]{
-                    assert!(output.join(name).is_file());
-                }
-                println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
-                return;
-            }
+            assert!(self.local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
+            app
         }
+    }
+
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "requires exact Windows Release EXE and interactive desktop; run in a separate process"]
+    fn isolated_release_actual_ui_capture(){
+        use std::{path::PathBuf,process::Command};
+        let output=PathBuf::from(std::env::var_os("BANDO_ENV14_UI_EVIDENCE_DIR")
+            .expect("CI must provide actual UI evidence output directory"));
+        assert!(output.is_absolute(),"capture output must be absolute");
+        let fixture=ReleaseFixture::new();
+        let app=fixture.launch();
+        let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../scripts/env14-capture-real-window.ps1");
+        assert!(script.is_file());
+        let status=Command::new("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
+            .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
+            .arg("-OutputDirectory").arg(&output).status().unwrap();
+        assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
+        assert!(output.join("manifest.json").is_file());
+        for name in ["default-1920x1080.png","small-1440x900.png"]{
+            assert!(output.join(name).is_file());
+        }
+        println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
+    }
+
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "requires exact Windows Release executable; run in a separate process"]
+    fn isolated_release_first_reported_buttons(){
+        use std::{sync::Arc,time::Duration};
+        use eframe::egui;
+        let fixture=ReleaseFixture::new();
+        // Unconditional startup and management contract; no UI evidence switch.
+        drop(fixture.launch());
+        let root=&fixture.root;
+        let db=&fixture.db;
+        let roaming=&fixture.roaming;
         println!("ENV14: exact Release EXE booted against isolated standard DB");
         // Same Release configuration and native startup policy, not a fake gateway.
         assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
