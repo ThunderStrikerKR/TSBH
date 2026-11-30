@@ -1,0 +1,36 @@
+name: Windows egui operating Release acceptance
+# Narrow, expensive acceptance: run on changes to this contract or manually.
+# No production DB, OCR packaging, installation or publication.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/egui-operating-release-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: egui-operating-release-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  isolated-release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: egui-app -> target
+          key: egui-operating-release
+      - name: Build exact Windows production application (without OCR rebundling)
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = (Resolve-Path 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe').Path
+          "BANDO_ENV14_RELEASE_EXE=$exe" >> $env:GITHUB_ENV
+      - name: Verify actual Release startup and first reported management action admission
+        shell: pwsh
+        run: |
+          cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
