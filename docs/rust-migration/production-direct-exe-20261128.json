@@ -16,7 +16,7 @@
     "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Verify new Release Excel acceptance harness, actual EXE UI, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -933,6 +933,15 @@
           "limitations": "Synthetic Windows hosted test, same Release binary, wall latency only; not real store Excel/factory reply end-to-end evidence, not universal parity or CPU/memory measurement. Test-only compiler warnings observed; no operating source change."
         }
       }
+    },
+    "excel_acceptance_196": {
+      "base": "41870c4eb23f6b2f0950b3f5be6f543ea7301778",
+      "test_commit": "c5a48575ae906a80dc7f57db5ebaa9e49a72ac99",
+      "workflow_commit": "de35eeb1ed40166f4cdbcf67e2d047bc77334c25",
+      "scope": "Factory export in synthetic standard APPDATA, not developer TEST or employee DB. Production LocalGateway/excel_service::create and factory_reply_inbox::scan authorization boundary, actual file/backup/readback, aggregate publisher and original Rust history/settlement.",
+      "prior_gap": "Existing exported_xlsx_to_factory_inbox_and_settlement_roundtrip manually calls prepare/save/finalize and scan_with_db; does not test service authorization, configured archive, mandatory manual backup, or guarded scanner together.",
+      "status": "STATIC_REVIEWED_CI_PENDING",
+      "limits": "Test-only separate Release process, explicit scan/publish calls; no actual EXE button, automatic polling timing, STORE origin export or real shared network/employee environment demonstrated. Existing CI evidence belongs to earlier SHA. Production changes: none."
     }
   },
   "acceptance": {
@@ -955,7 +964,8 @@
       {
         "id": "EXCEL",
         "scope": "Real pending shipment export, output file contents, history and factory-reply requery in configured isolated directory",
-        "status": "NOT_VERIFIED"
+        "status": "RELEASE_HARNESS_ADDED_CI_PENDING",
+        "evidence": "c5a48575 adds isolated Windows Release gateway export -> exact serialized XLSX -> actual manual backup -> committed export -> guarded inbox scan -> persisted tracking/freight -> daily aggregate -> history/settlement -> duplicate replay; de35eeb1 requires exact ignored test and both evidence markers in existing Release workflow. Existing component roundtrip retained. New test not yet executed/verified. No production code changes; real EXE GUI and asynchronous scheduler not exercised by this harness."
       },
       {
         "id": "UI",
