@@ -53,17 +53,23 @@ pub(crate) fn preserve_image_archive_jobs(restored:&mut Connection,previous:&Con
     if !exists{return Ok(())}
     let mut stmt=previous.prepare("SELECT id,at,read,payload FROM hub_notifications
         WHERE json_extract(payload,'$.source')='발주 이미지'").map_err(err)?;
-    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
+    let mut rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
         r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).map_err(err)?;
+    // No journal rows means no destination schema creation or transaction.
+    let Some(first)=rows.next() else{return Ok(())};
+    let first=first.map_err(err)?;
     let tx=restored.transaction().map_err(err)?;
     initialize(&tx)?;
-    for row in rows{
-        let (id,at,read,payload)=row.map_err(err)?;
-        let changed=tx.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,?2,?3,?4)
+    {
+        // Compile once; stream the records without collecting the history.
+        let mut upsert=tx.prepare("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,?2,?3,?4)
             ON CONFLICT(id) DO UPDATE SET at=excluded.at,read=excluded.read,payload=excluded.payload
-            WHERE json_extract(hub_notifications.payload,'$.source')='발주 이미지'",
-            params![id,at,read,payload]).map_err(err)?;
-        if changed!=1{return Err("복원 시 이미지 보관 기록 ID가 다른 알림과 충돌합니다.".into())}
+            WHERE json_extract(hub_notifications.payload,'$.source')='발주 이미지'").map_err(err)?;
+        for row in std::iter::once(Ok(first)).chain(rows){
+            let (id,at,read,payload)=row.map_err(err)?;
+            let changed=upsert.execute(params![id,at,read,payload]).map_err(err)?;
+            if changed!=1{return Err("복원 시 이미지 보관 기록 ID가 다른 알림과 충돌합니다.".into())}
+        }
     }
     tx.commit().map_err(err)
 }

@@ -458,6 +458,38 @@ mod operational_backup_tests {
     }
 
     #[test]
+    fn image_journal_merge_skips_empty_history_and_streams_multiple_records(){
+        use crate::notification_store as store;
+        let prior=Connection::open_in_memory().unwrap();
+        let mut restored=Connection::open_in_memory().unwrap();
+        store::record_file_error(&prior,"old","old.xlsx","date","old").unwrap();
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        let tables:i64=restored.query_row("SELECT count(*) FROM sqlite_master WHERE name='hub_notifications'",
+            [],|r|r.get(0)).unwrap();
+        assert_eq!(tables,0);
+        store::record_file_error(&restored,"kept","kept.xlsx","date","kept").unwrap();
+        {
+            let mut insert=prior.prepare("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'date',?2,?3)").unwrap();
+            for i in 0..128{
+                let id=format!("image-archive:{i}");
+                let job=json!({"id":id,"source":"발주 이미지","destination":format!("{i}.png"),"archivePending":false});
+                insert.execute(rusqlite::params![id,i%2,job.to_string()]).unwrap();
+            }
+        }
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        let count:i64=restored.query_row("SELECT count(*) FROM hub_notifications",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,129);
+        for i in 0..128{
+            let id=format!("image-archive:{i}");
+            assert_eq!(journal_row(&restored,&id),journal_row(&prior,&id));
+            let read:i64=restored.query_row("SELECT read FROM hub_notifications WHERE id=?1",[&id],|r|r.get(0)).unwrap();
+            assert_eq!(read,i%2);
+        }
+        assert_eq!(store::load(&restored).unwrap()[0]["id"],"kept:error");
+    }
+
+    #[test]
     fn image_journal_conflict_rolls_back_the_entire_restore(){
         let temp=Temp::new();let mut conn=fixture(&temp.0);
         crate::notification_store::record_file_error(&conn,"collision","old.xlsx","date","old").unwrap();

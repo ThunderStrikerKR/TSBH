@@ -306,6 +306,9 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
             let base=business_state::business_backup_base(&path,false)?.ok_or("백업 폴더 누락")?;
             bando_data_access::backup_service::restore_backup_preserving_image_jobs(&mut conn,&base,file)?;
+            // The worker needs the same admission boundary. Release the
+            // exclusive restore connection before sending its wake-up hint.
+            drop(conn);
             crate::excel_aggregate::notify(true);
             json!({"restored":true})
         },
