@@ -6,6 +6,18 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
+if (!(Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
+    New-Item -ItemType Directory -Path $OutputDirectory -ErrorAction Stop | Out-Null
+}
+trap {
+    $manifestPath = Join-Path $OutputDirectory 'manifest.json'
+    if (!(Test-Path -LiteralPath $manifestPath)) {
+        [ordered]@{status='BLOCKED_CAPTURE';reason=$_.Exception.Message;sourceSha=$env:GITHUB_SHA} |
+            ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding utf8
+    }
+    Write-Error $_ -ErrorAction Continue
+    exit 1
+}
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
@@ -16,7 +28,7 @@ public static class BandoEvidenceWin32 {
     public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X,Y; }
-    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x,int y,int w,int hgt,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -28,9 +40,9 @@ public static class BandoEvidenceWin32 {
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
 }
 '@
-# A failure to establish DPI awareness is a genuine capture blocker.
-# A fresh PowerShell process is required, before any screen/window calls.
-if (![BandoEvidenceWin32]::SetProcessDpiAwarenessContext([IntPtr](-4))) {
+# Set the capture thread to per-monitor-aware V2 before screen/window calls.
+# Unlike process-wide setup, this works if the host has already set its DPI mode.
+if ([BandoEvidenceWin32]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) {
     throw 'Cannot establish per-monitor DPI awareness; physical pixel evidence unavailable'
 }
 $process = Get-Process -Id $AppProcessId -ErrorAction Stop
@@ -38,9 +50,6 @@ $process.Refresh()
 $handle = $process.MainWindowHandle
 if ($handle -eq [IntPtr]::Zero -or $process.MainWindowTitle -ne 'BANDO HUB') {
     throw 'Target is not the live BANDO HUB main window'
-}
-if (!(Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
-    New-Item -ItemType Directory -Path $OutputDirectory -ErrorAction Stop | Out-Null
 }
 $desktop = [System.Windows.Forms.Screen]::FromHandle($handle).Bounds
 $records = @()
@@ -88,7 +97,7 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
     $bounds = Get-ClientBounds
     if ($bounds.Width -ne $width -or $bounds.Height -ne $height) { throw 'Requested client dimensions not achieved' }
     Assert-Foreground $bounds
-    $image = New-Object System.Drawing.Bitmap($bounds.Width,$bounds.Height)
+    $image = [System.Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($image)
     try {
         $graphics.CopyFromScreen($bounds.X,$bounds.Y,0,0,$bounds.Size,[System.Drawing.CopyPixelOperation]::SourceCopy)
