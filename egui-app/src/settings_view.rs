@@ -41,7 +41,7 @@ pub struct SettingsView{
     backups:Vec<String>,
     preview_backups:Vec<String>,
     backup_refresh_after_create:Option<&'static str>,
-    restore_target:Option<String>,
+    restore_target:Option<(String,bool)>,
     restored:bool,
     requested_tab:Option<SettingsTab>,
     switch_after_save:bool,
@@ -248,7 +248,7 @@ impl SettingsView{
         self.tab=SettingsTab::Basic;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.archive_query.clear();self.archive_open=false;
     }
     pub(crate) fn restore_pending(&self)->bool{
-        self.data_request.as_ref().is_some_and(|(action,_)|action=="restore")
+        self.data_request.as_ref().is_some_and(|(action,_)|matches!(action.as_str(),"restore"|"preview-recover-records"))
     }
     pub fn take_restored(&mut self)->bool{
         std::mem::take(&mut self.restored)
@@ -367,6 +367,13 @@ impl SettingsView{
                                 if kind=="preview-backup"{"preview-backups"}else{"backups"}
                             );
                         }
+                        "preview-recover-records"=>{
+                            self.restore_target=None;
+                            self.notice=Some(format!("기록 복구 완료: OCR {}건, 접수 정정 {}건, 이미지 접수 {}건",
+                                payload["ocr"].as_u64().unwrap_or(0),
+                                payload["audit"].as_u64().unwrap_or(0),
+                                payload["receipts"].as_u64().unwrap_or(0)));
+                        }
                         "restore"=>{
                             self.restore_target=None;
                             self.notice=Some(
@@ -380,12 +387,12 @@ impl SettingsView{
                     }
                 }
                 Ok(Err(error))=>{
-                    if action=="restore"{self.restore_target=None;}
+                    if matches!(action.as_str(),"restore"|"preview-recover-records"){self.restore_target=None;}
                     self.data_request=None;
                     self.error=Some(error);
                 }
                 Err(mpsc::TryRecvError::Disconnected)=>{
-                    if action=="restore"{self.restore_target=None;}
+                    if matches!(action.as_str(),"restore"|"preview-recover-records"){self.restore_target=None;}
                     self.data_request=None;
                     self.error=Some("데이터 관리 연결이 중단되었습니다.".into());
                 }
@@ -904,7 +911,7 @@ impl SettingsView{
         ui.add_space(theme::SPACE_12);
         for (preview,title,backup_action,list_action) in [
             (false,"데이터 백업 및 복구","backup","backups"),
-            (true,"접수·학습 데이터 백업","preview-backup","preview-backups"),
+            (true,"접수·학습 데이터 백업 및 기록 복구","preview-backup","preview-backups"),
         ]{
         if preview{ui.add_space(theme::SPACE_12);}
         card(ui,title,|panel|{
@@ -922,7 +929,7 @@ impl SettingsView{
                     );
                 }
             });
-            let restore_allowed=!preview&&!self.read_only()&&!reading;
+            let restore_allowed=business&&self.data_available()&&!self.read_only()&&!reading;
             let mut chosen_backup=None;
             let backups=if preview{&self.preview_backups}else{&self.backups};
             if !backups.is_empty(){
@@ -953,14 +960,14 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[1],policy,
                             typography::ManagementTableCellRole::Muted,false,(index,"backup-policy"));
                         crate::table::registry_actions(row,cells[2],|actions|{
-                            if !preview&&crate::button::action(actions,"이 백업으로 복구",
+                            if crate::button::action(actions,if preview{"기록 복구"}else{"이 백업으로 복구"},
                                 ButtonRole::Standard,restore_allowed).clicked(){
                                 chosen_backup=Some(filename.clone());
                             }
                         });
                     });
             }
-            if let Some(filename)=chosen_backup{self.restore_target=Some(filename);}
+            if let Some(filename)=chosen_backup{self.restore_target=Some((filename,preview));}
         });
         }
         // A help-only card has no usable content while contextual help is
@@ -1081,7 +1088,7 @@ impl SettingsView{
                 });
             });
         }
-        if let Some(filename)=self.restore_target.clone(){
+        if let Some((filename,preview))=self.restore_target.clone(){
             crate::popup::modal_backdrop(ctx,"settings-restore-backdrop",false);
             crate::popup::show_decision_window(ctx,"데이터 복구 확인","settings-restore-confirm",area,|ui|{
                 crate::popup::decision_workspace(ui,|decision|{
@@ -1091,6 +1098,8 @@ impl SettingsView{
                         ui.label(typography::body(
                             if self.restore_pending(){
                                 "데이터를 복구하고 있습니다. 복구가 완료되면 업무를 다시 시작합니다."
+                            }else if preview{
+                                "선택한 백업에서 누락된 OCR 학습, 접수 정정 및 이미지 접수 기록만 복구할까요?\n\n현재 기록과 작업 중인 발주서, 운영 DB는 그대로 유지됩니다."
                             }else{
                                 "선택한 백업 시점으로 업무 데이터를 복구할까요?\n\n현재 데이터는 자동으로 백업되며, 주문내역과 변경 기록도 해당 시점으로 돌아갑니다."
                             }
@@ -1100,7 +1109,7 @@ impl SettingsView{
                         if crate::button::action(actions,"이 백업으로 복구",ButtonRole::Danger,
                             self.data_available()&&!self.read_only()&&!self.busy()).clicked(){
                             self.data_action(
-                                "restore",Some(filename),
+                                if preview{"preview-recover-records"}else{"restore"},Some(filename),
                                 Arc::clone(&gateway),ctx.clone()
                             );
                         }
