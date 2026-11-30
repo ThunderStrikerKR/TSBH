@@ -11039,9 +11039,17 @@ fn main() -> eframe::Result<()> {
         if args.len()!=1{
             startup_failure("접수·학습 백업 파일 이름을 하나 지정하세요.","invalid recovery arguments");
         }
+        if cfg!(debug_assertions)&&!business_state::test_launch(){
+            startup_failure("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.","debug recovery rejected");
+        }
+        // Bind the existing operating authority without invoking normal
+        // startup migrations or workers.
+        if !matches!(business_state::bind_existing_tauri_database(),Ok(Some(_))){
+            startup_failure("기존 운영 DB를 연결한 뒤 복구하세요.","recovery business binding rejected");
+        }
         match preview_store::PreviewStore::recover_learning_records(&args[0]){
             Ok(counts)=>{
-                let message=format!("OCR 학습 {}건, 접수 정정 {}건을 복구했습니다. 기존 발주서와 이미지 기록은 변경하지 않았습니다.",counts["ocr"],counts["audit"]);
+                let message=format!("OCR 학습 {}건, 접수 정정 {}건, 이미지 접수 기록 {}건을 복구했습니다. 기존 발주서와 이미지 파일은 변경하지 않았습니다.",counts["ocr"],counts["audit"],counts["receipts"]);
                 rfd::MessageDialog::new().set_title("접수·학습 기록 복구 완료").set_description(message).show();
             },
             Err(_)=>startup_failure("접수·학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),

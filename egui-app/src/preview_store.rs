@@ -328,14 +328,33 @@ const OCR_RECORD_COLUMNS:&[&str]=&["id","order_id","original_text","corrected_te
 const AUDIT_RECORD_COLUMNS:&[&str]=&["id","order_id","source_raw","initial_analysis_json","before_rows_json","after_rows_json","recorded_at","context_json"];
 
 #[cfg(any(windows,test))]
-fn recover_learning_records(current:&mut Connection,backup:&Connection)->Result<Value,String>{
+fn recover_learning_records(current:&mut Connection,backup:&Connection,business:&Connection)->Result<Value,String>{
     let tx=current.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_|"접수·학습 기록 복구를 시작하지 못했습니다.")?;
     PreviewStore::validate_backup(&tx)?;
     let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECORD_COLUMNS,8,|_|Ok(true))?;
     let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECORD_COLUMNS,7,|_|Ok(true))?;
+    let source=PreviewStore::read_source(&tx)?;
+    let receipts=merge_missing_records(&tx,backup,"folder_image_receipts",
+        &["image_key","order_id","accepted_at"],2,|values|{
+        use rusqlite::types::Value as SqlValue;
+        let (SqlValue::Text(key),SqlValue::Text(owner))=(&values[0],&values[1])
+            else{return Err("이미지 접수 기록 형식 오류".into())};
+        // A returned receipt is deliberately absent. An older backup
+        // cannot resurrect it or overwrite a newer acceptance.
+        if PreviewStore::folder_image_returned(&tx,key,owner)?{return Ok(false)}
+        let saved=bando_data_access::notification_store::find_image_archive_job(business,&format!("image-return:{owner}"))?;
+        if saved.is_some_and(|job|job["phase"]=="return"&&job["archivePending"]==false
+            &&job["orderId"].as_str()==Some(owner.as_str())&&job["imageKey"].as_str()==Some(key.as_str())){
+            return Ok(false)
+        }
+        if source.drafts.iter().any(|draft|draft.folder_image_key.as_deref()==Some(key.as_str())&&draft.id!=*owner){
+            return Err("현재 발주서와 백업의 이미지 접수 기록이 충돌합니다.".into())
+        }
+        Ok(true)
+    })?;
     tx.commit().map_err(|_|"접수·학습 기록 복구를 확정하지 못했습니다.")?;
-    Ok(json!({"ocr":ocr,"audit":audit}))
+    Ok(json!({"ocr":ocr,"audit":audit,"receipts":receipts}))
 }
 
 #[cfg(any(windows,test))]
@@ -396,8 +415,8 @@ impl PreviewStore {
         preview_process_access(&base,false)
     }
 
-    // Explicit offline maintenance. Only OCR and correction records are
-    // supported until image-return journal integration is complete.
+    // Explicit offline maintenance. Restore missing historical records,
+    // never the current draft list, operating DB or image files.
     #[cfg(windows)]
     pub(crate) fn recover_learning_records(filename:&std::ffi::OsStr)->Result<Value,String>{
         if cfg!(debug_assertions)&&!crate::business_state::test_launch(){
@@ -421,7 +440,10 @@ impl PreviewStore {
         let mut current=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
         current.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
-        recover_learning_records(&mut current,&backup)
+        let business=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        business.execute_batch("PRAGMA query_only=ON; BEGIN;")
+            .map_err(|_|"운영 이미지 반환 이력 조회 실패")?;
+        recover_learning_records(&mut current,&backup,&business)
     }
 
     pub fn initialize() -> Result<Self, String> {
@@ -1908,15 +1930,50 @@ mod preview_security_tests{
             INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at)
             VALUES('shared-audit','o','conflict','{}','[]','[]','date'),('missing-audit','o','raw','{}','[]','[]','date');
             INSERT INTO folder_image_receipts(image_key,order_id) VALUES('returned-image','o');").unwrap();
-        assert!(recover_learning_records(&mut current,&backup).is_err());
+        let business=Connection::open_in_memory().unwrap();
+        let returned=json!({"id":"image-return:o","at":"date","source":"발주 이미지","phase":"return",
+            "orderId":"o","imageKey":"returned-image","archivePending":false,"dismissed":true});
+        bando_data_access::notification_store::begin_image_archive(&business,&returned).unwrap();
+        assert!(recover_learning_records(&mut current,&backup,&business).is_err());
         assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         backup.execute("UPDATE reception_edit_audit SET source_raw='current' WHERE id='shared-audit'",[]).unwrap();
-        assert_eq!(recover_learning_records(&mut current,&backup).unwrap(),json!({"ocr":1,"audit":1}));
-        assert_eq!(recover_learning_records(&mut current,&backup).unwrap(),json!({"ocr":0,"audit":0}));
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":1,"audit":1,"receipts":0}));
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
         let source=PreviewStore::read_source(&current).unwrap();
         assert_eq!((source.raw.as_str(),source.revision),("current",41));
         assert_eq!(current.query_row("SELECT client_id FROM ocr_feedback WHERE id='shared'",[],|r|r.get::<_,String>(0)).unwrap(),"current-client");
         assert_eq!(current.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]
+    fn receipt_recovery_preserves_new_ownership_and_skips_exact_completed_returns(){
+        let f=Fixture::new();
+        let live=PreviewStore::initialize_at(f.0.join("current")).unwrap();
+        let saved=PreviewStore::initialize_at(f.0.join("saved")).unwrap();
+        let mut current=live.open_connection().unwrap();
+        let backup=saved.open_connection().unwrap();
+        let business=Connection::open_in_memory().unwrap();
+        current.execute_batch("INSERT INTO preview_meta VALUES('image-returned:local','local-key');
+            INSERT INTO folder_image_receipts(image_key,order_id) VALUES('local-key','later'),('business-key','later');").unwrap();
+        backup.execute_batch("INSERT INTO folder_image_receipts(image_key,order_id) VALUES
+            ('local-key','local'),('business-key','old'),('safe-key','safe'),('pending-key','pending');
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('new','safe','raw','corrected','[]');").unwrap();
+        for (id,key,pending) in [("old","business-key",false),("pending","pending-key",true)]{
+            let job=json!({"id":format!("image-return:{id}"),"at":"date","source":"발주 이미지","phase":"return",
+                "orderId":id,"imageKey":key,"archivePending":pending});
+            bando_data_access::notification_store::begin_image_archive(&business,&job).unwrap();
+        }
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":1,"audit":0,"receipts":2}));
+        assert!(PreviewStore::owns_folder_image(&current,"local-key","later").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"business-key","later").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"safe-key","safe").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"pending-key","pending").unwrap());
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        backup.execute_batch("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('conflict','old');
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('rollback','old','raw','corrected','[]');").unwrap();
+        current.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('conflict','new')",[]).unwrap();
+        assert!(recover_learning_records(&mut current,&backup,&business).is_err());
+        assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback WHERE id='rollback'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert!(PreviewStore::owns_folder_image(&current,"conflict","new").unwrap());
     }
     #[cfg(windows)]
     #[test]
