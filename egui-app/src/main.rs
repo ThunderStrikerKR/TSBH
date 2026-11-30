@@ -4972,6 +4972,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&!self.folder_recovery_review;
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
         self.folder_watch.poll();
+        if self.folder_watch.single_attempt_finished(){
+            let error=self.folder_watch.error().map(str::to_owned);
+            self.folder_intake_requested=false;
+            self.folder_watch.sync(None,ctx);
+            self.folder_watch.defer(error);
+            return;
+        }
         if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
             self.clipboard_cancel.store(true,Ordering::Release);
             self.ocr_review=None;self.discard_ocr_confirm=false;
@@ -7349,6 +7356,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Explorer could not open it. Copy always uses the full saved path.
         if cancel_ocr_requested{self.cancel_image_analysis(ui.ctx());}
         if folder_retry_requested{
+            let recovery_resume=self.folder_recovery_review;
             if self.folder_recovery_review{
                 #[cfg(windows)]
                 match confirm_folder_recovery_review(){
@@ -7357,7 +7365,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
             }
             if !self.folder_recovery_review{
-                self.folder_watch.retry();
+                if recovery_resume{
+                    self.folder_watch.retry();
+                }else{
+                    self.folder_watch.retry_once();
+                }
                 self.folder_intake_requested=true;
                 ui.ctx().request_repaint();
             }

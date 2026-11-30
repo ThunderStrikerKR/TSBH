@@ -67,7 +67,7 @@ type Message=Result<Candidate,String>;
 pub(crate) struct Watch{
     folder:Option<String>,stop:Option<Arc<AtomicBool>>,
     receiver:Option<mpsc::Receiver<Message>>,queue:VecDeque<Candidate>,seen:HashSet<String>,
-    error:Option<String>,deferred:bool,
+    error:Option<String>,deferred:bool,single_attempt:bool,
 }
 impl Watch{
     pub(crate) fn sync(&mut self,folder:Option<&str>,ctx:&Context){
@@ -81,10 +81,14 @@ impl Watch{
         self.stop=Some(stop);
         self.receiver=Some(rx);
         let ctx=ctx.clone();
+        let single_attempt=self.single_attempt;
         std::thread::spawn(move||{
-            if let Err(error)=run(&folder,&signal,&tx,&ctx){
-                let _=tx.send(Err(error));ctx.request_repaint();
+            if let Err(error)=run(&folder,&signal,&tx,&ctx,single_attempt){
+                let _=tx.send(Err(error));
             }
+            // Drop the sender before waking the UI so completion is observable.
+            drop(tx);
+            ctx.request_repaint();
         });
     }
     fn stop(&mut self){
@@ -109,13 +113,21 @@ impl Watch{
     pub(crate) fn error(&self)->Option<&str>{self.error.as_deref()}
     pub(crate) fn retry_available(&self)->bool{self.deferred}
     pub(crate) fn retry(&mut self){
-        self.stop();self.folder=None;
+        self.stop();self.folder=None;self.single_attempt=false;
+    }
+    pub(crate) fn retry_once(&mut self){
+        self.retry();self.single_attempt=true;
+    }
+    // A disconnected one-shot worker may still have queued a stable image.
+    // End the request only after all delivered candidates have been consumed.
+    pub(crate) fn single_attempt_finished(&self)->bool{
+        self.single_attempt&&self.folder.is_some()&&self.receiver.is_none()&&self.queue.is_empty()
     }
 }
 impl Drop for Watch{fn drop(&mut self){self.stop();}}
 
 #[cfg(not(windows))]
-fn run(_folder:&str,_stop:&AtomicBool,_tx:&mpsc::Sender<Message>,_ctx:&Context)->Result<(),String>{
+fn run(_folder:&str,_stop:&AtomicBool,_tx:&mpsc::Sender<Message>,_ctx:&Context,_single_attempt:bool)->Result<(),String>{
     Err("발주 이미지 자동 수신은 Windows에서 지원합니다.".into())
 }
 #[cfg(windows)]
@@ -173,7 +185,7 @@ fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,mut accepted:impl FnM
 }
 
 #[cfg(windows)]
-fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Result<(),String>{
+fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context,single_attempt:bool)->Result<(),String>{
     let path=Path::new(folder);
     if !path.is_absolute(){return Err("발주 이미지 수신 폴더는 절대 경로여야 합니다.".into());}
     let root=path.canonicalize().map_err(|_|"발주 이미지 수신 폴더를 찾을 수 없습니다.")?;
@@ -187,6 +199,9 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Res
             let pending=scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?;
             // The first explicit attempt can verify a file's stability
             // promptly; subsequent idle checks occur every five seconds.
+            // Manual retry is one attempt: a second observation is only
+            // needed for files seen in the first pass, never idle polling.
+            if single_attempt&&(!first||!pending){break;}
             let interval=if first&&pending{Duration::from_millis(750)}else{Duration::from_secs(5)};
             first=false;
             due=Instant::now()+interval;
@@ -634,6 +649,19 @@ mod folder_image_inbox_tests{
         assert!(watch.folder.is_none());
         assert!(!watch.retry_available());
         assert!(watch.error().is_none());
+        watch.retry_once();
+        assert!(!watch.single_attempt_finished());
+        watch.folder=Some("synthetic-folder".into());
+        let (tx,rx)=mpsc::channel();
+        watch.receiver=Some(rx);
+        watch.poll();
+        assert!(!watch.single_attempt_finished());
+        drop(tx);
+        watch.poll();
+        assert!(watch.single_attempt_finished());
+        watch.retry();
+        assert!(!watch.single_attempt_finished());
+        assert!(!watch.single_attempt);
     }
     #[test]
     fn discarded_image_returns_without_overwriting_unrelated_inbox_file(){
