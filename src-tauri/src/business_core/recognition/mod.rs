@@ -2966,6 +2966,55 @@ fn compare_recipient_role_links(base:&HashMap<usize,usize>,next:&HashMap<usize,u
         replaced!=Some(e)&&e!=source&&!base.contains_key(&e));
     (preserves,new_relation)
 }
+// Compare the name's relation to the same delivery fields, using
+// independently supported *other* named compositions as written-order
+// observations. The candidate itself cannot vote for its own pattern.
+// Repeated agreement is evidence, not a mandatory layout or a new
+// numerical threshold. Reuse the approved directional contribution.
+fn recipient_name_pattern_improves(base:&CompositionEvaluation,anchors:&[usize],
+    next:&CompositionEvaluation,next_anchors:&[usize],events:&[Evidence],
+    source:usize,replaced:Option<usize>,conflicting_sources:&HashSet<usize>,
+    profile:weights::Profile)->bool{
+    if events[source].kind!="name"{return false;}
+    let role=|kind:&str|match kind{"address"=>Some(0),"phone"|"mobile"=>Some(1),
+        "product"=>Some(2),_=>None};
+    let mut observations=[[0usize;2];3];
+    for (owner,&anchor) in anchors.iter().enumerate(){
+        if replaced==Some(anchor)||events[anchor].kind!="name"||
+            !base.type_confirmed[owner]||base.candidate_to_recipient[owner].is_none(){continue;}
+        let mut order=[0u8;3];
+        for &e in &base.independent[owner]{
+            if !base.linked[owner].contains(&e)||conflicting_sources.contains(&e){continue;}
+            if let Some(r)=role(events[e].kind){
+                if events[anchor].start!=events[e].start{
+                    order[r]|=if events[anchor].start<events[e].start{1}else{2};
+                }
+            }
+        }
+        for (r,&v) in order.iter().enumerate(){
+            if v&1!=0{observations[r][0]+=1;}
+            if v&2!=0{observations[r][1]+=1;}
+        }
+    }
+    let directions=observations.map(|[before,after]|match (before,after){
+        (n,0) if n>=2=>Some(true),
+        (0,n) if n>=2=>Some(false),
+        _=>None
+    });
+    let Some(owner)=next_anchors.iter().position(|&a|a==source)else{return false;};
+    let mut stronger=false;
+    for &e in &next.independent[owner]{
+        if e==source||replaced==Some(e)||conflicting_sources.contains(&e)||
+            !next.linked[owner].contains(&e){continue;}
+        let Some(expected)=role(events[e].kind).and_then(|r|directions[r])else{continue;};
+        let actual=events[source].start<events[e].start;
+        if actual!=expected{return false;}
+        let old_match=replaced.is_some_and(|old|events[old].kind=="name"&&
+            (events[old].start<events[e].start)==expected);
+        stronger|=profile.observed_direction(true)>profile.observed_direction(old_match);
+    }
+    stronger
+}
 fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
     provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,geometry:&SourceGeometry<'_>,
@@ -3083,16 +3132,27 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
             &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
         let next_links=independent_composition_links(&next,&next_anchors,&next_events,shared);
-        let (preserves,new_relation)=compare_recipient_role_links(&base_links,&next_links,
+        let conflicting_sources=conflicting.iter().map(|&i|hits[i].evidence).collect::<HashSet<_>>();
+        let pattern_improves=recipient_name_pattern_improves(&base,anchors,&next,&next_anchors,
+            events,source,replaced,&conflicting_sources,profile);
+        // A product interpretation of the same source is the competing
+        // role, not an unrelated independent relationship to preserve.
+        // Only a corroborated name pattern can displace that role, and
+        // a confirmed independent product/quantity pair still protects it.
+        let comparable_links=base_links.iter().filter(|(e,_)|
+            !pattern_improves||!conflicting_sources.contains(*e))
+            .map(|(&e,&a)|(e,a)).collect::<HashMap<_,_>>();
+        let (preserves,new_relation)=compare_recipient_role_links(&comparable_links,&next_links,
             source,replaced);
-        let viable=preserves&&new_relation&&!protected_item_pair&&
+        let viable=preserves&&(new_relation||pattern_improves)&&!protected_item_pair&&
             next.candidate_to_recipient[at].is_some()&&
             !next.conflict[at]&&next.contact_conflict_sources[at].is_empty();
         if let Some(log)=comparisons.as_mut(){
             log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
                 "sourceKind":events[source].kind,"replacedByte":replaced.map(|a|events[a].start),
                 "preservesIndependentRelations":preserves,"newIndependentRelation":new_relation,
-                "evaluated":true,"protectedItemQuantity":protected_item_pair,"viable":viable}));
+                "evaluated":true,"protectedItemQuantity":protected_item_pair,
+                "independentNamePatternImproves":pattern_improves,"viable":viable}));
         }
         if viable{
             if winning.is_some(){ambiguous=true;}
@@ -6157,6 +6217,32 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn repeated_named_delivery_pattern_reconsiders_competing_product_alias(){
+        let mut catalog=state();
+        catalog["aliases"]=json!([{"id":"name-overlap","text":"가상상사","productId":"pgt"}]);
+        let raw=concat!(
+            "김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 2개\n\n",
+            "가상상사\n경기도 성남시 분당구 불정로 6\n010-2345-6789\n709 1개\n\n",
+            "박가상\n부산광역시 해운대구 센텀로 10\n010-3456-7890\n709 3개");
+        let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        for (i,(name,mobile,quantity)) in [
+            ("김가상","010-1234-5678",2),("가상상사","010-2345-6789",1),
+            ("박가상","010-3456-7890",3)].into_iter().enumerate(){
+            assert_eq!(rows[i]["name"],name);
+            assert_eq!(rows[i]["mobile"],mobile);
+            let items=rows[i]["items"].as_array().unwrap();
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["productId"],"p709");
+            assert_eq!(items[0]["quantity"],quantity);
+        }
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recipientRoleAlternative"&&e["sourceByte"]==raw.find("가상상사").unwrap()&&
+            e["independentNamePatternImproves"]==true&&e["viable"]==true));
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
     }
     #[test]
     fn representative_replacement_does_not_manufacture_independent_relationships(){
