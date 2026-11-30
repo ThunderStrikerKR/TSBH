@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use serde_json::{json,Map,Value};
 use super::{field,req,required_str,rows,set,str_field};
+#[path = "../address_relation.rs"]
+mod address_relation;
 
 fn evidence_value(value:&Value)->String {
     match value {
@@ -114,10 +116,9 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
         .map(|candidate|str_field(candidate,"value").trim())
         .filter(|value|!value.is_empty()).collect();
     if parts.len()<2 {return false;}
-    let normalized=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized=address_relation::normalize;
     let complete=normalized(address);
-    if parts.iter().all(|part|complete.strip_prefix(&normalized(part)).is_some_and(|tail|
-        tail.is_empty()||tail.starts_with(' ')||tail.starts_with('(')))&&
+    if parts.iter().all(|part|address_relation::extends(part,address))&&
         parts.iter().any(|part|normalized(part)==complete){return true;}
     if normalized(&parts.join(" "))!=complete{return false;}
     if parts.iter().filter(|value|valid_address(value)).count()>1{return false;}
