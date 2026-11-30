@@ -720,9 +720,8 @@ impl PreviewStore {
             .map_err(|e|e.to_string())
     }
 
-    pub(crate) fn owns_folder_image(key:&str,id:&str)->Result<bool,String>{
-        let store=Self::initialize()?;
-        let conn=store.open_connection()?;
+    pub(crate) fn owns_folder_image(&self,key:&str,id:&str)->Result<bool,String>{
+        let conn=self.open_connection()?;
         conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2)",
             params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
     }
@@ -731,6 +730,28 @@ impl PreviewStore {
         let conn=self.open_connection()?;
         conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
             params![image_returned_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn pending_image_stages(&self)->Result<Vec<Value>,String>{
+        let conn=self.open_connection()?;
+        let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key LIKE 'image-stage:%'")
+            .map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|row|row.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_stage(&self,id:&str)->Result<Option<Value>,String>{
+        let conn=self.open_connection()?;
+        let raw:Option<String>=conn.query_row("SELECT value FROM preview_meta WHERE key=?1",
+            [image_stage_key(id)],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        raw.map(|s|serde_json::from_str(&s).map_err(|e|e.to_string())).transpose()
+    }
+
+    pub(crate) fn complete_image_stage(&self,id:&str,key:&str)->Result<(),String>{
+        let conn=self.open_connection()?;
+        conn.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
+            params![image_stage_key(id),key]).map_err(|e|e.to_string())?;
+        Ok(())
     }
 
     pub(crate) fn pending_image_return(&self,key:&str,id:&str)->Result<bool,String>{
@@ -754,20 +775,28 @@ impl PreviewStore {
             params![image_returned_key(id),key]).map_err(|e|e.to_string())?;
         tx.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
             params![image_return_key(id),key]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
+            params![image_stage_key(id),key]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())
     }
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
-        self.save_source_inner(source,None)
+        self.save_source_inner(source,None,&[])
     }
 
     pub(crate) fn save_deleted_source(&self,source:&WorkingSource,id:&str)->Result<u64,String>{
-        self.save_source_inner(source,Some(id))
+        self.save_source_inner(source,Some(id),&[])
     }
 
-    fn save_source_inner(&self,source:&WorkingSource,deleted:Option<&str>)->Result<u64,String>{
+    pub(crate) fn save_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        self.save_source_inner(source,deleted,images)
+    }
+
+    fn save_source_inner(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
         validate_source(source)?;
         if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
             return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
@@ -817,6 +846,16 @@ impl PreviewStore {
             tx.execute("INSERT OR IGNORE INTO preview_meta(key,value)
                 SELECT ?1,image_key FROM folder_image_receipts WHERE order_id=?2",
                 params![image_return_key(id),id]).map_err(|e|e.to_string())?;
+        }
+        // The inbox intent is local metadata, committed with the source.
+        // No business connection, file lock or file I/O in this transaction.
+        for (id,image) in images{
+            if source.drafts.iter().any(|row|row.id==*id&&row.folder_image_key.as_deref()==Some(image.key.as_str())){
+                let intent=json!({"orderId":id,"imageKey":image.key,"inbox":image.inbox(),
+                    "day":chrono::Local::now().format("%Y-%m-%d").to_string()});
+                tx.execute("INSERT OR REPLACE INTO preview_meta(key,value) VALUES(?1,?2)",
+                    params![image_stage_key(id),intent.to_string()]).map_err(|e|e.to_string())?;
+            }
         }
         // Only audit snapshots submitted with a successful source CAS may
         // become durable. INSERT OR IGNORE makes retry/coalescing idempotent.
@@ -1627,6 +1666,7 @@ fn reconcile_returned_receipts(current:&Connection,business:&Connection)->Result
     }
     Ok(())
 }
+fn image_stage_key(id:&str)->String{format!("image-stage:{id}")}
 fn image_return_key(id:&str)->String{format!("image-return:{id}")}
 fn image_returned_key(id:&str)->String{format!("image-returned:{id}")}
 fn image_was_returned(current:&Connection,business:&Connection,key:&str,id:&str)->Result<bool,String>{
@@ -2178,7 +2218,18 @@ mod reception_edit_audit_tests {
             raw:"원문".into(),order_type:"AGENCY".into(),revision:0,
             active_id:Some("order-1".into()),drafts:vec![draft]
         };
-        assert_eq!(store.save_source(&source).unwrap(),1);
+        let inbox=path.parent().unwrap().join("synthetic-inbox");
+        let candidate=crate::folder_image_inbox::Candidate::synthetic(inbox.clone(),"a".repeat(64));
+        let images=vec![("order-1".into(),candidate)];
+        // No operational DB or filesystem archive access is needed for
+        // this source transaction, including a nonexistent inbox.
+        assert_eq!(store.save_source_with_images(&source,None,&images).unwrap(),1);
+        let intent=store.pending_image_stage("order-1").unwrap().unwrap();
+        assert_eq!(intent["inbox"],inbox.to_string_lossy().as_ref());
+        assert_eq!(intent["imageKey"],"a".repeat(64));
+        assert_eq!(store.pending_image_stages().unwrap(),vec![intent.clone()]);
+        assert!(store.save_source_with_images(&source,None,&images).is_err());
+        assert_eq!(store.pending_image_stage("order-1").unwrap(),Some(intent));
         assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
         let mut duplicate=source.clone();
         duplicate.revision=1;
@@ -2206,6 +2257,11 @@ mod reception_edit_audit_tests {
         let conn=store.open_connection().unwrap();
         assert!(store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
         assert!(!store.pending_image_return(&"b".repeat(64),"order-1").unwrap());
+        assert!(store.pending_image_stage("order-1").unwrap().is_some());
+        store.complete_image_stage("order-1",&"b".repeat(64)).unwrap();
+        assert!(store.pending_image_stage("order-1").unwrap().is_some());
+        store.complete_image_stage("order-1",&"a".repeat(64)).unwrap();
+        assert!(store.pending_image_stage("order-1").unwrap().is_none());
         assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
         let preserved:i64=conn.query_row(
             "SELECT count(*) FROM reception_edit_audit WHERE order_id='order-1'",

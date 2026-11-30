@@ -266,6 +266,10 @@ pub trait BandoGateway: Send + Sync {
     fn save_deleted_working_source(&self,source:&WorkingSource,_id:&str)->Result<u64,String>{
         self.save_working_source(source)
     }
+    fn save_working_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        _images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        match deleted{Some(id)=>self.save_deleted_working_source(source,id),None=>self.save_working_source(source)}
+    }
     /// Edit-only native preview. HTTP and test adapters retain the full quote.
     fn calculate_reception_edit_quote(&self,payload:Value)->Result<Value,String>{
         self.execute(ReadOperation::CalculateReceptionQuote,payload)
@@ -935,6 +939,10 @@ impl BandoGateway for LocalGateway {
     }
     fn save_deleted_working_source(&self,source:&WorkingSource,id:&str)->Result<u64,String>{
         PreviewStore::initialize()?.save_deleted_source(source,id)
+    }
+    fn save_working_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        PreviewStore::initialize()?.save_source_with_images(source,deleted,images)
     }
 
     fn render_automatic_preview(&self,payload:Value)->Result<Value,String>{

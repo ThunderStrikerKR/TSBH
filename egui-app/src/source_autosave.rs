@@ -250,8 +250,8 @@ impl SourceAutosave {
                     next
                 });
                 let next_source=candidate.as_ref().unwrap_or(&source);
-                // Only intents belonging to the exact final snapshot are
-                // prepared. A failed preparation blocks that source save.
+                // Save only image intents belonging to the exact final
+                // snapshot, in the same local CAS. Archive I/O follows it.
                 let images:Vec<_>=pending_images.iter().filter(|(id,image)|
                     next_source.drafts.iter().any(|row|row.id.as_str()==id.as_str()&&
                         row.folder_image_key.as_deref()==Some(image.key.as_str())))
@@ -259,12 +259,7 @@ impl SourceAutosave {
                 let accepted_images:Vec<_>=images.iter().filter(|(id,_)|
                     next_source.drafts.iter().any(|row|row.id.as_str()==id.as_str()&&!row.raw.trim().is_empty()))
                     .cloned().collect();
-                let prepared=images.iter().try_for_each(|(id,image)|
-                    crate::folder_image_inbox::prepare_received(image,id));
-                let status = match prepared.and_then(|_|match deletion.as_deref(){
-                    Some(id)=>gateway.save_deleted_working_source(next_source,id),
-                    None=>gateway.save_working_source(next_source),
-                }) {
+                let status = match gateway.save_working_source_with_images(next_source,deletion.as_deref(),&images) {
                     Ok(next) if next > revision => {
                         revision = next;
                         pending_images.retain(|id,_|images.iter().any(|(known,_)|known==id)
