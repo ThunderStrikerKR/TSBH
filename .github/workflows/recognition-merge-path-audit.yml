@@ -40,6 +40,24 @@ jobs:
                           "projected":base.candidate_to_recipient.iter().flatten().count(),
                           "detached":base.detached_owners.iter().flatten().count(),
                           "pairs":pairs.len()}));
+                      // Diagnostic only: inspect the independent relation even
+                      // when the original candidate gate did not admit a pair.
+                      let mut gates=[0usize;9];
+                      let independent=independent_quantity_pairs(product_hits,events,geometry,shared,profile,&mut HashMap::new());
+                      let claims=direct_quantity_claims(product_hits,events.len());
+                      for (hit,source) in independent{
+                          if claims[source]!=0||product_hits[hit].common{continue;}
+                          gates[0]+=1;
+                          let (Some(left),Some(right))=(base.product_owners[hit],base.detached_owners[source])else{gates[1]+=1;continue;};
+                          if left==right{gates[2]+=1;continue;}
+                          if base.candidate_to_recipient[left].is_none()||base.candidate_to_recipient[right].is_none(){gates[3]+=1;continue;}
+                          if base.conflict[left]||base.conflict[right]||!base.contact_conflict_sources[left].is_empty()||!base.contact_conflict_sources[right].is_empty(){gates[4]+=1;continue;}
+                          if events[product_hits[hit].evidence].paragraph!=events[source].paragraph{gates[5]+=1;continue;}
+                          if !same_delivery_block(&base.delivery_index.cycles,events,product_hits[hit].evidence,source,shared){gates[6]+=1;continue;}
+                          if !merge_pair_compatible(anchors,representatives,events,left,right,&base.delivery_index.cycles,shared){gates[7]+=1;continue;}
+                          gates[8]+=1;
+                      }
+                      log.push(json!({"kind":"mergeAuditGates","counts":gates}));
                   }''')
           patch('                if bridges.is_empty(){continue;}',
                 '''                if let Some(log)=comparisons.as_mut(){
@@ -57,7 +75,7 @@ jobs:
               struct Counts{
                   documents:usize, errors:usize, multi:usize, unnamed:usize, detached:usize,
                   candidates:usize, bridges:usize, evaluated:usize, structural:usize, restored:usize,
-                  selected:usize, trace_mismatch:usize
+                  selected:usize, trace_mismatch:usize, gates:[usize;9]
               }
               fn inspect(raw:&str,state:&Value,counts:&mut Counts){
                   counts.documents+=1;
@@ -74,6 +92,11 @@ jobs:
                               counts.unnamed+=usize::from(e["unnamed"].as_u64().unwrap_or(0)>0);
                               counts.detached+=usize::from(e["detached"].as_u64().unwrap_or(0)>0);
                               candidate+=e["pairs"].as_u64().unwrap_or(0) as usize;
+                          },
+                          "mergeAuditGates"=>{
+                              for (i,v) in e["counts"].as_array().unwrap().iter().enumerate(){
+                                  counts.gates[i]+=v.as_u64().unwrap_or(0) as usize;
+                              }
                           },
                           "mergeAuditIndependent"=>bridge+=usize::from(e["count"].as_u64().unwrap_or(0)>0),
                           "recipientMergeAlternative"=>{
@@ -93,7 +116,10 @@ jobs:
                       "errors":c.errors,"multiProjected":c.multi,"unnamed":c.unnamed,
                       "detached":c.detached,"candidatePairs":c.candidates,
                       "independentBridges":c.bridges,"evaluated":c.evaluated,"structural":c.structural,
-                      "restored":c.restored,"selected":c.selected,"traceRecipientMismatch":c.trace_mismatch}));
+                      "restored":c.restored,"selected":c.selected,"traceRecipientMismatch":c.trace_mismatch,
+                      "independentDetachedPairs":c.gates[0],"missingOwner":c.gates[1],"sameOwner":c.gates[2],
+                      "unprojectedOwner":c.gates[3],"fieldConflict":c.gates[4],"differentParagraph":c.gates[5],
+                      "differentBlock":c.gates[6],"incompatibleAnchors":c.gates[7],"eligibleBridge":c.gates[8]}));
               }
               #[test]
               fn raw_orders_use_the_production_merge_path(){
