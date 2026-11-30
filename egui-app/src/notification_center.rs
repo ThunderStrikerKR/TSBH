@@ -65,7 +65,7 @@ impl Center{
                     Action::Read(id)=>store::mark_read(&conn,id.as_deref())?,
                     Action::Dismiss(id)=>store::dismiss(&conn,id.as_deref())?,
                     Action::RetryImage(id)=>{
-                        let state=crate::business_state::load_settings_metadata()?;
+                        let state=crate::business_state::load()?;
                         // Failure is written into this same durable notice.
                         // Refresh the list even when the move still fails.
                         crate::folder_image_inbox::retry_archive(&conn,&id,&state)?;

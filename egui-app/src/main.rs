@@ -219,6 +219,7 @@ struct PendingClipboardClear {
     raw:String,
     order_type:String,
     sequence:Option<u32>,
+    folder_candidate:Option<folder_image_inbox::Candidate>,
 }
 
 /// A drag always measures displacement from the initial pane widths.
@@ -4480,6 +4481,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if saved_import{
                         let pending=self.pending_clipboard_clear.take()
                             .expect("checked pending clipboard after save");
+                        if let Some(candidate)=pending.folder_candidate{
+                            let order_id=pending.order_id;
+                            let ctx=ctx.clone();
+                            std::thread::spawn(move||{
+                                if let Err(error)=folder_image_inbox::stage_received(&candidate,&order_id){
+                                    floating_notice::publish(&ctx,"reception.folder",floating_notice::Tone::Error,error);
+                                }
+                                ctx.request_repaint();
+                            });
+                        }
                         match clipboard_intake::clear_if_unchanged(pending.sequence){
                             Ok(true)=>{
                                 // The just-cleared clipboard must immediately
@@ -5171,9 +5182,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.analysis_due_at = Some(Instant::now() + Duration::from_millis(250));
             ctx.request_repaint_after(Duration::from_millis(260));
         }
-        if let Some(item)=self.folder_inflight.take(){
+        let folder_candidate=self.folder_inflight.take().map(|item|item.candidate);
+        if let Some(item)=folder_candidate.as_ref(){
             if let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id)){
-                row.folder_image_key=Some(item.candidate.key);
+                row.folder_image_key=Some(item.key.clone());
             }
         }
         // Pair the audit with the same worker batch as the approved source.
@@ -5187,6 +5199,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 raw:self.raw_source.clone(),
                 order_type:self.order_type.as_str().to_owned(),
                 sequence:clipboard_sequence,
+                folder_candidate,
             })
         }else{None};
     }
@@ -9439,7 +9452,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }),receiver
         });
         std::thread::spawn(move||{
-            let result=gateway.mutate_workflow(revision,&operation,args);
+            let group_id=args["groupId"].as_str().unwrap_or("").to_owned();
+            let result=gateway.mutate_workflow(revision,&operation,args).map(|mut saved|{
+                if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
+                    if let Err(error)=folder_image_inbox::archive_paid(&saved,&group_id){
+                        saved["_folderArchiveError"]=serde_json::Value::String(error);
+                    }
+                }
+                saved
+            });
             let _=sender.send(result);
             context.request_repaint();
         });

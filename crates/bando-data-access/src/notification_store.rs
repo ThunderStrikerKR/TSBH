@@ -51,10 +51,18 @@ pub fn begin_image_archive(conn:&Connection,job:&Value)->Result<(),String>{
     }
     insert(conn,job)
 }
+pub fn find_image_archive_job(conn:&Connection,id:&str)->Result<Option<Value>,String>{
+    use rusqlite::OptionalExtension;
+    let exists:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",
+        [],|row|row.get(0)).map_err(err)?;
+    if !exists{return Ok(None)}
+    let raw:Option<String>=conn.query_row("SELECT payload FROM hub_notifications WHERE id=?1
+        AND json_extract(payload,'$.source')='발주 이미지'",[id],|r|r.get(0)).optional().map_err(err)?;
+    raw.map(|value|serde_json::from_str(&value).map_err(err)).transpose()
+}
 pub fn image_archive_job(conn:&Connection,id:&str)->Result<Value,String>{
-    let raw:String=conn.query_row("SELECT payload FROM hub_notifications WHERE id=?1
-        AND json_extract(payload,'$.source')='발주 이미지'",[id],|r|r.get(0)).map_err(err)?;
-    serde_json::from_str(&raw).map_err(err)
+    find_image_archive_job(conn,id)?.ok_or("발주 이미지 보관 기록을 찾지 못했습니다.".into())
 }
 pub fn update_image_archive(conn:&Connection,job:&Value)->Result<(),String>{
     let changed=conn.execute("UPDATE hub_notifications SET payload=?2,read=?3
