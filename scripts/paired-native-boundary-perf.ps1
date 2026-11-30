@@ -13,9 +13,28 @@ rustc -Vv
 $target = Join-Path $candidate 'egui-app/target'
 $env:CARGO_TARGET_DIR = $target
 $bins = @{}
+$testName = 'business_state::paired_native_boundary_perf::compare_native_boundaries'
+function Run-TestProcess($exe, $arguments, $label) {
+    $stdout = Join-Path $env:RUNNER_TEMP "paired-$label.stdout.log"
+    $stderr = Join-Path $env:RUNNER_TEMP "paired-$label.stderr.log"
+    $proc = Start-Process -FilePath $exe -ArgumentList $arguments -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    $out = @(Get-Content -LiteralPath $stdout)
+    Get-Content -LiteralPath $stderr | Write-Host
+    $out | Write-Host
+    if ($proc.ExitCode -ne 0) { throw "Benchmark process failed: $label ($($proc.ExitCode))" }
+    return $out
+}
 foreach ($version in @('baseline','candidate')) {
     $checkout = Join-Path $root $version
     $source = Join-Path $checkout 'egui-app/src/business_state.rs'
+    # The production Release binary is a GUI-subsystem executable. Only the
+    # injected test binary in the disposable checkout needs console output.
+    $entry = Join-Path $checkout 'egui-app/src/main.rs'
+    $entryText = [IO.File]::ReadAllText($entry)
+    $gui = '#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]'
+    $testConsole = '#![cfg_attr(all(target_os = "windows", not(debug_assertions), not(test)), windows_subsystem = "windows")]'
+    if (!$entryText.Contains($gui)) { throw "Expected Release subsystem declaration: $version" }
+    [IO.File]::WriteAllText($entry, $entryText.Replace($gui, $testConsole), [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath $harness -Destination (Join-Path $checkout 'egui-app/src/paired_native_boundary_perf.rs')
     Add-Content -LiteralPath $source -Encoding utf8 -Value @'
 
@@ -35,6 +54,8 @@ mod paired_native_boundary_perf;
     if ($executables.Count -ne 1) { throw "Expected one test executable: $version" }
     $dest = Join-Path $env:RUNNER_TEMP "paired-$version.exe"
     Copy-Item -LiteralPath $executables[0] -Destination $dest
+    $listed = @(Run-TestProcess $dest @('--list') "$version-list")
+    if (@($listed | Where-Object { $_ -eq "${testName}: test" }).Count -ne 1) { throw "Expected benchmark test missing: $version" }
     $bins[$version] = $dest
 }
 $rows = [System.Collections.Generic.List[object]]::new()
@@ -46,10 +67,8 @@ foreach ($case in @('P01_acl','P01_preview','P02_path','P03_reply_open','P04_rea
         $order = if ($round % 2 -eq 0) { @('baseline','candidate') } else { @('candidate','baseline') }
         foreach ($version in $order) {
             $exe = $bins[$version]
-            $output = & $exe 'business_state::paired_native_boundary_perf::compare_native_boundaries' --exact --nocapture --test-threads=1 2>&1
-            $code = $LASTEXITCODE
-            $output | Write-Host
-            if ($code -ne 0) { throw "Benchmark test failed: $case $version" }
+            $output = @(Run-TestProcess $exe @($testName,'--exact','--nocapture','--test-threads=1') "$case-$round-$version")
+            if (-not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Benchmark did not execute exactly one successful test: $case $version" }
             $lines = @($output | ForEach-Object { "$_" } | Where-Object { $_ -match 'PAIRED_PERF=' })
             if ($lines.Count -ne 1) { throw "Missing benchmark marker: $case $version" }
             $line = $lines[0]
