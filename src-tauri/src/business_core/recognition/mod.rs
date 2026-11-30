@@ -2939,9 +2939,10 @@ fn apply_registered_item(
         .find(|p|p.get("id").and_then(Value::as_str)==Some(pid)) else{return;};
     let variants=p.get("variants").and_then(Value::as_array);
     let default_color=p.get("defaultColor").and_then(Value::as_str).unwrap_or("");
-    let selected_color=if explicit.is_empty(){default_color}else{explicit};
+    let color_conflict=item.get("colorConflict").and_then(Value::as_bool)==Some(true);
+    let selected_color=if color_conflict{""}else if explicit.is_empty(){default_color}else{explicit};
     let color=model::norm_color(selected_color);
-    let chosen=model::single_sale_variant(p,Some(&color));
+    let chosen=if color_conflict{None}else{model::single_sale_variant(p,Some(&color))};
     let mut name=p.get("name").and_then(Value::as_str)
         .or_else(||p.get("code").and_then(Value::as_str)).unwrap_or("")
         .trim_start_matches("반도스탠드").trim().to_owned();
@@ -2961,7 +2962,7 @@ fn apply_registered_item(
     item["color"]=json!(color);
     item["variantId"]=chosen.and_then(|v|v.get("id"))
         .cloned().unwrap_or(Value::Null);
-    item["defaulted"]=json!(explicit.is_empty());
+    item["defaulted"]=json!(explicit.is_empty()&&!color_conflict);
     item["url"]=json!(chosen.and_then(|v|v.get("url"))
         .and_then(Value::as_str).unwrap_or(""));
     item["origin"]=p.get("origin").cloned()
@@ -2984,7 +2985,9 @@ fn apply_registered_item(
             && !pattern.is_match(v.get("option").and_then(Value::as_str).unwrap_or(""))
         })
     });
-    let issue=if chosen.is_some() {
+    let issue=if color_conflict{
+        Some("발주서 색상 상충; 색상 확인 필요")
+    }else if chosen.is_some() {
         if explicit.is_empty() && invalid_color {
             Some("기본 색상 확인 필요")
         } else if missing_configuration {
@@ -3921,6 +3924,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             });
             // An absent TypeScript optional property is not JSON null.
             if !reason.is_null() {item["recognitionReason"]=reason;}
+            if hit.decision["colorConflict"]==true{
+                item["colorConflict"]=json!(true);
+                if chosen.is_none(){
+                    item["issues"].as_array_mut().expect("issues")
+                        .push(json!("발주서 색상 상충; 색상 확인 필요"));
+                }
+            }
             apply_registered_item(&mut item,state,client,
                 hit.decision.get("color").and_then(Value::as_str).unwrap_or(""));
             let mut product_source=source_json(&geometry,&events[hit.evidence],&rid,&id);
@@ -4838,6 +4848,18 @@ mod tests {
         let out=analyze("수취인: 김가상\nGT-1 2개 3개",&state,None).unwrap();
         assert!(out["recipients"][0]["items"][0]["quantity"].is_null());
         assert_eq!(out["recipients"][0]["items"][0]["quantityConfirmed"],false);
+    }
+    #[test]
+    fn conflicting_explicit_colors_cannot_restore_default_sale_variant(){
+        let data=json!({"products":[{"id":"p","name":"GT-1","defaultColor":"Black",
+            "variants":[{"id":"v","color":"Black"}]}]});
+        let mut item=json!({"productId":"p","colorConflict":true,"color":"","issues":[]});
+        apply_registered_item(&mut item,&data,None,"");
+        assert_eq!(item["color"],"");
+        assert_eq!(item["defaulted"],false);
+        assert!(item["variantId"].is_null());
+        assert!(item["issues"].as_array().unwrap().iter().any(|v|
+            v.as_str().is_some_and(|s|s.contains("색상 상충"))));
     }
     #[test]
     fn competing_item_claims_do_not_consume_quantity_in_projection_order(){
