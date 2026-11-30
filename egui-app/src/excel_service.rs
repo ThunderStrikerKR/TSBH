@@ -136,8 +136,11 @@ pub(crate) fn archive_reply_workbook(state:&Value,bytes:&[u8])->Result<PathBuf,S
 
 pub fn writable()->bool{
     std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1") &&
-    settings_store::writable_business() &&
-    business_state::authorized_business_write_path().is_ok()
+    settings_store::writable_business()
+}
+pub(crate) fn ui_writable()->bool{
+    std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1") &&
+    settings_store::ui_writable_business()
 }
 pub fn create(origin:&str,ids:&[String])->Result<Value,String>{
     // The PRODUCT archive uses only the shared file-naming helper; product

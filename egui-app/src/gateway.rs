@@ -396,8 +396,7 @@ impl BandoGateway for LocalGateway {
         // Retain the required manual backup permission until backup itself
         // is migrated. The model-family SAVE no longer uses settings CLI.
         self.product_write_enabled() &&
-        crate::settings_store::writable_business() &&
-        crate::settings_store::data_service_available()
+        crate::settings_store::ui_writable_business()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
         if !self.model_group_write_enabled(){
@@ -446,7 +445,7 @@ impl BandoGateway for LocalGateway {
     fn product_write_enabled(&self)->bool{
         std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE")
             .ok().as_deref()==Some("1") &&
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
@@ -456,7 +455,6 @@ impl BandoGateway for LocalGateway {
         }
         // The explicit path is validated against the Tauri test DB in
         // debug/developer mode; never fall back to egui's preview SQLite.
-        let path=crate::business_state::authorized_business_write_path()?;
         let request=serde_json::json!({
             "expectedRevision":revision,"action":action,"data":data,
         });
@@ -464,7 +462,7 @@ impl BandoGateway for LocalGateway {
         if request.to_string().len()>limit{
             return Err("상품 변경 요청이 허용 크기를 초과했습니다.".into());
         }
-        let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         // All seven original catalog operations and price CAS now run
@@ -481,9 +479,9 @@ impl BandoGateway for LocalGateway {
             revision,action,shipment_id,queue_id,origin,value
         )
     }
-    fn excel_write_enabled(&self)->bool{crate::excel_service::writable()}
+    fn excel_write_enabled(&self)->bool{crate::excel_service::ui_writable()}
     fn shipment_memo_write_enabled(&self)->bool{
-        crate::order_history_memo::writable()
+        crate::excel_service::ui_writable()
     }
     fn save_shipment_management_memo(
         &self,revision:u64,shipment_id:&str,memo:&str
@@ -561,17 +559,13 @@ impl BandoGateway for LocalGateway {
     fn shipping_write_enabled(&self) -> bool {
         std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE")
             .ok().as_deref()==Some("1") &&
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
         use rusqlite::{Connection,OpenFlags};
         if !self.shipping_write_enabled() {
             return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
-        }
-        let path=crate::business_state::authorized_business_write_path()?;
-        if !path.is_file(){
-            return Err("운영 DB 파일이 없습니다.".into());
         }
         // Preserve the existing helper's request-size contract.
         let request=serde_json::json!({
@@ -581,9 +575,7 @@ impl BandoGateway for LocalGateway {
             return Err("운임 변경 요청 크기가 허용 범위를 초과했습니다.".into());
         }
         // Direct native Rust call. No Tauri EXE or process IPC is involved.
-        let mut conn=crate::business_state::open_business_connection(
-            &path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        )?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         let version:i64=conn.query_row(
@@ -635,7 +627,7 @@ impl BandoGateway for LocalGateway {
     fn workflow_write_enabled(&self)->bool{
         // A named, pre-existing v2 database is the user's explicit binding.
         // The writer guard restricts debug Windows to the developer TEST DB.
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_workflow(
         &self,expected_revision:u64,action:&str,args:Value

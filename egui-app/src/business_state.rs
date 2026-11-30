@@ -473,6 +473,60 @@ pub fn authorized_business_write_path() -> Result<PathBuf,String> {
     authorized_business_read_path()
 }
 
+// Display-only availability. Several controls ask this in a single egui
+// frame. Reuse only the boolean probe briefly, never a path or write grant.
+// Every actual business connection still runs the uncached authorization.
+const UI_WRITE_PROBE_TTL:std::time::Duration=std::time::Duration::from_millis(250);
+type UiWriteKey=[Option<std::ffi::OsString>;5];
+struct UiWriteProbe{
+    key:UiWriteKey,
+    at:std::time::Instant,
+    available:bool,
+}
+impl UiWriteProbe{
+    fn cached(&self,key:&UiWriteKey,now:std::time::Instant)->Option<bool>{
+        (self.key==*key&&now.saturating_duration_since(self.at)<UI_WRITE_PROBE_TTL)
+            .then_some(self.available)
+    }
+}
+thread_local!{
+    static UI_WRITE_PROBE:std::cell::RefCell<Option<UiWriteProbe>>=const{std::cell::RefCell::new(None)};
+}
+pub(crate) fn ui_business_write_available()->bool{
+    // Test fixtures and relative bindings retain immediate validation.
+    // Relative paths could change meaning with the working directory.
+    let key:UiWriteKey=["BANDO_EGUI_BUSINESS_DB","BANDO_HUB_GATEWAY",
+        "BANDO_EGUI_CLIENT_INDEX","BANDO_EGUI_DEVELOPER_TEST","APPDATA"].map(std::env::var_os);
+    if cfg!(test)||key[0].as_ref().is_some_and(|p|!std::path::Path::new(p).is_absolute()){
+        return authorized_business_write_path().is_ok();
+    }
+    let now=std::time::Instant::now();
+    UI_WRITE_PROBE.with(|slot|{
+        let mut slot=slot.borrow_mut();
+        if let Some(value)=slot.as_ref().and_then(|probe|probe.cached(&key,now)){return value}
+        let available=authorized_business_write_path().is_ok();
+        *slot=Some(UiWriteProbe{key,at:std::time::Instant::now(),available});
+        available
+    })
+}
+
+#[cfg(test)]
+mod ui_write_probe_tests{
+    use super::*;
+    #[test]
+    fn display_probe_expires_and_never_reuses_a_different_binding(){
+        let now=std::time::Instant::now();
+        let key:UiWriteKey=[Some("fixture-a".into()),None,None,None,None];
+        let probe=UiWriteProbe{key:key.clone(),at:now,available:true};
+        assert_eq!(probe.cached(&key,now),Some(true));
+        assert_eq!(probe.cached(&key,now+UI_WRITE_PROBE_TTL),None);
+        let mut changed=key.clone();changed[0]=Some("fixture-b".into());
+        assert_eq!(probe.cached(&changed,now),None);
+        let mut remote=key.clone();remote[1]=Some("http".into());
+        assert_eq!(probe.cached(&remote,now),None);
+    }
+}
+
 /// Explicit startup maintenance, separate from read-only DB binding.
 /// Existing DB only, with verified backup and revision-CAS in the shared
 /// data-access migration. Never run for an ordinary debug or HTTP session.

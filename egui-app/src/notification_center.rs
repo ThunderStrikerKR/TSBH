@@ -95,7 +95,7 @@ impl Center{
     pub fn show(&mut self,ctx:&Context,area:Rect){
         if !self.open{return;}
         let busy=self.pending.is_some();let mut close=false;let mut action=None;
-        let writable=crate::business_state::authorized_business_write_path().is_ok();
+        let writable=crate::business_state::ui_business_write_available();
         crate::popup::modal_backdrop(ctx,"notification-center-backdrop",false);
         crate::popup::modal_window(ctx,"알림","notification-center",area)
             .default_width(area.width().min(theme::MODAL_DECISION_MAX_WIDTH)).show(ctx,|ui|{
