@@ -543,10 +543,10 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
         // catalog when the required maintenance is explicitly prohibited.
         return Err("상품 색상/옵션 데이터 정리가 필요하지만 상품 수정 권한이 제한되어 있습니다.".into());
     }
-    let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
-    bando_data_access::product_colors::migrate_v2(&mut conn,root)
+    let base=business_backup_base(&path,true)?.ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
+    bando_data_access::product_colors::migrate_v2(&mut conn,&base)
 }
 
 /// Standard operating and isolated TEST backups retain their historical

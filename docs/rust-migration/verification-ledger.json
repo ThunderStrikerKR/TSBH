@@ -4314,5 +4314,39 @@
     ],
     "status": "FIXES_PENDING_CI",
     "note": "Ledger included in same source commit to avoid superseding exact-SHA security runs with separate documentation commit. No business algorithm, security behavior, or threshold changed."
+  },
+  "i10ChangedAccessAudit20261201": {
+    "baseline": "a066f55d2f09e496c75791dae39a5af2a0b48df1",
+    "main": "e1a49abfbe044538c669e539a570128ea1269fde",
+    "priorCi": {
+      "allSevenPassed": [
+        46521155750,
+        46521155847,
+        46521155719,
+        46521155998,
+        46521156071,
+        46521155763,
+        46521155800
+      ]
+    },
+    "releaseGate": {
+      "exactShaJobs": [
+        142209974943,
+        142209973872,
+        142209974368,
+        142209974489,
+        142209975024
+      ],
+      "result": "CI predicates verified against raw API, OCR synthetic integrity passed; real approval/Windows package not observed"
+    },
+    "finding": "Three existing maintenance paths used DB parent for backups, bypassing I09 per-external-DB backup workspace; backups could be omitted from intended list or mixed with another database.",
+    "fix": [
+      "client_master load legacy name migration",
+      "business_state bound product color normalization",
+      "product_images opt-in migration before/after backup"
+    ],
+    "policy": "Reuse business_backup_base after authorized open; preserve standard and TEST legacy locations. Never migrate existing unidentified backups; no new feature or production data access. External client-master load may create its isolated workspace before no-op migration; startup backup already uses same location.",
+    "status": "SOURCE_FIX_CI_PENDING",
+    "remaining": "Review other paths and exact new CI, Release feature build and actual approval/operational acceptance. No redundant general reimplementation."
   }
 }

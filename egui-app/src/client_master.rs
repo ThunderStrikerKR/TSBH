@@ -30,11 +30,11 @@ pub fn load()->Result<Value,String>{
             // master is opened, using the identical backed-up v2 migration.
             // Read-only previews never open an operational DB for writes.
             let path=crate::business_state::authorized_client_write_path()?;
-            let base=path.parent().ok_or("거래처 DB 폴더를 확인할 수 없습니다.")?;
             let mut conn=crate::business_state::open_business_connection(
                 &path,OpenFlags::SQLITE_OPEN_READ_WRITE
             ).map_err(|e|e.to_string())?;
-            bando_data_access::client_names::migrate_v2(&mut conn,base)?;
+            let base=crate::business_state::business_backup_base(&path,true)?.ok_or("거래처 백업 폴더를 확인할 수 없습니다.")?;
+            bando_data_access::client_names::migrate_v2(&mut conn,&base)?;
         }
         // Read directly from the same relational business DB as order pricing.
         let state=crate::business_state::load_catalog()?;
