@@ -704,7 +704,10 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             model_names(exact[0].p).iter().any(|name|
                 model_key(name)==model_key(str_field(a.alias,"text")))
     };
-    let bad_alias=aliases.iter().find(|a|registration_error(a));
+    let bad_aliases=aliases.iter().filter(|a|registration_error(a))
+        .map(|alias|format!("{} 상품에 다른 상품의 모델명({})이 별칭으로 등록되어 있습니다.",
+            lead(alias.product),str_field(alias.alias,"text")))
+        .collect::<std::collections::BTreeSet<_>>();
     let alias_conflict = (!exact.is_empty() && aliases.iter()
             .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))&&
                 !registration_error(a)))
@@ -751,8 +754,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         } else { "UNKNOWN" };
     let reason = if alias_conflict { Some("정확한 SKU 후보와 등록된 별칭이 서로 다른 상품을 가리킵니다.".to_owned()) }
         else if category_mismatch { Some("모델 코드와 상품 종류가 일치하는지 확인하세요.".to_owned()) }
-    else if let Some(alias)=bad_alias { Some(format!("{} 상품에 다른 상품의 모델명({})이 별칭으로 등록되어 있습니다.",
-        lead(alias.product),str_field(alias.alias,"text"))) }
+        else if !bad_aliases.is_empty() { Some(bad_aliases.into_iter().collect::<Vec<_>>().join("\n")) }
         else if broad || branded_category { Some("상품 종류는 인식했지만 모델명은 확정되지 않았습니다. 발주서에 맞는 상품을 선택하세요.".to_owned()) }
         else if ambiguous { Some("여러 독립 상품 후보가 있습니다. 발주서의 상품과 색상을 확인하세요.".to_owned()) }
         else if chosen.is_none() { Some("등록된 모델명 또는 별칭과 일치하지 않습니다.".to_owned()) }
