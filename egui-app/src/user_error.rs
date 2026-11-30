@@ -16,7 +16,9 @@ fn diagnostic(context:&str,raw:&str){
     if recent.len()>=RECENT_LIMIT{recent.pop_front();}
     recent.push_back(key);
     drop(recent);
-    eprintln!("[BANDO HUB] UI diagnostic context={context:?} error={raw:?}");
+    // Raw errors can contain order data, paths or credentials. Keep only the
+    // internal operation label and use the raw error solely for local dedup.
+    eprintln!("[BANDO HUB] UI diagnostic context={context:?}");
 }
 fn technical(raw:&str)->bool{
     let lower=raw.to_ascii_lowercase();

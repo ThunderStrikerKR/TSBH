@@ -252,9 +252,8 @@ pub fn migrate_bound_default_photos()->Result<usize,String>{
     if !needed && plan.is_none(){return Ok(0);}
     drop(catalog);
     let root=db.parent().ok_or("상품 이미지 이전 백업 경로 오류")?;
-    let mut conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let mut conn=crate::business_state::open_business_connection(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     let mut state=bando_data_access::read_v2_snapshot(&conn)?;
     let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;

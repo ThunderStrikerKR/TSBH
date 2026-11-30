@@ -84,9 +84,7 @@ pub fn test_directory(name:&str)->Result<PathBuf,String>{
     Ok(actual)
 }
 fn prepare_test_directories(db:&PathBuf)->Result<(),String>{
-    let mut conn=Connection::open_with_flags(db,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|e|e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    let mut conn=open_business_connection(db,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     let state=bando_data_access::read_v2_settings_snapshot(&conn)?;
     let mut changes=serde_json::Map::new();
@@ -123,6 +121,138 @@ fn reject_retired_workspace(path:&std::path::Path)->Result<(),String>{
         return Err("폐기된 개발자 DB는 운영 DB로 사용할 수 없습니다.".into());
     }
     Ok(())
+}
+
+fn plain_entry(path:&std::path::Path,directory:bool)->Result<(),String>{
+    let meta=std::fs::symlink_metadata(path)
+        .map_err(|_|"업무 DB 또는 보관 경로를 확인할 수 없습니다.")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0{
+            return Err("업무 DB 경로에 연결 또는 재분석 지점을 사용할 수 없습니다.".into());
+        }
+    }
+    if meta.file_type().is_symlink() ||
+        (directory && !meta.is_dir()) || (!directory && !meta.is_file()){
+        return Err("업무 DB 경로의 파일 형식이 올바르지 않습니다.".into());
+    }
+    Ok(())
+}
+// Preserve explicitly selected external databases as well as the standard
+// operating DB. Validate the actual file and SQLite sidecars before opening.
+// This is a path check, not a guarantee against concurrent external changes.
+fn checked_existing_db_path(path:&std::path::Path)->Result<PathBuf,String>{
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||std::path::Path::new("."));
+    plain_entry(parent,true)?;
+    plain_entry(path,false)?;
+    let canonical=path.canonicalize().map_err(|_|"업무 DB 경로 확인 실패")?;
+    let expected=parent.canonicalize().map_err(|_|"업무 DB 폴더 확인 실패")?
+        .join(path.file_name().ok_or("업무 DB 이름 오류")?);
+    if canonical!=expected{return Err("업무 DB 경로가 변경되었습니다.".into())}
+    plain_entry(&canonical,false)?;
+    for suffix in ["-wal","-shm","-journal"]{
+        let mut name=canonical.as_os_str().to_os_string();name.push(suffix);
+        let side=PathBuf::from(name);
+        match std::fs::symlink_metadata(&side){
+            Ok(_)=>plain_entry(&side,false)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err("운영 DB 보조 파일 경로 확인 실패".into()),
+        }
+    }
+    Ok(canonical)
+}
+
+pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
+    if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local"){
+        return Err("로컬 업무 DB 조회는 로컬 연결에서만 허용됩니다.".into());
+    }
+    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
+        return Err("거래처 JSON 인덱스와 업무 DB를 함께 연결할 수 없습니다.".into());
+    }
+    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").filter(|v|!v.is_empty()).map(PathBuf::from)
+        .ok_or("운영 DB가 연결되지 않았습니다.")?;
+    let actual=checked_existing_db_path(&path)?;
+    if test_launch(){
+        if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into())}
+    }else if retired_workspace_path(&path)||retired_workspace_path(&actual){
+        return Err("폐기된 개발자 DB는 운영 DB로 사용할 수 없습니다.".into());
+    }
+    Ok(actual)
+}
+
+fn validate_business_schema(conn:&Connection)->Result<(),String>{
+    let version:i64=conn.query_row(
+        "SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)
+    ).map_err(|_|"운영 DB 스키마 버전을 확인하지 못했습니다.")?;
+    if version!=2{return Err("지원되지 않는 운영 DB 스키마입니다. 자동 변경하지 않았습니다.".into())}
+    Ok(())
+}
+// Every native egui business connection retains a shared admission token
+// until its SQLite handle closes. Only an explicit restore needs exclusive
+// admission. Ordinary readers/writers remain concurrent; SQLite still owns
+// their transaction ordering. Try rather than block the UI or nested callers.
+static BUSINESS_ACCESS:std::sync::RwLock<()>=std::sync::RwLock::new(());
+pub(crate) const RESTORE_IN_PROGRESS:&str="업무 DB 복원 중입니다. 복원이 끝난 후 다시 시도하세요.";
+struct BusinessAccess<'a>{
+    _shared:Option<std::sync::RwLockReadGuard<'a,()>>,
+    _restore:Option<std::sync::RwLockWriteGuard<'a,()>>,
+}
+fn acquire_business_access(gate:&std::sync::RwLock<()>,restore:bool)->Result<BusinessAccess<'_>,String>{
+    if restore{
+        let guard=gate.try_write().map_err(|_|"다른 업무 작업이 진행 중입니다. 작업이 끝난 후 복원을 다시 시도하세요.")?;
+        Ok(BusinessAccess{_shared:None,_restore:Some(guard)})
+    }else{
+        let guard=gate.try_read().map_err(|error|match error{
+            std::sync::TryLockError::WouldBlock=>RESTORE_IN_PROGRESS,
+            std::sync::TryLockError::Poisoned(_)=>"업무 DB 접근 상태를 확인하지 못했습니다.",
+        })?;
+        Ok(BusinessAccess{_shared:Some(guard),_restore:None})
+    }
+}
+pub(crate) struct BusinessConnection{
+    // Field drop order closes SQLite before releasing the admission token.
+    connection:Connection,
+    _access:BusinessAccess<'static>,
+}
+impl std::ops::Deref for BusinessConnection{
+    type Target=Connection;
+    fn deref(&self)->&Connection{&self.connection}
+}
+impl std::ops::DerefMut for BusinessConnection{
+    fn deref_mut(&mut self)->&mut Connection{&mut self.connection}
+}
+
+/// Open an already authorized business DB without CREATE, then validate the
+/// schema on that same handle before any business mutation or query.
+pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(Some(path.as_ref()),flags,false)
+}
+/// Open the configured DB directly when the caller does not need a prior
+/// path for filesystem work. Authorization is checked once, at open time.
+pub(crate) fn open_bound_business_connection(flags:OpenFlags)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(None,flags,false)
+}
+pub(crate) fn open_restore_connection(path:impl AsRef<std::path::Path>)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(Some(path.as_ref()),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
+}
+fn open_business_connection_with_access(supplied:Option<&std::path::Path>,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
+    if flags!=OpenFlags::SQLITE_OPEN_READ_ONLY&&flags!=OpenFlags::SQLITE_OPEN_READ_WRITE{
+        return Err("업무 DB 연결 모드가 올바르지 않습니다.".into())
+    }
+    let access=acquire_business_access(&BUSINESS_ACCESS,restore)?;
+    let allowed=if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{
+        authorized_business_write_path()?
+    }else{authorized_business_read_path()?};
+    if supplied.is_some_and(|path|path!=allowed){return Err("업무 DB 연결 경로가 변경되었습니다.".into())}
+    let conn=Connection::open_with_flags(&allowed,flags)
+        .map_err(|_|"기존 업무 DB를 열지 못했습니다.")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
+        conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+    }
+    validate_business_schema(&conn)?;
+    Ok(BusinessConnection{connection:conn,_access:access})
 }
 
 /// Existing DB read-only auto-binding happens once at the app entrypoint,
@@ -188,6 +318,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
             .ok_or_else(||"운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.".to_owned())
             .and_then(|roaming|tauri_database_path(std::path::Path::new(&roaming)))?,
     };
+    let path=checked_existing_db_path(&path)?;
     validate_existing_operating_db(&path)?;
     // Bind the validated absolute file. Only the standard operating path
     // may be written; an explicit nonstandard connection is read-only.
@@ -197,8 +328,8 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
 }
 
 fn standard_write_path(path:&std::path::Path,standard:&std::path::Path)->Result<PathBuf,String>{
-    let actual=path.canonicalize().map_err(|e|e.to_string())?;
-    let expected=standard.canonicalize().map_err(|_|"표준 운영 DB 경로를 확인하지 못했습니다.")?;
+    let actual=checked_existing_db_path(path)?;
+    let expected=checked_existing_db_path(standard).map_err(|_|"표준 운영 DB 경로를 확인하지 못했습니다.")?;
     if actual!=expected || !actual.is_file(){
         return Err("표준 운영 DB 이외의 연결은 읽기 전용입니다.".into());
     }
@@ -213,6 +344,7 @@ fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
     }
     // A malformed existing file is NOT a reason to silently load a preview
     // seed. Fail here without touching it; Tauri owns all migrations.
+    let path=checked_existing_db_path(path)?;
     let connection=Connection::open_with_flags(
         path,OpenFlags::SQLITE_OPEN_READ_ONLY
     ).map_err(|_|"기존 Tauri 업무 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
@@ -570,7 +702,7 @@ pub fn authorized_business_write_path() -> Result<PathBuf,String> {
     if cfg!(all(test,debug_assertions)) && isolated.is_none(){
         if !path.is_file(){return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());}
         reject_retired_workspace(&path)?;
-        return Ok(path);
+        return checked_existing_db_path(&path);
     }
     let standard=if isolated.is_none()&&!cfg!(debug_assertions){
         let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
@@ -588,7 +720,7 @@ fn checked_write_target(path:&std::path::Path,isolated:Option<&std::path::Path>,
         return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());
     }
     if let Some(expected)=isolated{
-        let actual=path.canonicalize().map_err(|e|e.to_string())?;
+        let actual=checked_existing_db_path(path)?;
         if actual!=expected{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
         return Ok(actual);
     }
@@ -664,11 +796,123 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     let mut catalog=load_catalog()?;
     if bando_data_access::product_colors::normalize_catalog_attributes(&mut catalog)?==0{return Ok(0);}
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
-    let mut conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|e|e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
+}
+
+/// Standard operating and isolated TEST backups retain their historical
+/// directory. Explicit nonstandard DB files get a separate backup workspace.
+/// Never adopt unidentified legacy backups from a shared external parent.
+fn backup_workspace_base(path:&std::path::Path,legacy:bool,create:bool)->Result<Option<PathBuf>,String>{
+    let parent=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
+    if legacy{return Ok(Some(parent.to_path_buf()));}
+    let mut name=path.file_name().ok_or("업무 DB 파일 이름 오류")?.to_os_string();
+    name.push(".backup-workspace");
+    let base=parent.join(name);
+    match std::fs::symlink_metadata(&base){
+        Ok(_)=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound && create=>{
+            match std::fs::create_dir(&base){
+                Ok(())=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+                Err(_)=>return Err("외부 DB 백업 폴더 생성 실패".into()),
+            }
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err("외부 DB 백업 폴더 확인 실패".into()),
+    }
+    plain_entry(&base,true)?;
+    if base.canonicalize().map_err(|_|"외부 DB 백업 폴더 확인 실패")?!=base{
+        return Err("외부 DB 백업 폴더 경로가 변경되었습니다.".into());
+    }
+    Ok(Some(base))
+}
+
+// The caller supplies the canonical DB path already checked by the live
+// business authorization and connection boundary.
+pub(crate) fn business_backup_base(path:&std::path::Path,create:bool)->Result<Option<PathBuf>,String>{
+    let standard=std::env::var_os("APPDATA").filter(|p|!p.is_empty())
+        .and_then(|root|tauri_database_path(std::path::Path::new(&root)).ok());
+    let legacy=test_launch()||standard.as_ref().is_some_and(|p|
+        checked_existing_db_path(p).ok().as_deref()==Some(path));
+    // Explicit alternate DBs are read-only: never create a backup workspace
+    // from a read-only connection. Debug fixtures remain isolated by filename.
+    if create { authorized_business_write_path()?; }
+    backup_workspace_base(path,legacy,create)
+}
+
+/// Existing operating DB automatic backup: once per normal application
+/// launch, after binding and startup maintenance, outside the GUI thread.
+/// The shared backup service owns the daily/monthly/retention policy.
+pub(crate) type StartupBackupResult=std::sync::mpsc::Receiver<Result<(),()>>;
+
+pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context)->Option<StartupBackupResult>{
+    if cfg!(test)||authorized_business_write_path().is_err(){
+        return None;
+    }
+    let (tx,rx)=std::sync::mpsc::channel();
+    let worker_ctx=ctx.clone();
+    if std::thread::Builder::new().name("bando-startup-backup".into()).spawn(move||{
+        let result=(||{
+            let path=authorized_business_write_path()?;
+            let conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let base=business_backup_base(&path,true)?.ok_or("백업 폴더를 확인할 수 없습니다.")?;
+            bando_data_access::backup_service::automatic_backup_if_needed(
+                &conn,&base,chrono::Local::now().date_naive())?;
+            Ok::<(),String>(())
+        })();
+        // The GUI receives only the outcome, never sensitive diagnostics.
+        let _=tx.send(result.map_err(|_|()));
+        worker_ctx.request_repaint();
+        // Independent preview/learning backups are integrated with their
+        // private storage and schema validation in the next security scope.
+    }).is_err(){
+        // Dropping the failed spawn's closure disconnects the receiver.
+        ctx.request_repaint();
+    }
+    Some(rx)
+}
+
+// Consume only after the current frame's page and overlay initialization.
+// An early completion or a worker failure cannot be erased by begin_page.
+pub(crate) fn take_startup_backup_result(receiver:&mut Option<StartupBackupResult>)->Option<Result<(),()>>{
+    let result=match receiver.as_ref()?.try_recv(){
+        Ok(result)=>result,
+        Err(std::sync::mpsc::TryRecvError::Empty)=>return None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected)=>Err(()),
+    };
+    *receiver=None;
+    Some(result)
+}
+
+#[cfg(test)]
+mod startup_backup_result_tests{
+    use super::*;
+    #[test]
+    fn early_result_and_worker_disconnect_are_consumed_once(){
+        let (tx,rx)=std::sync::mpsc::channel();
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),None);
+        assert!(pending.is_some());
+        tx.send(Err(())).unwrap();
+        drop(tx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Err(())));
+        assert_eq!(take_startup_backup_result(&mut pending),None);
+
+        let (tx,rx)=std::sync::mpsc::channel();
+        tx.send(Ok(())).unwrap();
+        drop(tx);
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Ok(())));
+        assert!(pending.is_none());
+
+        let (tx,rx)=std::sync::mpsc::channel();
+        drop(tx);
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Err(())));
+        assert!(pending.is_none());
+    }
 }
 
 /// Backward-compatible client adapter; all direct writers use the same guard.
@@ -711,23 +955,9 @@ pub fn load_recommendation_state(client:&str)
 
 enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
-fn open_read_projection()->Result<Connection,String>{
-    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-        .filter(|p|!p.is_empty())
-        .map(PathBuf::from)
-        .ok_or("기존 운영 DB를 찾지 못했습니다. 원본 DB를 새로 생성하거나 초기화하지 않았습니다.")?;
-    if test_launch(){
-        if path.canonicalize().map_err(|e|e.to_string())?!=test_path()?{
-            return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into());
-        }
-    }else{reject_retired_workspace(&path)?;}
-    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()) {
-        return Err("JSON 거래처 인덱스는 주문 가격 변경의 근거가 될 수 없습니다. 운영 DB 읽기 전용 연결을 사용하세요.".into());
-    }
-    if !path.is_file() {return Err("연결한 운영 DB 파일을 찾지 못했습니다.".into());}
-    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_|"운영 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
-    conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
+fn open_read_projection()->Result<BusinessConnection,String>{
+    let conn=open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.execute_batch("PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
         .map_err(|_|"운영 DB 읽기 전용 트랜잭션을 열지 못했습니다.".to_owned())?;
     // Keep all table reads inside ONE consistent snapshot. Concurrent
     // production writes cannot mix old orders with new prices.
@@ -787,6 +1017,70 @@ fn finish_read_projection(conn:&Connection,state:&Value)->Result<(),String>{
 mod auto_database_location_tests {
     use super::*;
     #[test]
+    fn existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files(){
+        let root=std::env::temp_dir().join(format!("bando-db-path-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("explicit.sqlite");
+        let missing=root.join("missing.sqlite");
+        assert!(checked_existing_db_path(&missing).is_err());
+        assert!(!missing.exists());
+        std::fs::write(&path,b"synthetic").unwrap();
+        assert_eq!(checked_existing_db_path(&path).unwrap(),path.canonicalize().unwrap());
+        let side=root.join("explicit.sqlite-wal");
+        std::fs::create_dir(&side).unwrap();
+        assert!(checked_existing_db_path(&path).is_err());
+        std::fs::remove_dir(&side).unwrap();
+        #[cfg(unix)]{
+            std::os::unix::fs::symlink(&path,&side).unwrap();
+            assert!(checked_existing_db_path(&path).is_err());
+            std::fs::remove_file(&side).unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(),b"synthetic");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn external_database_backups_are_isolated_without_adopting_legacy_files(){
+        use bando_data_access::backup_service as backups;
+        let root=std::env::temp_dir().join(format!("bando-backup-workspace-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let a=root.join("external-a.sqlite");
+        let b=root.join("external-b.sqlite");
+        test_workspace_init::initialize_new(&a).unwrap();
+        test_workspace_init::initialize_new(&b).unwrap();
+        let a_conn=Connection::open_with_flags(&a,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let mut b_conn=Connection::open_with_flags(&b,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let legacy=backup_workspace_base(&a,true,true).unwrap().unwrap();
+        assert_eq!(legacy,root);
+        let legacy_file=backups::manual_backup(&a_conn,&legacy).unwrap();
+        assert!(backup_workspace_base(&a,false,false).unwrap().is_none());
+        assert!(backup_workspace_base(&b,false,false).unwrap().is_none());
+        let a_base=backup_workspace_base(&a,false,true).unwrap().unwrap();
+        let b_base=backup_workspace_base(&b,false,true).unwrap().unwrap();
+        assert_ne!(a_base,b_base);
+        assert!(backups::list_backups(&a_base).unwrap().is_empty());
+        assert!(backups::list_backups(&b_base).unwrap().is_empty());
+        let day=chrono::NaiveDate::from_ymd_opt(2026,12,1).unwrap();
+        let a_file=backups::automatic_backup_if_needed(&a_conn,&a_base,day).unwrap().unwrap();
+        let b_file=backups::automatic_backup_if_needed(&b_conn,&b_base,day).unwrap().unwrap();
+        assert_ne!(a_file,b_file);
+        assert_eq!(backups::list_backups(&a_base).unwrap(),vec![a_file.clone()]);
+        assert_eq!(backups::list_backups(&b_base).unwrap(),vec![b_file.clone()]);
+        assert_eq!(backups::list_backups(&legacy).unwrap(),vec![legacy_file.clone()]);
+        let before=bando_data_access::read_v2_snapshot(&b_conn).unwrap();
+        assert!(backups::restore_backup(&mut b_conn,&b_base,&a_file).is_err());
+        assert!(backups::restore_backup(&mut b_conn,&b_base,&legacy_file).is_err());
+        assert_eq!(bando_data_access::read_v2_snapshot(&b_conn).unwrap(),before);
+        assert_eq!(backups::list_backups(&b_base).unwrap(),vec![b_file]);
+        let blocked=root.join("blocked.sqlite");
+        let blocked_base=root.join("blocked.sqlite.backup-workspace");
+        std::fs::write(&blocked_base,b"preserve").unwrap();
+        assert!(backup_workspace_base(&blocked,false,true).is_err());
+        assert_eq!(std::fs::read(&blocked_base).unwrap(),b"preserve");
+        drop(a_conn);drop(b_conn);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn resolves_only_the_existing_operating_database(){
         let root=std::env::temp_dir().join("roaming-root");
         let production=tauri_database_path(&root).unwrap();
@@ -809,5 +1103,23 @@ mod auto_database_location_tests {
         assert!(reject_retired_workspace(&root.join("developer-test").join("other.sqlite")).is_err());
         assert!(reject_retired_workspace(&root.join("BANDO-HUB-TEST.SQLITE")).is_err());
         assert!(reject_retired_workspace(&root.join("bando-freight-gateway-e2e.sqlite")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod restore_access_tests {
+    use super::*;
+    #[test]
+    fn restore_admission_excludes_active_connections_without_serializing_normal_access(){
+        let gate=std::sync::RwLock::new(());
+        let first=acquire_business_access(&gate,false).unwrap();
+        let second=acquire_business_access(&gate,false).unwrap();
+        assert!(acquire_business_access(&gate,true).is_err());
+        drop(first);drop(second);
+        let restore=acquire_business_access(&gate,true).unwrap();
+        assert!(acquire_business_access(&gate,false).is_err());
+        assert!(acquire_business_access(&gate,true).is_err());
+        drop(restore);
+        assert!(acquire_business_access(&gate,false).is_ok());
     }
 }

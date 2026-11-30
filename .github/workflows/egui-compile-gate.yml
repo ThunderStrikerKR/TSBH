@@ -1,7 +1,7 @@
 name: Windows egui compile gate
 on:
   push:
-    branches: [main]
+    branches: [main, integration/v0.8.0-security-i09]
     paths:
       - .github/workflows/egui-compile-gate.yml
       - scripts/check-egui-layout-placement.py
@@ -56,22 +56,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Require category assignment validation on save paths
         run: python3 scripts/check-category-assignment-gate.py
   design-ownership:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Audit public design API references
         run: python scripts/audit-egui-design-api.py --output design-api-reference-audit.json
       - name: Upload public design API reference inventory
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: egui-design-api-reference-audit
           path: design-api-reference-audit.json
@@ -86,15 +90,49 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
           key: egui-compile
       - name: Compile current Windows egui source
         id: compile_source
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
+      - name: Verify native security boundary regressions
+        shell: pwsh
+        run: |
+          $names = @(
+            'business_state::auto_database_location_tests::existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files',
+            'business_state::auto_database_location_tests::external_database_backups_are_isolated_without_adopting_legacy_files',
+            'business_state::restore_access_tests::restore_admission_excludes_active_connections_without_serializing_normal_access',
+            'business_state::ui_write_probe_tests::display_probe_expires_and_never_reuses_a_different_binding',
+            'business_state::startup_backup_result_tests::early_result_and_worker_disconnect_are_consumed_once',
+            'private_storage::tests::windows_dacl_is_protected_with_only_two_access_entries',
+            'private_storage::tests::protects_existing_bytes_without_rewriting_or_deleting',
+            'private_storage::tests::rejects_non_file_sidecar_and_relative_directory',
+            'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
+            'user_error::tests::business_guidance_survives_unchanged',
+            'user_error::tests::technical_failures_use_context_and_known_recovery',
+            'user_error::tests::review_failures_identify_the_failed_operation',
+            'user_error::tests::mixed_lists_keep_business_blockers_without_technical_details',
+            'user_error::tests::raw_debug_and_path_details_are_not_echoed'
+          )
+          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in $names) {
+            if (-not ($listed | Where-Object { $_ -eq "${name}: test" })) { throw "Missing security regression: $name" }
+            $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --nocapture
+            $code = $LASTEXITCODE
+            $output | Write-Output
+            if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Security regression not passed: $name" }
+          }
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --test portable_ocr cancelled_ocr_never_requires_runtime_or_starts_a_process -- --exact --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "OCR cancellation regression not passed" }
       - name: Mandatory popup geometry and editor placement contracts
         shell: pwsh
         run: |
@@ -199,64 +237,64 @@ jobs:
         shell: pwsh
         run: |
           $filter = 'validation_transitions::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_transitions::tests::*: test" })) { throw "Missing business transition regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory legacy defect comparison
         shell: pwsh
         run: |
           $filter = 'validation_policy::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_policy::tests::*: test" })) { throw "Missing legacy defect comparison regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory validation gate execution contract
         shell: pwsh
         run: |
           $filter = 'validation_gate::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_gate::tests::*: test" })) { throw "Missing validation gate regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory validation dependency coverage
         shell: pwsh
         run: |
           $filter = 'validation_dependencies::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_dependencies::tests::*: test" })) { throw "Missing validation dependency regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory field-level change analysis
         shell: pwsh
         run: |
           $filter = 'change_set::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*change_set::tests::*: test" })) { throw "Missing change set regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory category assignment integrity
         shell: pwsh
         run: |
           $filter = 'category_assignment::tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*category_assignment::tests::*: test" })) { throw "Missing category assignment regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory drag write replay safety
         shell: pwsh
         run: |
           $filter = 'product_commands::drag_write_replay_tests::'
-          $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*product_commands::drag_write_replay_tests::*: test" })) { throw "Missing drag write replay regression" }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory native brand deletion safety
         if: ${{ !cancelled() && steps.compile_source.outcome == 'success' }}
@@ -269,9 +307,9 @@ jobs:
             'brand_delete_rejects_stale_product_editor_relink'
           )
           foreach ($filter in $filters) {
-            $listed = cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+            $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if (-not ($listed | Where-Object { $_ -like "*${filter}: test" })) { throw "Missing brand deletion regression: $filter" }
-            cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+            cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

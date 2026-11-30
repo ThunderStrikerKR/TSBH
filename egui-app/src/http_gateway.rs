@@ -1,7 +1,8 @@
 //! Opt-in HTTPS transport implementing the same BandoGateway boundary.
 //! The server contract is documented in egui-app/API-CONTRACT.md.
-//! No server is currently deployed by this repository. This adapter is NOT
-//! enabled unless BANDO_HUB_GATEWAY=http is explicitly configured.
+//! No server is currently deployed by this repository. Explicit opt-in via
+//! BANDO_HUB_GATEWAY=http; use synthetic data until server approval.
+//! Release transport admission is reviewed separately at I09 integration.
 
 use crate::gateway::{BandoGateway, ReadOperation};
 use crate::preview_store::{WorkingReception, WorkingSource};
@@ -39,6 +40,9 @@ impl HttpGateway {
             return Err("서버 접속 토큰이 비어 있습니다.".into());
         }
         let client = Client::builder()
+            // The API contract names exact endpoints; do not resend order
+            // bodies or credentials through a redirect, even in debug.
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(25))
             .build()
