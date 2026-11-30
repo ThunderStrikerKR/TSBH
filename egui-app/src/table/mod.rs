@@ -343,7 +343,7 @@ pub(crate) fn registry_table<const N:usize>(
     height:f32,count:usize,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
-    registry_table_inner(ui,id,labels,columns,height,count,count,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,false,count,count,selected,draw)
 }
 
 /// A worksheet reserves a fixed number of row slots even before data exists.
@@ -355,12 +355,12 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=minimum_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,count,count.max(minimum_rows),selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,count,count.max(minimum_rows),selected,draw)
 }
 
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    height:f32,count:usize,display_count:usize,selected:impl Fn(usize)->bool,
+    height:f32,reserve_rows:bool,count:usize,display_count:usize,selected:impl Fn(usize)->bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let gap=theme::SPACE_8;
@@ -370,10 +370,14 @@ fn registry_table_inner<const N:usize>(
     let inner=crate::table::show(ui,crate::table::Header::List(minimum),|ui,layout|{
         let widths=columns.widths(layout.table_width,gap);
         let mut row_left=None;
-        let viewport_height=height.min(ui.available_height()).max(1.0);
-        let output=crate::table::fixed_rows(ui,crate::table::Viewport{
-            width:layout.table_width,height:viewport_height,rail:None
-        },id,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,display_count,|body,visible|{
+        // A minimum-row worksheet lives in a scrollable parent. Its own
+        // row budget must not collapse to the parent's remaining height.
+        let viewport_height=if reserve_rows{height.max(1.0)}
+            else{height.min(ui.available_height()).max(1.0)};
+        let viewport=crate::table::Viewport{width:layout.table_width,height:viewport_height,rail:None};
+        let output=fixed_rows_with_minimum_height(ui,viewport,id,
+            theme::MANAGEMENT_COMPACT_ROW_HEIGHT,display_count,true,None,
+            if reserve_rows{viewport_height}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT},|body,visible|{
             let origin=body.max_rect().min;
             let first=visible.start;
             for index in visible{
@@ -504,9 +508,17 @@ pub(crate) fn fixed_rows_snapshot<R>(
     row_height:f32,count:usize,ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
     draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
 )->egui::containers::scroll_area::ScrollAreaOutput<R>{
+    fixed_rows_with_minimum_height(ui,viewport,id,row_height,count,ready,keys,
+        theme::MANAGEMENT_COMPACT_ROW_HEIGHT,draw)
+}
+fn fixed_rows_with_minimum_height<R>(
+    ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
+    row_height:f32,count:usize,ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
+    min_height:f32,draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
+)->egui::containers::scroll_area::ScrollAreaOutput<R>{
     let rows=keys.map(|keys|crate::scrollbar::ScrollRows{count,key:keys,
         geometry:crate::scrollbar::RowGeometry::Fixed(row_height)});
-    let scroll=viewport_scroll(ui,viewport,&id);
+    let scroll=viewport_scroll(ui,viewport,&id).min_scrolled_height(min_height);
     let (scroll,capture)=crate::scrollbar::ScrollCapture::begin(ui,&id,scroll,ready,rows);
     let output=virtual_fixed_rows(scroll,ui,viewport.width,row_height,count,draw);
     capture.finish(ui,&output,rows);

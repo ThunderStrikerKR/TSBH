@@ -130,6 +130,31 @@ fn minimum_row_worksheet_preserves_viewport_and_never_dispatches_placeholder_cel
     }
 }
 
+#[test]
+fn minimum_row_worksheet_does_not_collapse_inside_short_parent_scroll(){
+    let ctx=test_context();
+    let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,280.0));
+    let height=10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    for count in [0usize,1,10,11]{
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                egui::ScrollArea::vertical().max_height(140.0).show(ui,|body|{
+                    body.horizontal(|row|{
+                        row.vertical(|slot|{
+                            let viewport=crate::table::registry_table_min_rows(
+                                slot,"short-parent-worksheet",["수량","운임"],[92.0,140.0],
+                                10,count,|_|false,|_,_,_,_|{}
+                            );
+                            assert!((viewport.height()-height).abs()<=1.0,
+                                "nested worksheet lost its ten-row height: {viewport:?}");
+                        });
+                    });
+                });
+            });
+        });
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn management_table_outline_keeps_header_width_and_viewport_bottom(){
