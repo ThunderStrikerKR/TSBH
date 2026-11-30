@@ -144,6 +144,30 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
 mod inquiry_tests{
     use super::*;
     #[test]
+    fn approved_customer_templates_preserve_missing_fields_and_exclude_internal_warnings(){
+        let order=json!({"recipients":[{"id":"r","name":"","items":[{"id":"i","name":"GT-1"}]}]});
+        let issues=json!([
+            {"recipientId":"r","kind":"NAME","severity":"ACTION","blockingStage":1},
+            {"recipientId":"r","itemId":"i","kind":"QUANTITY_MISSING","severity":"ACTION","blockingStage":1},
+            {"recipientId":"r","itemId":"i","kind":"ALIAS_REGISTRATION_WARNING","severity":"INFO","blockingStage":0,
+             "title":"별칭 등록 오류"}
+        ]);
+        let result=execute(&json!({"settings":{},"order":order,"step":0,"issues":issues})).unwrap();
+        let message=result["requestText"].as_str().unwrap();
+        assert!(message.contains("수취인 이름 누락 확인 부탁드립니다."));
+        assert!(message.contains("GT-1 수량을 확인 부탁드립니다."));
+        assert!(!message.contains("별칭"));
+        assert_eq!(result["requiresCustomerResponse"],true);
+    }
+    #[test]
+    fn analyzed_document_without_recipient_can_request_customer_confirmation(){
+        let order=json!({"raw":"확인 필요","analysisRaw":"확인 필요","recipients":[]});
+        let issues=json!([{"kind":"RECIPIENT","severity":"ACTION","blockingStage":1}]);
+        let result=execute(&json!({"settings":{},"order":order,"step":0,"issues":issues})).unwrap();
+        assert!(result["requestText"].as_str().unwrap().contains("수취인 및 주문 정보"));
+        assert_eq!(result["requiresCustomerResponse"],true);
+    }
+    #[test]
     fn explicit_candidate_inquiry_is_included_and_approved_issue_is_not(){
         let order=json!({"recipients":[{"id":"r","name":"가상 수취인","items":[]}]});
         let issue=json!({"recipientId":"r","kind":"CANDIDATE_name","severity":"ACTION",
