@@ -4,6 +4,7 @@
 use regex::Regex;
 use serde_json::Value;
 use std::{collections::HashSet,sync::OnceLock};
+use bando_data_access::product_text_evidence::ProductTextEvidence;
 use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::SelectionHistory};
 use bando_data_access::{recognition_model_names,recognition_model_key,recognition_normalize_color,recognition_written_color};
 
@@ -30,30 +31,6 @@ fn product_codes(product:&Value)->Vec<String>{
         !MALL_CODE.get_or_init(||Regex::new(r"(?i)^P[0-9A-Z]{6,}$").unwrap()).is_match(&compact)
     }).map(compact_code)
         .filter(|s|s.len()>=2&&s.len()<=32&&seen.insert(s.clone())).collect()
-}
-pub(super) fn input_codes(raw:&str)->Vec<String>{
-    static QUANTITY:OnceLock<Regex>=OnceLock::new();
-    static MODEL:OnceLock<Regex>=OnceLock::new();
-    let trimmed=QUANTITY.get_or_init(||Regex::new(r"(?i)\s+\d+\s*(?:ea|pcs|개|대|세트)\s*$").expect("quantity suffix")).replace(raw,"");
-    let re=MODEL.get_or_init(||Regex::new(r"(?i)[A-Z0-9]+(?:-[A-Z0-9]+)*").expect("model tokens"));
-    let words=re.find_iter(&trimmed)
-        .map(|m|m.as_str().to_uppercase())
-        .filter(|s| !["EA","PCS","BANDO"].contains(&s.as_str()))
-        .collect::<Vec<_>>();
-    let mut seen=HashSet::new();
-    let mut output=Vec::new();
-    for i in 0..words.len(){
-        for n in 1..=3.min(words.len()-i){
-            let token=words[i..i+n].join("");
-            let key=compact_code(&token);
-            if key.len()>=2 && key.len()<=32 &&
-                (key.chars().any(|c|c.is_ascii_digit())||key.len()>=3)&&
-                seen.insert(key.clone()) {
-                output.push(key);
-            }
-        }
-    }
-    output
 }
 fn distance(a:&str,b:&str)->usize {
     let ac=a.chars().collect::<Vec<_>>();
@@ -87,13 +64,6 @@ fn code_points(input:&[String],candidates:&[String])->i32{
 }
 // Category membership and supplementary product-description evidence are
 // separate. Description tokens are derived from the registered text.
-fn description_tokens(raw:&str,category:&bando_data_access::category_evidence::CategoryEvidence,
-    categories:&HashSet<String>)->HashSet<String>{
-    static WORDS:OnceLock<Regex>=OnceLock::new();
-    let remainder=category.residual(raw,categories);
-    WORDS.get_or_init(||Regex::new(r"[가-힣]{2,}").unwrap()).find_iter(&remainder)
-        .map(|w|w.as_str().to_owned()).collect()
-}
 fn semantic_points(tokens:&HashSet<String>,categories:&HashSet<String>,product:&PreparedProduct<'_>)->(i32,usize){
     let category_match=usize::from(!categories.is_disjoint(&product.categories));
     let descriptors=tokens.iter().filter(|w|product.description.contains(w.as_str())).count();
@@ -139,14 +109,13 @@ pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
 pub(super) fn candidates_with_evidence(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>)->Vec<String>{
     let context=RecommendationContext::new(state,client);
-    let categories=context.category.matching(raw);
-    candidates_prepared(&context,raw,&categories,selectable,recognized,recognized_color,false)
+    let evidence=ProductTextEvidence::new(raw,&context.category);
+    candidates_prepared(&context,raw,&evidence,selectable,recognized,recognized_color,false)
 }
-pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,categories:&HashSet<String>,
+pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,evidence:&ProductTextEvidence,
     selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>,
     confirmed_conflict:bool)->Vec<String>{
-    let input=input_codes(raw);
-    let tokens=description_tokens(raw,&context.category,categories);
+
     let history=context.history.for_text(raw);
     // Operational review already carries the parser's explicit color,
     // including protected full codes and model-associated color abbreviations.
@@ -159,8 +128,8 @@ pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,ca
     let mut scored=Vec::new();
     for prepared in context.products.iter().filter(|p|selectable(p.product)) {
         let p=prepared.product;
-        let code=code_points(&input,&prepared.codes);
-        let (semantic,matched)=semantic_points(&tokens,categories,prepared);
+        let code=code_points(&evidence.codes,&prepared.codes);
+        let (semantic,matched)=semantic_points(&evidence.descriptors,&evidence.categories,prepared);
         let previous=history.and_then(|h|h.get(field(p,"id"))).copied().unwrap_or(0);
         let known=recognized.contains(field(p,"id"));
         // A parser-confirmed conflict is independent identity evidence.

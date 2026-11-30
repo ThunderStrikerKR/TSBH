@@ -2,6 +2,7 @@
 //! All spans exposed to TypeScript use UTF-16 offsets, not Rust byte positions.
 pub(crate) mod model;
 pub mod category_evidence;
+pub mod product_text_evidence;
 mod quantity;
 mod corrections;
 mod ts_semantics;
@@ -64,7 +65,8 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
                         .is_some_and(|variants|variants.iter().any(|variant|
                             variant.get("source").and_then(Value::as_str)==Some("DEMO")))
                 });
-            analyze(raw, &reception, payload.get("client"))
+            analyze_with_text_evidence(raw,&reception,payload.get("client"),
+                payload["includeRecommendationTextEvidence"]==true)
         }
         "match_products" => {
             let state = required_state(&payload)?;
@@ -394,7 +396,7 @@ fn delivery_boundary(line:&str,phone:&Regex)->bool{
     address_begin(line).is_some() || phone.is_match(line)
 }
 fn unlabelled_recipient_span(
-    line:&str,address:Option<usize>,phone:&Regex,near_delivery:bool,state:&Value,client_id:&str
+    line:&str,address:Option<usize>,phone:&Regex,near_delivery:bool,document:&mut model::DocumentModel<'_>,client_id:&str
 )->Option<(usize,usize)>{
     let contact=phone.find(line).map(|m|m.start());
     let end=address.into_iter().chain(contact).min().unwrap_or(line.len());
@@ -421,8 +423,8 @@ fn unlabelled_recipient_span(
     // Preserve the ENTIRE suffix, including company and English names.
     for q in quantity::extract(prefix).into_iter().rev(){
         let before=&prefix[..q.end];
-        let decision=model::decision_json(&model::decide(before,state,client_id));
-        if !product_signal(before,&decision,state){continue;}
+        let decision=document.decision(before,client_id);
+        if !product_signal(before,&decision,&document.category){continue;}
         let tail=&prefix[q.end..];
         let tail=tail.trim_start_matches(|c:char|c.is_whitespace()||c=='|'||c=='ㅣ');
         let a=q.end+prefix[q.end..].len()-tail.len();
@@ -438,20 +440,20 @@ fn unlabelled_recipient_span(
         let candidate=&line[a..b];
         // Address/phone prefixes with no product quantity must not promote
         // a known model to a consignee. The explicit label path has priority.
-        let decision=model::decision_json(&model::decide(candidate,state,client_id));
-        if product_signal(candidate,&decision,state){return None;}
+        let decision=document.decision(candidate,client_id);
+        if product_signal(candidate,&decision,&document.category){return None;}
         return Some((a,b));
     }
     let (a,b)=trim_span(line,0,line.len())?;
     let candidate=&line[a..b];
     if other_recipient_field(candidate) || !quantity::extract(candidate).is_empty(){return None;}
     if !near_delivery && !weak_recipient_hint(candidate){return None;}
-    let decision=model::decision_json(&model::decide(candidate,state,client_id));
-    if product_signal(candidate,&decision,state){return None;}
+    let decision=document.decision(candidate,client_id);
+    if product_signal(candidate,&decision,&document.category){return None;}
     Some((a,b))
 }
 fn is_money_or_header(text: &str) -> bool { ts_semantics::ignored_document_line(text) }
-fn product_signal(text: &str, decision: &Value, state: &Value) -> bool {
+fn product_signal(text: &str, decision: &Value, category:&category_evidence::CategoryEvidence) -> bool {
     // From parser.ts:479-570: only registered identity, aliases, quantity,
     // a genuine unknown model, or a product category can form a product row.
     let t=text.trim();
@@ -466,7 +468,7 @@ fn product_signal(text: &str, decision: &Value, state: &Value) -> bool {
     let model=Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
         .expect("unknown model");
     if model.is_match(t) { return true; }
-    if !category_evidence::CategoryEvidence::new(state).matching(t).is_empty() { return true; }
+    if !category.matching(t).is_empty() { return true; }
     let product_category=Regex::new(
         r"(?i)보면대|악보대|스탠드|뮤직트레이|스테레오바|홀더|카트|의자|가방|발판|거치대|SSB"
     ).expect("product category");
@@ -796,7 +798,11 @@ fn dated_dispatch_instruction(text:&str)->bool{
     re.is_match(text)
 }
 fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, String> {
+    analyze_with_text_evidence(raw,state,client,false)
+}
+fn analyze_with_text_evidence(raw:&str,state:&Value,client:Option<&Value>,include_text_evidence:bool)->Result<Value,String>{
     let client_id = client_id(client);
+    let mut document=model::DocumentModel::new(state);
     let lines = physical_lines(raw);
     let mut events: Vec<Evidence> = Vec::new();
     let mut product_hits: Vec<ProductHit> = Vec::new();
@@ -849,9 +855,11 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
                 || (near_delivery && !other_recipient_field(text))
                 || weak_recipient_hint(text)
                 || (quantity::extract(line.text).len()>0
-                    && !category_evidence::CategoryEvidence::new(state).matching(line.text).is_empty())
-                || product_signal(line.text,
-                    &model::decision_json(&model::decide(line.text,state,client_id)),state);
+                    && !document.category.matching(line.text).is_empty())
+                || {
+                    let decision=document.decision(line.text,client_id);
+                    product_signal(line.text,&decision,&document.category)
+                };
             if !field && line.paragraph==events[i].paragraph {
                 events[i].end=line.start+line.text.len();
                 if !events[i].value.is_empty(){events[i].value.push('\n');}
@@ -922,7 +930,7 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
                 !other_recipient_field(text){
                 trim_span(line.text,0,line.text.len())
             }else{
-                unlabelled_recipient_span(line.text,address,&phone,near_delivery,state,client_id)
+                unlabelled_recipient_span(line.text,address,&phone,near_delivery,&mut document,client_id)
             }
         });
         if let Some((begin,end))=name_span{
@@ -978,7 +986,7 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
         // create a product even when its digits match a generic model regex.
         let trim_phones: Vec<(usize,usize)> = phone.find_iter(trimmed)
             .map(|m|(m.start(),m.end())).collect();
-        let decision = model::decision_json(&model::decide(trimmed,state,client_id));
+        let decision = document.decision(trimmed,client_id);
         // parser.ts::parseLegacy: a full contact may share the same physical
         // line with a valid product and quantity; filter contact-only rows,
         // not valid joint records such as "709 민판 한개 이가상 010-...".
@@ -987,13 +995,13 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
             && decision.pointer("/match/kind").and_then(Value::as_str)==Some("UNKNOWN") {
             continue;
         }
-        if !product_signal(trimmed, &decision, state) { continue; }
+        if !product_signal(trimmed,&decision,&document.category) { continue; }
         // Require model/category evidence, not a value made solely from a date or contact.
         if trimmed.contains("발주일") || trimmed.contains("발송일") { continue; }
         let skip_until = ts_semantics::table_product_prefix(trimmed);
         // Never synthesize a new string and then treat its indexes as offsets
         // into raw: UTF-8/UTF-16 source-evidence contract must be lossless.
-        let matched = model::decision_json(&model::decide(skip_until,state,client_id));
+        let matched = document.decision(skip_until,client_id);
         let mut quantity_values = if trimmed.contains('|') {
             let model_end=matched.get("evidence").and_then(Value::as_object)
                 .and_then(|o|o.get("end")).and_then(Value::as_u64)
@@ -1417,7 +1425,25 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
         }
         candidate
     }).collect();
-    Ok(json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned}))
+    let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned});
+    if include_text_evidence && (state["revision"].is_u64()||
+        state["revision"].as_str().is_some_and(|s|!s.trim().is_empty())){
+        let mut prepared=serde_json::Map::new();
+        for row in result["recipients"].as_array().into_iter().flatten(){
+            for item in row["items"].as_array().into_iter().flatten(){
+                if let Some(raw)=item["raw"].as_str(){
+                    if !raw.trim().is_empty(){
+                        prepared.entry(raw.to_owned()).or_insert_with(||
+                            product_text_evidence::ProductTextEvidence::new(raw,&document.category).wire(raw,&state["revision"]));
+                    }
+                }
+            }
+        }
+        // This optional top-level draft metadata never enters native_order's
+        // recipients or persisted order match/source-evidence contracts.
+        result["recommendationTextEvidence"]=Value::Object(prepared);
+    }
+    Ok(result)
 }
 
 fn reanalyze(payload: &Value) -> Result<Value, String> {

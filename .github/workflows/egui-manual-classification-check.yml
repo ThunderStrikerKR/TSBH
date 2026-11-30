@@ -176,6 +176,7 @@ jobs:
             'catalog_query_bridge::native_queries::tests::review_recommendations_are_sale_eligible_and_selectable',
             'catalog_query_bridge::native_queries::tests::category_recommendations_follow_live_ids_and_rename',
             'catalog_query_bridge::native_queries::tests::batch_review_reuses_prepared_catalog_and_keeps_request_identity',
+            'catalog_query_bridge::native_queries::tests::review_text_evidence_is_reused_only_for_current_catalog_and_source',
             'catalog_query_bridge::native_queries::tests::review_group_representative_uses_designation_not_popularity',
             'catalog_query_bridge::native_queries::sale_order_counts::tests::count_once_per_order_with_recency_and_cancelled_scope',
             'catalog_query_bridge::native_queries::selection_history::tests::same_expression_counts_distinct_confirmed_orders_per_product',

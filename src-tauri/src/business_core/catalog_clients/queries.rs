@@ -215,20 +215,18 @@ fn review_recommendation_prepared(state:&Value,payload:&Value,
     if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
         return json!([]);
     }
-    let category=&context.category;
-    let categories=category.matching(raw);
-    static QUANTITY:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
-    let category_text=QUANTITY.get_or_init(||Regex::new(r"(?i)\s*\d+\s*(?:ea|pcs|개|대|세트)\s*$").unwrap()).replace(raw,"");
+    use bando_data_access::product_text_evidence::ProductTextEvidence;
+    let evidence=ProductTextEvidence::from_wire(&payload["textEvidence"],raw,&state["revision"])
+        .unwrap_or_else(||ProductTextEvidence::new(raw,&context.category));
     let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
-        && resolution_suggestions::input_codes(raw).is_empty()
-        && category.generic(&category_text);
+        && evidence.codes.is_empty() && evidence.generic;
     // Exclude non-selectable records before ranking/capping, not after.
     let selectable=|p:&Value|{
         let variants=items(p,"variants");
         variants.len()==1 && p["requiresOption"]!=true && !field(&variants[0],"id").is_empty()
     };
-    let mut ids=if broad {representative_products_prepared(context,raw,&categories,selectable)}
-        else {resolution_suggestions::candidates_prepared(context,raw,&categories,selectable,
+    let mut ids=if broad {representative_products_prepared(context,raw,&evidence.categories,selectable)}
+        else {resolution_suggestions::candidates_prepared(context,raw,&evidence,selectable,
             items(payload,"candidateIds"),payload.get("color").and_then(Value::as_str),
             matches!(field(payload,"matchKind"),"CONFLICT"|"CATEGORY_CONFLICT"))};
     // A designated representative is a separate, explicit catalog rule,
@@ -410,6 +408,22 @@ mod tests{
         let result=run(&state,"MODEL_CHOICE","",json!(["a","b"]));
         assert!(result.as_array().unwrap().iter().all(|row|row["productId"]!="b" &&
             row.get("representativeGroupId").is_none()));
+    }
+    #[test]
+    fn review_text_evidence_is_reused_only_for_current_catalog_and_source(){
+        let mut state=json!({"revision":17,"categories":[{"id":"c","name":"신규 분류"}],
+            "products":[{"id":"a","name":"X100","categories":["c"],"variants":[{"id":"v1"}]}]});
+        let raw="신규 분류 3개";
+        let category=bando_data_access::category_evidence::CategoryEvidence::new(&state);
+        let evidence=bando_data_access::product_text_evidence::ProductTextEvidence::new(raw,&category).wire(raw,&state["revision"]);
+        let run=|state:&Value,raw:&str,evidence:&Value|execute("review_product_recommendations",
+            &json!({"state":state,"kind":"MODEL_CHOICE","text":raw,"textEvidence":evidence})).unwrap();
+        assert_eq!(run(&state,raw,&evidence),run(&state,raw,&Value::Null));
+        assert!(run(&state,"무관 표현",&evidence).as_array().unwrap().is_empty());
+        state["revision"]=json!(18);
+        state["categories"][0]["name"]=json!("새 이름");
+        assert!(run(&state,raw,&evidence).as_array().unwrap().is_empty());
+        assert_eq!(run(&state,"새 이름 3개",&evidence)[0]["productId"],"a");
     }
     #[test]
     fn batch_review_reuses_prepared_catalog_and_keeps_request_identity(){

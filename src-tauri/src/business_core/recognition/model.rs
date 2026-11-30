@@ -453,10 +453,32 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> Vec<Entry<'a>
             && str_field(p,"name").contains("보면대"))
         .map(|p|Entry{p,priority:1,span:(m.start(),m.end())}).collect()
 }
-pub(crate) fn decide(text: &str, state: &Value, client_id: &str) -> Decision {
-    let ps = products(state);
-    let verified = verified_bases(&ps);
-    let category=super::category_evidence::CategoryEvidence::new(state);
+pub(crate) struct DocumentModel<'a>{
+    state:&'a Value,
+    ps:Vec<&'a Value>,
+    verified:HashSet<String>,
+    pub(crate) category:super::category_evidence::CategoryEvidence,
+    decisions:HashMap<String,Value>,
+}
+impl<'a> DocumentModel<'a>{
+    pub(crate) fn new(state:&'a Value)->Self{
+        let ps=products(state);
+        let verified=verified_bases(&ps);
+        Self{state,ps,verified,category:super::category_evidence::CategoryEvidence::new(state),
+            decisions:HashMap::new()}
+    }
+    pub(crate) fn decision(&mut self,text:&str,client_id:&str)->Value{
+        // The document has one immutable client context.
+        if let Some(value)=self.decisions.get(text){return value.clone();}
+        let value=decision_json(&self.decide(text,client_id));
+        self.decisions.insert(text.to_owned(),value.clone());
+        value
+    }
+    fn decide(&self,text:&str,client_id:&str)->Decision{
+    let state=self.state;
+    let ps=&self.ps;
+    let verified=&self.verified;
+    let category=&self.category;
     let declared=category.matching(text);
     let entries = name_entries(text, &ps, &verified,&category);
     // parser.ts:487-510 filters brand/catalog and DEMO before options.
@@ -634,6 +656,10 @@ pub(crate) fn decide(text: &str, state: &Value, client_id: &str) -> Decision {
         reason, candidates, alias_id: first_alias.map(|a|str_field(a,"id").to_owned()),
         span,
     }
+}
+}
+pub(crate) fn decide(text:&str,state:&Value,client_id:&str)->Decision{
+    DocumentModel::new(state).decide(text,client_id)
 }
 pub(crate) fn decision_json(decision: &Decision) -> Value {
     json!({

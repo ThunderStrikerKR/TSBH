@@ -191,7 +191,8 @@ impl ReviewPanel {
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
-                    attach_product_recommendations(gateway.as_ref(),&order,&mut issues);
+                    attach_product_recommendations(gateway.as_ref(),&order,&mut issues,
+                        saved.analysis_evidence.as_ref().and_then(|analysis|analysis.get("recommendationTextEvidence")));
                     let message=if render_message{(||->Result<String,String>{
                         let settings=gateway.load_settings()?;
                         let settings=settings.get("settings").filter(|v|v.is_object())
@@ -468,7 +469,7 @@ fn recommendation_issue(issue:&Value)->bool{
 // Called only on the existing source-bound background review refresh.
 // A full operational read supplies order history; isolated preview has no
 // operating sales ledger. A failed operational read is not a seed fallback.
-fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value]){
+fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value],prepared:Option<&Value>){
     if !issues.iter().any(recommendation_issue){return;}
     let state=if gateway.isolated_client_identity_link(){gateway.load_catalog()}
         else{gateway.load_business_state()};
@@ -493,7 +494,8 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
         if raw.trim().is_empty(){continue;}
         requests.push(json!({"kind":text(issue,"kind"),"text":raw,
             "candidateIds":item["match"]["productIds"],"matchKind":item["match"]["kind"],
-            "color":text(item,"color")}));
+            "color":text(item,"color"),
+            "textEvidence":prepared.and_then(|e|e.get(raw))}));
         indexes.push(index);
     }
     if requests.is_empty(){return;}
@@ -740,7 +742,7 @@ mod tests {
         let order=json!({"id":"o","raw":"보면대 3개","clientId":"c",
             "recipients":[{"id":"r","items":[item]}]});
         let mut issues=vec![json!({"kind":"MODEL_CHOICE","severity":"ACTION","recipientId":"r","itemId":"i"})];
-        attach_product_recommendations(&fixture,&order,&mut issues);
+        attach_product_recommendations(&fixture,&order,&mut issues,None);
         assert_eq!(issues[0]["productRecommendations"].as_array().unwrap().len(),1);
         let analysis=ReceptionAnalysis{
             recognition:order.clone(),reference:Vec::new(),client_match:json!({}),
