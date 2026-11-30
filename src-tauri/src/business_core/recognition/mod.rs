@@ -2839,12 +2839,6 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
         base
     }
 }
-fn available_detached_quantity(events:&[Evidence],detached_owners:&[Option<usize>],
-    recipient:usize,index:usize)->bool{
-    let e=&events[index];
-    e.kind=="quantity"&&e.item_id.is_none()&&e.value.parse::<i64>().is_ok_and(|v|v>0)
-        &&detached_owners[index]==Some(recipient)
-}
 fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->i64{
     let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
@@ -2870,40 +2864,109 @@ fn direct_quantity_claims(hits:&[ProductHit],event_count:usize)->Vec<usize>{
     }
     claims
 }
-fn select_quantity(hit:&ProductHit,events:&[Evidence],claims:&[usize],
-    recipient:usize,trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->Option<usize>{
-    // Direct item quantities and explicitly shared per-recipient quantities
-    // are valid relationships. A document total is not a per-item quantity.
-    let mut direct=hit.quantities.iter().copied().filter(|&i|
-        (!hit.common||hit.each)&&events[i].value.parse::<i64>().is_ok_and(|v|v>0))
-        .collect::<Vec<_>>();
-    direct.sort_unstable();
-    direct.dedup();
-    // Detached quantities compete across all projected items together.
-    // Do not let a common item consume them before those items exist.
-    let pool=&direct;
-    let product=&events[hit.evidence];
-    let scored=pool.iter().map(|&i|(i,quantity_score(product,&events[i],geometry,features,profile)))
-        .collect::<Vec<_>>();
-    let best=scored.iter().map(|(_,score)|*score).max();
-    let recommended=unique_candidate(scored.iter().filter_map(|&(i,score)|
-        (Some(score)==best).then_some(i)));
-    // Multiple independently written quantities are a real competing
-    // relationship, not permission to approve the highest score.
-    let selected=recommended.filter(|&i|pool.len()==1&&claims[i]==1);
-    if let Some(log)=trace.as_mut(){
-        for i in hit.quantities.iter().copied(){
-            let quantity=&events[i];
-            let score=scored.iter().find(|(j,_)|*j==i).map(|(_,s)|*s);
-            log.push(json!({"kind":"quantityLink","productStartByte":product.start,
-                "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
-                "normalizedScore":score,"weightVersion":profile.version,"weightProfile":profile.id,
-                "scoreRole":"competitive","eligible":score.is_some(),
-                "recommended":recommended==Some(i),"selected":selected==Some(i),
-                "explicitEach":hit.each,"common":hit.common,
-                "competingItemClaims":claims[i],
-                "ambiguous":pool.len()>1||claims[i]>1}));
+// A relationship has one source, one item hypothesis, and one score.
+// Direct evidence constrains eligible assignments; detached evidence
+// competes even with items already supported by direct quantities.
+#[derive(Clone,Copy)]
+struct QuantityEdge{
+    source:usize,item:usize,direct:bool,supported:bool,score:i64,
+}
+fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize){
+    match *best{
+        Some((previous,_)) if previous>score=>{},
+        Some((previous,_)) if previous==score=>*best=Some((score,None)),
+        _=>*best=Some((score,Some(candidate))),
+    }
+}
+fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
+    claims:&[usize],standalone:&[usize],recipient:usize,
+    trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
+    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
+    scores:&mut HashMap<(usize,usize),i64>)->Vec<Option<usize>>{
+    let mut edges=Vec::<QuantityEdge>::new();
+    for (item,&hit_index) in planned.iter().enumerate(){
+        let hit=&hits[hit_index];
+        let product=&events[hit.evidence];
+        let mut direct=hit.quantities.clone();
+        direct.sort_unstable();
+        direct.dedup();
+        for (source,is_direct) in direct.into_iter().map(|i|(i,true))
+            .chain(standalone.iter().copied().map(|i|(i,false))){
+            let quantity=&events[source];
+            let supported=if is_direct{
+                (!hit.common||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)
+            }else{
+                planned.len()==1&&standalone.len()==1||
+                    product.paragraph==quantity.paragraph||
+                    features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start))==Some(true)
+            };
+            if is_direct&&!supported{
+                if let Some(log)=trace.as_mut(){
+                    log.push(json!({"kind":"quantityLink","productStartByte":product.start,
+                        "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
+                        "normalizedScore":null,"weightVersion":profile.version,"weightProfile":profile.id,
+                        "scoreRole":"competitive","eligible":false,"recommended":false,"selected":false,
+                        "explicitEach":hit.each,"common":hit.common,
+                        "competingItemClaims":claims[source],"ambiguous":claims[source]>1}));
+                }
+                continue;
+            }
+            let score=*scores.entry((hit.evidence,source)).or_insert_with(||
+                quantity_score(product,quantity,geometry,features,profile));
+            edges.push(QuantityEdge{source,item,direct:is_direct,supported,score});
+        }
+    }
+    // Direct and detached relationships use the same edge evaluation.
+    // Explicit relationships are constraints, not an extra numeric weight.
+    // Keep detached edges of directly linked items as rivals so missing
+    // quantities cannot steal a source from its actual item.
+    let mut direct_best=vec![None;planned.len()];
+    let mut detached_best=vec![None;planned.len()];
+    let mut direct_count=vec![0usize;planned.len()];
+    let mut detached_count=vec![0usize;planned.len()];
+    let mut source_best=HashMap::<usize,Option<(i64,Option<usize>)>>::new();
+    let mut source_count=HashMap::<usize,usize>::new();
+    for edge in &edges{
+        if edge.direct{
+            direct_count[edge.item]+=1;
+            update_quantity_best(&mut direct_best[edge.item],edge.score,edge.source);
+        }else{
+            update_quantity_best(&mut detached_best[edge.item],edge.score,edge.source);
+            update_quantity_best(source_best.entry(edge.source).or_default(),edge.score,edge.item);
+            if edge.supported{
+                detached_count[edge.item]+=1;
+                *source_count.entry(edge.source).or_default()+=1;
+            }
+        }
+    }
+    let mut selected=vec![None;planned.len()];
+    for edge in edges{
+        let hit=&hits[planned[edge.item]];
+        let recommended=if edge.direct{
+            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)
+        }else{
+            detached_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)&&
+                source_best.get(&edge.source).copied().flatten().and_then(|(_,i)|i)==Some(edge.item)
+        };
+        let confirmed=if edge.direct{
+            recommended&&direct_count[edge.item]==1&&claims[edge.source]==1
+        }else{
+            (hit.quantities.is_empty()||(hit.common&&!hit.each))&&
+                direct_count[edge.item]==0&&edge.supported&&recommended&&
+                detached_count[edge.item]==1&&source_count.get(&edge.source)==Some(&1)
+        };
+        if confirmed{selected[edge.item]=Some(edge.source);}
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":if edge.direct{"quantityLink"}else{"detachedQuantityLink"},
+                "productStartByte":events[hit.evidence].start,
+                "startByte":events[edge.source].start,"endByte":events[edge.source].end,
+                "recipient":recipient,"candidateItem":edge.item,"normalizedScore":edge.score,
+                "weightVersion":profile.version,"weightProfile":profile.id,
+                "scoreRole":"competitive","eligible":edge.supported,
+                "relationshipSupported":edge.supported,"recommended":recommended,"selected":confirmed,
+                "explicitEach":hit.each,"common":hit.common,"competingItemClaims":claims[edge.source],
+                "ambiguous":if edge.direct{direct_count[edge.item]>1||claims[edge.source]>1}
+                    else{detached_count[edge.item]>1||source_count.get(&edge.source).copied().unwrap_or(0)>1}}));
         }
     }
     selected
@@ -3814,27 +3877,42 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         }
     }
     let quantity_claims=direct_quantity_claims(&product_hits,events.len());
+    // Plan exactly the existing item projection before mutating evidence.
+    // Preserve common-item inheritance policy, but quantity matching
+    // now sees every planned item (including explicit direct links).
     let mut item_hits=vec![Vec::<usize>::new();recipients.len()];
+    let mut attachments=vec![Vec::<(usize,usize)>::new();product_hits.len()];
+    for (hit_index,hit) in product_hits.iter().enumerate(){
+        let attach_to=if hit.common{
+            (0..recipients.len()).filter(|&idx|item_hits[idx].is_empty()).collect::<Vec<_>>()
+        }else{product_owners[hit_index].into_iter().collect()};
+        for idx in attach_to{
+            attachments[hit_index].push((idx,item_hits[idx].len()));
+            item_hits[idx].push(hit_index);
+        }
+    }
+    let mut standalone=vec![Vec::<usize>::new();recipients.len()];
+    for (i,e) in events.iter().enumerate(){
+        if quantity_claims[i]==0&&e.kind=="quantity"&&e.item_id.is_none()&&
+            e.value.parse::<i64>().is_ok_and(|v|v>0){
+            if let Some(owner)=detached_owners[i]{standalone[owner].push(i);}
+        }
+    }
+    let mut quantity_scores=HashMap::new();
+    let quantity_links=item_hits.iter().enumerate().map(|(idx,hits)|
+        evaluate_quantity_relationships(&product_hits,hits,&events,&quantity_claims,
+            &standalone[idx],idx,&mut trace,&geometry,shared_features.as_ref(),profile,
+            &mut quantity_scores)).collect::<Vec<_>>();
     for (hit_index,hit) in product_hits.iter().enumerate() {
-        let owner=product_owners[hit_index];
-        let attach_to: Vec<usize> = if hit.common {
-            (0..recipients.len()).filter(|idx| recipients[*idx]["items"]
-                .as_array().map_or(true,|xs|xs.is_empty())).collect()
-        } else { owner.into_iter().collect() };
+        let attach_to=&attachments[hit_index];
         if attach_to.is_empty()&&!hit.common{
             events[hit.evidence].reason="품목 귀속 미확정; 확인 필요";
         }
-        for idx in attach_to {
+        for &(idx,item_at) in attach_to {
             let (display_raw,display_start)=ts_product_display(hit,&events);
             let id = format!("recognition:item:{}:{}", geometry.utf16(events[hit.evidence].start),idx);
             let rid = recipients[idx]["id"].as_str().unwrap_or("").to_owned();
-            // Direct port of order-evidence.ts:534-560:
-            // - non-common goods keep their own line quantity
-            // - common goods use a local detached quantity or an
-            //   explicitly per-recipient ('각각'/'씩') source quantity
-            // - a common document total must never be multiplied
-            let selected_qty=select_quantity(hit,&events,&quantity_claims,idx,&mut trace,
-                &geometry,shared_features.as_ref(),profile);
+            let selected_qty=quantity_links[idx][item_at];
             let unique = selected_qty.is_some();
             let quantity_value = selected_qty
                 .and_then(|i|events[i].value.parse::<i64>().ok());
@@ -3979,87 +4057,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             }
             item["sources"] = json!(sources);
             recipients[idx]["items"].as_array_mut().expect("items").push(item);
-            item_hits[idx].push(hit_index);
             if events[hit.evidence].recipient.is_none() {
                 events[hit.evidence].recipient=Some(idx);
                 events[hit.evidence].item_id=Some(id.clone());
-            }
-        }
-    }
-    // Resolve the remaining product/quantity relationships together.
-    // A quantity cannot be consumed just because its item was evaluated
-    // first. Preserve explicit competing quantities and confirmed items.
-    for idx in 0..recipients.len() {
-        let standalone:Vec<usize>=events.iter().enumerate().filter_map(|(i,_)|
-            (quantity_claims[i]==0&&
-                available_detached_quantity(&events,&detached_owners,idx,i)).then_some(i)
-        ).collect();
-        let items=recipients[idx]["items"].as_array().expect("items");
-        if standalone.is_empty()||items.is_empty(){continue;}
-        let can_attach=item_hits[idx].iter().zip(items).map(|(&hit_index,item)|{
-            let hit=&product_hits[hit_index];
-            item["quantity"].is_null()&&
-                (hit.quantities.is_empty()||(hit.common&&!hit.each))
-        }).collect::<Vec<_>>();
-        // Include already linked items in competition: a detached quantity
-        // referring to one of them must not be diverted to a missing item.
-        // Use the existing structural facts, not distance cutoffs.
-        let pairs=standalone.iter().enumerate().flat_map(|(q_at,&q)|
-            item_hits[idx].iter().enumerate().map(move |(item_at,&hit)|(q_at,q,item_at,hit)))
-            .map(|(q_at,q,item_at,hit)|{
-                let product=&events[product_hits[hit].evidence];
-                let quantity=&events[q];
-                let same_cycle=shared_features.as_ref().and_then(|f|
-                    f.same_repeat_cycle(product.start,quantity.start))==Some(true);
-                let supported=items.len()==1&&standalone.len()==1||
-                    product.paragraph==quantity.paragraph||same_cycle;
-                (q_at,q,item_at,supported,
-                    quantity_score(product,quantity,&geometry,shared_features.as_ref(),profile))
-            }).collect::<Vec<_>>();
-        let mut q_best=vec![None;standalone.len()];
-        let mut item_best=vec![None;items.len()];
-        let mut q_support=vec![0usize;standalone.len()];
-        let mut item_support=vec![0usize;items.len()];
-        // Track unique best scores without source-order tie-breaking.
-        let update=|best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize|{
-            match *best{
-                Some((previous,_)) if previous>score=>{},
-                Some((previous,_)) if previous==score=>*best=Some((score,None)),
-                _=>*best=Some((score,Some(candidate))),
-            }
-        };
-        for &(q_at,_,item_at,supported,score) in &pairs{
-            update(&mut q_best[q_at],score,item_at);
-            update(&mut item_best[item_at],score,q_at);
-            if supported{q_support[q_at]+=1;item_support[item_at]+=1;}
-        }
-        let mut selected=Vec::new();
-        for (q_at,q,item_at,supported,score) in pairs{
-            let recommended=q_best[q_at].and_then(|(_,i)|i)==Some(item_at)&&
-                item_best[item_at].and_then(|(_,i)|i)==Some(q_at);
-            let confirmed=can_attach[item_at]&&supported&&recommended&&
-                q_support[q_at]==1&&item_support[item_at]==1;
-            if confirmed{selected.push((q,item_at));}
-            if let Some(log)=trace.as_mut(){
-                log.push(json!({"kind":"detachedQuantityLink","startByte":events[q].start,
-                    "endByte":events[q].end,"recipient":idx,"candidateItem":item_at,
-                    "normalizedScore":score,"relationshipSupported":supported,
-                    "recommended":recommended,"selected":confirmed}));
-            }
-        }
-        for (q,item_idx) in selected{
-            let rid = recipients[idx]["id"].as_str().unwrap_or("").to_owned();
-            let id = recipients[idx]["items"][item_idx]["id"].as_str().unwrap_or("").to_owned();
-            if let Ok(value) = events[q].value.parse::<i64>() {
-                recipients[idx]["items"][item_idx]["quantity"]=json!(value);
-                recipients[idx]["items"][item_idx]["quantityConfirmed"]=json!(true);
-                if let Some(issues) = recipients[idx]["items"][item_idx]["issues"].as_array_mut() {
-                    issues.retain(|s|!s.as_str().unwrap_or("").contains("수량"));
-                }
-                recipients[idx]["items"][item_idx]["sources"].as_array_mut().expect("item sources")
-                    .push(source_json(&geometry,&events[q],&rid,&id));
-                events[q].recipient=Some(idx);
-                events[q].item_id=Some(id);
             }
         }
     }
@@ -4879,22 +4879,20 @@ mod tests {
         for hits in [vec![first.clone(),second.clone()],vec![second,first.clone()]]{
             let claims=direct_quantity_claims(&hits,events.len());
             assert_eq!(claims[2],2);
-            for hit in &hits{
-                assert_eq!(select_quantity(hit,&events,&claims,0,&mut None,
-                    &geometry,None,weights::BASELINE),None);
-            }
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[],0,
+                &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None,None]);
         }
         let mut shared=make_hit(0,true,true);
         shared.quantities.push(2);
         let claims=direct_quantity_claims(&[shared.clone()],events.len());
         assert_eq!(claims[2],1);
         for recipient in 0..2{
-            assert_eq!(select_quantity(&shared,&events,&claims,recipient,&mut None,
-                &geometry,None,weights::BASELINE),Some(2));
+            assert_eq!(evaluate_quantity_relationships(&[shared.clone()],&[0],&events,&claims,&[],recipient,
+                &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![Some(2)]);
         }
         shared.each=false;
-        assert_eq!(select_quantity(&shared,&events,&claims,0,&mut None,
-            &geometry,None,weights::BASELINE),None);
+        assert_eq!(evaluate_quantity_relationships(&[shared],&[0],&events,&claims,&[],0,
+            &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
     }
     #[test]
     fn assignment_graph_rejects_invalid_source_and_owner(){
