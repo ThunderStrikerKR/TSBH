@@ -5,7 +5,7 @@
 use crate::gateway::{BandoGateway,ReadOperation};
 use serde_json::{json,Value};
 use crate::preview_store::{
-    OcrFeedback, PreviewStore, WorkingReception, WorkingSource
+    DraftRecovery, OcrFeedback, PreviewStore, WorkingReception, WorkingSource
 };
 use eframe::egui;
 use std::{
@@ -75,6 +75,7 @@ enum Command {
     Save { source: WorkingSource, feedback: Vec<OcrFeedback> },
     Edit(SourceTextEdit),
     Delete { source: WorkingSource, id:String },
+    Recover { filename:String, reply:Sender<Result<DraftRecovery,String>> },
     Shutdown,
 }
 impl Command{
@@ -95,7 +96,7 @@ fn merge_command(
             Ok(true)
         }
         Command::Edit(edit)=>{edit.apply(snapshot)?;Ok(true)}
-        Command::Delete{..}=>Err("삭제 요청은 전용 저장 경로를 사용해야 합니다.".into()),
+        Command::Delete{..}|Command::Recover{..}=>Err("삭제·복구 요청은 전용 저장 경로를 사용해야 합니다.".into()),
         Command::Shutdown=>Ok(false),
     }
 }
@@ -163,17 +164,40 @@ impl SourceAutosave {
             let mut revision = initial_source.revision;
             let mut source=initial_source;
             let mut committed_deletes=std::collections::HashSet::new();
+            let mut next_command=None;
+            let mut last_write_ok=true;
             loop {
-                let Ok(command)=rx.recv() else{break};
+                let command=match next_command.take(){Some(command)=>command,
+                    None=>match rx.recv(){Ok(command)=>command,Err(_)=>break}};
+                // A recovery request is a FIFO barrier: flush preceding edits
+                // before reading or writing the recovery candidate.
+                let command=match command{
+                    Command::Recover{filename,reply}=>{
+                        let result=if last_write_ok{
+                            PreviewStore::recover_drafts(&filename,revision,&committed_deletes)
+                        }else{
+                            Err("직전 발주서 저장 실패를 해결한 뒤 복구하세요.".into())
+                        };
+                        if let Ok(restored)=&result{
+                            revision=restored.source.revision;
+                            source=restored.source.clone();
+                        }
+                        let _=reply.send(result);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    other=>other,
+                };
                 let mut feedback=Vec::new();
                 let mut dirty=false;
+                let mut merge_failed=false;
                 let mut shutdown=false;
                 let mut deletion=None;
                 let mut bind_ocr_clients=command.needs_ocr_client_bind();
                 match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
                     Ok(true)=>dirty=true,
                     Ok(false)=>shutdown=true,
-                    Err(error)=>{let _=updates.send(SaveStatus::Failed(error));}
+                    Err(error)=>{merge_failed=true;let _=updates.send(SaveStatus::Failed(error));}
                 }
                 // Debounce disk IO without re-cloning the full drafts vector.
                 // Full saves and source deltas retain FIFO order, including
@@ -181,11 +205,16 @@ impl SourceAutosave {
                 while !shutdown{
                     match rx.recv_timeout(Duration::from_millis(180)){
                         Ok(command)=>{
+                            if matches!(&command,Command::Recover{..}){
+                                next_command=Some(command);
+                                break;
+                            }
                             bind_ocr_clients|=command.needs_ocr_client_bind();
                             match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
                                 Ok(true)=>dirty=true,
                                 Ok(false)=>shutdown=true,
                                 Err(error)=>{
+                                    merge_failed=true;
                                     let _=updates.send(SaveStatus::Failed(error));
                                 }
                             }
@@ -198,6 +227,7 @@ impl SourceAutosave {
                     }
                 }
                 if !dirty{
+                    if merge_failed{last_write_ok=false;}
                     if shutdown{break;}
                     continue;
                 }
@@ -300,6 +330,7 @@ impl SourceAutosave {
                     ),
                     Err(error) => SaveStatus::Failed(error),
                 };
+                last_write_ok=!merge_failed&&matches!(&status,SaveStatus::Saved{..});
                 let delete_status=deletion.map(|id|SaveStatus::DeleteFinished{
                     id,result:match &status{
                         SaveStatus::Saved{..}=>Ok(()),
@@ -332,6 +363,12 @@ impl SourceAutosave {
     pub fn queue_delete(&self,source:WorkingSource,id:String)->Result<(),String>{
         self.sender.send(Command::Delete{source,id})
             .map_err(|_|"egui 원문 자동저장 작업이 중단되었습니다.".to_owned())
+    }
+
+    pub(crate) fn queue_recovery(&self,filename:String,
+        reply:Sender<Result<DraftRecovery,String>>)->Result<(),String>{
+        self.sender.send(Command::Recover{filename,reply})
+            .map_err(|_|"발주서 자동저장 작업이 중단되었습니다.".into())
     }
 
     pub fn is_finished(&self)->bool{

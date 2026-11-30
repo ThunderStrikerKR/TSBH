@@ -10499,8 +10499,45 @@ impl eframe::App for BandoEgui {
         floating_notice::begin_page(ctx,self.page.label());
         // A pending restore owns the settings modal and suspends ordinary
         // frame-driven work until its result is consumed. No extra timer.
+        if let Some(filename)=self.settings_view.as_mut().and_then(|view|view.take_draft_recovery_request()){
+            self.poll_source_saves(ctx);
+            let blocked=!self.active_reception_jobs(ReceptionJob::WorkflowAction).is_empty() ||
+                self.pending_draft_delete.is_some() || self.confirming_order().is_some() ||
+                self.pending_draft_confirmation.is_some() || self.pending_clipboard_clear.is_some() ||
+                self.source_save_error.is_some();
+            let result=if blocked{
+                Err("진행 중인 발주서 작업 또는 저장 오류를 먼저 해결한 뒤 복구하세요.".into())
+            }else if let Some(worker)=self.source_autosave.as_ref(){
+                let (tx,rx)=mpsc::channel();
+                worker.queue_recovery(filename,tx).map(|_|rx)
+            }else{
+                Err("발주서 자동저장 작업을 사용할 수 없습니다.".into())
+            };
+            if let Some(view)=self.settings_view.as_mut(){view.begin_draft_recovery(result);}
+        }
         if let Some(view)=self.settings_view.as_mut().filter(|view|view.restore_pending()){
             view.poll(ctx,Arc::clone(&self.gateway));
+        }
+        if let Some(source)=self.settings_view.as_mut().and_then(|view|view.take_recovered_source()){
+            let active_changed=self.active_id!=source.active_id;
+            self.drafts=source.drafts;
+            self.pending_display=None;
+            self.pending_review_panel.clear();
+            if active_changed{
+                // The autosave worker has already committed this selection.
+                // Do not queue a redundant save or bind historical OCR data.
+                self.active_id=source.active_id;
+                self.raw_source=source.raw;
+                self.order_type=OrderType::parse(&source.order_type).unwrap_or_default();
+                self.source_editing=!self.raw_source.is_empty();
+                self.direct_source_entry=false;
+                self.clear_source_analysis();
+                if self.restore_cached_analysis(){
+                    self.start_pricing_basis_check(ctx);
+                }else if !self.raw_source.trim().is_empty(){
+                    self.analysis_due_at=Some(Instant::now());
+                }
+            }
         }
         if self.settings_view.as_mut().is_some_and(|view|view.take_restored()){
             // A restored operational DB invalidates every prior projected

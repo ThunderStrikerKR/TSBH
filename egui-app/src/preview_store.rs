@@ -248,6 +248,13 @@ pub struct PreviewStore {
     path: PathBuf,
 }
 
+#[derive(Debug)]
+pub(crate) struct DraftRecovery{
+    pub source:WorkingSource,
+    pub added:usize,
+    pub excluded:usize,
+}
+
 // Never interpret a missing or malformed user-data root relative to the
 // launcher's current working directory. Preserve valid existing locations.
 fn preview_data_root(local:Option<std::ffi::OsString>,home:Option<std::ffi::OsString>)->Result<PathBuf,String>{
@@ -960,7 +967,12 @@ impl PreviewStore {
     // into the active workspace, and never write to the operating DB.
     pub(crate) fn recover_records(filename:&str)->Result<Value,String>{
         let (mut current,base)=Self::existing_backup_source()?;
-        let selected=bando_data_access::backup_service::list_backups(&base)?
+        let backup=Self::open_selected_backup(&base,filename)?;
+        recover_preview_records(&mut current,&backup)
+    }
+
+    fn open_selected_backup(base:&std::path::Path,filename:&str)->Result<Connection,String>{
+        let selected=bando_data_access::backup_service::list_backups(base)?
             .into_iter().find(|path|path==filename)
             .ok_or("현재 접수·학습 백업 목록의 파일을 선택하세요.")?;
         let path=PathBuf::from(selected);
@@ -969,10 +981,130 @@ impl PreviewStore {
             .map_err(|_|"접수·학습 백업을 열지 못했습니다.")?;
         backup.execute_batch("BEGIN;").map_err(|_|"백업 읽기 시작 실패")?;
         Self::validate_backup(&backup)?;
-        recover_preview_records(&mut current,&backup)
+        Ok(backup)
+    }
+
+    // Called only in FIFO order by the existing autosave worker. Keep the
+    // operating authority stable for the local source CAS, without changing it.
+    pub(crate) fn recover_drafts(filename:&str,expected_revision:u64,
+        deleted_in_session:&HashSet<String>)->Result<DraftRecovery,String>{
+        let (current,base)=Self::existing_backup_source()?;
+        let backup=Self::open_selected_backup(&base,filename)?;
+        Self::validate_backup(&current)?;
+        let mut source=Self::read_source(&current)?;
+        if source.revision!=expected_revision{
+            return Err("현재 발주서 저장 상태가 변경되었습니다. 기존 발주서를 유지했습니다.".into());
+        }
+        let saved=Self::read_source(&backup)?;
+        let business_path=crate::business_state::authorized_business_write_path()?;
+        let business=crate::business_state::open_restore_connection(&business_path)?;
+        business.execute_batch("PRAGMA query_only=ON; BEGIN;")
+            .map_err(|_|"현재 운영 주문 이력을 확인하지 못했습니다.")?;
+        let (added,excluded)=append_recoverable_drafts(
+            &mut source,&saved,&current,&backup,&business,deleted_in_session)?;
+        if added!=0{
+            let store=Self{path:base.join("egui-preview.sqlite3")};
+            source.revision=store.save_source(&source)?;
+        }
+        Ok(DraftRecovery{source,added,excluded})
     }
 
     pub fn path(&self) -> &std::path::Path { &self.path }
+}
+
+// A stable identity, not source text similarity, determines whether an
+// older draft already belongs to the live ledger or a native working copy.
+fn operational_reception_exists(conn:&Connection,id:&str)->Result<bool,String>{
+    let error=||"현재 운영 주문 이력을 확인하지 못했습니다.".to_owned();
+    let present:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1
+         UNION ALL SELECT 1 FROM order_index WHERE id=?1
+         UNION ALL SELECT 1 FROM receipt_archive WHERE order_id=?1)",
+        [id],|r|r.get(0)).map_err(|_|error())?;
+    if present{return Ok(true)}
+    // Earlier v2 installations may not have created the optional native
+    // working tables. Only a genuinely absent table is treated as empty.
+    for (table,sql) in [
+        ("reception_working_orders","SELECT EXISTS(SELECT 1 FROM reception_working_orders WHERE id=?1)"),
+        ("reception_confirmed_edits","SELECT EXISTS(SELECT 1 FROM reception_confirmed_edits WHERE id=?1)"),
+    ]{
+        let exists:bool=conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],|r|r.get(0)).map_err(|_|error())?;
+        if exists && conn.query_row(sql,[id],|r|r.get::<_,bool>(0)).map_err(|_|error())?{
+            return Ok(true)
+        }
+    }
+    Ok(false)
+}
+
+fn append_recoverable_drafts(source:&mut WorkingSource,saved:&WorkingSource,
+    current:&Connection,backup:&Connection,business:&Connection,
+    deleted_in_session:&HashSet<String>)->Result<(usize,usize),String>{
+    let owner=|conn:&Connection,key:&str|->Result<Option<String>,String>{
+        conn.query_row("SELECT order_id FROM folder_image_receipts WHERE image_key=?1",
+            [key],|r|r.get(0)).optional().map_err(|_|"이미지 접수 이력을 확인하지 못했습니다.".into())
+    };
+    let mut added=0;
+    let mut excluded=0;
+    for old in &saved.drafts{
+        if old.id=="legacy-working-source" ||
+            (old.raw.trim().is_empty() && old.manual_model.is_none()) ||
+            deleted_in_session.contains(&old.id) ||
+            source.drafts.iter().any(|row|row.id==old.id) ||
+            operational_reception_exists(business,&old.id)?{
+            excluded+=1;
+            continue;
+        }
+        if let Some(key)=old.folder_image_key.as_deref(){
+            let current_owner=owner(current,key)?;
+            if owner(backup,key)?.as_deref()!=Some(old.id.as_str()) ||
+                current_owner.as_deref().is_some_and(|id|id!=old.id.as_str()) ||
+                (old.raw.trim().is_empty() && current_owner.is_none()) ||
+                source.drafts.iter().any(|row|row.folder_image_key.as_deref()==Some(key)){
+                excluded+=1;
+                continue;
+            }
+        }
+        // A retained manual model can carry a historical client selection.
+        // Do not let the next ordinary full-source save rebind newer corpus
+        // records to a conflicting old client. Keep that draft in the backup.
+        if old.manual_model.is_some() && old.client_selection.as_deref()==Some("MANUAL"){
+            let conflict:bool=current.query_row(
+                "SELECT EXISTS(SELECT 1 FROM ocr_feedback WHERE order_id=?1
+                 AND client_id IS NOT NULL AND client_id<>?2)",
+                params![old.id,old.client_id.as_deref()],|r|r.get(0))
+                .map_err(|_|"기존 OCR 거래처 연결을 확인하지 못했습니다.")?;
+            if conflict{excluded+=1;continue;}
+        }
+        let mut row=old.clone();
+        // Keep explicit manual input, not old computed prices, analysis,
+        // chat handles or native synchronization tokens. Historical audit
+        // rows are restored via the separate, conflict-checked record action.
+        row.analysis_raw=None;
+        row.analysis_evidence=None;
+        row.analysis_view=None;
+        row.client_match=None;
+        row.chat_handle=None;
+        row.chat_title=None;
+        row.pricing_preview=None;
+        row.working_version=None;
+        row.working_synced=false;
+        row.edit_history.clear();
+        if row.manual_model.is_none(){
+            row.client_id=None;
+            row.client_selection=None;
+        }
+        if source.active_id.is_none(){
+            source.active_id=Some(row.id.clone());
+            source.raw=row.raw.clone();
+            source.order_type=row.order_type.clone();
+        }
+        source.drafts.push(row);
+        added+=1;
+    }
+    validate_source(source)?;
+    Ok((added,excluded))
 }
 
 // Fixed table/column lists only; all row values are bound parameters.
@@ -1428,6 +1560,43 @@ mod reception_edit_audit_tests {
                 VALUES('shared','order-1','old','corrected','[]','date',0,'older-client');
             INSERT INTO folder_image_receipts VALUES('shared-image','order-1','date');").unwrap();
         conn
+    }
+
+    #[test]
+    fn draft_recovery_uses_operational_identity_not_equal_text(){
+        let current=recovery_fixture();
+        let backup=recovery_fixture();
+        let business=Connection::open_in_memory().unwrap();
+        business.execute_batch("CREATE TABLE core_orders(id TEXT);
+            CREATE TABLE order_index(id TEXT);
+            CREATE TABLE receipt_archive(order_id TEXT);
+            CREATE TABLE reception_working_orders(id TEXT);
+            CREATE TABLE reception_confirmed_edits(id TEXT);
+            INSERT INTO core_orders VALUES('confirmed');
+            INSERT INTO receipt_archive VALUES('archived');
+            INSERT INTO reception_working_orders VALUES('native');
+            INSERT INTO reception_confirmed_edits VALUES('edited');").unwrap();
+        let draft=|id:&str|json!({"id":id,"raw":"same order text","orderType":"AGENCY",
+            "clientId":"old-client","clientSelection":"AUTO"});
+        current.execute("UPDATE working_source SET raw='same order text',active_id='current',drafts_json=?1",
+            [json!([draft("current")]).to_string()]).unwrap();
+        let key="a".repeat(64);
+        let mut image=draft("image-conflict");image["folderImageKey"]=json!(key);
+        current.execute("INSERT INTO folder_image_receipts VALUES(?1,'different-owner','date')",[&key]).unwrap();
+        backup.execute("INSERT INTO folder_image_receipts VALUES(?1,'image-conflict','date')",[&key]).unwrap();
+        backup.execute("UPDATE working_source SET raw='same order text',active_id='confirmed',drafts_json=?1",
+            [json!([draft("confirmed"),draft("archived"),draft("native"),draft("edited"),
+                draft("current"),draft("deleted"),image,draft("new")]).to_string()]).unwrap();
+        let mut source=PreviewStore::read_source(&current).unwrap();
+        let saved=PreviewStore::read_source(&backup).unwrap();
+        let deleted=HashSet::from(["deleted".to_owned()]);
+        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(1,7));
+        assert_eq!(source.active_id.as_deref(),Some("current"));
+        assert_eq!(source.revision,41);
+        assert_eq!(source.drafts[1].id,"new");
+        assert!(source.drafts[1].client_id.is_none());
+        assert!(source.drafts[1].pricing_preview.is_none());
+        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(0,8));
     }
 
     #[test]

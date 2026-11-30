@@ -42,6 +42,9 @@ pub struct SettingsView{
     preview_backups:Vec<String>,
     backup_refresh_after_create:Option<&'static str>,
     restore_target:Option<(String,bool)>,
+    draft_recovery_request:Option<String>,
+    draft_recovery_pending:Option<Receiver<Result<crate::preview_store::DraftRecovery,String>>>,
+    recovered_source:Option<crate::preview_store::WorkingSource>,
     restored:bool,
     requested_tab:Option<SettingsTab>,
     switch_after_save:bool,
@@ -231,7 +234,8 @@ impl SettingsView{
             folder_picker:None,data_request:None,
             archive:None,archive_cache:Default::default(),archive_query:String::new(),archive_open:false,
             backups:Vec::new(),preview_backups:Vec::new(),backup_refresh_after_create:None,
-            restore_target:None,restored:false,
+            restore_target:None,draft_recovery_request:None,draft_recovery_pending:None,
+            recovered_source:None,restored:false,
             requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
             error:None,notice:None
@@ -248,7 +252,20 @@ impl SettingsView{
         self.tab=SettingsTab::Basic;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.archive_query.clear();self.archive_open=false;
     }
     pub(crate) fn restore_pending(&self)->bool{
-        self.data_request.as_ref().is_some_and(|(action,_)|matches!(action.as_str(),"restore"|"preview-recover-records"))
+        self.draft_recovery_request.is_some()||self.draft_recovery_pending.is_some()||
+            self.data_request.as_ref().is_some_and(|(action,_)|matches!(action.as_str(),"restore"|"preview-recover-records"))
+    }
+    pub(crate) fn take_draft_recovery_request(&mut self)->Option<String>{
+        self.draft_recovery_request.take()
+    }
+    pub(crate) fn begin_draft_recovery(&mut self,result:Result<Receiver<Result<crate::preview_store::DraftRecovery,String>>,String>){
+        match result{
+            Ok(receiver)=>{self.draft_recovery_pending=Some(receiver);self.error=None;}
+            Err(error)=>{self.restore_target=None;self.error=Some(error);}
+        }
+    }
+    pub(crate) fn take_recovered_source(&mut self)->Option<crate::preview_store::WorkingSource>{
+        self.recovered_source.take()
     }
     pub fn take_restored(&mut self)->bool{
         std::mem::take(&mut self.restored)
@@ -258,7 +275,7 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.data_request.is_some()
+            self.folder_picker.is_some()||self.data_request.is_some()||self.restore_pending()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
@@ -294,6 +311,25 @@ impl SettingsView{
         self.loading.submit_required(ctx,move||gateway.load_settings());
     }
     pub fn poll(&mut self,ctx:&Context,gateway:Arc<dyn BandoGateway>){
+        if let Some(outcome)=self.draft_recovery_pending.as_ref().map(|rx|rx.try_recv()){
+            let result=match outcome{
+                Ok(result)=>Some(result),
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("발주서 복구 작업이 중단되었습니다.".into())),
+                Err(mpsc::TryRecvError::Empty)=>None,
+            };
+            if let Some(result)=result{
+                self.draft_recovery_pending=None;
+                self.restore_target=None;
+                match result{
+                    Ok(recovered)=>{
+                        self.notice=Some(format!("발주서 복구 {}건, 복구 제외 {}건",recovered.added,recovered.excluded));
+                        self.recovered_source=Some(recovered.source);
+                        self.error=None;
+                    }
+                    Err(error)=>self.error=Some(error),
+                }
+            }
+        }
         match self.loading.poll(){
             Some(Ok(state))=>{
                 self.draft=settings(&state).clone();
@@ -911,7 +947,7 @@ impl SettingsView{
         ui.add_space(theme::SPACE_12);
         for (preview,title,backup_action,list_action) in [
             (false,"데이터 백업 및 복구","backup","backups"),
-            (true,"접수·학습 데이터 백업 및 기록 복구","preview-backup","preview-backups"),
+            (true,"접수·학습 데이터 백업 및 복구","preview-backup","preview-backups"),
         ]{
         if preview{ui.add_space(theme::SPACE_12);}
         card(ui,title,|panel|{
@@ -960,7 +996,7 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[1],policy,
                             typography::ManagementTableCellRole::Muted,false,(index,"backup-policy"));
                         crate::table::registry_actions(row,cells[2],|actions|{
-                            if crate::button::action(actions,if preview{"기록 복구"}else{"이 백업으로 복구"},
+                            if crate::button::action(actions,if preview{"복구"}else{"이 백업으로 복구"},
                                 ButtonRole::Standard,restore_allowed).clicked(){
                                 chosen_backup=Some(filename.clone());
                             }
@@ -1099,15 +1135,21 @@ impl SettingsView{
                             if self.restore_pending(){
                                 "데이터를 복구하고 있습니다. 복구가 완료되면 업무를 다시 시작합니다."
                             }else if preview{
-                                "선택한 백업에서 누락된 OCR 학습, 접수 정정 및 이미지 접수 기록만 복구할까요?\n\n현재 기록과 작업 중인 발주서, 운영 DB는 그대로 유지됩니다."
+                                "기록 복구: 누락된 OCR 학습, 접수 정정, 이미지 접수 기록을 추가합니다.\n\n발주서 복구: 백업에만 남아 있는 미확정 발주서를 복구합니다. 이전에 삭제한 발주서도 나타날 수 있으며 금액은 다시 확인해야 합니다.\n\n현재 발주서와 운영 주문은 그대로 유지됩니다."
                             }else{
                                 "선택한 백업 시점으로 업무 데이터를 복구할까요?\n\n현재 데이터는 자동으로 백업되며, 주문내역과 변경 기록도 해당 시점으로 돌아갑니다."
                             }
                         ));
                     });
                     decision.actions(|actions|{
-                        if crate::button::action(actions,"이 백업으로 복구",ButtonRole::Danger,
-                            self.data_available()&&!self.read_only()&&!self.busy()).clicked(){
+                        let enabled=self.data_available()&&!self.read_only()&&!self.busy();
+                        if preview && crate::button::action(actions,"발주서 복구",ButtonRole::Standard,enabled).clicked(){
+                            self.draft_recovery_request=Some(filename.clone());
+                            ctx.request_repaint();
+                        }
+                        if crate::button::action(actions,if preview{"기록 복구"}else{"이 백업으로 복구"},
+                            if preview{ButtonRole::Standard}else{ButtonRole::Danger},
+                            enabled&&!self.restore_pending()).clicked(){
                             self.data_action(
                                 if preview{"preview-recover-records"}else{"restore"},Some(filename),
                                 Arc::clone(&gateway),ctx.clone()
