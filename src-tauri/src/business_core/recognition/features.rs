@@ -255,8 +255,31 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
                     // Missing-name alignment must not rotate a pattern or
                     // attach an intervening name to an arbitrary cycle.
                     let local=paragraph_cycles.get(&t.paragraph)?;
-                    if local.len()!=1{return None;}
-                    Some(local[0])
+                    if local.len()==1{Some(local[0])}else{
+                        // A paragraph can contain several delivery cycles.
+                        // Compare all local spans: a name before/after the
+                        // complete sequence has only one adjacent cycle;
+                        // a name between two cycles has two explanations.
+                        // Do not use a distance threshold or a default
+                        // name-first order to break that ambiguity.
+                        let mut preceding=None;
+                        let mut following=None;
+                        let mut containing=None;
+                        for &c in local{
+                            let begin=c*p;
+                            let end=((c+1)*p).min(grouped.len());
+                            let first=grouped[begin].span.start;
+                            let last=grouped[end-1].span.end;
+                            if last<=t.span.start{preceding=Some(c);}
+                            else if t.span.end<=first{if following.is_none(){following=Some(c);}}
+                            else if first<=t.span.start&&t.span.end<=last{containing=Some(c);}
+                        }
+                        match (containing,preceding,following){
+                            (Some(c),_,_)=>Some(c),
+                            (None,Some(c),None)|(None,None,Some(c))=>Some(c),
+                            _=>return None,
+                        }
+                    }
                 }else{cycle(t.span.start)};
                 if t.roles==NAME{
                     let c=c?;
