@@ -425,18 +425,33 @@ mod production_launch_defaults_tests{
         std::env::set_var("BANDO_EGUI_BUSINESS_DB",&alternate);
         assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(alternate.canonicalize().unwrap()));
         let readonly=super::load().unwrap();
+        assert_eq!(readonly,standard_snapshot,"schema-valid copy must contain the same snapshot");
         let readonly_revision=readonly["revision"].as_u64().unwrap();
         assert!(!gateway.product_write_enabled()&&!gateway.shipping_write_enabled()
             &&!gateway.excel_write_enabled()&&!crate::client_master::editable()
             &&!crate::settings_store::writable_business());
-        assert!(gateway.mutate_shipping(readonly_revision,"create_group",json!({"name":"denied"})).is_err());
-        assert!(gateway.mutate_product(readonly_revision,"upsert_product",request).is_err());
-        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client).is_err());
+        assert!(gateway.mutate_shipping(readonly_revision,"create_group",json!({"name":"denied"}))
+            .unwrap_err().contains("운영 운임을 변경할 수 있는 연결이 아닙니다"));
+        assert!(gateway.mutate_product(readonly_revision,"upsert_product",request)
+            .unwrap_err().contains("운영 상품을 수정할 수 있는 연결이 아닙니다"));
+        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client)
+            .unwrap_err().contains("거래처 저장 권한이 없거나 운영 DB가 연결되지 않았습니다"));
         assert!(gateway.patch_settings(json!({"operatorName":"denied"}),
-            json!({"operatorName":readonly["settings"]["operatorName"]})).is_err());
-        assert!(gateway.export_excel("FACTORY",&[]).is_err());
+            json!({"operatorName":readonly["settings"]["operatorName"]}))
+            .unwrap_err().contains("운영 설정은 읽기 전용입니다"));
+        assert!(gateway.export_excel("FACTORY",&[])
+            .unwrap_err().contains("Excel 출력 권한 또는 운영 DB 연결이 없습니다"));
         assert_eq!(super::load().unwrap(),readonly);
-        std::env::set_var("BANDO_EGUI_BUSINESS_DB",&db);
+        // Invalid APPDATA cannot authorize a write or block an explicit
+        // read-only connection. With no explicit DB, discovery must fail.
+        std::env::set_var("APPDATA","relative-appdata");
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(alternate.canonicalize().unwrap()));
+        assert!(super::authorized_business_write_path().is_err());
+        assert_eq!(super::load().unwrap(),readonly);
+        std::env::remove_var("BANDO_EGUI_BUSINESS_DB");
+        assert!(super::bind_existing_tauri_database().is_err());
+        std::env::set_var("APPDATA",&roaming);
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
         assert_eq!(super::load().unwrap(),standard_snapshot);
         println!("ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged");
     }
