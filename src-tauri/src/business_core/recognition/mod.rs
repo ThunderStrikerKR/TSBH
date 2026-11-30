@@ -1667,8 +1667,10 @@ fn source_json(geometry:&SourceGeometry<'_>,e:&Evidence,recipient_id:&str,target
 // Format recognition and completeness are independent of address
 // existence. No postal-directory lookup occurs in the recognition engine.
 fn address_format(value:&str)->&'static str{
-    if Regex::new(r"[로길]\s*\d+(?:-\d+)?").expect("road").is_match(value){"ROAD"}
-    else if Regex::new(r"[동리읍면]\s+(?:산\s*)?\d+(?:-\d+)?").expect("lot").is_match(value){"LOT"}
+    static ROAD:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    static LOT:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    if ROAD.get_or_init(||Regex::new(r"[로길]\s*\d+(?:-\d+)?").expect("road")).is_match(value){"ROAD"}
+    else if LOT.get_or_init(||Regex::new(r"[동리읍면]\s+(?:산\s*)?\d+(?:-\d+)?").expect("lot")).is_match(value){"LOT"}
     else{"UNKNOWN"}
 }
 fn address_completeness(value:&str,format:&str)->&'static str{
@@ -1934,11 +1936,17 @@ impl DeliveryOwnerIndex{
             .unwrap_or_else(||anchors.iter().map(|&a|vec![a]).collect());
         let cycle_ids=(0..events.len()).map(|i|cycles.and_then(|c|c.cycle_of(i))).collect::<Vec<_>>();
         let mut explicit=vec![None;events.len()];
+        let mut sole_representative=vec![None;events.len()];
+        for (owner,reps) in representatives.iter().enumerate(){
+            if let [source]=reps.as_slice(){
+                if sole_representative[*source].is_none(){sole_representative[*source]=Some(owner);}
+            }
+        }
         let mut local=vec![Vec::new();anchors.len()];
         for (index,e) in events.iter().enumerate(){
             if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
             explicit[index]=explicit_recipient_anchor(anchors,events,index,rows)
-                .or_else(||representatives.iter().position(|r|r.len()==1&&r[0]==index));
+                .or(sole_representative[index]);
             let position=anchors.partition_point(|&i|events[i].start<e.start).checked_sub(1);
             if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
@@ -1951,7 +1959,11 @@ impl DeliveryOwnerIndex{
         // Keep each address's affinity to every anchor. An uncertain
         // address must not first be assigned to an adjacent winner.
         // Explicit source links constrain only that address's affinity.
-        let addresses=events.iter().enumerate().filter(|(_,e)|
+        // Single-candidate ownership never consumes an address affinity.
+        // Nor does a document with no unconstrained contact.
+        let needs_affinity=anchors.len()>1&&shared.is_some()&&events.iter().enumerate().any(|(i,e)|
+            matches!(e.kind,"phone"|"mobile")&&explicit[i].is_none());
+        let addresses=events.iter().enumerate().filter(|(_,e)|needs_affinity&&
             e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행")
             .map(|(index,_)|{
                 let affinity=anchors.iter().enumerate().map(|(i,&a)|
@@ -2662,7 +2674,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
 // same evaluated links. A split is not confirmed merely by reducing a
 // conflict or filling additional slots: both children must have independent
 // links and preserve the already established relations of the fused graph.
-fn split_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
+fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usize,usize>,base_anchors:&[usize],
     candidate:&CompositionEvaluation,candidate_anchors:&[usize],candidate_reps:&[Vec<usize>],
     parent:usize,source:usize,conflicting:&[usize])->bool{
     let Some(first)=candidate_anchors.iter().position(|&a|a==base_anchors[parent])else{return false;};
@@ -2679,7 +2691,7 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
         ![first,second].iter().all(|o|conflicting.iter().any(|i|links.get(i)==Some(o))){
         return false;
     }
-    for (evidence,owner) in base.confirmed_links(){
+    for (&evidence,&owner) in base_links{
         let Some(&new_owner)=links.get(&evidence)else{return false;};
         if owner==parent{
             if new_owner!=first&&new_owner!=second{return false;}
@@ -2726,8 +2738,11 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     let mut winning=None;
     let mut multiple=false;
+    // The fused graph's confirmed links are invariant across all splits.
+    // Build this index lazily only for a conflicting document.
+    let mut base_links=None;
     if shared.is_some(){
-        for parent in 0..anchors.len(){
+        'parents: for parent in 0..anchors.len(){
             let mut conflicting=Vec::new();
             if base.conflict[parent]{conflicting.extend(base.addresses[parent].iter().copied());}
             conflicting.extend(base.contact_conflict_sources[parent].iter().copied());
@@ -2745,7 +2760,8 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                 let mut split_trace=trace.as_ref().map(|_|Vec::new());
                 let split=evaluate_composition(&split_anchors,&split_reps,events,rows,product_hits,
                     provisional,geometry,shared,cycles,&mut split_trace,profile);
-                let viable=split_preserves_relations(&base,anchors,&split,&split_anchors,&split_reps,
+                let base_links=base_links.get_or_insert_with(||base.confirmed_links());
+                let viable=split_preserves_relations(&base,base_links,anchors,&split,&split_anchors,&split_reps,
                     parent,source,&conflicting);
                 if let Some(log)=comparisons.as_mut(){
                     log.push(json!({"kind":"recipientPartitionAlternative",
@@ -2753,8 +2769,12 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                         "conflictingSources":&conflicting,"preservesIndependentRelations":viable}));
                 }
                 if viable{
-                    if winning.is_some(){multiple=true;}
-                    else{winning=Some((split_anchors,split_reps,split,split_trace));}
+                    if winning.is_some(){
+                        multiple=true;
+                        // No later alternative can restore uniqueness.
+                        // Keep exhaustive diagnostics only in trace mode.
+                        if trace.is_none(){break 'parents;}
+                    }else{winning=Some((split_anchors,split_reps,split,split_trace));}
                 }
             }
         }
