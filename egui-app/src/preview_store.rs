@@ -278,6 +278,12 @@ impl PreviewStore {
     }
 
     fn initialize_in(directory:PathBuf) -> Result<Self,String>{
+        Self::initialize_open(directory).map(|(store,_)|store)
+    }
+
+    // Preserve every fresh path, permission, schema and migration check;
+    // only keep this operation's initialized SQLite handle until it finishes.
+    fn initialize_open(directory:PathBuf) -> Result<(Self,Connection),String>{
         // Preserve the existing user-data location, including a new HOME/.config.
         // Restrict only the dedicated preview directory, never its parent.
         fs::create_dir_all(directory.parent().ok_or("egui 전용 DB 상위 폴더 누락")?)
@@ -496,6 +502,7 @@ impl PreviewStore {
         let columns = stmt.query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
         if !columns.iter().any(|name| name == "order_type") {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN order_type TEXT
@@ -516,7 +523,17 @@ impl PreviewStore {
         // Fresh files and any new sidecars are protected before returning
         // the initialized store to reception/OCR callers.
         crate::private_storage::protect_sqlite_files(&store.path)?;
-        Ok(store)
+        Ok((store,conn))
+    }
+
+    pub(crate) fn load_initialized_source()->Result<WorkingSource,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::load_source_using(||Ok(conn))
+    }
+
+    pub(crate) fn save_initialized_source(source:&WorkingSource)->Result<u64,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::save_source_using(source,||Ok(conn))
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
@@ -545,8 +562,13 @@ impl PreviewStore {
         Ok(catalog)
     }
 
+    #[cfg(test)]
     pub fn load_source(&self) -> Result<WorkingSource, String> {
-        let conn = self.open_connection()?;
+        Self::load_source_using(||self.open_connection())
+    }
+
+    fn load_source_using(open:impl FnOnce()->Result<Connection,String>)->Result<WorkingSource,String>{
+        let conn = open()?;
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -636,7 +658,12 @@ impl PreviewStore {
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
+    #[cfg(test)]
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        Self::save_source_using(source,||self.open_connection())
+    }
+
+    fn save_source_using(source:&WorkingSource,open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
         validate_source(source)?;
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
@@ -663,7 +690,7 @@ impl PreviewStore {
             "folderImageKey": item.folder_image_key,
         })).collect());
         let encoded = payload.to_string();
-        let mut conn = self.open_connection()?;
+        let mut conn = open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let affected = tx.execute(
             "UPDATE working_source SET raw=?1,order_type=?2,revision=?3,
@@ -1521,6 +1548,31 @@ mod preview_data_root_tests{
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(store.path()).unwrap().permissions().mode()&0o777,0o600);
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn initialized_handle_preserves_legacy_source_and_rejects_stale_revision(){
+        let root=std::env::temp_dir().join(format!("bando-preview-same-handle-{}",uuid::Uuid::new_v4()));
+        let dir=root.join("preview");
+        let (store,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        conn.execute("UPDATE working_source SET raw='legacy source', revision=4 WHERE id=1",[]).unwrap();
+        drop(conn);
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        let source=PreviewStore::load_source_using(||Ok(conn)).unwrap();
+        assert_eq!(source.raw,"legacy source");
+        assert_eq!(source.revision,4);
+        assert_eq!(source.active_id.as_deref(),Some("legacy-working-source"));
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        assert_eq!(PreviewStore::save_source_using(&source,||Ok(conn)).unwrap(),5);
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        assert!(PreviewStore::save_source_using(&source,||Ok(conn)).is_err());
+        let (_,conn)=PreviewStore::initialize_open(dir).unwrap();
+        let current=PreviewStore::load_source_using(||Ok(conn)).unwrap();
+        assert_eq!(current.revision,5);
+        assert_eq!(current.raw,source.raw);
+        assert_eq!(current.active_id,source.active_id);
+        assert_eq!(current.drafts[0].raw,source.drafts[0].raw);
+        assert_eq!(store.load_source().unwrap().revision,5);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

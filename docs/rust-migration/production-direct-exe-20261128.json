@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "P01-P04 targeted source and paired performance evaluated; P01 and P04 shipping selective review open. Actual distribution/store acceptance remains open.",
+    "static": "P01/P04-B selective independent evidence reviewed; adopted source pending exact CI.",
     "unit": "74140a2: all regression/security gates passed; isolated Release acceptance 1 passed, 0 failed (7.23s).",
-    "ci": "74140a2: 13/13 PASS including paired benchmark. No production source changes after ead5b1e.",
+    "ci": "a115e3e: 13/13 PASS including same-binary isolated benchmark; new adoption source pending exact CI.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "P01 initialization/ACL complexity review; P04 shipping isolated review; P05-P06 optimization necessity audit; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Verify adopted P01/P04-B source; P05-P06 optimization necessity audit; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -136,7 +136,7 @@
     },
     "performance_194": {
       "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
-      "status": "PAIRED_BENCHMARK_PASS_SELECTIVE_REVIEW_OPEN",
+      "status": "SELECTIVE_PRODUCTION_CHANGES_PENDING_CI",
       "scope": {
         "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
         "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
@@ -144,7 +144,7 @@
         "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
       },
       "verification": "74140a2: all 13 CI passed; paired benchmark 84 samples, six semantic parity checks; no production changes since ead5b1e.",
-      "remaining": "P01 structural and complexity review, P04 shipping isolated review; full PreviewStore initialization separation evaluation; P05-P06 not yet audited; full EXE performance not measured.",
+      "remaining": "Verify adopted source exact CI and full paired benchmark; P05/P06 necessity audit; full EXE performance not measured.",
       "first_ci": {
         "commit": "d93aa38750b58c2bcf6f75d1c3d9ac95055a3b9e",
         "run": 46475566800,
@@ -367,7 +367,7 @@
         }
       },
       "selective_review": {
-        "status": "ISOLATED_EXPERIMENT_COMPILE_FIX_PENDING",
+        "status": "ISOLATED_EXPERIMENT_PASS_PRODUCTION_ADOPTION_PENDING_CI",
         "base": "85ab88d0181979e3aedd1148d3ab3cec0fe95d79",
         "findings": {
           "P01": "Every load/save performs private directory, existing signature/sidecar validation, ACL protection, RW/CREATE open, WAL, idempotent table/index DDL, schema migration, bounded 100-row OCR legacy backfill and final protection; then closes the initialized connection and immediately opens another connection. Reuse only that operation's initialized handle; no global cache or skipped migration. Existing ACL no-op and writer reservation removal retained for separately verified safety/concurrency effects, not claimed speed improvements.",
@@ -385,7 +385,86 @@
           "error": "E0505: working_source PRAGMA table_info Statement still borrows conn when test-only initializer returns owned connection.",
           "fix": "Explicitly drop consumed Statement after collecting columns in disposable benchmark source, before migrating/returning handle. No production code edits or weakened assertions.",
           "samples": 0
-        }
+        },
+        "result": {
+          "commit": "a115e3e8becf73e02c20d4e2b706246f5366ec24",
+          "run": 46492799160,
+          "job": 142109594242,
+          "regression": "13/13 PASS",
+          "release_run": 46492802173,
+          "samples": 60,
+          "operations": 6600,
+          "summary": [
+            {
+              "case": "P01_preview",
+              "iterations": 160,
+              "parity": true,
+              "baseline_wall_ns": 1488347300,
+              "candidate_wall_ns": 1198561800,
+              "paired_wall_change_percent": -19.990370957367972,
+              "baseline_cpu_100ns": 13125000,
+              "candidate_cpu_100ns": 10625000,
+              "baseline_peak_ws_bytes": 19406848,
+              "candidate_peak_ws_bytes": 19542016,
+              "baseline_peak_commit_bytes": 10993664,
+              "candidate_peak_commit_bytes": 11124736,
+              "paired_wall_percent_by_round": [
+                -22.85146380954911,
+                -18.5707323095749,
+                -18.815363854206257,
+                -23.06428682320385,
+                -19.990370957367976,
+                -24.99837250353607,
+                -19.518380625459773,
+                -21.484892762641127,
+                -20.866467235645068,
+                -18.339487591095104,
+                -20.82546526399388,
+                -18.84691850247072,
+                -18.659240353377204,
+                -20.766014636872875,
+                -11.110774111916522
+              ]
+            },
+            {
+              "case": "P04_shipping",
+              "iterations": 60,
+              "parity": true,
+              "baseline_wall_ns": 1527297300,
+              "candidate_wall_ns": 1523932400,
+              "paired_wall_change_percent": -0.23779955610749526,
+              "baseline_cpu_100ns": 14687500,
+              "candidate_cpu_100ns": 14375000,
+              "baseline_peak_ws_bytes": 20242432,
+              "candidate_peak_ws_bytes": 20312064,
+              "baseline_peak_commit_bytes": 11812864,
+              "candidate_peak_commit_bytes": 11739136,
+              "paired_wall_percent_by_round": [
+                4.153016027077827,
+                0.13970623840562357,
+                -1.8941116937911118,
+                9.382223824432568,
+                3.597244571913616,
+                -2.910686021283604,
+                -0.22031728858552535,
+                -4.585677393615162,
+                -1.1906082906687598,
+                1.87458963517515,
+                -3.402780615088641,
+                -4.486300195353898,
+                -0.2377995561074986,
+                5.549820613965228,
+                -6.452852617242632
+              ]
+            }
+          ],
+          "decision": {
+            "P01_preview": "ADOPT same initialized handle for gateway load/save, all security/migration/CAS logic preserved. 15/15 improvements; median paired -19.99%, CPU -19.05%. No persistent cache or other caller changes.",
+            "P04_shipping": "RESTORE original duplicate schema query: isolated -0.24% median, mixed samples, no demonstrated material gain. Preserve prior error contract. P04 read optimization retained."
+          },
+          "limitations": "Synthetic empty working-source fixture, Windows hosted, CPU accounting granularity; not whole application or store workload."
+        },
+        "adoption": "PreviewStore initialize_open retains handle, explicitly drops working_source schema statement before returning; existing validation, legacy OCR backfill, DDL, CAS and existing audit rules unchanged. Targeted legacy source/stale revision regression; restore full six-case paired benchmark for final verification; isolated script archived in tested commit a115e3e."
       }
     }
   },
@@ -430,6 +509,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "C01-C08 integrated source and P01-P04 paired benchmark passed at 74140a2; P01/P04 shipping selective review open; 192 branch may advance independently. Overall acceptance OPEN."
+    "integration_risk": "Isolated comparison a115e3e 13/13 PASS; new adoption pending exact CI; 192 may advance independently; overall acceptance OPEN."
   }
 }
