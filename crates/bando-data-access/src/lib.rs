@@ -48,6 +48,7 @@ mod recovery;
 pub mod backup_service;
 pub mod client_names;
 pub mod product_colors;
+pub mod recommendation_evidence;
 pub mod audit_service;
 pub mod shipping_action;
 pub use validation::{
@@ -245,6 +246,82 @@ pub fn read_v2_catalog_snapshot(conn: &Connection) -> Result<Value, String> {
     // Never leak an older compatibility envelope's core orders to a catalog.
     root.remove("orders");
     Ok(state)
+}
+
+/// Stream order evidence, without reconstructing order/recipient/item JSON.
+pub fn read_v2_recommendation_snapshot(conn:&Connection,client:&str)
+    ->Result<recommendation_evidence::RecommendationSnapshot,String>{
+    use recommendation_evidence::{RecommendationSnapshot,RecommendationEvidence,SaleAdmission,SaleOrderCounts,SelectionHistory};
+    use std::collections::HashSet;
+    let mut catalog=read_v2_catalog_snapshot(conn)?;
+    let as_of=recommendation_evidence::today();
+    let admitted=SaleAdmission::new(&catalog["workflow"]);
+    let mut evidence=RecommendationEvidence::default();
+    // Retain scalar order weights only, including zero-weight identities
+    // for ownership validation. JSON payload remains the field authority.
+    let mut weights=HashMap::<String,(u64,bool)>::new();
+    let mut stmt=conn.prepare("SELECT id,
+        CASE WHEN json_type(payload,'$.id')='text' THEN json_extract(payload,'$.id') END,
+        CASE WHEN json_type(payload,'$.clientId')='text' THEN json_extract(payload,'$.clientId') END,
+        CASE WHEN json_type(payload,'$.confirmedAt')='text' THEN json_extract(payload,'$.confirmedAt') END,
+        CASE WHEN json_type(payload,'$.deletedAt')='text' THEN json_extract(payload,'$.deletedAt') END,
+        CASE WHEN json_type(payload,'$.status')='text' THEN json_extract(payload,'$.status') END,
+        CASE WHEN ?1<>'' AND json_type(payload,'$.clientId')='text'
+            AND json_extract(payload,'$.clientId')=?1
+            THEN payload -> '$.confirmationSnapshot' END
+        FROM core_orders").map_err(|e|e.to_string())?;
+    let mut rows=stmt.query([client]).map_err(|e|e.to_string())?;
+    while let Some(row)=rows.next().map_err(|e|e.to_string())?{
+        let id:String=row.get(0).map_err(|e|e.to_string())?;
+        let text=|i:usize|row.get::<_,Option<String>>(i).map_err(|e|e.to_string());
+        if id.is_empty()||text(1)?.as_deref()!=Some(id.as_str()){return Err("주문 소속 기록 불일치".into());}
+        let owner=text(2)?.unwrap_or_default();
+        let confirmed=text(3)?.unwrap_or_default();
+        let deleted=text(4)?.unwrap_or_default();
+        let status=text(5)?.unwrap_or_default();
+        let weight=SaleOrderCounts::order_weight(&id,&deleted,&status,&confirmed,as_of);
+        let own=!client.is_empty()&&owner==client;
+        if SelectionHistory::accepts(&id,&deleted,&status,&confirmed,&owner,client){
+            if let Some(raw)=text(6)?{
+                let snapshot:Value=serde_json::from_str(&raw).map_err(|e|e.to_string())?;
+                evidence.history.add_snapshot(&snapshot);
+            }
+        }
+        weights.insert(id,(weight,own));
+    }
+    drop(rows);drop(stmt);
+    let orphan:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM core_items i
+        WHERE NOT EXISTS(SELECT 1 FROM core_recipients r WHERE r.id=i.recipient_id))",[],|r|r.get(0))
+        .map_err(|e|e.to_string())?;
+    if orphan{return Err("운영 업무자료에 소속되지 않은 하위 기록이 있습니다.".into());}
+    // Ordered stream: one order's distinct products at a time, including
+    // empty recipients for ownership validation.
+    let mut stmt=conn.prepare("SELECT r.order_id,r.id,
+        CASE WHEN json_type(r.payload,'$.id')='text' THEN json_extract(r.payload,'$.id') END,
+        CASE WHEN json_type(i.payload,'$.productId')='text' THEN json_extract(i.payload,'$.productId') END
+        FROM core_recipients r LEFT JOIN core_items i ON i.recipient_id=r.id
+        ORDER BY r.order_id,r.id").map_err(|e|e.to_string())?;
+    let mut rows=stmt.query([]).map_err(|e|e.to_string())?;
+    let mut current=String::new();
+    let mut seen_products=HashSet::<String>::new();
+    while let Some(row)=rows.next().map_err(|e|e.to_string())?{
+        let order:String=row.get(0).map_err(|e|e.to_string())?;
+        let recipient:String=row.get(1).map_err(|e|e.to_string())?;
+        let payload_id:Option<String>=row.get(2).map_err(|e|e.to_string())?;
+        if recipient.is_empty()||payload_id.as_deref()!=Some(recipient.as_str()){
+            return Err("수취인 소속 기록 불일치".into());
+        }
+        let &(w,own)=weights.get(&order).ok_or("운영 업무자료에 소속되지 않은 수취인이 있습니다.")?;
+        if current!=order{current=order;seen_products.clear();}
+        if w==0||!admitted.admits(&current,&recipient){continue;}
+        let pid:Option<String>=row.get(3).map_err(|e|e.to_string())?;
+        if let Some(pid)=pid.filter(|id|!id.is_empty()){
+            if seen_products.insert(pid.clone()){evidence.sold.add_product(&pid,own,w);}
+        }
+    }
+    drop(rows);drop(stmt);drop(admitted);drop(weights);
+    catalog.as_object_mut().ok_or("업무 상태는 객체여야 합니다.")?.remove("workflow");
+    Ok(RecommendationSnapshot{catalog,evidence,client_id:client.to_owned()})
 }
 
 /// Metadata-only read: settings and export records are owned by the
