@@ -54,6 +54,34 @@ jobs:
           if (-not ($output | Where-Object { $_ -match 'backup_service::backup_path_security_tests::rejects_redirected_or_invalid_backup_entries_without_touching_target \.\.\. ok' })) { throw "Backup path regression not passed" }
           if (-not ($output | Where-Object { $_ -match 'test result: ok\. (?:1[0-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' })) { throw "Expected at least ten actual backup regressions" }
 
+      - name: Measure image journal merge on identical synthetic snapshots
+        if: github.event_name == 'push' && github.ref == 'refs/heads/integration/v0.8.0-security-i09' && contains(github.event.head_commit.message, '[image-journal-bench]')
+        shell: pwsh
+        run: |
+          $records = @()
+          foreach ($count in @(10000, 100000)) {
+            for ($trial = 0; $trial -lt 3; $trial++) {
+              $modes = if ($trial % 2 -eq 0) { @('before','after') } else { @('after','before') }
+              foreach ($mode in $modes) {
+                $env:BANDO_JOURNAL_BENCH_MODE = $mode
+                $env:BANDO_JOURNAL_BENCH_COUNT = "$count"
+                $output = cargo test --release --locked --manifest-path crates/bando-data-access/Cargo.toml --lib notification_store::tests::benchmark_image_journal_merge -- --ignored --exact --nocapture --test-threads=1
+                $code = $LASTEXITCODE
+                $output | Write-Output
+                if ($code -ne 0) { exit $code }
+                $lines = @($output | Where-Object { $_ -match 'JOURNAL_BENCH \{' })
+                if ($lines.Count -ne 1 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Missing executed benchmark sample" }
+                $record = ($lines[0] -replace '^.*JOURNAL_BENCH ','') | ConvertFrom-Json
+                if ($record.mode -ne $mode -or $record.rows -ne $count -or $record.elapsed_ns -le 0 -or $record.sqlite_peak_bytes -le 0 -or $record.process_peak_bytes -le 0) { throw "Invalid benchmark result" }
+                $record | Add-Member -NotePropertyName trial -NotePropertyValue $trial
+                $records += $record
+              }
+            }
+            $group = @($records | Where-Object { $_.rows -eq $count })
+            if ($group.Count -ne 6 -or @($group.digest | Sort-Object -Unique).Count -ne 1) { throw "Before/after image journal output mismatch" }
+          }
+          Write-Output ("JOURNAL_BENCH_SUMMARY " + (ConvertTo-Json -InputObject $records -Compress -Depth 5))
+
   windows-native-sqlite:
     name: Windows SQLite persistence and Rust tests
     runs-on: windows-latest
