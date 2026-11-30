@@ -1070,6 +1070,7 @@ struct BandoEgui {
     inbox_folder_error: Option<String>,
     inbox_folder_open_error: Option<String>,
     folder_watch:folder_image_inbox::Watch,
+    folder_recovery_review:bool,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1214,6 +1215,7 @@ impl BandoEgui {
             inbox_folder_error: None,
             inbox_folder_open_error: None,
             folder_watch:Default::default(),
+            folder_recovery_review:false,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -4923,7 +4925,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Remote gateways do not own this PC's isolated source transaction.
         let local=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local");
         let enabled=cfg!(windows)&&!cfg!(test)&&local&&self.page==Page::Reception
-            &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none();
+            &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none()
+            &&!self.folder_recovery_review;
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
         self.folder_watch.poll();
         if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
@@ -6757,8 +6760,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let cancel_ocr = Arc::clone(&self.clipboard_cancel);
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
-        let inbox_load_error = self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned));
-        let folder_retry_available=self.folder_watch.retry_available()&&!self.clipboard_busy&&self.folder_inflight.is_none();
+        let inbox_load_error = if self.folder_recovery_review{
+            Some("백업 복구 이후 기존 이미지의 중복 접수 여부를 확인하고 수신을 재개하세요.".into())
+        }else{self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned))};
+        let folder_retry_available=(self.folder_recovery_review||self.folder_watch.retry_available())
+            &&!self.clipboard_busy&&self.folder_inflight.is_none();
         let mut folder_retry_requested=false;
         let mut inbox_open_request: Option<String> = None;
         let mut inbox_copy_request: Option<String> = None;
@@ -7267,7 +7273,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             if open.clicked(){inbox_open_request=Some(path.to_owned());}
                         }
                         intake.add_visible_ui(configured,|buttons|{
-                            if crate::button::action(buttons,"수신 재시도",ButtonRole::Standard,folder_retry_available).clicked(){
+                            if crate::button::action(buttons,if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"},ButtonRole::Standard,folder_retry_available).clicked(){
                                 folder_retry_requested=true;
                             }
                         });
@@ -7278,7 +7284,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
-        if folder_retry_requested{self.folder_watch.retry();ui.ctx().request_repaint();}
+        if folder_retry_requested{
+            if self.folder_recovery_review{
+                #[cfg(windows)]
+                match confirm_folder_recovery_review(){
+                    Ok(confirmed)=>{if confirmed{self.folder_recovery_review=false;}}
+                    Err(error)=>{floating_notice::publish(ui.ctx(),"reception.workflow",floating_notice::Tone::Error,error);}
+                }
+            }
+            if !self.folder_recovery_review{self.folder_watch.retry();ui.ctx().request_repaint();}
+        }
         if let Some(path) = inbox_copy_request {
             ui.ctx().copy_text(path);
             self.inbox_folder_open_error = None;
@@ -11099,6 +11114,18 @@ fn startup_failure(message:&str)->!{
 }
 
 #[cfg(windows)]
+fn confirm_folder_recovery_review()->Result<bool,String>{
+    let choice=rfd::MessageDialog::new().set_title("발주 이미지 수신 재개")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .set_description("백업 이후 이미 접수한 발주 이미지가 수신 폴더에 남아 있지 않도록 확인했나요? 확인 전에는 이미지 폴더 자동 수신만 중단됩니다.")
+        .show();
+    if choice!=rfd::MessageDialogResult::Yes{return Ok(false)}
+    preview_store::PreviewStore::complete_folder_review()?;
+    Ok(true)
+}
+
+#[cfg(windows)]
 fn recover_preview_db_interactively(){
     if cfg!(debug_assertions)&&!business_state::test_launch(){
         startup_failure("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.");
@@ -11140,6 +11167,12 @@ fn main() -> eframe::Result<()> {
         #[cfg(not(windows))]
         startup_failure("이 복구 실행 모드는 Windows에서 지원합니다.");
     }
+    // Retain the shared process lock until application shutdown, including
+    // the standalone audit path. Offline recovery obtains exclusive access.
+    #[cfg(windows)]
+    let _preview_process_access=match preview_store::PreviewStore::process_access(){
+        Ok(lock)=>lock,Err(error)=>startup_failure(&error),
+    };
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
             Ok(summary)=>println!("{summary}"),
@@ -11177,6 +11210,14 @@ fn main() -> eframe::Result<()> {
             startup_failure("접수 원문을 복원하지 못했습니다. 기존 파일을 보존하세요. 모든 프로그램을 종료한 후 실행 파일에 --recover-preview-db 옵션을 지정하여 백업 복구를 시작할 수 있습니다.");
         }
     };
+    #[cfg(windows)]
+    let folder_recovery_review=if std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local"){
+        match preview_store::PreviewStore::folder_review_pending(){
+            Ok(pending)=>pending,Err(error)=>startup_failure(&error),
+        }
+    }else{false};
+    #[cfg(not(windows))]
+    let folder_recovery_review=false;
     // Both the taskbar icon and the static left wordmark derive from the
     // original Tauri icon, not a re-created/re-designed logo.
     let existing_icon = match eframe::icon_data::from_png_bytes(
@@ -11233,6 +11274,7 @@ fn main() -> eframe::Result<()> {
                 source_editing,
                 order_type: saved_type,
                 source_autosave: Some(autosave),
+                folder_recovery_review,
                 ..BandoEgui::default()
             };
             if source_editing {

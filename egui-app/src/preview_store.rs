@@ -291,6 +291,42 @@ fn ensure_new_preview_is_safe(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
+#[cfg(any(windows,test))]
+const FOLDER_REVIEW_KEY:&str="recovery_folder_review_pending";
+
+#[cfg(any(windows,test))]
+fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File,String>{
+    let path=base.join("preview-access.lock");
+    match fs::symlink_metadata(&path){
+        Ok(_)=>crate::private_storage::protect_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("접수·학습 DB 접근 상태 확인 실패".into()),
+    }
+    let file=fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).open(&path).map_err(|_|"접수·학습 DB 접근 파일 열기 실패")?;
+    crate::private_storage::protect_file(&path)?;
+    // Shared process-lifetime access for normal launches, exclusive only
+    // for offline recovery. Never delete the lock file; OS releases handles.
+    let locked=if exclusive{file.try_lock()}else{file.try_lock_shared()};
+    locked.map_err(|_|"다른 반도허브 실행 또는 DB 복구 작업을 종료한 뒤 다시 시도하세요.")?;
+    Ok(file)
+}
+
+#[cfg(any(windows,test))]
+fn folder_review_pending(conn:&Connection)->Result<bool,String>{
+    let value:Option<String>=conn.query_row(
+        "SELECT value FROM preview_meta WHERE key=?1",[FOLDER_REVIEW_KEY],|r|r.get(0))
+        .optional().map_err(|_|"복구 후 이미지 확인 상태 조회 실패")?;
+    Ok(value.is_some())
+}
+
+#[cfg(any(windows,test))]
+fn complete_folder_review(conn:&Connection)->Result<(),String>{
+    conn.execute("DELETE FROM preview_meta WHERE key=?1",[FOLDER_REVIEW_KEY])
+        .map_err(|_|"이미지 수신 재개 상태 저장 실패")?;
+    Ok(())
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
         if crate::business_state::test_launch(){
@@ -298,6 +334,24 @@ impl PreviewStore {
         }
         let root=preview_data_root(std::env::var_os("LOCALAPPDATA"),std::env::var_os("HOME"))?;
         Ok(root.join("BANDO-HUB-egui-preview"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn process_access()->Result<fs::File,String>{
+        let base=crate::private_storage::private_directory(&Self::directory()?)?;
+        preview_process_access(&base,false)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn folder_review_pending()->Result<bool,String>{
+        let (conn,_)=Self::existing_backup_source()?;
+        folder_review_pending(&conn)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn complete_folder_review()->Result<(),String>{
+        let (conn,_)=Self::existing_backup_source()?;
+        complete_folder_review(&conn)
     }
 
     pub fn initialize() -> Result<Self, String> {
@@ -930,13 +984,41 @@ impl PreviewStore {
         if !["products","aliases","brands"].iter().all(|key|catalog[*key].is_array()){
             return Err("접수·학습 백업 상품 자료 형식 오류".into())
         }
-        for query in [
-            "SELECT count(original_text),count(corrected_text) FROM ocr_feedback",
-            "SELECT count(source_raw),count(before_rows_json),count(after_rows_json) FROM reception_edit_audit",
-            "SELECT count(image_key),count(order_id) FROM folder_image_receipts",
+        // Use the same fixed columns as record restoration, including the
+        // enrichment fields queried by the live OCR/audit readers.
+        for (table,columns) in [("ocr_feedback",OCR_RECOVERY_COLUMNS),
+            ("reception_edit_audit",AUDIT_RECOVERY_COLUMNS),
+            ("folder_image_receipts",RECEIPT_RECOVERY_COLUMNS)]{
+            conn.prepare(&format!("SELECT {} FROM {table} LIMIT 0",columns.join(",")))
+                .map_err(|_|"접수·학습 백업 필수 기록 구조 오류".to_owned())?;
+        }
+        conn.prepare("SELECT updated_at FROM working_source LIMIT 0")
+            .map_err(|_|"접수·학습 백업 저장 구조 오류".to_owned())?;
+        // Check the actual row formats read by existing learning and audit
+        // paths. integrity_check alone is not an application schema check.
+        for sql in [
+            "SELECT EXISTS(SELECT 1 FROM ocr_feedback WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(original_text)<>'text' OR typeof(corrected_text)<>'text'
+             OR typeof(recorded_at)<>'text' OR typeof(learning_used)<>'integer'
+             OR learning_used NOT IN (0,1) OR NOT json_valid(changes_json)
+             OR (client_id IS NOT NULL AND typeof(client_id)<>'text')
+             OR (layout_trace_json IS NOT NULL AND NOT json_valid(layout_trace_json))
+             OR (initial_analysis_json IS NOT NULL AND NOT json_valid(initial_analysis_json))
+             OR (corrected_analysis_json IS NOT NULL AND NOT json_valid(corrected_analysis_json))
+             OR (analysis_comparison_json IS NOT NULL AND NOT json_valid(analysis_comparison_json)))",
+            "SELECT EXISTS(SELECT 1 FROM reception_edit_audit WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(source_raw)<>'text' OR typeof(recorded_at)<>'text'
+             OR NOT json_valid(initial_analysis_json) OR NOT json_valid(before_rows_json)
+             OR NOT json_valid(after_rows_json) OR (context_json IS NOT NULL AND NOT json_valid(context_json)))",
+            "SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE
+             typeof(image_key)<>'text' OR image_key='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(accepted_at)<>'text')",
         ]{
-            conn.query_row(query,[],|row|row.get::<_,i64>(0))
-                .map_err(|_|"접수·학습 백업 필수 기록 확인 실패".to_owned())?;
+            let invalid:bool=conn.query_row(sql,[],|row|row.get(0))
+                .map_err(|_|"접수·학습 백업 기록 확인 실패".to_owned())?;
+            if invalid{return Err("접수·학습 백업 기록 형식 오류".into())}
         }
         Ok(())
     }
@@ -1018,6 +1100,7 @@ impl PreviewStore {
         let base=Self::directory()?;
         if !base.is_dir(){return Err("기존 접수·학습 저장 폴더가 없습니다.".into())}
         let base=crate::private_storage::private_directory(&base)?;
+        let _exclusive=preview_process_access(&base,true)?;
         recover_damaged_at(&base,selected)
     }
 
@@ -1036,11 +1119,28 @@ fn recover_damaged_at(base:&std::path::Path,selected:&std::path::Path)->Result<P
     let saved=PreviewStore::read_source(&backup)?;
     let primary=base.join("egui-preview.sqlite3");
     let mut originals=Vec::new();
+    // Older builds and external SQLite writers do not honor our shared lock.
+    // On Windows hold read handles denying writes to existing source files
+    // until activation. External tools still must be closed beforehand.
+    #[cfg(windows)]
+    let mut original_handles=Vec::new();
     for name in ["egui-preview.sqlite3","egui-preview.sqlite3-wal",
         "egui-preview.sqlite3-shm","egui-preview.sqlite3-journal"]{
         let path=base.join(name);
         match fs::symlink_metadata(&path){
-            Ok(_)=>{crate::private_storage::protect_file(&path)?;originals.push(path);}
+            Ok(_)=>{
+                crate::private_storage::protect_file(&path)?;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // FILE_SHARE_READ | FILE_SHARE_DELETE: deny other write
+                    // handles, permit our copy and same-volume rename.
+                    let file=fs::OpenOptions::new().read(true).share_mode(1|4).open(&path)
+                        .map_err(|_|"기존 DB 또는 보조 파일을 다른 프로그램에서 사용하고 있습니다.")?;
+                    original_handles.push(file);
+                }
+                originals.push(path);
+            }
             Err(e) if e.kind()==ErrorKind::NotFound=>{},
             Err(_)=>return Err("기존 DB 파일 상태를 확인하지 못했습니다.".into()),
         }
@@ -1057,16 +1157,12 @@ fn recover_damaged_at(base:&std::path::Path,selected:&std::path::Path)->Result<P
             fs::copy(path,&copy).map_err(|_|"기존 DB 검사 사본 생성 실패")?;
             crate::private_storage::protect_file(&copy)?;
         }
-        let healthy=match Connection::open_with_flags(
-            inspection.join("egui-preview.sqlite3"),OpenFlags::SQLITE_OPEN_READ_ONLY){
-            Ok(conn)=>{
-                if let Ok(source)=PreviewStore::read_source(&conn){current_revision=source.revision;}
-                PreviewStore::validate_backup(&conn).is_ok()
-            }
-            Err(_)=>false,
-        };
+        // Read-write only on the private copy so SQLite can recover a hot
+        // journal. Distinguish actual SQLite corruption from I/O, permission
+        // and application-format errors; uncertainty never replaces live data.
+        let corrupt=inspect_preview_copy(&inspection.join("egui-preview.sqlite3"),&mut current_revision);
         fs::remove_dir_all(&inspection).map_err(|_|"임시 검사 사본 정리 실패")?;
-        if healthy{
+        if !corrupt?{
             fs::remove_dir(&preserved).ok();
             fs::remove_dir(&root).ok();
             return Err("현재 접수·학습 DB가 정상입니다. 설정의 기록 또는 발주서 복구를 사용하세요.".into());
@@ -1088,6 +1184,8 @@ fn recover_damaged_at(base:&std::path::Path,selected:&std::path::Path)->Result<P
         target.execute("UPDATE working_source SET raw='',order_type='AGENCY',
             revision=?1,active_id='',drafts_json='[]' WHERE id=1",[next])
             .map_err(|_|"복구 후보 발주서 작업본 초기화 실패")?;
+        target.execute("INSERT OR REPLACE INTO preview_meta(key,value) VALUES(?1,'1')",
+            [FOLDER_REVIEW_KEY]).map_err(|_|"복구 후 이미지 확인 상태 저장 실패")?;
         let mode:String=target.query_row("PRAGMA journal_mode=DELETE",[],|r|r.get(0))
             .map_err(|_|"복구 후보 DB 저널 정리 실패")?;
         if !mode.eq_ignore_ascii_case("delete"){return Err("복구 후보 DB 저널 형식 오류".into())}
@@ -1128,6 +1226,26 @@ fn recover_damaged_at(base:&std::path::Path,selected:&std::path::Path)->Result<P
     fs::rename(&candidate,&primary).map_err(|_|format!(
         "검증된 복구 후보를 적용하지 못했습니다. 복구 보관 위치: {}",root.display()))?;
     Ok(preserved)
+}
+
+#[cfg(any(windows,test))]
+fn inspect_preview_copy(path:&std::path::Path,revision:&mut u64)->Result<bool,String>{
+    use rusqlite::{Error,ErrorCode};
+    let uncertain=||"기존 DB 손상 여부를 확인할 수 없습니다. 원본을 유지했습니다.".to_owned();
+    let classify=|error:Error|match error{
+        Error::SqliteFailure(e,_) if matches!(e.code,ErrorCode::DatabaseCorrupt|ErrorCode::NotADatabase)=>Ok(true),
+        _=>Err(uncertain()),
+    };
+    let conn=match Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE){
+        Ok(conn)=>conn,Err(error)=>return classify(error),
+    };
+    let integrity=match conn.query_row("PRAGMA integrity_check",[],|r|r.get::<_,String>(0)){
+        Ok(value)=>value,Err(error)=>return classify(error),
+    };
+    if integrity!="ok"{return Ok(true)}
+    if let Ok(source)=PreviewStore::read_source(&conn){*revision=source.revision;}
+    PreviewStore::validate_backup(&conn).map_err(|_|uncertain())?;
+    Ok(false)
 }
 
 // A stable identity, not source text similarity, determines whether an
@@ -1664,8 +1782,8 @@ mod reception_edit_audit_tests {
             CREATE TABLE catalog_snapshot(id INTEGER PRIMARY KEY,payload TEXT);
             INSERT INTO catalog_snapshot VALUES(1,'{\"products\":[],\"aliases\":[],\"brands\":[]}');
             CREATE TABLE working_source(id INTEGER PRIMARY KEY,raw TEXT,order_type TEXT,
-                revision INTEGER,active_id TEXT,drafts_json TEXT);
-            INSERT INTO working_source VALUES(1,'','AGENCY',41,'','[]');
+                revision INTEGER,active_id TEXT,drafts_json TEXT,updated_at TEXT);
+            INSERT INTO working_source VALUES(1,'','AGENCY',41,'','[]','date');
             CREATE TABLE ocr_feedback(id TEXT PRIMARY KEY,order_id TEXT,original_text TEXT,
                 corrected_text TEXT,changes_json TEXT,recorded_at TEXT,learning_used INTEGER,
                 model_suggestion TEXT,layout_trace_json TEXT,client_id TEXT,
@@ -1712,10 +1830,39 @@ mod reception_edit_audit_tests {
         let source=PreviewStore::read_source(&recovered).unwrap();
         assert!(source.drafts.is_empty());
         assert_eq!(source.revision,42);
+        assert!(folder_review_pending(&recovered).unwrap());
         assert_eq!(recovered.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         drop(recovered);
+        let reopened=Connection::open(&primary).unwrap();
+        assert!(folder_review_pending(&reopened).unwrap());
+        complete_folder_review(&reopened).unwrap();
+        assert!(!folder_review_pending(&reopened).unwrap());
+        drop(reopened);
         assert_eq!(fs::read(&selected).unwrap(),backup_bytes);
         assert!(recover_damaged_at(&base,&selected).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preview_recovery_lock_and_uncertain_schema_are_not_destructive(){
+        let root=std::env::temp_dir().join(format!("bando-preview-lock-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let first=preview_process_access(&root,false).unwrap();
+        let second=preview_process_access(&root,false).unwrap();
+        assert!(preview_process_access(&root,true).is_err());
+        drop(first);drop(second);
+        let exclusive=preview_process_access(&root,true).unwrap();
+        assert!(preview_process_access(&root,false).is_err());
+        drop(exclusive);
+        let path=root.join("unknown.sqlite");
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE unknown(id INTEGER);").unwrap();
+        drop(conn);
+        assert!(inspect_preview_copy(&path,&mut 0).is_err());
+        let fixture=recovery_fixture();
+        fixture.execute("UPDATE ocr_feedback SET changes_json='broken'",[]).unwrap();
+        assert!(PreviewStore::validate_backup(&fixture).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
