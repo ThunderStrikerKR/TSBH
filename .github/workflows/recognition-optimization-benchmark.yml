@@ -104,7 +104,8 @@ jobs:
           for order in "before after" "after before" "after before" "before after"; do
             round=$((round+1))
             for version in $order; do
-              if ! "$RUNNER_TEMP/recognition-$version-target/release/recognition_perf_pair" \
+              if ! /usr/bin/time -f "%M" -o "$scratch/$round-$version.rss" \
+                "$RUNNER_TEMP/recognition-$version-target/release/recognition_perf_pair" \
                 > "$scratch/$round-$version.json" 2> "$scratch/stderr"; then
                 echo "Benchmark process failed: round $round $version (raw diagnostics withheld)"
                 exit 1
@@ -125,6 +126,7 @@ jobs:
                       "maxUs": round(max(values)/1000, 3),
                       "samples": len(values)}
           samples = {"before": [], "after": []}
+          rss = {"before": [], "after": []}
           pairs = []
           reference = None
           for n in range(1, 5):
@@ -147,11 +149,17 @@ jobs:
                   values = [v for t in r["timesNs"] for v in t]
                   samples[version].extend(values)
                   current[version] = summary(values)
+                  peak = int((root/f"{n}-{version}.rss").read_text().strip())
+                  require(peak > 0, "invalid process peak RSS")
+                  rss[version].append(peak)
+                  current[version]["peakRssKiB"] = peak
               pairs.append(current)
-          result = {"schemaVersion":1,"fixtureCount":20,
+          result = {"schemaVersion":2,"fixtureCount":20,
                     "catalogCount":reference["catalogCount"],"rounds":pairs,
                     "before":summary(samples["before"]), "after":summary(samples["after"]),
                     "fullResponseEquality":True,
+                    "peakRssKiB": {v: {"rounds": r, "median": statistics.median(r),
+                                       "max": max(r)} for v,r in rss.items()},
                     "medianImprovementPercent":round(100*(1-statistics.median(samples["after"])/
                                                            statistics.median(samples["before"])),2)}
           print("RECOGNITION_PAIRED_BENCHMARK",json.dumps(result,ensure_ascii=True))
