@@ -1162,6 +1162,7 @@ struct BandoEgui {
     analysis_due_at: Option<Instant>,
     analysis_running_key: Option<(String,String,String)>,
     analysis_receiver: Option<Receiver<(u64, Result<reception_service::ReceptionAnalysis, String>)>>,
+    startup_backup_receiver: Option<business_state::StartupBackupResult>,
 }
 
 impl Default for BandoEgui {
@@ -1293,6 +1294,7 @@ impl BandoEgui {
             analysis_due_at: None,
             analysis_running_key: None,
             analysis_receiver: None,
+            startup_backup_receiver: None,
         }
     }
 }
@@ -10730,6 +10732,10 @@ impl eframe::App for BandoEgui {
             self.workflow_ui.stop_preview();
         }
         overlay::finish_frame(ctx);
+        if matches!(business_state::take_startup_backup_result(&mut self.startup_backup_receiver),Some(Err(()))){
+            floating_notice::publish(ctx,"settings.backup",floating_notice::Tone::Error,
+                "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
+        }
         floating_notice::show(ctx);
         // Developer console only; never expose performance diagnostics as
         // product notifications or include any order/customer data.
@@ -11099,7 +11105,7 @@ fn main() -> eframe::Result<()> {
                     cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
                 }
             }
-            business_state::start_automatic_backup(&cc.egui_ctx);
+            app.startup_backup_receiver=business_state::start_automatic_backup(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );

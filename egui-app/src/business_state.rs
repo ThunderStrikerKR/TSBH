@@ -552,18 +552,15 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
 /// Existing operating DB automatic backup: once per normal application
 /// launch, after binding and startup maintenance, outside the GUI thread.
 /// The shared backup service owns the daily/monthly/retention policy.
-pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context){
+pub(crate) type StartupBackupResult=std::sync::mpsc::Receiver<Result<(),()>>;
+
+pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context)->Option<StartupBackupResult>{
     if cfg!(test)||(cfg!(debug_assertions)&&!test_launch())||
         std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_none_or(|p|p.is_empty()){
-        return;
+        return None;
     }
-    let ctx=ctx.clone();
-    let failure_ctx=ctx.clone();
-    let report=|ctx:&eframe::egui::Context|{
-        crate::floating_notice::publish(ctx,"settings.backup",
-            crate::floating_notice::Tone::Error,
-            "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
-    };
+    let (tx,rx)=std::sync::mpsc::channel();
+    let worker_ctx=ctx.clone();
     if std::thread::Builder::new().name("bando-startup-backup".into()).spawn(move||{
         let result=(||{
             let path=authorized_business_write_path()?;
@@ -573,10 +570,57 @@ pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context){
                 &conn,base,chrono::Local::now().date_naive())?;
             Ok::<(),String>(())
         })();
-        if result.is_err(){report(&ctx);}
+        // The GUI receives only the outcome, never sensitive diagnostics.
+        let _=tx.send(result.map_err(|_|()));
+        worker_ctx.request_repaint();
         // Independent preview/learning backups are integrated with their
         // private storage and schema validation in the next security scope.
-    }).is_err(){report(&failure_ctx);}
+    }).is_err(){
+        // Dropping the failed spawn's closure disconnects the receiver.
+        ctx.request_repaint();
+    }
+    Some(rx)
+}
+
+// Consume only after the current frame's page and overlay initialization.
+// An early completion or a worker failure cannot be erased by begin_page.
+pub(crate) fn take_startup_backup_result(receiver:&mut Option<StartupBackupResult>)->Option<Result<(),()>>{
+    let result=match receiver.as_ref()?.try_recv(){
+        Ok(result)=>result,
+        Err(std::sync::mpsc::TryRecvError::Empty)=>return None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected)=>Err(()),
+    };
+    *receiver=None;
+    Some(result)
+}
+
+#[cfg(test)]
+mod startup_backup_result_tests{
+    use super::*;
+    #[test]
+    fn early_result_and_worker_disconnect_are_consumed_once(){
+        let (tx,rx)=std::sync::mpsc::channel();
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),None);
+        assert!(pending.is_some());
+        tx.send(Err(())).unwrap();
+        drop(tx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Err(())));
+        assert_eq!(take_startup_backup_result(&mut pending),None);
+
+        let (tx,rx)=std::sync::mpsc::channel();
+        tx.send(Ok(())).unwrap();
+        drop(tx);
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Ok(())));
+        assert!(pending.is_none());
+
+        let (tx,rx)=std::sync::mpsc::channel();
+        drop(tx);
+        let mut pending=Some(rx);
+        assert_eq!(take_startup_backup_result(&mut pending),Some(Err(())));
+        assert!(pending.is_none());
+    }
 }
 
 /// Backward-compatible client adapter; all direct writers use the same guard.

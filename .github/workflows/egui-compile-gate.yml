@@ -108,6 +108,7 @@ jobs:
             'business_state::auto_database_location_tests::existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files',
             'business_state::restore_access_tests::restore_admission_excludes_active_connections_without_serializing_normal_access',
             'business_state::ui_write_probe_tests::display_probe_expires_and_never_reuses_a_different_binding',
+            'business_state::startup_backup_result_tests::early_result_and_worker_disconnect_are_consumed_once',
             'private_storage::tests::windows_dacl_is_protected_with_only_two_access_entries',
             'private_storage::tests::protects_existing_bytes_without_rewriting_or_deleting',
             'private_storage::tests::rejects_non_file_sidecar_and_relative_directory',
