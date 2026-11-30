@@ -502,7 +502,17 @@ mod operational_backup_tests {
             let read:i64=restored.query_row("SELECT read FROM hub_notifications WHERE id=?1",[&id],|r|r.get(0)).unwrap();
             assert_eq!(read,i%2);
         }
-        assert_eq!(store::load(&restored).unwrap()[0]["id"],"kept:error");
+        // Image retry notices now share the existing inbox. Verify every
+        // visible record, while preserving the exact journal/read assertions.
+        let notices=store::load(&restored).unwrap();
+        assert_eq!(notices.len(),129);
+        assert_eq!(notices.iter().filter(|n|n["id"]=="kept:error").count(),1);
+        for i in 0..128{
+            let id=format!("image-archive:{i}");
+            let notice=notices.iter().find(|n|n["id"].as_str()==Some(id.as_str())).unwrap();
+            assert_eq!(notice["destination"],format!("{i}.png"));
+            assert_eq!(notice["read"],i%2!=0);
+        }
     }
 
     #[test]

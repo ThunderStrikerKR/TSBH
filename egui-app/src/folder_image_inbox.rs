@@ -1078,6 +1078,59 @@ fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
 mod folder_image_inbox_tests{
     use super::*;
     #[test]
+    fn restart_reconciles_only_owned_committed_intents_without_moving_files(){
+        use serde_json::json;
+        use bando_data_access::notification_store as store;
+        use rusqlite::{Connection,params};
+        let dir=std::env::temp_dir().join(format!("bando-reconcile-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.canonicalize().unwrap();
+        let preview=Connection::open_in_memory().unwrap();
+        preview.execute_batch("CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT);
+            CREATE TABLE folder_image_receipts(image_key TEXT PRIMARY KEY,order_id TEXT);
+            CREATE TABLE working_source(id INTEGER PRIMARY KEY,raw TEXT,order_type TEXT,revision INTEGER,active_id TEXT,drafts_json TEXT);").unwrap();
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,client_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,payload TEXT);
+            CREATE TABLE order_index(id TEXT PRIMARY KEY);
+            CREATE TABLE receipt_archive(order_id TEXT PRIMARY KEY);").unwrap();
+        let state=json!({"workflow":{"shipments":[{"orderId":"paid","step":4}]},"settings":{"excelDirectory":inbox}});
+        conn.execute("INSERT INTO app_state VALUES(1,?1)",[state.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_orders VALUES('paid','c',?1)",[json!({"id":"paid","clientId":"c"}).to_string()]).unwrap();
+        conn.execute("INSERT INTO core_clients VALUES('c',?1)",[json!({"id":"c","name":"합성 거래처"}).to_string()]).unwrap();
+        let mut drafts=Vec::new();
+        for id in ["draft","deleted","paid","unowned"]{
+            let path=inbox.join(format!("{id}.png"));fs::write(&path,id.as_bytes()).unwrap();
+            let key=fingerprint(&path,id.as_bytes());
+            let intent=json!({"orderId":id,"imageKey":key,"inbox":inbox,"sourcePath":path,"day":"2026-11-30"});
+            preview.execute("INSERT INTO preview_meta VALUES(?1,?2)",params![format!("image-stage:{id}"),intent.to_string()]).unwrap();
+            if id!="unowned"{preview.execute("INSERT INTO folder_image_receipts VALUES(?1,?2)",params![key,id]).unwrap();}
+            if id=="deleted"{preview.execute("INSERT INTO preview_meta VALUES('image-return:deleted',?1)",[&key]).unwrap();}
+            if id=="draft"||id=="unowned"{drafts.push(json!({"id":id,"raw":id,"orderType":"AGENCY","folderImageKey":key}));}
+        }
+        preview.execute("INSERT INTO working_source VALUES(1,'draft','AGENCY',1,'draft',?1)",[json!(drafts).to_string()]).unwrap();
+        reconcile_image_jobs(&conn,&preview).unwrap();
+        let count:i64=conn.query_row("SELECT count(*) FROM hub_notifications",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,4);
+        for id in ["image-processing:draft","image-processing:paid","image-return:deleted","image-archive:paid"]{
+            assert_eq!(store::image_archive_job(&conn,id).unwrap()["archivePending"],true);
+        }
+        assert!(store::find_image_archive_job(&conn,"image-processing:unowned").unwrap().is_none());
+        assert!(store::find_image_archive_job(&conn,"image-processing:deleted").unwrap().is_none());
+        let snapshot=store::load(&conn).unwrap();
+        reconcile_image_jobs(&conn,&preview).unwrap();
+        assert_eq!(store::load(&conn).unwrap(),snapshot);
+        for id in ["draft","deleted","paid","unowned"]{
+            assert_eq!(fs::read(inbox.join(format!("{id}.png"))).unwrap(),id.as_bytes());
+        }
+        assert!(!inbox.join("처리 중").exists());
+        assert!(!inbox.join("발주 이미지").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn return_move_preserves_unrelated_inbox_file(){
         use serde_json::json;
         let dir=std::env::temp_dir().join(format!("bando-return-{}",uuid::Uuid::new_v4()));

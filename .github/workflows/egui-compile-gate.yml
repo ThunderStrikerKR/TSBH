@@ -121,6 +121,7 @@ jobs:
             'folder_image_inbox::folder_image_inbox_tests::processing_move_preserves_original_on_failed_journal_and_resumes_without_duplicate',
             'folder_image_inbox::folder_image_inbox_tests::paid_library_requires_every_active_shipment_and_preserves_stage_identity',
             'folder_image_inbox::folder_image_inbox_tests::return_move_preserves_unrelated_inbox_file',
+            'folder_image_inbox::folder_image_inbox_tests::restart_reconciles_only_owned_committed_intents_without_moving_files',
             'preview_store::preview_security_tests::existing_identity_is_checked_before_wal_and_bytes_are_preserved',
             'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
             'user_error::tests::business_guidance_survives_unchanged',
