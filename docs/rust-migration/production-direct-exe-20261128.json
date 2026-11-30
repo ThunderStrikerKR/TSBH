@@ -1052,6 +1052,24 @@
           }
         ]
       }
+    },
+    "ui_acceptance_196": {
+      "status": "CAPTURE_HARNESS_STAGED_NOT_EXECUTED",
+      "base": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+      "staged_branch": "test/196-exe-ui-evidence",
+      "source_commit": "8c1618215ec03c2e903084bcbbb2ade8d523819e",
+      "scope": "Real non-test EXE, synthetic standard APPDATA and disposable LocalAppData, actual foreground desktop pixels at 1920x1080 and 1440x900; record client bounds, DPI, EXE and PNG SHA256; no accesskit feature in current eframe build. Never use egui geometry fixture as actual GUI evidence.",
+      "integration": "Manual capture_actual_ui workflow input; ordinary Release tests unchanged. Separate evidence invocation of the existing isolated test owns child lifetime and captures only. No production source or dependency changes; no UI PASS.",
+      "blockers": "No Windows desktop execution or workflow dispatch tool in current chat. Actual screenshot review, confirmed coordinates, pointer/keyboard actions, save/reopen checks and all seven visual criteria remain unverified. Desktop too small, occlusion or focus failure is a recorded blocker, not success.",
+      "performance_ci": {
+        "previous_source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+        "previous_run": 46508592362,
+        "conclusion": "cancelled",
+        "replacement_source": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+        "replacement_run": 46511346999,
+        "status": "in_progress"
+      },
+      "branch_decision": "Stage separately while PR #76 current performance and Release workflows run, to avoid superseding/cancelling them again. Fast-forward only after verifying parent head, completed CI and branch diff."
     }
   },
   "acceptance": {
@@ -1081,7 +1099,7 @@
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
         "status": "NOT_VERIFIED",
-        "evidence": "Prior egui fixture interaction is not actual EXE GUI evidence."
+        "evidence": "Capture-only harness staged in test/196-exe-ui-evidence at 8c1618215ec03c2e903084bcbbb2ade8d523819e; no actual capture or input verified. Prior egui fixture interaction remains distinct."
       },
       {
         "id": "PACKAGE",
