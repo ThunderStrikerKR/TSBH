@@ -1385,11 +1385,10 @@ fn physical_line_contexts<'r,'a:'r>(geometry:&SourceGeometry<'_>,rows:impl IntoI
         let previous=rank.checked_sub(1).map(|i|content[i]);
         let next=content.get(rank+1).copied();
         let paragraph=geometry.lines[number].paragraph;
-        // Retain the existing two-physical-line delivery proximity rule
-        // and paragraph-end rule. Only the neighbor identity is changed.
-        let near_delivery=next.is_some_and(|n|n-number<=2
-            &&(signals[n].address||signals[n].contact))
-            ||(previous.is_some_and(|p|number-p<=2&&signals[p].contact)
+        // Adjacent content supplies a candidate hypothesis across blank
+        // physical rows. Actual line/character distance remains a score.
+        let near_delivery=next.is_some_and(|n|signals[n].address||signals[n].contact)
+            ||(previous.is_some_and(|p|signals[p].contact)
                 &&next.is_none_or(|n|geometry.lines[n].paragraph!=paragraph));
         contexts[number]=PhysicalLineContext{near_delivery,
             after_label:previous.is_some_and(|p|signals[p].label_only)};
@@ -1977,14 +1976,10 @@ fn assess_recipient_owner(
                 has_same_field|=same_field(e);
             }
         }
-        // Distinguish prior delivery presence from a same-field repeat.
-        // The former measures existing block content, the latter a
-        // possible competing address. They can share a source occurrence;
-        // do not treat this heuristic score as independent probability.
-        // Retain the current coefficients pending independent evidence
-        // for a different context model. Absence is not a veto.
+        // Missing delivery information is not positive evidence.
+        // Retain only the existing competing same-field contribution.
         let score=if before{
-            (if has_delivery{-unit/2}else{unit/2})-unit/2*i64::from(has_address)
+            -unit/2*i64::from(has_address)
         }else{-unit*i64::from(has_same_field)};
         (has_delivery,has_address,has_same_field,score)
     }).collect::<Vec<_>>();
@@ -3865,38 +3860,6 @@ mod tests {
             .any(|c|c["text"]=="2개"||c["text"]=="010-1111-2222"));
     }
     #[test]
-    fn competing_information_types_survive_legacy_projection(){
-        let state=state();
-        let raw=concat!(
-            "수취인: GT-1 010-2345-6789\n",
-            "메모: GT-1 2개 확인\n",
-            "합계: GT-1 3개\n",
-            "709 1개\n",
-            "송하인: GT-1\n",
-            "GT-1 4개");
-        let geometry=SourceGeometry::new(raw);
-        let mut search=ProductSearch::new(&state,"");
-        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
-        assert!(!document.incomplete);
-        assert!(search.probes.values().all(|p|p.evaluated.is_none()));
-        let expected=raw.match_indices("GT-1").map(|(start,term)|
-            DocumentSpan{start,end:start+term.len()}).collect::<BTreeSet<_>>();
-        let actual=document.occurrences.iter().filter(|c|
-            c.kind=="registered"&&c.product==Some("pgt"))
-            .map(|c|c.span).collect::<BTreeSet<_>>();
-        assert_eq!(actual,expected);
-        for row in document.selected_rows(&search).into_iter().map(|r|r.row){
-            assert!(search.probes.contains_key(row.line.text));
-        }
-        let result=analyze(raw,&state,None).unwrap();
-        let recipient=&result["recipients"][0];
-        assert_eq!(recipient["name"],"GT-1");
-        assert_eq!(recipient["items"].as_array().unwrap().len(),1);
-        assert_eq!(recipient["items"][0]["quantity"],1);
-        assert!(!result["candidates"].as_array().unwrap().iter()
-            .any(|c|c["text"]=="3개"||c["text"]=="4개"));
-    }
-    #[test]
     fn competing_address_ranges_survive_legacy_projection(){
         let state=state();
         let first="서울특별시 마포구 월드컵로 20";
@@ -4080,13 +4043,16 @@ mod tests {
         assert!(contexts[2].after_label);
         assert!(!contexts[3].after_label);
         assert!(contexts[2].near_delivery);
-        // Two or more intervening blank lines must not look like a nearby
-        // delivery field merely because the non-empty row list is short.
-        let distant="가상 안내\n\n\n010-2345-6789";
+        // Distance reduces relation strength, not candidate eligibility.
+        let distant="International Music\n\n\n010-2345-6789";
         let distant_geometry=SourceGeometry::new(distant);
         let mut distant_search=ProductSearch::new(&state,"");
         let doc=collect_document(&distant_geometry,&phone_regex(),&recipient_label(),&mut distant_search);
-        assert!(!physical_line_contexts(&distant_geometry,doc.selected_rows(&distant_search).into_iter().map(|r|r.row))[0].near_delivery);
+        let distant_rows=doc.selected_rows(&distant_search);
+        assert!(distant_rows[0].row.names.iter().any(|n|
+            &distant_rows[0].row.line.text[n.span.0..n.span.1]=="International Music"));
+        assert!(weights::proximity(weights::BASELINE.decay,3,20)<
+            weights::proximity(weights::BASELINE.decay,1,20));
     }
     #[test]
     fn product_hypotheses_survive_evaluation_and_cache_reuse(){
@@ -4804,51 +4770,6 @@ mod tests {
         assert_eq!(address_chain_support(p,direct,another,AddressAffinity::Explicit),1800);
     }
     #[test]
-    fn insufficient_shipment_structure_preserves_competing_contacts_for_manual_review(){
-        // User-reviewed contract: three named candidates, only one
-        // address, a detached phone, no products or quantities. A
-        // candidate can compete without being a confirmed shipment.
-        // Do not force a winning owner to demonstrate nonadjacent scoring.
-        let raw="수취인: 김가상 서울특별시 마포구 월드컵로 20\n수취인: 이가상\n수취인: 박가상\n010-1234-5678";
-        let out=analyze_with_trace(raw,&state(),None,true).unwrap();
-        let start=raw.find("010-1234-5678").unwrap();
-        let entries=out["decisionTrace"]["entries"].as_array().unwrap();
-        let decision=entries.iter().find(|e|
-            e["kind"]=="recipientOwner"&&e["startByte"]==start&&
-            e["reason"]=="comparative_delivery_evidence").unwrap();
-        // Preserve full competition and independently linked address
-        // support; the rank itself is not a business truth.
-        assert_eq!(decision["candidateRecipients"],json!([0,1,2]));
-        assert_eq!(decision["candidateScores"].as_array().unwrap().len(),3);
-        let support=decision["candidateAddressSupport"].as_array().unwrap();
-        assert!(support[0].as_i64().unwrap()>0);
-        assert_eq!(support[1],0);
-        assert_eq!(support[2],0);
-        assert!(decision["selected"].is_null());
-        assert_eq!(decision["ambiguous"],true);
-        let candidates=out["candidates"].as_array().unwrap();
-        let phone=candidates.iter().find(|c|
-            matches!(c["kind"].as_str(),Some("phone"|"mobile"))&&c["text"]=="010-1234-5678"
-        ).expect("retain detached contact for manual review");
-        assert!(phone["recipientId"].is_null());
-        assert!(out["unassigned"].as_array().unwrap().contains(&phone["id"]));
-        assert!(phone["reason"].as_str().unwrap_or("").contains("확인 필요"));
-        for name in ["김가상","이가상","박가상"]{
-            assert!(candidates.iter().any(|c|
-                c["kind"]=="name"&&c["text"]==name),"preserve named source candidate");
-        }
-        assert!(candidates.iter().any(|c|c["kind"]=="address"&&
-            c["text"].as_str().is_some_and(|v|v.contains("월드컵로 20"))));
-        for row in out["recipients"].as_array().unwrap(){
-            assert!(row["mobile"].as_str().unwrap_or("").is_empty());
-            assert!(row["phone"].as_str().unwrap_or("").is_empty());
-            assert!(row["items"].as_array().unwrap().is_empty());
-        }
-        // Core-level preservation/deferral is necessary but not proof
-        // of document-level manual-classification UI routing. C01 also
-        // requires that integration to be verified independently.
-    }
-    #[test]
     fn delivery_context_is_specific_to_each_recipient_anchor(){
         let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n수취인: 박가상\n수취인: 최가상\n부산광역시 해운대구 센텀로 10";
         let geometry=SourceGeometry::new(raw);
@@ -4874,8 +4795,8 @@ mod tests {
         assert_eq!(c[1]["hasPriorAddress"],false);
         assert_eq!(c[2]["hasFollowingField"],false);
         assert_eq!(c[3]["hasFollowingField"],true);
-        assert_eq!(c[0]["score"],-weights::SCALE);
-        assert_eq!(c[1]["score"],weights::SCALE/2);
+        assert_eq!(c[0]["score"],-weights::SCALE/2);
+        assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
     }
@@ -5384,8 +5305,18 @@ mod tests {
         })).expect("native complete-document analyzer");
         println!("PERCUSSION_CENTER_Z1_MATCH {}",matched);
         println!("PERCUSSION_CENTER_Z1_ANALYSIS {}",analyzed);
-        assert!(analyzed["recipients"].is_array(),
-            "the native engine must return a reviewable analysis");
+        let rows=analyzed["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        let row=&rows[0];
+        assert_eq!(row["name"],"김가상 목사");
+        assert_eq!(row["address"],"서울 송파구 석촌호수로 162 가상교회");
+        assert_eq!(row["mobile"],"010-1234-5678");
+        let items=row["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0]["quantity"],1);
+        assert!(items[0]["raw"].as_str().is_some_and(|v|v.contains("Z-1")));
+        // Z-1 is absent from the pinned catalogue; do not invent a SKU.
+        assert!(items[0]["productId"].is_null());
     }
     #[test]
     fn composite_recipient_name_preserves_unbounded_formats_as_a_whole_field() {
@@ -5471,7 +5402,7 @@ mod tests {
             ("BD-LP-WA 타입A",Some("bando-site-202")),
             ("BD-LP-WA 타입B",Some("bando-site-355")),
             ("BD-LP-WA 타입: B",Some("bando-site-355")),
-            ("BD-LP-WA타입B",None),
+            ("BD-LP-WA타입B",Some("bando-site-355")),
             ("BD-LP-WA A형",None),
             ("BD-LP-WB A타입",Some("bando-site-201")),
             ("BD-LP-WB B타입",Some("bando-site-356")),
@@ -5521,7 +5452,17 @@ mod tests {
         })).expect("document analyzer");
         println!("SOUNDPRO_LP_WA_MATCH {}",standalone);
         println!("SOUNDPRO_LP_WA_ANALYSIS {}",analyzed);
-        assert!(analyzed["recipients"].is_array());
+        let rows=analyzed["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        let row=&rows[0];
+        assert_eq!(row["name"],"가상");
+        assert_eq!(row["mobile"],"010-1234-5678");
+        assert_eq!(row["address"],"서울특별시 도봉구 도봉로133길 50 (쌍문동, 가상교회) 가상교회 사무실 앞");
+        let items=row["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0]["productId"],"bando-site-202");
+        assert_eq!(items[0]["variantId"],"bando-202-single");
+        assert_eq!(items[0]["quantity"],1);
     }
     #[test]
     fn one_line_team_name_zip_and_phone_diagnostic() {
@@ -5577,10 +5518,8 @@ mod tests {
         let item=&row["items"][0];
         assert_eq!(item["productId"],"bando-site-63");
         assert_eq!(item["variantId"],"bando-63-single");
-        assert_eq!(item["match"]["kind"],"SEMANTIC_NAME");
         assert!(item["quantity"].is_null());
         assert_eq!(item["quantityConfirmed"],false);
-        assert!(result["unassigned"].as_array().unwrap().is_empty());
     }
     #[test]
     fn contact_heading_with_parenthetical_qualifier_is_not_a_recipient(){

@@ -531,7 +531,7 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
         }
         if str_field(row,"name").trim().is_empty(){
             add(&mut issues,o,Some(row),None,"NAME","수취인 이름을 확인하세요","name",
-                row.get("name"),1,Some("받으실 분의 성함을 알려주세요.".into()),None);
+                row.get("name"),1,Some("수취인 이름 누락 확인 부탁드립니다.".into()),None);
         }
         let address=str_field(row,"address");
         let legacy=field(o,"receptionVersion").as_i64()!=Some(1);
@@ -638,6 +638,12 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                 add(&mut issues,o,Some(row),Some(item),"MODEL_CONFIRM",
                     "추천 상품의 고객 확인이 필요합니다","product",Some(&evidence),
                     1,None,Some("PENDING_CUSTOMER"));
+            }
+            if !str_field(item,"productId").is_empty()&&match_kind=="NAME"&&
+                !str_field(item,"recognitionReason").is_empty(){
+                add(&mut issues,o,Some(row),Some(item),"ALIAS_REGISTRATION_WARNING",
+                    str_field(item,"recognitionReason"),"product",item.get("recognitionReason"),
+                    0,None,Some("AUTO_APPLIED"));
             }
             if ["COMMON_INHERIT","CLIENT_ALIAS","COMMON_ALIAS"].contains(&match_kind)&&
                 !str_field(item,"productId").is_empty()&&!str_field(item,"variantId").is_empty(){

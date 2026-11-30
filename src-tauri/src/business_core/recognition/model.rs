@@ -309,6 +309,9 @@ fn known_brand(text:&str,state:&Value)->bool{
 }
 
 fn qualifiers(text: &str) -> HashSet<String> {
+    qualifiers_with_model_boundaries(text,&[])
+}
+fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->HashSet<String>{
     // Most historical qualifiers intentionally tolerate whitespace. Do NOT
     // concatenate whitespace for A/B type: "...LP-WA 타입B" would fabricate
     // "A타입" across the model-code boundary and select the WRONG SKU.
@@ -332,7 +335,13 @@ fn qualifiers(text: &str) -> HashSet<String> {
         let type_re=Regex::new(expression).expect("type expression");
         for c in type_re.captures_iter(text) {
             let Some(span)=c.get(0) else {continue};
-            if !is_boundary(text,span.start(),span.end()) {continue;}
+            // Complete option tokens can begin at a registered model's end,
+            // but must never consume characters belonging to that model.
+            if model_spans.iter().any(|&(a,b)|a<span.end()&&span.start()<b){continue;}
+            let adjacent=model_spans.iter().any(|&(_,end)|end==span.start());
+            let end_ok=!text[span.end()..].chars().next()
+                .is_some_and(|c|c.is_ascii_alphanumeric()||c=='-');
+            if !is_boundary(text,span.start(),span.end())&&!(adjacent&&end_ok){continue;}
             if let Some(letter)=c.get(1) {
                 found.insert(format!("{}타입",letter.as_str().to_ascii_lowercase()));
             }
@@ -576,7 +585,9 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
         if !spans.is_empty()&&written.is_none(){written=Some(norm_color(word));}
         lexical.extend(spans.iter().map(|&span|("color_word",span)));
     }
-    let proof=qualifiers(text);
+    let model_spans=ps.iter().flat_map(|p|model_names(p)).flat_map(|name|
+        all_terms(text,&name,true,&mut cache).to_vec()).collect::<Vec<_>>();
+    let proof=qualifiers_with_model_boundaries(text,&model_spans);
     let branded=ps.iter().copied().filter(|p|
         brand_matches(text,&brand_words(state,p))).collect();
     let known_brand=known_brand(text,state);
@@ -684,8 +695,17 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         code_entries.iter().filter(|e| str_field(e.p,"id") == str_field(pick.p,"id"))
             .cloned().collect()
     } else { code_entries.clone() };
+    let registration_error=|a:&AliasEntry<'_>|{
+        exact.len()==1&&chosen.as_ref().is_some_and(|e|e.priority>=2)&&
+            str_field(a.product,"id")!=str_field(exact[0].p,"id")&&
+            a.spans.iter().any(|&(start,end)|exact[0].span.0<=start&&end<=exact[0].span.1)&&
+            model_names(exact[0].p).iter().any(|name|
+                model_key(name)==model_key(str_field(a.alias,"text")))
+    };
+    let bad_alias=aliases.iter().find(|a|registration_error(a));
     let alias_conflict = (!exact.is_empty() && aliases.iter()
-            .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))))
+            .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))&&
+                !registration_error(a)))
         || (exact.is_empty() && scoped_ids.len()>1);
     let category_mismatch = chosen.as_ref().map_or(false, |pick| {
         let declared = category(text);
@@ -714,7 +734,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     // multi-identity alias conflict has no single alias ID.
     let first_alias=chosen.as_ref().and_then(|e|scoped_aliases.iter().find(|a|
         str_field(a.product,"id")==str_field(e.p,"id")).map(|a|a.alias))
-        .or_else(||(scoped_ids.len()==1).then(||scoped_aliases.first().map(|a|a.alias)).flatten());
+        .or_else(||(chosen.is_none()&&scoped_ids.len()==1).then(||scoped_aliases.first().map(|a|a.alias)).flatten());
     let kind = if alias_conflict { "CONFLICT" }
         else if category_mismatch { "CATEGORY_CONFLICT" }
         else if broad || ambiguous || branded_category { "CATEGORY" }
@@ -729,6 +749,8 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         } else { "UNKNOWN" };
     let reason = if alias_conflict { Some("정확한 SKU 후보와 등록된 별칭이 서로 다른 상품을 가리킵니다.".to_owned()) }
         else if category_mismatch { Some("모델 코드와 상품 종류가 일치하는지 확인하세요.".to_owned()) }
+    else if let Some(alias)=bad_alias { Some(format!("{} 상품에 다른 상품의 모델명({})이 별칭으로 등록되어 있습니다.",
+        lead(alias.product),str_field(alias.alias,"text"))) }
         else if broad || branded_category { Some("상품 종류는 인식했지만 모델명은 확정되지 않았습니다. 발주서에 맞는 상품을 선택하세요.".to_owned()) }
         else if ambiguous { Some("여러 독립 상품 후보가 있습니다. 발주서의 상품과 색상을 확인하세요.".to_owned()) }
         else if chosen.is_none() { Some("등록된 모델명 또는 별칭과 일치하지 않습니다.".to_owned()) }
@@ -933,8 +955,9 @@ mod option_boundary_tests {
         assert!(batch.names.iter().any(|e|str_field(e.p,"id")=="a"));
         assert!(batch.aliases.iter().any(|a|str_field(a.product,"id")=="b"));
         let decision=evaluate("GT-1 2개",&batch);
-        assert_eq!(decision.kind,"CONFLICT");
-        assert!(decision.product_id.is_none());
+        assert_eq!(decision.kind,"NAME");
+        assert_eq!(decision.product_id.as_deref(),Some("a"));
+        assert!(decision.reason.as_deref().is_some_and(|r|r.contains("별칭으로 등록")));
         assert!(batch.names.iter().any(|e|str_field(e.p,"id")=="a"));
         assert!(batch.aliases.iter().any(|a|str_field(a.product,"id")=="b"));
         assert_eq!(decision_json(&decision),decision_json(&evaluate("GT-1 2개",&batch)));
@@ -979,9 +1002,9 @@ mod option_boundary_tests {
         }
         // With no separator, an A suffix in the model code must not be
         // converted into an option token at the start of the next word.
-        let compact=qualifiers("BD-LP-WA타입B");
+        let compact=qualifiers_with_model_boundaries("BD-LP-WA타입B",&[(0,"BD-LP-WA".len())]);
         assert!(!compact.contains("a타입"));
-        assert!(!compact.contains("b타입"));
+        assert!(compact.contains("b타입"));
         assert_eq!(qualifiers("709 무타공").contains("비타공상판"),true);
     }
 

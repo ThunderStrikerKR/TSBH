@@ -257,8 +257,9 @@ mod regressions {
              "variants":[{"id":"vother","color":"Black"}]}
         ],"aliases":[{"id":"a1","clientId":null,"text":"709","productId":"other"}]});
         let outcome=recognition::execute("match_products",json!({"text":"709","state":state})).unwrap();
-        assert_eq!(outcome["productId"],Value::Null);
-        assert_eq!(outcome["match"]["kind"],"CONFLICT");
+        assert_eq!(outcome["productId"],"p709");
+        assert_eq!(outcome["match"]["kind"],"NAME");
+        assert!(outcome["recognitionReason"].as_str().is_some_and(|r|r.contains("별칭으로 등록")));
     }
 
     #[test]
