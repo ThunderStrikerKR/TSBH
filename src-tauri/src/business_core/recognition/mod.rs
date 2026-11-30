@@ -2540,7 +2540,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
     // relationship alternatives. No field is re-ranked after a name is
     // removed. Use independent source links, not a raw count of fields.
     let candidate_anchors=anchors;
-    let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&events[a].kind=="name"&&
+    let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&&events[a].kind=="name"&&
         events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
     let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
     let common_order=product_hits.iter().any(|hit|hit.common);
@@ -2584,7 +2584,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
             let decision=&delivery_assessments[source];
             if decision.constrained||!independent[owner].is_empty(){continue;}
             let Some(&anchor)=anchors.get(owner)else{continue;};
-            let mut rivals=groups.get(events[anchor].paragraph).into_iter().flatten().copied()
+            let mut rivals=groups.get(&events[anchor].paragraph).into_iter().flatten().copied()
                 .chain(decision.separating.iter().copied()).filter(|&other|
                     other!=owner&&decision.eligible(other)&&
                     (independent[other].is_empty()||decision.separating.contains(&other)))
@@ -2657,6 +2657,114 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
         product_owners,detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
         candidate_to_recipient,manual_document}
+}
+// Compare a fused composition with each evidence-driven split using the
+// same evaluated links. A split is not confirmed merely by reducing a
+// conflict or filling additional slots: both children must have independent
+// links and preserve the already established relations of the fused graph.
+fn split_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
+    candidate:&CompositionEvaluation,candidate_anchors:&[usize],candidate_reps:&[Vec<usize>],
+    parent:usize,source:usize,conflicting:&[usize])->bool{
+    let Some(first)=candidate_anchors.iter().position(|&a|a==base_anchors[parent])else{return false;};
+    let Some(second)=candidate_anchors.iter().position(|&a|a==source)else{return false;};
+    let supported=|owner:usize|candidate.candidate_to_recipient[owner].is_some()&&
+        !candidate.conflict[owner]&&candidate.contact_conflict_sources[owner].is_empty()&&
+        candidate.independent[owner].iter().any(|&i|
+            !candidate_reps[owner].contains(&i)&&candidate.linked[owner].contains(&i));
+    if !supported(first)||!supported(second){return false;}
+    let links=candidate.confirmed_links();
+    // Distinct conflicting values must actually be represented by the
+    // proposed children, not discarded or reassigned to another order.
+    if !conflicting.iter().all(|i|links.get(i).is_some_and(|&o|o==first||o==second))||
+        ![first,second].iter().all(|o|conflicting.iter().any(|i|links.get(i)==Some(o))){
+        return false;
+    }
+    for (evidence,owner) in base.confirmed_links(){
+        let Some(&new_owner)=links.get(&evidence)else{return false;};
+        if owner==parent{
+            if new_owner!=first&&new_owner!=second{return false;}
+            if new_owner==second&&!candidate.independent[second].contains(&evidence){return false;}
+        }else if base_anchors.get(owner)!=candidate_anchors.get(new_owner){return false;}
+    }
+    // Keep every unrelated accepted composition and its constraints.
+    for (owner,&anchor) in base_anchors.iter().enumerate(){
+        if owner==parent{continue;}
+        let Some(other)=candidate_anchors.iter().position(|&a|a==anchor)else{return false;};
+        if base.candidate_to_recipient[owner].is_some()!=candidate.candidate_to_recipient[other].is_some()||
+            (!base.conflict[owner]&&candidate.conflict[other])||
+            (base.contact_conflict_sources[owner].is_empty()&&!candidate.contact_conflict_sources[other].is_empty()){
+            return false;
+        }
+    }
+    true
+}
+fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
+    events:&[Evidence],rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],
+    provisional:&HashSet<usize>,geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,cycles:Option<&features::DeliveryCycles>,
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->CompositionEvaluation{
+    // Ordinary documents run the original graph exactly once. Alternative
+    // graphs are evaluated only when the original field constraints expose
+    // incompatible values. Reuse the collected source and feature view.
+    let mut base_trace=trace.as_ref().map(|_|Vec::new());
+    let base=evaluate_composition(anchors,representatives,events,rows,product_hits,
+        provisional,geometry,shared,cycles,&mut base_trace,profile);
+    let mut comparisons=trace.as_ref().map(|_|Vec::new());
+    let mut winning=None;
+    let mut multiple=false;
+    if shared.is_some(){
+        for parent in 0..anchors.len(){
+            let mut conflicting=Vec::new();
+            if base.conflict[parent]{conflicting.extend(base.addresses[parent].iter().copied());}
+            conflicting.extend(base.contact_conflict_sources[parent].iter().copied());
+            if conflicting.is_empty(){continue;}
+            for &source in &conflicting{
+                if anchors.contains(&source)||explicit_recipient_anchor(anchors,events,source,rows).is_some(){
+                    continue;
+                }
+                let mut split_anchors=anchors.clone();
+                let mut split_reps=representatives.clone();
+                split_reps[parent].retain(|&i|i!=source);
+                let at=split_anchors.partition_point(|&i|events[i].start<events[source].start);
+                split_anchors.insert(at,source);
+                split_reps.insert(at,vec![source]);
+                let mut split_trace=trace.as_ref().map(|_|Vec::new());
+                let split=evaluate_composition(&split_anchors,&split_reps,events,rows,product_hits,
+                    provisional,geometry,shared,cycles,&mut split_trace,profile);
+                let viable=split_preserves_relations(&base,anchors,&split,&split_anchors,&split_reps,
+                    parent,source,&conflicting);
+                if let Some(log)=comparisons.as_mut(){
+                    log.push(json!({"kind":"recipientPartitionAlternative",
+                        "fusedAnchorByte":events[anchors[parent]].start,"splitAnchorByte":events[source].start,
+                        "conflictingSources":&conflicting,"preservesIndependentRelations":viable}));
+                }
+                if viable{
+                    if winning.is_some(){multiple=true;}
+                    else{winning=Some((split_anchors,split_reps,split,split_trace));}
+                }
+            }
+        }
+    }
+    let selected=!multiple&&winning.is_some();
+    if let Some(log)=trace.as_mut(){
+        if let Some(entries)=comparisons{
+            if !entries.is_empty(){
+                log.extend(entries);
+                log.push(json!({"kind":"recipientPartitionDecision","splitSelected":selected,
+                    "multipleSupportedAlternatives":multiple}));
+            }
+        }
+    }
+    if selected{
+        let (next_anchors,next_reps,next,next_trace)=winning.expect("unique supported partition");
+        *anchors=next_anchors;
+        *representatives=next_reps;
+        if let (Some(log),Some(entries))=(trace.as_mut(),next_trace){log.extend(entries);}
+        next
+    }else{
+        if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
+        base
+    }
 }
 fn available_detached_quantity(events:&[Evidence],detached_owners:&[Option<usize>],
     recipient:usize,index:usize)->bool{
@@ -3343,7 +3451,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         .chain(hit.common.then_some(hit.evidence))).chain(provisional.iter().copied())
         .collect::<HashSet<_>>();
     let cycles=shared_features.as_ref().and_then(|f|f.delivery_cycles(&events,&pattern_excluded));
-    let (mut anchors,representatives)=recipient_composition_anchors(&events,recipient_name_candidates(&events),
+    let (mut anchors,mut representatives)=recipient_composition_anchors(&events,recipient_name_candidates(&events),
         &provisional,&rows,&product_hits,shared_features.as_ref(),cycles.as_ref(),&mut trace);
     // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
@@ -3356,7 +3464,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
         mut product_owners,mut detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
-        candidate_to_recipient,manual_document}=evaluate_composition(&anchors,&representatives,&events,
+        candidate_to_recipient,manual_document}=compare_conflicting_compositions(&mut anchors,&mut representatives,&events,
             &rows,&product_hits,&provisional,&geometry,shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
     let graph_size=anchors.len().max(1);
     let candidate_anchors=anchors.clone();
@@ -4250,9 +4358,12 @@ mod tests {
     fn competing_addresses_across_rows_remain_unassigned(){
         let state=state();
         let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n주소: 경기도 성남시 분당구 불정로 6\n709 1개";
-        let out=analyze(raw,&state,None).unwrap();
+        let out=analyze_with_trace(raw,&state,None,true).unwrap();
         assert_eq!(out["recipients"][0]["address"],"");
         assert_eq!(out["recipients"][0]["items"][0]["productId"],"p709");
+        let trace=out["decisionTrace"]["entries"].as_array().unwrap();
+        assert!(trace.iter().any(|e|e["kind"]=="recipientPartitionAlternative"));
+        assert!(trace.iter().any(|e|e["kind"]=="recipientPartitionDecision"&&e["splitSelected"]==false));
         let addresses=out["candidates"].as_array().unwrap().iter().filter(|c|c["kind"]=="address").collect::<Vec<_>>();
         assert_eq!(addresses.len(),2);
         assert!(addresses.iter().all(|c|c["recipientId"].is_null()&&out["unassigned"].as_array().unwrap().contains(&c["id"])));
