@@ -3924,6 +3924,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             });
             // An absent TypeScript optional property is not JSON null.
             if !reason.is_null() {item["recognitionReason"]=reason;}
+            if let Some(warning)=hit.decision.get("aliasRegistrationWarning"){
+                item["aliasRegistrationWarning"]=warning.clone();
+            }
             if hit.decision["colorConflict"]==true{
                 item["colorConflict"]=json!(true);
                 if chosen.is_none(){
