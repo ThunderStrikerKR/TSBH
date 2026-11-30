@@ -30,6 +30,9 @@ function Run-TestProcess($exe, $arguments, $label) {
 # Applied only to the disposable candidate checkout for a same-binary A/B
 # experiment. Never edit the repository or alter production authorization.
 function Replace-Exact($text, $old, $new, $label) {
+    # PowerShell here-string line endings follow the Windows checkout.
+    $old = $old.Replace("`r`n","`n")
+    $new = $new.Replace("`r`n","`n")
     $count = [regex]::Matches($text, [regex]::Escape($old)).Count
     if ($count -ne 1) { throw "Expected exactly one source anchor: $label ($count)" }
     return $text.Replace($old, $new)
