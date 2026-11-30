@@ -13,7 +13,7 @@
   "verification": {
     "static": "Original contract and integrated source diff reviewed; integrated CI passed on 04c9a8e. Further actual distribution/store acceptance remains open.",
     "unit": "Integrated security and existing regression gates passed on 04c9a8e; isolated Release acceptance 1 passed, 0 failed.",
-    "ci": "04c9a8e: 12/12 PASS (historical baseline); P01-P04 follow-up not yet verified.",
+    "ci": "04c9a8e: historical 12/12 PASS. d93aa38 Windows compile passed, P01 repair fixture failed; targeted test fixture correction pending CI.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
@@ -136,7 +136,7 @@
     },
     "performance_194": {
       "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
-      "status": "SOURCE_CHANGE_PENDING_CI",
+      "status": "P01_TEST_FIX_PENDING_CI",
       "scope": {
         "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
         "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
@@ -144,7 +144,15 @@
         "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
       },
       "verification": "New Windows ACL no-op and repair, preview audit lock, canonical path and invalid sidecar regressions required; actual latency/peak-memory comparison not yet obtained.",
-      "remaining": "PreviewStore complete schema initialization separation and empirical end-to-end performance measurements remain open; P05-P06 out of scope."
+      "remaining": "PreviewStore complete schema initialization separation and empirical end-to-end performance measurements remain open; P05-P06 out of scope.",
+      "first_ci": {
+        "commit": "d93aa38750b58c2bcf6f75d1c3d9ac95055a3b9e",
+        "run": 46475566800,
+        "job": 142048659283,
+        "compile": "PASS",
+        "measurement": "40 fresh permission checks, 0 writes, 1312 us total (32.8 us/check); no pre-change baseline",
+        "failure": "Windows repair fixture assert failed after requesting DACL unprotection; fixture did not independently establish changed persisted ACL. New fixture modifies concrete SYSTEM ACE mask on disposable file, verifies persisted change, and retains repair/no-op assertions. Production guard unchanged. Cause not conclusively proven until retest."
+      }
     }
   },
   "acceptance": {

@@ -229,18 +229,45 @@ mod tests{
         #[cfg(windows)]{
             use std::{os::windows::ffi::OsStrExt,ptr};
             use windows_sys::Win32::Security::{GetFileSecurityW,SetFileSecurityW,
-                DACL_SECURITY_INFORMATION,UNPROTECTED_DACL_SECURITY_INFORMATION};
-            // Remove protection from the existing DACL on a disposable file;
-            // retain its existing access grants (no unrelated principal).
+                GetSecurityDescriptorDacl,GetAce,ACL,ACCESS_ALLOWED_ACE,
+                DACL_SECURITY_INFORMATION,PROTECTED_DACL_SECURITY_INFORMATION};
+            // Changing inheritance protection alone may leave the effective
+            // descriptor unchanged on Windows. Change a concrete ACE mask
+            // on this disposable file and verify the persisted change first.
+            // The first ACE is SYSTEM; the current user's full ACE remains.
             let name:Vec<u16>=db.as_os_str().encode_wide().chain(Some(0)).collect();
             unsafe{
-                let mut bytes=0;
-                GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,ptr::null_mut(),0,&mut bytes);
-                assert!(bytes>0&&bytes<=65536);
-                let mut buffer=vec![0usize;(bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+                let read_descriptor=||{
+                    let mut bytes=0;
+                    GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,ptr::null_mut(),0,&mut bytes);
+                    assert!(bytes>0&&bytes<=65536);
+                    let mut buffer=vec![0usize;(bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+                    assert_ne!(GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,buffer.as_mut_ptr().cast(),bytes,&mut bytes),0);
+                    buffer
+                };
+                let first_ace=|sd:*mut std::ffi::c_void|{
+                    let mut acl:*mut ACL=ptr::null_mut();
+                    let mut present=0;
+                    let mut defaulted=0;
+                    assert_ne!(GetSecurityDescriptorDacl(sd,&mut present,&mut acl,&mut defaulted),0);
+                    assert_ne!(present,0);assert!(!acl.is_null());assert_eq!((*acl).AceCount,2);
+                    let mut ace:*mut std::ffi::c_void=ptr::null_mut();
+                    assert_ne!(GetAce(acl,0,&mut ace),0);
+                    assert!(!ace.is_null());
+                    let ace=ace.cast::<ACCESS_ALLOWED_ACE>();
+                    assert_eq!((*ace).Header.AceType,0);
+                    ace
+                };
+                let mut buffer=read_descriptor();
                 let sd=buffer.as_mut_ptr().cast();
-                assert_ne!(GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,sd,bytes,&mut bytes),0);
-                assert_ne!(SetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION|UNPROTECTED_DACL_SECURITY_INFORMATION,sd),0);
+                let ace=first_ace(sd);
+                let original=(*ace).Mask;
+                assert_ne!(original&1,0);
+                (*ace).Mask=original&!1;
+                assert_ne!(SetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION|PROTECTED_DACL_SECURITY_INFORMATION,sd),0);
+                let mut changed=read_descriptor();
+                assert_eq!((*first_ace(changed.as_mut_ptr().cast())).Mask,original&!1,
+                    "fixture must persist a genuinely changed ACE before testing repair");
             }
         }
         assert!(restrict(&db,false).unwrap());
