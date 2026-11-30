@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "P01/P04-B selective independent evidence reviewed; adopted source pending exact CI.",
-    "unit": "74140a2: all regression/security gates passed; isolated Release acceptance 1 passed, 0 failed (7.23s).",
-    "ci": "a115e3e: 13/13 PASS including same-binary isolated benchmark; new adoption source pending exact CI.",
+    "static": "Targeted P01-P04 adoption verified; actual distribution/store acceptance remains open.",
+    "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
+    "ci": "f360e2c: 13/13 PASS, including final six-case paired benchmark.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Verify adopted P01/P04-B source; P05-P06 optimization necessity audit; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "P05-P06 optimization necessity audit; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -136,15 +136,15 @@
     },
     "performance_194": {
       "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
-      "status": "SELECTIVE_PRODUCTION_CHANGES_PENDING_CI",
+      "status": "P01_P04_TARGETED_OPTIMIZATION_VERIFIED_CLOSED",
       "scope": {
         "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
         "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
         "P03": "Factory reply uses one guarded authorization/open and returned canonical path; denial terminology preserved.",
         "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
       },
-      "verification": "74140a2: all 13 CI passed; paired benchmark 84 samples, six semantic parity checks; no production changes since ead5b1e.",
-      "remaining": "Verify adopted source exact CI and full paired benchmark; P05/P06 necessity audit; full EXE performance not measured.",
+      "verification": "f360e2c: all 13 CI passed, 84 paired samples, 6/6 semantic parity, exact Release startup and isolated write acceptance, legacy source and stale revision regression passed.",
+      "remaining": "P05/P06 necessity audit separate; no further P01-P04 changes justified by current evidence; full EXE end-to-end performance not measured.",
       "first_ci": {
         "commit": "d93aa38750b58c2bcf6f75d1c3d9ac95055a3b9e",
         "run": 46475566800,
@@ -367,7 +367,7 @@
         }
       },
       "selective_review": {
-        "status": "ISOLATED_EXPERIMENT_PASS_PRODUCTION_ADOPTION_PENDING_CI",
+        "status": "PRODUCTION_ADOPTION_VERIFIED",
         "base": "85ab88d0181979e3aedd1148d3ab3cec0fe95d79",
         "findings": {
           "P01": "Every load/save performs private directory, existing signature/sidecar validation, ACL protection, RW/CREATE open, WAL, idempotent table/index DDL, schema migration, bounded 100-row OCR legacy backfill and final protection; then closes the initialized connection and immediately opens another connection. Reuse only that operation's initialized handle; no global cache or skipped migration. Existing ACL no-op and writer reservation removal retained for separately verified safety/concurrency effects, not claimed speed improvements.",
@@ -465,6 +465,167 @@
           "limitations": "Synthetic empty working-source fixture, Windows hosted, CPU accounting granularity; not whole application or store workload."
         },
         "adoption": "PreviewStore initialize_open retains handle, explicitly drops working_source schema statement before returning; existing validation, legacy OCR backfill, DDL, CAS and existing audit rules unchanged. Targeted legacy source/stale revision regression; restore full six-case paired benchmark for final verification; isolated script archived in tested commit a115e3e."
+      },
+      "final_adoption": {
+        "commit": "f360e2cc4e8a3be4bfa0c46ffb268331b06b34cf",
+        "run": 46495447386,
+        "job": 142118994868,
+        "baseline": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+        "regression": "13/13 PASS",
+        "samples": 84,
+        "operations": 30688,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 158771100,
+            "candidate_wall_ns": 143273500,
+            "paired_wall_change_percent": -6.872814012564277,
+            "baseline_cpu_100ns": 1562500,
+            "candidate_cpu_100ns": 1406250,
+            "baseline_peak_ws_bytes": 19431424,
+            "candidate_peak_ws_bytes": 19423232,
+            "baseline_peak_commit_bytes": 10948608,
+            "candidate_peak_commit_bytes": 11096064,
+            "paired_wall_percent_by_round": [
+              -4.500189266182575,
+              -9.665323179321161,
+              3.0293011952924553,
+              -6.872814012564277,
+              -5.032767803042382,
+              -31.207245653803295,
+              -14.939894789138508
+            ]
+          },
+          {
+            "case": "P01_preview",
+            "iterations": 80,
+            "parity": true,
+            "baseline_wall_ns": 665920800,
+            "candidate_wall_ns": 536438100,
+            "paired_wall_change_percent": -19.051866686849632,
+            "baseline_cpu_100ns": 6093750,
+            "candidate_cpu_100ns": 4687500,
+            "baseline_peak_ws_bytes": 19554304,
+            "candidate_peak_ws_bytes": 19546112,
+            "baseline_peak_commit_bytes": 11116544,
+            "candidate_peak_commit_bytes": 11083776,
+            "paired_wall_percent_by_round": [
+              -17.764975305291642,
+              -20.937152448106534,
+              -21.85821653926492,
+              -18.376857327157037,
+              -19.81774709545039,
+              -18.741268470874672,
+              -19.05186668684964
+            ]
+          },
+          {
+            "case": "P02_path",
+            "iterations": 1000,
+            "parity": true,
+            "baseline_wall_ns": 407286100,
+            "candidate_wall_ns": 238430700,
+            "paired_wall_change_percent": -41.47168292755388,
+            "baseline_cpu_100ns": 4062500,
+            "candidate_cpu_100ns": 2343750,
+            "baseline_peak_ws_bytes": 19480576,
+            "candidate_peak_ws_bytes": 19386368,
+            "baseline_peak_commit_bytes": 10981376,
+            "candidate_peak_commit_bytes": 11059200,
+            "paired_wall_percent_by_round": [
+              -43.51454201448972,
+              -40.721016284637976,
+              -40.37803404879371,
+              -42.32334704097943,
+              -41.96526932290659,
+              -41.47168292755388,
+              -39.72130654429442
+            ]
+          },
+          {
+            "case": "P03_reply_open",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 551680600,
+            "candidate_wall_ns": 199250200,
+            "paired_wall_change_percent": -63.94774713606986,
+            "baseline_cpu_100ns": 5625000,
+            "candidate_cpu_100ns": 2031250,
+            "baseline_peak_ws_bytes": 19451904,
+            "candidate_peak_ws_bytes": 19562496,
+            "baseline_peak_commit_bytes": 11067392,
+            "candidate_peak_commit_bytes": 10940416,
+            "paired_wall_percent_by_round": [
+              -64.52255814959098,
+              -63.85530453938825,
+              -64.03919954391893,
+              -63.344417390648374,
+              -63.94774713606986,
+              -64.10585288901426,
+              -63.6889533545316
+            ]
+          },
+          {
+            "case": "P04_read",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 157611600,
+            "candidate_wall_ns": 148892300,
+            "paired_wall_change_percent": -5.994419192495984,
+            "baseline_cpu_100ns": 1562500,
+            "candidate_cpu_100ns": 1562500,
+            "baseline_peak_ws_bytes": 19390464,
+            "candidate_peak_ws_bytes": 19619840,
+            "baseline_peak_commit_bytes": 10928128,
+            "candidate_peak_commit_bytes": 11202560,
+            "paired_wall_percent_by_round": [
+              -8.788825716387805,
+              -4.031270151387956,
+              -7.153792902289746,
+              -9.400114101269452,
+              -2.17595493552607,
+              -5.994419192495981,
+              -3.2132217966551746
+            ]
+          },
+          {
+            "case": "P04_shipping",
+            "iterations": 12,
+            "parity": true,
+            "baseline_wall_ns": 286230800,
+            "candidate_wall_ns": 283831800,
+            "paired_wall_change_percent": -0.38039232675169826,
+            "baseline_cpu_100ns": 2656250,
+            "candidate_cpu_100ns": 2812500,
+            "baseline_peak_ws_bytes": 19554304,
+            "candidate_peak_ws_bytes": 19456000,
+            "baseline_peak_commit_bytes": 11112448,
+            "candidate_peak_commit_bytes": 11091968,
+            "paired_wall_percent_by_round": [
+              7.679048175613334,
+              2.0494292163727,
+              -2.4904018526790472,
+              -1.0412153494575693,
+              -2.657437974754151,
+              -0.38039232675169954,
+              -0.3293538603299395
+            ]
+          }
+        ],
+        "release": {
+          "run": 46495447269,
+          "job": 142118994590,
+          "result": "7/7 ENV14 markers, 1 passed, 0 failed, 7.04s"
+        },
+        "preview_regression": {
+          "run": 46495447017,
+          "job": 142118994994,
+          "result": "4 preview_data_root_tests passed, including initialized_handle_preserves_legacy_source_and_rejects_stale_revision, audit writer reservation avoidance, non-preview DB preservation and invalid root rejection."
+        },
+        "decision": "Close targeted P01-P04 optimization. Keep P01 ACL no-op and writer reservation avoidance, adopted same-operation connection reuse, P02 canonical path reuse, P03 guarded connection and P04 read snapshot validation. P04 shipping original version query restored; isolated experiment did not demonstrate material benefit. No additional code changes justified.",
+        "limitations": "Synthetic hosted Windows microbenchmarks, not whole application or employee data; no significant memory change demonstrated; CPU tick granularity and run variation limit small effects. Semantic assertions/digests and existing regression suite are not universal return-value equivalence proof. Full initializer migration/backfill and fresh security checks remain intact; no caching or skipping protection."
       }
     }
   },
@@ -477,13 +638,13 @@
         "id": "LAUNCH",
         "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
         "status": "HOSTED_RELEASE_CI_PASS",
-        "evidence": "74140a2; run 46483704505 exact EXE launch against isolated standard DB; all 13 CI pass. Distribution and store launch separate."
+        "evidence": "f360e2c; run 46495447269 exact EXE launch against isolated standard DB; all 13 CI pass. Distribution and store launch separate."
       },
       {
         "id": "WRITES",
         "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
         "status": "ISOLATED_RELEASE_CI_PASS",
-        "evidence": "74140a2; run 46483704505 all seven ENV14 markers, 1 passed 0 failed, 7.23s; separate Release fixture persisted group/product/client/settings, denied all five alternate writes with both DBs unchanged. Not actual EXE GUI interaction or Excel end-to-end."
+        "evidence": "f360e2c; run 46495447269 all seven ENV14 markers, 1 passed 0 failed, 7.04s; separate Release fixture persisted group/product/client/settings, denied all five alternate writes with both DBs unchanged. Not actual EXE GUI interaction or Excel end-to-end."
       },
       {
         "id": "EXCEL",
@@ -509,6 +670,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "Isolated comparison a115e3e 13/13 PASS; new adoption pending exact CI; 192 may advance independently; overall acceptance OPEN."
+    "integration_risk": "C01-C08 integrated source and targeted P01-P04 optimization verified at f360e2c; 192 branch may advance independently; overall acceptance OPEN."
   }
 }
