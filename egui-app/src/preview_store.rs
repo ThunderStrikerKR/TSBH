@@ -791,6 +791,32 @@ impl PreviewStore {
             params![format!("image-return:{id}"),key],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
+    pub(crate) fn folder_image_returned(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+            params![format!("image-returned:{id}"),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn release_returned_image(conn:&mut Connection,key:&str,id:&str)->Result<(),String>{
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e|e.to_string())?;
+        if Self::read_source(&tx)?.drafts.iter().any(|row|row.id==id){
+            return Err("발주서가 아직 접수 목록에 있습니다.".into())
+        }
+        if Self::folder_image_returned(&tx,key,id)?{return Ok(())}
+        if !Self::pending_image_return(&tx,key,id)? || !Self::owns_folder_image(&tx,key,id)?{
+            return Err("이미지 반환 소유권을 확인하지 못했습니다.".into())
+        }
+        let changed=tx.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+            params![format!("image-returned:{id}"),key]).map_err(|e|e.to_string())?;
+        if changed!=1{return Err("기존 이미지 반환 기록 충돌".into())}
+        tx.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
+            params![key,id]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
+            params![format!("image-return:{id}"),key]).map_err(|e|e.to_string())?;
+        Self::complete_image_stage(&tx,id,key)?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+
     pub(crate) fn complete_image_stage(conn:&Connection,id:&str,key:&str)->Result<(),String>{
         conn.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
             params![format!("image-stage:{id}"),key]).map_err(|e|e.to_string())?;
@@ -1839,6 +1865,16 @@ mod preview_security_tests{
         let conn=store.open_connection().unwrap();
         assert_eq!(conn.query_row("SELECT value FROM preview_meta WHERE key='image-return:order'",[],|r|r.get::<_,String>(0)).unwrap(),key);
         assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(conn);
+        let mut conn=store.open_connection().unwrap();
+        assert!(PreviewStore::release_returned_image(&mut conn,&key,"other").is_err());
+        PreviewStore::release_returned_image(&mut conn,&key,"order").unwrap();
+        assert!(PreviewStore::folder_image_returned(&conn,&key,"order").unwrap());
+        assert!(!PreviewStore::pending_image_return(&conn,&key,"order").unwrap());
+        assert!(!PreviewStore::owns_folder_image(&conn,&key,"order").unwrap());
+        conn.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES(?1,'later')",[&key]).unwrap();
+        PreviewStore::release_returned_image(&mut conn,&key,"order").unwrap();
+        assert!(PreviewStore::owns_folder_image(&conn,&key,"later").unwrap());
     }
     #[test]
     fn learning_recovery_is_atomic_idempotent_and_preserves_current_source(){

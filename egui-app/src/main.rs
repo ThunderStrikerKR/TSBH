@@ -9673,8 +9673,20 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 format!("발주서 삭제 저장 실패: {error}"));
             return;
         }
+        let image_key=self.drafts.iter().find(|row|row.id==id).and_then(|row|row.folder_image_key.clone());
         let was_active=self.active_id.as_deref()==Some(id);
         self.drafts.retain(|row|row.id!=id);
+        if let Some(key)=image_key{
+            let order_id=id.to_owned();
+            let context=ctx.clone();
+            std::thread::spawn(move||{
+                if let Err(error)=folder_image_inbox::return_deleted(&order_id,&key){
+                    floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                        format!("발주서 삭제 완료 · 이미지 반환 실패: {error}"));
+                }
+                context.request_repaint();
+            });
+        }
         self.pending_display=None;
         self.pending_review_panel.clear();
         if was_active{
