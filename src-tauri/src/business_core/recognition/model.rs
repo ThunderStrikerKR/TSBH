@@ -2,7 +2,7 @@ use super::weights::{Profile,BASELINE};
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Decision {
@@ -664,7 +664,7 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
 // selected. The evaluator cannot create a new catalog hypothesis.
 // Preserve main's selection policy until independently calibrated.
 pub(super) struct ProductHypotheses<'a>{
-    verified:HashSet<String>,
+    verified:Arc<HashSet<String>>,
     names:Vec<Entry<'a>>,
     aliases:Vec<AliasEntry<'a>>,
     lead_spans:HashMap<&'a str,(usize,usize)>,
@@ -693,8 +693,7 @@ pub(super) fn isolated_model_prefix(text:&str,quantity_start:usize,pool:&Product
 }
 pub(super) struct Catalog<'a>{
     ps:Vec<&'a Value>,
-    verified:HashSet<String>,
-    names:Vec<Vec<String>>,
+    verified:Arc<HashSet<String>>,
     terms:Vec<Vec<(String,u8,bool)>>,
     model_index:HashMap<String,Vec<&'a Value>>,
     by_id:HashMap<&'a str,&'a Value>,
@@ -702,28 +701,36 @@ pub(super) struct Catalog<'a>{
 impl<'a> Catalog<'a>{
     pub(super) fn new(state:&'a Value)->Self{
         let ps=products(state);
-        let verified=verified_bases(&ps);
-        let names=ps.iter().map(|p|model_names(p)).collect::<Vec<_>>();
-        let terms=ps.iter().map(|p|terms(p)).collect();
+        let verified=Arc::new(verified_bases(&ps));
+        let terms=ps.iter().map(|p|terms(p)).collect::<Vec<_>>();
         let mut model_index=HashMap::<String,Vec<&Value>>::new();
         let mut by_id=HashMap::new();
-        for (&p,names) in ps.iter().zip(&names){
+        for (&p,terms) in ps.iter().zip(&terms){
             by_id.entry(str_field(p,"id")).or_insert(p);
             let mut seen=HashSet::new();
-            for name in names{
+            for name in registered_terms(terms){
                 let key=model_key(name);
                 if seen.insert(key.clone()){model_index.entry(key).or_default().push(p);}
             }
         }
-        Self{ps,verified,names,terms,model_index,by_id}
+        Self{ps,verified,terms,model_index,by_id}
     }
+    fn models(&self)->impl Iterator<Item=&str>{
+        self.terms.iter().flat_map(|terms|registered_terms(terms))
+    }
+}
+// Registered terms already include the original model spelling followed by
+// its shorter BD-stripped spelling, if any. The stable priority/length sort
+// in terms() preserves that order. Do not keep a second owned model list.
+fn registered_terms(terms:&[(String,u8,bool)])->impl Iterator<Item=&str>{
+    terms.iter().filter(|(_,_,model)|*model).map(|(name,_,_)|name.as_str())
 }
 pub(super) fn collect<'a>(text:&str,state:&'a Value,client_id:&str)->ProductHypotheses<'a>{
     collect_prepared(text,state,client_id,&Catalog::new(state))
 }
 pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,catalog:&Catalog<'a>)->ProductHypotheses<'a>{
     let ps=&catalog.ps;
-    let verified=catalog.verified.clone();
+    let verified=Arc::clone(&catalog.verified);
     let mut cache=TermMatches::new();
     let holes_missing=no_holes(text);
     let names=ps.iter().zip(&catalog.terms).flat_map(|(&p,terms)|
@@ -732,7 +739,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let lead_spans=ps.iter().filter_map(|p|
         all_terms(text,lead(p),true,&mut cache).first().copied()
             .map(|span|(str_field(p,"id"),span))).collect();
-    let color_hints=code_color_hints(text,catalog.names.iter().flatten().map(String::as_str),&mut cache);
+    let color_hints=code_color_hints(text,catalog.models(),&mut cache);
     let color_codes=color_hints.iter().flat_map(|h|
         catalog.model_index.get(&model_key(&h.base)).into_iter().flatten().copied()
         .map(move |p|Entry{p,priority:2,span:h.span})).collect();
@@ -751,7 +758,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
         }
         lexical.extend(spans.iter().map(|&span|("color_word",span)));
     }
-    let model_spans=catalog.names.iter().flatten().flat_map(|name|
+    let model_spans=catalog.models().flat_map(|name|
         all_terms(text,name,true,&mut cache).to_vec()).collect::<Vec<_>>();
     let registered_model=!model_spans.is_empty();
     let proof=qualifiers_with_model_boundaries(text,&model_spans);
@@ -1228,6 +1235,32 @@ mod option_boundary_tests {
         assert!(d.product_id.is_none());
         assert_eq!(d.candidates.len(),1);
         assert_eq!(decide("GT-1",&state,"").product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn prepared_catalog_shares_model_terms_in_original_order_and_verified_set(){
+        let state=json!({"products":[
+            {"id":"a","name":"BD GT-1 / 기타 거치대"},
+            {"id":"b","name":"GT-1 / 화이트"},
+            {"id":"c","name":"bd-709 / 타공 상판","category":"보면대"},
+            {"id":"d","name":"BD 709-1 / 무타공 상판","category":"보면대"},
+            {"id":"e","name":"한글 모델"},
+            {"id":"f","name":""},
+            {"id":"g","name":"BD","active":false},
+            {"id":"h","name":"BD-BD GT-1"}
+        ],"aliases":[]});
+        let catalog=Catalog::new(&state);
+        let expected=catalog.ps.iter().flat_map(|p|model_names(p)).collect::<Vec<_>>();
+        assert_eq!(catalog.models().collect::<Vec<_>>(),
+            expected.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(catalog.verified.contains("709"));
+        let a=collect_prepared("709 2개",&state,"",&catalog);
+        let b=collect_prepared("709 민판 1개",&state,"",&catalog);
+        assert!(Arc::ptr_eq(&catalog.verified,&a.verified));
+        assert!(Arc::ptr_eq(&a.verified,&b.verified));
+        drop(catalog);
+        assert!(a.verified.contains("709"));
+        assert_eq!(decision_json(&evaluate("709 민판 1개",&b)),
+            decision_json(&decide("709 민판 1개",&state,"")));
     }
     #[test]
     fn prepared_catalog_indexes_preserve_scan_order_and_identity(){
