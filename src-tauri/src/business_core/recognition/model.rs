@@ -362,14 +362,30 @@ fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->Has
     }
     found
 }
-fn qualifies(p: &Value, proof: &HashSet<String>, verified: &HashSet<String>) -> bool {
-    let mut named = qualifiers(str_field(p, "name"));
-    match top(p, verified) {
-        Some("PERFORATED") => { named.insert("타공상판".into()); },
-        Some("UNPERFORATED") => { named.insert("비타공상판".into()); },
-        _ => {}
+fn product_qualifiers(p:&Value,verified:&HashSet<String>)->HashSet<String>{
+    let mut named=qualifiers(str_field(p,"name"));
+    match top(p,verified){
+        Some("PERFORATED")=>{named.insert("타공상판".into());},
+        Some("UNPERFORATED")=>{named.insert("비타공상판".into());},
+        _=>{}
     }
-    proof.is_subset(&named)
+    named
+}
+fn configuration_compatible(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>,
+    color:Option<&str>)->bool{
+    // The same registered sale unit must support both configuration
+    // and explicit color. Never combine the options of different variants.
+    if proof.is_empty(){return color_compatible(p,color);}
+    let named=product_qualifiers(p,verified);
+    if proof.is_subset(&named){return color_compatible(p,color);}
+    variants(p).iter().any(|v|{
+        if color.is_some_and(|c|norm_color(str_field(v,"color"))!=c){return false;}
+        let option=qualifiers(str_field(v,"option"));
+        proof.iter().all(|q|named.contains(q)||option.contains(q))
+    })
+}
+fn qualifies(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>)->bool{
+    configuration_compatible(p,proof,verified,None)
 }
 fn option_score(text: &str, p: &Value) -> usize {
     str_field(p, "name").split('/').skip(1)
@@ -439,11 +455,11 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     let eligible=entries.into_iter().filter(|e|(e.priority>=2)==literal
         &&(!compatible||qualifies(e.p,proof,verified))).collect::<Vec<_>>();
     let matching_spans=if color.is_some(){
-        eligible.iter().filter(|e|color_compatible(e.p,color)).map(|e|e.span)
+        eligible.iter().filter(|e|configuration_compatible(e.p,proof,verified,color)).map(|e|e.span)
             .collect::<HashSet<_>>()
     }else{HashSet::new()};
     let ranked=eligible.into_iter().filter(|e|
-        !matching_spans.contains(&e.span)||color_compatible(e.p,color))
+        !matching_spans.contains(&e.span)||configuration_compatible(e.p,proof,verified,color))
         .map(|entry|{
             let rank=candidate_rank(text,&entry);
             let score=profile.sku(rank.1,rank.2,full_length,
@@ -749,7 +765,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             &&seen.insert(str_field(a.product,"id")))
             .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
-    let color_matched=entries.iter().filter(|e|color_compatible(e.p,explicit.as_deref()))
+    let color_matched=entries.iter().filter(|e|configuration_compatible(e.p,proof,verified,explicit.as_deref()))
         .cloned().collect::<Vec<_>>();
     // Color/alias evidence can refine competing identities at one
     // occurrence, but cannot erase an independently written literal
@@ -769,12 +785,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             // A scoped alias can distinguish already color-compatible
             // competing sale units. It cannot substitute an incompatible
             // identity when the requested color is explicit.
-            alias_selected.filter(|e|color_compatible(e.p,explicit.as_deref()))
+            alias_selected.filter(|e|configuration_compatible(e.p,proof,verified,explicit.as_deref()))
         }else{None};
     let exact: Vec<_> = if independent_models {code_entries.clone()}
         else if let Some(ref color) = explicit {
-        code_entries.iter().filter(|e| variants(e.p).iter()
-            .any(|v| norm_color(str_field(v, "color")) == *color))
+        code_entries.iter().filter(|e|configuration_compatible(e.p,proof,verified,Some(color)))
             .cloned().collect()
     } else if let Some(ref pick) = chosen {
         code_entries.iter().filter(|e| str_field(e.p,"id") == str_field(pick.p,"id"))
@@ -1027,6 +1042,22 @@ mod option_boundary_tests {
         let d=decide("GT-1 GT-2 화이트",&state,"");
         assert!(d.product_id.is_none());
         assert_eq!(d.candidates.len(),2);
+    }
+    #[test]
+    fn color_and_configuration_must_belong_to_same_registered_sale_unit(){
+        let p=json!({"name":"GT-1","variants":[
+            {"id":"b","color":"Black","option":"가방 포함"},
+            {"id":"w","color":"White","option":"가방 미포함"}
+        ]});
+        let proof=qualifiers("가방 포함");
+        let verified=HashSet::new();
+        assert!(configuration_compatible(&p,&proof,&verified,Some("Black")));
+        assert!(!configuration_compatible(&p,&proof,&verified,Some("White")));
+        assert!(qualifies(&p,&proof,&verified));
+        let state=json!({"products":[p],"aliases":[]});
+        let d=decide("GT-1 가방 포함 화이트",&state,"");
+        assert!(d.product_id.is_none());
+        assert!(d.variant_id.is_none());
     }
     #[test]
     fn product_rank_preserves_ties_and_explicit_constraints(){
