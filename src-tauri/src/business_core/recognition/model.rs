@@ -417,20 +417,21 @@ fn terms(p: &Value) -> Vec<(String, u8, bool)> {
 }
 #[derive(Clone)]
 struct Entry<'a> { p: &'a Value, priority: u8, span: (usize, usize) }
-fn evidence<'a>(text:&str,p:&'a Value,verified:&HashSet<String>,cache:&mut TermMatches)->Vec<Entry<'a>>{
+fn evidence<'a>(text:&str,p:&'a Value,terms:&[(String,u8,bool)],verified:&HashSet<String>,
+    holes_missing:bool,cache:&mut TermMatches)->Vec<Entry<'a>>{
     let mut entries=Vec::new();
     let mut seen=HashSet::new();
-    for (term,priority,model) in terms(p){
-        for &span in all_terms(text,&term,model,cache){
-            if seen.insert((priority,span)){entries.push(Entry{p,priority,span});}
+    for (term,priority,model) in terms{
+        for &span in all_terms(text,term,*model,cache){
+            if seen.insert((*priority,span)){entries.push(Entry{p,priority:*priority,span});}
         }
     }
     // The existing score-stand family fallback stays below registered
     // literal terms. Preserve its occurrences even if a literal exists.
     if let Some((base,_,_))=score_model(p){
-        if (verified.contains(&base)&&((no_holes(text)&&top(p,verified)==Some("UNPERFORATED"))
-            ||(!no_holes(text)&&top(p,verified)==Some("PERFORATED"))))
-            ||(no_holes(text)&&top(p,verified)==Some("UNPERFORATED")){
+        if (verified.contains(&base)&&((holes_missing&&top(p,verified)==Some("UNPERFORATED"))
+            ||(!holes_missing&&top(p,verified)==Some("PERFORATED"))))
+            ||(holes_missing&&top(p,verified)==Some("UNPERFORATED")){
             for &span in all_terms(text,&base,true,cache){
                 if seen.insert((2,span)){entries.push(Entry{p,priority:2,span});}
             }
@@ -564,7 +565,7 @@ struct AliasEntry<'a>{
     product:&'a Value,
     spans:Vec<(usize,usize)>,
 }
-fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,ps:&[&'a Value],
+fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,by_id:&HashMap<&str,&'a Value>,
     cache:&mut TermMatches)->Vec<AliasEntry<'a>>{
     let mut aliases=Vec::new();
     for a in state.get("aliases").and_then(Value::as_array).into_iter().flatten(){
@@ -572,7 +573,7 @@ fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,ps:&[&'a Value],
         if !(scope.is_none()||scope==Some(client_id))||generic(str_field(a,"text")){continue;}
         let spans=all_terms(text,str_field(a,"text"),true,cache);
         if spans.is_empty(){continue;}
-        if let Some(p)=ps.iter().find(|p|str_field(p,"id")==str_field(a,"productId")){
+        if let Some(p)=by_id.get(str_field(a,"productId")){
             aliases.push(AliasEntry{alias:a,product:*p,spans:spans.to_vec()});
         }
     }
@@ -638,12 +639,31 @@ pub(super) fn isolated_model_prefix(text:&str,quantity_start:usize,pool:&Product
         .any(|(_,end)|text.get(end..quantity_start).is_some_and(|tail|
             tail.chars().all(|c|c.is_whitespace()||c=='/')))
 }
-pub(super) struct Catalog<'a>{ps:Vec<&'a Value>,verified:HashSet<String>}
+pub(super) struct Catalog<'a>{
+    ps:Vec<&'a Value>,
+    verified:HashSet<String>,
+    names:Vec<Vec<String>>,
+    terms:Vec<Vec<(String,u8,bool)>>,
+    model_index:HashMap<String,Vec<&'a Value>>,
+    by_id:HashMap<&'a str,&'a Value>,
+}
 impl<'a> Catalog<'a>{
     pub(super) fn new(state:&'a Value)->Self{
         let ps=products(state);
         let verified=verified_bases(&ps);
-        Self{ps,verified}
+        let names=ps.iter().map(|p|model_names(p)).collect::<Vec<_>>();
+        let terms=ps.iter().map(|p|terms(p)).collect();
+        let mut model_index=HashMap::<String,Vec<&Value>>::new();
+        let mut by_id=HashMap::new();
+        for (&p,names) in ps.iter().zip(&names){
+            by_id.entry(str_field(p,"id")).or_insert(p);
+            let mut seen=HashSet::new();
+            for name in names{
+                let key=model_key(name);
+                if seen.insert(key.clone()){model_index.entry(key).or_default().push(p);}
+            }
+        }
+        Self{ps,verified,names,terms,model_index,by_id}
     }
 }
 pub(super) fn collect<'a>(text:&str,state:&'a Value,client_id:&str)->ProductHypotheses<'a>{
@@ -653,18 +673,18 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let ps=&catalog.ps;
     let verified=catalog.verified.clone();
     let mut cache=TermMatches::new();
-    let names=ps.iter().flat_map(|p|evidence(text,p,&verified,&mut cache)).collect();
-    let aliases=alias_entries(text,state,client_id,&ps,&mut cache);
+    let holes_missing=no_holes(text);
+    let names=ps.iter().zip(&catalog.terms).flat_map(|(&p,terms)|
+        evidence(text,p,terms,&verified,holes_missing,&mut cache)).collect();
+    let aliases=alias_entries(text,state,client_id,&catalog.by_id,&mut cache);
     let lead_spans=ps.iter().filter_map(|p|
         all_terms(text,lead(p),true,&mut cache).first().copied()
             .map(|span|(str_field(p,"id"),span))).collect();
     let color_hints=code_color_hints(text,ps,&mut cache);
-    let color_codes=color_hints.iter().flat_map(|h|ps.iter().copied()
-        .filter(move |p|model_names(p).iter().any(|name|model_key(name)==model_key(&h.base)))
+    let color_codes=color_hints.iter().flat_map(|h|
+        catalog.model_index.get(&model_key(&h.base)).into_iter().flatten().copied()
         .map(move |p|Entry{p,priority:2,span:h.span})).collect();
     let (semantic,semantic_allowed)=conductor_semantic_entries(text,ps);
-    let registered_model=ps.iter().any(|p|model_names(p).iter()
-        .any(|name|!all_terms(text,name,true,&mut cache).is_empty()));
     let mut lexical=Vec::new();
     static OPTIONS:OnceLock<Regex>=OnceLock::new();
     let options=OPTIONS.get_or_init(||Regex::new(r"(?i)(?:가방|바퀴)\s*(?:미포함|포함|미장착|장착)|민판|무타공\s*상판|무타공|비타공\s*상판|타공\s*상판|\d+(?:\.\d+)?\s*cm|[ab]\s*타입|타입\s*[:：]?\s*[ab]").expect("option spans"));
@@ -679,8 +699,9 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
         }
         lexical.extend(spans.iter().map(|&span|("color_word",span)));
     }
-    let model_spans=ps.iter().flat_map(|p|model_names(p)).flat_map(|name|
-        all_terms(text,&name,true,&mut cache).to_vec()).collect::<Vec<_>>();
+    let model_spans=catalog.names.iter().flatten().flat_map(|name|
+        all_terms(text,name,true,&mut cache).to_vec()).collect::<Vec<_>>();
+    let registered_model=!model_spans.is_empty();
     let proof=qualifiers_with_model_boundaries(text,&model_spans);
     let branded=ps.iter().copied().filter(|p|
         brand_matches(text,&brand_words(state,p))).collect();
