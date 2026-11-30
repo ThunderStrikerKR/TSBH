@@ -9337,7 +9337,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     expected_revision,"advance_group",args
                 )?;
                 if let Some(key)=source.folder_image_key.as_deref(){
-                    if let Err(error)=folder_image_inbox::archive_confirmed(&saved,key,&target_id){
+                    if let Err(error)=folder_image_inbox::archive_confirmed(&saved,key,&target_id,&source.id){
                         // A file archive failure cannot turn the already
                         // committed operational order into a failed write.
                         saved["_folderArchiveError"]=serde_json::Value::String(error);

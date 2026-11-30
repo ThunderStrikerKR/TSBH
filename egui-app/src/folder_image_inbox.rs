@@ -199,42 +199,117 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Res
 // After the operating order has committed, use its authoritative client
 // and the shared archive root. Never overwrite an image, never remove
 // the inbox copy before a verified and flushed destination exists.
-pub(crate) fn archive_confirmed(state:&serde_json::Value,key:&str,client_id:&str)->Result<(),String>{
+pub(crate) fn archive_confirmed(state:&serde_json::Value,key:&str,client_id:&str,order_id:&str)->Result<(),String>{
+    use serde_json::json;
     let settings=&state["settings"];
     let inbox=settings["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty())
         .or_else(||settings["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
-        .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
-    let root=crate::excel_service::archive_root(state)?;
+        .unwrap_or("");
     let client=state["clients"].as_array().into_iter().flatten()
         .find(|v|v["id"].as_str()==Some(client_id))
-        .and_then(|v|v["name"].as_str()).filter(|v|!v.trim().is_empty())
-        .ok_or("확정 거래처명을 확인하지 못했습니다.")?;
-    archive_image_at(Path::new(inbox),&root,key,client,&chrono::Local::now().format("%Y-%m-%d").to_string())
+        .and_then(|v|v["name"].as_str()).unwrap_or("");
+    let now=chrono::Local::now();
+    let job=json!({
+        "id":format!("image-archive:{order_id}"),"at":now.to_rfc3339(),
+        "source":"발주 이미지","tone":"error","title":"발주 이미지 보관 미완료",
+        "detail":format!("{client}\n주문 확정 완료 · 이미지 보관 미완료"),
+        "archivePending":true,"orderId":order_id,"imageKey":key,
+        "inbox":inbox,"clientId":client_id,"client":client,"day":now.format("%Y-%m-%d").to_string()
+    });
+    let conn=crate::notification_center::open_notification_db(true)?;
+    bando_data_access::notification_store::begin_image_archive(&conn,&job)
+        .map_err(|e|format!("보관 재시도 기록 저장 실패. 수신 원본 유지: {e}"))?;
+    retry_archive(&conn,job["id"].as_str().unwrap_or(""),state)
 }
 
-fn archive_image_at(inbox:&Path,root:&Path,key:&str,client:&str,day:&str)->Result<(),String>{
+/// Only a persisted, confirmed order can be retried. The operation never
+/// mutates the order, and only changes the original notification record.
+pub(crate) fn retry_archive(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let mut job=store::image_archive_job(conn,id)?;
+    if job["archivePending"]!=true{return Ok(())}
+    let client=job["client"].as_str().unwrap_or("").to_owned();
+    let result=(||{
+        let order_id=job["orderId"].as_str().ok_or("발주 이미지 주문 ID 확인 실패")?;
+        let confirmed:bool=conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
+                SELECT 1 FROM order_index WHERE id=?1 UNION ALL
+                SELECT 1 FROM receipt_archive WHERE order_id=?1)",
+            [order_id],|r|r.get(0)).map_err(|_|"확정 주문 이력 확인 실패")?;
+        if !confirmed{return Err("확정 주문 이력을 찾지 못했습니다. 원본을 유지했습니다.".into())}
+        if client.trim().is_empty(){return Err("확정 거래처명을 확인하지 못했습니다.".into())}
+        let root=crate::excel_service::archive_root(state)?;
+        archive_job_at(&root,&mut job,|progress|store::update_image_archive(conn,progress))
+    })();
+    match result{
+        Ok(())=>{
+            job["archivePending"]=json!(false);
+            job["dismissed"]=json!(true);
+            store::update_image_archive(conn,&job)
+        }
+        Err(error)=>{
+            job["title"]=json!("발주 이미지 보관 실패");
+            job["detail"]=json!(format!("{client}\n주문 확정 완료 · 이미지 보관 실패\n{error}"));
+            store::update_image_archive(conn,&job)?;
+            Err(error)
+        }
+    }
+}
+
+fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&serde_json::Value)->Result<(),String>)->Result<(),String>{
     use std::io::Write;
-    let inbox=inbox.canonicalize().map_err(|_|"발주 이미지 수신 폴더 확인 실패")?;
+    use serde_json::json;
+    let key=job["imageKey"].as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))
+        .ok_or("발주 이미지 식별자 오류")?.to_owned();
+    let inbox_raw=job["inbox"].as_str().filter(|v|!v.trim().is_empty())
+        .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
+    let inbox=Path::new(inbox_raw).canonicalize().map_err(|_|"발주 이미지 수신 폴더 확인 실패")?;
     let root=root.canonicalize().map_err(|_|"공동 저장소 경로 확인 실패")?;
     let dir=root.join("발주 이미지");
     if dir.starts_with(&inbox){return Err("발주 이미지 보관 폴더는 수신 폴더 외부에 있어야 합니다.".into())}
-    let mut found=None;
-    for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
-        let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
-        if let Ok((actual,bytes))=read_image(&inbox,&path){
-            if fingerprint(&actual,&bytes)==key{found=Some((actual,bytes));break;}
-        }
-    }
-    let (source,bytes)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
     fs::create_dir_all(&dir).map_err(|_|"발주 이미지 보관 폴더 생성 실패")?;
     let meta=fs::symlink_metadata(&dir).map_err(|_|"보관 폴더 확인 실패")?;
     if !meta.file_type().is_dir()||dir.canonicalize().ok().as_ref()!=Some(&dir){
         return Err("공동 저장소의 보관 폴더 경로가 변경되었습니다.".into())
     }
-    let name:String=client.trim().chars().take(80).map(|c|
+    let name:String=job["client"].as_str().unwrap_or("").trim().chars().take(80).map(|c|
         if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
     let name=name.trim_matches(|c:char|c==' '||c=='.');
-    let name=if name.is_empty(){"거래처"}else{name};
+    let name=if name.is_empty(){"거래처"}else{name}.to_owned();
+    let day=job["day"].as_str().unwrap_or("").to_owned();
+    if chrono::NaiveDate::parse_from_str(&day,"%Y-%m-%d").is_err(){
+        return Err("이미지 보관 날짜 형식 오류".into())
+    }
+    let mut found=None;
+    if let Some(path)=job["sourcePath"].as_str(){
+        let source=PathBuf::from(path);
+        if source.parent()!=Some(inbox.as_path())||!supported(&source){
+            return Err("저장된 수신 원본 경로를 확인하지 못했습니다.".into())
+        }
+        match read_image(&inbox,&source){
+            Ok((actual,bytes)) if fingerprint(&actual,&bytes)==key=>found=Some((actual,bytes)),
+            _=>{
+                // Crash or status-write failure after removal: the saved
+                // destination proves completion using the original identity.
+                if matches!(fs::symlink_metadata(&source),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound){
+                    if let Some(dest)=job["destination"].as_str(){
+                        let dest=PathBuf::from(dest);
+                        if verified_archive(&dir,&dest,&source,&key){return Ok(())}
+                    }
+                }
+                return Err("수신 원본이 없거나 변경되었습니다. 기존 파일을 유지했습니다.".into())
+            }
+        }
+    }else{
+        for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
+            let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
+            if let Ok((actual,bytes))=read_image(&inbox,&path){
+                if fingerprint(&actual,&bytes)==key{found=Some((actual,bytes));break;}
+            }
+        }
+    }
+    let (source,bytes)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
     let ext=source.extension().and_then(|v|v.to_str()).ok_or("이미지 확장자 오류")?;
     #[cfg(windows)]
     let _source_handle={
@@ -244,6 +319,16 @@ fn archive_image_at(inbox:&Path,root:&Path,key:&str,client:&str,day:&str)->Resul
     };
     let (_,latest)=read_image(&inbox,&source)?;
     if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+    // Retry the exact destination already recorded by this job. Never
+    // equate a different order's image with this one based on bytes alone.
+    if let Some(dest)=job["destination"].as_str(){
+        let dest=PathBuf::from(dest);
+        if !verified_archive(&dir,&dest,&source,&key){
+            return Err("이전 보관 사본을 확인할 수 없습니다. 원본과 기존 보관 파일을 유지했습니다.".into())
+        }
+        fs::remove_file(&source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.")?;
+        return Ok(())
+    }
     for n in 1..=10000{
         let suffix=if n==1{String::new()}else{format!("-{n}")};
         let dest=dir.join(format!("{name}-{day}{suffix}.{ext}"));
@@ -254,9 +339,19 @@ fn archive_image_at(inbox:&Path,root:&Path,key:&str,client:&str,day:&str)->Resul
         };
         let wrote=file.write_all(&bytes).and_then(|_|file.sync_all());
         drop(file);
-        if wrote.is_err()||fs::read(&dest).ok().as_deref()!=Some(bytes.as_slice()){
+        if wrote.is_err()||!verified_archive(&dir,&dest,&source,&key){
             let _=fs::remove_file(&dest);
             return Err("이미지 보관 파일 검증 실패. 원본을 유지했습니다.".into())
+        }
+        // Persist verified destination BEFORE removing the source. If this
+        // write fails, remove only the new copy, leaving the original intact.
+        job["sourcePath"]=json!(source.to_string_lossy());
+        job["destination"]=json!(dest.to_string_lossy());
+        if let Err(error)=persist(job){
+            job["sourcePath"]=serde_json::Value::Null;
+            job["destination"]=serde_json::Value::Null;
+            let _=fs::remove_file(&dest);
+            return Err(format!("이미지 보관 위치 기록 실패: {error}"))
         }
         let (_,latest)=read_image(&inbox,&source)?;
         if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
@@ -264,6 +359,11 @@ fn archive_image_at(inbox:&Path,root:&Path,key:&str,client:&str,day:&str)->Resul
         return Ok(())
     }
     Err("동일 이름의 이미지 보관 파일이 너무 많습니다.".into())
+}
+
+fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
+    if dest.parent()!=Some(dir)||!supported(dest){return false}
+    read_image(dir,dest).is_ok_and(|(_,bytes)|fingerprint(source,&bytes)==key)
 }
 
 #[cfg(test)]
@@ -338,6 +438,7 @@ mod folder_image_inbox_tests{
     }
     #[test]
     fn confirmed_archive_renames_without_overwriting_and_preserves_failed_source(){
+        use serde_json::json;
         let dir=std::env::temp_dir().join(format!("bando-image-archive-{}",uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let inbox=dir.join("inbox");
@@ -348,14 +449,25 @@ mod folder_image_inbox_tests{
         let source=inbox.join("one.png");
         fs::write(&source,b"original").unwrap();
         let key=fingerprint(&source,b"original");
-        assert!(archive_image_at(&inbox,&shared.join("missing"),&key,"거래처","2026-11-30").is_err());
+        let mut job=json!({"inbox":inbox,"imageKey":key,"client":"거래처","day":"2026-11-30"});
+        assert!(archive_job_at(&shared.join("missing"),&mut job,|_|Ok(())).is_err());
         assert!(source.exists());
-        archive_image_at(&inbox,&shared,&key,"거래처","2026-11-30").unwrap();
+        assert!(archive_job_at(&shared,&mut job,|_|Err("synthetic write failure".into())).is_err());
+        assert!(source.exists());
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
         assert!(!source.exists());
         let target=shared.join("발주 이미지");
         assert_eq!(fs::read(target.join("거래처-2026-11-30.png")).unwrap(),b"original");
+        // Repeating the same completed move, or retrying an interrupted
+        // deletion, must not create another archive copy.
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
+        fs::write(&source,b"original").unwrap();
+        archive_job_at(&shared,&mut job,|_|Ok(())).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read_dir(&target).unwrap().count(),1);
         fs::write(&source,b"second").unwrap();
-        archive_image_at(&inbox,&shared,&fingerprint(&source,b"second"),"거래처","2026-11-30").unwrap();
+        let mut next=json!({"inbox":inbox,"imageKey":fingerprint(&source,b"second"),"client":"거래처","day":"2026-11-30"});
+        archive_job_at(&shared,&mut next,|_|Ok(())).unwrap();
         assert_eq!(fs::read(target.join("거래처-2026-11-30-2.png")).unwrap(),b"second");
         fs::remove_dir_all(dir).unwrap();
     }
