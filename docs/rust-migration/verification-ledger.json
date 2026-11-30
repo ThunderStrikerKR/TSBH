@@ -3743,5 +3743,46 @@
       "WINDOWS": "NOT_EXECUTED: live device/desktop not available"
     },
     "verdict": "CODE_COMMITTED__REGRESSION_VERIFICATION_OPEN"
+  },
+  "orderImageLifecycleAudit20261201": {
+    "task": "IMG-08 / 설계수집 197차 발주 이미지 생명주기 종합 감사",
+    "reviewedHead": "0a066a5590c62e872259e67e120d3687b2a7d10d",
+    "scope": [
+      "egui-app/src/main.rs",
+      "egui-app/src/folder_image_inbox.rs",
+      "egui-app/src/source_autosave.rs",
+      "egui-app/src/preview_store.rs",
+      "crates/bando-data-access/src/notification_store.rs",
+      ".github/workflows/egui-compile-gate.yml"
+    ],
+    "approvedContract": "새 주문 명시 요청 후 초기 접수 화면에서 5초 감시; 취소 후 자동 감지 중단, 재인식 단일 시도; 저장 승인 및 소유권 확인 후 처리 중 이동; 모든 활성 배송 입금 완료 후 연도/월/거래처 공동 보관; 미확정 삭제 시 기록된 원본 위치 반환; 재시작 시 기록만 정합화하고 파일 이동/OCR 자동 실행 금지.",
+    "staticReview": {
+      "intake": "Watch.sync/scan/run, main::poll_folder_intake/cancel_image_analysis: 최초 안정성 750ms 재관찰, 이후 5초, 동일 stamp 재해시 억제, 명시 재인식 단일 시도. 실제 Windows UI 타이밍 미측정.",
+      "stage": "source_autosave의 저장 성공 후 stage_received 호출; preview 소유권 및 업무 기록 검증, durable journal, 원본/대상 검증 후 삭제.",
+      "return": "return_deleted/return_image: 미확정 삭제 및 소유권 검증, 원래 수신 경로 기록 사용, 무관한 원본 보호.",
+      "library": "archive_paid/paid_orders/with_paid_removal: 대상 주문 투영, 전 배송 입금 조건, 최종 삭제 직전 SQLite write reservation으로 상태 재검증.",
+      "recovery": "reconcile_image_jobs는 기존 메타데이터만 재정합; explicit retry, 완료 반환 재생성 방지."
+    },
+    "ci": {
+      "runId": 46510724270,
+      "jobId": 142172989385,
+      "conclusion": "success",
+      "jobs": "3/3",
+      "evidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46510724270/job/142172989385",
+      "observedRelevantTests": 13,
+      "coverage": "실제 로그에서 이미지 이동/반환/재시작/입금 취소/경로/대상 잠금/재인식/알림 journal/대상 투영 관련 13개 성공 확인. 전체 Rust suite 또는 통합 Release 검증을 의미하지 않음."
+    },
+    "performance": {
+      "status": "STATIC_REVIEW_ONLY_MEASUREMENT_OPEN",
+      "findings": [
+        "idle scan은 메타데이터·정렬 중심이며 변하지 않은 stamp는 읽기/해시/DB 조회 생략.",
+        "신규 안정 후보는 파일 전체 읽기 및 해시, OCR 직전 다시 동일성 검증. folder_image_accepted는 후보별 DB 연결.",
+        "텍스트 입금은 대상 ID 기반 read-only preview 조회; 이미지 입금은 대상 주문/배송 투영. 파일 이동은 worker에서 수행하며 최종 삭제만 SQLite write reservation.",
+        "최대 15MB/6MP 제한. 실제 공유폴더 복사·fsync·SHA 검증 및 다수 후보 DB 연결 비용, 전후 지연/메모리 실측 미완료."
+      ]
+    },
+    "verdict": "SCOPED_CI_PASS_STATIC_REVIEW_PERFORMANCE_AND_RUNTIME_OPEN",
+    "runtime": "NOT_EXECUTED: 실 Windows GUI, 실제 공유폴더 및 패키지 Release 미검증.",
+    "changes": "이번 감사에서 확인된 신규 확정 결함 없음; 업무 소스 변경 없음. 이 기록만 추가. 기존 feature/activeUnresolved 판정과 배포 차단 유지."
   }
 }
