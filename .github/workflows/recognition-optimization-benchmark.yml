@@ -18,13 +18,13 @@ jobs:
       - name: Checkout pre-optimization engine
         uses: actions/checkout@v4
         with:
-          ref: 55f6da56e4006ace39e42c1337bd0e9820bbe635
+          ref: ff40b2dad43c63fb9b4bd355ee6cb9297b65fcd8
           path: before
           persist-credentials: false
       - name: Checkout post-optimization engine
         uses: actions/checkout@v4
         with:
-          ref: 8adf73935ffe8c50cfd03ba50e7c1361ec509f3d
+          ref: cb6ad0fed5fd7f37f4bcd9e86e0549c9446e15ca
           path: after
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -36,6 +36,8 @@ jobs:
           root=tests/rust-migration/recognition
           cmp "before/$root/Cargo.toml" "after/$root/Cargo.toml"
           cmp "before/$root/operational-order-samples.json" "after/$root/operational-order-samples.json"
+          cmp "before/$root/src/recipient_regressions.rs" "after/$root/src/recipient_regressions.rs"
+          cmp "before/$root/catalog-color-corrections-15.json" "after/$root/catalog-color-corrections-15.json"
           cmp before/src-tauri/resources/state-seed.json after/src-tauri/resources/state-seed.json
           rustc -Vv
           cargo -V
@@ -204,4 +206,58 @@ jobs:
               "schedulerWaitNonzero":{v:sum(s["waitNs"]>0 for s in rows)
                                       for v,rows in diagnostics.items()}
           },ensure_ascii=True))
+          PY
+      - name: Compare independent field accuracy on the same runner and release builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          root=tests/rust-migration/recognition
+          for version in before after; do
+            if ! cargo test --release --locked --manifest-path "$version/$root/Cargo.toml" \
+                --target-dir "$RUNNER_TEMP/recognition-$version-target" --lib \
+                recipient_regressions::operational_field_truth_report -- --exact --nocapture \
+                > "$scratch/$version.log" 2>&1; then
+              echo "Independent field truth test failed: $version (raw diagnostics withheld)"
+              exit 1
+            fi
+            sed -n 's/^.*RECOGNITION_FIELD_TRUTH //p' "$scratch/$version.log" > "$scratch/$version.json"
+          done
+          python3 - "$scratch" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def flatten(report):
+              assert report["fixtureCount"] == 18 and len(report["fixtures"]) == 18
+              out = {}
+              for f in report["fixtures"]:
+                  fid = f["fixtureId"]
+                  for k in ("recipientCount", "sourceLinks"):
+                      out[(fid,-1,-1,k)] = f[k]
+                  for ri,r in enumerate(f["recipients"]):
+                      for k in ("name","addressAnchor","contacts","itemCount"):
+                          out[(fid,ri,-1,k)] = r[k]
+                      for ii,item in enumerate(r["items"]):
+                          for k,v in item.items():
+                              if v is not None:
+                                  out[(fid,ri,ii,k)] = v
+              assert len(out) == 179 and all(isinstance(v,bool) for v in out.values())
+              return out
+          reports = {v:json.loads((root/f"{v}.json").read_text()) for v in ("before","after")}
+          a,b = (flatten(reports[v]) for v in ("before","after"))
+          assert a.keys() == b.keys()
+          metrics = {}
+          for k in sorted({key[-1] for key in a}):
+              keys = [key for key in a if key[-1] == k]
+              metrics[k] = {"before":sum(a[key] for key in keys),
+                            "after":sum(b[key] for key in keys),"total":len(keys)}
+          result = {"fixtureCount":18,"beforeCorrect":sum(a.values()),
+                    "afterCorrect":sum(b.values()),"total":len(a),
+                    "fieldEquality":a==b,
+                    "regressions":sum(a[key] and not b[key] for key in a),
+                    "improvements":sum(not a[key] and b[key] for key in a),
+                    "metrics":metrics,"fullAddressTruth":False,"independentPatternTruth":False}
+          print("RECOGNITION_PAIRED_FIELD_ACCURACY",json.dumps(result,ensure_ascii=True))
+          assert result["fieldEquality"], "Independent field correctness changed"
           PY
