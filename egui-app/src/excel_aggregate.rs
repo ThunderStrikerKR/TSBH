@@ -277,9 +277,7 @@ pub fn start(){
     let _=WORKER.get_or_init(||{
         // Launch configuration is fixed, but an authorized DB may be
         // temporarily unavailable. Actual authorization stays in open_db().
-        if std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()!=Some("1")
-            ||std::env::var("BANDO_EGUI_ENABLE_SETTINGS_WRITE").ok().as_deref()!=Some("1")
-            ||std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_none_or(|p|p.is_empty()){return None}
+        if !crate::excel_service::writable(){return None}
         let (tx,rx)=mpsc::sync_channel(1);
         match std::thread::Builder::new().name("bando-excel-aggregate".into()).spawn(move||worker_loop(rx)){
             Ok(_)=>Some(tx),Err(e)=>{eprintln!("Excel aggregate worker: {e}");None}

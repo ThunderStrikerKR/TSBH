@@ -395,11 +395,8 @@ impl BandoGateway for LocalGateway {
         crate::settings_store::patch(changes,expected)
     }
     fn model_group_write_enabled(&self)->bool{
-        // Retain the required manual backup permission until backup itself
-        // is migrated. The model-family SAVE no longer uses settings CLI.
-        self.product_write_enabled() &&
-        crate::settings_store::writable_business() &&
-        crate::settings_store::data_service_available()
+        // The mandatory backup below uses the same authorized business DB.
+        self.product_write_enabled()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
         if !self.model_group_write_enabled(){
@@ -450,8 +447,6 @@ impl BandoGateway for LocalGateway {
             .is_none_or(|value|value.is_empty())
     }
     fn product_write_enabled(&self)->bool{
-        std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE")
-            .ok().as_deref()==Some("1") &&
         crate::business_state::authorized_business_write_path().is_ok()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
@@ -570,8 +565,6 @@ impl BandoGateway for LocalGateway {
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }
     fn shipping_write_enabled(&self) -> bool {
-        std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE")
-            .ok().as_deref()==Some("1") &&
         crate::business_state::authorized_business_write_path().is_ok()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
@@ -1143,10 +1136,16 @@ mod shipping_gateway_direct_roundtrip_tests {
             .expect_err("unknown command must be rejected by native Rust");
         assert!(invalid.contains("허용되지 않은 운임 변경 명령"),"{invalid}");
         assert_eq!(api.load_business_state().unwrap(),after);
+        // A retired feature toggle cannot disable an authorized fixture.
         std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","0");
+        assert!(api.shipping_write_enabled());
+        std::env::remove_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE");
+        // The actual common boundary must still reject a mixed index/DB connection.
+        std::env::set_var("BANDO_EGUI_CLIENT_INDEX","isolated-invalid-index.json");
         assert!(!api.shipping_write_enabled());
         let disabled=api.mutate_shipping(revision+1,"save_group_rule",update)
-            .expect_err("disabled gateway must not write");
+            .expect_err("unauthorized connection must not write");
+        std::env::remove_var("BANDO_EGUI_CLIENT_INDEX");
         assert!(disabled.contains("운영 운임을 변경할 수 있는 연결이 아닙니다."));
         assert_eq!(api.load_business_state().unwrap(),after);
         // The CI runner owns and disposes of this dedicated test DB. Do not

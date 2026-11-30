@@ -36,9 +36,6 @@ fn using_business()->bool {
     std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|v|!v.is_empty())
 }
 pub fn writable_business()->bool{
-    using_business() &&
-    std::env::var("BANDO_EGUI_ENABLE_SETTINGS_WRITE")
-        .ok().as_deref()==Some("1") &&
     business_state::authorized_business_write_path().is_ok()
 }
 /// Full SQLite backups and archive reads use the shared in-process Rust
