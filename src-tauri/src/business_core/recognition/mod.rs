@@ -2938,15 +2938,10 @@ fn apply_registered_item(
     let Some(p)=model::products(state).into_iter()
         .find(|p|p.get("id").and_then(Value::as_str)==Some(pid)) else{return;};
     let variants=p.get("variants").and_then(Value::as_array);
-    let selectable=variants.map_or(false,|xs|xs.len()==1)
-        && p.get("requiresOption").and_then(Value::as_bool)!=Some(true);
     let default_color=p.get("defaultColor").and_then(Value::as_str).unwrap_or("");
     let selected_color=if explicit.is_empty(){default_color}else{explicit};
     let color=model::norm_color(selected_color);
-    let chosen=if selectable {
-        variants.and_then(|vs|vs.iter().find(|v|
-            model::norm_color(v.get("color").and_then(Value::as_str).unwrap_or(""))==color))
-    } else {None};
+    let chosen=model::single_sale_variant(p,Some(&color));
     let mut name=p.get("name").and_then(Value::as_str)
         .or_else(||p.get("code").and_then(Value::as_str)).unwrap_or("")
         .trim_start_matches("반도스탠드").trim().to_owned();
