@@ -18,13 +18,13 @@ jobs:
       - name: Checkout pre-optimization engine
         uses: actions/checkout@v4
         with:
-          ref: 8e56f30b1fec95f15fd6e7cc098fcd0556c738fa
+          ref: 55f6da56e4006ace39e42c1337bd0e9820bbe635
           path: before
           persist-credentials: false
       - name: Checkout post-optimization engine
         uses: actions/checkout@v4
         with:
-          ref: 55f6da56e4006ace39e42c1337bd0e9820bbe635
+          ref: 8adf73935ffe8c50cfd03ba50e7c1361ec509f3d
           path: after
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
