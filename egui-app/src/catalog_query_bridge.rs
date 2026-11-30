@@ -70,6 +70,13 @@ pub fn review_product_recommendations(payload:&Value)->Result<Value,String>{
     native_queries::execute("review_product_recommendations",payload)
 }
 
+/// Typed evidence is local-only; external JSON cannot supply sales scores.
+pub fn review_prepared_recommendations(snapshot:bando_data_access::recommendation_evidence::RecommendationSnapshot,
+    payload:&Value)->Result<Value,String>{
+    if field(payload,"clientId")!=snapshot.client_id.as_str(){return Err("추천 거래처 범위 불일치".into());}
+    Ok(native_queries::review_recommendations_with_evidence(&snapshot.catalog,payload,snapshot.evidence))
+}
+
 pub fn management_products(payload:&Value)->Result<Value,String>{
     native_queries::execute("management_products",payload)
 }
@@ -133,27 +140,20 @@ mod tests {
         let full=bando_data_access::read_v2_snapshot(&conn).unwrap();
         for client in ["c","other",""]{
             let compact=bando_data_access::read_v2_recommendation_snapshot(&conn,client).unwrap();
-            assert_eq!(compact["workflow"],full["workflow"]);
-            assert_eq!(compact["products"],full["products"]);
-            assert_eq!(compact["orders"].as_array().unwrap().len(),7);
-            for order in compact["orders"].as_array().unwrap(){
-                assert!(order.get("raw").is_none());
-                assert_eq!(order["confirmationSnapshot"].is_null(),client.is_empty()||order["clientId"]!=client);
-                for recipient in order["recipients"].as_array().unwrap(){
-                    assert!(recipient.get("address").is_none()&&recipient.get("phone").is_none());
-                    assert_eq!(recipient["items"].as_array().unwrap().len(),1);
-                    assert!(recipient["items"][0].get("quantity").is_none());
-                }
-            }
-            let run=|state:&Value|review_product_recommendations(&json!({
-                "state":state,"clientId":client,"requests":[
+            assert!(compact.catalog.get("workflow").is_none());
+            assert!(compact.catalog.get("orders").is_none());
+            assert_eq!(compact.catalog["products"],full["products"]);
+            assert_eq!(compact.evidence,bando_data_access::recommendation_evidence::RecommendationEvidence::from_state(&full,client));
+            let mut payload=json!({"clientId":client,"requests":[
                     {"kind":"MODEL","text":"GT150H 기타 스탠드 1EA"},
                     {"kind":"MODEL","text":"특수 주문 3개"},
                     {"kind":"MODEL","text":"GT150H 기타 스탠드 1EA","refreshRecognition":true}
-                ]})).unwrap();
-            let expected=run(&full);
+                ]});
+            let actual=review_prepared_recommendations(compact,&payload).unwrap();
+            payload["state"]=full.clone();
+            let expected=review_product_recommendations(&payload).unwrap();
             assert!(!expected[0].as_array().unwrap().is_empty());
-            assert_eq!(run(&compact),expected);
+            assert_eq!(actual,expected);
         }
         conn.execute_batch("COMMIT").unwrap();
         conn.execute_batch("PRAGMA query_only=OFF;").unwrap();
@@ -162,10 +162,11 @@ mod tests {
             [json!({"id":"bad","productId":{"id":"b"}}).to_string()]).unwrap();
         let full=bando_data_access::read_v2_snapshot(&conn).unwrap();
         let compact=bando_data_access::read_v2_recommendation_snapshot(&conn,"c").unwrap();
-        let run=|state:&Value|review_product_recommendations(&json!({
-            "state":state,"clientId":"c","requests":[{"kind":"MODEL","text":"GT150H 기타 스탠드 1EA"}]
-        })).unwrap();
-        assert_eq!(run(&compact),run(&full));
+        assert_eq!(compact.evidence,bando_data_access::recommendation_evidence::RecommendationEvidence::from_state(&full,"c"));
+        let mut payload=json!({"clientId":"c","requests":[{"kind":"MODEL","text":"GT150H 기타 스탠드 1EA"}]});
+        let actual=review_prepared_recommendations(compact,&payload).unwrap();
+        payload["state"]=full;
+        assert_eq!(actual,review_product_recommendations(&payload).unwrap());
         // Missing owner and mismatched recipient identity remain read errors.
         conn.execute("INSERT INTO core_items VALUES ('orphan','missing',0,?1)",
             [json!({"id":"orphan","productId":"a"}).to_string()]).unwrap();

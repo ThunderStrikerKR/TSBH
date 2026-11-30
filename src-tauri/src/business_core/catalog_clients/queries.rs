@@ -10,8 +10,10 @@ use url::Url;
 use super::{field,items};
 #[path = "queries/resolution_suggestions.rs"]
 mod resolution_suggestions;
+#[cfg(test)]
 #[path = "queries/sale_order_counts.rs"]
 mod sale_order_counts;
+#[cfg(test)]
 #[path = "queries/selection_history.rs"]
 mod selection_history;
 
@@ -216,7 +218,13 @@ fn suggest_group_prepared(state:&Value,candidate_ids:&[Value],products:&ProductI
 // resolution remain distinct evidence paths; no automatic product assignment.
 fn review_recommendations(state:&Value,payload:&Value)->Value{
     let client=field(payload,"clientId");
-    let context=resolution_suggestions::RecommendationContext::new(state,client);
+    review_recommendations_with_evidence(state,payload,
+        bando_data_access::recommendation_evidence::RecommendationEvidence::from_state(state,client))
+}
+pub(super) fn review_recommendations_with_evidence(state:&Value,payload:&Value,
+    evidence:bando_data_access::recommendation_evidence::RecommendationEvidence)->Value{
+    let client=field(payload,"clientId");
+    let context=resolution_suggestions::RecommendationContext::with_evidence(state,evidence);
     let products=ProductIdLookup::new(state);
     if let Some(requests)=payload.get("requests").and_then(Value::as_array){
         return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context,client,&products)).collect::<Vec<_>>());

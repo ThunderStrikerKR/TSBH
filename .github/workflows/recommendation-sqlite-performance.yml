@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [fix/d14-sqlite-recommendation-projection]
-    paths: ['.github/workflows/recommendation-sqlite-performance.yml', 'egui-app/tests/recommendation_performance.rs', 'crates/bando-data-access/src/lib.rs']
+    paths: ['.github/workflows/recommendation-sqlite-performance.yml', 'egui-app/tests/recommendation_performance.rs', 'crates/bando-data-access/src/lib.rs', 'crates/bando-data-access/src/recommendation_evidence.rs']
 permissions:
   contents: read
 jobs:

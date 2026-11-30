@@ -4,7 +4,8 @@
 use serde_json::Value;
 use std::collections::HashSet;
 use bando_data_access::product_text_evidence::ProductTextEvidence;
-use super::{recommendable_product,field,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::SelectionHistory};
+use super::{recommendable_product,field,natural_cmp};
+use bando_data_access::recommendation_evidence::{RecommendationEvidence,SaleOrderCounts,SelectionHistory};
 use bando_data_access::{CatalogProduct,recognition_normalize_color,recognition_written_color};
 
 fn distance(a:&str,b:&str)->usize {
@@ -52,8 +53,11 @@ pub(super) struct RecommendationContext<'a>{
 }
 impl<'a> RecommendationContext<'a>{
     pub(super) fn new(state:&'a Value,client:&str)->Self{
+        Self::with_evidence(state,RecommendationEvidence::from_state(state,client))
+    }
+    pub(super) fn with_evidence(state:&'a Value,evidence:RecommendationEvidence)->Self{
         Self{catalog:bando_data_access::CatalogIndex::for_registered_products(state),
-            history:SelectionHistory::new(state,client),sold:SaleOrderCounts::current(state,client)}
+            history:evidence.history,sold:evidence.sold}
     }
 }
 pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{

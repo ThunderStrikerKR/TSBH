@@ -411,14 +411,18 @@ pub fn load_export_metadata()->Result<Value,String>{
     load_projection(ReadScope::Exports)
 }
 
-/// Recommendation-only history projection; never use it for order editing.
-pub fn load_recommendation_state(client:&str)->Result<Value,String>{
-    load_projection(ReadScope::Recommendation(client))
+/// Recommendation-only typed evidence; never use it for order editing.
+pub fn load_recommendation_state(client:&str)
+    ->Result<bando_data_access::recommendation_evidence::RecommendationSnapshot,String>{
+    let conn=open_read_projection()?;
+    let snapshot=bando_data_access::read_v2_recommendation_snapshot(&conn,client)?;
+    finish_read_projection(&conn,&snapshot.catalog)?;
+    Ok(snapshot)
 }
 
-enum ReadScope<'a>{Full,Catalog,ReceptionCatalog,Recommendation(&'a str),Settings,Exports}
+enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
-fn load_projection(scope:ReadScope<'_>) -> Result<Value,String> {
+fn open_read_projection()->Result<Connection,String>{
     let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
         .filter(|p|!p.is_empty())
         .map(PathBuf::from)
@@ -442,12 +446,14 @@ fn load_projection(scope:ReadScope<'_>) -> Result<Value,String> {
         "SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)
     ).map_err(|_|"운영 DB 스키마 버전을 확인하지 못했습니다.".to_owned())?;
     if version!=2 {return Err("지원되지 않는 운영 DB 스키마입니다. 아무 것도 저장하지 않았습니다.".into());}
+    Ok(conn)
+}
+fn load_projection(scope:ReadScope)->Result<Value,String>{
+    let conn=open_read_projection()?;
     // Share the same app_state and catalog-hydration rules with Tauri.
-    // Only the full business read needs order, recipient and item tables.
     let state=match scope{
         ReadScope::Full=>bando_data_access::read_v2_snapshot(&conn)?,
         ReadScope::Catalog=>bando_data_access::read_v2_catalog_snapshot(&conn)?,
-        ReadScope::Recommendation(client)=>bando_data_access::read_v2_recommendation_snapshot(&conn,client)?,
         ReadScope::ReceptionCatalog=>{
             let mut catalog=bando_data_access::read_v2_catalog_snapshot(&conn)?;
             // Only compact match metadata, not recipients/items or raw orders.
@@ -475,12 +481,16 @@ fn load_projection(scope:ReadScope<'_>) -> Result<Value,String> {
         ReadScope::Settings=>bando_data_access::read_v2_settings_snapshot(&conn)?,
         ReadScope::Exports=>bando_data_access::read_v2_export_metadata(&conn)?,
     };
+    finish_read_projection(&conn,&state)?;
+    Ok(state)
+}
+fn finish_read_projection(conn:&Connection,state:&Value)->Result<(),String>{
     let revision=state.get("revision").and_then(Value::as_u64)
         .ok_or("운영 DB revision을 확인할 수 없습니다.")?;
     if revision==u64::MAX{return Err("운영 DB revision 범위를 확인할 수 없습니다.".into());}
     conn.execute_batch("COMMIT")
         .map_err(|_|"운영 DB 읽기 트랜잭션을 완료하지 못했습니다.".to_owned())?;
-    Ok(state)
+    Ok(())
 }
 
 

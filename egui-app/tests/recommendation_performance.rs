@@ -313,16 +313,26 @@ fn recommendation_sqlite_release_scale(){
     for i in 0..=samples{
         let start=Instant::now();
         let conn=open();
-        let state=if mode=="full"{bando_data_access::read_v2_snapshot(&conn)}
-            else{bando_data_access::read_v2_recommendation_snapshot(&conn,"c1")}.unwrap();
-        assert_eq!(state["revision"].as_u64(),Some(17));
-        conn.execute_batch("COMMIT").unwrap();drop(conn);
-        let read_ms=start.elapsed().as_secs_f64()*1000.0;
-        let rank_start=Instant::now();
-        let mut payload=json!({"clientId":"c1","requests":batch});
-        payload["state"]=state;
-        let result=catalog_query_bridge::review_product_recommendations(&payload).unwrap();
-        let rank_ms=rank_start.elapsed().as_secs_f64()*1000.0;
+        let (read_ms,rank_ms,result)=if mode=="full"{
+            let state=bando_data_access::read_v2_snapshot(&conn).unwrap();
+            assert_eq!(state["revision"].as_u64(),Some(17));
+            conn.execute_batch("COMMIT").unwrap();drop(conn);
+            let read_ms=start.elapsed().as_secs_f64()*1000.0;
+            let rank_start=Instant::now();
+            let mut payload=json!({"clientId":"c1","requests":batch});
+            payload["state"]=state;
+            let result=catalog_query_bridge::review_product_recommendations(&payload).unwrap();
+            (read_ms,rank_start.elapsed().as_secs_f64()*1000.0,result)
+        }else{
+            let snapshot=bando_data_access::read_v2_recommendation_snapshot(&conn,"c1").unwrap();
+            assert_eq!(snapshot.catalog["revision"].as_u64(),Some(17));
+            conn.execute_batch("COMMIT").unwrap();drop(conn);
+            let read_ms=start.elapsed().as_secs_f64()*1000.0;
+            let rank_start=Instant::now();
+            let payload=json!({"clientId":"c1","requests":batch});
+            let result=catalog_query_bridge::review_prepared_recommendations(snapshot,&payload).unwrap();
+            (read_ms,rank_start.elapsed().as_secs_f64()*1000.0,result)
+        };
         let total_ms=start.elapsed().as_secs_f64()*1000.0;
         if i==0{first_after_setup_ms=total_ms;validate(&result,&catalog,count);first=Some(result);}
         else{
@@ -333,7 +343,7 @@ fn recommendation_sqlite_release_scale(){
     let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(&first.unwrap()).unwrap()));
     println!("D14_SQLITE_RESULT {}",json!({"mode":mode,"products":catalog["products"].as_array().unwrap().len(),
         "orders":env_count("D14_ORDERS",100000),"requests":count,"stale":stale,"samples":samples,
-        "scope":"sqlite_open_read_hydrate_and_native_query_not_ui",
+        "scope":"sqlite_open_read_and_native_query_not_ui; compact read includes evidence aggregation",
         "clients":env_count("D14_CLIENTS",250),"distribution":std::env::var("D14_DISTRIBUTION").unwrap(),
         "kst_day":chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9*3600).unwrap()).date_naive().to_string(),
         "db_bytes":std::fs::metadata(path).unwrap().len(),"first_after_setup_ms":first_after_setup_ms,

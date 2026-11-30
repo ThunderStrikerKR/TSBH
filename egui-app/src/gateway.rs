@@ -213,10 +213,12 @@ pub trait BandoGateway: Send + Sync {
     fn load_business_state(&self) -> Result<Value, String> {
         Err("서버에는 주문 수정 미리보기 계약이 아직 없습니다.".into())
     }
-    /// Read the recommendation evidence only. Other adapters retain their
-    /// existing full-snapshot behavior; the local SQLite host projects it.
-    fn load_recommendation_state(&self,_client:&str)->Result<Value,String>{
-        self.load_business_state()
+    /// Default adapter keeps the existing JSON query contract.
+    fn review_product_recommendations(&self,client:&str,requests:Vec<Value>)->Result<Value,String>{
+        let state=if self.isolated_client_identity_link(){self.load_catalog()?}
+            else{self.load_business_state()?};
+        self.execute(ReadOperation::ReviewProductRecommendations,
+            serde_json::json!({"state":state,"clientId":client,"requests":requests}))
     }
     /// Explicit client ID selection may be persisted in the isolated egui
     /// receipt when no business DB is configured; it is NOT native pricing,
@@ -434,8 +436,14 @@ impl BandoGateway for LocalGateway {
     fn load_business_state(&self) -> Result<Value, String> {
         crate::business_state::load()
     }
-    fn load_recommendation_state(&self,client:&str)->Result<Value,String>{
-        crate::business_state::load_recommendation_state(client)
+    fn review_product_recommendations(&self,client:&str,requests:Vec<Value>)->Result<Value,String>{
+        if self.isolated_client_identity_link(){
+            return self.execute(ReadOperation::ReviewProductRecommendations,
+                serde_json::json!({"state":self.load_catalog()?,"clientId":client,"requests":requests}));
+        }
+        let snapshot=crate::business_state::load_recommendation_state(client)?;
+        crate::catalog_query_bridge::review_prepared_recommendations(snapshot,
+            &serde_json::json!({"clientId":client,"requests":requests}))
     }
     fn isolated_client_identity_link(&self)->bool {
         std::env::var_os("BANDO_EGUI_BUSINESS_DB")
