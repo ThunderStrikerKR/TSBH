@@ -113,3 +113,19 @@ jobs:
           foreach ($marker in $required) {
             if (!$log.Contains($marker)) { throw "Release acceptance evidence missing: $marker" }
           }
+      - name: Verify Release gateway Excel export and guarded factory reply roundtrip
+        shell: pwsh
+        run: |
+          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features factory_reply_inbox::tests::isolated_release_excel_service_roundtrip -- --exact --ignored --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $result | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          $log = $result | Out-String
+          $required = @(
+            'ENV14-EXCEL: gateway export, original XLSX, backup and history persisted',
+            'ENV14-EXCEL: guarded inbox, aggregate, history, settlement and duplicate replay verified',
+            '1 passed; 0 failed'
+          )
+          foreach ($marker in $required) {
+            if (!$log.Contains($marker)) { throw "Excel Release acceptance evidence missing: $marker" }
+          }
