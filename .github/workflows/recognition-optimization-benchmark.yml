@@ -46,6 +46,17 @@ jobs:
           use std::{hint::black_box, time::Instant};
           use tsbh_recognition_regression::recognition;
 
+          // Linux per-thread scheduler accounting; no new dependency.
+          // Read outside the wall-time interval; CPU deltas include the small
+          // accounting-read overhead and are diagnostic, not exact profiling.
+          fn scheduler() -> [u64; 2] {
+              let raw = std::fs::read_to_string("/proc/thread-self/schedstat")
+                  .expect("thread scheduler counters");
+              let mut fields = raw.split_whitespace();
+              [fields.next().expect("runtime").parse().expect("runtime ns"),
+               fields.next().expect("wait").parse().expect("wait ns")]
+          }
+
           fn main() {
               let fixtures: Vec<Value> = serde_json::from_str(include_str!(
                   "../../operational-order-samples.json")).expect("fixture JSON");
@@ -67,18 +78,24 @@ jobs:
                   assert!(run(p.clone()) == expected[i], "unstable warmup case {}", i+1);
               }
               let mut times = vec![Vec::<u64>::new(); fixtures.len()];
+              let mut cpu = times.clone();
+              let mut wait = times.clone();
               for _ in 0..5 {
                   for (i,p) in payloads.iter().enumerate() {
                       let input = p.clone();
+                      let counters = scheduler();
                       let start = Instant::now();
                       let output = black_box(run(input));
                       let elapsed = start.elapsed().as_nanos();
+                      let end_counters = scheduler();
+                      cpu[i].push(end_counters[0].checked_sub(counters[0]).expect("runtime monotonic"));
+                      wait[i].push(end_counters[1].checked_sub(counters[1]).expect("wait monotonic"));
                       times[i].push(u64::try_from(elapsed).expect("duration"));
                       assert!(output == expected[i], "unstable measured case {}", i+1);
                   }
               }
               // Complete outputs are kept only in runner-local private temp files.
-              println!("{}",json!({"outputs":expected,"timesNs":times,
+              println!("{}",json!({"outputs":expected,"timesNs":times,"cpuNs":cpu,"waitNs":wait,
                   "fixtureIds":fixtures.iter().map(|f|&f["id"]).collect::<Vec<_>>(),
                   "catalogCount":state["products"].as_array().expect("products").len()}));
           }
@@ -128,6 +145,7 @@ jobs:
           samples = {"before": [], "after": []}
           rss = {"before": [], "after": []}
           pairs = []
+          details = {v: [[] for _ in range(20)] for v in samples}
           reference = None
           for n in range(1, 5):
               current = {}
@@ -146,6 +164,14 @@ jobs:
                       reference["outputs"],r["outputs"])) if a != b]
                   require(not differences,
                           f"Complete response mismatch: round {n} {version}, case indices {differences}")
+                  for field in ("cpuNs", "waitNs"):
+                      require(len(r[field]) == 20 and all(len(t) == 5 and all(
+                          isinstance(v,int) and v >= 0 for v in t) for t in r[field]),
+                          "scheduler coverage mismatch")
+                  for i in range(20):
+                      for k,(wall,cpu,wait) in enumerate(zip(r["timesNs"][i],r["cpuNs"][i],r["waitNs"][i])):
+                          details[version][i].append({"case":i+1,"round":n,"repeat":k+1,
+                              "wallNs":wall,"cpuNs":cpu,"waitNs":wait})
                   values = [v for t in r["timesNs"] for v in t]
                   samples[version].extend(values)
                   current[version] = summary(values)
@@ -154,7 +180,12 @@ jobs:
                   rss[version].append(peak)
                   current[version]["peakRssKiB"] = peak
               pairs.append(current)
-          result = {"schemaVersion":2,"fixtureCount":20,
+          diagnostics = {v: [s for case in cases for s in case] for v,cases in details.items()}
+          def timing_summary(rows):
+              return {key: summary([s[key] for s in rows]) for key in ("wallNs","cpuNs","waitNs")}
+          require(all(sum(s["cpuNs"] for s in rows)>0 for rows in diagnostics.values()),
+                  "thread runtime counter unavailable")
+          result = {"schemaVersion":3,"fixtureCount":20,
                     "catalogCount":reference["catalogCount"],"rounds":pairs,
                     "before":summary(samples["before"]), "after":summary(samples["after"]),
                     "fullResponseEquality":True,
@@ -163,4 +194,14 @@ jobs:
                     "medianImprovementPercent":round(100*(1-statistics.median(samples["after"])/
                                                            statistics.median(samples["before"])),2)}
           print("RECOGNITION_PAIRED_BENCHMARK",json.dumps(result,ensure_ascii=True))
+          print("RECOGNITION_LATENCY_DIAGNOSTICS",json.dumps({
+              "units":"summary microseconds; individual samples nanoseconds",
+              "aggregate":{v:timing_summary(rows) for v,rows in diagnostics.items()},
+              "caseSummaries":[{"case":i+1, **{v:timing_summary(cases[i]) for v,cases in details.items()}}
+                               for i in range(20)],
+              "slowestWallSamples":{v:sorted(rows,key=lambda s:s["wallNs"],reverse=True)[:8]
+                                    for v,rows in diagnostics.items()},
+              "schedulerWaitNonzero":{v:sum(s["waitNs"]>0 for s in rows)
+                                      for v,rows in diagnostics.items()}
+          },ensure_ascii=True))
           PY
