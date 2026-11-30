@@ -397,6 +397,10 @@ fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
         else{format!("{who} — {target} 사용자 승인")}
     }else if kind=="UNASSIGNED_EVIDENCE" {
         row.map(unassigned_detail).unwrap_or_else(||title.clone())
+    }else if kind=="ALIAS_REGISTRATION_WARNING" {
+        // The review surface prefers detail to title, including INFO notices.
+        // Keep the actual registration error visible without asking the customer.
+        title.clone()
     }else if let Some(row)=row {
         format!("{} / {}",if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")},
             item.map(|i|internal_model(str_field(i,"name"))).unwrap_or_else(||title.clone()))
