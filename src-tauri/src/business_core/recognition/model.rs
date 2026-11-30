@@ -502,6 +502,21 @@ fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
 fn color_compatible(p:&Value,color:Option<&str>)->bool{
     color.is_none_or(|c|variants(p).iter().any(|v|norm_color(str_field(v,"color"))==c))
 }
+fn independent_literal_occurrences<'a>(text:&str,entries:&[Entry<'a>])->bool{
+    let literal=entries.iter().filter(|e|e.priority>=2&&
+        (e.priority==3||model_names(e.p).iter().any(|name|
+            model_key(name)==model_key(&text[e.span.0..e.span.1]))))
+        .collect::<Vec<_>>();
+    // A full model/name may contain a second model spelling; retain the
+    // enclosing source interpretation, rather than manufacturing a
+    // second independent item from that substring.
+    let maximal=literal.iter().copied().filter(|e|!literal.iter().any(|other|
+        other.span!=e.span&&other.span.0<=e.span.0&&e.span.1<=other.span.1))
+        .collect::<Vec<_>>();
+    maximal.iter().enumerate().any(|(i,a)|maximal[i+1..].iter().any(|b|
+        str_field(a.p,"id")!=str_field(b.p,"id")&&
+        (a.span.1<=b.span.0||b.span.1<=a.span.0)))
+}
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
@@ -834,9 +849,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }).collect::<Vec<_>>();
     let (explicit,color_conflict)=explicit_color(written,&hints);
     let (written_color,written_conflict)=explicit_color(written,&[]);
+    // A product family default or a configuration written elsewhere
+    // in the same unresolved record cannot erase a separate literal.
+    // Compare the source occurrences before any record-wide filtering.
+    let independent_literals=independent_literal_occurrences(text,names);
     // Family constraints collect the eligible pool, not the score winners.
     // Attached colors have their own positioned candidates below.
-    let mut entries=name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict);
+    let mut entries=if independent_literals{names.clone()}else{
+        name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict)
+    };
     if !hints.is_empty(){
         // Keep every eligible attached-color occurrence and every
         // independently written name. An overlapping base-model span
@@ -847,8 +868,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0));
         entries.extend(preferred);
     }
-    entries=strongest(text,filter_business_candidates(text,branded,entries),
-        profile,proof,verified,explicit.as_deref());
+    entries=if independent_literals{
+        // Options and brand defaults apply to one occurrence. Until
+        // the record boundary distinguishes the items, they are not
+        // proof against another explicitly written occurrence.
+        strongest(text,entries,profile,&HashSet::new(),verified,None)
+    }else{
+        strongest(text,filter_business_candidates(text,branded,entries),
+            profile,proof,verified,explicit.as_deref())
+    };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
         let filtered=strongest(text,filter_business_candidates(text,branded,semantic.clone()),
@@ -860,7 +888,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         entries=branded.iter().copied().map(|p|Entry{p,priority:0,span:(0,text.len())}).collect();
         branded_category=true;
     }
-    entries.retain(|e| qualifies(e.p, proof, verified));
+    if !independent_literals{entries.retain(|e| qualifies(e.p, proof, verified));}
     let code_entries = entries.clone();
     // Existing dealer-specific scope has precedence over common aliases.
     // Within the applicable scope retain every independently registered
@@ -890,7 +918,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     // Color/alias evidence can refine competing identities at one
     // occurrence, but cannot erase an independently written literal
     // occurrence of another item. This field needs composition review.
-    let independent_models=code_entries.iter().enumerate().any(|(i,a)|
+    let independent_models=independent_literals||code_entries.iter().enumerate().any(|(i,a)|
         a.priority>=2&&code_entries[i+1..].iter().any(|b|b.priority>=2&&
             str_field(a.p,"id")!=str_field(b.p,"id")&&
             (a.span.1<=b.span.0||b.span.1<=a.span.0)));
@@ -1214,6 +1242,31 @@ mod option_boundary_tests {
             let d=decide(raw,&state,"");
             assert!(d.product_id.is_none(),"{raw}");
             assert_eq!(d.candidates.len(),2,"{raw}");
+        }
+    }
+    #[test]
+    fn independent_model_occurrences_survive_family_and_option_constraints(){
+        let state=json!({"products":[
+            {"id":"p709","name":"709 / 타공 상판","category":"보면대",
+             "variants":[{"id":"v709","color":"Black"}]},
+            {"id":"p709-1","name":"709-1 / 비타공 상판","category":"보면대",
+             "variants":[{"id":"v709-1","color":"Black"}]},
+            {"id":"gt","name":"GT-1 / 가방 포함","category":"기타",
+             "variants":[{"id":"vgt","color":"White"}]}
+        ],"aliases":[]});
+        for profile in super::super::weights::EXPERIMENTS{
+            for raw in ["709 GT-1","GT-1 709","709 민판 GT-1",
+                "GT-1 가방 포함 709","709 GT-1 화이트"]{
+                let d=evaluate_with_profile(raw,&collect(raw,&state,""),true,profile);
+                assert!(d.product_id.is_none(),"{raw}: {}",profile.id);
+                assert!(d.candidates.iter().any(|c|c["productId"]=="gt"),"{raw}");
+                assert!(d.candidates.iter().any(|c|matches!(c["productId"].as_str(),Some("p709"|"p709-1"))),"{raw}");
+            }
+            for (raw,expected) in [("709 2개","p709"),("709 민판 2개","p709-1"),
+                ("GT-1 가방 포함 화이트 3개","gt")]{
+                let d=evaluate_with_profile(raw,&collect(raw,&state,""),true,profile);
+                assert_eq!(d.product_id.as_deref(),Some(expected),"{raw}");
+            }
         }
     }
     #[test]
