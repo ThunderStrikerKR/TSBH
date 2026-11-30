@@ -67,7 +67,7 @@ fn requests(state: &Value, count: usize, stale: bool) -> Vec<Value> {
             "CONFLICT"=>"ALIAS_CONFLICT", "CATEGORY_CONFLICT"=>"CATEGORY_CONFLICT",
             "CATEGORY"=>"MODEL_CHOICE", _=>"MODEL"
         };
-        let evidence=ProductTextEvidence::new(&raw,&catalog.category).wire(&raw,&state["revision"]);
+        let evidence=ProductTextEvidence::new(&raw,&catalog.category).wire(&raw,&json!(if stale {16} else {17}));
         json!({"kind":kind,"text":raw,"matchKind":match_kind,"candidateIds":recognized["match"]["productIds"],
             "color":recognized["color"],"textEvidence":evidence,"refreshRecognition":true,
             "recognitionContext":{"clientId":"c1","catalogRevision":if stale {16} else {17}}})
@@ -104,8 +104,8 @@ fn recommendation_release_scale() {
     let stale=std::env::var("D14_STALE").as_deref()==Ok("1");
     let state=fixture(n,orders);
     let batch=requests(&state,count,stale);
-    let payload=json!({"state":state,"clientId":"c1","requests":batch});
-    drop(state);
+    let mut payload=json!({"clientId":"c1","requests":batch});
+    payload["state"]=state;
     let before=memory_kib("VmRSS:");
     let start=Instant::now();
     let first=catalog_query_bridge::review_product_recommendations(&payload).unwrap();
