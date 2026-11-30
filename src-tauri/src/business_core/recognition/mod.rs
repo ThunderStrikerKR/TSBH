@@ -3634,9 +3634,25 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if !search.signal(trimmed,&decision)&&!selection.product_clause{continue;}
         if trimmed.contains("발주일")||trimmed.contains("발송일"){continue;}
         let skip_until=slice.matching;
-        let matched=search.decision(skip_until);
-        let (identity_spans,configuration_spans)=search.probes.get(skip_until)
-            .map(|p|model::quantity_role_spans(skip_until,&p.hypotheses)).unwrap_or_default();
+        // A SKU winner is not a source-role constraint. Compare every
+        // positioned identity with the common field graph before choosing
+        // the SKU and its source span. Reuse the exact same surviving
+        // candidate pool for the quantity/configuration comparison.
+        let Some(scope)=search.probes.get(skip_until).and_then(|p|
+            model::source_scope(&p.hypotheses,|(a,b)|
+                field_selection.permits("product",(slice.offset+a,slice.offset+b))))else{
+            add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"product",
+                trimmed.to_owned(),"상품과 다른 정보의 원문 구간 상충; 확인 필요");
+            continue;
+        };
+        let (matched,identity_spans,configuration_spans)=if let Some(pool)=scope{
+            let (identities,configuration)=model::quantity_role_spans(skip_until,&pool);
+            (evaluate_product_probe(skip_until,&pool,include_trace,profile),identities,configuration)
+        }else{
+            let (identities,configuration)=search.probes.get(skip_until)
+                .map(|p|model::quantity_role_spans(skip_until,&p.hypotheses)).unwrap_or_default();
+            (search.decision(skip_until),identities,configuration)
+        };
         let (quantity_values,mut competing_quantities)=if trimmed.contains('|'){
             let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
             let header_quantity=geometry.lines[..line.number].iter().rev()
@@ -3670,10 +3686,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let p_end = p_end.min(skip_until.len()).max(p_start);
         let p_start = if skip_until.is_char_boundary(p_start) { p_start } else { 0 };
         let p_end = if skip_until.is_char_boundary(p_end) { p_end } else { skip_until.len() };
-        // A verified identity span cannot reuse characters belonging to
-        // a competing protected field. A fallback display envelope is
-        // not an independent identity span and must not serve as one.
+        // The chosen span must be backed by the previously evaluated
+        // source scope. This is a final integrity check, not the former
+        // winner-first eligibility filter. Preserve conflicts for review.
         if term_span.is_some()&&!field_selection.permits("product",(offset+p_start,offset+p_end)){
+            add_match(&mut deferred,line,offset+p_start,offset+p_end,"product",
+                skip_until[p_start..p_end].to_owned(),"상품 원문 관계 미확정; 확인 필요");
             continue;
         }
         let mut quantity_indexes = Vec::new();
@@ -5341,6 +5359,30 @@ mod tests {
             &bars,None,&[(0,4),(11,14)]);
         assert_eq!(accepted.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3]);
         assert_eq!(competing.iter().map(|q|q.value).collect::<Vec<_>>(),vec![2,709]);
+    }
+    #[test]
+    fn product_identity_competes_with_existing_source_role_before_projection(){
+        let raw="GT-1 709";
+        let state=state();
+        let mut search=ProductSearch::new(&state,"");
+        search.prepare(raw);
+        let mut fields=FieldTypeSelection::default();
+        fields.selected.push(FieldTypeCandidate{kind:"name",span:(0,4),
+            priority:3,score:0,structural:true});
+        let original=&search.probes[raw].hypotheses;
+        let scoped=model::source_scope(original,|span|fields.permits("product",span))
+            .unwrap().unwrap();
+        for profile in weights::EXPERIMENTS{
+            let result=evaluate_product_probe(raw,&scoped,false,profile);
+            assert_eq!(result["productId"],"p709");
+            assert_eq!(result["evidence"]["start"],5);
+            assert_eq!(result["evidence"]["end"],8);
+        }
+        // The original document pool continues to retain the excluded
+        // occurrence for review; no SKU fallback consumes its characters.
+        let mut seen=false;
+        model::visit_occurrences(original,|_,pid,_,_|seen|=pid=="pgt");
+        assert!(seen);
     }
     #[test]
     fn quantity_role_conflict_is_positional_not_a_selected_variant_default(){
