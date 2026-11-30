@@ -112,7 +112,7 @@ type AsyncState=Receiver<Result<Value,String>>;
 
 pub struct ClientManager {
     state:Value,
-    list_cache:crate::screen_refresh::ViewProjectionCache<(String,Option<(usize,bool)>),([usize;4],Vec<usize>)>,
+    list_cache:crate::screen_refresh::ViewProjectionCache<(String,Option<(usize,bool)>),([usize;5],Vec<usize>)>,
     ready:bool,
     loading:crate::screen_refresh::ReadRefresh<Value>,
     saving:Option<AsyncState>,
@@ -139,7 +139,7 @@ pub struct ClientManager {
     excel:crate::product_excel_ui::ProductExcelUi,
 }
 
-fn client_tier_kpi_values(available:bool,counts:[usize;4])->[String;4]{
+fn client_tier_kpi_values(available:bool,counts:[usize;5])->[String;5]{
     if available{
         counts.map(|count|count.to_string())
     }else{
@@ -380,18 +380,19 @@ impl ClientManager {
         // scrollbar track as the approved Freight Assignment screen.
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         crate::ui_layout::management_page_title_top_gap(ui);
-        // The four actual client tiers fill the same four KPI slots as
-        // Freight > Shipping Group Assignment. These counts intentionally
+        // The total and four actual client tiers use the shared KPI cards.
+        // These counts intentionally
         // include every non-deleted client, not just filtered search rows.
         let projection=self.list_cache.get((self.search.clone(),self.sort),||{
             let clients=self.state.get("clients").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let matches:std::collections::HashSet<&str>=self.matches.iter().map(String::as_str).collect();
-            let mut tier_counts=[0usize;4];
+            let mut tier_counts=[0usize;5];
             let mut rows=Vec::new();
             for (i,client) in clients.iter().enumerate().filter(|(_,row)|field(row,"deletedAt").is_empty()){
+                tier_counts[0]+=1;
                 match field(client,"tier"){
-                    "wholesale"=>tier_counts[0]+=1,"semi"=>tier_counts[1]+=1,
-                    "retail"=>tier_counts[2]+=1,"special"=>tier_counts[3]+=1,_=>{},
+                    "wholesale"=>tier_counts[1]+=1,"semi"=>tier_counts[2]+=1,
+                    "retail"=>tier_counts[3]+=1,"special"=>tier_counts[4]+=1,_=>{},
                 }
                 if self.search.trim().is_empty()||matches.contains(field(client,"id")){rows.push(i);}
             }
@@ -409,26 +410,9 @@ impl ClientManager {
             (tier_counts,rows)
         });
         let tier_counts=projection.0;
-        let filtered_count=projection.1.len();
-        let list_status=if !self.ready{
-            "불러오는 중".to_owned()
-        }else if !self.state.is_object(){
-            "조회 실패".to_owned()
-        }else if self.search_job.pending(){
-            "검색 중".to_owned()
-        }else{
-            format!("{}개",filtered_count)
-        };
         crate::ui_layout::management_top_content(ui,|top|{
             top.horizontal(|heading|{
                 heading.label(typography::page_heading("거래처 관리"));
-                if !self.show_messages {
-                    heading.with_layout(
-                        Layout::right_to_left(Align::Center),|right|{
-                            right.label(typography::caption(&list_status));
-                        }
-                    );
-                }
             });
         });
         ui.add_space(theme::SPACE_8);
@@ -463,7 +447,7 @@ impl ClientManager {
         ui.push_id(("client-navigation",usize::from(self.show_messages),self.tab_snapshots.epoch(usize::from(self.show_messages))),|ui|{
         if self.show_messages {
             // The automatic-message editor has its own nested tabs, not
-            // four client-tier KPIs. Preserve that established workflow.
+            // client-tier KPIs. Preserve that established workflow.
             ui.add_space(theme::SPACE_12);
             if let Some(manager)=self.messages.as_mut(){
                 manager.show(ui,gateway,page_origin_y);
@@ -477,7 +461,7 @@ impl ClientManager {
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                 let values=client_tier_kpi_values(self.state.is_object(),tier_counts);
                 for (label,value) in [
-                    "도매","반도매","소매","특수"
+                    "전체","도매","반도매","소매","특수"
                 ].into_iter().zip(values.iter()){
                     crate::card::management_summary_card_with_state(strip,label,value,theme::TextState::query(self.state.is_object()));
                 }
@@ -890,16 +874,16 @@ mod client_async_kpi_tests{
     #[test]
     fn loading_tiers_are_unknown_but_loaded_empty_tiers_are_zero(){
         assert_eq!(
-            client_tier_kpi_values(false,[0,0,0,0]),
-            ["—".to_owned(),"—".to_owned(),"—".to_owned(),"—".to_owned()]
+            client_tier_kpi_values(false,[0,0,0,0,0]),
+            ["—".to_owned(),"—".to_owned(),"—".to_owned(),"—".to_owned(),"—".to_owned()]
         );
         assert_eq!(
-            client_tier_kpi_values(true,[0,0,0,0]),
-            ["0".to_owned(),"0".to_owned(),"0".to_owned(),"0".to_owned()]
+            client_tier_kpi_values(true,[0,0,0,0,0]),
+            ["0".to_owned(),"0".to_owned(),"0".to_owned(),"0".to_owned(),"0".to_owned()]
         );
         assert_eq!(
-            client_tier_kpi_values(true,[3,0,5,1]),
-            ["3".to_owned(),"0".to_owned(),"5".to_owned(),"1".to_owned()]
+            client_tier_kpi_values(true,[9,3,0,5,1]),
+            ["9".to_owned(),"3".to_owned(),"0".to_owned(),"5".to_owned(),"1".to_owned()]
         );
         let source=include_str!("client_manager.rs");
         let page=source.split_once("pub fn show_page(").unwrap().1
