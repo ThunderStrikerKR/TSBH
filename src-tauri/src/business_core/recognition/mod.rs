@@ -6228,6 +6228,41 @@ mod tests {
             "박가상\n부산광역시 해운대구 센텀로 10\n010-3456-7890\n709 3개");
         let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
         let rows=out["recipients"].as_array().unwrap();
+        // Synthetic-only diagnostics: no raw text, addresses, phone
+        // numbers, names, product IDs or arbitrary assertion values.
+        if rows.len()!=3{
+            let entries=out["decisionTrace"]["entries"].as_array().unwrap();
+            let target=raw.find("가상상사").unwrap();
+            let mut numbers=vec![rows.len(),target];
+            for e in entries.iter().filter(|e|e["kind"]=="recipientAnchor"){
+                numbers.extend([e["startByte"].as_u64().unwrap_or(0) as usize,
+                    usize::from(e["selected"]==true),
+                    usize::from(e["independentRelationship"]==true)]);
+            }
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC anchors={}",numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+            for e in entries.iter().filter(|e|e["kind"]=="recipientRoleAlternative"){
+                let numbers=[e["sourceByte"].as_u64().unwrap_or(0) as usize,
+                    e["replacedByte"].as_u64().map_or(0,|v|v as usize+1),
+                    usize::from(e["evaluated"]==true),
+                    usize::from(e["preservesIndependentRelations"]==true),
+                    usize::from(e["newIndependentRelation"]==true),
+                    usize::from(e["independentNamePatternImproves"]==true),
+                    usize::from(e["protectedItemQuantity"]==true),
+                    usize::from(e["viable"]==true)];
+                println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={}",numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(","));
+            }
+            for e in entries.iter().filter(|e|e["kind"]=="recipientRoleDecision"){
+                println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice={},{}",usize::from(e["alternativeSelected"]==true),
+                    usize::from(e["multipleSupportedAlternatives"]==true));
+            }
+            for e in entries.iter().filter(|e|e["kind"]=="recipientCompositionAlternative"){
+                println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC representative={},{},{},{}",
+                    e["startByte"].as_u64().unwrap_or(0),
+                    usize::from(e["existingBlock"]==true),
+                    usize::from(e["entersOwnershipCompetition"]==true),
+                    usize::from(e["alternativeRepresentative"]==true));
+            }
+        }
         assert_eq!(rows.len(),3);
         for (i,(name,mobile,quantity)) in [
             ("김가상","010-1234-5678",2),("가상상사","010-2345-6789",1),
