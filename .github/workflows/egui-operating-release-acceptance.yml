@@ -221,15 +221,7 @@ jobs:
               throw "Native registration evidence mismatch: $($spec.png)"
             }
           }
-          if ($manifest.syntheticProductName -notmatch '^ENV14UI[0-9a-f]{32}
-      - name: Upload actual EXE evidence including any blocker manifest
-        if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: env14-actual-ui-evidence
-          path: ${{ runner.temp }}/env14-actual-ui
-          if-no-files-found: error
-) { throw 'Synthetic product token missing' }
+          if ($manifest.syntheticProductName -notmatch '^ENV14UI[0-9a-f]{32}$') { throw 'Synthetic product token missing' }
           Write-Host 'ENV14-UI: product native save and isolated DB reopen verified; freight modal review and native group save remain OPEN'
       - name: Upload actual EXE evidence including any blocker manifest
         if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
