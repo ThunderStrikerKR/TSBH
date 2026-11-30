@@ -3,7 +3,7 @@
 //! Original TS oracles: domain.ts, product-search.ts, product-registry.ts,
 //! model-groups.ts and official-links.ts.
 use serde_json::{json,Value};
-use std::collections::{HashMap,HashSet};
+use std::collections::HashSet;
 use std::cmp::Ordering;
 use regex::Regex;
 use url::Url;
