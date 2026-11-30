@@ -145,7 +145,7 @@ jobs:
           $dir = $env:BANDO_ENV14_UI_EVIDENCE_DIR
           New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
           $manifestPath = Join-Path $dir 'manifest.json'
-          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1 2>&1
+          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_actual_ui_capture -- --exact --ignored --nocapture --test-threads=1 2>&1
           $code = $LASTEXITCODE
           $result | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) {
