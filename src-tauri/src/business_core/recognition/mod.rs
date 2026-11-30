@@ -1050,6 +1050,17 @@ fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(us
     let contact_spans=phone.find_iter(text).map(|m|(m.start(),m.end())).collect();
     Some(ProductSlice{text,matching,offset,quantities,table_quantities,contact_spans,explicit_quantities})
 }
+// A known quantity column is independent source-role evidence. Its
+// position relative to the chosen model cannot veto that relationship.
+// Keep the existing headerless interpretation until its competing model
+// and quantity boundaries can be compared without a declared column.
+fn select_table_quantity_candidates(quantities:&[ts_semantics::TableQuantity],bars:&[usize],
+    header_quantity:Option<usize>,model_end:usize)->Vec<quantity::Quantity>{
+    quantities.iter().filter(|q|match header_quantity{
+        Some(column)=>column.checked_sub(1).and_then(|at|bars.get(at)).copied()==Some(q.pipe),
+        None=>q.pipe>=model_end,
+    }).map(|q|q.quantity.clone()).collect()
+}
 fn address_text_candidate(line:&str,start:usize,phone:&Regex)->Option<TextCandidate>{
     let original=&line[start..];
     let original=postcode::labelled_suffix(original).map_or(original,|(end,_)|&original[..end]);
@@ -3778,10 +3789,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                         matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
                         .then(||cells.iter().position(|&c|c=="수량")).flatten()
                 });
-            slice.table_quantities.iter().filter(|q|q.pipe>=model_end&&
-                header_quantity.is_none_or(|column|column.checked_sub(1)
-                    .and_then(|at|bars.get(at)).copied()==Some(q.pipe)))
-                .map(|q|q.quantity.clone()).collect()
+            select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,model_end)
         }else{slice.quantities.clone()};
         // parser.ts:537-552: a compound sale-unit phrase containing
         // "2개" is part of the option name, not an order quantity.
@@ -5502,6 +5510,20 @@ mod tests {
         assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
         assert_eq!(row["items"][0]["productId"],"pgt");
         assert_eq!(row["items"][0]["quantity"],2);
+    }
+    #[test]
+    fn declared_quantity_column_is_independent_of_model_position(){
+        let row="EA | 2 | GT-1 | 3000 | 김가상";
+        let bars=row.match_indices('|').map(|(i,_)|i).collect::<Vec<_>>();
+        let quantities=ts_semantics::table_quantities(row);
+        let model_end=row.find("GT-1").unwrap()+"GT-1".len();
+        let declared=select_table_quantity_candidates(&quantities,&bars,Some(1),model_end);
+        assert_eq!(declared.iter().map(|q|q.value).collect::<Vec<_>>(),vec![2]);
+        assert_eq!(&row[declared[0].start..declared[0].end],"2");
+        let later=select_table_quantity_candidates(&quantities,&bars,Some(3),model_end);
+        assert_eq!(later.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3000]);
+        let headerless=select_table_quantity_candidates(&quantities,&bars,None,model_end);
+        assert_eq!(headerless.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3000]);
     }
     #[test]
     fn table_name_discovery_keeps_quantity_boundary_hypothesis(){
