@@ -226,8 +226,22 @@ impl SourceAutosave {
                 let status = match gateway.save_working_source_with_images(next_source,deletion.as_deref(),&images) {
                     Ok(next) if next > revision => {
                         revision = next;
-                        // Local intentions are now durable; no file operation yet.
-                        pending_images.clear();
+                        let accepted:Vec<_>=images.iter().filter(|(id,_)|
+                            next_source.drafts.iter().any(|row|row.id==*id&&!row.raw.trim().is_empty()))
+                            .map(|(id,image)|(id.clone(),image.key.clone())).collect();
+                        pending_images.retain(|id,_|images.iter().any(|(known,_)|known==id)
+                            &&!accepted.iter().any(|(known,_)|known==id));
+                        if !accepted.is_empty(){
+                            let context=ctx.clone();
+                            std::thread::spawn(move||{
+                                for (id,key) in accepted{
+                                    if let Err(error)=crate::folder_image_inbox::stage_received(&id,&key){
+                                        crate::floating_notice::publish(&context,"reception.folder",crate::floating_notice::Tone::Error,error);
+                                    }
+                                }
+                                context.request_repaint();
+                            });
+                        }
                         if let Some(candidate)=candidate{
                             source=candidate;
                             if let Some(id)=deletion.as_ref(){committed_deletes.insert(id.clone());}

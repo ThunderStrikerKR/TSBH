@@ -1,5 +1,5 @@
-//! Native event-driven folder intake. No orders, clipboard writes, or image
-//! deletion. Only stable local images are handed to the existing OCR review.
+//! Native event-driven folder intake and verified processing-folder movement.
+//! Only a durable, owned reception may move an accepted image.
 use crate::clipboard_intake::ClipboardImage;
 use eframe::egui::Context;
 use sha2::{Digest,Sha256};
@@ -26,8 +26,11 @@ fn fingerprint(path:&Path,bytes:&[u8])->String{
 }
 fn read_image(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>),String>{
     if !supported(path){return Err("지원하지 않는 발주 이미지 형식입니다.".into());}
+    read_regular(root,path,false)
+}
+fn read_regular(root:&Path,path:&Path,allow_empty:bool)->Result<(PathBuf,Vec<u8>),String>{
     let metadata=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
-    if !metadata.file_type().is_file()||metadata.len()==0||metadata.len()>MAX_FILE{
+    if !metadata.file_type().is_file()||(!allow_empty&&metadata.len()==0)||metadata.len()>MAX_FILE{
         return Err("발주 이미지 파일 형식 또는 크기를 확인하세요.".into());
     }
     let actual=path.canonicalize().map_err(|e|e.to_string())?;
@@ -236,9 +239,492 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Res
     Ok(())
 }
 
+fn lock_archive_file(db:&Path)->Result<fs::File,String>{
+    let db=db.canonicalize().map_err(|_|"업무 DB 경로 확인 실패")?;
+    let mut name=db.as_os_str().to_os_string();name.push(".image-archive.lock");
+    let path=PathBuf::from(name);
+    match fs::symlink_metadata(&path){
+        Ok(meta) if !meta.file_type().is_file()=>return Err("발주 이미지 보관 잠금 경로 오류".into()),
+        Ok(_)=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("발주 이미지 보관 잠금 경로 확인 실패".into()),
+    }
+    let mut options=fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Do not permit renaming/deleting the lock while any worker holds it.
+        options.share_mode(3);
+    }
+    let file=options.open(&path).map_err(|_|"발주 이미지 보관 잠금 열기 실패")?;
+    if path.canonicalize().ok().as_ref()!=Some(&path){
+        return Err("발주 이미지 보관 잠금 경로가 변경되었습니다.".into())
+    }
+    // Only file workers acquire this lock. Bound the wait rather than
+    // indefinitely blocking a workflow acknowledgement.
+    for attempt in 0..20{
+        if file.try_lock().is_ok(){return Ok(file)}
+        if attempt<19{std::thread::sleep(std::time::Duration::from_millis(50));}
+    }
+    Err("다른 발주 이미지 보관 작업이 진행 중입니다. 잠시 후 다시 시도하세요.".into())
+}
+fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,
+    intent:Option<&serde_json::Value>)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let id=format!("image-processing:{order_id}");
+    if let Some(existing)=store::find_image_archive_job(conn,&id)?{
+        if existing["imageKey"].as_str()!=Some(key)||existing["inbox"].as_str()!=Some(inbox){
+            return Err("기존 발주 이미지 접수 위치 또는 식별자가 일치하지 않습니다.".into())
+        }
+        return Ok(())
+    }
+    let now=chrono::Local::now();
+    // The existing notification row is a dormant write-ahead intent.
+    // It is not a completed receipt and must not move or alert until the
+    // separate preview database confirms ownership.
+    let intent=intent.filter(|v|v["imageKey"].as_str()==Some(key)&&v["inbox"].as_str()==Some(inbox));
+    let job=json!({
+        "id":id,"at":now.to_rfc3339(),
+        "source":"발주 이미지","tone":"error","title":"발주 이미지 처리 중 이동 미완료",
+        "detail":"접수 저장 완료 · 처리 중 폴더 이동 미완료",
+        "phase":"processing","archivePending":false,"dismissed":true,"awaitingReceipt":true,
+        "orderId":order_id,"imageKey":key,"inbox":inbox,
+        "sourcePath":intent.and_then(|v|v["sourcePath"].as_str()),
+        "day":intent.and_then(|v|v["day"].as_str()).map(str::to_owned)
+            .unwrap_or_else(||now.format("%Y-%m-%d").to_string())
+    });
+    store::begin_image_archive(conn,&job)?;
+    let saved=store::image_archive_job(conn,&id)?;
+    if saved["imageKey"].as_str()!=Some(key)||saved["inbox"].as_str()!=Some(inbox){
+        return Err("동시 발주 이미지 접수 기록이 일치하지 않습니다.".into())
+    }
+    Ok(())
+}
+fn confirmed_order_exists(conn:&rusqlite::Connection,id:&str)->Result<bool,String>{
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
+        SELECT 1 FROM order_index WHERE id=?1 UNION ALL
+        SELECT 1 FROM receipt_archive WHERE order_id=?1)",[id],|r|r.get(0))
+        .map_err(|_|"확정 주문 이력 확인 실패".into())
+}
+
+// The existing business journal records every file-side effect before
+// publication. No file I/O is performed inside the source CAS.
+pub(crate) fn stage_received(order_id:&str,key:&str)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let preview=crate::preview_store::PreviewStore::existing_image_connection()?;
+    let conn=crate::notification_center::open_notification_db(true)?;
+    let _access=lock_archive_file(&crate::business_state::authorized_business_write_path()?)?;
+    let intent=crate::preview_store::PreviewStore::pending_image_stage(&preview,order_id)?;
+    let id=format!("image-processing:{order_id}");
+    let existing=store::find_image_archive_job(&conn,&id)?;
+    if !crate::preview_store::PreviewStore::owns_folder_image(&preview,key,order_id)?{
+        return Err("저장된 발주 이미지 접수 식별자를 확인하지 못했습니다.".into())
+    }
+    if crate::preview_store::PreviewStore::pending_image_return(&preview,key,order_id)?||
+        store::find_image_archive_job(&conn,&format!("image-return:{order_id}"))?.is_some(){
+        return Ok(())
+    }
+    if !confirmed_order_exists(&conn,order_id)? &&
+        !crate::preview_store::PreviewStore::read_source(&preview)?.drafts.iter().any(|row|row.id==order_id){
+        return Err("현재 발주서 또는 확정 주문을 확인하지 못했습니다.".into())
+    }
+    if let Some(saved)=existing.as_ref().or(intent.as_ref()){
+        if saved["imageKey"].as_str()!=Some(key){
+            return Err("발주 이미지 식별자가 일치하지 않습니다.".into())
+        }
+    }
+    if existing.is_none(){
+        let intent=intent.as_ref().ok_or("저장된 이미지 이동 예정 기록을 찾지 못했습니다.")?;
+        let inbox=intent["inbox"].as_str().ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
+        prepare_stage(&conn,inbox,key,order_id,Some(intent))?;
+    }
+    let mut job=store::image_archive_job(&conn,&id)?;
+    if job["awaitingReceipt"]==true{
+        job["awaitingReceipt"]=json!(false);
+        job["archivePending"]=json!(true);
+        job["dismissed"]=json!(false);
+        store::update_image_archive(&conn,&job)?;
+    }
+    if job["archivePending"]==true{
+        let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
+        if let Err(error)=archive_job_at(&inbox,&mut job,|progress|store::update_image_archive(&conn,progress)){
+            job["title"]=json!("발주 이미지 처리 중 이동 실패");
+            job["detail"]=json!(error);
+            store::update_image_archive(&conn,&job)?;
+            return Err(error)
+        }
+        job["archivePending"]=json!(false);
+        job["dismissed"]=json!(true);
+        store::update_image_archive(&conn,&job)?;
+    }
+    crate::preview_store::PreviewStore::complete_image_stage(&preview,order_id,key)
+}
+
+fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&serde_json::Value)->Result<(),String>)->Result<(),String>{
+    use std::io::Write;
+    use serde_json::json;
+    let key=job["imageKey"].as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))
+        .ok_or("발주 이미지 식별자 오류")?.to_owned();
+    let inbox_raw=job["inbox"].as_str().filter(|v|!v.trim().is_empty())
+        .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
+    let original_inbox=Path::new(inbox_raw).canonicalize().map_err(|_|"발주 이미지 수신 폴더 확인 실패")?;
+    let processing=job["phase"]=="processing";
+    let library=job["phase"]=="library";
+    let returning=job["phase"]=="return";
+    let inbox=if library||returning{original_inbox.join("처리 중")}else{original_inbox.clone()};
+    if inbox.canonicalize().ok().as_ref()!=Some(&inbox){return Err("처리 중 폴더 경로 확인 실패".into())}
+    let root=root.canonicalize().map_err(|_|"공동 저장소 경로 확인 실패")?;
+    let identity=job["identityPath"].as_str().map(PathBuf::from);
+    let name:String=job["client"].as_str().unwrap_or("").trim().chars().take(80).map(|c|
+        if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
+    let name=name.trim_matches(|c:char|c==' '||c=='.');
+    let name=if name.is_empty(){"거래처"}else{name}.to_owned();
+    let day=job["day"].as_str().unwrap_or("").to_owned();
+    let date=chrono::NaiveDate::parse_from_str(&day,"%Y-%m-%d").map_err(|_|"이미지 보관 날짜 형식 오류")?;
+    let dir=if returning{original_inbox.clone()}else if processing{original_inbox.join("처리 중")}else{
+        root.join("발주 이미지").join(date.format("%Y년").to_string())
+            .join(date.format("%m월").to_string()).join(&name)
+    };
+    if !processing&&!returning&&dir.starts_with(&original_inbox){return Err("공동 보관 폴더는 수신 폴더 외부에 있어야 합니다.".into())}
+    // Check each existing component before creating its child.
+    let base=if processing||returning{&original_inbox}else{&root};
+    let mut current=base.to_path_buf();
+    for component in dir.strip_prefix(base).map_err(|_|"보관 폴더 경로 오류")?.components(){
+        current.push(component);
+        match fs::create_dir(&current){
+            Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},
+            Err(_)=>return Err("발주 이미지 보관 폴더 생성 실패".into()),
+        }
+        if current.canonicalize().ok().as_ref()!=Some(&current)||!current.is_dir(){
+            return Err("보관 폴더 경로가 변경되었습니다.".into())
+        }
+    }
+    let mut found=None;
+    if let Some(path)=job["sourcePath"].as_str(){
+        let source=PathBuf::from(path);
+        if source.parent()!=Some(inbox.as_path())||!supported(&source){
+            return Err("저장된 수신 원본 경로를 확인하지 못했습니다.".into())
+        }
+        let observed=read_archive_source(&inbox,&source);
+        match observed{
+            Ok((actual,bytes,handle)) if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key=>found=Some((actual,bytes,handle)),
+            other=>{
+                // After a completed copy, the original path may be reused
+                // by a new image before the completion status is recorded.
+                // A verified recorded destination proves that the old
+                // bytes are safe; never delete the unrelated replacement.
+                // An unreadable source is not evidence of a replacement.
+                let absent_or_replaced=other.is_ok()||
+                    matches!(fs::symlink_metadata(&source),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound);
+                if absent_or_replaced{
+                    if let Some(dest)=job["destination"].as_str(){
+                        let dest=PathBuf::from(dest);
+                        if verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){return Ok(())}
+                    }
+                }
+                return Err("수신 원본이 없거나 변경되었습니다. 기존 파일을 유지했습니다.".into())
+            }
+        }
+    }else{
+        for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
+            let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
+            if let Ok((actual,bytes))=read_image(&inbox,&path){
+                if fingerprint(identity.as_deref().unwrap_or(&actual),&bytes)==key{
+                    // Legacy jobs have no source path. Only acquire DELETE
+                    // access for the matching file, not every scanned image.
+                    let locked=read_archive_source(&inbox,&actual)?;
+                    if locked.1!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+                    found=Some(locked);break;
+                }
+            }
+        }
+    }
+    let (source,bytes,source_handle)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
+    let ext=source.extension().and_then(|v|v.to_str()).ok_or("이미지 확장자 오류")?;
+    // If staging copied the file but could not remove the original, use
+    // the exact original rather than creating a second inbox image.
+    if returning&&job["destination"].is_null()&&job["tempPath"].is_null(){
+        if let Some(original)=identity.as_ref(){
+            if verified_archive(&dir,original,original,&key){
+                job["destination"]=json!(original.to_string_lossy());
+                persist(job)?;
+            }
+        }
+    }
+    // Retry the exact destination already recorded by this job. Never
+    // equate a different order's image with this one based on bytes alone.
+    if let Some(dest)=job["destination"].as_str(){
+        let dest=PathBuf::from(dest);
+        if !verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){
+            return Err("이전 보관 사본을 확인할 수 없습니다. 원본과 기존 보관 파일을 유지했습니다.".into())
+        }
+        remove_verified_source(source_handle,&source)?;
+        return Ok(())
+    }
+    let return_stem=identity.as_ref().and_then(|p|p.file_stem()).and_then(|v|v.to_str()).unwrap_or("발주 이미지");
+    // A job-specific hidden temporary file is reserved durably before any
+    // write. Publishing it is a same-directory, non-replacing operation.
+    // The verified temp's disappearance proves promotion after a crash.
+    let temp=if let Some(raw)=job["tempPath"].as_str(){
+        let temp=PathBuf::from(raw);
+        if !valid_archive_temp(&dir,&temp){return Err("임시 보관 파일 경로 오류".into())}
+        temp
+    }else{
+        let temp=dir.join(format!(".bando-image-{}.part",uuid::Uuid::new_v4()));
+        job["sourcePath"]=json!(source.to_string_lossy());
+        job["tempPath"]=json!(temp.to_string_lossy());
+        persist(job)?;
+        temp
+    };
+    let planned=job["plannedDestination"].as_str().map(PathBuf::from);
+    if let Some(dest)=planned.as_ref(){
+        if dest.parent()!=Some(dir.as_path())||!supported(dest){
+            return Err("예약된 이미지 보관 위치 오류".into())
+        }
+    }
+    let temp_present=match fs::symlink_metadata(&temp){
+        Ok(_)=>true,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+        Err(_)=>return Err("임시 보관 파일 확인 실패".into()),
+    };
+    let original=identity.as_deref().unwrap_or(&source);
+    // On restart, a ready temp that no longer exists with a matching
+    // planned destination is the already-published copy, not a new copy.
+    let promoted=if job["tempReady"]==true&&!temp_present{
+        let dest=planned.clone().ok_or("예약된 이미지 보관 위치 누락")?;
+        if !verified_archive(&dir,&dest,original,&key){
+            return Err("이전 이미지 보관 위치를 확인하지 못했습니다. 원본을 유지했습니다.".into())
+        }
+        Some(dest)
+    }else{
+        if temp_present{
+            let (actual,partial)=read_regular(&dir,&temp,true)?;
+            if actual!=temp{return Err("임시 보관 파일 경로가 변경되었습니다.".into())}
+            if partial!=bytes{
+                // A known interrupted write can be retried, but never
+                // remove an unexpected or previously verified file.
+                if job["tempReady"]==true||!bytes.starts_with(&partial){
+                    return Err("임시 보관 파일 내용이 변경되었습니다. 원본을 유지했습니다.".into())
+                }
+                fs::remove_file(&temp).map_err(|_|"미완료 임시 보관 파일 정리 실패")?;
+            }
+        }
+        if !temp.is_file(){
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+                .map_err(|_|"임시 이미지 보관 파일 생성 실패")?;
+            file.write_all(&bytes).and_then(|_|file.sync_all())
+                .map_err(|_|"임시 이미지 보관 파일 쓰기 실패")?;
+        }else{
+            // Only a recovered write might have been interrupted before flush.
+            let file=fs::OpenOptions::new().read(true).write(true).open(&temp)
+                .map_err(|_|"임시 이미지 보관 파일 열기 실패")?;
+            file.sync_all().map_err(|_|"임시 이미지 보관 파일 동기화 실패")?;
+        }
+        if !read_regular(&dir,&temp,false).is_ok_and(|(_,v)|v==bytes){
+            return Err("임시 이미지 보관 파일 검증 실패".into())
+        }
+        let mut published=None;
+        for n in 1..=10000{
+            let suffix=if n==1{String::new()}else{format!("-{n}")};
+            let stem=if returning{format!("{return_stem}{suffix}")}else if processing{format!("{key}{suffix}")}else{format!("{day}-{name}{suffix}")};
+            let dest=dir.join(format!("{stem}.{ext}"));
+            // The non-Windows synthetic test implementation uses a hard
+            // link; recover its possible link-before-unlink interruption.
+            if planned.as_ref()==Some(&dest)&&job["tempReady"]==true&&same_archive_file(&temp,&dest){
+                fs::remove_file(&temp).map_err(|_|"임시 이미지 보관 파일 정리 실패")?;
+                published=Some(dest);break;
+            }
+            match fs::symlink_metadata(&dest){
+                Ok(_)=>continue,
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return Err("이미지 보관 위치 확인 실패".into()),
+            }
+            job["plannedDestination"]=json!(dest.to_string_lossy());
+            job["tempReady"]=json!(true);
+            persist(job)?;
+            match promote_archive_temp(&temp,&dest){
+                Ok(())=>{published=Some(dest);break;}
+                Err(_) if temp.is_file()&&fs::symlink_metadata(&dest).is_ok()=>{
+                    if same_archive_file(&temp,&dest){
+                        fs::remove_file(&temp).map_err(|_|"임시 이미지 보관 파일 정리 실패")?;
+                        published=Some(dest);break;
+                    }
+                    // Another writer won the filename, never overwrite it.
+                    continue
+                }
+                Err(_)=>return Err("이미지 보관 파일 공개 실패. 원본을 유지했습니다.".into()),
+            }
+        }
+        published
+    };
+    let dest=promoted.ok_or("동일 이름의 이미지 보관 파일이 너무 많습니다.")?;
+    if !verified_archive(&dir,&dest,original,&key){
+        return Err("이미지 보관 파일 검증 실패. 원본을 유지했습니다.".into())
+    }
+    job["destination"]=json!(dest.to_string_lossy());
+    // Keep the verified copy even if the destination commit fails: the
+    // preceding durable plan permits recovery without another copy.
+    persist(job)?;
+    // Windows denies concurrent write/rename/delete while the verified
+    // handle is held; the final pathname reread adds no protection there.
+    #[cfg(not(windows))]
+    {
+        let (_,latest)=read_image(&inbox,&source)?;
+        if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
+    }
+    remove_verified_source(source_handle,&source)?;
+    Ok(())
+}
+
+// Read the exact Windows handle that will later be deleted. Check its
+// normalized path and reject reparse points before reading any bytes.
+#[cfg(windows)]
+fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File),String>{
+    use std::os::windows::{ffi::OsStringExt,fs::MetadataExt,io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    if !supported(path){return Err("지원하지 않는 발주 이미지 형식입니다.".into())}
+    let metadata=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !metadata.is_file()||metadata.file_attributes()&0x400!=0||metadata.len()==0||metadata.len()>MAX_FILE{
+        return Err("발주 이미지 파일 형식 또는 크기를 확인하세요.".into())
+    }
+    let actual=path.canonicalize().map_err(|e|e.to_string())?;
+    if actual.parent()!=Some(root){return Err("설정한 수신 폴더 밖의 파일은 읽지 않습니다.".into())}
+    let mut file=lock_source_for_move(&actual)?;
+    let handle=file.as_raw_handle() as _;
+    let needed=unsafe{GetFinalPathNameByHandleW(handle,std::ptr::null_mut(),0,0)};
+    if needed==0||needed>32768{return Err("잠긴 원본 이미지 경로 확인 실패".into())}
+    let mut name=vec![0u16;needed as usize];
+    let written=unsafe{GetFinalPathNameByHandleW(handle,name.as_mut_ptr(),needed,0)};
+    if written==0||written>=needed{return Err("잠긴 원본 이미지 경로 확인 실패".into())}
+    let opened=PathBuf::from(std::ffi::OsString::from_wide(&name[..written as usize]));
+    let locked=file.metadata().map_err(|e|e.to_string())?;
+    if opened!=actual||!locked.is_file()||locked.file_attributes()&0x400!=0
+        ||locked.len()!=metadata.len()||locked.modified().ok()!=metadata.modified().ok(){
+        return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())
+    }
+    let mut bytes=Vec::with_capacity(locked.len() as usize);
+    (&mut file).take(MAX_FILE+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    let after=file.metadata().map_err(|e|e.to_string())?;
+    if bytes.len() as u64!=locked.len()||after.len()!=locked.len()
+        ||after.modified().ok()!=locked.modified().ok()
+        ||path.canonicalize().ok().as_ref()!=Some(&actual){
+        return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())
+    }
+    Ok((actual,bytes,file))
+}
+
+#[cfg(not(windows))]
+fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File),String>{
+    // Synthetic non-Windows runs have no Windows deny-write/delete handle.
+    let (actual,bytes)=read_image(root,path)?;
+    let file=lock_source_for_move(&actual)?;
+    let (_,latest)=read_image(root,&actual)?;
+    if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+    Ok((actual,bytes,file))
+}
+
+#[cfg(windows)]
+fn lock_source_for_move(path:&Path)->Result<fs::File,String>{
+    use std::os::windows::fs::OpenOptionsExt;
+    // GENERIC_READ | DELETE, FILE_SHARE_READ: no new writer or renamer.
+    fs::OpenOptions::new().read(true).access_mode(0x8000_0000|0x0001_0000)
+        .share_mode(1).custom_flags(0x0020_0000).open(path)
+        .map_err(|_|"원본 이미지가 사용 중이거나 이동 권한이 없습니다. 원본을 유지했습니다.".into())
+}
+#[cfg(not(windows))]
+fn lock_source_for_move(path:&Path)->Result<fs::File,String>{
+    fs::File::open(path).map_err(|_|"원본 이미지 열기 실패".into())
+}
+#[cfg(windows)]
+fn remove_verified_source(file:fs::File,_source:&Path)->Result<(),String>{
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{SetFileInformationByHandle,FILE_DISPOSITION_INFO,FileDispositionInfo};
+    // Mark the very handle whose bytes were verified for deletion. Do not
+    // resolve its name again after the content check.
+    let info=FILE_DISPOSITION_INFO{DeleteFile:true};
+    let result=unsafe{SetFileInformationByHandle(file.as_raw_handle() as _,FileDispositionInfo,
+        (&info as *const FILE_DISPOSITION_INFO).cast(),std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32)};
+    if result==0{return Err("보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.".into())}
+    drop(file);
+    Ok(())
+}
+#[cfg(not(windows))]
+fn remove_verified_source(file:fs::File,source:&Path)->Result<(),String>{
+    drop(file);
+    fs::remove_file(source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.".into())
+}
+
+fn valid_archive_temp(dir:&Path,path:&Path)->bool{
+    path.parent()==Some(dir)&&path.file_name().and_then(|name|name.to_str())
+        .and_then(|name|name.strip_prefix(".bando-image-"))
+        .and_then(|name|name.strip_suffix(".part"))
+        .is_some_and(|id|uuid::Uuid::parse_str(id).is_ok())
+}
+#[cfg(windows)]
+fn promote_archive_temp(temp:&Path,dest:&Path)->std::io::Result<()>{
+    use std::os::windows::ffi::OsStrExt;
+    let source:Vec<u16>=temp.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let target:Vec<u16>=dest.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // MoveFileW fails when the target already exists. Both paths are
+    // in the same canonical directory, so no cross-volume move occurs.
+    if unsafe{windows_sys::Win32::Storage::FileSystem::MoveFileW(source.as_ptr(),target.as_ptr())}==0{
+        Err(std::io::Error::last_os_error())
+    }else{Ok(())}
+}
+#[cfg(not(windows))]
+fn promote_archive_temp(temp:&Path,dest:&Path)->std::io::Result<()>{
+    fs::hard_link(temp,dest)?;
+    fs::remove_file(temp)
+}
+#[cfg(unix)]
+fn same_archive_file(a:&Path,b:&Path)->bool{
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a),fs::symlink_metadata(b)){
+        (Ok(a),Ok(b))=>a.file_type().is_file()&&b.file_type().is_file()&&a.dev()==b.dev()&&a.ino()==b.ino(),
+        _=>false,
+    }
+}
+#[cfg(not(unix))]
+fn same_archive_file(_a:&Path,_b:&Path)->bool{false}
+
+fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
+    if dest.parent()!=Some(dir)||!supported(dest){return false}
+    read_image(dir,dest).is_ok_and(|(_,bytes)|fingerprint(source,&bytes)==key)
+}
+
 #[cfg(test)]
 mod folder_image_inbox_tests{
     use super::*;
+    #[test]
+    fn processing_move_preserves_original_on_failed_journal_and_resumes_without_duplicate(){
+        use serde_json::json;
+        let dir=std::env::temp_dir().join(format!("bando-stage-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.canonicalize().unwrap();
+        let source=inbox.join("one.png");
+        fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        let mut job=json!({"inbox":inbox,"imageKey":key,"sourcePath":source,
+            "phase":"processing","day":"2026-11-30"});
+        let mut durable=job.clone();
+        assert!(archive_job_at(&inbox,&mut job,|progress|{
+            if progress["destination"].is_string(){return Err("synthetic interrupted commit".into())}
+            durable=progress.clone();Ok(())
+        }).is_err());
+        assert!(source.is_file());
+        let dest=PathBuf::from(durable["plannedDestination"].as_str().unwrap());
+        assert_eq!(dest.parent(),Some(inbox.join("처리 중").as_path()));
+        assert_eq!(fs::read(&dest).unwrap(),b"original");
+        archive_job_at(&inbox,&mut durable,|_|Ok(())).unwrap();
+        assert!(!source.exists());
+        fs::write(&source,b"replacement").unwrap();
+        archive_job_at(&inbox,&mut durable,|_|Ok(())).unwrap();
+        assert_eq!(fs::read(&source).unwrap(),b"replacement");
+        assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(),1);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn identity_is_scoped_to_path_and_exact_bytes(){
         let a=Path::new("folder-a/one.png");

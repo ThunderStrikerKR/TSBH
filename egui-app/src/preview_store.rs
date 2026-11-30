@@ -681,7 +681,7 @@ impl PreviewStore {
         Self::read_source(&conn)
     }
 
-    fn read_source(conn:&Connection)->Result<WorkingSource,String>{
+    pub(crate) fn read_source(conn:&Connection)->Result<WorkingSource,String>{
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -762,6 +762,41 @@ impl PreviewStore {
     }
 
     /// This receipt is independent of the inbox file and survives draft removal.
+    pub(crate) fn existing_image_connection()->Result<Connection,String>{
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        verify_preview_identity(&path)?;
+        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        Ok(conn)
+    }
+
+    pub(crate) fn owns_folder_image(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2)",
+            params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn pending_image_stage(conn:&Connection,id:&str)->Result<Option<Value>,String>{
+        let raw:Option<String>=conn.query_row("SELECT value FROM preview_meta WHERE key=?1",
+            [format!("image-stage:{id}")],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        raw.map(|s|serde_json::from_str(&s).map_err(|e|e.to_string())).transpose()
+    }
+
+    pub(crate) fn pending_image_return(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+            params![format!("image-return:{id}"),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn complete_image_stage(conn:&Connection,id:&str,key:&str)->Result<(),String>{
+        conn.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
+            params![format!("image-stage:{id}"),key]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+
     #[cfg(any(windows,test))]
     pub(crate) fn folder_image_accepted(&self,key:&str)->Result<bool,String>{
         let conn=self.open_connection()?;
