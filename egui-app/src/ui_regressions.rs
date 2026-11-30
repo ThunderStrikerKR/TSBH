@@ -2175,7 +2175,8 @@ pub(crate) mod general_screen_geometry_tests {
                     |p,ui|p.show_page(ui,Arc::clone(&gateway)),|p|p.geometry_begin_read(),|p|p.geometry_read_failed(),&[]);
                 if tab==0{
                     let account=first(&recovered,"account viewport");
-                    assert!(account.is_positive(),"settings accounts: missing actual scroll viewport");
+                    assert!((account.height()-10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
+                        "settings accounts: actual ten-row viewport required: {account:?}");
                 }
             }
         }

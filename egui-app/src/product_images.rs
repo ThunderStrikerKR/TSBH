@@ -68,6 +68,8 @@ fn bytes_for_product(product:&Value)->Option<Vec<u8>>{
     if text(product,"imageOverride")=="HIDDEN" {return None;}
     let manual=||embedded_data(text(product,"imageData"));
     if text(product,"imageOverride")=="MANUAL" {return manual();}
+    // Stored photos are authoritative; the shipped bundle is only a legacy fallback.
+    if let Some(bytes)=manual(){return Some(bytes);}
     if let Some(filename)=historical_filename(product) {
         for path in product_image_paths(&filename){
             if let Ok(metadata)=fs::metadata(&path) {
@@ -79,6 +81,194 @@ fn bytes_for_product(product:&Value)->Option<Vec<u8>>{
     }
     manual()
 }
+
+fn default_import_filename(product:&Value)->Option<String>{
+    // Never alter an existing photo, a deliberate hide, or an archived product.
+    if matches!(text(product,"imageOverride"),"HIDDEN"|"MANUAL")
+        || product.get("imageData").is_some_and(|v| !v.is_null() && v.as_str()!=Some(""))
+        || product.get("deletedAt").is_some_and(|v|!v.is_null())
+        || product.get("supersededBy").is_some_and(|v|!v.is_null()) {
+        return None;
+    }
+    historical_filename(product)
+}
+
+fn import_default_photos(state:&mut Value,mut load:impl FnMut(&str)->Result<String,String>)
+    ->Result<usize,String>{
+    let products=state["products"].as_array_mut().ok_or("상품 이미지 이전 대상 목록이 없습니다.")?;
+    let mut count=0;
+    for product in products{
+        if let Some(filename)=default_import_filename(product){
+            product["imageData"]=serde_json::Value::String(load(&filename)?);
+            count+=1;
+        }
+    }
+    Ok(count)
+}
+
+fn packaged_photo_data(filename:&str)->Result<String,String>{
+    let path=std::env::current_exe().map_err(|e|e.to_string())?
+        .parent().ok_or("프로그램 폴더를 확인할 수 없습니다.")?
+        .join("product-images").join(filename);
+    let metadata=fs::metadata(&path).map_err(|e|format!("{filename}: {e}"))?;
+    // Match the existing editor's persisted data-URI size ceiling.
+    if !metadata.is_file() || metadata.len()==0 || metadata.len()>1_100_000{
+        return Err(format!("상품 이미지 이전 파일 크기 오류: {filename}"));
+    }
+    let bytes=fs::read(&path).map_err(|e|format!("{filename}: {e}"))?;
+    if bytes.is_empty() || bytes.len()>1_100_000 || decode(&bytes).is_none(){
+        return Err(format!("상품 이미지 이전 파일 형식 오류: {filename}"));
+    }
+    let mime=match image::guess_format(&bytes).map_err(|e|e.to_string())?{
+        image::ImageFormat::Jpeg=>"image/jpeg",
+        image::ImageFormat::Png=>"image/png",
+        image::ImageFormat::WebP=>"image/webp",
+        _=>return Err(format!("지원하지 않는 상품 이미지 형식: {filename}")),
+    };
+    let data=format!("data:{mime};base64,{}",STANDARD.encode(&bytes));
+    if data.len()>1_500_000{return Err(format!("상품 이미지 이전 저장 크기 오류: {filename}"));}
+    Ok(data)
+}
+
+
+const PACK_MANIFEST:&str="bando-image-pack.json";
+
+fn ordinary_entry(meta:&fs::Metadata)->bool{
+    if meta.file_type().is_symlink(){return false;}
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Reject junctions and every other Windows reparse point.
+        if meta.file_attributes() & 0x400 != 0{return false;}
+    }
+    true
+}
+
+fn sha256_hex(bytes:&[u8])->String{
+    use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(bytes))
+}
+
+// Only a real, manifested distribution directory beside the running EXE
+// may be cleaned. Never recurse or remove unrelated user files.
+fn pack_cleanup_plan(root:&Path)->Result<Option<Vec<PathBuf>>,String>{
+    let metadata=match fs::symlink_metadata(root){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    if !metadata.is_dir() || !ordinary_entry(&metadata){return Ok(None);}
+    let manifest=root.join(PACK_MANIFEST);
+    let metadata=match fs::symlink_metadata(&manifest){
+        Ok(m)=>m,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    if !metadata.is_file() || !ordinary_entry(&metadata) || metadata.len()>128*1024{return Ok(None);}
+    let raw=fs::read_to_string(&manifest).map_err(|e|e.to_string())?;
+    let hashes:HashMap<String,String>=serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e|e.to_string())?;
+    let mapped:HashMap<String,String>=serde_json::from_str(BUNDLED).map_err(|e|e.to_string())?;
+    let names:std::collections::HashSet<&str>=mapped.values().map(String::as_str).collect();
+    if hashes.len()!=names.len() || !names.iter().all(|name|hashes.contains_key(*name)){
+        return Err("배포 이미지 목록 검증 실패: 원본을 유지합니다.".into());
+    }
+    let mut files=Vec::new();
+    for (name,hash) in hashes{
+        if !name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-'))
+            || matches!(name.as_str(),"."|"..") || hash.len()!=64
+            || !hash.bytes().all(|b|b.is_ascii_hexdigit()){
+            return Err("배포 이미지 목록 형식 오류: 원본을 유지합니다.".into());
+        }
+        let path=root.join(name);
+        let metadata=match fs::symlink_metadata(&path){
+            Ok(m)=>m,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>continue, // interrupted cleanup
+            Err(e)=>return Err(e.to_string()),
+        };
+        if !metadata.is_file() || !ordinary_entry(&metadata) || metadata.len()>MAX_IMAGE_BYTES as u64{
+            return Err("배포 이미지 외부 파일 또는 링크 발견: 원본을 유지합니다.".into());
+        }
+        if !sha256_hex(&fs::read(&path).map_err(|e|e.to_string())?).eq_ignore_ascii_case(&hash){
+            return Err("배포 이미지가 변경되었습니다: 원본을 유지합니다.".into());
+        }
+        files.push(path);
+    }
+    Ok(Some(files))
+}
+
+fn all_live_mapped_photos_stored(state:&Value)->Result<(),String>{
+    for product in state["products"].as_array().ok_or("상품 이미지 조회 오류")?{
+        if historical_filename(product).is_none()
+            || text(product,"imageOverride")=="HIDDEN"
+            || product.get("deletedAt").is_some_and(|v|!v.is_null())
+            || product.get("supersededBy").is_some_and(|v|!v.is_null()){
+            continue;
+        }
+        if embedded_data(text(product,"imageData")).and_then(|b|decode(&b)).is_none(){
+            return Err("SQLite 상품 이미지 재조회 검증 실패: 배포 이미지 원본을 유지합니다.".into());
+        }
+    }
+    Ok(())
+}
+
+fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
+    for path in files{
+        fs::remove_file(path).map_err(|e|e.to_string())?;
+    }
+    fs::remove_file(root.join(PACK_MANIFEST)).map_err(|e|e.to_string())?;
+    // Only remove an empty directory. Unknown user files are never deleted.
+    if fs::read_dir(root).map_err(|e|e.to_string())?.next().is_none(){
+        fs::remove_dir(root).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+/// One-time per-product import and verified distribution cleanup.
+/// Never mutate a debug or TEST DB.
+pub fn migrate_bound_default_photos()->Result<usize,String>{
+    if cfg!(debug_assertions)||crate::business_state::test_launch()
+        || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+        return Ok(0);
+    }
+    let db=crate::business_state::authorized_business_write_path()?;
+    let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+    let pack=exe.parent().ok_or("프로그램 폴더 확인 실패")?.join("product-images");
+    let plan=if exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("BANDO-HUB.exe")){
+        pack_cleanup_plan(&pack)?
+    }else{None};
+    let catalog=crate::business_state::load_catalog()?;
+    let needed=catalog["products"].as_array().ok_or("상품 목록 오류")?.iter()
+        .any(|p|default_import_filename(p).is_some());
+    if !needed && plan.is_none(){return Ok(0);}
+    drop(catalog);
+    let root=db.parent().ok_or("상품 이미지 이전 백업 경로 오류")?;
+    let mut conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e|e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
+    let mut state=bando_data_access::read_v2_snapshot(&conn)?;
+    let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;
+    let changed=import_default_photos(&mut state,packaged_photo_data)?;
+    if changed>0{
+        bando_data_access::backup_service::manual_backup(&conn,root)?;
+        // Canonical revision-CAS writer rejects concurrent changes atomically.
+        bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
+    }
+    if plan.is_some(){
+        // Read the committed SQLite data, not a display fallback or draft.
+        let stored=bando_data_access::read_v2_snapshot(&conn)?;
+        all_live_mapped_photos_stored(&stored)?;
+        // Preserve a verified post-import recovery point before any deletion.
+        bando_data_access::backup_service::manual_backup(&conn,root)?;
+        // Recheck source identity immediately before cleanup.
+        if let Some(files)=pack_cleanup_plan(&pack)?{
+            remove_verified_pack(&pack,files)?;
+        }
+    }
+    Ok(changed)
+}
+
 fn cache_identity(product:&Value)->String{
     use std::hash::{Hash,Hasher};
     let mut hasher=std::collections::hash_map::DefaultHasher::new();
@@ -205,6 +395,58 @@ impl ProductImageCache {
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]
+    fn pack_cleanup_only_removes_manifested_original_files_and_empty_directory(){
+        let root=std::env::temp_dir().join(format!("bando-photo-test-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let names:HashMap<String,String>=serde_json::from_str(BUNDLED).unwrap();
+        let hashes:HashMap<String,String>=names.into_values()
+            .map(|name|(name,sha256_hex(b"original"))).collect();
+        fs::write(root.join(PACK_MANIFEST),serde_json::to_vec(&hashes).unwrap()).unwrap();
+        fs::write(root.join("100.jpg"),b"modified").unwrap();
+        assert!(pack_cleanup_plan(&root).is_err());
+        assert!(root.join("100.jpg").exists());
+        fs::write(root.join("100.jpg"),b"original").unwrap();
+        fs::write(root.join("user.txt"),b"keep").unwrap();
+        let plan=pack_cleanup_plan(&root).unwrap().unwrap();
+        remove_verified_pack(&root,plan).unwrap();
+        assert!(!root.join("100.jpg").exists());
+        assert!(root.join("user.txt").exists());
+        fs::remove_file(root.join("user.txt")).unwrap();
+        fs::write(root.join(PACK_MANIFEST),serde_json::to_vec(&hashes).unwrap()).unwrap();
+        remove_verified_pack(&root,pack_cleanup_plan(&root).unwrap().unwrap()).unwrap();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn cleanup_requires_decodable_stored_photo_and_respects_hidden_products(){
+        let mut state=json!({"products":[{"siteId":"100"}]});
+        assert!(all_live_mapped_photos_stored(&state).is_err());
+        state["products"][0]["imageOverride"]=json!("HIDDEN");
+        assert!(all_live_mapped_photos_stored(&state).is_ok());
+    }
+
+    #[test]
+    fn default_import_preserves_existing_photos_hidden_and_archived_products(){
+        let mut state=json!({"products":[
+            {"id":"a","siteId":"100"},
+            {"id":"b","siteId":"100","imageOverride":"MANUAL","imageData":"existing"},
+            {"id":"c","siteId":"100","imageOverride":"HIDDEN"},
+            {"id":"d","siteId":"100","imageData":"legacy"},
+            {"id":"e","siteId":"100","deletedAt":"old"},
+            {"id":"f","siteId":"unmapped"}
+        ],"orders":[{"id":"unchanged"}]});
+        let mut expected=state.clone();
+        let data="data:image/png;base64,aGVsbG8=";
+        expected["products"][0]["imageData"]=json!(data);
+        assert_eq!(import_default_photos(&mut state,|filename|{
+            assert_eq!(filename,"100.jpg"); Ok(data.to_owned())
+        }).unwrap(),1);
+        assert_eq!(state,expected);
+        assert_eq!(bytes_for_product(&state["products"][0]),Some(b"hello".to_vec()));
+        assert_eq!(import_default_photos(&mut state,|_|panic!("already imported")).unwrap(),0);
+    }
+
     #[test]
     fn legacy_site_images_only_resolve_from_known_bundle_ids(){
         assert_eq!(historical_filename(&json!({"siteId":"100"})).as_deref(),
