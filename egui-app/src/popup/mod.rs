@@ -737,17 +737,6 @@ pub(crate) fn modal_body_height_budget(work_area_height:f32,has_footer:bool)->f3
         .min(theme::MANAGEMENT_MODAL_BODY_MAX_HEIGHT)
 }
 
-/// Bound a list after its search toolbar and filters have actually been
-/// laid out. The parent owns the outer header and optional footer budget;
-/// the caller can choose a preferred list height, never exceed the budget.
-pub(crate) fn modal_list_max_height(
-    body:&Ui,work_area_height:f32,preferred:f32,has_footer:bool
-)->f32{
-    let consumed=(body.cursor().top()-body.min_rect().top()).max(0.0);
-    (modal_body_height_budget(work_area_height,has_footer)-consumed)
-        .max(1.0).min(preferred.max(1.0))
-}
-
 fn modal_action_row_split_measured(
     ui:&mut Ui,
     leading:impl FnOnce(&mut Ui),

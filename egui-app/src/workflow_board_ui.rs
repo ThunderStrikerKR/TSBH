@@ -88,7 +88,6 @@ pub enum Event {
     DeletePending(String),
 }
 impl BoardUi{
-    pub fn clear_card_order(&mut self){self.card_order.clear();self.normal_order.clear();}
     pub fn stop_preview(&mut self){
         self.preview_pending=None;
         self.preview_active=None;

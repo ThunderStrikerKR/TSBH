@@ -1106,20 +1106,6 @@ mod round87_modal_internal_layout_tests {
     }
 
     #[test]
-    fn search_list_budget_shrinks_after_toolbar_and_respects_preferred_height(){
-        let ctx=egui::Context::default();
-        let _=ctx.run(egui::RawInput::default(),|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                let before=modal_list_max_height(ui,440.0,670.0,false);
-                ui.allocate_exact_size(Vec2::new(80.0,60.0),Sense::hover());
-                let after=modal_list_max_height(ui,440.0,670.0,false);
-                assert!(before-after>=60.0);
-                assert_eq!(modal_list_max_height(ui,440.0,20.0,false),20.0);
-            });
-        });
-    }
-
-    #[test]
     fn migrated_search_lists_use_shared_remaining_height_budget(){
         for source in [include_str!("../alias_manager.rs"),include_str!("../model_group_manager.rs"),
             include_str!("../item_editor.rs"),include_str!("../manual_workspace.rs")]{
