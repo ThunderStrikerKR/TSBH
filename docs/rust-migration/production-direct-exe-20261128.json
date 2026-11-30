@@ -16,7 +16,7 @@
     "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Verify new Release Excel acceptance harness, actual EXE UI, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Complete any pending CI for verified source 89ee4e82807d2c6de2565674b1788a93da8bab77; actual EXE UI, exact distribution ZIP and store PC confirmation remain OPEN. Factory Excel guarded service acceptance passed in isolated Release; STORE origin and automatic inbox scheduler timing not demonstrated.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -940,8 +940,118 @@
       "workflow_commit": "de35eeb1ed40166f4cdbcf67e2d047bc77334c25",
       "scope": "Factory export in synthetic standard APPDATA, not developer TEST or employee DB. Production LocalGateway/excel_service::create and factory_reply_inbox::scan authorization boundary, actual file/backup/readback, aggregate publisher and original Rust history/settlement.",
       "prior_gap": "Existing exported_xlsx_to_factory_inbox_and_settlement_roundtrip manually calls prepare/save/finalize and scan_with_db; does not test service authorization, configured archive, mandatory manual backup, or guarded scanner together.",
-      "status": "STATIC_REVIEWED_CI_PENDING",
-      "limits": "Test-only separate Release process, explicit scan/publish calls; no actual EXE button, automatic polling timing, STORE origin export or real shared network/employee environment demonstrated. Existing CI evidence belongs to earlier SHA. Production changes: none."
+      "status": "ISOLATED_RELEASE_CI_PASS",
+      "limits": "Test-only separate Release process, explicit scan/publish calls; no actual EXE button, automatic polling timing, STORE origin export or real shared network/employee environment demonstrated. Existing CI evidence belongs to earlier SHA. Production changes: none.",
+      "verified_source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+      "run_id": 46508592454,
+      "job_id": 142165593694,
+      "exact_test": "factory_reply_inbox::tests::isolated_release_excel_service_roundtrip",
+      "test_result": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 1217,
+        "seconds": 0.74
+      },
+      "emitted_markers": [
+        "ENV14-EXCEL: gateway export, original XLSX, backup and history persisted",
+        "ENV14-EXCEL: guarded inbox, aggregate, history, settlement and duplicate replay verified"
+      ],
+      "workflow_snapshot": {
+        "source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+        "total": 14,
+        "passed": 13,
+        "pending": [
+          46508592362
+        ],
+        "failed": [],
+        "runs": [
+          {
+            "id": 46508592444,
+            "name": "Windows egui compile gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592566,
+            "name": "194 factory workbook text reuse performance",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592086,
+            "name": "Client-name migration and searchable-tag safety",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592103,
+            "name": "Isolated freight SQLite verification",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592399,
+            "name": "egui conditional layout allocation gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592362,
+            "name": "194 paired Windows native boundary performance",
+            "status": "in_progress",
+            "conclusion": null
+          },
+          {
+            "id": 46508592302,
+            "name": "egui unused code gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592165,
+            "name": "Cell navigation contract",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592069,
+            "name": "Native reception and SQLite regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592209,
+            "name": "Native Rust output and dispatcher regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592177,
+            "name": "Native egui interaction, management and workflow regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592272,
+            "name": "Native client and factory XLSX boundary",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592124,
+            "name": "UI terminology gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592454,
+            "name": "Windows egui operating Release acceptance",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
     }
   },
   "acceptance": {
@@ -953,19 +1063,19 @@
         "id": "LAUNCH",
         "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
         "status": "HOSTED_RELEASE_CI_PASS",
-        "evidence": "f360e2c; run 46495447269 exact EXE launch against isolated standard DB; all 13 CI pass. Distribution and store launch separate."
+        "evidence": "f360e2c; run 46495447269 exact EXE launch against isolated standard DB; all 13 CI pass. Distribution and store launch separate. Reverified at 89ee4e82807d2c6de2565674b1788a93da8bab77 run 46508592454 job 142165593694: exact EXE startup marker and test pass."
       },
       {
         "id": "WRITES",
         "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
         "status": "ISOLATED_RELEASE_CI_PASS",
-        "evidence": "f360e2c; run 46495447269 all seven ENV14 markers, 1 passed 0 failed, 7.04s; separate Release fixture persisted group/product/client/settings, denied all five alternate writes with both DBs unchanged. Not actual EXE GUI interaction or Excel end-to-end."
+        "evidence": "f360e2c; run 46495447269 all seven ENV14 markers, 1 passed 0 failed, 7.04s; separate Release fixture persisted group/product/client/settings, denied all five alternate writes with both DBs unchanged. Not actual EXE GUI interaction or Excel end-to-end. Reverified at 89ee4e82807d2c6de2565674b1788a93da8bab77 run 46508592454 job 142165593694: all seven ENV14 markers, exact management test 1 passed / 0 failed / 1217 filtered, 6.45s."
       },
       {
         "id": "EXCEL",
         "scope": "Real pending shipment export, output file contents, history and factory-reply requery in configured isolated directory",
-        "status": "RELEASE_HARNESS_ADDED_CI_PENDING",
-        "evidence": "c5a48575 adds isolated Windows Release gateway export -> exact serialized XLSX -> actual manual backup -> committed export -> guarded inbox scan -> persisted tracking/freight -> daily aggregate -> history/settlement -> duplicate replay; de35eeb1 requires exact ignored test and both evidence markers in existing Release workflow. Existing component roundtrip retained. New test not yet executed/verified. No production code changes; real EXE GUI and asynchronous scheduler not exercised by this harness."
+        "status": "ISOLATED_RELEASE_CI_PASS",
+        "evidence": "Source 89ee4e82807d2c6de2565674b1788a93da8bab77, run 46508592454 job 142165593694. Exact isolated_release_excel_service_roundtrip executed; both actual emitted ENV14-EXCEL markers verified; 1 passed, 0 failed, 0 ignored, 1217 filtered, 0.74s. Actual production LocalGateway export, configured archive XLSX, manual backup readback, persisted export history, guarded factory inbox scan, shipment tracking/actual freight, aggregate files, order history/settlement and duplicate replay. Separate Release test process, explicit scan/publish; not actual EXE GUI, automatic polling, STORE origin or real store PC."
       },
       {
         "id": "UI",
