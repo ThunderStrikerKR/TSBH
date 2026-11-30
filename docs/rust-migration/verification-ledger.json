@@ -2523,7 +2523,19 @@
         "inputOutputEvidence": null,
         "responseOrders": []
       },
-      "discrepancies": [],
+      "discrepancies": [
+        {
+          "description": "I09-03-04/S07: 운영 DB 백업·복원 경로 보호, SQLite 무결성·안전 백업, native 공통 연결/프로세스 내부 복원 독점권, 자동 백업 및 외부 DB 경로 분리, 최신 이미지 이동 기록 보존과 병합 비용 개선.",
+          "status": "PATCHED_SCOPED",
+          "introducedAt": "5ffa3834d1af66be126d22780f5216fb4076208f",
+          "resolution": {
+            "patchCommit": "07cef7949f15328209e22cf9cb5859c9c581a18a",
+            "tests": "최신 검증 SHA 9249f9e300d06b0ea496ddc0ff81b34fd2b93a85, 기존 백업·복원 13개 회귀검사 단계 성공; Windows Release 합성 파일 기반 이미지 journal 병합 10,000/100,000행, 전후 각각 3회, 총 12회. ac0795af3118963c1b508e81d5aa069432c77802 이전 함수와 현행 실제 함수 결과의 전체 행 검증 및 SHA-256 일치. 10,000행 중앙값 312.1384→229.8767ms (-26.3542%), 100,000행 2334.5614→1872.0039ms (-19.8135%). SQLite peak 4,364,272→4,364,272 / 4,374,848→4,374,848 bytes. 프로세스 peak working set 중앙값 10.21094→10.06641 / 10.25781→10.22656 MiB; 프로세스 수명 전체 고수위로 병합 전용 메모리가 아니며 미세 차이는 실질 절감으로 단정하지 않음.",
+            "ciEvidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46472119447/job/142036484015",
+            "remaining": "S07 소스 및 해당 범위 CI 7/7 성공(46472119425, 46472119447, 46472119495). F26 전체 승인 기준/실사용 ACTION/WINDOWS/PACKAGE는 OPEN. 운영 ACL, 다른 프로세스 종료 전제 및 실제 격리 복원, 이미지 파일 이동/복원 통합, 미식별 외부 과거 백업 및 실제 매장 공유폴더 성능 미검증. S07-07 삭제된 데이터관리 탭 재도입 제외. 기존 표준 운영/개발자 백업 위치와 보관 기간 유지. 전체 배포 BLOCKED."
+          }
+        }
+      ],
       "legacyLedgerStatus": "OPEN",
       "gate": {
         "patch": {
