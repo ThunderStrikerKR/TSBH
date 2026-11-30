@@ -261,7 +261,10 @@ impl SourceAutosave {
                     .cloned().collect();
                 let prepared=images.iter().try_for_each(|(id,image)|
                     crate::folder_image_inbox::prepare_received(image,id));
-                let status = match prepared.and_then(|_|gateway.save_working_source(next_source)) {
+                let status = match prepared.and_then(|_|match deletion.as_deref(){
+                    Some(id)=>gateway.save_deleted_working_source(next_source,id),
+                    None=>gateway.save_working_source(next_source),
+                }) {
                     Ok(next) if next > revision => {
                         revision = next;
                         pending_images.retain(|id,_|images.iter().any(|(known,_)|known==id)

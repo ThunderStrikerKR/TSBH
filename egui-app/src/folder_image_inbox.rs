@@ -362,8 +362,18 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
             let conn=crate::notification_center::open_notification_db(true)?;
             let jobs=store::unfinished_image_processing(&conn)?;
             if jobs.is_empty(){return Ok(())}
+            let preview=crate::preview_store::PreviewStore::initialize()?;
+            let drafts=preview.load_source()?.drafts;
             let mut accepted=Vec::new();
             for mut job in jobs{
+                let id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
+                let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
+                if preview.pending_image_return(key,id)?&&!drafts.iter().any(|row|row.id==id)
+                    &&!confirmed_order_exists(&conn,id)?{
+                    let inbox=job["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?;
+                    create_return_job(&conn,id,key,inbox)?;
+                    continue;
+                }
                 if activate_stage(&conn,&mut job)?{accepted.push(job);}
             }
             if accepted.is_empty(){return Ok(())}
@@ -389,23 +399,37 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
 // source is safely back in the intake directory.
 pub(crate) fn return_deleted(order_id:&str,key:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    use serde_json::json;
     let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
     let conn=crate::notification_center::open_notification_db(true)?;
     let stage=store::find_image_archive_job(&conn,&format!("image-processing:{order_id}"))?;
-    let settings=crate::business_state::load_settings_metadata()?;
-    let inbox=stage.as_ref().and_then(|v|v["inbox"].as_str())
-        .or_else(||settings["settings"]["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty()))
-        .or_else(||settings["settings"]["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
-        .unwrap_or("");
+    let inbox=if let Some(inbox)=stage.as_ref().and_then(|v|v["inbox"].as_str()){
+        inbox.to_owned()
+    }else{
+        let settings=crate::business_state::load_settings_metadata()?;
+        settings["settings"]["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty())
+            .or_else(||settings["settings"]["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
+            .unwrap_or("").to_owned()
+    };
+    create_return_job(&conn,order_id,key,&inbox)?;
+    retry_archive_inner(&conn,&format!("image-return:{order_id}"),&serde_json::Value::Null)
+}
+
+fn create_return_job(conn:&rusqlite::Connection,order_id:&str,key:&str,inbox:&str)->Result<(),String>{
+    use serde_json::json;
     let now=chrono::Local::now();
     let job=json!({"id":format!("image-return:{order_id}"),"at":now.to_rfc3339(),
         "source":"발주 이미지","tone":"error","title":"발주 이미지 반환 미완료",
         "detail":"미확정 발주서 삭제 완료 · 이미지 반환 미완료",
         "phase":"return","archivePending":true,"orderId":order_id,"imageKey":key,"inbox":inbox,
         "day":now.format("%Y-%m-%d").to_string()});
-    store::begin_image_archive(&conn,&job)?;
-    retry_archive_inner(&conn,job["id"].as_str().unwrap_or(""),&serde_json::Value::Null)
+    bando_data_access::notification_store::begin_image_archive(conn,&job)
+}
+
+fn confirmed_order_exists(conn:&rusqlite::Connection,id:&str)->Result<bool,String>{
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
+        SELECT 1 FROM order_index WHERE id=?1 UNION ALL
+        SELECT 1 FROM receipt_archive WHERE order_id=?1)",[id],|r|r.get(0))
+        .map_err(|_|"확정 주문 이력 확인 실패".into())
 }
 
 fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(),String>{
@@ -416,12 +440,7 @@ fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(
     if crate::preview_store::PreviewStore::initialize()?.load_source()?.drafts.iter().any(|row|row.id==order_id){
         return Err("발주서가 아직 접수 목록에 있습니다.".into())
     }
-    let confirmed:bool=conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
-            SELECT 1 FROM order_index WHERE id=?1 UNION ALL
-            SELECT 1 FROM receipt_archive WHERE order_id=?1)",
-        [&order_id],|r|r.get(0)).map_err(|_|"확정 주문 이력 확인 실패")?;
-    if confirmed{return Err("이미 확정된 발주서의 이미지는 반환하지 않습니다.".into())}
+    if confirmed_order_exists(conn,&order_id)?{return Err("이미 확정된 발주서의 이미지는 반환하지 않습니다.".into())}
     let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
     if !inbox.is_absolute(){return Err("수신 폴더 확인 실패".into())}
     let inbox=inbox.canonicalize().map_err(|_|"수신 폴더 확인 실패")?;
@@ -518,14 +537,20 @@ fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Val
             job["sourcePath"]=stage["destination"].clone();
             store::update_image_archive(conn,&job)?;
         }
-        let confirmed:bool=conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
-                SELECT 1 FROM order_index WHERE id=?1 UNION ALL
-                SELECT 1 FROM receipt_archive WHERE order_id=?1)",
-            [&order_id],|r|r.get(0)).map_err(|_|"확정 주문 이력 확인 실패")?;
-        if !confirmed{return Err("확정 주문 이력을 찾지 못했습니다. 원본을 유지했습니다.".into())}
+        if !confirmed_order_exists(conn,&order_id)?{return Err("확정 주문 이력을 찾지 못했습니다. 원본을 유지했습니다.".into())}
         if client.trim().is_empty(){return Err("확정 거래처명을 확인하지 못했습니다.".into())}
-        let root=crate::excel_service::archive_root(state)?;
+        let root=if let Some(saved)=job["archiveRoot"].as_str(){
+            let root=PathBuf::from(saved);
+            if !root.is_absolute()||root.canonicalize().ok().as_ref()!=Some(&root)||!root.is_dir(){
+                return Err("기존 공동 보관함 경로를 확인하지 못했습니다. 원본을 유지했습니다.".into())
+            }
+            root
+        }else{
+            let root=crate::excel_service::archive_root(state)?;
+            job["archiveRoot"]=json!(root.to_string_lossy());
+            store::update_image_archive(conn,&job)?;
+            root
+        };
         archive_job_at(&root,&mut job,|progress|store::update_image_archive(conn,progress))
     })();
     match result{

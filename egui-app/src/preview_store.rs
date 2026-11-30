@@ -721,6 +721,11 @@ impl PreviewStore {
             params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
+    pub(crate) fn pending_image_return(&self,key:&str,id:&str)->Result<bool,String>{
+        let conn=self.open_connection()?;
+        pending_image_return(&conn,key,id)
+    }
+
     // Explicitly discarded, unconfirmed image orders may be accepted again.
     // Release only the deleted order's own receipt, after the file is back.
     pub(crate) fn release_returned_image(key:&str,id:&str)->Result<(),String>{
@@ -733,13 +738,26 @@ impl PreviewStore {
         }
         tx.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
             params![key,id]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
+            params![image_return_key(id),key]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())
     }
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        self.save_source_inner(source,None)
+    }
+
+    pub(crate) fn save_deleted_source(&self,source:&WorkingSource,id:&str)->Result<u64,String>{
+        self.save_source_inner(source,Some(id))
+    }
+
+    fn save_source_inner(&self,source:&WorkingSource,deleted:Option<&str>)->Result<u64,String>{
         validate_source(source)?;
+        if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
+            return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
+        }
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
         let next = expected.checked_add(1).ok_or("egui 접수 revision 한도 초과")?;
@@ -778,6 +796,13 @@ impl PreviewStore {
         ).map_err(|e| format!("egui 접수 목록 저장 실패: {e}"))?;
         if affected != 1 {
             return Err("다른 egui 창에서 원문이 변경됐습니다. 저장을 덮어쓰지 않았습니다.".into());
+        }
+        // Explicit deletion and its pending image-return marker share this
+        // transaction. Ordinary confirmation handoff never sets this marker.
+        if let Some(id)=deleted{
+            tx.execute("INSERT OR IGNORE INTO preview_meta(key,value)
+                SELECT ?1,image_key FROM folder_image_receipts WHERE order_id=?2",
+                params![image_return_key(id),id]).map_err(|e|e.to_string())?;
         }
         // Only audit snapshots submitted with a successful source CAS may
         // become durable. INSERT OR IGNORE makes retry/coalescing idempotent.
@@ -1556,6 +1581,11 @@ fn valid_audit_classification(value:&Value)->bool{
         value["assignments"].is_object() && value["assignmentOrder"].is_array()
 }
 
+fn image_return_key(id:&str)->String{format!("image-return:{id}")}
+fn pending_image_return(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+        params![image_return_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
+}
 fn ensure_folder_image_receipts(conn:&Connection)->Result<(),String>{
     conn.execute_batch("CREATE TABLE IF NOT EXISTS folder_image_receipts(
         image_key TEXT PRIMARY KEY,order_id TEXT NOT NULL,
@@ -2078,11 +2108,16 @@ mod reception_edit_audit_tests {
         assert_eq!(serde_json::from_str::<Value>(&after).unwrap()[0]["name"],
             "수정 수취인");
         drop(conn);
-        assert_eq!(store.save_source(&WorkingSource{
-            raw:"".into(),order_type:"AGENCY".into(),revision:1,
-            active_id:None,drafts:vec![]
-        }).unwrap(),2);
+        let deleted=WorkingSource{raw:"".into(),order_type:"AGENCY".into(),revision:1,
+            active_id:None,drafts:vec![]};
+        assert!(!store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
+        let mut stale=deleted.clone();stale.revision=0;
+        assert!(store.save_deleted_source(&stale,"order-1").is_err());
+        assert!(!store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
+        assert_eq!(store.save_deleted_source(&deleted,"order-1").unwrap(),2);
         let conn=store.open_connection().unwrap();
+        assert!(store.pending_image_return(&"a".repeat(64),"order-1").unwrap());
+        assert!(!store.pending_image_return(&"b".repeat(64),"order-1").unwrap());
         assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());
         let preserved:i64=conn.query_row(
             "SELECT count(*) FROM reception_edit_audit WHERE order_id='order-1'",
