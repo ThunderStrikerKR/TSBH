@@ -2035,7 +2035,9 @@ mod reception_edit_audit_tests {
         ));
         let conn=Connection::open(&path).unwrap();
         conn.execute_batch(
-            "CREATE TABLE working_source(
+            "CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+             INSERT INTO preview_meta VALUES('signature','bando-hub-egui-preview-v1');
+             CREATE TABLE working_source(
                 id INTEGER PRIMARY KEY,raw TEXT NOT NULL,order_type TEXT NOT NULL,
                 revision INTEGER NOT NULL,active_id TEXT NOT NULL,
                 drafts_json TEXT NOT NULL,updated_at TEXT

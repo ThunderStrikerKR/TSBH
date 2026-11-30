@@ -219,8 +219,40 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context,singl
 // the inbox copy before a verified and flushed destination exists.
 static ARCHIVE_ACCESS:std::sync::Mutex<()>=std::sync::Mutex::new(());
 
+fn lock_archive_file(db:&Path)->Result<fs::File,String>{
+    let db=db.canonicalize().map_err(|_|"업무 DB 경로 확인 실패")?;
+    let mut name=db.as_os_str().to_os_string();name.push(".image-archive.lock");
+    let path=PathBuf::from(name);
+    match fs::symlink_metadata(&path){
+        Ok(meta) if !meta.file_type().is_file()=>return Err("발주 이미지 보관 잠금 경로 오류".into()),
+        Ok(_)=>{},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("발주 이미지 보관 잠금 경로 확인 실패".into()),
+    }
+    let mut options=fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Do not permit renaming/deleting the lock while any worker holds it.
+        options.share_mode(3);
+    }
+    let file=options.open(&path).map_err(|_|"발주 이미지 보관 잠금 열기 실패")?;
+    if path.canonicalize().ok().as_ref()!=Some(&path){
+        return Err("발주 이미지 보관 잠금 경로가 변경되었습니다.".into())
+    }
+    // The worker, not the UI, waits. OS releases the lock on process exit.
+    file.lock().map_err(|_|"발주 이미지 보관 잠금 획득 실패")?;
+    Ok(file)
+}
+fn archive_access()->Result<(std::sync::MutexGuard<'static,()>,fs::File),String>{
+    let local=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let file=lock_archive_file(&crate::business_state::authorized_business_write_path()?)?;
+    Ok((local,file))
+}
+
 pub(crate) fn prepare_received(candidate:&Candidate,order_id:&str)->Result<(),String>{
-    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let _access=archive_access()?;
     let conn=crate::notification_center::open_notification_db(true)?;
     prepare_stage(&conn,&candidate.root.to_string_lossy(),&candidate.key,order_id)
 }
@@ -270,7 +302,7 @@ pub(crate) fn stage_received(candidate:&Candidate,order_id:&str)->Result<(),Stri
 }
 fn stage_received_key(inbox:&str,key:&str,order_id:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let _access=archive_access()?;
     let conn=crate::notification_center::open_notification_db(true)?;
     if store::find_image_archive_job(&conn,&format!("image-return:{order_id}"))?.is_some(){return Ok(())}
     prepare_stage(&conn,inbox,key,order_id)?;
@@ -306,7 +338,7 @@ fn fully_paid(state:&serde_json::Value,order_id:&str)->bool{
 
 pub(crate) fn archive_paid(state:&serde_json::Value,group_id:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let _access=archive_access()?;
     let ids:HashSet<&str>=state["workflow"]["shipments"].as_array().into_iter().flatten()
         .filter(|s|s["groupId"].as_str()==Some(group_id))
         .filter_map(|s|s["orderId"].as_str()).filter(|id|fully_paid(state,id)).collect();
@@ -358,7 +390,7 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
     std::thread::spawn(move||{
         let result=(||->Result<(),String>{
             use bando_data_access::notification_store as store;
-            let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+            let _access=archive_access()?;
             let conn=crate::notification_center::open_notification_db(true)?;
             let jobs=store::unfinished_image_processing(&conn)?;
             if jobs.is_empty(){return Ok(())}
@@ -399,7 +431,7 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
 // source is safely back in the intake directory.
 pub(crate) fn return_deleted(order_id:&str,key:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
-    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let _access=archive_access()?;
     let conn=crate::notification_center::open_notification_db(true)?;
     let stage=store::find_image_archive_job(&conn,&format!("image-processing:{order_id}"))?;
     let inbox=if let Some(inbox)=stage.as_ref().and_then(|v|v["inbox"].as_str()){
@@ -500,7 +532,7 @@ fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(
 /// The operation never mutates a confirmed order, and only changes the
 /// original notification record and its explicitly discarded image receipt.
 pub(crate) fn retry_archive(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
-    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let _access=archive_access()?;
     retry_archive_inner(conn,id,state)
 }
 fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
@@ -643,12 +675,7 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     }
     let (source,bytes)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
     let ext=source.extension().and_then(|v|v.to_str()).ok_or("이미지 확장자 오류")?;
-    #[cfg(windows)]
-    let _source_handle={
-        use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new().read(true).share_mode(1|4).open(&source)
-            .map_err(|_|"원본 이미지가 사용 중입니다. 수신 폴더에 유지했습니다.")?
-    };
+    let source_handle=lock_source_for_move(&source)?;
     let (_,latest)=read_image(&inbox,&source)?;
     if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
     // If staging copied the file but could not remove the original, use
@@ -668,7 +695,7 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         if !verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){
             return Err("이전 보관 사본을 확인할 수 없습니다. 원본과 기존 보관 파일을 유지했습니다.".into())
         }
-        fs::remove_file(&source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.")?;
+        remove_verified_source(source_handle,&source)?;
         return Ok(())
     }
     let return_stem=identity.as_ref().and_then(|p|p.file_stem()).and_then(|v|v.to_str()).unwrap_or("발주 이미지");
@@ -776,8 +803,39 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     persist(job)?;
     let (_,latest)=read_image(&inbox,&source)?;
     if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
-    fs::remove_file(&source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.")?;
+    remove_verified_source(source_handle,&source)?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn lock_source_for_move(path:&Path)->Result<fs::File,String>{
+    use std::os::windows::fs::OpenOptionsExt;
+    // GENERIC_READ | DELETE, FILE_SHARE_READ: no new writer or renamer.
+    fs::OpenOptions::new().read(true).access_mode(0x8000_0000|0x0001_0000)
+        .share_mode(1).open(path)
+        .map_err(|_|"원본 이미지가 사용 중이거나 이동 권한이 없습니다. 원본을 유지했습니다.".into())
+}
+#[cfg(not(windows))]
+fn lock_source_for_move(path:&Path)->Result<fs::File,String>{
+    fs::File::open(path).map_err(|_|"원본 이미지 열기 실패".into())
+}
+#[cfg(windows)]
+fn remove_verified_source(file:fs::File,_source:&Path)->Result<(),String>{
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{SetFileInformationByHandle,FILE_DISPOSITION_INFO,FileDispositionInfo};
+    // Mark the very handle whose bytes were verified for deletion. Do not
+    // resolve its name again after the content check.
+    let info=FILE_DISPOSITION_INFO{DeleteFile:1 as _};
+    let result=unsafe{SetFileInformationByHandle(file.as_raw_handle() as _,FileDispositionInfo,
+        (&info as *const FILE_DISPOSITION_INFO).cast(),std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32)};
+    if result==0{return Err("보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.".into())}
+    drop(file);
+    Ok(())
+}
+#[cfg(not(windows))]
+fn remove_verified_source(file:fs::File,source:&Path)->Result<(),String>{
+    drop(file);
+    fs::remove_file(source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.".into())
 }
 
 fn valid_archive_temp(dir:&Path,path:&Path)->bool{
@@ -821,6 +879,40 @@ fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
 #[cfg(test)]
 mod folder_image_inbox_tests{
     use super::*;
+    #[test]
+    fn archive_file_lock_is_shared_across_independent_handles(){
+        let dir=std::env::temp_dir().join(format!("bando-archive-lock-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let db=dir.join("synthetic.sqlite");
+        fs::write(&db,b"synthetic").unwrap();
+        let first=lock_archive_file(&db).unwrap();
+        let path=db.canonicalize().unwrap();
+        let mut name=path.as_os_str().to_os_string();name.push(".image-archive.lock");
+        let second=fs::OpenOptions::new().read(true).write(true).open(PathBuf::from(name)).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        second.try_lock().unwrap();
+        drop(second);
+        assert_eq!(fs::read(&db).unwrap(),b"synthetic");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn source_handle_rejects_replacement_and_deletes_only_verified_file(){
+        let dir=std::env::temp_dir().join(format!("bando-source-handle-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let source=dir.join("source.png");
+        fs::write(&source,b"original").unwrap();
+        let handle=lock_source_for_move(&source).unwrap();
+        assert!(fs::rename(&source,dir.join("different.png")).is_err());
+        assert!(fs::write(&source,b"replacement").is_err());
+        assert_eq!(fs::read(&source).unwrap(),b"original");
+        remove_verified_source(handle,&source).unwrap();
+        assert!(!source.exists());
+        fs::write(&source,b"replacement").unwrap();
+        assert_eq!(fs::read(&source).unwrap(),b"replacement");
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn identity_is_scoped_to_path_and_exact_bytes(){
         let a=Path::new("folder-a/one.png");
