@@ -3145,7 +3145,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // owner for a note. Preserve unresolved notes for manual assignment.
     if shared_features.is_some(){
         for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
-            let linked=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
+            let paragraph_links=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
                 .filter_map(|&j|{
                     let field=&events[j];
                     if !matches!(field.kind,"address"|"phone"|"mobile"){return None;}
@@ -3154,8 +3154,13 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 }).collect::<HashSet<_>>();
             let local=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
                 (events[a].paragraph==e.paragraph).then_some(idx)));
-            owners[i]=if anchors.len()<2{Some(0)}else if linked.len()==1{
-                linked.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
+            // A single candidate alone is not a delivery relationship.
+            // Use the already established delivery/item edges before
+            // accepting a document-level note; preserve unsupported text.
+            owners[i]=if anchors.len()<2{
+                linked.first().filter(|edges|!edges.is_empty()).map(|_|0)
+            }else if paragraph_links.len()==1{
+                paragraph_links.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
             }else{None};
         }
     }
