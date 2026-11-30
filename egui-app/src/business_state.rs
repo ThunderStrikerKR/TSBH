@@ -403,6 +403,68 @@ mod production_launch_defaults_tests{
         let saved=super::load().unwrap();
         assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
         println!("ENV14: actual SQLite group registration persisted");
+
+        // Each permission must authorize a real write, not just an enabled
+        // button. Use the same canonical gateway and isolated DB; verify a
+        // denied request leaves the revision and records unchanged.
+        use serde_json::{json,Value};
+        let before=super::load().unwrap();
+        let revision=before["revision"].as_u64().unwrap();
+        let product_name=format!("ENV14 상품 {}",uuid::Uuid::new_v4().simple());
+        let at=chrono::Utc::now().to_rfc3339();
+        let product=json!({"id":"","code":product_name,"name":product_name,
+            "subtitle":"","category":"","categories":[],"catalog":"BANDOSTAND",
+            "origin":"FACTORY","defaultColor":"","active":true,"saleStatus":"판매중",
+            "saleUnit":true,"colorStatus":"NOT_REQUIRED","createdAt":at,"updatedAt":at,
+            "variants":[{"id":"","color":"","option":"","wholesale":1000,"semi":1500,
+                "retail":2000,"url":"","source":"MANUAL"}]});
+        let request=json!({"product":product,"expectedEntity":null});
+        std::env::set_var("BANDO_EGUI_ENABLE_PRODUCT_WRITE","0");
+        assert!(!gateway.product_write_enabled());
+        assert!(gateway.mutate_product(revision,"upsert_product",request.clone()).is_err());
+        assert_eq!(super::load().unwrap(),before);
+        std::env::set_var("BANDO_EGUI_ENABLE_PRODUCT_WRITE","1");
+        gateway.mutate_product(revision,"upsert_product",request).unwrap();
+        let after=super::load().unwrap();
+        let registered=after["products"].as_array().unwrap().iter()
+            .find(|p|p["name"].as_str()==Some(product_name.as_str())).expect("product must persist in SQLite");
+        assert!(!registered["id"].as_str().unwrap().is_empty());
+        assert_eq!(registered["variants"][0]["retail"],2000);
+        assert!(after["revision"].as_u64().unwrap()>revision);
+        println!("ENV14: actual SQLite product registration persisted; explicit deny preserved");
+
+        let client_id=uuid::Uuid::new_v4().to_string();
+        let client=json!({"id":client_id,"name":"ENV14 테스트 거래처",
+            "address":"테스트 주소","phone":"02-0000-0000","preferredAccountId":null});
+        std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","0");
+        assert!(!crate::client_master::editable());
+        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client.clone()).is_err());
+        assert_eq!(super::load().unwrap(),after);
+        std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","1");
+        gateway.mutate_client_master(Value::Null,"upsert_client",client).unwrap();
+        let after_client=super::load().unwrap();
+        assert!(after_client["clients"].as_array().unwrap().iter().any(|c|
+            c["id"].as_str()==Some(client_id.as_str())&&c["name"]=="ENV14 테스트 거래처"));
+        println!("ENV14: actual SQLite client registration persisted; explicit deny preserved");
+
+        let old_operator=after_client["settings"]["operatorName"].clone();
+        let expected=json!({"operatorName":old_operator});
+        let changes=json!({"operatorName":"ENV14 테스트"});
+        std::env::set_var("BANDO_EGUI_ENABLE_SETTINGS_WRITE","0");
+        assert!(!crate::settings_store::writable_business());
+        assert!(!gateway.excel_write_enabled());
+        assert!(gateway.patch_settings(changes.clone(),expected.clone()).is_err());
+        assert_eq!(super::load().unwrap(),after_client);
+        std::env::set_var("BANDO_EGUI_ENABLE_SETTINGS_WRITE","1");
+        gateway.patch_settings(changes,expected).unwrap();
+        let after_settings=super::load().unwrap();
+        assert_eq!(after_settings["settings"]["operatorName"],"ENV14 테스트");
+        assert!(gateway.excel_write_enabled());
+        std::env::set_var("BANDO_EGUI_ENABLE_EXCEL_WRITE","0");
+        assert!(!gateway.excel_write_enabled());
+        std::env::set_var("BANDO_EGUI_ENABLE_EXCEL_WRITE","1");
+        assert!(gateway.excel_write_enabled());
+        println!("ENV14: actual SQLite settings change persisted; Excel permission dependency verified");
     }
     #[test]
     fn remote_mode_detaches_only_local_paths_and_write_flags(){
