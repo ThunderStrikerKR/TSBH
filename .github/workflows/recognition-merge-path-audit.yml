@@ -1,0 +1,168 @@
+name: Recognition merge production-path audit
+on:
+  push:
+    branches: [integration-recognition-rebuild]
+    paths:
+      - .github/workflows/recognition-merge-path-audit.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  merge-path:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 264c31535912a8462a586bb11b274b80518e8eaa
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Trace candidate generation and selection from raw orders
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src-tauri/src/business_core/recognition/mod.rs")
+          s=p.read_text()
+          def patch(a,b):
+              global s
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          patch('        let pairs=merge_quantity_bridges(&base,anchors,representatives,product_hits,events,shared);',
+                '''        let pairs=merge_quantity_bridges(&base,anchors,representatives,product_hits,events,shared);
+                  if let Some(log)=comparisons.as_mut(){
+                      log.push(json!({"kind":"mergeAuditEligibility",
+                          "anchors":anchors.len(),"unnamed":anchors.iter().filter(|&&a|events[a].kind!="name").count(),
+                          "projected":base.candidate_to_recipient.iter().flatten().count(),
+                          "detached":base.detached_owners.iter().flatten().count(),
+                          "pairs":pairs.len()}));
+                  }''')
+          patch('                if bridges.is_empty(){continue;}',
+                '''                if let Some(log)=comparisons.as_mut(){
+                      log.push(json!({"kind":"mergeAuditIndependent","count":bridges.len()}));
+                  }
+                  if bridges.is_empty(){continue;}''')
+          p.write_text(s)
+          PY
+          cat >> src-tauri/src/business_core/recognition/mod.rs <<'RS'
+
+          #[cfg(test)]
+          mod merge_path_audit {
+              use super::*;
+              #[derive(Default)]
+              struct Counts{
+                  documents:usize, errors:usize, multi:usize, unnamed:usize, detached:usize,
+                  candidates:usize, bridges:usize, evaluated:usize, structural:usize, restored:usize,
+                  selected:usize, trace_mismatch:usize
+              }
+              fn inspect(raw:&str,state:&Value,counts:&mut Counts){
+                  counts.documents+=1;
+                  let Ok(out)=analyze_with_trace(raw,state,None,true)else{counts.errors+=1;return;};
+                  let Ok(plain)=analyze(raw,state,None)else{counts.errors+=1;return;};
+                  if plain["recipients"]!=out["recipients"]{counts.trace_mismatch+=1;}
+                  let Some(trace)=out["decisionTrace"]["entries"].as_array()else{return;};
+                  let mut candidate=0;let mut bridge=0;let mut eval=0;let mut structural=0;
+                  let mut restored=0;let mut selected=false;
+                  for e in trace{
+                      match e["kind"].as_str().unwrap_or(""){
+                          "mergeAuditEligibility"=>{
+                              counts.multi+=usize::from(e["projected"].as_u64().unwrap_or(0)>=2);
+                              counts.unnamed+=usize::from(e["unnamed"].as_u64().unwrap_or(0)>0);
+                              counts.detached+=usize::from(e["detached"].as_u64().unwrap_or(0)>0);
+                              candidate+=e["pairs"].as_u64().unwrap_or(0) as usize;
+                          },
+                          "mergeAuditIndependent"=>bridge+=usize::from(e["count"].as_u64().unwrap_or(0)>0),
+                          "recipientMergeAlternative"=>{
+                              eval+=1;
+                              structural+=usize::from(e["preservesIndependentRelations"]==true);
+                              restored+=usize::from(e["restoresItemQuantityRelations"]==true);
+                          },
+                          "recipientPartitionDecision"=>selected|=e["mergeSelected"]==true,
+                          _=>{}
+                      }
+                  }
+                  counts.candidates+=candidate;counts.bridges+=bridge;counts.evaluated+=eval;
+                  counts.structural+=structural;counts.restored+=restored;counts.selected+=usize::from(selected);
+              }
+              fn report(label:&str,c:&Counts){
+                  println!("MERGE_PATH_AUDIT {}",json!({"group":label,"documents":c.documents,
+                      "errors":c.errors,"multiProjected":c.multi,"unnamed":c.unnamed,
+                      "detached":c.detached,"candidatePairs":c.candidates,
+                      "independentBridges":c.bridges,"evaluated":c.evaluated,"structural":c.structural,
+                      "restored":c.restored,"selected":c.selected,"traceRecipientMismatch":c.trace_mismatch}));
+              }
+              #[test]
+              fn raw_orders_use_the_production_merge_path(){
+                  let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+                  let state:Value=serde_json::from_str(&std::fs::read_to_string(
+                      root.join("../../../src-tauri/resources/state-seed.json")).unwrap()).unwrap();
+                  let fixtures:Vec<Value>=serde_json::from_str(&std::fs::read_to_string(
+                      root.join("operational-order-samples.json")).unwrap()).unwrap();
+                  assert_eq!(fixtures.len(),20);
+                  let mut real=Counts::default();
+                  for fixture in &fixtures{
+                      inspect(fixture["raw"].as_str().unwrap(),&state,&mut real);
+                  }
+                  report("operational-fixtures",&real);
+                  // Bounded, ordinary shipping layouts; no fabricated
+                  // candidate owner indices, no extreme orders.
+                  let small=json!({"products":[
+                      {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대",
+                       "origin":"FACTORY","active":true,"variants":[{"id":"v709","color":"Black"}]},
+                      {"id":"pgt","code":"GT-1","name":"GT-1 / 기타 스탠드","category":"기타",
+                       "origin":"FACTORY","active":true,"variants":[{"id":"vgt","color":"Black"}]}
+                  ],"aliases":[],"clients":[]});
+                  let name="수취인: 김가상";
+                  let addr="서울특별시 마포구 월드컵로 20";
+                  let tel="010-1234-5678";
+                  let second="010-2345-6789";
+                  let mut layouts=Counts::default();
+                  // Two layouts for a single order, and two order-role
+                  // sections with a detached quantity on a separate row.
+                  for (i,raw) in [
+                      format!("{name}\n\n{addr}\n{tel}\n709\n3개"),
+                      format!("{name}\n709\n\n{addr}\n{tel}\n3개"),
+                      format!("709\n3개\n{name}\n\n{addr}\n{tel}"),
+                      format!("{addr}\n{tel}\n\n{name}\n709\n3개"),
+                      format!("{name}\n{addr}\n709\n\n{tel}\n3개"),
+                      format!("{name}\n{tel}\n\n709\n3개\n{addr}"),
+                      format!("{name}\n{addr}\n709\n\n{tel}\nGT-1\n3개"),
+                      format!("{name}\n{addr}\n709\n3개\n\n{tel}\nGT-1\n2개"),
+                      format!("{name}\n{addr}\n{tel}\n\n709\n3개\nGT-1\n2개"),
+                      format!("{name}\n{addr}\n\n{tel}\n709\n3개\n\n{second}\nGT-1\n2개"),
+                      format!("{addr}\n{tel}\n709\n\n3개\n{second}\nGT-1"),
+                      format!("{addr}\n709\n3개\n\n{tel}\nGT-1\n2개"),
+                      format!("{name}\n{addr}\n{tel}\n709\n3개\n\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n{second}\nGT-1\n2개"),
+                      format!("{addr}\n{tel}\n709\n3개\n\n경기도 성남시 분당구 불정로 6\n{second}\nGT-1\n2개"),
+                      format!("{name}\n{addr}\n{tel}\n709\n3개\n\n수취인: 이가상\n{addr}\n{second}\nGT-1\n2개"),
+                      format!("{name}\n{tel}\n709\n3개\n\n수취인: 이가상\n{second}\nGT-1\n2개"),
+                  ].iter().enumerate(){
+                      let before=(layouts.candidates,layouts.bridges,layouts.selected);
+                      inspect(raw,&small,&mut layouts);
+                      let after=(layouts.candidates,layouts.bridges,layouts.selected);
+                      if before!=after{
+                          println!("MERGE_PATH_LAYOUT {}",json!({"index":i,"candidatePairs":after.0-before.0,
+                              "independentBridges":after.1-before.1,"selected":after.2-before.2}));
+                      }
+                  }
+                  report("bounded-synthetic-layouts",&layouts);
+                  assert_eq!(real.errors+layouts.errors,0,"analysis failed");
+                  assert_eq!(real.trace_mismatch+layouts.trace_mismatch,0,"trace changed recipients");
+                  // Do not claim a positive path if no raw document
+                  // actually produced a selected merge.
+              }
+          }
+          RS
+          root=tests/rust-migration/recognition
+          cargo generate-lockfile --manifest-path "$root/Cargo.toml"
+          if ! cargo test --release --locked --manifest-path "$root/Cargo.toml" \
+            --lib recognition::merge_path_audit::raw_orders_use_the_production_merge_path \
+            -- --exact --nocapture > "$scratch/test.log" 2>&1; then
+              grep -E '^(error(\[|:)|MERGE_PATH_AUDIT |MERGE_PATH_LAYOUT |test result:)|analysis failed|trace changed recipients' "$scratch/test.log" || true
+              exit 1
+          fi
+          grep -E '^(MERGE_PATH_AUDIT |MERGE_PATH_LAYOUT |test result:)' "$scratch/test.log"
