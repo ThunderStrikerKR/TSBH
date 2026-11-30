@@ -785,15 +785,29 @@ impl PreviewStore {
 
     /// This receipt is independent of the inbox file and survives draft removal.
     pub(crate) fn existing_image_connection()->Result<Connection,String>{
+        Self::open_existing_image_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    pub(crate) fn existing_image_read_connection()->Result<Connection,String>{
+        Self::open_existing_image_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    fn open_existing_image_connection(flags:OpenFlags)->Result<Connection,String>{
         let directory=Self::directory()?;
         if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
         let base=crate::private_storage::private_directory(&directory)?;
         let path=base.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
-        verify_preview_identity(&path)?;
-        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+        if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{verify_preview_identity(&path)?;}
+        let conn=Connection::open_with_flags(&path,flags)
             .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
+            conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+            let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+                .map_err(|_|"기존 egui 전용 DB 식별자 확인 실패")?;
+            if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into())}
+        }
         Ok(conn)
     }
 
@@ -812,6 +826,15 @@ impl PreviewStore {
         let mut stmt=conn.prepare("SELECT substr(key,14),value FROM preview_meta WHERE key LIKE 'image-return:%'").map_err(|e|e.to_string())?;
         let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e|e.to_string())?;
         rows.map(|row|row.map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_stages_for(conn:&Connection,ids:&[&str])->Result<Vec<Value>,String>{
+        if ids.is_empty(){return Ok(Vec::new())}
+        let ids=serde_json::to_string(ids).map_err(|e|e.to_string())?;
+        let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key IN
+            (SELECT 'image-stage:'||value FROM json_each(?1))").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([ids],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
     }
 
     pub(crate) fn pending_image_stage(conn:&Connection,id:&str)->Result<Option<Value>,String>{

@@ -540,21 +540,37 @@ pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
     use crate::preview_store::PreviewStore;
     use serde_json::json;
     if ids.is_empty(){return Ok(())}
-    let preview=PreviewStore::existing_image_connection()?;
     let mut candidates=Vec::new();
+    let mut missing=Vec::new();
     {
         let conn=crate::notification_center::open_notification_db(false)?;
         for id in ids{
-            let stage=store::find_image_archive_job(&conn,&format!("image-processing:{id}"))?;
-            let final_job=store::find_image_archive_job(&conn,&format!("image-archive:{id}"))?;
-            let intent=PreviewStore::pending_image_stage(&preview,id)?;
-            if let Some(job)=final_job.or(stage).or(intent){
+            let existing=store::find_image_archive_job(&conn,&format!("image-archive:{id}"))?;
+            if existing.as_ref().is_some_and(|job|job["archivePending"]==false){continue}
+            let job=match existing{
+                Some(job)=>Some(job),
+                None=>store::find_image_archive_job(&conn,&format!("image-processing:{id}"))?,
+            };
+            if let Some(job)=job{
                 let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
                 candidates.push((id.as_str(),key.to_owned()));
-            }
+            }else{missing.push(id.as_str());}
+        }
+    }
+    // A text-only payment uses one read-only, targeted query. Never open
+    // the writable preview connection or take the file lock for it.
+    if !missing.is_empty(){
+        let preview=PreviewStore::existing_image_read_connection()?;
+        for intent in PreviewStore::pending_image_stages_for(&preview,&missing)?{
+            let id=intent["orderId"].as_str().ok_or("발주서 ID 누락")?;
+            let known=missing.iter().copied().find(|known|*known==id)
+                .ok_or("저장된 이미지 이동 작업 식별자 불일치")?;
+            let key=intent["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
+            candidates.push((known,key.to_owned()));
         }
     }
     if candidates.is_empty(){return Ok(())}
+    let preview=PreviewStore::existing_image_connection()?;
     let mut errors=Vec::new();
     let mut ready=Vec::new();
     for (id,key) in &candidates{
@@ -618,7 +634,9 @@ pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
                         store::update_image_archive(&conn,&job)?;
                         root
                     };
-                    archive_job_at(&root,&mut job,|progress|store::update_image_archive(&conn,progress))
+                    archive_job_with_removal(&root,&mut job,
+                        |progress|store::update_image_archive(&conn,progress),
+                        |handle,source|with_paid_removal(&conn,id,||remove_verified_source(handle,source)))
                 })();
                 match moved{
                     Ok(())=>{
@@ -743,7 +761,26 @@ pub(crate) fn retry_archive(id:&str)->Result<(),String>{
     Ok(())
 }
 
-fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&serde_json::Value)->Result<(),String>)->Result<(),String>{
+// Hold SQLite's write reservation only for the final irreversible removal.
+// The destination has already been verified and durably recorded. A payment
+// reversal committed during copying leaves both files and the pending job.
+fn with_paid_removal(conn:&rusqlite::Connection,id:&str,remove:impl FnOnce()->Result<(),String>)->Result<(),String>{
+    let tx=rusqlite::Transaction::new_unchecked(conn,rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_|"최종 이미지 보관 전 업무 DB 상태 확인 실패")?;
+    let state=bando_data_access::read_v2_image_archive_projection(&tx,&[id])?;
+    if !paid_orders(&state,None).contains(id)||!confirmed_order_exists(&tx,id)?{
+        return Err("입금 상태가 변경되어 처리 중 이미지를 유지했습니다.".into())
+    }
+    remove()?;
+    tx.commit().map_err(|e|e.to_string())
+}
+
+fn archive_job_at(root:&Path,job:&mut serde_json::Value,persist:impl FnMut(&serde_json::Value)->Result<(),String>)->Result<(),String>{
+    archive_job_with_removal(root,job,persist,remove_verified_source)
+}
+
+fn archive_job_with_removal(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&serde_json::Value)->Result<(),String>,
+    mut remove:impl FnMut(fs::File,&Path)->Result<(),String>)->Result<(),String>{
     use std::io::Write;
     use serde_json::json;
     let key=job["imageKey"].as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))
@@ -841,7 +878,7 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         if !verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){
             return Err("이전 보관 사본을 확인할 수 없습니다. 원본과 기존 보관 파일을 유지했습니다.".into())
         }
-        remove_verified_source(source_handle,&source)?;
+        remove(source_handle,&source)?;
         return Ok(())
     }
     let return_stem=identity.as_ref().and_then(|p|p.file_stem()).and_then(|v|v.to_str()).unwrap_or("발주 이미지");
@@ -954,7 +991,7 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         let (_,latest)=read_image(&inbox,&source)?;
         if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
     }
-    remove_verified_source(source_handle,&source)?;
+    remove(source_handle,&source)?;
     Ok(())
 }
 
@@ -1077,6 +1114,52 @@ fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
 #[cfg(test)]
 mod folder_image_inbox_tests{
     use super::*;
+    #[test]
+    fn payment_reversal_before_final_removal_preserves_staged_original(){
+        use serde_json::json;
+        let dir=std::env::temp_dir().join(format!("bando-paid-race-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.join("inbox");let shared=dir.join("shared");
+        fs::create_dir(&inbox).unwrap();fs::create_dir(&shared).unwrap();
+        let inbox=inbox.canonicalize().unwrap();
+        let source=inbox.join("one.png");fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        let mut stage=json!({"inbox":inbox,"imageKey":key,"sourcePath":source,"phase":"processing","day":"2026-11-30"});
+        archive_job_at(&inbox,&mut stage,|_|Ok(())).unwrap();
+        let staged=PathBuf::from(stage["destination"].as_str().unwrap());
+        let conn=rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,client_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,payload TEXT);
+            CREATE TABLE order_index(id TEXT PRIMARY KEY);
+            CREATE TABLE receipt_archive(order_id TEXT PRIMARY KEY);
+            INSERT INTO core_orders VALUES('one','c','{}');").unwrap();
+        let mut state=json!({"workflow":{"shipments":[{"orderId":"one","step":4}]},"settings":{}});
+        conn.execute("INSERT INTO app_state VALUES(1,?1)",[state.to_string()]).unwrap();
+        let mut job=json!({"inbox":inbox,"imageKey":key,"identityPath":source,
+            "sourcePath":staged,"phase":"library","day":"2026-11-30","client":"거래처"});
+        let result=archive_job_with_removal(&shared,&mut job,|progress|{
+            if progress["destination"].is_string(){
+                state["workflow"]["shipments"][0]["step"]=json!(3);
+                conn.execute("UPDATE app_state SET payload=?1",[state.to_string()]).unwrap();
+            }
+            Ok(())
+        },|handle,path|with_paid_removal(&conn,"one",||remove_verified_source(handle,path)));
+        assert!(result.is_err());
+        assert_eq!(fs::read(&staged).unwrap(),b"original");
+        let dest=PathBuf::from(job["destination"].as_str().unwrap());
+        assert_eq!(fs::read(&dest).unwrap(),b"original");
+        state["workflow"]["shipments"][0]["step"]=json!(4);
+        conn.execute("UPDATE app_state SET payload=?1",[state.to_string()]).unwrap();
+        archive_job_with_removal(&shared,&mut job,|_|Ok(()),
+            |handle,path|with_paid_removal(&conn,"one",||remove_verified_source(handle,path))).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&dest).unwrap(),b"original");
+        assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(),1);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn restart_reconciles_only_owned_committed_intents_without_moving_files(){
         use serde_json::json;
