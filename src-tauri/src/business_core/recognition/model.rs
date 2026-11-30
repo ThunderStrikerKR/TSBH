@@ -424,32 +424,52 @@ fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
     (e.priority,text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count(),
         if e.priority>=2{option_score(text,e.p)}else{0})
 }
+fn color_compatible(p:&Value,color:Option<&str>)->bool{
+    color.is_none_or(|c|variants(p).iter().any(|v|norm_color(str_field(v,"color"))==c))
+}
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
-    proof:&HashSet<String>,verified:&HashSet<String>) -> Vec<Entry<'a>> {
+    proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
     let compatible=entries.iter().any(|e|(e.priority>=2)==literal&&qualifies(e.p,proof,verified));
     let full_length=text.chars().filter(|c|!c.is_whitespace()).count();
-    // Evaluate every eligible occurrence; retain only the strongest
-    // evidence per product identity so repeated mentions cannot add votes.
-    let mut best=None;
-    let mut winners=Vec::new();
-    let mut seen=HashSet::new();
-    for entry in entries.into_iter().filter(|e|(e.priority>=2)==literal
-        &&(!compatible||qualifies(e.p,proof,verified))){
-        let rank=candidate_rank(text,&entry);
-        let score=profile.sku(rank.1,rank.2,full_length,
-            str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
-        if best.is_none_or(|current|score>current){
-            best=Some(score);winners.clear();seen.clear();
-        }
-        if best==Some(score)&&seen.insert(entry.p as *const Value){winners.push(entry);}
+    // Evaluate explicit compatibility at the original model occurrence,
+    // before ranking. A compatible color on the same written identity
+    // may distinguish independent sale units; it cannot replace a
+    // different, longer registered model or an independent occurrence.
+    let eligible=entries.into_iter().filter(|e|(e.priority>=2)==literal
+        &&(!compatible||qualifies(e.p,proof,verified))).collect::<Vec<_>>();
+    let matching_spans=if color.is_some(){
+        eligible.iter().filter(|e|color_compatible(e.p,color)).map(|e|e.span)
+            .collect::<HashSet<_>>()
+    }else{HashSet::new()};
+    let ranked=eligible.into_iter().filter(|e|
+        !matching_spans.contains(&e.span)||color_compatible(e.p,color))
+        .map(|entry|{
+            let rank=candidate_rank(text,&entry);
+            let score=profile.sku(rank.1,rank.2,full_length,
+                str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count());
+            (entry,score)
+        }).collect::<Vec<_>>();
+    // Compare competing overlapping evidence; a score on one written
+    // occurrence cannot erase a separately written literal model.
+    // Do not add votes for repeated appearances of one identity.
+    let mut representatives=HashMap::<&str,(usize,i64)>::new();
+    for (i,(entry,score)) in ranked.iter().enumerate(){
+        let dominated=ranked.iter().any(|(other,other_score)|
+            other_score>score&&(!literal||
+                (other.span.0<entry.span.1&&entry.span.0<other.span.1)));
+        if dominated{continue;}
+        let id=str_field(entry.p,"id");
+        let replace=representatives.get(id).is_none_or(|&(j,best)|
+            *score>best||*score==best&&entry.span<ranked[j].0.span);
+        if replace{representatives.insert(id,(i,*score));}
     }
-    // A tied descriptive or literal identity remains a candidate, not
-    // an arbitrary winner or an erased source alternative.
-    winners
+    let mut indices=representatives.into_values().map(|(i,_)|i).collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.into_iter().map(|i|ranked[i].0.clone()).collect()
 }
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
-    verified: &HashSet<String>,written:&Option<String>,color_conflict:bool,profile:Profile,proof:&HashSet<String>) -> Vec<Entry<'a>> {
+    verified: &HashSet<String>,written:&Option<String>,color_conflict:bool) -> Vec<Entry<'a>> {
     if no_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
     } else if with_holes(text) {
@@ -469,7 +489,7 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                     model_names(e.p).iter().any(|name|
                         model_key(name)==model_key(&text[e.span.0..e.span.1])));
                 if has_extended_model{
-                    return strongest(text,entries,profile,proof,verified);
+                    return entries;
                 }
                 let desired = if no_holes(text) { "UNPERFORATED" } else { "PERFORATED" };
                 let family: Vec<_> = entries.iter()
@@ -489,12 +509,12 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                             .cloned().collect();
                         if defaults.is_empty() { family } else { defaults }
                     };
-                    return strongest(text, selected,profile,proof,verified);
+                    return selected;
                 }
             }
         }
     }
-    strongest(text, entries,profile,proof,verified)
+    entries
 }
 struct AliasEntry<'a>{
     alias:&'a Value,
@@ -678,27 +698,25 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }).collect::<Vec<_>>();
     let (explicit,color_conflict)=explicit_color(written,&hints);
     let (written_color,written_conflict)=explicit_color(written,&[]);
-    let mut entries=filter_business_candidates(text,branded,
-        name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict,profile,proof));
+    // Family constraints collect the eligible pool, not the score winners.
+    // Attached colors have their own positioned candidates below.
+    let mut entries=name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict);
     if !hints.is_empty(){
-        let mut seen=HashSet::new();
-        let preferred=color_codes.iter().filter(|e|hints.iter().any(|h|e.span==h.span)&&
-            seen.insert(str_field(e.p,"id"))).cloned().collect::<Vec<_>>();
-        let prefer_real=preferred.iter().any(|e|!variants(e.p).iter()
-            .any(|v|str_field(v,"source")=="DEMO"));
-        // A color-qualified model cannot consume an independently
-        // written registered model elsewhere in the same candidate field.
-        let mut combined=preferred.into_iter().filter(|e|!prefer_real||!variants(e.p).iter()
-            .any(|v|str_field(v,"source")=="DEMO")).collect::<Vec<_>>();
-        let mut included=combined.iter().map(|e|str_field(e.p,"id")).collect::<HashSet<_>>();
-        combined.extend(entries.into_iter().filter(|e|e.priority>=2&&
-            hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0)&&
-            included.insert(str_field(e.p,"id"))));
-        entries=combined;
+        // Keep every eligible attached-color occurrence and every
+        // independently written name. An overlapping base-model span
+        // is the same occurrence, not a second order identity.
+        let preferred=color_codes.iter().filter(|e|hints.iter().any(|h|e.span==h.span))
+            .cloned().collect::<Vec<_>>();
+        entries.retain(|e|e.priority>=2&&
+            hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0));
+        entries.extend(preferred);
     }
+    entries=strongest(text,filter_business_candidates(text,branded,entries),
+        profile,proof,verified,explicit.as_deref());
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=filter_business_candidates(text,branded,strongest(text,semantic.clone(),profile,proof,verified));
+        let filtered=strongest(text,filter_business_candidates(text,branded,semantic.clone()),
+            profile,proof,verified,explicit.as_deref());
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
     let mut branded_category=false;
@@ -946,10 +964,35 @@ mod option_boundary_tests {
             let selected=strongest(raw,vec![
                 Entry{p:&wrong,priority:2,span:(0,4)},
                 Entry{p:&weak,priority:1,span:(5,raw.len())}
-            ],profile,&proof,&verified);
+            ],profile,&proof,&verified,None);
             assert_eq!(selected.len(),1);
             assert_eq!(str_field(selected[0].p,"id"),"wrong");
             assert!(!qualifies(selected[0].p,&proof,&verified));
+        }
+    }
+    #[test]
+    fn explicit_color_is_evaluated_before_descriptive_rank(){
+        let state=json!({"products":[
+            {"id":"black","name":"GT-1 / 접이식","variants":[{"id":"b","color":"Black"}]},
+            {"id":"white","name":"GT-1 / 가방 포함","variants":[{"id":"w","color":"White"}]}
+        ],"aliases":[]});
+        let raw="GT-1 접이식 화이트";
+        let pool=collect(raw,&state,"");
+        for profile in super::super::weights::EXPERIMENTS{
+            let d=evaluate_with_profile(raw,&pool,true,profile);
+            assert_eq!(d.product_id.as_deref(),Some("white"),"{}",profile.id);
+        }
+    }
+    #[test]
+    fn independent_literal_occurrences_are_not_erased_by_rank(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[]},
+            {"id":"b","name":"MODEL-234","variants":[]}
+        ],"aliases":[]});
+        for raw in ["GT-1 MODEL-234","MODEL-234 GT-1"]{
+            let d=decide(raw,&state,"");
+            assert!(d.product_id.is_none(),"{raw}");
+            assert_eq!(d.candidates.len(),2,"{raw}");
         }
     }
     #[test]
