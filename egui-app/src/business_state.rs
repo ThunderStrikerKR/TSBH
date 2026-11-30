@@ -263,7 +263,6 @@ mod production_launch_defaults_tests{
     #[test]
     #[ignore = "requires the real Windows Release executable and interactive runner"]
     fn isolated_release_first_reported_buttons(){
-        use crate::gateway::BandoGateway;
         use std::{process::{Child,Command},sync::Arc,time::Duration};
         use eframe::egui;
         let exe=std::path::PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE")
@@ -360,7 +359,7 @@ mod production_launch_defaults_tests{
         println!("ENV14: both originally reported actions opened real native editor paths");
         let state=super::load().unwrap();
         let revision=state["revision"].as_u64().unwrap();
-        let name=format!("ENV14-{}",uuid::Uuid::new_v4());
+        let name=format!("ENV14-{}",&uuid::Uuid::new_v4().simple().to_string()[..8]);
         gateway.mutate_shipping(revision,"create_group",serde_json::json!({"name":name})).unwrap();
         let saved=super::load().unwrap();
         assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
