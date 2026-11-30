@@ -3790,12 +3790,290 @@
     "benchmarkCommit": "3d3f1993576e8dc3baf47889f7fe7557b8e1b61e",
     "ci": {
       "id": 46513394352,
-      "url": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46513394352",
-      "observedStatus": "in_progress"
+      "jobId": 142182401315,
+      "url": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46513394352/job/142182401315",
+      "observedStatus": "completed",
+      "conclusion": "success",
+      "completedAt": "2026-11-30T21:12:55Z"
     },
     "method": "Windows Debug / isolated local synthetic files and disk SQLite / warmup 1, samples 7 per series, 17 series, 119 measured samples planned. Actual production scan, receipt lookup, archive_job_at/archive_job_with_removal and paid removal guard; synthetic notification DB with WAL/FULL. Does not measure network share, OCR inference, Release, full UI path, or memory. No timing threshold, no ordinary test execution.",
-    "status": "MEASUREMENT_PENDING",
+    "status": "LOCAL_SYNTHETIC_DEBUG_MEASURED_NO_PROVEN_OPERATIONAL_BOTTLENECK",
     "productionChanges": "NONE: cfg(test,windows) fixture and ignored test only; separate workflow; no security checks removed.",
-    "decision": "Do not claim performance pass or optimize until measured logs are available. Runtime and overall deployment gates remain open."
+    "decision": "17/17 series, 119 samples, actual ignored benchmark passed. No proven operational bottleneck in this bounded local synthetic workload. 100 unchanged files median 3.9418ms per scan; 100 stable new candidates 379.6851ms; isolated receipt hit/miss approximately 2ms including connection overhead. Do not change connection lifetime or weaken integrity checks without evidence. 10MiB stage/library 514.329/546.145ms; worker-side durations, not measured UI responsiveness. Production unchanged. Release, actual network shared folder, OCR inference, memory, full live GUI, and before/after optimization comparison remain unmeasured. Synthetic paid guard uses fixed paid fixture; not full archive_paid orchestration or production DB. No timing threshold or deployment approval.",
+    "metrics": [
+      {
+        "series": "receipt_lookup_hit rows=10000",
+        "n": 7,
+        "medianMs": 1.9787,
+        "minMs": 1.885,
+        "maxMs": 2.0707,
+        "samplesMs": [
+          1.885,
+          1.9564000000000001,
+          1.9615000000000002,
+          1.9787,
+          1.9829999999999999,
+          1.9940000000000002,
+          2.0707
+        ]
+      },
+      {
+        "series": "receipt_lookup_miss rows=10000",
+        "n": 7,
+        "medianMs": 1.937,
+        "minMs": 1.8862,
+        "maxMs": 2.0424,
+        "samplesMs": [
+          1.8861999999999999,
+          1.9133,
+          1.9289,
+          1.9369999999999998,
+          1.9415,
+          1.9498,
+          2.0424
+        ]
+      },
+      {
+        "series": "scan_first files=1",
+        "n": 7,
+        "medianMs": 0.1338,
+        "minMs": 0.1314,
+        "maxMs": 0.1434,
+        "samplesMs": [
+          0.1314,
+          0.1332,
+          0.13369999999999999,
+          0.1338,
+          0.1417,
+          0.1422,
+          0.1434
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=1",
+        "n": 7,
+        "medianMs": 3.9475,
+        "minMs": 3.9024,
+        "maxMs": 4.0242,
+        "samplesMs": [
+          3.9024,
+          3.9238,
+          3.9263,
+          3.9475,
+          3.9531,
+          4.0232,
+          4.0242
+        ]
+      },
+      {
+        "series": "scan_unchanged files=1",
+        "n": 7,
+        "medianMs": 0.1615,
+        "minMs": 0.1399,
+        "maxMs": 0.1812,
+        "samplesMs": [
+          0.13990000000000002,
+          0.1416,
+          0.1575,
+          0.1615,
+          0.16469999999999999,
+          0.1805,
+          0.1812
+        ]
+      },
+      {
+        "series": "scan_first files=20",
+        "n": 7,
+        "medianMs": 0.9483,
+        "minMs": 0.9071,
+        "maxMs": 0.9693,
+        "samplesMs": [
+          0.9071,
+          0.9165,
+          0.9273,
+          0.9483,
+          0.9600000000000001,
+          0.9682999999999999,
+          0.9692999999999999
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=20",
+        "n": 7,
+        "medianMs": 75.8305,
+        "minMs": 75.1163,
+        "maxMs": 83.5174,
+        "samplesMs": [
+          75.1163,
+          75.277,
+          75.34100000000001,
+          75.8305,
+          78.5078,
+          78.54700000000001,
+          83.51740000000001
+        ]
+      },
+      {
+        "series": "scan_unchanged files=20",
+        "n": 7,
+        "medianMs": 0.9124,
+        "minMs": 0.8653,
+        "maxMs": 0.9905,
+        "samplesMs": [
+          0.8653000000000001,
+          0.8922,
+          0.8976999999999999,
+          0.9124,
+          0.9132,
+          0.9398,
+          0.9905
+        ]
+      },
+      {
+        "series": "scan_first files=100",
+        "n": 7,
+        "medianMs": 4.1103,
+        "minMs": 4.0221,
+        "maxMs": 4.4207,
+        "samplesMs": [
+          4.0221,
+          4.0334,
+          4.0996,
+          4.1103,
+          4.1802,
+          4.2201,
+          4.4207
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=100",
+        "n": 7,
+        "medianMs": 379.6851,
+        "minMs": 371.1121,
+        "maxMs": 416.4967,
+        "samplesMs": [
+          371.1121,
+          377.4625,
+          378.98470000000003,
+          379.6851,
+          387.3306,
+          395.6384,
+          416.4967
+        ]
+      },
+      {
+        "series": "scan_unchanged files=100",
+        "n": 7,
+        "medianMs": 3.9418,
+        "minMs": 3.8529,
+        "maxMs": 4.0986,
+        "samplesMs": [
+          3.8529,
+          3.9031000000000002,
+          3.9160000000000004,
+          3.9417999999999997,
+          3.9861000000000004,
+          4.053,
+          4.0986
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=65536",
+        "n": 7,
+        "medianMs": 27.3953,
+        "minMs": 24.5949,
+        "maxMs": 37.4252,
+        "samplesMs": [
+          24.5949,
+          25.3167,
+          26.1973,
+          27.395300000000002,
+          27.4919,
+          30.486900000000002,
+          37.4252
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=65536",
+        "n": 7,
+        "medianMs": 28.4855,
+        "minMs": 26.8533,
+        "maxMs": 33.4284,
+        "samplesMs": [
+          26.8533,
+          28.1368,
+          28.1925,
+          28.485500000000002,
+          28.8427,
+          29.493100000000002,
+          33.428399999999996
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=1048576",
+        "n": 7,
+        "medianMs": 74.0387,
+        "minMs": 72.2669,
+        "maxMs": 76.9943,
+        "samplesMs": [
+          72.26689999999999,
+          72.8804,
+          73.7705,
+          74.0387,
+          75.1935,
+          75.5895,
+          76.9943
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=1048576",
+        "n": 7,
+        "medianMs": 78.6934,
+        "minMs": 76.0805,
+        "maxMs": 80.151,
+        "samplesMs": [
+          76.0805,
+          78.1101,
+          78.4831,
+          78.6934,
+          79.0402,
+          79.1601,
+          80.151
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=10485760",
+        "n": 7,
+        "medianMs": 514.329,
+        "minMs": 503.7245,
+        "maxMs": 576.9105,
+        "samplesMs": [
+          503.72450000000003,
+          508.1297,
+          510.26660000000004,
+          514.3290000000001,
+          550.7678000000001,
+          561.4981,
+          576.9105
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=10485760",
+        "n": 7,
+        "medianMs": 546.145,
+        "minMs": 543.3535,
+        "maxMs": 554.0676,
+        "samplesMs": [
+          543.3535,
+          545.2549,
+          545.9789000000001,
+          546.145,
+          548.8856,
+          552.7391,
+          554.0676
+        ]
+      }
+    ],
+    "sampleCount": 119
   }
 }
