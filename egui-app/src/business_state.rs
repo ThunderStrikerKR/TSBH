@@ -284,6 +284,20 @@ mod production_launch_defaults_tests{
         super::test_workspace_init::initialize_new(&db).unwrap();
         let packaged=root.join("BANDO-HUB.exe");
         std::fs::copy(&exe,&packaged).unwrap();
+        // Hosted Windows runners lack a suitable OpenGL ICD. The CI-only
+        // software driver is staged beside this disposable EXE, never installed
+        // into Windows or included in the distributed application.
+        if let Some(value)=std::env::var_os("BANDO_ENV14_MESA_DIR"){
+            let driver=PathBuf::from(value);
+            assert!(driver.is_absolute()&&driver.join("opengl32.dll").is_file());
+            for entry in std::fs::read_dir(&driver).unwrap(){
+                let entry=entry.unwrap();
+                let source=entry.path();
+                if entry.file_type().unwrap().is_file()&&source.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("dll")){
+                    std::fs::copy(&source,root.join(entry.file_name())).unwrap();
+                }
+            }
+        }
         // Never inherit an employee DB, developer profile or forced write flag.
         for (name,_) in std::env::vars_os(){
             let key=name.to_string_lossy().to_ascii_uppercase();
