@@ -1,6 +1,8 @@
 //! Opt-in Windows audit of the existing image paths, using only synthetic
 //! temporary files and isolated SQLite databases. Not a timing threshold.
-use super::*;
+use super::{archive_job_at,archive_job_with_removal,fingerprint,remove_verified_source,scan,with_paid_removal};
+use eframe::egui::Context;
+use std::{collections::HashMap,fs,path::PathBuf,sync::{atomic::AtomicBool,mpsc},time::Instant};
 use crate::preview_store::PreviewStore;
 use bando_data_access::notification_store as journal;
 use serde_json::json;
