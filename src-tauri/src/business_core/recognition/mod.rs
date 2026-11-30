@@ -917,11 +917,6 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     }
     result
 }
-#[cfg(test)]
-fn project_name<'a>(line:&'a str,proposals:&[NameProposal],
-    search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>)->Option<(usize,usize)>{
-    evaluate_field_types(line,proposals,search,trace,&[],&[],None).name
-}
 // A physical line can contain several explicit records. These are
 // non-owning slices, never synthetic newlines. Offsets and line geometry
 // remain those of the original document.
@@ -2982,7 +2977,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             .collect::<Vec<_>>();
         match competing.as_slice(){
             []=>{proposals.insert((name,None));}
-            [a] if !events[*a].reason.eq("명시적 수취인 이름")=>{
+            [a] if events[*a].reason!="명시적 수취인 이름"=>{
                 proposals.insert((name,Some(*a)));
             }
             _=>{}
@@ -2990,7 +2985,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     }
     // A provisional name in a block is not a reason to suppress
     // name-free delivery alternatives from the same original fields.
-    for &a in anchors.iter().filter(|a|provisional.contains(a)){
+    for &a in anchors.iter().filter(|&&a|provisional.contains(&a)){
         for (source,e) in events.iter().enumerate(){
             if !matches!(e.kind,"address"|"phone"|"mobile")||
                 e.reason=="들여쓰기된 상세주소 연속 행"||
@@ -4667,6 +4662,14 @@ mod tests {
         assert_eq!(local.name,None);
         assert!(local.recipient_alternatives.iter().any(|c|c.kind=="name"&&c.span==(0,4)));
         assert!(search.probes.get("GT-1").is_some_and(|p|p.evaluated.is_some()));
+        // Exercise the normal analysis path, not just the local type
+        // evaluator: the rank-losing source must reach composition
+        // comparison without automatically becoming a recipient.
+        let result=analyze_with_trace(raw,&state,None,true).unwrap();
+        assert!(result["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recipientRoleAlternative"&&e["sourceKind"]=="name"&&e["sourceByte"]==0));
+        let plain=analyze(raw,&state,None).unwrap();
+        assert_eq!(plain["recipients"],result["recipients"]);
     }
     #[test]
     fn explicit_same_line_recipient_records_keep_distinct_source_offsets(){
