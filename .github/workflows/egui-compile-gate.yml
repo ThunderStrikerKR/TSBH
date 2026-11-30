@@ -101,6 +101,36 @@ jobs:
       - name: Compile current Windows egui source
         id: compile_source
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
+      - name: Verify native security boundary regressions
+        shell: pwsh
+        run: |
+          $names = @(
+            'business_state::auto_database_location_tests::existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files',
+            'business_state::restore_access_tests::restore_admission_excludes_active_connections_without_serializing_normal_access',
+            'business_state::ui_write_probe_tests::display_probe_expires_and_never_reuses_a_different_binding',
+            'private_storage::tests::windows_dacl_is_protected_with_only_two_access_entries',
+            'private_storage::tests::protects_existing_bytes_without_rewriting_or_deleting',
+            'private_storage::tests::rejects_non_file_sidecar_and_relative_directory',
+            'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
+            'user_error::tests::business_guidance_survives_unchanged',
+            'user_error::tests::technical_failures_use_context_and_known_recovery',
+            'user_error::tests::review_failures_identify_the_failed_operation',
+            'user_error::tests::mixed_lists_keep_business_blockers_without_technical_details',
+            'user_error::tests::raw_debug_and_path_details_are_not_echoed'
+          )
+          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in $names) {
+            if (-not ($listed | Where-Object { $_ -eq "${name}: test" })) { throw "Missing security regression: $name" }
+            $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --nocapture
+            $code = $LASTEXITCODE
+            $output | Write-Output
+            if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Security regression not passed: $name" }
+          }
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --test portable_ocr cancelled_ocr_never_requires_runtime_or_starts_a_process -- --exact --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "OCR cancellation regression not passed" }
       - name: Mandatory popup geometry and editor placement contracts
         shell: pwsh
         run: |
