@@ -15499,7 +15499,10 @@
     "productRules": {},
     "productHistory": {},
     "groups": [],
-    "combinations": []
+    "combinations": [],
+    "basisStartedAtByEpoch": {
+      "1": "2026-12-01T00:00:00+09:00"
+    }
   },
   "workflow": {
     "sources": [],

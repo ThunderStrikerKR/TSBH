@@ -72,6 +72,9 @@ pub(super) fn shipping_manager_view(payload:&Value)->Result<Value,String>{
     }
     Ok(json!({"editableRules":editable,"currentCombinations":current}))
 }
+/// Business-approved initial global freight basis; not a derived timestamp.
+pub const INITIAL_BASIS_STARTED_AT:&str="2026-12-01T00:00:00+09:00";
+
 fn initial_shipping() -> Value {
     // The seed tariff values are from initialShipping(). Versions in the
     // persisted SQLite state always take precedence over these fallbacks.
@@ -81,7 +84,7 @@ fn initial_shipping() -> Value {
             "maxBundle":max,"maxConfirmed":confirmed,"perItem":per_item
         }})
     };
-    json!({"epoch":1,"productRules":{},"combinations":[],"groups":[
+    json!({"epoch":1,"basisStartedAtByEpoch":{"1":INITIAL_BASIS_STARTED_AT},"productRules":{},"combinations":[],"groups":[
         group("music","일반 보면대",json!({"1":3000,"2":4000,"3":null,"4":null,"5":null,"6":null}),json!(4),false,Value::Null),
         group("microphone","일반 마이크스탠드",json!({"1":3000,"2":4000,"3":null,"4":null,"5":null,"6":null}),Value::Null,false,Value::Null),
         group("940","940 계열",json!({"1":null,"2":null,"3":null,"4":null,"5":null,"6":null}),Value::Null,false,Value::Null),
@@ -762,6 +765,9 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 if !field(&shipping,"basisStartedAtByEpoch").is_object(){
                     set(&mut shipping,"basisStartedAtByEpoch",json!({}))?;
                 }
+                if field(&shipping["basisStartedAtByEpoch"],"1").is_null(){
+                    set(&mut shipping["basisStartedAtByEpoch"],"1",json!(INITIAL_BASIS_STARTED_AT))?;
+                }
                 set(&mut shipping["basisStartedAtByEpoch"],&next_epoch.to_string(),json!(now))?;
                 let rules=field(&shipping,"productRules").as_object()
                     .cloned().unwrap_or_default();
@@ -1163,7 +1169,7 @@ fn global_basis_records_immutable_start_and_group_change_keeps_it(){
     let first=&changed["shipping"];
     assert_eq!(first["epoch"],2);
     assert_eq!(first["basisStartedAtByEpoch"]["2"],"2026-12-27T15:00:00Z");
-    assert!(first["basisStartedAtByEpoch"]["1"].is_null());
+    assert_eq!(first["basisStartedAtByEpoch"]["1"],INITIAL_BASIS_STARTED_AT);
     let grouped=shipping_action(&json!({"action":"change_basis","shipping":first,
         "groupId":"g","now":"2027-01-01T00:00:00Z","groupVersions":{"g":"group-new"}})).unwrap();
     assert_eq!(grouped["shipping"]["epoch"],2);

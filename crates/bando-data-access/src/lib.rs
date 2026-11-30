@@ -36,6 +36,7 @@ mod settings_commands;
 #[path = "../../../src-tauri/src/business_core/rules/mod.rs"]
 mod rules;
 pub use rules::terminology;
+pub use rules::INITIAL_BASIS_STARTED_AT;
 #[path = "../../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
 pub use recognition::{category_evidence,product_text_evidence};

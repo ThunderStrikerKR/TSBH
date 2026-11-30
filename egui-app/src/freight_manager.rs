@@ -28,9 +28,13 @@ use std::sync::{
 /// Display the persisted global basis start in Korea business dates.
 fn freight_basis_label(shipping:&Value)->String{
     let epoch=shipping["epoch"].as_i64().unwrap_or(1).to_string();
-    let date=shipping["basisStartedAtByEpoch"].get(&epoch)
-        .and_then(Value::as_str)
-        .and_then(|at|chrono::DateTime::parse_from_rfc3339(at).ok())
+    let stored=shipping["basisStartedAtByEpoch"].get(&epoch);
+    let at=match stored{
+        None|Some(Value::Null) if epoch=="1"=>Some(bando_data_access::INITIAL_BASIS_STARTED_AT),
+        Some(value)=>value.as_str(),
+        None=>None,
+    };
+    let date=at.and_then(|at|chrono::DateTime::parse_from_rfc3339(at).ok())
         .map(|at|at.with_timezone(&chrono::FixedOffset::east_opt(9*3600).expect("KST"))
             .format("%Y_%m_%d").to_string());
     format!("운임_기준_시작일_{}",date.as_deref().unwrap_or("미확인"))
@@ -40,7 +44,11 @@ fn freight_basis_label(shipping:&Value)->String{
 #[test]
 fn freight_basis_label_uses_korean_start_date_and_never_guesses(){
     assert_eq!(freight_basis_label(&serde_json::json!({"epoch":1})),
+        "운임_기준_시작일_2026_12_01");
+    assert_eq!(freight_basis_label(&serde_json::json!({"epoch":2})),
         "운임_기준_시작일_미확인");
+    assert_eq!(freight_basis_label(&serde_json::json!({"epoch":1,"basisStartedAtByEpoch":{"1":"2026-12-02T00:00:00+09:00"}})),
+        "운임_기준_시작일_2026_12_02");
     let shipping=serde_json::json!({"epoch":2,"basisStartedAtByEpoch":{
         "1":"2026-12-27T15:00:00Z","2":"2027-12-31T15:00:00Z"}});
     assert_eq!(freight_basis_label(&shipping),"운임_기준_시작일_2028_01_01");
