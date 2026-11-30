@@ -16,7 +16,7 @@
     "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Parent b6a1093: 14/14 CI PASS. Actual EXE capture/input, exact distribution ZIP and store PC remain OPEN. Staged capture harness needs its own CI and manual Windows evidence.",
+  "remaining": "Rebuild independent Release acceptance tests; verify CI, hosted display capability, actual UI interaction and visual review, exact distribution ZIP and store PC. Overall OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1054,7 +1054,7 @@
       }
     },
     "ui_acceptance_196": {
-      "status": "CAPTURE_HARNESS_READY_FOR_PR_INTEGRATION_NOT_EXECUTED",
+      "status": "STRUCTURAL_REBUILD_STATIC_VERIFIED_CI_PENDING",
       "base": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
       "staged_branch": "test/196-exe-ui-evidence",
       "source_commit": "8c1618215ec03c2e903084bcbbb2ade8d523819e",
@@ -1086,6 +1086,17 @@
         "passed": 14,
         "release_run": 46511347307,
         "performance_run": 46511346999
+      },
+      "rebuild": {
+        "status": "STRUCTURAL_REBUILD_STATIC_VERIFIED_CI_PENDING",
+        "base": "45314976a2bc7c2bdb176629b171432342d7bc05",
+        "test_commit": "ebbfcab9067fd97c586bebd4e31365ecf2a4412a",
+        "workflow_commit": "8c883fdec00fb8f358d1dc56a49ef83630493b4e",
+        "defect": "Single management acceptance test had an environment-dependent early return for real UI capture; its test name could report success without reaching the management assertions. CI markers prevented a false full-workflow pass, but test contracts were coupled.",
+        "replacement": "Shared ReleaseFixture owns isolated setup and actual child lifetime; independent exact management and actual UI capture tests. Capture environment variable only read by dedicated capture test. No new dependency, production branch, or duplicated fixture setup. Management assertions from first ENV14 marker onward and production prefix byte-identical. Existing strict screenshot size/hash/foreground gates preserved.",
+        "environment": "Previous run 46524412991 observed 1024x768 and blocked both sizes, SHA256 issue resolved. Hosted-only supported-mode negotiation at 4531497 is still unverified; if no mode can be provided, use a genuinely suitable interactive Windows runner rather than weakening the gate.",
+        "validation": "Static diff and workflow exact names verified. Rebuild and runtime CI pending; real screen capture, user input, package and store still unverified.",
+        "prior_run": "46527388722 in progress at rebuild decision; integration supersedes old test contract once, not repeated partial edits."
       }
     }
   },
@@ -1116,7 +1127,7 @@
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
         "status": "NOT_VERIFIED",
-        "evidence": "Capture-only harness staged in test/196-exe-ui-evidence at 8c1618215ec03c2e903084bcbbb2ade8d523819e; no actual capture or input verified. Prior egui fixture interaction remains distinct."
+        "evidence": "Independent actual UI capture test and shared isolated EXE fixture implemented at ebbfcab; workflow 8c883fd. Previous environment blocker 1024x768. Real UI capture/input/visual criteria NOT_VERIFIED."
       },
       {
         "id": "PACKAGE",
