@@ -1,10 +1,35 @@
 name: Windows egui operating Release acceptance
-# Narrow, expensive acceptance: run on changes to this contract or manually.
+# Run on the operational launch/authorization dependency boundary, not only YAML edits.
 # No production DB, OCR packaging, installation or publication.
 on:
   pull_request:
     paths:
       - '.github/workflows/egui-operating-release-acceptance.yml'
+      - 'egui-app/Cargo.toml'
+      - 'egui-app/Cargo.lock'
+      - 'egui-app/build.rs'
+      - 'egui-app/src/main.rs'
+      - 'egui-app/src/business_state.rs'
+      - 'egui-app/src/launch_profile.rs'
+      - 'egui-app/src/gateway.rs'
+      - 'egui-app/src/http_gateway.rs'
+      - 'egui-app/src/preview_store.rs'
+      - 'egui-app/src/test_workspace*'
+      - 'egui-app/src/developer_ui_samples.rs'
+      - 'egui-app/src/ui_test_support.rs'
+      - 'egui-app/src/product_manager.rs'
+      - 'egui-app/src/freight_manager.rs'
+      - 'egui-app/src/client_manager.rs'
+      - 'egui-app/src/client_master.rs'
+      - 'egui-app/src/settings_store.rs'
+      - 'egui-app/src/excel_service.rs'
+      - 'egui-app/src/button/**'
+      - 'crates/bando-data-access/**'
+      - 'src-tauri/src/business_core/catalog_clients.rs'
+      - 'src-tauri/src/business_core/catalog_clients/**'
+      - 'src-tauri/src/business_core/rules/**'
+      - 'src-tauri/resources/state-seed.json'
+      - 'src-tauri/tauri.conf.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,13 +47,6 @@ jobs:
         with:
           workspaces: egui-app -> target
           key: egui-operating-release
-      - name: Build exact Windows production application (without OCR rebundling)
-        shell: pwsh
-        run: |
-          cargo build --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = (Resolve-Path 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe').Path
-          "BANDO_ENV14_RELEASE_EXE=$exe" >> $env:GITHUB_ENV
       # Only the disposable test EXE receives Mesa; production build/artifacts stay untouched.
       - name: Prepare CI-only x64 software OpenGL
         shell: pwsh
@@ -54,6 +72,13 @@ jobs:
           $drivers = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter 'opengl32.dll')
           if ($drivers.Count -ne 1) { throw 'Expected one x64 software OpenGL driver' }
           "BANDO_ENV14_MESA_DIR=$($drivers[0].Directory.FullName)" >> $env:GITHUB_ENV
+      - name: Build exact Windows production application (without OCR rebundling)
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = (Resolve-Path 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe').Path
+          "BANDO_ENV14_RELEASE_EXE=$exe" >> $env:GITHUB_ENV
       - name: Verify actual Release startup and first reported management action admission
         shell: pwsh
         run: |
@@ -61,4 +86,16 @@ jobs:
           $code = $LASTEXITCODE
           $result | ForEach-Object { Write-Host $_ }
           if ($code -ne 0) { exit $code }
-          if (($result | Out-String) -notmatch '1 passed; 0 failed' -or ($result | Out-String) -notmatch 'ENV14: actual SQLite group registration persisted') { throw 'Release acceptance did not execute successfully' }
+          $log = $result | Out-String
+          $required = @(
+            'ENV14: exact Release EXE booted against isolated standard DB',
+            'ENV14: both originally reported actions opened real native editor paths',
+            'ENV14: actual SQLite group registration persisted',
+            'ENV14: actual SQLite product registration persisted; explicit deny preserved',
+            'ENV14: actual SQLite client registration persisted; explicit deny preserved',
+            'ENV14: actual SQLite settings change persisted; Excel permission dependency verified',
+            '1 passed; 0 failed'
+          )
+          foreach ($marker in $required) {
+            if (!$log.Contains($marker)) { throw "Release acceptance evidence missing: $marker" }
+          }
