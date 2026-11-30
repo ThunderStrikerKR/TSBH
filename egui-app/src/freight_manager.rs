@@ -896,6 +896,7 @@ impl FreightManager {
         self.assignment_cache.invalidate();
         self.rate_members_cache.invalidate();
         self.refresh_job.verified();
+        self.error=None;
     }
 
     fn accept_refresh(&mut self,state:Value,projection:Value)->Result<(),String>{
@@ -1214,9 +1215,9 @@ impl FreightManager {
             let mut close_product_reset=false;
             if self.tab==FreightTab::Rates && self.create_group_open {
                 crate::popup::modal_backdrop(ctx,"freight-create-backdrop",false);
-                match crate::popup::show_name_confirmation(
+                match crate::popup::show_name_confirmation_with_cancel(
                     ctx,area,"freight-create","배송 그룹 추가",
-                    "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",enabled
+                    "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled
                 ){
                     crate::popup::ConfirmDecision::Cancel=>close_create=true,
                     crate::popup::ConfirmDecision::Confirm=>action=Some(("create_group".into(),json!({
@@ -1232,7 +1233,7 @@ impl FreightManager {
                 let decision=crate::popup::show_delete_confirmation(
                     ctx,area,"freight-delete","배송 그룹 삭제",
                     if !affected.is_empty(){"상품 연결을 미지정으로 변경하고 삭제"}else{"그룹 삭제"},
-                    enabled,enabled,crate::popup::DeleteBody::Framed,|workspace|{
+                    self.write_receiver.is_none(),enabled,crate::popup::DeleteBody::Framed,|workspace|{
                 let body_top=workspace.min_rect().top();
                 crate::popup::modal_master_body_section(
                     workspace,"삭제 대상",|details|{
@@ -1284,7 +1285,7 @@ impl FreightManager {
                 crate::popup::modal_backdrop(ctx,"freight-reset-backdrop",false);
                 crate::popup::show_decision_window(ctx,"운임 기준 변경","freight-product-reset",area,|dialog|{
                     crate::popup::decision_workspace(dialog,|decision|{
-                        if decision.header("운임 기준 변경","취소",enabled
+                        if decision.header("운임 기준 변경","취소",self.write_receiver.is_none()
                         ){close_product_reset=true;}
                         decision.body(|dialog|{
                             dialog.label(typography::body(
@@ -1329,7 +1330,7 @@ impl FreightManager {
                 crate::popup::modal_backdrop(ctx,"freight-basis-backdrop",false);
                 crate::popup::show_decision_window(ctx,"운임 기준 변경","freight-basis-confirm",area,|dialog|{
                     crate::popup::decision_workspace(dialog,|decision|{
-                        if decision.header("운임 기준 변경","취소",enabled
+                        if decision.header("운임 기준 변경","취소",self.write_receiver.is_none()
                         ){close_basis=true;}
                         decision.body(|dialog|{
                             let warning=match name {
@@ -1413,7 +1414,7 @@ impl FreightManager {
             let decision=crate::popup::show_save_confirmation(
                 ctx,ui.max_rect(),"freight-tab-leave","저장하지 않은 변경사항",
                 "운임 관리에서 수정한 내용이 있습니다. 변경사항을 저장할까요?",
-                "저장하고 이동",enabled,can_save
+                "저장하고 이동",self.write_receiver.is_none(),can_save
             );
             let cancel=decision==crate::popup::ChangeDecision::Cancel;
             let discard=decision==crate::popup::ChangeDecision::Discard;
@@ -2330,7 +2331,7 @@ impl FreightManager {
                     match crate::popup::show_save_confirmation(
                         ctx,area,"freight-discard-confirm","저장하지 않은 운임",
                         "변경사항을 저장할까요?","저장하고 닫기",
-                        enabled,enabled&&editor.dirty()
+                        !writing,enabled&&editor.dirty()
                     ){
                         crate::popup::ChangeDecision::Cancel=>editor.ask_discard=false,
                         crate::popup::ChangeDecision::Save=>{
@@ -3130,4 +3131,30 @@ impl FreightManager {
         })
     }
     pub(crate) fn geometry_read_failed(&self)->bool{self.error.is_some()}
+}
+
+#[cfg(test)]
+#[test]
+fn freight_refresh_preserves_draft_and_publishes_only_current_revision(){
+    let ctx=egui::Context::default();
+    let gateway=Arc::new(crate::ui_test_support::PopupGeometryGateway{writable:true});
+    let mut manager=FreightManager::geometry_fixture(gateway,ctx.clone(),0,true);
+    manager.publish_snapshot(json!({"revision":2,"products":[{"id":"p"}]}),json!({"productViews":[{"id":"p"}]}));
+    manager.refresh_job.require();
+    assert!(manager.accept_refresh(json!({"revision":1}),json!({})).is_err());
+    assert!(manager.refresh_job.required());
+    assert_eq!(manager.state.as_ref().unwrap()["revision"],2);
+    manager.new_name="보존할 입력".into();
+    manager.accept_refresh(json!({"revision":3,"products":[]}),json!({"productViews":[]})).unwrap();
+    assert_eq!(manager.new_name,"보존할 입력");
+    assert!(manager.refresh_job.required());
+    assert_eq!(manager.state.as_ref().unwrap()["revision"],2);
+    assert_eq!(manager.projection.as_ref().unwrap()["productViews"][0]["id"],"p");
+    manager.discard_drafts();
+    manager.poll(ctx);
+    assert_eq!(manager.state.as_ref().unwrap()["revision"],3);
+    assert_eq!(manager.state.as_ref().unwrap()["products"],json!([]));
+    assert_eq!(manager.projection.as_ref().unwrap()["productViews"],json!([]));
+    assert!(!manager.refresh_job.required());
+    assert!(manager.deferred_refresh.is_none());
 }

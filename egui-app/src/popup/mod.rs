@@ -1106,10 +1106,18 @@ pub(crate) fn show_name_confirmation(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
     label:&str,value:&mut String,hint:&str,action_label:&str,enabled:bool
 )->ConfirmDecision{
+    show_name_confirmation_with_cancel(ctx,area,id,title,label,value,hint,action_label,enabled,enabled)
+}
+
+/// Separate editing permission from escape from a blocked or stale draft.
+pub(crate) fn show_name_confirmation_with_cancel(
+    ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
+    label:&str,value:&mut String,hint:&str,action_label:&str,can_cancel:bool,enabled:bool
+)->ConfirmDecision{
     let mut result=ConfirmDecision::Pending;
     show_decision_window(ctx,title,id,area,|ui|{
         decision_workspace(ui,|decision|{
-            let cancelled=decision.header(title,"취소",enabled);
+            let cancelled=decision.header(title,"취소",can_cancel);
             decision.body(|body|{
                 modal_named_text_field(body,label,value,hint,enabled);
             });
