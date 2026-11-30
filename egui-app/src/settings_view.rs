@@ -9,13 +9,13 @@ use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 
 #[derive(Copy,Clone,Eq,PartialEq)]
-pub enum SettingsTab { Basic, Files, Data, System }
+pub enum SettingsTab { Basic, Files, System }
 impl SettingsTab{
-    const ALL:[Self;4]=[Self::Basic,Self::Files,Self::Data,Self::System];
+    const ALL:[Self;3]=[Self::Basic,Self::Files,Self::System];
     fn label(self)->&'static str {
         match self {
             Self::Basic=>"기본 설정",Self::Files=>"파일 관리",
-            Self::Data=>"데이터 관리",Self::System=>"시스템"
+            Self::System=>"시스템"
         }
     }
 }
@@ -26,22 +26,13 @@ type Pending=Receiver<Result<Value,String>>;
 
 pub struct SettingsView{
     tab:SettingsTab,
-    tab_snapshots:crate::view_state::NavigationSnapshots<4>,
+    tab_snapshots:crate::view_state::NavigationSnapshots<3>,
     source:Value,
     draft:Value,
     loaded:bool,
     loading:crate::screen_refresh::ReadRefresh<Value>,
     saving:Option<(SaveKind,Pending)>,
     folder_picker:Option<(String,Receiver<Result<Option<String>,String>>)>,
-    data_request:Option<(String,Pending)>,
-    archive:Option<Vec<Value>>,
-    archive_cache:crate::screen_refresh::ViewProjectionCache<String,Vec<usize>>,
-    archive_query:String,
-    archive_open:bool,
-    backups:Vec<String>,
-    backup_refresh_after_create:bool,
-    restore_target:Option<String>,
-    restored:bool,
     requested_tab:Option<SettingsTab>,
     switch_after_save:bool,
     reload_confirmation:bool,
@@ -218,41 +209,28 @@ impl SettingsView{
         Self{
             tab:SettingsTab::Basic,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),source:Value::Null,draft:Value::Null,
             loaded:false,loading,saving:None,
-            folder_picker:None,data_request:None,
-            archive:None,archive_cache:Default::default(),archive_query:String::new(),archive_open:false,
-            backups:Vec::new(),backup_refresh_after_create:false,
-            restore_target:None,restored:false,
-            requested_tab:None,switch_after_save:false,
+            folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
             error:None,notice:None
         }
     }
     pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
     fn sync_tab_navigation(&mut self){
-        if self.tab_snapshots.visit(self.tab as usize,std::time::Instant::now())&&self.tab==SettingsTab::Data{
-            self.archive_query.clear();self.archive_open=false;
-        }
+        self.tab_snapshots.visit(self.tab as usize,std::time::Instant::now());
     }
     pub(crate) fn reset_navigation(&mut self){
         if self.dirty()||self.busy(){return;}
-        self.tab=SettingsTab::Basic;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.archive_query.clear();self.archive_open=false;
-    }
-    pub fn take_restored(&mut self)->bool{
-        std::mem::take(&mut self.restored)
+        self.tab=SettingsTab::Basic;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);
     }
     pub fn dirty(&self)->bool{
         self.loaded && changed(settings(&self.source),&self.draft)
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.data_request.is_some()
+            self.folder_picker.is_some()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
-    }
-    fn data_available(&self)->bool {
-        self.source.get("dataAvailable").and_then(Value::as_bool)
-            .unwrap_or(false)
     }
     pub fn discard(&mut self){
         self.draft=settings(&self.source).clone();
@@ -260,27 +238,11 @@ impl SettingsView{
         self.requested_tab=None;
         self.switch_after_save=false;
     }
-    fn data_action(
-        &mut self,operation:&str,filename:Option<String>,
-        gateway:Arc<dyn BandoGateway>,ctx:Context
-    ){
-        if self.data_request.is_some(){return;}
-        crate::floating_notice::dispatch_pointer(&ctx,"settings.action");
-        let (tx,rx)=mpsc::channel();
-        self.data_request=Some((operation.to_owned(),rx));
-        self.error=None;
-        let operation=operation.to_owned();
-        thread::spawn(move||{
-            let result=gateway.settings_data(&operation,filename.as_deref());
-            let _=tx.send(result);
-            ctx.request_repaint();
-        });
-    }
     fn reload(&mut self,gateway:Arc<dyn BandoGateway>,ctx:Context){
         // Keep the previous view until the requested reload is verified.
         self.loading.submit_required(ctx,move||gateway.load_settings());
     }
-    pub fn poll(&mut self,ctx:&Context,gateway:Arc<dyn BandoGateway>){
+    pub fn poll(&mut self,ctx:&Context){
         match self.loading.poll(){
             Some(Ok(state))=>{
                 self.draft=settings(&state).clone();
@@ -324,54 +286,6 @@ impl SettingsView{
                 }
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
-        }
-        if let Some((action,receiver))=self.data_request.as_ref(){
-            match receiver.try_recv(){
-                Ok(Ok(payload))=>{
-                    let kind=action.clone();
-                    self.data_request=None;
-                    match kind.as_str(){
-                        "archive"=>{
-                            self.archive=payload.as_array().cloned();self.archive_cache.invalidate();
-                            self.archive_query.clear();
-                            self.archive_open=true;
-                        }
-                        "backups"=>{
-                            self.backups=payload.as_array().cloned()
-                                .unwrap_or_default().iter()
-                                .filter_map(Value::as_str).map(str::to_owned).collect();
-                        }
-                        "backup"=>{
-                            self.notice=Some(format!(
-                                "백업 완료: {}",payload.as_str().unwrap_or("")
-                            ));
-                            self.backup_refresh_after_create=true;
-                        }
-                        "restore"=>{
-                            self.notice=Some(
-                                "백업을 복구했습니다. 주문 내역을 다시 확인하세요.".into()
-                            );
-                            self.restored=true;
-                            self.archive=None;self.archive_cache.invalidate();self.backups.clear();
-                            self.reload(Arc::clone(&gateway),ctx.clone());
-                        }
-                        _=>{}
-                    }
-                }
-                Ok(Err(error))=>{
-                    self.data_request=None;
-                    self.error=Some(error);
-                }
-                Err(mpsc::TryRecvError::Disconnected)=>{
-                    self.data_request=None;
-                    self.error=Some("데이터 관리 연결이 중단되었습니다.".into());
-                }
-                Err(mpsc::TryRecvError::Empty)=>{}
-            }
-        }
-        if self.backup_refresh_after_create && self.data_request.is_none(){
-            self.backup_refresh_after_create=false;
-            self.data_action("backups",None,Arc::clone(&gateway),ctx.clone());
         }
         if let Some((key,rx))=self.folder_picker.as_ref(){
             match rx.try_recv(){
@@ -515,7 +429,7 @@ impl SettingsView{
     }
     pub fn show_page(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>){
         crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::ExplicitVertical);
-        self.poll(ui.ctx(),Arc::clone(&gateway));
+        self.poll(ui.ctx());
         crate::floating_notice::sync(
             ui.ctx(),"settings.result","settings.action",
             crate::floating_notice::Tone::Success,self.notice.as_deref()
@@ -540,7 +454,6 @@ impl SettingsView{
             crate::button::management_tabs(top,&[
                 ("기본 설정",self.tab==SettingsTab::Basic,true),
                 ("파일 관리",self.tab==SettingsTab::Files,true),
-                ("데이터 관리",self.tab==SettingsTab::Data,true),
                 ("시스템",self.tab==SettingsTab::System,true),
             ])
         );
@@ -570,9 +483,6 @@ impl SettingsView{
                 .show(ui,|scroll|{
                     match self.tab{
                         SettingsTab::Files=>self.show_files(scroll,editable),
-                        SettingsTab::Data=>self.show_data(
-                            scroll,Arc::clone(&gateway)
-                        ),
                         SettingsTab::System=>self.show_system(scroll),
                         SettingsTab::Basic=>unreachable!(),
                     }
@@ -849,85 +759,10 @@ impl SettingsView{
             });
         });
     }
-    fn show_data(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>){
-        let business=self.source.get("mode").and_then(Value::as_str)==Some("business");
-        let reading=self.data_request.is_some()||self.loading.pending();
-        card(ui,"접수 원문 감사 보관함",|panel|{
-            panel.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                if crate::button::action(actions,
-                    "감사 기록 열기",ButtonRole::Standard,
-                    business&&self.data_available()&&!reading
-                ).clicked(){
-                    self.data_action("archive",None,Arc::clone(&gateway),actions.ctx().clone());
-                }
-            });
-        });
-        ui.add_space(theme::SPACE_12);
-        card(ui,"데이터 백업 및 복구",|panel|{
-            panel.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|actions|{
-                if crate::button::action(actions,"지금 백업",ButtonRole::Standard,
-                    business&&self.data_available()&&!self.read_only()&&!reading).clicked(){
-                    self.data_action(
-                        "backup",None,Arc::clone(&gateway),actions.ctx().clone()
-                    );
-                }
-                if crate::button::action(actions,"백업 목록",ButtonRole::Standard,
-                    business&&self.data_available()&&!reading).clicked(){
-                    self.data_action(
-                        "backups",None,Arc::clone(&gateway),actions.ctx().clone()
-                    );
-                }
-            });
-            let restore_allowed=!self.read_only()&&!reading;
-            let mut chosen_backup=None;
-            if !self.backups.is_empty(){
-                crate::ui_primitives::section_divider(panel);
-                let count=self.backups.len();
-                crate::table::registry_table(panel,"settings-backup-list",
-                    ["백업 파일","보관 규정",""],
-                    [theme::CATALOG_SEARCH_WIDTH/2.0,theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH,
-                        theme::MANAGEMENT_TOOLBAR_ACTIONS_WIDTH/1.5],
-                    count.min(6) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT,
-                    count,|_|false,|row,cells,index,_|{
-                        let filename=&self.backups[index];
-                        let name=std::path::Path::new(filename).file_name()
-                            .and_then(|p|p.to_str()).unwrap_or(filename);
-                        let policy=if name.starts_with("monthly-"){
-                            "월간 최초 자동 백업 (영구 보관)"
-                        }else if name.starts_with("auto-"){
-                            "일반 자동 백업 (30일 보관)"
-                        }else if name.starts_with("pre-restore-"){
-                            "복원 직전 안전 백업 (영구 보관)"
-                        }else if name.starts_with("manual-"){
-                            "수동 백업 (영구 보관)"
-                        }else{
-                            "기존 백업 (자동 삭제 안 함)"
-                        };
-                        crate::table::registry_cell(row,cells[0],name,
-                            typography::ManagementTableCellRole::Text,false,(index,"backup-name"));
-                        crate::table::registry_cell(row,cells[1],policy,
-                            typography::ManagementTableCellRole::Muted,false,(index,"backup-policy"));
-                        crate::table::registry_actions(row,cells[2],|actions|{
-                            if crate::button::action(actions,"이 백업으로 복구",
-                                ButtonRole::Standard,restore_allowed).clicked(){
-                                chosen_backup=Some(filename.clone());
-                            }
-                        });
-                    });
-            }
-            if let Some(filename)=chosen_backup{self.restore_target=Some(filename);}
-        });
-        // A help-only card has no usable content while contextual help is
-        // suspended. Keep its entry ready for the approved help review.
-        if crate::settings_help::HELP_ICONS_ENABLED{
-            ui.add_space(theme::SPACE_12);
-            card(ui,"업무 데이터 저장",|_panel|{});
-        }
+    pub fn has_reload_confirmation(&self)->bool{
+        self.reload_confirmation
     }
-    pub fn has_data_modal(&self)->bool{
-        self.archive_open||self.restore_target.is_some()||self.reload_confirmation
-    }
-    pub fn show_data_modals(
+    pub fn show_reload_confirmation(
         &mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>
     ){
         if self.reload_confirmation{
@@ -952,112 +787,6 @@ impl SettingsView{
                 });
             });
             return;
-        }
-        if self.archive_open{
-            crate::popup::modal_backdrop(ctx,"settings-audit-backdrop",false);
-            crate::popup::modal_window(ctx,
-                "접수 원문 감사 보관함","settings-audit-records",area
-            ).default_width(theme::MODAL_DEFAULT_MAX_WIDTH.min(area.width())).show(ctx,|ui|{
-
-                crate::popup::modal_flow_workspace(ui,|workspace|{
-                    if workspace.header("접수 원문 감사 보관함","닫기",true
-                    ){self.archive_open=false;}
-                    workspace.body_region(|ui|{
-                        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
-                        let search_width=ui.available_width();
-                        crate::input::management_search_field(
-                            ui,&mut self.archive_query,search_width,
-                            "원문 / 담당자 / 주문 ID 검색"
-                        );
-                        let needle=self.archive_query.trim().to_lowercase();
-                        let indices=self.archive_cache.get(needle.clone(),||{
-                            self.archive.as_ref().into_iter().flatten().enumerate()
-                                .filter(|(_,row)|needle.is_empty()||row.to_string().to_lowercase().contains(&needle))
-                                .map(|(i,_)|i).collect()
-                        });
-                        let matches=indices.iter().filter_map(|&i|self.archive.as_ref().and_then(|rows|rows.get(i))).collect::<Vec<_>>();
-                        ui.label(typography::caption(&format!("{}건 조회",matches.len())));
-                        let results_height=crate::popup::modal_list_max_height(
-                            ui,area.height(),area.height()*0.62,false
-                        );
-                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("settings-audit-records-scroll")
-                            .max_height(results_height)
-                            .show(ui,|entries|{
-                                for row in matches{
-                                    let id=field(row,"id");
-                                    let order_id=field(row,"orderId");
-                                    let record=&row["record"];
-                                    let at=field(record,"at");
-                                    let actor=record.get("actor").and_then(Value::as_str)
-                                        .filter(|v|!v.is_empty()).unwrap_or("담당자 미확인");
-                                    let correction=id.starts_with("correction:")||
-                                        id.starts_with("legacy-correction:");
-                                    let unverified=record.get("verified")==Some(&Value::Bool(false));
-                                    let title=format!(
-                                        "{} / {} / {} / {}{}",
-                                        order_id,at,actor,
-                                        if correction{"원문 정정"}else{"최초 접수"},
-                                        if unverified{" (과거 자료 / 독립 감사 미확인)"}else{""}
-                                    );
-                                    crate::button::collapsing_header(title)
-                                        .show(entries,|detail|{
-                                        if correction{
-                                            detail.label(typography::field_label(
-                                                "정정 전 작업용 원문"
-                                            ));
-                                            detail.add(egui::Label::new(typography::body(
-                                                &field(record,"before")
-                                            )).selectable(true));
-                                            detail.label(typography::field_label(
-                                                "정정 후 작업용 원문"
-                                            ));
-                                            detail.add(egui::Label::new(typography::body(
-                                                &field(record,"after")
-                                            )).selectable(true));
-                                            detail.label(typography::caption(&format!(
-                                                "정정 사유: {}",
-                                                record.get("reason").and_then(Value::as_str)
-                                                    .filter(|v|!v.is_empty())
-                                                    .unwrap_or("과거 기록 / 사유 미확인")
-                                            )));
-                                        }else{
-                                            detail.label(typography::field_label(
-                                                "최초 접수 원문"
-                                            ));
-                                            detail.add(egui::Label::new(typography::body(
-                                                &field(record,"original")
-                                            )).selectable(true));
-                                        }
-                                    });
-                                }
-                            });
-                    });
-                });
-            });
-        }
-        if let Some(filename)=self.restore_target.clone(){
-            crate::popup::modal_backdrop(ctx,"settings-restore-backdrop",false);
-            crate::popup::show_decision_window(ctx,"데이터 복구 확인","settings-restore-confirm",area,|ui|{
-                crate::popup::decision_workspace(ui,|decision|{
-                    if decision.header("데이터 복구 확인","취소",!self.busy()
-                    ){self.restore_target=None;}
-                    decision.body(|ui|{
-                        ui.label(typography::body(
-                            "선택한 백업 시점으로 업무 데이터를 복구할까요?\n\n현재 데이터는 자동으로 백업되며, 주문내역과 변경 기록도 해당 시점으로 돌아갑니다."
-                        ));
-                    });
-                    decision.actions(|actions|{
-                        if crate::button::action(actions,"이 백업으로 복구",ButtonRole::Danger,
-                            self.data_available()&&!self.read_only()&&!self.busy()).clicked(){
-                            self.restore_target=None;
-                            self.data_action(
-                                "restore",Some(filename),
-                                Arc::clone(&gateway),ctx.clone()
-                            );
-                        }
-                    });
-                });
-            });
         }
     }
     fn show_system(&mut self,ui:&mut Ui){
@@ -1111,7 +840,6 @@ mod management_async_layout_tests{
                         crate::button::management_tabs(top,&[
                             ("기본 설정",true,true),
                             ("파일 관리",false,true),
-                            ("데이터 관리",false,true),
                             ("시스템",false,true)
                         ]);
                     });

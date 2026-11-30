@@ -11,12 +11,10 @@ import { tokenizeRust } from "./check-egui-state-layout.mjs";
 const compact = new Map(Object.entries({
   "main.rs:show_workflow_dialog:list":1,
   "settings_view.rs:show_account_rows:ui":1,
-  "settings_view.rs:show_data:panel":1,
 
   "automatic_message_manager.rs:show:body":1,
   "order_history_detail.rs:payment_panel:ui":1,
   "popup/mod.rs:detail_divider:self":1,
-  "excel_manager.rs:show_reply_review:ui":1,
   "workflow_board_ui.rs:group_frame:ui":1,
   "workflow_board_ui.rs:pending_frame:ui":1,
   "category_dropdown.rs:menu_body:menu":1,

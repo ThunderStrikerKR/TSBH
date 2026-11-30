@@ -1121,8 +1121,6 @@ mod round87_modal_internal_layout_tests {
 
     #[test]
     fn migrated_search_lists_use_shared_remaining_height_budget(){
-        let audit=include_str!("../settings_view.rs");
-        assert!(audit.contains("crate::popup::modal_list_max_height("));
         for source in [include_str!("../alias_manager.rs"),include_str!("../model_group_manager.rs"),
             include_str!("../item_editor.rs"),include_str!("../manual_workspace.rs")]{
             assert!(source.contains(".show_selection_modal("));

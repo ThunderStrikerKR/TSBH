@@ -5887,8 +5887,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 Self::handle_header_drag(ctx, &top_drag, maximized);
 
                 // Every header child shares this one 62pt-high center line.
-                // The logo and label are display-only, with no click, hover
-                // styling, drag or double-click action.
+                // Brand hit region uses the same native window drag handler.
                 ui.shared_allocate_ui_with_layout(
                     Vec2::new(ui.available_width(), theme::HEADER_HEIGHT),
                     Layout::left_to_right(Align::Center),
@@ -5898,7 +5897,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // line box for layout, leaving the visible capitals
                         // above the icon's optical center. Allocate ONE fixed
                         // brand slot and paint both elements against its
-                        // explicit vertical center; no click/hover/drag area.
+                        // explicit vertical center; no layout or hover styling change.
                         let wordmark = typography::brand_galley(bar, "BANDO HUB");
                         let icon_and_gap = if self.brand_texture.is_some() {
                             theme::BRAND_ICON_SIZE + theme::BRAND_WORDMARK_GAP
@@ -5935,6 +5934,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             wordmark,
                             theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
                         );
+                        let brand_drag_rect=Rect::from_min_max(
+                            egui::pos2(brand_slot.left(),brand_slot.top().max(strip.bottom())),
+                            brand_slot.right_bottom(),
+                        );
+                        let brand_drag=bar.interact(brand_drag_rect,bar.make_persistent_id("header-brand-drag"),Sense::click_and_drag());
+                        #[cfg(test)]
+                        crate::ui_test_support::record_control_response("brand drag",&brand_drag,bar.clip_rect(),None);
+                        Self::handle_header_drag(ctx,&brand_drag,maximized);
                         bar.add_space(theme::SPACE_12);
                         for page in Page::ALL {
                             let role = if self.page == page {
@@ -5967,9 +5974,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     if !allowed{self.client_pending_page=Some(page);}
                                     allowed
                                 }else{true};
-                                let excel_can_leave=self.page!=Page::Excel||page==Page::Excel||
-                                    !self.excel_manager.as_ref().is_some_and(|m|m.blocks_reply_navigation());
-                                if product_can_leave && client_can_leave && excel_can_leave &&
+                                if product_can_leave && client_can_leave &&
                                     !self.client_manager.as_ref()
                                     .is_some_and(|manager|manager.has_modal()) &&
                                     !self.freight_manager.as_ref()
@@ -10533,65 +10538,12 @@ impl eframe::App for BandoEgui {
         self.poll_auto_client_change();
         self.retry_auto_client_change(ctx);
         self.poll_pricing_basis_check(ctx);
-        if self.settings_view.as_mut().is_some_and(|view|view.take_restored()){
-            // A restored operational DB invalidates every prior projected
-            // price/client/order snapshot. Never keep stale native matches.
-            self.invalidate_reception_metadata();
-            self.notification_center=Default::default();
-            self.inbox_folder_path=None;
-            self.inbox_folder_loaded=false;
-            self.inbox_folder_error=None;
-            self.inbox_folder_open_error=None;
-            self.client_names.clear();
-            self.client_summaries.clear();
-            self.workflow_snapshot=None;
-            self.pending_display=None;
-            self.pending_review_panel.clear();
-            self.workflow_source_display=None;
-            source_highlight::clear_visual_cache();
-            clear_quote_display_cache();
-            crate::text_fit::clear_reception_text_fit();
-            self.workflow_read.cancel();
-            self.workflow_read.verified();
-            self.workflow_last_fetch=None;
-            self.workflow_ui.selection=None;
-            self.workflow_ui.stop_preview();
-            self.workflow_action=None;
-            self.committed_draft_handoff=None;
-            self.pending_stage_display=None;
-            self.workflow_ui.clear_card_order();
-            self.workflow_stage_deadlines.clear();
-            self.workflow_freight_editor=None;
-            self.confirmed_cell=None;
-            self.submitted_confirmed_cell=None;
-            self.confirmed_next_cell=None;
-            self.confirmed_modal_target=None;
-            self.submitted_workflow_freight=None;
-            self.workflow_stage_after_freight=None;
-            self.workflow_freight_guidance=None;
-            self.workflow_freight_next_selection=None;
-            self.workflow_dialog=None;
-            self.client_manager=None;
-            self.freight_manager=None;
-            self.reception_rate_editor=None;
-            self.order_history_manager=None;
-            self.client_chooser=None;
-            self.item_editor=None;
-            self.product_picker=None;
-            self.working_sync=None;
-            self.vat_change=None;
-            self.vat_dialog=None;
-            self.client_change=None;
-            self.auto_client_change=None;
-            self.clear_source_analysis();
-        }
         // Poll export completion even if the user navigated off the Excel page.
         if let Some(excel)=self.excel_manager.as_mut(){excel.poll(ctx);}
-        let corrected=self.excel_manager.as_mut().is_some_and(|excel|excel.take_reply_changed());
         crate::excel_aggregate::start();
         let reply=self.factory_reply_inbox.poll(ctx);
-        self.notification_center.poll(ctx,corrected||reply.is_some());
-        self.refresh_after_factory_reply(ctx,corrected,
+        self.notification_center.poll(ctx,reply.is_some());
+        self.refresh_after_factory_reply(ctx,false,
             reply.as_ref().is_some_and(|r|r.files>0));
         if let Some(reply)=reply{
             if reply.files>0{floating_notice::publish(ctx,"excel.reply",floating_notice::Tone::Info,
@@ -10711,8 +10663,6 @@ impl eframe::App for BandoEgui {
                 }
                 ctx.request_repaint();
             }
-        } else if self.page==Page::Excel {
-            if let Some(excel)=self.excel_manager.as_mut(){excel.show_reply_review(ctx,work_area);}
         } else if self.page==Page::History {
             if let Some(history)=self.order_history_manager.as_mut(){
                 history.show_order_detail_modal(ctx,work_area);
@@ -10724,8 +10674,8 @@ impl eframe::App for BandoEgui {
                     settings.show_tab_confirmation(
                         ctx,work_area,Arc::clone(&self.gateway)
                     );
-                }else if settings.has_data_modal(){
-                    settings.show_data_modals(
+                }else if settings.has_reload_confirmation(){
+                    settings.show_reload_confirmation(
                         ctx,work_area,Arc::clone(&self.gateway)
                     );
                 }
@@ -10733,7 +10683,7 @@ impl eframe::App for BandoEgui {
             // Only one settings confirmation can be active at a time.
             if !self.settings_view.as_ref()
                 .is_some_and(|settings|settings.has_tab_confirmation() ||
-                    settings.has_data_modal()){
+                    settings.has_reload_confirmation()){
                 self.show_settings_leave_guard(ctx,work_area);
             }
         } else if self.page==Page::Freight {

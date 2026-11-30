@@ -1482,7 +1482,7 @@ pub(crate) mod general_screen_geometry_tests {
     #[test] fn highlight_invariance_products(){audit_highlight_page("products",5);}
     #[test] fn highlight_invariance_clients(){audit_highlight_page("clients",3);}
     #[test] fn highlight_invariance_excel(){audit_highlight_page("excel",3);}
-    #[test] fn highlight_invariance_settings(){audit_highlight_page("settings",4);}
+    #[test] fn highlight_invariance_settings(){audit_highlight_page("settings",3);}
     #[test] fn highlight_invariance_settlement(){audit_highlight_page("settlement",1);}
     #[test]
     fn highlight_invariance_reception(){
@@ -1583,7 +1583,7 @@ pub(crate) mod general_screen_geometry_tests {
     #[test] fn unaligned_products(){audit_unaligned_management("products",5);}
     #[test] fn unaligned_clients(){audit_unaligned_management("clients",3);}
     #[test] fn unaligned_excel(){audit_unaligned_management("excel",3);}
-    #[test] fn unaligned_settings(){audit_unaligned_management("settings",4);}
+    #[test] fn unaligned_settings(){audit_unaligned_management("settings",3);}
     #[test] fn unaligned_settlement(){audit_unaligned_management("settlement",1);}
     #[test]
     fn unaligned_reception_initial_and_populated_frames(){
@@ -1624,7 +1624,7 @@ pub(crate) mod general_screen_geometry_tests {
     #[test]
     fn actual_management_pages_allocate_valid_geometry_at_three_work_area_sizes(){
         let cases=[("freight",4),("history",1),("products",5),("clients",3),
-            ("excel",3),("settings",4),("settlement",1)];
+            ("excel",3),("settings",3),("settlement",1)];
         for (screen,left) in [(Vec2::new(1920.0,1080.0),380.0),
             (Vec2::new(1366.0,768.0),320.0),(Vec2::new(1280.0,720.0),380.0)]{
             let work=Rect::from_min_max(egui::pos2(left,80.0),
@@ -1646,7 +1646,7 @@ pub(crate) mod general_screen_geometry_tests {
         let screen=Vec2::new(1280.0,720.0);
         let work=Rect::from_min_max(egui::pos2(380.0,80.0),egui::pos2(1262.0,702.0));
         let cases=[("freight",4),("history",1),("products",5),("clients",3),
-            ("excel",3),("settings",4),("settlement",1)];
+            ("excel",3),("settings",3),("settlement",1)];
         for scale in [1.25_f32,1.5]{
             for (name,tabs) in cases{
                 for tab in 0..tabs{
@@ -2167,7 +2167,7 @@ pub(crate) mod general_screen_geometry_tests {
     fn actual_settings_tabs_keep_top_slots_during_account_and_path_reads(){
         for (screen,left) in data_geometry_dimensions(){
             let work=Rect::from_min_max(egui::pos2(left,80.0),egui::pos2(screen.x-18.0,screen.y-18.0));
-            for tab in 0..4{
+            for tab in 0..3{
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_fixture(Arc::clone(&gateway),ctx.clone(),tab,false);
@@ -2464,11 +2464,10 @@ mod structural_divider_contract_tests {
     fn production_has_no_unreviewed_compact_divider_calls(){
         let allowed:&[(&str,usize)]=&[
             ("main.rs",1), // repeated shipment rows
-            ("settings_view.rs",2), // repeated account and backup records
+            ("settings_view.rs",1), // repeated account records
             ("automatic_message_manager.rs",1), // fixed footer
             ("order_history_detail.rs",1), // repeated payment records
             ("freight_manager.rs",1), // compact context menu
-            ("excel_manager.rs",1), // repeated reply rows
             ("workflow_board_ui.rs",2), // compact expanded card boundaries
             ("category_dropdown.rs",2), // compact menu
             ("navigation.rs",1), // compact calendar header/grid boundary
@@ -2542,17 +2541,12 @@ mod inline_labeled_form_contract_tests{
                 let allowed:&[&str]=match name.as_str(){
                     "main.rs"=>&["history.label(typography::field_label(\"수정전\"));",
                         "history.label(typography::field_label(\"수정후\"));"],
-                    "settings_view.rs"=>&["detail.label(typography::field_label(\"정정전작업용원문\"));",
-                        "detail.label(typography::field_label(\"정정후작업용원문\"));",
-                        "detail.label(typography::field_label(\"최초접수원문\"));"],
                     "settings_help.rs"=>&["ui.label(typography::field_label(\"언제사용하나요?\"));",
                         "ui.label(typography::field_label(\"사용방법\"));",
                         "ui.label(typography::field_label(\"사용하면어떻게되나요?\"));",
                         "ui.label(typography::field_label(\"알아둘점\"));"],
                     "popup/mod.rs"=>&["self.ui.label(typography::field_label(label));self.ui.label(typography::body(value));"],
                     "daily_settlement_manager.rs"=>&["line.label(typography::field_label(label));"],
-                    "excel_manager.rs"=>&["ui.label(typography::field_label(&format!(\"미해결회신{count}행\")));",
-                        "line.label(typography::field_label(&format!(\"{}/{}행/{}\","],
                     "product_excel_ui.rs"=>&["counts.label(typography::field_label(&format!(\"{title}{value}건\")"],
                     "freight_manager.rs"=>&["bulk.label(typography::field_label(&format!(\"{}개선택\",selected.len()"],
                     "product_manager.rs"=>&["line.label(typography::field_label(\"원\"));"],

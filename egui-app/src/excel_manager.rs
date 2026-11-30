@@ -447,14 +447,7 @@ pub struct ExcelManager{
     managed_queue:Option<String>,
     freight_drafts:HashMap<String,String>,
     open_order:Option<String>,
-    reply_review:bool,
-    reply_confirm:Option<Value>,
-    reply_changed:bool,
     reply_refresh_pending:bool,
-    // Retain verified rows for display, but never write using a stale revision.
-    reply_rows:Vec<Value>,
-    reply_rows_revision:Option<u64>,
-    reply_page:usize,
 }
 impl ExcelManager{
     pub fn new(gateway:Arc<dyn BandoGateway>,ctx:egui::Context)->Self{
@@ -474,8 +467,7 @@ impl ExcelManager{
             export_to_month:crate::navigation::calendar_month_start(today),
             managed_queue:None,freight_drafts:HashMap::new(),
             open_order:None,
-            reply_review:false,reply_confirm:None,reply_changed:false,reply_refresh_pending:false,
-            reply_rows:Vec::new(),reply_rows_revision:None,reply_page:0,
+            reply_refresh_pending:false,
         };
         manager.refresh(ctx);manager
     }
@@ -502,7 +494,7 @@ impl ExcelManager{
         }
     }
     pub(crate) fn reset_navigation(&mut self){
-        if self.operation.is_some()||self.blocks_reply_navigation(){return;}
+        if self.operation.is_some(){return;}
         // Unsaved freight inputs are not a navigation snapshot.
         let today=Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).expect("Seoul offset")).date_naive();
         let (from,to)=default_export_date_range(today);
@@ -513,7 +505,6 @@ impl ExcelManager{
         self.export_from_input=from;self.export_to_input=to;
         self.export_from_month=crate::navigation::calendar_month_start(today);
         self.export_to_month=self.export_from_month;
-        self.reply_page=0;
     }
     pub fn take_open_order(&mut self)->Option<(String,String)>{
         let id=self.open_order.take()?;
@@ -527,9 +518,6 @@ impl ExcelManager{
         Some((id,when))
     }
     pub fn request_reply_refresh(&mut self){self.reply_refresh_pending=true;}
-    pub fn take_reply_changed(&mut self)->bool{std::mem::take(&mut self.reply_changed)}
-    pub fn blocks_reply_navigation(&self)->bool{self.reply_review||self.reply_confirm.is_some()||
-        self.operation_name.as_deref()==Some("reply-correction")}
     pub fn refresh(&mut self,ctx:egui::Context){
         if self.operation.is_some(){return}
         // Any read started after the notification satisfies the pending
@@ -575,8 +563,6 @@ impl ExcelManager{
                     });
                     self.refresh_job.verified();
                     // The list reconciles only IDs that actually left the queue.
-                }else if operation=="reply-correction"{
-                    self.accept_reply_correction(result);
                 }else if operation=="export"{
                     let count=result["count"].as_u64().unwrap_or(0);
                     let origin=text(&result,"origin");
@@ -622,30 +608,6 @@ impl ExcelManager{
             _=>{}
         }
     }
-    fn accept_reply_correction(&mut self,mut result:Value){
-        self.reply_confirm=None;
-        self.reply_changed=true;
-        self.refresh_job.cancel();
-        self.notice=Some("공장 회신 정정 내용을 저장했습니다. 기존 원본 및 이력은 유지됩니다.".into());
-        if result.get("shipmentReads").is_some() && result["state"]["revision"].as_u64().is_some(){
-            self.queue_cache.invalidate();self.history_cache.invalidate();
-                    self.result=Some(Snapshot{
-                state:result["state"].take(),
-                shipments:result["shipmentReads"].take(),
-            });
-            self.refresh_job.verified();
-            self.error=None;
-            // Do not clear an independent inbox notification that arrived
-            // while the correction worker was running.
-        }else{
-            // A projection error cannot undo an already committed reply.
-            // Keep the success notification and fall back to a fresh read.
-            self.refresh_job.require();
-            self.reply_refresh_pending=true;
-            self.error=result["projectionError"].as_str().map(str::to_owned);
-        }
-    }
-
     fn task(&mut self,action:&str,ctx:egui::Context,
         work:impl FnOnce(Arc<dyn BandoGateway>)->Result<Value,String>+Send+'static){
         if self.operation.is_some()||self.refresh_job.pending()||
@@ -682,145 +644,6 @@ impl ExcelManager{
             Ok(result)
         });
     }
-    /// Review only unresolved rows from the authoritative Rust review projector.
-    /// Refresh the projection once per DB revision, never on every painted row.
-    fn update_reply_review(&mut self){
-        let Some(snapshot)=self.result.as_ref() else{return};
-        let revision=snapshot.state["revision"].as_u64();
-        if revision.is_some()&&self.reply_rows_revision==revision{return}
-        let replies=&snapshot.state["factoryReplies"];
-        let result=crate::gateway::rules::execute("factory_reply_review_statuses",
-            json!({"state":{"factoryReplies":replies}}));
-        let Ok(statuses)=result else{return};
-        let mut held=Vec::new();
-        for record in rows(replies){
-            let Some(status)=find(&statuses["reviews"],text(record,"id"))else{continue};
-            for row in rows(&record["rows"]){
-                if row["applied"]==true||rows(&status["resolvedRows"]).iter()
-                    .any(|r|r["row"]==row["row"]&&r["resolved"]==true){continue}
-                let candidates=if text(row,"issue").starts_with("배송 건이 여러 개입니다."){
-                    crate::gateway::rules::execute("factory_reply_candidates",json!({
-                        "state":&snapshot.state,"id":record["id"],"rowNumber":row["row"]
-                    })).ok().and_then(|r|r.get("candidates").cloned()).unwrap_or(json!([]))
-                }else{json!([])};
-                held.push(json!({"candidates":candidates,"id":record["id"],"filename":record["filename"],
-                    "row":row["row"],"name":row["name"],"issue":row["issue"],
-                    "tracking":row["tracking"],"actual":row["actual"],"shipmentId":row["shipmentId"]}));
-            }
-        }
-        self.reply_rows=held;
-        self.reply_rows_revision=revision;
-        self.reply_page=self.reply_page.min(self.reply_rows.len().saturating_sub(1)/50);
-    }
-    pub fn show_reply_review(&mut self,ctx:&egui::Context,area:Rect){
-        if !self.reply_review{return}
-        self.update_reply_review();
-        let busy=self.operation.is_some()||self.refresh_job.pending();
-        let writable_snapshot=!busy&&!self.refresh_job.required();
-        let mut close=false;let mut selected:Option<Value>=None;
-        let count=self.reply_rows.len();
-        crate::popup::modal_backdrop(ctx,"factory-reply-review-backdrop",false);
-        crate::popup::modal_window(ctx,"공장 회신 검토","factory-reply-review",area)
-            .default_width(area.width().min(900.0)).show(ctx,|ui|{
-                crate::popup::modal_flow_workspace(ui,|workspace|{
-                    close=workspace.header("공장 회신 검토","닫기",!busy&&self.reply_confirm.is_none());
-                    if self.reply_confirm.is_some(){workspace.disable();}
-                    workspace.scroll_region("factory-reply-review-body",
-                        crate::popup::modal_editor_body_max_height(area.height()),|ui|{
-                        ui.label(typography::field_label(&format!("미해결 회신 {count}행")));
-                        ui.label(typography::caption(crate::native_workbooks::FACTORY_REPLY_FORMAT_GUIDANCE));
-                        ui.label(typography::caption("정상 회신은 자동 반영됩니다. 연결할 배송 건이 여러 개일 때만 대상을 확인하세요."));
-                        if count==0{crate::ui_primitives::management_body_state_inline(ui,if busy{"조회 중"}else{"검토할 회신이 없습니다."});}
-                        for row in self.reply_rows.iter().skip(self.reply_page*50).take(50){
-                            crate::ui_primitives::soft_divider(ui);
-                            ui.horizontal_wrapped(|line|{
-                                line.label(typography::field_label(&format!("{} / {}행 / {}",
-                                    text(row,"filename"),row["row"],text(row,"name"))));
-                                // Legacy conflicts alone expose the action; reserve its
-                                // geometry even for rows without an actionable conflict.
-                                let legacy_conflict=text(row,"issue").contains("충돌")&&!text(row,"shipmentId").is_empty();
-                                line.add_visible_ui(legacy_conflict,|slot|{
-                                    if crate::button::action(slot,"충돌 검토",theme::ButtonRole::Standard,
-                                        legacy_conflict&&writable_snapshot&&self.gateway.excel_write_enabled()).clicked(){selected=Some(row.clone());}
-                                });
-                            });
-                            ui.label(typography::table_cell(&format!("송장 {} / 출고 운임 {} / {}",
-                                text(row,"tracking"),amount(&row["actual"]),bando_data_access::terminology::display_factory_issue(text(row,"issue")))));
-                            for candidate in rows(&row["candidates"]){
-                                let row_number=candidate["exportRow"].as_u64().map(|n|n.to_string())
-                                    .unwrap_or_else(||"미확인".into());
-                                ui.horizontal_wrapped(|line|{
-                                    line.label(typography::table_cell(&format!("{} / {}행 / {}",
-                                        text(candidate,"filename"),row_number,text(candidate,"exportAt"))));
-                                    if crate::button::action(line,"이 배송 건 선택",theme::ButtonRole::Standard,
-                                        writable_snapshot&&self.gateway.excel_write_enabled()&&candidate["eligible"]==true).clicked(){
-                                        let mut chosen=row.clone();
-                                        chosen["selectedShipmentId"]=candidate["shipmentId"].clone();
-                                        selected=Some(chosen);
-                                    }
-                                });
-                                ui.label(typography::table_cell(&format!("품목: {} / 기존 송장: {} / 출고 운임: {}",
-                                    text(candidate,"items"),text(candidate,"tracking"),amount(&candidate["actual"]))));
-                                if candidate["eligible"]!=true{
-                                    ui.label(typography::caption("기존 회신 또는 배송 상태로 인해 연결할 수 없습니다."));
-                                }
-                            }
-                        }
-                        ui.horizontal(|bar|{
-                            if crate::button::action(bar,"이전",theme::ButtonRole::Standard,!busy&&self.reply_page>0).clicked(){self.reply_page-=1;}
-                            bar.label(typography::caption(&format!("{}/{}",self.reply_page+1,(count.saturating_add(49)/50).max(1))));
-                            if crate::button::action(bar,"다음",theme::ButtonRole::Standard,!busy&&(self.reply_page+1)*50<count).clicked(){self.reply_page+=1;}
-                            let error=self.error.as_deref();
-                            let error_width=bar.available_width();
-                            crate::ui_layout::fixed_status_slot(bar,error_width,
-                                typography::METADATA_LINE_HEIGHT,error,error,theme::message_ink(theme::MessageInkRole::Danger));
-                        });
-                    });
-                    workspace.footer_single(|bar|{if crate::button::action(bar,"닫기",theme::ButtonRole::Standard,!busy&&self.reply_confirm.is_none()).clicked(){close=true;}});
-                });
-            });
-        if close{self.reply_review=false;self.reply_confirm=None;return}
-        if let (Some(row),Some(snapshot))=(selected,self.result.as_ref()){
-            match crate::gateway::rules::execute("factory_conflict_confirmation",json!({
-                "state":&snapshot.state,"id":row["id"],"rowNumber":row["row"],
-                "selectedShipmentId":row["selectedShipmentId"]})){
-                Ok(confirm)=>{self.reply_confirm=Some(json!({"revision":snapshot.state["revision"],
-                    "id":row["id"],"rowNumber":row["row"],"selectedShipmentId":row["selectedShipmentId"],
-                    "confirmedText":confirm["text"]}));},
-                Err(e)=>self.error=Some(e),
-            }
-        }
-        if let Some(review)=self.reply_confirm.clone(){
-            crate::popup::modal_backdrop(ctx,"factory-reply-confirm-backdrop",true);
-            let mut cancel=false;let mut approve=false;
-            crate::popup::show_decision_window(ctx,"공장 회신 한 행 정정","factory-reply-confirm",area,|dialog|{
-                crate::popup::decision_workspace(dialog,|decision|{
-                    cancel=decision.header("공장 회신 한 행 정정","취소",!busy);
-                    decision.body(|body|{body.label(typography::table_cell(text(&review,"confirmedText")));});
-                    decision.actions(|bar|{
-                        if crate::button::action(bar,"정정 반영",theme::ButtonRole::Primary,
-                            writable_snapshot&&self.gateway.excel_write_enabled()).clicked(){approve=true;}
-                    });
-                });
-            });
-            if cancel{self.reply_confirm=None;}
-            if approve{
-                self.reply_confirm=None;
-                self.task("reply-correction",ctx.clone(),move|gateway|{
-                    if !gateway.excel_write_enabled(){return Err(bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED.into())}
-                    let state=crate::factory_reply_inbox::approve(review)?;
-                    let projection=gateway.execute(ReadOperation::ReadShipments,json!({"state":&state}));
-                    // The transaction has committed. A failed view projection
-                    // must not be reported as a failed correction mutation.
-                    Ok(match projection{
-                        Ok(shipments)=>json!({"state":state,"shipmentReads":shipments}),
-                        Err(error)=>json!({"projectionError":error}),
-                    })
-                });
-            }
-        }
-    }
-
     fn queue_projection(&mut self)->std::sync::Arc<(Vec<QueueRow>,BTreeSet<String>)>{
         self.queue_cache.get((self.tab,self.query.clone(),self.sort_queue),||{
             let mut queued=if self.tab==Tab::History{Vec::new()}
@@ -853,11 +676,6 @@ impl ExcelManager{
             top.horizontal(|title|{
                 title.label(typography::page_heading("엑셀 관리"));
                 settings_help::icon(title,"발송 Excel 관리");
-                title.with_layout(egui::Layout::right_to_left(egui::Align::Center),|actions|{
-                    if crate::button::action(actions,"공장 회신 검토",theme::ButtonRole::Standard,
-                        self.result.is_some()&&self.operation.is_none()
-                    ).clicked(){self.reply_review=true;self.reply_rows_revision=None;self.reply_page=0;}
-                });
             });
         });
         ui.add_space(theme::SPACE_8);
@@ -1472,34 +1290,6 @@ mod table_state_tests {
         assert_eq!(table_state_message(Tab::History,"",0,false,true),None);
         assert_eq!(table_state_message(Tab::Factory,"",3,true,false),None);
         assert_eq!(table_state_message(Tab::History,"",3,false,false),None);
-    }
-
-    #[test]
-    fn committed_reply_projection_reuses_verified_state_and_preserves_independent_refresh(){
-        let ctx=egui::Context::default();
-        struct NoReadGateway;
-        impl BandoGateway for NoReadGateway{
-            fn load_catalog(&self)->Result<Value,String>{Err("no catalog".into())}
-            fn load_working_source(&self)->Result<crate::preview_store::WorkingSource,String>{Err("no source".into())}
-            fn save_working_source(&self,_:&crate::preview_store::WorkingSource)->Result<u64,String>{Err("no write".into())}
-            fn load_business_state(&self)->Result<Value,String>{Err("no business read".into())}
-            fn execute(&self,_:ReadOperation,_:Value)->Result<Value,String>{Err("no rules".into())}
-        }
-        let mut manager=ExcelManager::geometry_fixture(Arc::new(NoReadGateway),ctx,0,true);
-        let result=json!({"state":{"revision":8},"shipmentReads":{"shipments":[]}});
-        manager.accept_reply_correction(result.clone());
-        assert!(manager.take_reply_changed());
-        assert!(!manager.reply_refresh_pending);
-        assert_eq!(manager.result.as_ref().unwrap().state["revision"],8);
-        manager.request_reply_refresh();
-        manager.accept_reply_correction(result);
-        assert!(manager.reply_refresh_pending);
-        manager.reply_refresh_pending=false;
-        manager.accept_reply_correction(json!({"projectionError":"synthetic"}));
-        assert!(manager.take_reply_changed());
-        assert!(manager.reply_refresh_pending);
-        assert!(manager.result.is_some());
-        assert!(manager.refresh_job.required());
     }
 
     #[test]

@@ -187,31 +187,6 @@ fn import_with_retry(conn:&mut Connection,base:&Path,dir:&Path,path:&Path,bytes:
     }
     Ok(None)
 }
-pub fn approve(review:Value)->Result<Value,String>{
-    let (mut conn,base)=open_db()?;
-    approve_with_db(&mut conn,&base,review)
-}
-// The authorized live entry point and isolated tests share this transaction.
-fn approve_with_db(conn:&mut Connection,base:&Path,review:Value)->Result<Value,String>{
-    let revision=review["revision"].as_u64().ok_or("검토 리비전 누락")?;
-    let reply_id=text(&review,"id");
-    let original_id=reply_id.strip_prefix("factory-reply-").filter(|v|v.len()==64&&v.bytes().all(|c|c.is_ascii_hexdigit()))
-        .ok_or("원본 회신 ID 오류")?;
-    let dir=base.canonicalize().map_err(|e|e.to_string())?.join("factory-replies");
-    let path=dir.join(format!("{original_id}.xlsx"));
-    if id(&read_bounded(&path)?)!=reply_id{return Err("보관된 회신 원본이 일치하지 않습니다.".into())}
-    let correction=format!("factory-correction-{}",Uuid::new_v4());
-    let at=Utc::now().to_rfc3339();
-    let mut payload=review;
-    let day=today();
-    payload["correctionId"]=json!(correction);payload["businessDate"]=json!(day);
-    if let Some(path)=aggregate_target(conn,&day)?{payload["aggregateTargetPath"]=json!(path);}
-    payload["freightAt"]=json!(at);payload["freightEventIds"]=json!(ids(1));
-    payload["replyEventIds"]=json!(ids(1));
-    let result=bando_data_access::update_v2_factory_correction_snapshot(conn,revision,&payload)?;
-    crate::excel_aggregate::notify(false);
-    Ok(result)
-}
 #[derive(Clone)]
 struct Seen{stamp:(u64,SystemTime),observations:u8,done:bool}
 impl Seen{
