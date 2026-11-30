@@ -129,3 +129,139 @@ fn recommendation_release_scale() {
         "max_ms":elapsed[samples-1],"rss_before_kib":before,"rss_after_samples_kib":rss,
         "process_peak_rss_kib":memory_kib("VmHWM:")}));
 }
+
+
+// D14-02: physical SQLite fixture, seeded in a separate process. The schema
+// below mirrors the read-side v2 tables and relevant production indexes.
+// This is not a migration or a real customer database.
+#[test]
+#[ignore = "D14 SQLite fixture setup"]
+fn recommendation_sqlite_seed() {
+    use rusqlite::{Connection,params};
+    let n=env_count("D14_PRODUCTS",258);
+    let orders=env_count("D14_ORDERS",100000);
+    let path=std::env::var("D14_DB").expect("D14_DB");
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+    let mut conn=Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA foreign_keys=ON;
+        CREATE TABLE core_schema(key TEXT PRIMARY KEY,version INTEGER NOT NULL);
+        INSERT INTO core_schema VALUES ('business-core',2);
+        CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER NOT NULL,code TEXT NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE TABLE core_product_prices(product_id TEXT PRIMARY KEY REFERENCES core_products(id),price_record_id TEXT NOT NULL UNIQUE,color TEXT NOT NULL,wholesale INTEGER,semi INTEGER,retail INTEGER,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE TABLE core_clients(id TEXT PRIMARY KEY,position INTEGER NOT NULL,name TEXT NOT NULL,tier TEXT NOT NULL,address TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE TABLE core_orders(id TEXT PRIMARY KEY,position INTEGER NOT NULL,client_id TEXT,created_at TEXT,confirmed_at TEXT,status TEXT,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE INDEX idx_core_orders_created ON core_orders(created_at);
+        CREATE INDEX idx_core_orders_client ON core_orders(client_id);
+        CREATE TABLE core_recipients(id TEXT PRIMARY KEY,order_id TEXT NOT NULL REFERENCES core_orders(id),position INTEGER NOT NULL,name TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE INDEX idx_core_recipients_order ON core_recipients(order_id,position);
+        CREATE TABLE core_items(id TEXT PRIMARY KEY,recipient_id TEXT NOT NULL REFERENCES core_recipients(id),position INTEGER NOT NULL,product_id TEXT,variant_id TEXT,payload TEXT NOT NULL CHECK(json_valid(payload)));
+        CREATE INDEX idx_core_items_recipient ON core_items(recipient_id,position);
+        CREATE INDEX idx_core_items_product ON core_items(product_id);").unwrap();
+    let mut state=fixture(n,0);
+    let products=state.as_object_mut().unwrap().remove("products").unwrap();
+    state.as_object_mut().unwrap().remove("orders");
+    let products=products.as_array().unwrap();
+    let day=chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(9*3600).unwrap()).date_naive();
+    let tx=conn.transaction().unwrap();
+    for (i,p) in products.iter().enumerate(){
+        let id=p["id"].as_str().unwrap();
+        let v=&p["variants"][0];
+        let mut row=p.clone();
+        row.as_object_mut().unwrap().remove("variants");
+        tx.execute("INSERT INTO core_products VALUES (?1,?2,'',?3,?4)",
+            params![id,i as i64,p["name"].as_str().unwrap(),row.to_string()]).unwrap();
+        tx.execute("INSERT INTO core_product_prices VALUES (?1,?2,?3,NULL,NULL,NULL,?4)",
+            params![id,v["id"].as_str().unwrap(),"Black",v.to_string()]).unwrap();
+    }
+    let raw="Synthetic order text. ".repeat(40);
+    for i in 0..orders{
+        let p=match i%10{0=>0,1|2=>1,3|4|5=>2,_=>5+i%(n-5)};
+        let pid=products[p]["id"].as_str().unwrap();
+        let vid=products[p]["variants"][0]["id"].as_str().unwrap();
+        let oid=format!("o{i}");
+        let rid=format!("r{i}");
+        let client=if i%2==0{"c1"}else{"c2"};
+        let confirmed=(day-chrono::Duration::days((i%730) as i64)).to_string();
+        let item=json!({"productId":pid,"variantId":vid,"quantity":if p==0{1000}else{1},
+            "selectionEvidence":{"productId":pid,"variantId":vid,"expression":"이전 확정 표현 1개"}});
+        let recipient=json!({"id":rid,"name":"Synthetic recipient","address":"Synthetic address, not real",
+            "phone":"fixture-only","message":"Synthetic shipment message"});
+        let order=json!({"id":oid,"clientId":client,"confirmedAt":confirmed,"raw":raw,
+            "confirmationSnapshot":{"recipients":[{"id":rid,"items":[item]}]}});
+        tx.execute("INSERT INTO core_orders VALUES (?1,?2,?3,?4,?4,'',?5)",
+            params![oid,i as i64,client,confirmed,order.to_string()]).unwrap();
+        tx.execute("INSERT INTO core_recipients VALUES (?1,?2,0,'Synthetic',?3)",
+            params![rid,oid,recipient.to_string()]).unwrap();
+        for j in 0..2{
+            let iid=format!("{rid}-i{j}");
+            let mut row=item.clone();row["id"]=json!(iid);
+            tx.execute("INSERT INTO core_items VALUES (?1,?2,?3,?4,?5,?6)",
+                params![iid,rid,j,pid,vid,row.to_string()]).unwrap();
+        }
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(
+            json!({"orderId":oid,"recipientId":rid,"step":1}));
+    }
+    tx.execute("INSERT INTO app_state VALUES (1,?1)",[state.to_string()]).unwrap();
+    tx.commit().unwrap();
+    println!("D14_SQLITE_DB_BYTES {}",std::fs::metadata(path).unwrap().len());
+}
+
+#[test]
+#[ignore = "D14 SQLite end-to-end benchmark"]
+fn recommendation_sqlite_release_scale(){
+    use rusqlite::{Connection,OpenFlags};
+    use sha2::{Digest,Sha256};
+    assert!(!cfg!(debug_assertions));
+    let path=std::env::var("D14_DB").expect("D14_DB");
+    let mode=std::env::var("D14_SQLITE_MODE").expect("D14_SQLITE_MODE");
+    assert!(matches!(mode.as_str(),"full"|"compact"));
+    let count=env_count("D14_REQUESTS",5);
+    let samples=env_count("D14_SAMPLES",20);
+    assert!(count>0&&count<=50&&samples>=20);
+    let stale=std::env::var("D14_STALE").as_deref()==Ok("1");
+    let open=||{
+        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED;").unwrap();
+        conn
+    };
+    let conn=open();
+    let catalog=bando_data_access::read_v2_catalog_snapshot(&conn).unwrap();
+    conn.execute_batch("COMMIT").unwrap();
+    drop(conn);
+    let batch=requests(&catalog,count,stale);
+    let rss_before=memory_kib("VmRSS:");
+    let mut projection=Vec::new();let mut ranking=Vec::new();let mut total=Vec::new();
+    let mut first:Option<Value>=None;
+    let mut cold_ms=0.0;
+    for i in 0..=samples{
+        let start=Instant::now();
+        let conn=open();
+        let state=if mode=="full"{bando_data_access::read_v2_snapshot(&conn)}
+            else{bando_data_access::read_v2_recommendation_snapshot(&conn,"c1")}.unwrap();
+        conn.execute_batch("COMMIT").unwrap();drop(conn);
+        let read_ms=start.elapsed().as_secs_f64()*1000.0;
+        let rank_start=Instant::now();
+        let mut payload=json!({"clientId":"c1","requests":batch});
+        payload["state"]=state;
+        let result=catalog_query_bridge::review_product_recommendations(&payload).unwrap();
+        let rank_ms=rank_start.elapsed().as_secs_f64()*1000.0;
+        let total_ms=start.elapsed().as_secs_f64()*1000.0;
+        if i==0{cold_ms=total_ms;validate(&result,&catalog,count);first=Some(result);}
+        else{
+            assert_eq!(Some(&result),first.as_ref());
+            projection.push(read_ms);ranking.push(rank_ms);total.push(total_ms);
+        }
+    }
+    fn stats(mut v:Vec<f64>)->Value{
+        v.sort_by(f64::total_cmp);let n=v.len();
+        json!({"median_ms":(v[(n-1)/2]+v[n/2])/2.0,
+            "p95_ms":v[(n*95).div_ceil(100)-1],"max_ms":v[n-1]})
+    }
+    let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(&first.unwrap()).unwrap()));
+    println!("D14_SQLITE_RESULT {}",json!({"mode":mode,"products":catalog["products"].as_array().unwrap().len(),
+        "orders":env_count("D14_ORDERS",100000),"requests":count,"stale":stale,"samples":samples,
+        "db_bytes":std::fs::metadata(path).unwrap().len(),"first_ms":cold_ms,
+        "projection":stats(projection),"ranking":stats(ranking),"total":stats(total),
+        "rss_before_kib":rss_before,"peak_rss_kib":memory_kib("VmHWM:"),"result_sha256":digest}));
+}
