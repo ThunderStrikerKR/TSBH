@@ -956,7 +956,102 @@ impl PreviewStore {
         bando_data_access::backup_service::list_backups(&base)
     }
 
+    // Restore historical records only. Never load an old draft or catalog
+    // into the active workspace, and never write to the operating DB.
+    pub(crate) fn recover_records(filename:&str)->Result<Value,String>{
+        let (mut current,base)=Self::existing_backup_source()?;
+        let selected=bando_data_access::backup_service::list_backups(&base)?
+            .into_iter().find(|path|path==filename)
+            .ok_or("현재 접수·학습 백업 목록의 파일을 선택하세요.")?;
+        let path=PathBuf::from(selected);
+        crate::private_storage::protect_sqlite_files(&path)?;
+        let backup=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"접수·학습 백업을 열지 못했습니다.")?;
+        backup.execute_batch("BEGIN;").map_err(|_|"백업 읽기 시작 실패")?;
+        Self::validate_backup(&backup)?;
+        recover_preview_records(&mut current,&backup)
+    }
+
     pub fn path(&self) -> &std::path::Path { &self.path }
+}
+
+// Fixed table/column lists only; all row values are bound parameters.
+const OCR_RECOVERY_COLUMNS:&[&str]=&[
+    "id","order_id","original_text","corrected_text","changes_json","recorded_at",
+    "learning_used","model_suggestion","layout_trace_json","client_id",
+    "initial_analysis_json","corrected_analysis_json","analysis_comparison_json",
+    "analysis_status","analysis_error","analyzer_label","catalog_revision","analyzed_at",
+];
+const AUDIT_RECOVERY_COLUMNS:&[&str]=&[
+    "id","order_id","source_raw","initial_analysis_json","before_rows_json",
+    "after_rows_json","recorded_at","context_json",
+];
+const RECEIPT_RECOVERY_COLUMNS:&[&str]=&["image_key","order_id","accepted_at"];
+
+fn recover_preview_records(current:&mut Connection,backup:&Connection)->Result<Value,String>{
+    use rusqlite::TransactionBehavior;
+    use rusqlite::types::Value as SqlValue;
+    let tx=current.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_|"접수·학습 기록 복구를 시작하지 못했습니다.")?;
+    PreviewStore::validate_backup(&tx)?;
+    let source=PreviewStore::read_source(&tx)?;
+    let counts=(||{
+        let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECOVERY_COLUMNS,8,|_|Ok(()))?;
+        let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECOVERY_COLUMNS,7,|_|Ok(()))?;
+        let receipts=merge_missing_records(&tx,backup,"folder_image_receipts",RECEIPT_RECOVERY_COLUMNS,2,|values|{
+            let (SqlValue::Text(key),SqlValue::Text(owner))=(&values[0],&values[1])
+                else{return Err("이미지 접수 기록 형식 오류".into())};
+            if source.drafts.iter().any(|draft|
+                draft.folder_image_key.as_deref()==Some(key.as_str()) && draft.id!=*owner
+            ){return Err("현재 발주서와 백업의 이미지 접수 기록이 충돌합니다.".into())}
+            Ok(())
+        })?;
+        Ok::<_,String>(json!({"ocr":ocr,"audit":audit,"receipts":receipts}))
+    })()?;
+    tx.commit().map_err(|_|"접수·학습 기록 복구를 확정하지 못했습니다.")?;
+    Ok(counts)
+}
+
+fn merge_missing_records(
+    current:&Connection,backup:&Connection,table:&str,columns:&[&str],stable:usize,
+    check:impl Fn(&[rusqlite::types::Value])->Result<(),String>
+)->Result<usize,String>{
+    use rusqlite::{params_from_iter,types::Value as SqlValue};
+    let names=columns.join(",");
+    let key=columns[0];
+    let placeholders=vec!["?";columns.len()].join(",");
+    let select=format!("SELECT {names} FROM {table}");
+    let lookup=format!("{select} WHERE {key}=?1");
+    let insert=format!("INSERT INTO {table} ({names}) VALUES ({placeholders})");
+    let failure=||format!("{table} 기록 복구 실패");
+    let mut scan=backup.prepare(&select).map_err(|_|failure())?;
+    let mut rows=scan.query([]).map_err(|_|failure())?;
+    let mut existing=current.prepare(&lookup).map_err(|_|failure())?;
+    let mut write=current.prepare(&insert).map_err(|_|failure())?;
+    let read_row=|row:&rusqlite::Row<'_>|{
+        (0..columns.len()).map(|i|row.get::<_,SqlValue>(i)).collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let mut added=0;
+    while let Some(row)=rows.next().map_err(|_|failure())?{
+        let values=read_row(row).map_err(|_|failure())?;
+        if !matches!(&values[0],SqlValue::Text(id) if !id.trim().is_empty()) ||
+            !matches!(&values[1],SqlValue::Text(id) if !id.trim().is_empty()){
+            return Err(failure());
+        }
+        check(&values)?;
+        let previous=existing.query_row([&values[0]],read_row).optional().map_err(|_|failure())?;
+        if let Some(previous)=previous{
+            if previous[..stable]!=values[..stable]{
+                return Err(format!("{table} 동일 기록의 내용이 충돌합니다. 변경하지 않았습니다."));
+            }
+            // Later analysis, client bindings and optional audit enrichment
+            // in the current database must not be rolled back.
+            continue;
+        }
+        write.execute(params_from_iter(values.iter())).map_err(|_|failure())?;
+        added+=1;
+    }
+    Ok(added)
 }
 
 // Stable keyset paging: no unbounded loading and no write on the audit path.
@@ -1311,6 +1406,50 @@ mod ocr_layout_tests {
 #[cfg(test)]
 mod reception_edit_audit_tests {
     use super::*;
+
+    fn recovery_fixture()->Connection{
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO preview_meta VALUES('signature','bando-hub-egui-preview-v1');
+            CREATE TABLE catalog_snapshot(id INTEGER PRIMARY KEY,payload TEXT);
+            INSERT INTO catalog_snapshot VALUES(1,'{\"products\":[],\"aliases\":[],\"brands\":[]}');
+            CREATE TABLE working_source(id INTEGER PRIMARY KEY,raw TEXT,order_type TEXT,
+                revision INTEGER,active_id TEXT,drafts_json TEXT);
+            INSERT INTO working_source VALUES(1,'','AGENCY',41,'','[]');
+            CREATE TABLE ocr_feedback(id TEXT PRIMARY KEY,order_id TEXT,original_text TEXT,
+                corrected_text TEXT,changes_json TEXT,recorded_at TEXT,learning_used INTEGER,
+                model_suggestion TEXT,layout_trace_json TEXT,client_id TEXT,
+                initial_analysis_json TEXT,corrected_analysis_json TEXT,analysis_comparison_json TEXT,
+                analysis_status TEXT,analysis_error TEXT,analyzer_label TEXT,catalog_revision TEXT,analyzed_at TEXT);
+            CREATE TABLE reception_edit_audit(id TEXT PRIMARY KEY,order_id TEXT,source_raw TEXT,
+                initial_analysis_json TEXT,before_rows_json TEXT,after_rows_json TEXT,recorded_at TEXT,context_json TEXT);
+            CREATE TABLE folder_image_receipts(image_key TEXT PRIMARY KEY,order_id TEXT,accepted_at TEXT);
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,learning_used,client_id)
+                VALUES('shared','order-1','old','corrected','[]','date',0,'older-client');
+            INSERT INTO folder_image_receipts VALUES('shared-image','order-1','date');").unwrap();
+        conn
+    }
+
+    #[test]
+    fn recovery_adds_only_missing_records_and_rolls_back_conflicts(){
+        let mut current=recovery_fixture();
+        let backup=recovery_fixture();
+        current.execute("UPDATE ocr_feedback SET client_id='current-client' WHERE id='shared'",[]).unwrap();
+        backup.execute_batch("UPDATE working_source SET revision=2;
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,learning_used)
+                VALUES('missing','order-2','old','corrected','[]','date',0);
+            INSERT INTO reception_edit_audit VALUES('audit','order-2','raw','{}','[]','[]','date',NULL);
+            INSERT INTO folder_image_receipts VALUES('new-image','order-2','date');
+            UPDATE folder_image_receipts SET order_id='conflict' WHERE image_key='shared-image';").unwrap();
+        assert!(recover_preview_records(&mut current,&backup).is_err());
+        assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(current.query_row("SELECT count(*) FROM reception_edit_audit",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        backup.execute("UPDATE folder_image_receipts SET order_id='order-1' WHERE image_key='shared-image'",[]).unwrap();
+        assert_eq!(recover_preview_records(&mut current,&backup).unwrap(),json!({"ocr":1,"audit":1,"receipts":1}));
+        assert_eq!(recover_preview_records(&mut current,&backup).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        assert_eq!(current.query_row("SELECT client_id FROM ocr_feedback WHERE id='shared'",[],|r|r.get::<_,String>(0)).unwrap(),"current-client");
+        assert_eq!(PreviewStore::read_source(&current).unwrap().revision,41);
+    }
 
     #[test]
     fn correction_query_pages_and_filters_without_inventing_legacy_context(){
