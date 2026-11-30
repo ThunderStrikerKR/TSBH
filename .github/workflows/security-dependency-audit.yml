@@ -134,8 +134,10 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'scripts/check-release-security.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw 'Release gate syntax invalid.' }
+          foreach ($script in @('check-release-security.ps1','package-windows-egui.ps1','package-ocr-runtime.ps1','ocr-package-identity.ps1','ocr-release-trust.ps1')) {
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "scripts/$script"), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Release script syntax invalid: $script" }
+          }
 
       - name: Verify existing OCR integrity fixtures
         shell: pwsh

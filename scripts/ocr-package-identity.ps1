@@ -1,0 +1,56 @@
+# Conservative compatibility identity for the native offline OCR bundle.
+# Hash file contents, not the overall application version or commit.
+function Get-BandoOcrFingerprint([string]$RepoRoot) {
+    $inputs = @(
+        'scripts/ocr-package-identity.ps1',
+        'scripts/package-ocr-runtime.ps1',
+        'scripts/prepare-ocr-bundle.py',
+        'security/ocr/requirements.lock',
+        'src-tauri/resources/ocr/recognize.py'
+    )
+    $records = @($inputs | ForEach-Object {
+        $_ + ':' + (Get-FileHash -LiteralPath (Join-Path $RepoRoot $_) -Algorithm SHA256).Hash.ToLowerInvariant()
+    })
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($records -join "`n"))))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+}
+
+function Test-BandoOcrIdentity([string]$Root, [string]$Fingerprint) {
+    $stamp = Join-Path $Root 'bando-runtime-id.txt'
+    return ((Test-Path -LiteralPath $stamp -PathType Leaf) -and
+        ((Get-Content -LiteralPath $stamp -Raw).Trim() -ceq $Fingerprint))
+}
+
+function Find-BandoFullOcrBaseline([string]$Release, [string]$Fingerprint) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($file in @(Get-ChildItem -LiteralPath $Release -Filter 'BANDO-HUB-v*-windows-x64.zip' -File | Sort-Object LastWriteTimeUtc -Descending)) {
+        $archive = $null
+        $reader = $null
+        try {
+            $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+            $entry = $archive.GetEntry('ocr/bando-runtime-id.txt')
+            if (!$entry -or $entry.Length -gt 128) { continue }
+            $required = @('ocr/runtime/python.exe','ocr/bundle-info.json','ocr-required-id.txt','build-info.json','BANDO-HUB.exe')
+            foreach ($model in @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec')) {
+                foreach ($name in @('inference.json','inference.pdiparams','inference.yml')) {
+                    $required += "ocr/models/$model/$name"
+                }
+            }
+            $missing = @($required | Where-Object {
+                $item = $archive.GetEntry($_)
+                !$item -or $item.Length -le 0
+            })
+            if ($missing.Count -gt 0) { continue }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            if ($reader.ReadToEnd().Trim() -ceq $Fingerprint) { return $file.FullName }
+        } catch {
+            Write-Warning "Ignoring unreadable OCR baseline: $($file.Name)"
+        } finally {
+            if ($reader) { $reader.Dispose() }
+            if ($archive) { $archive.Dispose() }
+        }
+    }
+    return $null
+}

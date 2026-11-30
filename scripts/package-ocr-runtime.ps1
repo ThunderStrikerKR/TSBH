@@ -50,6 +50,14 @@ try {
             if (!(Test-Path -LiteralPath (Join-Path $stage ("models\" + $name + "\" + $file)) -PathType Leaf)) { throw "Missing approved OCR model file." }
         }
     }
+    . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    Get-BandoOcrFingerprint $repoRoot | Set-Content -LiteralPath (Join-Path $stage "bando-runtime-id.txt") -Encoding Ascii
+    [ordered]@{
+        runtime = "Embedded CPython 3.11 x64"
+        models = @("PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec")
+        employee_python_required = $false
+    } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $stage "bundle-info.json") -Encoding UTF8
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Move-Item -LiteralPath $stage -Destination $target
     Write-Host "[OCR] Candidate prepared. Independent release inventory approval still required."

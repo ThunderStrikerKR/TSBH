@@ -1,5 +1,7 @@
 param(
-    [Parameter(Mandatory=$true)][string]$OcrRoot,
+    [string]$OcrRoot,
+    [string]$BaselineZip,
+    [string]$Fingerprint,
     [Parameter(Mandatory=$true)][string]$ApprovalManifest,
     [Parameter(Mandatory=$true)][string]$ApprovalSha256
 )
@@ -9,7 +11,8 @@ Set-StrictMode -Version Latest
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $repo
 try {
-    foreach ($tool in @("git.exe","py.exe")) {
+    if ([bool]$OcrRoot -eq [bool]$BaselineZip) { throw "Select exactly one full OCR root or compatible baseline ZIP." }
+    foreach ($tool in @("git.exe")) {
         if (!(Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Required security tool missing: $tool" }
     }
     $dirty = @(git.exe status --porcelain --untracked-files=normal)
@@ -49,13 +52,19 @@ try {
         Write-Host "[SECURITY] Verified source CI: $($run.html_url)"
     }
 
-    Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
-    # Inspect package metadata with a separately installed trusted audit tool;
-    # never start the candidate OCR interpreter before integrity checks.
-    & git.exe ls-files --error-unmatch security/auditor/win32-requirements.lock | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Tracked Windows auditor lock required." }
-    & py.exe -3.11 -I (Join-Path $repo "scripts/run-locked-auditor.py") --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
-    if ($LASTEXITCODE -ne 0) { throw "Locked auditor or OCR dependency audit failed." }
+    if ($BaselineZip) {
+        Assert-ApprovedOcrBaseline $BaselineZip $Fingerprint $ApprovalManifest $ApprovalSha256
+        Write-Host "[SECURITY] Existing approved OCR baseline verified without repackaging."
+    } else {
+        if (!(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted CPython 3.11 required for full OCR dependency audit." }
+        Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
+        # Inspect package metadata with a separately installed trusted audit tool;
+        # never start the candidate OCR interpreter before integrity checks.
+        & git.exe ls-files --error-unmatch security/auditor/win32-requirements.lock | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Tracked Windows auditor lock required." }
+        & py.exe -3.11 -I (Join-Path $repo "scripts/run-locked-auditor.py") --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
+        if ($LASTEXITCODE -ne 0) { throw "Locked auditor or OCR dependency audit failed." }
+    }
     Write-Host "[SECURITY] Required release checks passed."
     exit 0
 } catch {

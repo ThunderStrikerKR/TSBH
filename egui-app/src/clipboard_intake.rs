@@ -535,6 +535,22 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
         cfg!(debug_assertions),
         std::env::var_os("BANDO_OCR_RUNTIME_DIR").map(PathBuf::from),
     )?;
+    // Update ZIPs intentionally omit OCR. When a distribution declares a
+    // required identity, refuse a missing or incompatible installed runtime.
+    // Legacy/debug harnesses without a distribution marker remain supported.
+    if !cfg!(debug_assertions) {
+        let required=runtime_dir.parent().ok_or("OCR 설치 폴더 확인 실패")?.join("ocr-required-id.txt");
+        if required.exists(){
+            let expected=fs::read_to_string(&required).map_err(|_|"OCR 배포 버전 확인 실패")?;
+            let actual=fs::read_to_string(runtime_dir.join("bando-runtime-id.txt"))
+                .map_err(|_|"기존 OCR 버전을 확인할 수 없습니다. 전체 배포 ZIP을 적용하세요.")?;
+            let expected=expected.trim();
+            if expected.len()!=64 || !expected.bytes().all(|b|b.is_ascii_hexdigit())
+                || actual.trim()!=expected{
+                return Err("설치된 OCR 버전이 업데이트와 호환되지 않습니다. 전체 배포 ZIP을 적용하세요.".into());
+            }
+        }
+    }
     let python = runtime_dir.join("runtime").join("python.exe");
     let models = runtime_dir.join("models");
     if !python.is_file() ||

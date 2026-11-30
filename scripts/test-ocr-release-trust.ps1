@@ -41,6 +41,30 @@ try {
         [IO.Directory]::Delete($junction)
     }
     Assert-ApprovedTree $root $manifest $digest @('runtime')
+    # Baseline ZIP inspection exercises only dummy files, never OCR.
+    $full = Join-Path $base "full"
+    $ocr = Join-Path $full "ocr"
+    $fingerprint = 'a'*64
+    $components = @('runtime/python.exe','bundle-info.json','bando-runtime-id.txt',
+        'models/PP-OCRv5_mobile_det/inference.json','models/PP-OCRv5_mobile_det/inference.pdiparams','models/PP-OCRv5_mobile_det/inference.yml',
+        'models/korean_PP-OCRv5_mobile_rec/inference.json','models/korean_PP-OCRv5_mobile_rec/inference.pdiparams','models/korean_PP-OCRv5_mobile_rec/inference.yml')
+    $entries = @(foreach ($relative in $components) {
+        $path = Join-Path $ocr $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        Set-Content -LiteralPath $path -Value $(if ($relative -eq 'bando-runtime-id.txt') { $fingerprint } else { 'synthetic' }) -Encoding Ascii
+        @{path=$relative;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
+    })
+    @{schemaVersion=1;files=$entries} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifest -Encoding UTF8
+    $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Join-Path $base "baseline.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$zip)
+    Assert-ApprovedOcrBaseline $zip $fingerprint $manifest $digest
+    Expect-Rejected { Assert-ApprovedOcrBaseline $zip ('b'*64) $manifest $digest } "incompatible baseline identity"
+    Set-Content -LiteralPath (Join-Path $ocr 'runtime/python.exe') -Value 'tampered' -Encoding Ascii
+    $changed = Join-Path $base "changed.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$changed)
+    Expect-Rejected { Assert-ApprovedOcrBaseline $changed $fingerprint $manifest $digest } "modified baseline entry"
     Write-Host "[PASS] all synthetic integrity checks"
 } finally {
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
