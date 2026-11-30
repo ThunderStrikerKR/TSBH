@@ -3015,15 +3015,53 @@ fn recipient_name_pattern_improves(base:&CompositionEvaluation,anchors:&[usize],
     }
     stronger
 }
+// Reuse the cached lexical probe of a competing name span. Do not
+// parse the document again or treat a name as a product simply because
+// a category word occurs inside it. A registered identity is a candidate;
+// its actual independent order quantity is evaluated in the common graph.
+fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit],
+    search:&ProductSearch<'a,'_>,trace:bool,profile:weights::Profile)->Vec<(usize,Evidence,ProductHit)>{
+    let mut result=Vec::new();
+    for (source,name) in events.iter().enumerate(){
+        if name.kind!="name"||name.reason=="명시적 수취인 이름"||
+            hits.iter().any(|h|FieldTypeCandidate::overlaps((name.start,name.end),
+                (events[h.evidence].start,events[h.evidence].end)))||
+            events.iter().any(|e|matches!(e.kind,"address"|"phone"|"mobile"|"quantity"|"note")&&
+                FieldTypeCandidate::overlaps((name.start,name.end),(e.start,e.end))){
+            continue;
+        }
+        let Some(term)=raw.get(name.start..name.end)else{continue;};
+        let Some(probe)=search.probes.get(term)else{continue;};
+        let mut registered=false;
+        model::visit_occurrences(&probe.hypotheses,|kind,_,_,_|
+            registered|=matches!(kind,"registered"|"alias"));
+        if !registered{continue;}
+        let decision=evaluate_product_probe(term,&probe.hypotheses,trace,profile);
+        if decision["productId"].as_str().is_none_or(str::is_empty){continue;}
+        let Some((a,b))=decision["evidence"]["start"].as_u64()
+            .zip(decision["evidence"]["end"].as_u64()).map(|(a,b)|(a as usize,b as usize))
+            else{continue;};
+        if a>=b||term.get(a..b).is_none(){continue;}
+        let mut evidence=name.clone();
+        evidence.kind="product";
+        evidence.start=name.start+a;evidence.end=name.start+b;
+        evidence.reason="배송·수량 공동 평가에서 선택된 상품";
+        let hit=ProductHit{evidence:source,source_start:name.start,line:name.line,
+            raw:term.to_owned(),decision,quantities:vec![],common:false,each:false};
+        result.push((source,evidence,hit));
+    }
+    result
+}
 fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
-    events:&[Evidence],rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
-    provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,geometry:&SourceGeometry<'_>,
+    events:&mut Vec<Evidence>,rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
+    provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,
+    reverse_roles:Vec<(usize,Evidence,ProductHit)>,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,cycles:Option<&features::DeliveryCycles>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->CompositionEvaluation{
     let mut base_trace=trace.as_ref().map(|_|Vec::new());
     let base=compare_conflicting_compositions(anchors,representatives,events,rows,hits,
         provisional,geometry,shared,cycles,&mut base_trace,profile);
-    if shared.is_none()||provisional.is_empty(){
+    if shared.is_none()||(provisional.is_empty()&&reverse_roles.is_empty()){
         if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
         return base;
     }
@@ -3081,7 +3119,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     // Compute the base quantity plan lazily at most once, regardless
     // of how many conflicting representative coordinates are considered.
     let mut base_quantity_plan=None;
-    let mut winning:Option<(Vec<usize>,Vec<Vec<usize>>,HashSet<usize>,Vec<ProductHit>,CompositionEvaluation,Option<Vec<Value>>)>=None;
+    let mut winning:Option<(Vec<usize>,Vec<Vec<usize>>,HashSet<usize>,Vec<ProductHit>,CompositionEvaluation,Option<Vec<Value>>,Option<Vec<Evidence>>)>=None;
     let mut ambiguous=false;
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     for (source,replaced) in proposals{
@@ -3202,11 +3240,91 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
                 let quantities=c.detached_owners.iter().copied().map(project).collect::<Vec<_>>();
                 (accepted,owners,items,quantities)
             };
-            if let Some((a,_,_,h,result,_))=&winning{
+            if let Some((a,_,_,h,result,_,_))=&winning{
                 if signature(result,a,h)!=signature(&next,&next_anchors,&next_hits){
                     ambiguous=true;
                 }
-            }else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace));}
+            }else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace,None));}
+        }
+    }
+    // The reverse role uses precisely the same composition and item
+    // quantity evaluators as a name alternative. Only the competing
+    // source changes role. Evaluate it before selecting either direction.
+    for (source,evidence,hit) in reverse_roles{
+        let mut next_events=events.to_vec();
+        next_events[source]=evidence;
+        let mut next_hits=hits.clone();
+        let hit_index=next_hits.partition_point(|h|h.source_start<hit.source_start);
+        next_hits.insert(hit_index,hit);
+        let mut next_provisional=provisional.clone();
+        next_provisional.remove(&source);
+        let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
+            .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+            .collect::<HashSet<_>>();
+        let next_cycles=shared.and_then(|f|f.delivery_cycles(&next_events,&excluded));
+        let names=recipient_name_candidates(&next_events).into_iter()
+            .filter(|i|!reconsidered.contains(i)).collect();
+        let mut next_trace=trace.as_ref().map(|_|Vec::new());
+        let (next_anchors,next_reps)=recipient_composition_anchors(&next_events,names,
+            &next_provisional,rows,&next_hits,shared,next_cycles.as_ref(),&mut next_trace);
+        let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
+            &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
+        // The original source slot is reused with a different span.
+        // Its cached distance keys cannot be shared with other roles.
+        let mut next_scores=HashMap::new();
+        let next_plan=composition_quantity_plan(&next,&next_hits,&next_events,
+            geometry,shared,profile,&mut next_scores);
+        let next_pairs=independent_quantity_pairs(&next_hits,&next_events,geometry,
+            shared,profile,&mut next_scores);
+        let actual_pair=next_plan.attachments[hit_index].iter().find_map(|&(owner,item)|
+            next_plan.quantity_links[owner][item].filter(|&q|next_pairs.contains(&(hit_index,q))));
+        let target=next.product_owners[hit_index].filter(|&i|
+            next.candidate_to_recipient[i].is_some());
+        let next_links=next.confirmed_links();
+        let next_independent=independent_composition_links(&next,&next_anchors,&next_events,shared);
+        let target_anchor=target.and_then(|i|next_anchors.get(i).copied());
+        // Preserve source relationships of unrelated recipients. A
+        // removed tentative name may not consume or discard delivery
+        // fields: each must still have a supported actual endpoint.
+        let preserves=base_links.iter().all(|(&e,&old)|{
+            if e==source{return true;}
+            let actual=next_links.get(&e).and_then(|&i|next_anchors.get(i)).copied();
+            if old!=source{return actual==Some(old);}
+            let explicit=anchors.iter().position(|&a|a==old)
+                .is_some_and(|i|explicit_recipient_anchor(anchors,events,e,rows)==Some(i));
+            !explicit&&actual==target_anchor&&actual.is_some()&&
+                next_independent.get(&e)==actual.as_ref()
+        })&&anchors.iter().enumerate().all(|(i,&a)|
+            a==source||base.candidate_to_recipient[i].is_none()||
+            next_anchors.iter().position(|&b|a==b).is_some_and(|j|
+                next.candidate_to_recipient[j].is_some()&&
+                (base.conflict[i]||!next.conflict[j])&&
+                (!base.contact_conflict_sources[i].is_empty()||next.contact_conflict_sources[j].is_empty())));
+        // Check the same independent item pairs before and after role
+        // competition; a new item must not steal another item's count.
+        let base_pairs=independent_pairs.get_or_insert_with(||independent_quantity_pairs(
+            hits,events,geometry,shared,profile,&mut quantity_scores));
+        let base_plan=base_quantity_plan.get_or_insert_with(||composition_quantity_plan(
+            &base,hits,events,geometry,shared,profile,&mut quantity_scores));
+        let quantity_preserved=hits.iter().enumerate().all(|(i,h)|
+            base_plan.attachments[i].iter().all(|&(owner,item)|{
+                let Some(q)=base_plan.quantity_links[owner][item]else{return true;};
+                if !h.quantities.contains(&q)&&!base_pairs.contains(&(i,q)){return true;}
+                let j=if i<hit_index{i}else{i+1};
+                next_plan.attachments[j].iter().any(|&(o,k)|
+                    next_plan.quantity_links[o][k]==Some(q))
+            }));
+        let viable=actual_pair.is_some()&&preserves&&quantity_preserved&&target.is_some_and(|i|
+            !next.conflict[i]&&next.contact_conflict_sources[i].is_empty());
+        if let Some(log)=comparisons.as_mut(){
+            log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
+                "sourceKind":"product","evaluated":true,"independentQuantity":actual_pair.is_some(),
+                "preservesIndependentRelations":preserves,"preservesItemQuantity":quantity_preserved,
+                "viable":viable}));
+        }
+        if viable{
+            if winning.is_some(){ambiguous=true;}
+            else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace,Some(next_events)));}
         }
     }
     if let Some(log)=trace.as_mut(){
@@ -3215,8 +3333,9 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             "multipleSupportedAlternatives":ambiguous}));
     }
     if !ambiguous{
-        if let Some((a,r,p,h,result,entries))=winning{
+        if let Some((a,r,p,h,result,entries,selected_events))=winning{
             *anchors=a;*representatives=r;*provisional=p;*hits=h;
+            if let Some(e)=selected_events{*events=e;}
             if let (Some(log),Some(entries))=(trace.as_mut(),entries){log.extend(entries);}
             return result;
         }
@@ -4134,11 +4253,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             "pattern":null,"complete":!document.incomplete});}
         return Ok(empty);
     }
+    let reverse_roles=competing_product_roles(raw,&events,&product_hits,&search,include_trace,profile);
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
         mut product_owners,mut detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
-        candidate_to_recipient,manual_document}=compare_recipient_alternatives(&mut anchors,&mut representatives,&events,
-            &rows,&mut product_hits,&mut provisional,&reconsidered_names,&geometry,
+        candidate_to_recipient,manual_document}=compare_recipient_alternatives(&mut anchors,&mut representatives,&mut events,
+            &rows,&mut product_hits,&mut provisional,&reconsidered_names,reverse_roles,&geometry,
             shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
     let graph_size=anchors.len().max(1);
     let candidate_anchors=anchors.clone();
@@ -6267,6 +6387,30 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn independent_quantity_reconsiders_competing_recipient_as_product(){
+        let catalog=state();
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\nGT-1 블랙\n010-1234-5678\n2개";
+        let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recipientRoleAlternative"&&e["sourceKind"]=="product"&&
+            e["sourceByte"]==raw.find("GT-1").unwrap()&&e["independentQuantity"]==true&&e["viable"]==true));
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        let row=&rows[0];
+        assert_eq!(row["name"],"김가상");
+        assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(row["mobile"],"010-1234-5678");
+        assert_eq!(row["items"].as_array().unwrap().len(),1);
+        let item=&row["items"][0];
+        assert_eq!(item["productId"],"pgt");
+        assert_eq!(item["quantity"],2);
+        assert_eq!(item["quantityConfirmed"],true);
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
+        let explicit=analyze("수취인: GT-1 블랙\n서울특별시 마포구 월드컵로 20\n709 2개",&catalog,None).unwrap();
+        assert_eq!(explicit["recipients"][0]["name"],"GT-1 블랙");
+        assert_eq!(explicit["recipients"][0]["items"][0]["productId"],"p709");
     }
     #[test]
     fn repeated_named_delivery_pattern_reconsiders_competing_product_alias(){
