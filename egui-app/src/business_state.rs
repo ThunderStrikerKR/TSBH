@@ -434,17 +434,29 @@ mod production_launch_defaults_tests{
         println!("ENV14: actual SQLite product registration persisted; explicit deny preserved");
 
         let client_id=uuid::Uuid::new_v4().to_string();
+        // Match the actual new-client editor's complete registration fields.
+        // The shared SQLite validator must keep enforcing the selected tier.
         let client=json!({"id":client_id,"name":"ENV14 테스트 거래처",
-            "address":"테스트 주소","phone":"02-0000-0000","preferredAccountId":null});
+            "shortNames":"","identifiers":"","address":"테스트 주소",
+            "phone":"02-0000-0000","mobile":"","tier":"wholesale","payment":"PREPAID",
+            "preferredAccountId":null,"shippingFeeExcluded":false,
+            "defaultApplyVat":false,"active":true,"contact":"","overrides":{}});
         std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","0");
         assert!(!crate::client_master::editable());
         assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client.clone()).is_err());
         assert_eq!(super::load().unwrap(),after);
         std::env::set_var("BANDO_EGUI_ENABLE_CLIENT_WRITE","1");
+        let mut invalid_client=client.clone();
+        invalid_client.as_object_mut().unwrap().remove("tier");
+        let invalid=gateway.mutate_client_master(Value::Null,"upsert_client",invalid_client)
+            .expect_err("new client without a tier must be rejected");
+        assert!(invalid.contains("거래처 가격 등급"),"{invalid}");
+        assert_eq!(super::load().unwrap(),after);
         gateway.mutate_client_master(Value::Null,"upsert_client",client).unwrap();
         let after_client=super::load().unwrap();
         assert!(after_client["clients"].as_array().unwrap().iter().any(|c|
-            c["id"].as_str()==Some(client_id.as_str())&&c["name"]=="ENV14 테스트 거래처"));
+            c["id"].as_str()==Some(client_id.as_str())&&c["name"]=="ENV14 테스트 거래처"
+            &&c["tier"]=="wholesale"&&c["payment"]=="PREPAID"));
         println!("ENV14: actual SQLite client registration persisted; explicit deny preserved");
 
         let old_operator=after_client["settings"]["operatorName"].clone();
