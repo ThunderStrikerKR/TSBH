@@ -95,16 +95,9 @@ fn read_legacy_reply(base:&Path,record:&serde_json::Value,row:&serde_json::Value
     let digest=id.strip_prefix("factory-reply-").filter(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit()))
         .ok_or("기존 회신 원본 ID를 검증할 수 없습니다.")?;
     if !cache.contains_key(id){
-        let dir=base.canonicalize().map_err(err)?.join("factory-replies");
-        let path=dir.join(format!("{digest}.xlsx"));
-        if dir.canonicalize().map_err(err)?!=dir||path.canonicalize().map_err(err)?!=path{
-            return Err("회신 원본 보관 경로 오류".into())
-        }
-        let file=fs::File::open(&path).map_err(err)?;
-        let mut bytes=Vec::new();file.take(10*1024*1024+1).read_to_end(&mut bytes).map_err(err)?;
-        if bytes.len()>10*1024*1024||format!("{:x}",Sha256::digest(&bytes))!=digest{
-            return Err("회신 원본 파일 해시 불일치".into())
-        }
+        // Shared internal-original protection and the same 50MB byte
+        // boundary as intake; parsing and exact-row lookup remain unchanged.
+        let bytes=crate::factory_reply_inbox::read_protected_original(base,digest)?;
         let source=crate::native_workbooks::read_factory_reply("original.xlsx",&bytes)?;
         if source["id"].as_str()!=Some(id){return Err("회신 원본 식별자 불일치".into())}
         let mut index=HashMap::new();
@@ -311,8 +304,12 @@ where F:FnMut(bool)->Result<Option<Duration>,String>{
                 retry_reconcile=false;
                 next
             },
-            Err(e)=>{
-                eprintln!("Excel aggregate: {e}");
+            Err(error)=>{
+                // Restore admission is temporary, not a failed workbook.
+                // Do not echo raw paths or business data to the console.
+                if error!=crate::business_state::RESTORE_IN_PROGRESS{
+                    eprintln!("Excel aggregate: worker operation failed");
+                }
                 retry_reconcile=reconcile;
                 Some(error_retry)
             }

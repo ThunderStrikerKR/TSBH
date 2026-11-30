@@ -54,24 +54,43 @@ fn read_bounded(path:&Path)->Result<Vec<u8>,String>{
 }
 fn preserve(base:&Path,bytes:&[u8])->Result<PathBuf,String>{
     let base=base.canonicalize().map_err(|e|e.to_string())?;
-    let dir=base.join("factory-replies");
-    fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-    let dir=dir.canonicalize().map_err(|e|e.to_string())?;
-    if !dir.starts_with(&base){return Err("회신 원본 보관 경로 오류".into())}
+    let dir=crate::private_storage::private_directory(&base.join("factory-replies"))?;
     let path=dir.join(format!("{}.xlsx",&id(bytes)["factory-reply-".len()..]));
     match fs::OpenOptions::new().create_new(true).write(true).open(&path){
         Ok(mut f)=>{
-            if let Err(e)=f.write_all(bytes).and_then(|_|f.sync_all()){
-                drop(f);let _=fs::remove_file(&path);return Err(e.to_string())
+            let outcome=crate::private_storage::protect_file(&path)
+                .and_then(|_|f.write_all(bytes).and_then(|_|f.sync_all()).map_err(|e|e.to_string()));
+            if let Err(e)=outcome{
+                drop(f);let _=fs::remove_file(&path);return Err(e)
             }
         },
         Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
-            if fs::symlink_metadata(&path).map_err(|e|e.to_string())?.file_type().is_symlink()||
-                read_bounded(&path)?!=bytes{return Err("기존 회신 원본과 일치하지 않습니다.".into())}
+            crate::private_storage::protect_file(&path)?;
+            if read_bounded(&path)?!=bytes{return Err("기존 회신 원본과 일치하지 않습니다.".into())}
         },
         Err(e)=>return Err(e.to_string()),
     }
     Ok(path)
+}
+// Only internal, content-addressed originals use this private ACL policy.
+// The configured inbox and shared Excel exchange folders are not modified.
+pub(crate) fn read_protected_original(base:&Path,digest:&str)->Result<Vec<u8>,String>{
+    if digest.len()!=64||!digest.bytes().all(|c|c.is_ascii_hexdigit()){
+        return Err("회신 원본 ID 오류".into())
+    }
+    let expected=base.canonicalize().map_err(|e|e.to_string())?.join("factory-replies");
+    if !expected.is_dir(){return Err("회신 원본 보관 폴더 누락".into())}
+    let dir=crate::private_storage::private_directory(&expected)?;
+    let path=dir.join(format!("{digest}.xlsx"));
+    crate::private_storage::protect_file(&path)?;
+    if path.canonicalize().map_err(|e|e.to_string())?!=path{
+        return Err("회신 원본 보관 경로 오류".into())
+    }
+    let bytes=read_bounded(&path)?;
+    if format!("{:x}",Sha256::digest(&bytes))!=digest{
+        return Err("회신 원본 파일 해시 불일치".into())
+    }
+    Ok(bytes)
 }
 fn today()->String{Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).unwrap()).format("%Y-%m-%d").to_string()}
 fn ids(n:usize)->Vec<String>{(0..n).map(|_|Uuid::new_v4().to_string()).collect()}
@@ -199,7 +218,12 @@ struct Scan{seen:HashMap<PathBuf,Seen>,directory:Option<PathBuf>}
 #[derive(Default)]
 pub struct Outcome{pub files:usize,pub applied:usize,pub held:usize,pub error:Option<String>}
 fn scan(cache:&mut Scan)->Result<Outcome,String>{
-    let (mut conn,base)=open_db()?;
+    let (mut conn,base)=match open_db(){
+        Ok(db)=>db,
+        // Losing restore admission is a temporary deferral, not a bad file.
+        Err(error) if error==business_state::RESTORE_IN_PROGRESS=>return Ok(Outcome::default()),
+        Err(error)=>return Err(error),
+    };
     let outcome=scan_with_db(cache,&mut conn,&base)?;
     // All accepted files in this detection pass have committed. Wake the
     // aggregate worker once, not once per file and never on an empty scan.
@@ -349,11 +373,44 @@ mod tests{
         let bytes=book.save_to_buffer().unwrap();
         let original=preserve(&base.0,&bytes).unwrap();
         assert_eq!(read_bounded(&original).unwrap(),bytes);
+        let digest=id(&bytes);let digest=&digest["factory-reply-".len()..];
+        assert_eq!(read_protected_original(&base.0,digest).unwrap(),bytes);
         assert_eq!(preserve(&base.0,&bytes).unwrap(),original);
         assert_eq!(fs::read_dir(original.parent().unwrap()).unwrap().count(),1);
         fs::write(&original,b"corrupted original").unwrap();
         assert!(preserve(&base.0,&bytes).is_err());
         assert_eq!(fs::read(&original).unwrap(),b"corrupted original");
+        assert!(read_protected_original(&base.0,digest).is_err());
+        #[cfg(unix)]{
+            use std::os::unix::fs::{symlink,PermissionsExt};
+            assert_eq!(fs::metadata(&original).unwrap().permissions().mode()&0o777,0o600);
+            assert_eq!(fs::metadata(original.parent().unwrap()).unwrap().permissions().mode()&0o777,0o700);
+            let target=base.0.join("unrelated.xlsx");
+            fs::write(&target,&bytes).unwrap();
+            fs::set_permissions(&target,fs::Permissions::from_mode(0o644)).unwrap();
+            fs::remove_file(&original).unwrap();
+            symlink(&target,&original).unwrap();
+            assert!(preserve(&base.0,&bytes).is_err());
+            assert!(read_protected_original(&base.0,digest).is_err());
+            assert_eq!(fs::read(&target).unwrap(),bytes);
+            assert_eq!(fs::metadata(&target).unwrap().permissions().mode()&0o777,0o644);
+        }
+    }
+
+    #[test]
+    fn protected_original_read_uses_existing_inbox_size_boundary(){
+        let base=Temp::new();
+        assert!(read_protected_original(&base.0,&"0".repeat(64)).is_err());
+        assert!(!base.0.join("factory-replies").exists());
+        // Exercise the byte boundary, not workbook parsing. The existing
+        // XLSX tests separately verify actual decoded workbook contents.
+        let bytes=vec![0x5au8;10*1024*1024+1];
+        let original=preserve(&base.0,&bytes).unwrap();
+        let digest=id(&bytes);let digest=&digest["factory-reply-".len()..];
+        assert_eq!(read_protected_original(&base.0,digest).unwrap(),bytes);
+        fs::OpenOptions::new().write(true).open(&original).unwrap().set_len(MAX_BYTES+1).unwrap();
+        assert!(read_protected_original(&base.0,digest).is_err());
+        assert_eq!(fs::metadata(&original).unwrap().len(),MAX_BYTES+1);
     }
 
     #[test]
