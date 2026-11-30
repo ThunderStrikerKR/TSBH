@@ -18,7 +18,7 @@ jobs:
       - name: Checkout pre-optimization engine
         uses: actions/checkout@v4
         with:
-          ref: ff40b2dad43c63fb9b4bd355ee6cb9297b65fcd8
+          ref: d2f244b453fb0b12eb3a463f566b57d69372d1cd
           path: before
           persist-credentials: false
       - name: Checkout post-optimization engine
