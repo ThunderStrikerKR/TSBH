@@ -1743,7 +1743,8 @@ fn recipient_name_candidates(events:&[Evidence])->Vec<usize>{
 // Use the existing repeat and paragraph relationships and the same
 // incompatible-destination constraint used by the composition evaluator.
 fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
-    provisional:&HashSet<usize>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
+    provisional:&HashSet<usize>,rows:&[SelectedRecord<'_,'_>],
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>)->Vec<usize>{
     let addresses=events.iter().enumerate().filter_map(|(i,e)|
         (e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
@@ -1762,14 +1763,17 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
     let named_addresses=addresses.iter().copied().filter(|&a|
         confirmed_names.iter().any(|&n|same_block(a,n))).collect::<Vec<_>>();
     for &a in &addresses{
-        let named_block=confirmed_names.iter().any(|&n|same_block(a,n));
+        let named_block=confirmed_names.iter().any(|&n|same_block(a,n))||
+            explicit_recipient_anchor(&confirmed_names,events,a,rows).is_some();
         let distinct_named_destination=named_addresses.iter().any(|&b|
             !same_block(a,b)&&incompatible_destinations(&events[a],&events[b]));
         let separate_repeat=confirmed_names.iter().any(|&n|shared
             .and_then(|f|f.repeat_relation(events[a].start,events[n].start))
             .is_some_and(|(_,a,n)|a!=n));
+        // Identical destinations in distinct source blocks can be separate
+        // deliveries. Only shared block identity collapses representatives.
         let existing_address_block=anchors.iter().any(|&b|events[b].kind=="address"&&
-            (same_block(a,b)||!incompatible_destinations(&events[a],&events[b])));
+            same_block(a,b));
         let independent_destination=!named_block&&!existing_address_block&&
             (confirmed_names.is_empty()||distinct_named_destination||separate_repeat);
         if let Some(log)=trace.as_mut(){
@@ -1845,6 +1849,23 @@ struct DeliveryOwnerIndex{
     following_core:Vec<Option<usize>>,
     paragraph_core:HashMap<usize,Vec<usize>>,
 }
+// The same explicit record constraint governs both composition
+// alternatives and delivery ownership; no second field parser.
+fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
+    rows:&[SelectedRecord<'_,'_>])->Option<usize>{
+    let e=&events[index];
+    let at=rows.partition_point(|selection|selection.row.line.start<=e.start)
+        .checked_sub(1)?;
+    let selection=&rows[at];
+    let row=selection.row;
+    if selection.unresolved||selection.zone==SourceZone::Sender{return None;}
+    let (a,b)=row.explicit_name?;
+    let begin=row.line.start;
+    if e.start<begin||e.end>begin+row.line.text.len(){return None;}
+    let i=anchors.binary_search_by_key(&(begin+a),|&i|events[i].start).ok()?;
+    let anchor=&events[anchors[i]];
+    (anchor.kind=="name"&&anchor.end==begin+b).then_some(i)
+}
 impl DeliveryOwnerIndex{
     fn build(anchors:&[usize],events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
         geometry:&SourceGeometry<'_>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
@@ -1853,19 +1874,8 @@ impl DeliveryOwnerIndex{
         let mut local=vec![Vec::new();anchors.len()];
         for (index,e) in events.iter().enumerate(){
             if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
-            explicit[index]=anchors.iter().position(|&i|i==index).or_else(||{
-                let at=rows.partition_point(|selection|selection.row.line.start<=e.start)
-                    .checked_sub(1)?;
-                let selection=&rows[at];
-                let row=selection.row;
-                if selection.unresolved||selection.zone==SourceZone::Sender{return None;}
-                let (a,b)=row.explicit_name?;
-                let begin=row.line.start;
-                if e.start<begin||e.end>begin+row.line.text.len(){return None;}
-                let i=anchors.binary_search_by_key(&(begin+a),|&i|events[i].start).ok()?;
-                let anchor=&events[anchors[i]];
-                (anchor.kind=="name"&&anchor.end==begin+b).then_some(i)
-            });
+            explicit[index]=explicit_recipient_anchor(anchors,events,index,rows)
+                .or_else(||anchors.iter().position(|&i|i==index));
             let position=anchors.partition_point(|&i|events[i].start<e.start).checked_sub(1);
             if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
@@ -3003,7 +3013,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         for candidate in competing_names{add_evidence(&mut deferred,candidate);}
     }
     let mut anchors=recipient_composition_anchors(&events,recipient_name_candidates(&events),
-        &provisional,shared_features.as_ref(),&mut trace);
+        &provisional,&rows,shared_features.as_ref(),&mut trace);
     // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
         let mut empty=json!({"recipients":[],"candidates":[],"unassigned":[]});
@@ -3268,7 +3278,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "absent":{"unassignedRelationships":edges},
                 "selected":candidate_to_recipient[owner].is_some(),
                 "explicit":explicit.get(owner).copied().unwrap_or(false),
-                "nameTypeConfirmed":type_confirmed.get(owner).copied().unwrap_or(true)}));
+                "anchorKind":candidate_anchors.get(owner).map(|&a|events[a].kind),
+                "nameTypeConfirmed":candidate_anchors.get(owner).is_some_and(|&a|
+                    events[a].kind=="name"&&type_confirmed[owner])}));
         }
     }
     {
