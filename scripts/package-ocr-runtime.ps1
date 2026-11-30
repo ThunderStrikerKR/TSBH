@@ -31,6 +31,12 @@ try {
     New-Item -ItemType Directory -Path $site -Force | Out-Null
     @("python311.zip",".","Lib\site-packages","import site") | Set-Content -LiteralPath $pth -Encoding Ascii
     $requirements = Join-Path $inputs "requirements.lock"
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    $ciLock = Join-Path $repoRoot "security/ocr/requirements.lock"
+    # Install exactly the inventory audited by CI. Compare before executing pip.
+    if ((Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $ciLock -Algorithm SHA256).Hash) {
+        throw "Offline OCR requirements.lock must match the committed CI inventory."
+    }
     # Only exact pinned wheel requirements and SHA256 options are permitted.
     # The approved lock must include every transitive dependency, one requirement per line.
     $lines = @(Get-Content -LiteralPath $requirements | Where-Object { $_.Trim() -and !$_.Trim().StartsWith('#') })
@@ -51,7 +57,6 @@ try {
         }
     }
     . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
-    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
     Get-BandoOcrFingerprint $repoRoot | Set-Content -LiteralPath (Join-Path $stage "bando-runtime-id.txt") -Encoding Ascii
     [ordered]@{
         runtime = "Embedded CPython 3.11 x64"

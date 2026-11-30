@@ -52,12 +52,18 @@ try {
         Write-Host "[SECURITY] Verified source CI: $($run.html_url)"
     }
 
+    if (!(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted CPython 3.11 required for OCR inventory verification." }
+    $validator = Join-Path $repo "scripts/validate-ocr-audit-lock.py"
+    $ciLock = Join-Path $repo "security/ocr/requirements.lock"
     if ($BaselineZip) {
         Assert-ApprovedOcrBaseline $BaselineZip $Fingerprint $ApprovalManifest $ApprovalSha256
+        & py.exe -3.11 -I $validator $ciLock --baseline-zip $BaselineZip
+        if ($LASTEXITCODE -ne 0) { throw "Approved baseline dependencies differ from audited CI inventory." }
         Write-Host "[SECURITY] Existing approved OCR baseline verified without repackaging."
     } else {
-        if (!(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted CPython 3.11 required for full OCR dependency audit." }
         Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
+        & py.exe -3.11 -I $validator $ciLock --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
+        if ($LASTEXITCODE -ne 0) { throw "Installed OCR dependencies differ from audited CI inventory." }
         # Inspect package metadata with a separately installed trusted audit tool;
         # never start the candidate OCR interpreter before integrity checks.
         & git.exe ls-files --error-unmatch security/auditor/win32-requirements.lock | Out-Null

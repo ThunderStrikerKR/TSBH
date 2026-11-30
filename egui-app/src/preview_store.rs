@@ -732,6 +732,11 @@ impl PreviewStore {
             params![image_returned_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
+    pub(crate) fn pending_image_stage_ids(ids:&[&str])->Result<HashSet<String>,String>{
+        let (conn,_)=Self::existing_backup_source()?;
+        pending_image_stage_ids(&conn,ids)
+    }
+
     pub(crate) fn pending_image_stages(&self)->Result<Vec<Value>,String>{
         let conn=self.open_connection()?;
         let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key LIKE 'image-stage:%'")
@@ -1667,6 +1672,14 @@ fn reconcile_returned_receipts(current:&Connection,business:&Connection)->Result
     Ok(())
 }
 fn image_stage_key(id:&str)->String{format!("image-stage:{id}")}
+fn pending_image_stage_ids(conn:&Connection,ids:&[&str])->Result<HashSet<String>,String>{
+    let encoded=serde_json::to_string(ids).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT substr(key,13) FROM preview_meta
+        WHERE key IN (SELECT 'image-stage:'||value FROM json_each(?1))")
+        .map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([encoded],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+    rows.map(|r|r.map_err(|e|e.to_string())).collect()
+}
 fn image_return_key(id:&str)->String{format!("image-return:{id}")}
 fn image_returned_key(id:&str)->String{format!("image-returned:{id}")}
 fn image_was_returned(current:&Connection,business:&Connection,key:&str,id:&str)->Result<bool,String>{
@@ -2229,6 +2242,11 @@ mod reception_edit_audit_tests {
         assert_eq!(intent["sourcePath"],inbox.join("synthetic.png").to_string_lossy().as_ref());
         assert_eq!(intent["imageKey"],"a".repeat(64));
         assert_eq!(store.pending_image_stages().unwrap(),vec![intent.clone()]);
+        let conn=store.open_connection().unwrap();
+        assert_eq!(pending_image_stage_ids(&conn,&["order-1","text-only"]).unwrap(),
+            HashSet::from(["order-1".to_owned()]));
+        assert!(pending_image_stage_ids(&conn,&["text-only"]).unwrap().is_empty());
+        drop(conn);
         assert!(store.save_source_with_images(&source,None,&images).is_err());
         assert_eq!(store.pending_image_stage("order-1").unwrap(),Some(intent));
         assert!(store.folder_image_accepted(&"a".repeat(64)).unwrap());

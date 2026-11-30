@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           git ls-files --error-unmatch security/ocr/requirements.lock
-          python3 scripts/validate-ocr-audit-lock.py security/ocr/requirements.lock
+          python3 scripts/validate-ocr-audit-lock.py security/ocr/requirements.lock --self-test
       - name: Audit using hash-locked Python scanner
         shell: bash
         run: |

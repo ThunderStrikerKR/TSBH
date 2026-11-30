@@ -342,8 +342,7 @@ fn stage_received_key(fallback_inbox:Option<&str>,key:&str,order_id:&str)->Resul
     preview.complete_image_stage(order_id,key)
 }
 
-pub(crate) fn archive_confirmed(state:&serde_json::Value,key:&str,_client_id:&str,order_id:&str)->Result<(),String>{
-    let settings=&state["settings"];
+pub(crate) fn archive_confirmed(settings:&serde_json::Value,key:&str,order_id:&str)->Result<(),String>{
     let inbox=settings["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty())
         .or_else(||settings["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()));
     stage_received_key(inbox,key,order_id)
@@ -357,21 +356,54 @@ fn fully_paid(state:&serde_json::Value,order_id:&str)->bool{
     paid(first)&&ships.all(paid)
 }
 
-pub(crate) fn archive_paid(state:&serde_json::Value,group_id:&str)->Result<(),String>{
-    use bando_data_access::notification_store as store;
+pub(crate) fn paid_order_ids(state:&serde_json::Value,group_id:&str)->Vec<String>{
     let ids:HashSet<&str>=state["workflow"]["shipments"].as_array().into_iter().flatten()
         .filter(|s|s["groupId"].as_str()==Some(group_id))
         .filter_map(|s|s["orderId"].as_str()).filter(|id|fully_paid(state,id)).collect();
+    ids.into_iter().map(str::to_owned).collect()
+}
+
+pub(crate) fn archive_paid(ids:&[String])->Result<(),String>{
+    use bando_data_access::notification_store as store;
     if ids.is_empty(){return Ok(())}
+    // Ordinary text orders do not need archive locks or preview initialization.
+    // Existing jobs and committed local intents are the only candidates.
+    let mut candidates=HashSet::new();
+    {
+        let conn=crate::notification_center::open_notification_db(false)?;
+        for id in ids{
+            if store::find_image_archive_job(&conn,&format!("image-processing:{id}"))?.is_some()
+                ||store::find_image_archive_job(&conn,&format!("image-archive:{id}"))?.is_some(){
+                candidates.insert(id.as_str());
+            }
+        }
+    }
+    let missing:Vec<&str>=ids.iter().map(String::as_str).filter(|id|!candidates.contains(id)).collect();
+    if !missing.is_empty(){
+        // Read the already-initialized preview DB only; never migrate it
+        // as a side effect of a normal payment acknowledgement.
+        let pending=crate::preview_store::PreviewStore::pending_image_stage_ids(&missing)?;
+        candidates.extend(missing.into_iter().filter(|id|pending.contains(*id)));
+    }
+    if candidates.is_empty(){return Ok(())}
     let _access=archive_access()?;
     let conn=crate::notification_center::open_notification_db(true)?;
     let preview=crate::preview_store::PreviewStore::initialize()?;
+    let ids:Vec<&str>=candidates.into_iter().collect();
+    // Re-read the current committed payment state after acknowledgement,
+    // rather than move files using a stale UI/workflow result.
+    let state={
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        let state=bando_data_access::read_v2_image_archive_projection(&tx,&ids)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        state
+    };
     let mut errors=Vec::new();
-    for order_id in ids{
+    for order_id in ids.into_iter().filter(|id|fully_paid(&state,id)){
         let stage_id=format!("image-processing:{order_id}");
         let final_id=format!("image-archive:{order_id}");
         if store::find_image_archive_job(&conn,&final_id)?.is_some(){
-            if let Err(error)=retry_archive_inner(&conn,&final_id,state){errors.push(error);}
+            if let Err(error)=retry_archive_inner(&conn,&final_id,&state){errors.push(error);}
             continue;
         }
         let stage=match store::find_image_archive_job(&conn,&stage_id)?{
@@ -384,8 +416,8 @@ pub(crate) fn archive_paid(state:&serde_json::Value,group_id:&str)->Result<(),St
                 store::image_archive_job(&conn,&stage_id)?
             }
         };
-        create_library_job(&conn,state,order_id,&stage)?;
-        if let Err(error)=retry_archive_inner(&conn,&final_id,state){errors.push(error);}
+        create_library_job(&conn,&state,order_id,&stage)?;
+        if let Err(error)=retry_archive_inner(&conn,&final_id,&state){errors.push(error);}
     }
     if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
 }
@@ -1110,10 +1142,13 @@ mod folder_image_inbox_tests{
         assert_eq!(staged.parent(),Some(inbox.join("처리 중").as_path()));
         assert_eq!(fs::read(&staged).unwrap(),b"synthetic");
         assert_eq!(fs::read(inbox.join("unrelated.png")).unwrap(),b"unrelated");
-        let mut state=json!({"workflow":{"shipments":[{"orderId":"a","step":4},{"orderId":"a","step":3}]}});
+        let mut state=json!({"workflow":{"shipments":[{"orderId":"a","groupId":"g","step":4},{"orderId":"a","groupId":"g","step":3}]}});
         assert!(!fully_paid(&state,"a"));
+        assert!(paid_order_ids(&state,"g").is_empty());
         state["workflow"]["shipments"][1]["step"]=json!(4);
         assert!(fully_paid(&state,"a"));
+        assert_eq!(paid_order_ids(&state,"g"),vec!["a".to_owned()]);
+        assert!(paid_order_ids(&state,"unrelated").is_empty());
         let mut job=json!({"phase":"library","inbox":inbox,"imageKey":key,
             "identityPath":stage["sourcePath"],"sourcePath":stage["destination"],
             "client":"거래처","day":"2026-11-30"});

@@ -240,7 +240,11 @@ pub fn read_v2_image_archive_projection(conn:&Connection,ids:&[&str])->Result<Va
     let ships=read_entities_with(conn,"SELECT s.value FROM app_state a,
         json_each(a.payload,'$.workflow.shipments') s WHERE a.id=1
         AND json_extract(s.value,'$.orderId') IN (SELECT value FROM json_each(?1))",[&ids])?;
-    Ok(serde_json::json!({"orders":orders,"clients":clients,"workflow":{"shipments":ships}}))
+    let directory:Option<String>=conn.query_row(
+        "SELECT json_extract(payload,'$.settings.excelDirectory') FROM app_state WHERE id=1",
+        [],|r|r.get(0)).map_err(|e|e.to_string())?;
+    Ok(serde_json::json!({"orders":orders,"clients":clients,"workflow":{"shipments":ships},
+        "settings":{"excelDirectory":directory}}))
 }
 
 /// Read only product, price, client and envelope metadata for catalog screens.
@@ -322,7 +326,7 @@ mod metadata_snapshot_cost_tests{
             CREATE TABLE core_orders(id TEXT PRIMARY KEY,client_id TEXT,payload TEXT);
             CREATE TABLE core_clients(id TEXT PRIMARY KEY,payload TEXT);").unwrap();
         let paid=json!({"id":"s1","orderId":"o1","step":4});
-        let root=json!({"revision":7,"workflow":{"shipments":[paid,
+        let root=json!({"revision":7,"settings":{"excelDirectory":"synthetic-archive"},"workflow":{"shipments":[paid,
             {"id":"s2","orderId":"o2","step":1}],"events":[{"id":"unrelated"}]}});
         conn.execute("INSERT INTO app_state VALUES(1,?1)",[root.to_string()]).unwrap();
         let order=json!({"id":"o1","clientId":"c1"});
@@ -332,9 +336,10 @@ mod metadata_snapshot_cost_tests{
         conn.execute("INSERT INTO core_clients VALUES('c1',?1)",[client.to_string()]).unwrap();
         conn.execute("INSERT INTO core_clients VALUES('c2','{}')",[]).unwrap();
         assert_eq!(read_v2_image_archive_projection(&conn,&["o1"]).unwrap(),
-            json!({"orders":[order],"clients":[client],"workflow":{"shipments":[root["workflow"]["shipments"][0]]}}));
+            json!({"orders":[order],"clients":[client],"workflow":{"shipments":[root["workflow"]["shipments"][0]]},
+                "settings":{"excelDirectory":"synthetic-archive"}}));
         assert_eq!(read_v2_image_archive_projection(&conn,&[]).unwrap(),
-            json!({"orders":[],"clients":[],"workflow":{"shipments":[]}}));
+            json!({"orders":[],"clients":[],"workflow":{"shipments":[]},"settings":{"excelDirectory":"synthetic-archive"}}));
     }
 
     #[test]

@@ -1,10 +1,10 @@
 # Conservative compatibility identity for the native offline OCR bundle.
 # Hash file contents, not the overall application version or commit.
 function Get-BandoOcrFingerprint([string]$RepoRoot) {
+    # Compatibility inputs, not the code that copies, audits or zips them.
+    # Change the contract only when the runtime/model interface changes.
+    $contract = 'Windows x64 CPython 3.11|PP-OCRv5_mobile_det|korean_PP-OCRv5_mobile_rec'
     $inputs = @(
-        'scripts/ocr-package-identity.ps1',
-        'scripts/package-ocr-runtime.ps1',
-        'scripts/prepare-ocr-bundle.py',
         'security/ocr/requirements.lock',
         'src-tauri/resources/ocr/recognize.py'
     )
@@ -13,7 +13,7 @@ function Get-BandoOcrFingerprint([string]$RepoRoot) {
     })
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($records -join "`n"))))).Replace('-', '').ToLowerInvariant()
+        return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((@($contract) + $records -join "`n"))))).Replace('-', '').ToLowerInvariant()
     } finally { $sha.Dispose() }
 }
 

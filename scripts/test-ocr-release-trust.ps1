@@ -65,6 +65,19 @@ try {
     $changed = Join-Path $base "changed.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($full,$changed)
     Expect-Rejected { Assert-ApprovedOcrBaseline $changed $fingerprint $manifest $digest } "modified baseline entry"
+    . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+    $fixtureRepo = Join-Path $base "fingerprint-repo"
+    foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/package-ocr-runtime.ps1')) {
+        $filePath = Join-Path $fixtureRepo $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $filePath) -Force | Out-Null
+        Set-Content -LiteralPath $filePath -Value 'synthetic' -Encoding Ascii
+    }
+    $before = Get-BandoOcrFingerprint $fixtureRepo
+    Set-Content -LiteralPath (Join-Path $fixtureRepo 'scripts/package-ocr-runtime.ps1') -Value 'security-only change' -Encoding Ascii
+    if ((Get-BandoOcrFingerprint $fixtureRepo) -cne $before) { throw "Packaging-only edit changed OCR identity." }
+    Set-Content -LiteralPath (Join-Path $fixtureRepo 'security/ocr/requirements.lock') -Value 'dependency change' -Encoding Ascii
+    if ((Get-BandoOcrFingerprint $fixtureRepo) -ceq $before) { throw "Dependency change did not change OCR identity." }
+    Write-Host "[PASS] OCR identity depends on compatibility inputs, not packaging script changes"
     Write-Host "[PASS] all synthetic integrity checks"
 } finally {
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue

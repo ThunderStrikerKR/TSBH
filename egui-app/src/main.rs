@@ -9365,19 +9365,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     "groupId":worker_group_id,
                     "draft":order
                 });
-                let mut saved=gateway.mutate_workflow(
-                    expected_revision,"advance_group",args
-                )?;
-                if let Some(key)=source.folder_image_key.as_deref(){
-                    if let Err(error)=folder_image_inbox::archive_confirmed(&saved,key,&target_id,&source.id){
-                        // A file archive failure cannot turn the already
-                        // committed operational order into a failed write.
-                        saved["_folderArchiveError"]=serde_json::Value::String(error);
+                gateway.mutate_workflow(expected_revision,"advance_group",args)
+            })();
+            match result{
+                Ok(saved)=>{
+                    let settings=source.folder_image_key.as_ref().map(|_|saved["settings"].clone());
+                    // A successful order write is acknowledged independently
+                    // of file I/O on the intake or shared archive folders.
+                    let _=sender.send(Ok(saved));
+                    context.request_repaint();
+                    if let (Some(key),Some(settings))=(source.folder_image_key.as_deref(),settings){
+                        if let Err(error)=folder_image_inbox::archive_confirmed(&settings,key,&source.id){
+                            floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                                format!("주문 확정 완료 · 이미지 보관 실패: {error}"));
+                        }
                     }
                 }
-                Ok(saved)
-            })();
-            let _=sender.send(result);
+                Err(error)=>{let _=sender.send(Err(error));}
+            }
             context.request_repaint();
         });
     }
@@ -9472,15 +9477,22 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         });
         std::thread::spawn(move||{
             let group_id=args["groupId"].as_str().unwrap_or("").to_owned();
-            let result=gateway.mutate_workflow(revision,&operation,args).map(|mut saved|{
-                if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
-                    if let Err(error)=folder_image_inbox::archive_paid(&saved,&group_id){
-                        saved["_folderArchiveError"]=serde_json::Value::String(error);
+            match gateway.mutate_workflow(revision,&operation,args){
+                Ok(saved)=>{
+                    let ids=if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
+                        folder_image_inbox::paid_order_ids(&saved,&group_id)
+                    }else{Vec::new()};
+                    let _=sender.send(Ok(saved));
+                    context.request_repaint();
+                    if !ids.is_empty(){
+                        if let Err(error)=folder_image_inbox::archive_paid(&ids){
+                            floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                                format!("업무 처리 완료 · 이미지 보관 실패: {error}"));
+                        }
                     }
                 }
-                saved
-            });
-            let _=sender.send(result);
+                Err(error)=>{let _=sender.send(Err(error));}
+            }
             context.request_repaint();
         });
     }
@@ -9559,9 +9571,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             Ok(Ok(mut saved))=>{
                 self.workflow_action=None;
                 if action=="edit_confirmed_recipient"{self.submitted_confirmed_cell=None;}
-                let folder_archive_error=saved.as_object_mut()
-                    .and_then(|root|root.remove("_folderArchiveError"))
-                    .and_then(|value|value.as_str().map(str::to_owned));
                 let scoped_refresh=saved.as_object_mut()
                     .and_then(|root|root.remove("_scopedShipmentRefresh"))
                     .and_then(|flag|flag.as_bool()).unwrap_or(false);
@@ -9646,10 +9655,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         _=>"주문 변경 내용을 저장했습니다."
                     },notice_origin.as_ref()
                 );
-                if let Some(error)=folder_archive_error{
-                    floating_notice::publish_from(ctx,"reception.workflow",floating_notice::Tone::Error,
-                        format!("주문 확정 완료 · 이미지 보관 실패: {error}"),notice_origin.as_ref());
-                }
                 ctx.request_repaint();
             }
             Ok(Err(error))=>{
