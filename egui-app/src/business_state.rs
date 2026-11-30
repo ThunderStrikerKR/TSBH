@@ -257,6 +257,115 @@ pub(crate) fn production_write_warning()->Option<String>{
 mod production_launch_defaults_tests{
     use super::{apply_production_write_defaults,clear_local_binding,same_existing_path,validate_existing_operating_db,PRODUCTION_WRITE_FLAGS};
     use rusqlite::{Connection,ErrorCode};
+    // Explicit CI-only Release acceptance. A single isolated test process owns
+    // its environment; ordinary Debug and production executables have no test mode.
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "requires the real Windows Release executable and interactive runner"]
+    fn isolated_release_first_reported_buttons(){
+        use crate::gateway::BandoGateway;
+        use std::{process::{Child,Command},sync::Arc,time::Duration};
+        use eframe::egui;
+        let exe=std::path::PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE")
+            .expect("CI must provide the exact built Release executable"));
+        assert!(exe.is_absolute()&&exe.is_file());
+        let root=std::env::temp_dir().join(format!("bando-env14-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        use std::path::PathBuf;
+        let _cleanup=Cleanup(root.clone());
+        let roaming=root.join("Roaming");
+        let local=root.join("Local");
+        let work=root.join("working");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let db=super::tauri_database_path(&roaming).unwrap();
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        super::test_workspace_init::initialize_new(&db).unwrap();
+        let packaged=root.join("BANDO-HUB.exe");
+        std::fs::copy(&exe,&packaged).unwrap();
+        // Never inherit an employee DB, developer profile or forced write flag.
+        for (name,_) in std::env::vars_os(){
+            let key=name.to_string_lossy().to_ascii_uppercase();
+            if key.starts_with("BANDO_EGUI_")||key.starts_with("BANDO_HUB_")||key.starts_with("BANDO_OCR_"){
+                std::env::remove_var(name);
+            }
+        }
+        std::env::set_var("APPDATA",&roaming);
+        std::env::set_var("LOCALAPPDATA",&local);
+        struct App(Child);
+        impl Drop for App{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+        {
+            // The exact non-test EXE must start without the DEV launcher
+            // and with a different current working directory.
+            let mut app=App(Command::new(&packaged).current_dir(&work).spawn().unwrap());
+            let script=format!(r#"$deadline=(Get-Date).AddSeconds(45); do {{ $p=Get-Process -Id {} -ErrorAction Stop; if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -eq 'BANDO HUB' -and $p.Responding) {{ Start-Sleep -Seconds 2; $p.Refresh(); if (!$p.HasExited -and $p.Responding) {{ exit 0 }} }}; Start-Sleep -Milliseconds 250 }} while ((Get-Date) -lt $deadline); exit 1"#,app.0.id());
+            let status=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",&script]).status().unwrap();
+            assert!(status.success(),"Actual Release window did not become responsive");
+            assert!(app.0.try_wait().unwrap().is_none(),"Release EXE exited unexpectedly");
+            assert!(local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
+        }
+        println!("ENV14: exact Release EXE booted against isolated standard DB");
+        // Same Release configuration and native startup policy, not a fake gateway.
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.clone()));
+        super::migrate_bound_product_colors().unwrap();
+        let gateway=crate::gateway::from_environment().unwrap();
+        assert!(gateway.product_write_enabled());
+        assert!(gateway.shipping_write_enabled());
+        assert!(gateway.excel_write_enabled());
+        assert!(crate::client_master::editable());
+        assert!(crate::settings_store::writable_business());
+        // Reuse loaded management fixtures solely to isolate the button
+        // admission path. The authorization gateway is the real local service.
+        fn probe(
+            ctx:&egui::Context,label:&str,modal:&str,mut draw:impl FnMut(&egui::Context)
+        ){
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0));
+            let mut frame=|events:Vec<egui::Event>|{
+                let time=ctx.input(|i|i.time)+1.0/60.0;
+                ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,focused:true,..Default::default()},|ctx|draw(ctx))
+            };
+            let mut output=frame(vec![]);
+            for _ in 0..6{output=frame(vec![]);}
+            let rect=crate::ui_test_support::painted_text_rects(&output,label).into_iter()
+                .find(|(text,clip)|clip.contains(text.center())).expect("actual action label must be visible").0;
+            let pos=rect.center();
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+            for _ in 0..10{
+                output=frame(vec![]);
+                if !crate::ui_test_support::painted_text_rects(&output,modal).is_empty(){return;}
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("Release management action did not open its actual editor: {label}");
+        }
+        {
+            let ctx=crate::ui_test_support::test_context();
+            let mut page=crate::product_manager::ProductManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),0,true);
+            probe(&ctx,"상품 추가","상품 등록",|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|page.show_page(ui));
+                page.show_detail(ctx,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0)));
+            });
+        }
+        {
+            let ctx=crate::ui_test_support::test_context();
+            let mut page=crate::freight_manager::FreightManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),1,true);
+            probe(&ctx,"배송 그룹 추가","배송 그룹명",|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|page.show_page(ui));
+            });
+        }
+        println!("ENV14: both originally reported actions opened real native editor paths");
+        let state=super::load().unwrap();
+        let revision=state["revision"].as_u64().unwrap();
+        let name=format!("ENV14-{}",uuid::Uuid::new_v4());
+        gateway.mutate_shipping(revision,"create_group",serde_json::json!({"name":name})).unwrap();
+        let saved=super::load().unwrap();
+        assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
+        println!("ENV14: actual SQLite group registration persisted");
+    }
     #[test]
     fn remote_mode_detaches_only_local_paths_and_write_flags(){
         let mut removed=Vec::new();
