@@ -2686,6 +2686,20 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
             if new_owner==second&&!candidate.independent[second].contains(&evidence){return false;}
         }else if base_anchors.get(owner)!=candidate_anchors.get(new_owner){return false;}
     }
+    // A detached quantity is not evidence of shipment existence. But
+    // changing a partition must not destroy an established quantity
+    // owner or move it to another record without independent support.
+    for (i,&old) in base.detached_owners.iter().enumerate(){
+        let Some(owner)=old.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
+        let Some(other)=candidate.detached_owners[i]
+            .filter(|&o|candidate.candidate_to_recipient[o].is_some())else{return false;};
+        if owner==parent{
+            if other!=first&&other!=second{return false;}
+            if other==second&&!candidate.detached_assessments[i].independently_distinguishes(second){
+                return false;
+            }
+        }else if base_anchors.get(owner)!=candidate_anchors.get(other){return false;}
+    }
     // Keep every unrelated accepted composition and its constraints.
     for (owner,&anchor) in base_anchors.iter().enumerate(){
         if owner==parent{continue;}
@@ -2724,7 +2738,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                 }
                 let mut split_anchors=anchors.clone();
                 let mut split_reps=representatives.clone();
-                split_reps[parent].retain(|&i|i!=source);
+                for reps in &mut split_reps{reps.retain(|&i|i!=source);}
                 let at=split_anchors.partition_point(|&i|events[i].start<events[source].start);
                 split_anchors.insert(at,source);
                 split_reps.insert(at,vec![source]);
