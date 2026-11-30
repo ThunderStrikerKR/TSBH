@@ -48,6 +48,35 @@ public static class BandoEvidenceWin32 {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx,dy;
+        public uint mouseData,flags,time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public MOUSEINPUT mouse;
+    }
+    [DllImport("user32.dll",SetLastError=true)]
+    public static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll",SetLastError=true)]
+    public static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll",SetLastError=true)]
+    static extern uint SendInput(uint count,INPUT[] input,int size);
+    public static bool LeftClick() {
+        INPUT[] events = new INPUT[2];
+        events[0].mouse.flags = 0x0002;
+        events[1].mouse.flags = 0x0004;
+        uint sent = SendInput(2,events,Marshal.SizeOf(typeof(INPUT)));
+        if (sent == 1) {
+            INPUT[] release = new INPUT[1];
+            release[0].mouse.flags = 0x0004;
+            SendInput(1,release,Marshal.SizeOf(typeof(INPUT)));
+        }
+        return sent == 2;
+    }
     // DEVMODEW display union: 16 bytes (position, orientation, fixed output).
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     public struct DEVMODE {
@@ -88,6 +117,7 @@ $screen = [System.Windows.Forms.Screen]::FromHandle($handle)
 $desktop = $screen.Bounds
 $initialDesktop = $desktop
 $records = @()
+$navigation = @()
 $displayMode = [ordered]@{status='UNCHANGED'; attempts=@(); supported=@()}
 # Only change display modes on a disposable GitHub-hosted runner, never on
 # a developer/store machine or self-hosted runner. No registry persistence.
@@ -175,6 +205,11 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
     Start-Sleep -Milliseconds 750
     $bounds = Get-ClientBounds
     if ($bounds.Width -ne $width -or $bounds.Height -ne $height) { throw 'Requested client dimensions not achieved' }
+    return Save-CurrentCapture $label $width $height
+}
+function Save-CurrentCapture([string]$label,[int]$width,[int]$height) {
+    $bounds = Get-ClientBounds
+    if ($bounds.Width -ne $width -or $bounds.Height -ne $height) { throw 'Unexpected client dimensions' }
     Assert-Foreground $bounds
     $image = [System.Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($image)
@@ -190,12 +225,83 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
         x=$bounds.X; y=$bounds.Y; dpi=[BandoEvidenceWin32]::GetDpiForWindow($handle);
         png=(Split-Path -Leaf $path); sha256=(Get-EvidenceSha256 $path) }
 }
+# Physical target positions reviewed on artifact 15430928910, exact two
+# viewports at 96 DPI. These are test-only observed positions, not app layout
+# constants. A changed layout must be reviewed, not clicked blindly.
+function Read-Pixel([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) {
+    Assert-Foreground $bounds
+    $pixel = [System.Drawing.Bitmap]::new(1,1)
+    $g = [System.Drawing.Graphics]::FromImage($pixel)
+    try {
+        $g.CopyFromScreen(($bounds.X+$x),($bounds.Y+$y),0,0,$pixel.Size,[System.Drawing.CopyPixelOperation]::SourceCopy)
+        $color=$pixel.GetPixel(0,0)
+        return "$($color.R),$($color.G),$($color.B)"
+    } finally { $g.Dispose(); $pixel.Dispose() }
+}
+function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width,[int]$height) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Native navigation restricted to disposable hosted desktop'
+    }
+    $bounds = Get-ClientBounds
+    if ($bounds.Width -ne $width -or $bounds.Height -ne $height -or
+        [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96) {
+        throw 'Observed navigation coordinates require reviewed 96 DPI viewport'
+    }
+    # Selected and idle backgrounds were measured on both original captures.
+    # Verify the starting page and the destination's unselected state first.
+    $selected='41,72,92'
+    $idle='27,27,27'
+    if ((Read-Pixel $bounds $fromX 15) -ne $selected -or
+        (Read-Pixel $bounds $x 15) -ne $idle) {
+        throw "Navigation precondition mismatch: $page"
+    }
+    $point = New-Object BandoEvidenceWin32+POINT
+    $point.X=$bounds.X+$x; $point.Y=$bounds.Y+32
+    Assert-Foreground $bounds
+    if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) {
+        throw 'Click target is not owned by the isolated EXE'
+    }
+    if (![BandoEvidenceWin32]::SetCursorPos($point.X,$point.Y)) { throw 'Cannot move native pointer' }
+    $actual = New-Object BandoEvidenceWin32+POINT
+    if (![BandoEvidenceWin32]::GetCursorPos([ref]$actual) -or $actual.X -ne $point.X -or $actual.Y -ne $point.Y) {
+        throw 'Native cursor did not reach target'
+    }
+    Assert-Foreground $bounds
+    if (![BandoEvidenceWin32]::LeftClick()) { throw 'SendInput did not deliver both mouse events' }
+    # Move off the toolbar so hover does not change selected-state sampling.
+    if (![BandoEvidenceWin32]::SetCursorPos(($bounds.X+$width-24),($bounds.Y+$height-24))) {
+        throw 'Cannot clear pointer from toolbar'
+    }
+    $deadline=(Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 200
+        if ((Read-Pixel $bounds $x 15) -eq $selected -and
+            (Read-Pixel $bounds $fromX 15) -eq $idle) {
+            Start-Sleep -Milliseconds 750
+            if ((Read-Pixel $bounds $x 15) -eq $selected) {
+                return [ordered]@{page=$page;clientX=$x;clientY=32;previousX=$fromX;selectedColor=$selected;input='Win32 SendInput'}
+            }
+        }
+    } while ((Get-Date) -lt $deadline)
+    throw "Native click did not produce selected navigation state: $page"
+}
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
         $records += [ordered]@{ label=$case.label; status='BLOCKED_DESKTOP_SIZE'; requestedWidth=$case.width; requestedHeight=$case.height }
     } else {
-        try { $records += Save-Capture $case.label $case.width $case.height }
-        catch { $records += [ordered]@{ label=$case.label;status='BLOCKED_CAPTURE';reason=$_.Exception.Message } }
+        try {
+            $records += Save-Capture $case.label $case.width $case.height
+            foreach ($target in @(@{page='products';x=710},@{page='freight';x=826})) {
+                $entry = Invoke-ObservedNavigation $target.page $target.x 262 $case.width $case.height
+                $entry.viewport=$case.label
+                $entry.capture=Save-CurrentCapture "$($case.label)-$($target.page)" $case.width $case.height
+                $entry.status='NATIVE_NAV_CAPTURED_NOT_REVIEWED'
+                $navigation += $entry
+                $null=Invoke-ObservedNavigation 'reception' 262 $target.x $case.width $case.height
+            }
+        } catch {
+            $navigation += [ordered]@{viewport=$case.label;status='BLOCKED_NAVIGATION_OR_CAPTURE';reason=$_.Exception.Message}
+        }
     }
 }
 } finally {
@@ -209,15 +315,15 @@ $process.Refresh()
 if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
 $manifest = [ordered]@{
-    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
-    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records;
-    remaining=@('review actual PNG pixels','locate actual buttons and modal controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
+    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation;
+    remaining=@('review actual management PNG pixels','locate actual add buttons and modal controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
 $manifest | ConvertTo-Json -Depth 8 | Write-Host
 if ($manifest.status -ne 'CAPTURE_ONLY_NOT_VISUAL_PASS') {
-    throw 'Both requested actual desktop captures are required; see evidence manifest'
+    throw 'Both initial and four native-navigation captures are required; see evidence manifest'
 }
