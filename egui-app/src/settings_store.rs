@@ -305,7 +305,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
             let base=business_state::business_backup_base(&path,false)?.ok_or("백업 폴더 누락")?;
-            bando_data_access::backup_service::restore_backup(&mut conn,&base,file)?;
+            bando_data_access::backup_service::restore_backup_preserving_image_jobs(&mut conn,&base,file)?;
             crate::excel_aggregate::notify(true);
             json!({"restored":true})
         },

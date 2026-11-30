@@ -217,8 +217,8 @@ fn copy_entire_db(source: &Connection, target: &mut Connection) -> Result<(), St
     validate_database(target)
 }
 
-fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
-    -> Result<String, String> {
+fn restore_selected(conn: &mut Connection, base: &Path, filename: &str,
+    preserve_image_jobs: bool) -> Result<String, String> {
     let allowed = checked_backup_dir(base, false)?.ok_or("백업 폴더 누락")?;
     plain_entry(Path::new(filename), false)?;
     let selected = fs::canonicalize(filename).map_err(err)?;
@@ -263,6 +263,10 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
         crate::product_colors::migrate_v2_with_verified_restore_backup(conn)?;
         let restored_revision=get_snapshot(conn)?["revision"].as_u64().ok_or("복원 DB 리비전 오류")?;
         crate::excel_aggregate_jobs::invalidate_after_restore(conn,restored_revision)?;
+        if preserve_image_jobs{
+            let previous=read_backup(&safety)?;
+            crate::notification_store::preserve_image_archive_jobs(conn,&previous)?;
+        }
         validate_database(conn)
     })();
     if let Err(primary_error) = result {
@@ -282,7 +286,15 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
 
 pub fn restore_backup(conn: &mut Connection, base: &Path, filename: &str)
     -> Result<String, String> {
-    restore_selected(conn, base, filename)
+    restore_selected(conn, base, filename,false)
+}
+
+/// Native egui retains image movement evidence at the current filesystem
+/// generation while restoring business history. Merge failure rolls back
+/// through the ordinary verified pre-restore safety snapshot.
+pub fn restore_backup_preserving_image_jobs(conn:&mut Connection,base:&Path,filename:&str)
+    ->Result<String,String>{
+    restore_selected(conn,base,filename,true)
 }
 
 
@@ -396,6 +408,75 @@ mod operational_backup_tests {
         assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
         assert_eq!(jobs::jobs(&conn,0,false).unwrap().len(),1);
     }
+    // Use the existing notification table directly for synthetic journal
+    // fixtures until the native image movement writer is integrated.
+    fn journal_row(conn:&Connection,id:&str)->Value{
+        let raw:String=conn.query_row("SELECT payload FROM hub_notifications WHERE id=?1",
+            [id],|r|r.get(0)).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn image_file_journal_keeps_latest_location_when_business_history_is_restored(){
+        let temp=Temp::new();let mut conn=fixture(&temp.0);
+        crate::notification_store::record_file_error(&conn,"old","old.xlsx","date","old").unwrap();
+        let mut stage=json!({"id":"image-processing:one","at":"old","source":"발주 이미지",
+            "phase":"processing","orderId":"one","imageKey":"key","archivePending":true});
+        conn.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'old',0,?2)",
+            ["image-processing:one",&stage.to_string()]).unwrap();
+        let saved=manual_backup(&conn,&temp.0).unwrap();
+        stage["archivePending"]=json!(false);stage["dismissed"]=json!(true);
+        stage["destination"]=json!("staged.png");
+        conn.execute("UPDATE hub_notifications SET payload=?1,read=1 WHERE id='image-processing:one'",
+            [stage.to_string()]).unwrap();
+        let final_job=json!({"id":"image-archive:one","at":"new","source":"발주 이미지",
+            "phase":"library","orderId":"one","imageKey":"key","destination":"library.png",
+            "archivePending":false,"dismissed":true});
+        conn.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'new',1,?2)",
+            ["image-archive:one",&final_job.to_string()]).unwrap();
+        crate::notification_store::record_file_error(&conn,"new","new.xlsx","date","new").unwrap();
+        crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();next["settings"]["operatorName"]=json!("later");Ok(next)
+        }).unwrap();
+        let safety=restore_backup_preserving_image_jobs(&mut conn,&temp.0,&saved).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
+        assert_ne!(get_snapshot(&conn).unwrap()["settings"]["operatorName"],"later");
+        assert_eq!(journal_row(&conn,"image-processing:one"),stage);
+        assert_eq!(journal_row(&conn,"image-archive:one"),final_job);
+        let read:i64=conn.query_row("SELECT read FROM hub_notifications WHERE id='image-processing:one'",[],|r|r.get(0)).unwrap();
+        assert_eq!(read,1);
+        let notices=crate::notification_store::load(&conn).unwrap();
+        assert!(notices.iter().any(|n|n["id"]=="old:error"));
+        assert!(!notices.iter().any(|n|n["id"]=="new:error"));
+        let old=read_backup(Path::new(&saved)).unwrap();
+        assert_eq!(journal_row(&old,"image-processing:one")["archivePending"],true);
+        let prior=read_backup(Path::new(&safety)).unwrap();
+        assert_eq!(journal_row(&prior,"image-archive:one"),final_job);
+        drop(old);drop(prior);drop(conn);
+        let reopened=Connection::open(temp.0.join("synthetic.sqlite")).unwrap();
+        assert_eq!(journal_row(&reopened,"image-archive:one"),final_job);
+    }
+
+    #[test]
+    fn image_journal_conflict_rolls_back_the_entire_restore(){
+        let temp=Temp::new();let mut conn=fixture(&temp.0);
+        crate::notification_store::record_file_error(&conn,"collision","old.xlsx","date","old").unwrap();
+        let saved=manual_backup(&conn,&temp.0).unwrap();
+        let job=json!({"id":"collision:error","at":"new","source":"발주 이미지",
+            "phase":"library","orderId":"one","imageKey":"key","destination":"library.png",
+            "archivePending":false});
+        conn.execute("UPDATE hub_notifications SET at='new',payload=?1 WHERE id='collision:error'",
+            [job.to_string()]).unwrap();
+        crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();next["settings"]["operatorName"]=json!("later");Ok(next)
+        }).unwrap();
+        let before=get_snapshot(&conn).unwrap();
+        assert!(restore_backup_preserving_image_jobs(&mut conn,&temp.0,&saved).is_err());
+        assert_eq!(get_snapshot(&conn).unwrap(),before);
+        assert_eq!(journal_row(&conn,"collision:error"),job);
+        assert!(list_backups(&temp.0).unwrap().iter().any(|p|Path::new(p).file_name().unwrap().to_string_lossy().starts_with("pre-restore-")));
+    }
+
     #[test]
     fn full_wal_backup_restore_preserves_core_auxiliary_and_pre_restore_snapshot(){
         let temp=Temp::new();
