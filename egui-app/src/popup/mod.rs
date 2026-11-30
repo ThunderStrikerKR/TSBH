@@ -1172,7 +1172,7 @@ pub(crate) enum ChangeDecision{
 /// Keep caller-specific wording, permission and busy state; never write data here.
 fn show_change_confirmation(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,message:&str,
-    cancel_label:&str,discard_label:&str,enabled:bool,save:Option<(&str,bool)>
+    cancel_label:&str,discard_label:&str,can_cancel:bool,enabled:bool,save:Option<(&str,bool)>
 )->ChangeDecision{
     let mut result=ChangeDecision::Pending;
     show_decision_window(ctx,title,id,area,|ui|{
@@ -1180,7 +1180,9 @@ fn show_change_confirmation(
         // width. The action slots must be present even after a narrow layout.
         let width=modal_wide_content_width(area.width()).min(theme::MODAL_DECISION_MAX_WIDTH);
         ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-        let (cancelled,action)=decision_content(ui,title,cancel_label,enabled,
+        // Make the real decision window the input owner before creating controls.
+        modal_foreground_for_window(ctx,id);
+        let (cancelled,action)=decision_content(ui,title,cancel_label,can_cancel,
             |body|{body.label(typography::body(message));},
             |actions|{
                 let mut action=ChangeDecision::Pending;
@@ -1208,7 +1210,7 @@ fn show_change_confirmation(
         result=if cancelled{ChangeDecision::Cancel}else{action};
     });
     // Escape is a non-destructive exit, never a save or discard.
-    if result==ChangeDecision::Pending && enabled &&
+    if result==ChangeDecision::Pending && can_cancel &&
         crate::overlay::modal_scope(ctx)==Some(modal_window_layer(id)) &&
         crate::overlay::take_modal_escape(ctx){
         result=ChangeDecision::Cancel;
@@ -1220,14 +1222,23 @@ pub(crate) fn show_save_confirmation(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,message:&str,
     save_label:&str,enabled:bool,can_save:bool
 )->ChangeDecision{
-    show_change_confirmation(ctx,area,id,title,message,"취소","저장 안 함",enabled,Some((save_label,can_save)))
+    show_change_confirmation(ctx,area,id,title,message,"취소","저장 안 함",enabled,enabled,Some((save_label,can_save)))
+}
+
+/// Settings navigation can be cancelled even while a separate read or write
+/// is pending. Save/discard keep their original mutation guards.
+pub(crate) fn show_settings_save_confirmation(
+    ctx:&egui::Context,area:Rect,id:&'static str,title:&str,message:&str,
+    save_label:&str,enabled:bool,can_save:bool
+)->ChangeDecision{
+    show_change_confirmation(ctx,area,id,title,message,"취소","저장 안 함",true,enabled,Some((save_label,can_save)))
 }
 
 pub(crate) fn show_discard_confirmation(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,message:&str,
     cancel_label:&str,discard_label:&str,enabled:bool
 )->ChangeDecision{
-    show_change_confirmation(ctx,area,id,title,message,cancel_label,discard_label,enabled,None)
+    show_change_confirmation(ctx,area,id,title,message,cancel_label,discard_label,enabled,enabled,None)
 }
 
 /// Draw the dim over the ENTIRE application viewport, including its header
