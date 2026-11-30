@@ -2737,19 +2737,20 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usi
             if new_owner==second&&!candidate.independent[second].contains(&evidence){return false;}
         }else if base_anchors.get(owner)!=candidate_anchors.get(new_owner){return false;}
     }
-    // A detached quantity is not evidence of shipment existence. But
-    // changing a partition must not destroy an established quantity
-    // owner or move it to another record without independent support.
+    // A detached quantity's provisional recipient is not its actual
+    // item relationship. Inside the conflicting parent, permit the
+    // same evaluator to reconsider or withhold it. The shared item
+    // plan below protects independently established pairs. An unrelated
+    // recipient is outside this split's scope.
     for (i,&old) in base.detached_owners.iter().enumerate(){
         let Some(owner)=old.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
-        let Some(other)=candidate.detached_owners[i]
-            .filter(|&o|candidate.candidate_to_recipient[o].is_some())else{return false;};
+        let other=candidate.detached_owners[i]
+            .filter(|&o|candidate.candidate_to_recipient[o].is_some());
         if owner==parent{
-            if other!=first&&other!=second{return false;}
-            if other==second&&!candidate.detached_assessments[i].independently_distinguishes(second){
-                return false;
-            }
-        }else if base_anchors.get(owner)!=candidate_anchors.get(other){return false;}
+            if other.is_some_and(|o|o!=first&&o!=second){return false;}
+        }else if other.is_none_or(|o|base_anchors.get(owner)!=candidate_anchors.get(o)){
+            return false;
+        }
     }
     // Keep every unrelated accepted composition and its constraints.
     for (owner,&anchor) in base_anchors.iter().enumerate(){
@@ -2781,6 +2782,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     // Build this index lazily only for a conflicting document.
     let mut base_links=None;
     let mut base_quantities=None;
+    let mut independent_quantities=None;
     let mut quantity_scores=HashMap::new();
     if shared.is_some(){
         'parents: for parent in 0..anchors.len(){
@@ -2813,7 +2815,12 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                     let alternative=composition_quantity_plan(&split,product_hits,events,
                         geometry,shared,profile,&mut quantity_scores);
                     let allowed=split_quantity_rows(&base,anchors,&split,&split_anchors,parent,source);
-                    Some(split_preserves_item_quantities(original,&alternative,&allowed))
+                    Some(split_preserves_item_quantities(original,&alternative,&allowed,
+                        base.candidate_to_recipient[parent],product_hits,|hit,quantity|{
+                            independent_quantities.get_or_insert_with(||independent_quantity_pairs(
+                                product_hits,events,geometry,shared,profile,&mut quantity_scores))
+                                .contains(&(hit,quantity))
+                        }))
                 }else{None};
                 let viable=structural_viable&&quantity_viable==Some(true);
                 if let Some(log)=comparisons.as_mut(){
@@ -3030,17 +3037,50 @@ fn composition_quantity_plan(composition:&CompositionEvaluation,hits:&[ProductHi
     plan_item_quantities(hits,events,count,&products,&detached,&mut None,
         geometry,shared,profile,scores)
 }
-// An accepted split must preserve source-backed product/quantity pairs,
-// not just each field's independently proposed recipient. A quantity can
-// follow its original item into either child; an unrelated recipient's
-// established relationship must remain with that same recipient.
+// Reuse the existing quantity evaluator without the original recipient
+// partition. A detached relation can be independent of that partition
+// only if it survives competition with every discovered item and
+// detached source, with actual paragraph/repeat support. Singleton
+// fallback alone cannot prove a relationship. This is lazy and only
+// used for a lost inferred link in an otherwise viable split.
+fn independent_quantity_pairs(hits:&[ProductHit],events:&[Evidence],geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
+    scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->HashSet<(usize,usize)>{
+    let claims=direct_quantity_claims(hits,events.len());
+    let product_lines=hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
+    let planned=(0..hits.len()).collect::<Vec<_>>();
+    let standalone=events.iter().enumerate().filter_map(|(i,e)|
+        (e.kind=="quantity"&&claims[i]==0&&e.item_id.is_none()&&
+            !product_lines.contains(&e.line)&&e.value.parse::<i64>().is_ok_and(|v|v>0))
+            .then_some(i)).collect::<Vec<_>>();
+    evaluate_quantity_relationships(hits,&planned,events,&claims,&standalone,0,
+        &mut None,geometry,shared,profile,scores).into_iter().enumerate()
+        .filter_map(|(hit,source)|{
+            let source=source?;
+            let item=&hits[hit];
+            let product=&events[item.evidence];
+            let actual_structure=product.paragraph==events[source].paragraph||
+                scores.get(&(item.evidence,source)).is_some_and(|&(_,repeat)|repeat==Some(true));
+            (!item.common&&actual_structure).then_some((hit,source))
+        }).collect()
+}
+// Protect explicit direct pairs and independently supported detached
+// pairs, not every conclusion of the fused hypothesis. Common items
+// inherit their recipient scope from the existing projection policy;
+// a changed inheritance within the split is not a hard source link.
 fn split_preserves_item_quantities(base:&ItemQuantityPlan,split:&ItemQuantityPlan,
-    allowed_rows:&[Vec<usize>])->bool{
+    allowed_rows:&[Vec<usize>],parent_row:Option<usize>,hits:&[ProductHit],
+    mut independently_supported:impl FnMut(usize,usize)->bool)->bool{
     base.attachments.iter().enumerate().all(|(hit,attachments)|
         attachments.iter().all(|&(row,item)|{
             let Some(source)=base.quantity_links[row][item]else{return true;};
-            split.attachments[hit].iter().any(|&(other,other_item)|
-                allowed_rows[row].contains(&other)&&split.quantity_links[other][other_item]==Some(source))
+            let preserved=split.attachments[hit].iter().any(|&(other,other_item)|
+                allowed_rows[row].contains(&other)&&split.quantity_links[other][other_item]==Some(source));
+            if preserved{return true;}
+            if Some(row)!=parent_row{return false;}
+            let product=&hits[hit];
+            if product.common{return true;}
+            !product.quantities.contains(&source)&&!independently_supported(hit,source)
         }))
 }
 fn split_quantity_rows(base:&CompositionEvaluation,base_anchors:&[usize],
@@ -5004,7 +5044,7 @@ mod tests {
     }
     #[test]
     fn composition_split_cannot_drop_an_established_item_quantity_pair(){
-        let raw="가 2\n\n나 3";
+        let raw="가\n2\n\n나\n3";
         let geometry=SourceGeometry::new(raw);
         let make=|kind:&'static str,value:&str|{
             let start=raw.find(value).unwrap();
@@ -5014,7 +5054,7 @@ mod tests {
         };
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
-        let hit=|evidence|ProductHit{evidence,source_start:0,line:0,
+        let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,line:events[evidence].line,
             raw:raw.to_owned(),decision:Value::Null,quantities:vec![],common:false,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
@@ -5026,13 +5066,57 @@ mod tests {
             // recipient proposals yet no longer reach each other.
             let broken=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
                 &[None,None,Some(0),Some(0)],&mut None,&geometry,None,profile,&mut scores);
-            assert!(!split_preserves_item_quantities(&base,&broken,&[vec![0,1]]));
+            let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
+            assert_eq!(independent,HashSet::from([(0,2),(1,3)]));
+            assert!(!split_preserves_item_quantities(&base,&broken,&[vec![0,1]],Some(0),&hits,
+                |h,q|independent.contains(&(h,q))));
             // A genuine split carries the original pairs with it.
             let supported=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
                 &[None,None,Some(0),Some(1)],&mut None,&geometry,None,profile,&mut scores);
             assert_eq!(supported.quantity_links,vec![vec![Some(2)],vec![Some(3)]]);
-            assert!(split_preserves_item_quantities(&base,&supported,&[vec![0,1]]));
-            assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]]));
+            assert!(split_preserves_item_quantities(&base,&supported,&[vec![0,1]],Some(0),&hits,
+                |h,q|independent.contains(&(h,q))));
+            assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]],None,&hits,
+                |h,q|independent.contains(&(h,q))));
+        }
+    }
+    #[test]
+    fn composition_split_reconsiders_partition_dependent_quantity_pairs(){
+        // The first partition has only one item and one detached
+        // quantity, so the ordinary fallback links them. That is not
+        // independent proof that the source belongs to that item.
+        let raw="가\n\n나\n3";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","가"),make("product","나"),make("quantity","3")];
+        let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,
+            line:events[evidence].line,raw:raw.to_owned(),decision:Value::Null,
+            quantities:vec![],common:false,each:false};
+        let hits=vec![hit(0),hit(1)];
+        for profile in weights::EXPERIMENTS{
+            let mut scores=HashMap::new();
+            let base=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
+                &[None,None,Some(0)],&mut None,&geometry,None,profile,&mut scores);
+            assert_eq!(base.quantity_links,vec![vec![Some(2)],vec![None]]);
+            let split=plan_item_quantities(&hits,&events,3,&[Some(0),Some(1)],
+                &[None,None,None],&mut None,&geometry,None,profile,&mut scores);
+            let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
+            assert_eq!(independent,HashSet::from([(1,2)]));
+            assert!(split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
+                Some(0),&hits,|h,q|independent.contains(&(h,q))));
+            // An unrelated established pair cannot be silently removed.
+            assert!(!split_preserves_item_quantities(&base,&split,&[vec![0],vec![1,2]],
+                Some(1),&hits,|h,q|independent.contains(&(h,q))));
+            // Direct non-common quantity links remain hard evidence.
+            let mut direct=hits.clone();
+            direct[0].quantities.push(2);
+            assert!(!split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
+                Some(0),&direct,|_,_|false));
         }
     }
     #[test]
