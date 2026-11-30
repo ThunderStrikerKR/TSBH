@@ -4226,5 +4226,58 @@
     ],
     "verification": "Source changes pending CI. No approved OCR inputs, real Release package or live DB accessed; no main merge or branch protection changes. Exact-commit security evidence required. Existing settings UI and business rules unchanged.",
     "status": "SOURCE_PORT_PENDING_CI"
+  },
+  "i09IntegratedCiFix20261201": {
+    "task": "I09 integrated CI findings and minimal corrections",
+    "testedHead": "4c72573c280a1df1ac909ac35b8f020dad8fe01e",
+    "observedRuns": {
+      "success": [
+        46517779779,
+        46517779761,
+        46517779654
+      ],
+      "failed": [
+        46517779807,
+        46517779163
+      ],
+      "supersededCancelled": [
+        46517779241,
+        46517779692
+      ],
+      "inProgress": [
+        46517779888,
+        46517779452
+      ]
+    },
+    "findings": [
+      {
+        "run": 46517779807,
+        "job": 142197960033,
+        "issue": "test-only folder_image_performance.rs wildcard import rejected by shared UI static checker; layout candidates added=0, existing advisory=2",
+        "fix": "0380ab4e9e482bac08780dc8c5d6ac3eeaa73495 explicit imports only"
+      },
+      {
+        "run": 46517779163,
+        "jobs": [
+          142197958906,
+          142197959650
+        ],
+        "issue": "Linux E0433: paid_orders calls Windows-scoped HashMap; seven unused imports in both OS builds",
+        "fix": "f48f692842eec7e010b04810758a0b9c482adc50 fully qualified HashMap constructor and removal of seven reported imports in gateway, notification_center, order_history_memo, excel_service"
+      }
+    ],
+    "correctedCodeHead": "f48f692842eec7e010b04810758a0b9c482adc50",
+    "newRuns": [
+      46518309043,
+      46518309259,
+      46518309042,
+      46518309127,
+      46518309099,
+      46518309175,
+      46518309140,
+      46518309321
+    ],
+    "status": "CORRECTIONS_COMMITTED_CI_PENDING",
+    "decision": "No business calculation, security boundary, UI geometry or test suppression changed. Existing advisory not changed. Prior successful scans not valid for exact new release SHA. All new CI results, actual Release/OCR approval, live DB recovery and operational verification remain open."
   }
 }
