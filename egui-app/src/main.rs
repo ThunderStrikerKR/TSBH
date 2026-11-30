@@ -11098,7 +11098,48 @@ fn startup_failure(message:&str)->!{
     std::process::exit(2);
 }
 
+#[cfg(windows)]
+fn recover_preview_db_interactively(){
+    if cfg!(debug_assertions)&&!business_state::test_launch(){
+        startup_failure("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.");
+    }
+    let choice=rfd::MessageDialog::new()
+        .set_title("접수·학습 DB 손상 복구")
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .set_description("다른 모든 BANDO HUB 및 DB 작업 프로그램을 종료했나요? 선택한 백업 이후의 기록은 유실될 수 있습니다. 이전 발주서는 자동 복구하지 않습니다. 복구 후 기존 발주 이미지 폴더의 중복 접수 여부를 확인한 뒤 업무를 재개하세요.")
+        .show();
+    if choice!=rfd::MessageDialogResult::Yes{return;}
+    let backups=match preview_store::PreviewStore::list_backups(){
+        Ok(list) if !list.is_empty()=>list,
+        _=>startup_failure("사용 가능한 접수·학습 백업 파일이 없습니다. 기존 파일은 삭제하지 마세요."),
+    };
+    let mut picker=rfd::FileDialog::new().set_title("접수·학습 DB 백업 선택")
+        .add_filter("SQLite 백업",&["sqlite"]);
+    if let Some(parent)=std::path::Path::new(&backups[0]).parent(){
+        picker=picker.set_directory(parent);
+    }
+    let Some(selected)=picker.pick_file() else{return};
+    match preview_store::PreviewStore::recover_damaged(&selected){
+        Ok(original)=>{
+            rfd::MessageDialog::new().set_title("접수·학습 DB 복구 완료")
+                .set_level(rfd::MessageLevel::Info)
+                .set_description(format!("검증된 백업을 적용했습니다.\n원본 보관 위치: {}\n\n기존 발주 이미지 폴더의 중복 접수 여부를 확인하세요. 필요한 미확정 발주서는 재실행 후 설정의 발주서 복구를 이용하세요.",original.display())).show();
+        }
+        Err(error)=>startup_failure(&error),
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recover-preview-db"){
+        #[cfg(windows)]
+        {
+            recover_preview_db_interactively();
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        startup_failure("이 복구 실행 모드는 Windows에서 지원합니다.");
+    }
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
             Ok(summary)=>println!("{summary}"),
@@ -11127,13 +11168,13 @@ fn main() -> eframe::Result<()> {
     let backend = match gateway::from_environment() {
         Ok(backend) => backend,
         Err(_) => {
-            startup_failure("서비스 연결 설정 또는 저장 폴더를 확인해 주세요.");
+            startup_failure("서비스 연결 설정 또는 저장 폴더를 확인해 주세요. 접수·학습 DB 손상이 의심되면 기존 파일을 보존하고 모든 프로그램을 종료한 후 --recover-preview-db 옵션으로 복구할 수 있습니다.");
         }
     };
     let restored = match backend.load_working_source() {
         Ok(saved) => saved,
         Err(_) => {
-            startup_failure("접수 원문을 복원하지 못했습니다. 기존 저장 데이터를 확인해 주세요.");
+            startup_failure("접수 원문을 복원하지 못했습니다. 기존 파일을 보존하세요. 모든 프로그램을 종료한 후 실행 파일에 --recover-preview-db 옵션을 지정하여 백업 복구를 시작할 수 있습니다.");
         }
     };
     // Both the taskbar icon and the static left wordmark derive from the

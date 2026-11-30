@@ -213,11 +213,17 @@ pub fn automatic_backup_if_needed_with(conn:&Connection,base:&Path,today:NaiveDa
 }
 
 fn copy_entire_db(source: &Connection, target: &mut Connection) -> Result<(), String> {
+    copy_snapshot_with(source,target,validate_database)
+}
+
+/// Shared SQLite snapshot copy for a caller-owned, separately validated schema.
+pub fn copy_snapshot_with(source:&Connection,target:&mut Connection,
+    validate:impl Fn(&Connection)->Result<(),String>)->Result<(),String>{
     {
         let copy = Backup::new(source, target).map_err(err)?;
         copy.run_to_completion(128, Duration::from_millis(20), None).map_err(err)?;
     }
-    validate_database(target)
+    validate(target)
 }
 
 fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)

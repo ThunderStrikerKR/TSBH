@@ -1009,7 +1009,125 @@ impl PreviewStore {
         Ok(DraftRecovery{source,added,excluded})
     }
 
+    /// Explicit maintenance mode, before gateway, autosave or inbox startup.
+    #[cfg(windows)]
+    pub(crate) fn recover_damaged(selected:&std::path::Path)->Result<PathBuf,String>{
+        if cfg!(debug_assertions)&&!crate::business_state::test_launch(){
+            return Err("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.".into());
+        }
+        let base=Self::directory()?;
+        if !base.is_dir(){return Err("기존 접수·학습 저장 폴더가 없습니다.".into())}
+        let base=crate::private_storage::private_directory(&base)?;
+        recover_damaged_at(&base,selected)
+    }
+
     pub fn path(&self) -> &std::path::Path { &self.path }
+}
+
+// Offline recovery never opens the live damaged DB with SQLite. Inspect a
+// private copy, prepare the replacement separately, then move the original
+// bytes into a preserved directory. All other processes must be closed.
+#[cfg(any(windows,test))]
+fn recover_damaged_at(base:&std::path::Path,selected:&std::path::Path)->Result<PathBuf,String>{
+    use std::io::ErrorKind;
+    let selected=selected.canonicalize().map_err(|_|"선택한 백업 파일을 찾지 못했습니다.")?;
+    let selected=selected.to_str().ok_or("백업 파일 경로 오류")?;
+    let backup=PreviewStore::open_selected_backup(base,selected)?;
+    let saved=PreviewStore::read_source(&backup)?;
+    let primary=base.join("egui-preview.sqlite3");
+    let mut originals=Vec::new();
+    for name in ["egui-preview.sqlite3","egui-preview.sqlite3-wal",
+        "egui-preview.sqlite3-shm","egui-preview.sqlite3-journal"]{
+        let path=base.join(name);
+        match fs::symlink_metadata(&path){
+            Ok(_)=>{crate::private_storage::protect_file(&path)?;originals.push(path);}
+            Err(e) if e.kind()==ErrorKind::NotFound=>{},
+            Err(_)=>return Err("기존 DB 파일 상태를 확인하지 못했습니다.".into()),
+        }
+    }
+    let root=base.join(format!("recovery-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&root).map_err(|_|"복구 작업 폴더 생성 실패")?;
+    let root=crate::private_storage::private_directory(&root)?;
+    let preserved=crate::private_storage::private_directory(&root.join("original"))?;
+    let mut current_revision=0;
+    if originals.iter().any(|path|path==&primary){
+        let inspection=crate::private_storage::private_directory(&root.join("inspection"))?;
+        for path in &originals{
+            let copy=inspection.join(path.file_name().ok_or("기존 DB 파일 이름 오류")?);
+            fs::copy(path,&copy).map_err(|_|"기존 DB 검사 사본 생성 실패")?;
+            crate::private_storage::protect_file(&copy)?;
+        }
+        let healthy=match Connection::open_with_flags(
+            inspection.join("egui-preview.sqlite3"),OpenFlags::SQLITE_OPEN_READ_ONLY){
+            Ok(conn)=>{
+                if let Ok(source)=PreviewStore::read_source(&conn){current_revision=source.revision;}
+                PreviewStore::validate_backup(&conn).is_ok()
+            }
+            Err(_)=>false,
+        };
+        fs::remove_dir_all(&inspection).map_err(|_|"임시 검사 사본 정리 실패")?;
+        if healthy{
+            fs::remove_dir(&preserved).ok();
+            fs::remove_dir(&root).ok();
+            return Err("현재 접수·학습 DB가 정상입니다. 설정의 기록 또는 발주서 복구를 사용하세요.".into());
+        }
+    }
+    let next=current_revision.max(saved.revision).checked_add(1)
+        .and_then(|n|i64::try_from(n).ok()).ok_or("복구 revision 범위 오류")?;
+    let candidate=root.join("candidate.sqlite");
+    fs::OpenOptions::new().write(true).create_new(true).open(&candidate)
+        .map_err(|_|"복구 후보 파일 생성 실패")?;
+    crate::private_storage::protect_file(&candidate)?;
+    {
+        let mut target=Connection::open_with_flags(&candidate,OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_|"복구 후보 DB 열기 실패")?;
+        bando_data_access::backup_service::copy_snapshot_with(
+            &backup,&mut target,PreviewStore::validate_backup)?;
+        // Old drafts stay in the chosen backup for the existing explicit,
+        // authority-checked draft recovery action. Never replay them here.
+        target.execute("UPDATE working_source SET raw='',order_type='AGENCY',
+            revision=?1,active_id='',drafts_json='[]' WHERE id=1",[next])
+            .map_err(|_|"복구 후보 발주서 작업본 초기화 실패")?;
+        let mode:String=target.query_row("PRAGMA journal_mode=DELETE",[],|r|r.get(0))
+            .map_err(|_|"복구 후보 DB 저널 정리 실패")?;
+        if !mode.eq_ignore_ascii_case("delete"){return Err("복구 후보 DB 저널 형식 오류".into())}
+        PreviewStore::validate_backup(&target)?;
+    }
+    {
+        let check=Connection::open_with_flags(&candidate,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"복구 후보 재검증 실패")?;
+        PreviewStore::validate_backup(&check)?;
+        let source=PreviewStore::read_source(&check)?;
+        if !source.drafts.is_empty()||source.active_id.is_some()||source.revision!=next as u64{
+            return Err("복구 후보 발주서 상태 오류".into());
+        }
+    }
+    for suffix in ["-wal","-shm","-journal"]{
+        let mut name=candidate.as_os_str().to_os_string();name.push(suffix);
+        match fs::symlink_metadata(PathBuf::from(name)){
+            Err(e) if e.kind()==ErrorKind::NotFound=>{},
+            _=>return Err("복구 후보에 분리된 저널 파일이 남았습니다.".into()),
+        }
+    }
+    fs::OpenOptions::new().read(true).write(true).open(&candidate)
+        .and_then(|file|file.sync_all()).map_err(|_|"복구 후보 디스크 저장 실패")?;
+    // Primary first: interruption cannot launch an old DB with a partly
+    // moved WAL. The selected backup remains available to the missing guard.
+    for path in &originals{
+        let dest=preserved.join(path.file_name().ok_or("기존 DB 파일 이름 오류")?);
+        fs::rename(path,dest).map_err(|_|format!(
+            "원본 이동을 완료하지 못했습니다. 기존 저장 폴더와 복구 보관 폴더를 보존하세요: {}",preserved.display()))?;
+    }
+    for name in ["egui-preview.sqlite3","egui-preview.sqlite3-wal",
+        "egui-preview.sqlite3-shm","egui-preview.sqlite3-journal"]{
+        match fs::symlink_metadata(base.join(name)){
+            Err(e) if e.kind()==ErrorKind::NotFound=>{},
+            _=>return Err(format!("복구 중 다른 DB 파일이 발견되었습니다. 원본 보관 위치: {}",preserved.display())),
+        }
+    }
+    fs::rename(&candidate,&primary).map_err(|_|format!(
+        "검증된 복구 후보를 적용하지 못했습니다. 복구 보관 위치: {}",root.display()))?;
+    Ok(preserved)
 }
 
 // A stable identity, not source text similarity, determines whether an
@@ -1560,6 +1678,45 @@ mod reception_edit_audit_tests {
                 VALUES('shared','order-1','old','corrected','[]','date',0,'older-client');
             INSERT INTO folder_image_receipts VALUES('shared-image','order-1','date');").unwrap();
         conn
+    }
+
+    #[test]
+    fn damaged_recovery_preserves_original_bytes_and_never_replays_drafts(){
+        let root=std::env::temp_dir().join(format!("bando-preview-damaged-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let base=crate::private_storage::private_directory(&root.join("preview")).unwrap();
+        let backups=crate::private_storage::private_directory(&base.join("backups")).unwrap();
+        let selected=backups.join("manual-recovery.sqlite");
+        let fixture=recovery_fixture();
+        fixture.execute("UPDATE working_source SET raw='old raw',active_id='old-id',drafts_json=?1",
+            [json!([{"id":"old-id","raw":"old raw","orderType":"AGENCY"}]).to_string()]).unwrap();
+        let mut file=Connection::open(&selected).unwrap();
+        bando_data_access::backup_service::copy_snapshot_with(
+            &fixture,&mut file,PreviewStore::validate_backup).unwrap();
+        drop(file);
+        let backup_bytes=fs::read(&selected).unwrap();
+        let primary=base.join("egui-preview.sqlite3");
+        let side=base.join("egui-preview.sqlite3-wal");
+        fs::write(&primary,b"synthetic damaged primary").unwrap();
+        fs::write(&side,b"synthetic original WAL").unwrap();
+        let invalid=backups.join("invalid.sqlite");
+        fs::write(&invalid,b"not sqlite").unwrap();
+        assert!(recover_damaged_at(&base,&invalid).is_err());
+        assert_eq!(fs::read(&primary).unwrap(),b"synthetic damaged primary");
+        let preserved=recover_damaged_at(&base,&selected).unwrap();
+        assert_eq!(fs::read(preserved.join("egui-preview.sqlite3")).unwrap(),b"synthetic damaged primary");
+        assert_eq!(fs::read(preserved.join("egui-preview.sqlite3-wal")).unwrap(),b"synthetic original WAL");
+        assert!(!side.exists());
+        let recovered=Connection::open_with_flags(&primary,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let source=PreviewStore::read_source(&recovered).unwrap();
+        assert!(source.drafts.is_empty());
+        assert_eq!(source.revision,42);
+        assert_eq!(recovered.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(recovered);
+        assert_eq!(fs::read(&selected).unwrap(),backup_bytes);
+        assert!(recover_damaged_at(&base,&selected).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
