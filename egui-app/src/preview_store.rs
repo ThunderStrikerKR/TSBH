@@ -450,6 +450,24 @@ impl PreviewStore {
         Self::initialize_at(Self::directory()?)
     }
 
+    // Isolated fixture for the opt-in image performance audit only.
+    #[cfg(all(test,windows))]
+    pub(crate) fn image_benchmark_store(directory:PathBuf,count:usize)->Result<Self,String>{
+        let store=Self::initialize_at(directory)?;
+        let mut conn=store.open_connection()?;
+        let tx=conn.transaction().map_err(|e|e.to_string())?;
+        {
+            let mut stmt=tx.prepare("INSERT INTO folder_image_receipts(image_key,order_id) VALUES(?1,?2)")
+                .map_err(|e|e.to_string())?;
+            for i in 0..count{
+                stmt.execute(rusqlite::params![format!("{i:064x}"),format!("synthetic-{i}")])
+                    .map_err(|e|e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(store)
+    }
+
     fn initialize_at(directory:PathBuf)->Result<Self,String>{
         #[cfg(unix)]
         if let Some(parent)=directory.parent(){fs::create_dir_all(parent).map_err(|_|"egui 전용 상위 폴더 생성 실패")?;}

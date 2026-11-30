@@ -1,0 +1,33 @@
+name: IMG-08 isolated Windows image performance
+on:
+  push:
+    branches: [integration/v0.8.0-security-i09]
+    paths:
+      - .github/workflows/image-lifecycle-performance.yml
+      - egui-app/src/folder_image_performance.rs
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  image-performance:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: egui-app -> target
+          key: egui-compile
+      - name: Measure production scan, receipt lookup and file movement (Debug)
+        shell: pwsh
+        run: |
+          $name = 'folder_image_inbox::folder_image_performance::windows_image_lifecycle_costs'
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --ignored --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Image performance audit did not execute successfully" }
+          $metrics = @($output | Where-Object { $_ -match '^IMG_PERF .*median_ms=' })
+          if ($metrics.Count -ne 17) { throw "Expected 17 timing series; got $($metrics.Count)" }

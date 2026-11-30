@@ -1433,3 +1433,7 @@ mod folder_image_inbox_tests{
         assert!(!watch.single_attempt);
     }
 }
+
+#[cfg(all(test,windows))]
+#[path="folder_image_performance.rs"]
+mod folder_image_performance;
