@@ -313,9 +313,13 @@ where F:FnMut(bool)->Result<Option<Duration>,String>{
                 retry_reconcile=false;
                 next
             },
-            Err(_)=>{
-                // The error can contain business data or file paths; do not log it.
-                eprintln!("Excel aggregate: worker operation failed");
+            Err(error)=>{
+                // Restore admission is a normal temporary deferral. Keep
+                // the existing retry/wake-up path, not a failure diagnostic.
+                if error!=crate::business_state::RESTORE_IN_PROGRESS{
+                    // The error can contain business data or file paths.
+                    eprintln!("Excel aggregate: worker operation failed");
+                }
                 retry_reconcile=reconcile;
                 Some(error_retry)
             }

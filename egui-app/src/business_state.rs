@@ -204,6 +204,7 @@ pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
 // admission. Ordinary readers/writers remain concurrent; SQLite still owns
 // their transaction ordering. Try rather than block the UI or nested callers.
 static BUSINESS_ACCESS:std::sync::RwLock<()>=std::sync::RwLock::new(());
+pub(crate) const RESTORE_IN_PROGRESS:&str="업무 DB 복원 중입니다. 복원이 끝난 후 다시 시도하세요.";
 struct BusinessAccess<'a>{
     _shared:Option<std::sync::RwLockReadGuard<'a,()>>,
     _restore:Option<std::sync::RwLockWriteGuard<'a,()>>,
@@ -213,7 +214,10 @@ fn acquire_business_access(gate:&std::sync::RwLock<()>,restore:bool)->Result<Bus
         let guard=gate.try_write().map_err(|_|"다른 업무 작업이 진행 중입니다. 작업이 끝난 후 복원을 다시 시도하세요.")?;
         Ok(BusinessAccess{_shared:None,_restore:Some(guard)})
     }else{
-        let guard=gate.try_read().map_err(|_|"업무 DB 복원 중입니다. 복원이 끝난 후 다시 시도하세요.")?;
+        let guard=gate.try_read().map_err(|error|match error{
+            std::sync::TryLockError::WouldBlock=>RESTORE_IN_PROGRESS,
+            std::sync::TryLockError::Poisoned(_)=>"업무 DB 접근 상태를 확인하지 못했습니다.",
+        })?;
         Ok(BusinessAccess{_shared:Some(guard),_restore:None})
     }
 }

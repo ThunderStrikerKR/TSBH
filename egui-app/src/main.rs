@@ -5849,6 +5849,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     }
 
     fn top_bar(&mut self, ctx: &egui::Context) {
+        let restoring=self.settings_view.as_ref().is_some_and(|view|view.restore_pending());
         let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         egui::TopBottomPanel::top("global_navigation")
             .exact_height(theme::HEADER_HEIGHT)
@@ -5931,7 +5932,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 ButtonRole::Navigation
                             };
                             if crate::button::action(bar, page.label(), role,
-                                page==self.page || (self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none())
+                                page==self.page || (!restoring && self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none())
                             ).clicked() {
                                 // Price cells must commit/cancel before leaving,
                                 // and a product modal must not be discarded by nav.
@@ -6032,7 +6033,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                             }
                             actions.add_space(theme::SPACE_8);
-                            self.notification_center.header_button(actions);
+                            self.notification_center.header_button(actions,!restoring);
                             // Unoccupied header space has the same drag and
                             // double-click behavior as the original titlebar.
                             let empty = actions.available_width();
@@ -10496,44 +10497,19 @@ impl eframe::App for BandoEgui {
             self.workflow_ui.stop_preview();
         }
         floating_notice::begin_page(ctx,self.page.label());
-        if let Some(page)=self.client_pending_page{
-            let approved=self.client_manager.as_mut()
-                .is_some_and(|manager|manager.take_global_approved());
-            let waiting=self.client_manager.as_ref()
-                .is_some_and(|manager|manager.global_leave_in_progress());
-            if approved{
-                self.page=page;
-                self.client_pending_page=None;
-            }else if !waiting{
-                self.client_pending_page=None;
-            }
+        // A pending restore owns the settings modal and suspends ordinary
+        // frame-driven work until its result is consumed. No extra timer.
+        if let Some(view)=self.settings_view.as_mut().filter(|view|view.restore_pending()){
+            view.poll(ctx,Arc::clone(&self.gateway));
         }
-        if let Some(page)=self.product_pending_page{
-            let approved=self.product_manager.as_mut()
-                .is_some_and(|manager|manager.take_category_global_leave());
-            let waiting=self.product_manager.as_ref()
-                .is_some_and(|manager|manager.category_global_leave_in_progress());
-            if approved {
-                self.page=page;
-                self.product_pending_page=None;
-            }else if !waiting{
-                // User cancelled a pending category leave confirmation.
-                self.product_pending_page=None;
-            }
-        }
-        if overlay::begin_page(ctx,self.page.label()){
-            floating_notice::begin_page(ctx,self.page.label());
-            self.workflow_ui.stop_preview();
-        }
-        self.poll_source_analysis(ctx);
-        self.poll_auto_client_change();
-        self.retry_auto_client_change(ctx);
-        self.poll_pricing_basis_check(ctx);
         if self.settings_view.as_mut().is_some_and(|view|view.take_restored()){
             // A restored operational DB invalidates every prior projected
             // price/client/order snapshot. Never keep stale native matches.
             self.invalidate_reception_metadata();
             self.notification_center=Default::default();
+            // Do not retain completed-file observations from the newer DB.
+            // The next scan consults the restored authoritative reply records.
+            self.factory_reply_inbox=Default::default();
             self.inbox_folder_path=None;
             self.inbox_folder_loaded=false;
             self.inbox_folder_error=None;
@@ -10571,6 +10547,9 @@ impl eframe::App for BandoEgui {
             self.freight_manager=None;
             self.reception_rate_editor=None;
             self.order_history_manager=None;
+            self.product_manager=None;
+            self.excel_manager=None;
+            self.daily_settlement_manager=None;
             self.client_chooser=None;
             self.item_editor=None;
             self.product_picker=None;
@@ -10580,7 +10559,57 @@ impl eframe::App for BandoEgui {
             self.client_change=None;
             self.auto_client_change=None;
             self.clear_source_analysis();
+            // Preserve local drafts and their input, but request a fresh
+            // analysis of the active source against the restored catalog.
+            if !self.direct_source_entry&&!self.raw_source.trim().is_empty(){
+                self.analysis_due_at=Some(Instant::now());
+            }
         }
+        if self.settings_view.as_ref().is_some_and(|view|view.restore_pending()){
+            self.top_bar(ctx);
+            self.other_page(ctx);
+            let area=self.modal_work_area(ctx);
+            if let Some(view)=self.settings_view.as_mut(){
+                view.show_data_modals(ctx,area,Arc::clone(&self.gateway));
+            }
+            self.frameless_resize(ctx);
+            overlay::finish_frame(ctx);
+            floating_notice::show(ctx);
+            return;
+        }
+        if let Some(page)=self.client_pending_page{
+            let approved=self.client_manager.as_mut()
+                .is_some_and(|manager|manager.take_global_approved());
+            let waiting=self.client_manager.as_ref()
+                .is_some_and(|manager|manager.global_leave_in_progress());
+            if approved{
+                self.page=page;
+                self.client_pending_page=None;
+            }else if !waiting{
+                self.client_pending_page=None;
+            }
+        }
+        if let Some(page)=self.product_pending_page{
+            let approved=self.product_manager.as_mut()
+                .is_some_and(|manager|manager.take_category_global_leave());
+            let waiting=self.product_manager.as_ref()
+                .is_some_and(|manager|manager.category_global_leave_in_progress());
+            if approved {
+                self.page=page;
+                self.product_pending_page=None;
+            }else if !waiting{
+                // User cancelled a pending category leave confirmation.
+                self.product_pending_page=None;
+            }
+        }
+        if overlay::begin_page(ctx,self.page.label()){
+            floating_notice::begin_page(ctx,self.page.label());
+            self.workflow_ui.stop_preview();
+        }
+        self.poll_source_analysis(ctx);
+        self.poll_auto_client_change();
+        self.retry_auto_client_change(ctx);
+        self.poll_pricing_basis_check(ctx);
         // Poll export completion even if the user navigated off the Excel page.
         if let Some(excel)=self.excel_manager.as_mut(){excel.poll(ctx);}
         let corrected=self.excel_manager.as_mut().is_some_and(|excel|excel.take_reply_changed());

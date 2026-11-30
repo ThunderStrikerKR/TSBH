@@ -93,12 +93,12 @@ impl Center{
             ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
-    pub fn header_button(&mut self,ui:&mut Ui){
+    pub fn header_button(&mut self,ui:&mut Ui,enabled:bool){
         let unread=self.items.iter().filter(|n|n["read"]!=true).count()
             + usize::from(self.launch_warning.as_ref().is_some_and(|warning|warning.is_some()))
             + self.folder_warnings.as_ref().map_or(0,Vec::len);
         let response=crate::button::notification_button(ui,unread);
-        if response.clicked(){self.open=true;self.folder_warnings=None;self.request(ui.ctx(),Action::Load);}
+        if enabled&&response.clicked(){self.open=true;self.folder_warnings=None;self.request(ui.ctx(),Action::Load);}
     }
     pub fn show(&mut self,ctx:&Context,area:Rect){
         if !self.open{return;}

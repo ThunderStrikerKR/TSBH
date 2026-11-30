@@ -228,7 +228,13 @@ struct Scan{seen:HashMap<PathBuf,Seen>,directory:Option<PathBuf>}
 #[derive(Default)]
 pub struct Outcome{pub files:usize,pub applied:usize,pub held:usize,pub error:Option<String>}
 fn scan(cache:&mut Scan)->Result<Outcome,String>{
-    let (mut conn,base)=open_db()?;
+    let (mut conn,base)=match open_db(){
+        Ok(db)=>db,
+        // A scan already scheduled at the restore boundary may lose
+        // admission. Leave the cache untouched, not a failed-file notice.
+        Err(error) if error==business_state::RESTORE_IN_PROGRESS=>return Ok(Outcome::default()),
+        Err(error)=>return Err(error),
+    };
     let outcome=scan_with_db(cache,&mut conn,&base)?;
     // All accepted files in this detection pass have committed. Wake the
     // aggregate worker once, not once per file and never on an empty scan.

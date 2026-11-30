@@ -246,6 +246,9 @@ impl SettingsView{
         if self.dirty()||self.busy(){return;}
         self.tab=SettingsTab::Basic;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.archive_query.clear();self.archive_open=false;
     }
+    pub(crate) fn restore_pending(&self)->bool{
+        self.data_request.as_ref().is_some_and(|(action,_)|action=="restore")
+    }
     pub fn take_restored(&mut self)->bool{
         std::mem::take(&mut self.restored)
     }
@@ -357,6 +360,7 @@ impl SettingsView{
                             self.backup_refresh_after_create=true;
                         }
                         "restore"=>{
+                            self.restore_target=None;
                             self.notice=Some(
                                 "백업을 복구했습니다. 주문 내역을 다시 확인하세요.".into()
                             );
@@ -368,10 +372,12 @@ impl SettingsView{
                     }
                 }
                 Ok(Err(error))=>{
+                    if action=="restore"{self.restore_target=None;}
                     self.data_request=None;
                     self.error=Some(error);
                 }
                 Err(mpsc::TryRecvError::Disconnected)=>{
+                    if action=="restore"{self.restore_target=None;}
                     self.data_request=None;
                     self.error=Some("데이터 관리 연결이 중단되었습니다.".into());
                 }
@@ -1067,13 +1073,16 @@ impl SettingsView{
                     ){self.restore_target=None;}
                     decision.body(|ui|{
                         ui.label(typography::body(
-                            "선택한 백업 시점으로 업무 데이터를 복구할까요?\n\n현재 데이터는 자동으로 백업되며, 주문내역과 변경 기록도 해당 시점으로 돌아갑니다."
+                            if self.restore_pending(){
+                                "데이터를 복구하고 있습니다. 복구가 완료되면 업무를 다시 시작합니다."
+                            }else{
+                                "선택한 백업 시점으로 업무 데이터를 복구할까요?\n\n현재 데이터는 자동으로 백업되며, 주문내역과 변경 기록도 해당 시점으로 돌아갑니다."
+                            }
                         ));
                     });
                     decision.actions(|actions|{
                         if crate::button::action(actions,"이 백업으로 복구",ButtonRole::Danger,
                             self.data_available()&&!self.read_only()&&!self.busy()).clicked(){
-                            self.restore_target=None;
                             self.data_action(
                                 "restore",Some(filename),
                                 Arc::clone(&gateway),ctx.clone()
