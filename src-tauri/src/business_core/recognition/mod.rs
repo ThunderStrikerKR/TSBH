@@ -2712,10 +2712,30 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
 // Compare a fused composition with each evidence-driven split using the
 // same evaluated links. A split is not confirmed merely by reducing a
 // conflict or filling additional slots: both children must have independent
-// links and preserve the already established relations of the fused graph.
+// links and preserve independent source relationships, not merely the
+// conclusions of the fused graph.
+// A lost inferred link can be reconsidered only inside the parent and
+// only when the expanded anchors no longer establish a unique local
+// relationship. Explicit record membership is a source constraint.
+fn split_preserves_owner_link(old_owner:usize,new_owner:Option<usize>,parent:usize,
+    first:usize,second:usize,base_anchors:&[usize],candidate_anchors:&[usize],
+    explicit_parent_link:bool,independent_child_link:bool,
+    independently_local:impl FnOnce()->bool)->bool{
+    if old_owner!=parent{
+        return new_owner.is_some_and(|o|base_anchors.get(old_owner)==candidate_anchors.get(o));
+    }
+    if explicit_parent_link{return new_owner==Some(first);}
+    match new_owner{
+        Some(o) if o==first=>true,
+        Some(o) if o==second=>independent_child_link,
+        Some(_)=>false,
+        None=>!independently_local(),
+    }
+}
 fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usize,usize>,base_anchors:&[usize],
     candidate:&CompositionEvaluation,candidate_anchors:&[usize],candidate_reps:&[Vec<usize>],
-    parent:usize,source:usize,conflicting:&[usize])->bool{
+    parent:usize,source:usize,conflicting:&[usize],events:&[Evidence],
+    rows:&[SelectedRecord<'_,'_>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
     let Some(first)=candidate_anchors.iter().position(|&a|a==base_anchors[parent])else{return false;};
     let Some(second)=candidate_anchors.iter().position(|&a|a==source)else{return false;};
     let supported=|owner:usize|candidate.candidate_to_recipient[owner].is_some()&&
@@ -2731,11 +2751,19 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usi
         return false;
     }
     for (&evidence,&owner) in base_links{
-        let Some(&new_owner)=links.get(&evidence)else{return false;};
-        if owner==parent{
-            if new_owner!=first&&new_owner!=second{return false;}
-            if new_owner==second&&!candidate.independent[second].contains(&evidence){return false;}
-        }else if base_anchors.get(owner)!=candidate_anchors.get(new_owner){return false;}
+        let new_owner=links.get(&evidence).copied();
+        // Do not treat the index's sole-representative shortcut or
+        // the single-recipient fallback as explicit written membership.
+        let explicit_parent_link=owner==parent&&
+            (evidence==base_anchors[parent]||
+                explicit_recipient_anchor(base_anchors,events,evidence,rows)==Some(parent));
+        if !split_preserves_owner_link(owner,new_owner,parent,first,second,
+            base_anchors,candidate_anchors,explicit_parent_link,
+            candidate.independent[second].contains(&evidence),||{
+                local_delivery_owner(candidate_anchors,events,evidence,
+                    &candidate.delivery_index.cycles,shared)
+                    .is_some_and(|o|o==first||o==second)
+            }){return false;}
     }
     // A detached quantity's provisional recipient is not its actual
     // item relationship. Inside the conflicting parent, permit the
@@ -2805,7 +2833,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                     provisional,geometry,shared,cycles,&mut split_trace,profile);
                 let base_links=base_links.get_or_insert_with(||base.confirmed_links());
                 let structural_viable=split_preserves_relations(&base,base_links,anchors,&split,&split_anchors,&split_reps,
-                    parent,source,&conflicting);
+                    parent,source,&conflicting,events,rows,shared);
                 // Only structurally viable conflicts need an item plan.
                 // Reuse scores across alternatives; normal documents
                 // still evaluate their final item plan exactly once.
@@ -5079,6 +5107,44 @@ mod tests {
             assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]],None,&hits,
                 |h,q|independent.contains(&(h,q))));
         }
+    }
+    #[test]
+    fn composition_split_reconsiders_only_unsupported_parent_owner_links(){
+        let raw="가\n709\n\n연락처\n\n나\nGT-1\n\n다";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("name","가"),make("product","709"),
+            make("phone","연락처"),make("address","나"),make("product","GT-1"),
+            make("name","다")];
+        let base=[0,5];let split=[0,3,5];
+        let cycles=vec![None;events.len()];
+        let check=|evidence,owner,next,explicit,independent|
+            split_preserves_owner_link(owner,next,0,0,1,&base,&split,explicit,independent,||
+                local_delivery_owner(&split,&events,evidence,&cycles,None)
+                    .is_some_and(|o|o==0||o==1));
+        // A context-only link has no unique paragraph or repeated
+        // relationship after adding the competing anchor.
+        assert!(check(2,0,None,false,false));
+        // A unique local product relation cannot silently disappear.
+        assert!(!check(1,0,None,false,false));
+        assert!(!check(4,0,None,false,false));
+        // An explicit link remains with the original record.
+        assert!(!check(2,0,None,true,false));
+        assert!(!check(2,0,Some(1),true,true));
+        assert!(check(2,0,Some(0),true,false));
+        // Reassignment requires independent child support.
+        assert!(check(4,0,Some(1),false,true));
+        assert!(!check(4,0,Some(1),false,false));
+        assert!(!check(2,0,Some(2),false,true));
+        // An unrelated composition is outside the split scope.
+        assert!(!check(2,1,None,false,false));
+        assert!(!check(2,1,Some(1),false,true));
+        assert!(check(2,1,Some(2),false,false));
     }
     #[test]
     fn composition_split_reconsiders_partition_dependent_quantity_pairs(){
