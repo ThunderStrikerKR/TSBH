@@ -196,6 +196,11 @@ jobs:
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml -- --nocapture > /tmp/recognition-regressions.log 2>&1 || result=$?
           # Do not publish arbitrary fixture text from failed assertions.
           grep -E '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$|^test result:' /tmp/recognition-regressions.log || true
+          # Catalog diagnostics are generated only from the committed product seed.
+          # Do not expose arbitrary assertion messages or raw customer orders.
+          if [[ "$result" -ne 0 ]]; then
+            grep -E '^(CATALOG_MODEL_COLOR_SUMMARY|MODEL_OUTSIDE|MODEL_UNSAFE_GUESS|COLOR_OUTSIDE|COLOR_UNSAFE_GUESS) \{' /tmp/recognition-regressions.log || true
+          fi
           # The experiment reports only aggregate metrics, never raw orders.
           sed -n 's/^.*RECOGNITION_WEIGHT_EXPERIMENT //p' /tmp/recognition-regressions.log > /tmp/recognition-weight-experiment.json
           if [[ "$result" -eq 0 && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
