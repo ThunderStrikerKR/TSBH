@@ -11,8 +11,8 @@
   "patch": "defaults only after standard existing v2 database validation; preserve explicit flags, explicit alternate paths, HTTP/index and debug isolation; no working commit activation; no operational DB edits in this task",
   "verification": {
     "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
-    "unit": "Prior PR75 and PR76 CI passed at the cited commits only; integrated test not yet verified.",
-    "ci": "PENDING_INTEGRATED_CI",
+    "unit": "Five existing workflows PASS on bd9f1ab; extended Release client fixture rejected missing required tier; corrected fixture pending.",
+    "ci": "FAILED_ON_bd9f1ab; FIX_PENDING_RETEST",
     "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Integrated CI, exact distribution ZIP validation, actual non-test EXE input and persistence (including Excel), and store PC confirmation are open. Update evidence after each verified result; no final completion from CI alone.",
@@ -31,7 +31,28 @@
       "scope": "Exact unmodified Release EXE launches from different CWD against isolated seed v2 DB with CI-only Mesa; separate Release egui interaction for product and shipping editor; actual SQLite shipping-group write. Not real EXE interaction, not packaged ZIP, not store PC."
     },
     "integrated_source": "7d0d83d6005577993287b71ec7ed1f073f587100",
-    "integrated_ci": "PENDING; prior PASS does not establish this source's result"
+    "integrated_ci": {
+      "commit": "bd9f1abee3bae43602a37079721f1e7d40fb23de",
+      "status": "5/6 PASS; overall FAIL",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46440678444",
+      "confirmed": [
+        "exact Release startup",
+        "two separate egui editor fixture interactions",
+        "shipping SQLite write",
+        "product SQLite write and explicit deny"
+      ],
+      "failed": "client fixture omitted required tier (거래처 가격 등급을 선택하세요.)",
+      "not_executed": [
+        "client positive write",
+        "settings write",
+        "Excel flag dependency after settings"
+      ]
+    },
+    "followup": {
+      "commit": "b119498261d7acee68ccb41d7eedc2a0448e04b6",
+      "status": "PENDING_CI",
+      "scope": "Use complete actual client editor payload, assert missing tier rejection without DB change, verify persisted tier/payment, add shipping deny and DB invariance. Production validator unchanged."
+    }
   },
   "acceptance": {
     "status": "OPEN",
@@ -42,13 +63,13 @@
         "id": "LAUNCH",
         "scope": "Standard v2 DB binding, no creation on missing/incompatible DB, explicit DB/deny precedence, debug/remote/index isolation, alternate CWD, direct EXE",
         "status": "INTEGRATED_CI_PENDING",
-        "evidence": "Prior PR75/76; latest combined source must be re-tested."
+        "evidence": "bd9f1ab: exact hosted Release startup passed; revised source requires CI. Actual package/store still unverified."
       },
       {
         "id": "WRITES",
         "scope": "Actual SQLite shipping, product, client, settings operations; explicit deny must leave DB unchanged; Excel permission depends on settings and Excel flag",
-        "status": "INTEGRATED_CI_PENDING",
-        "evidence": "Existing shipping check and newly added persistence/denial checks in isolated Release test; Excel export not claimed."
+        "status": "PARTIAL_RETEST_PENDING",
+        "evidence": "bd9f1ab: shipping/product persistence confirmed; client rejected invalid fixture; downstream checks not executed. b119498: corrected client fixture, negative validation and shipping deny added; not yet verified."
       },
       {
         "id": "EXCEL",
@@ -73,6 +94,7 @@
       }
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
-    "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests."
+    "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
+    "integration_risk": "PR74 proposes removal of feature flags and a different DB-write boundary, overlapping business_state.rs and gateway-related callers. Do not merge together without explicit design reconciliation and revalidation; this PR retains approved direct-EXE defaults and explicit deny."
   }
 }
