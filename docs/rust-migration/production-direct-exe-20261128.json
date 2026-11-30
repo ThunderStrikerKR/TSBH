@@ -367,7 +367,7 @@
         }
       },
       "selective_review": {
-        "status": "ISOLATED_SAME_BINARY_EXPERIMENT_PENDING",
+        "status": "ISOLATED_EXPERIMENT_COMPILE_FIX_PENDING",
         "base": "85ab88d0181979e3aedd1148d3ab3cec0fe95d79",
         "findings": {
           "P01": "Every load/save performs private directory, existing signature/sidecar validation, ACL protection, RW/CREATE open, WAL, idempotent table/index DDL, schema migration, bounded 100-row OCR legacy backfill and final protection; then closes the initialized connection and immediately opens another connection. Reuse only that operation's initialized handle; no global cache or skipped migration. Existing ACL no-op and writer reservation removal retained for separately verified safety/concurrency effects, not claimed speed improvements.",
@@ -376,6 +376,15 @@
         "experiment": {
           "mode": "One test binary from exact current head; baseline/candidate runtime variants applied only to disposable checkout; P01 same initialized handle vs original close/reopen, P04 exact old redundant schema query restored in baseline only vs current. 15 alternating pairs; P01 160 ops, P04 60 ops per sample; same assertions, CPU and memory. No production source edits.",
           "decision": "Do not change production until isolated evidence; no ACL bypass, no persistent initialization cache, no arbitrary migration removal."
+        },
+        "first_run": {
+          "commit": "3436abea56a6e791c6147e3b6242ff3439f41008",
+          "run": 46491608520,
+          "job": 142105527962,
+          "result": "FAIL",
+          "error": "E0505: working_source PRAGMA table_info Statement still borrows conn when test-only initializer returns owned connection.",
+          "fix": "Explicitly drop consumed Statement after collecting columns in disposable benchmark source, before migrating/returning handle. No production code edits or weakened assertions.",
+          "samples": 0
         }
       }
     }

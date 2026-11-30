@@ -50,6 +50,18 @@ function Prepare-IsolatedVariants($checkout) {
     fn initialize_open(directory:PathBuf) -> Result<(Self,Connection),String>{
 '@ 'preview initializer'
     $p = Replace-Exact $p @'
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        if !columns.iter().any(|name| name == "order_type") {
+'@ @'
+        let columns = stmt.query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
+        if !columns.iter().any(|name| name == "order_type") {
+'@ 'release schema statement before moving connection'
+    $p = Replace-Exact $p @'
         crate::private_storage::protect_sqlite_files(&store.path)?;
         Ok(store)
     }
