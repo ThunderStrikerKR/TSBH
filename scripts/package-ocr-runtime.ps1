@@ -49,6 +49,9 @@ try {
     & $python (Join-Path $PSScriptRoot "prepare-ocr-bundle.py") (Join-Path $stage "models")
     if ($LASTEXITCODE -ne 0) { throw "Portable PaddleOCR model download/verification failed." }
 
+    . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    Get-BandoOcrFingerprint $repoRoot | Set-Content -LiteralPath (Join-Path $stage "bando-runtime-id.txt") -Encoding Ascii
     $targetParent = Split-Path -Parent $target
     New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
     Move-Item -LiteralPath $stage -Destination $target
