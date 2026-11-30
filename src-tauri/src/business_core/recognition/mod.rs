@@ -1743,13 +1743,18 @@ fn recipient_name_candidates(events:&[Evidence])->Vec<usize>{
 // Use the existing repeat and paragraph relationships and the same
 // incompatible-destination constraint used by the composition evaluator.
 fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
-    provisional:&HashSet<usize>,rows:&[SelectedRecord<'_,'_>],
+    provisional:&HashSet<usize>,rows:&[SelectedRecord<'_,'_>],hits:&[ProductHit],
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
     cycles:Option<&features::DeliveryCycles>,
     trace:&mut Option<Vec<Value>>)->Vec<usize>{
-    let addresses=events.iter().enumerate().filter_map(|(i,e)|
-        (e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
+    // All established delivery fields can describe an independent
+    // block. Compare their local order relations before choosing a
+    // representative; a missing name or missing address is not a vote.
+    let mut fields=events.iter().enumerate().filter_map(|(i,e)|
+        (matches!(e.kind,"address"|"phone"|"mobile")&&
+            e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
         .collect::<Vec<_>>();
+    fields.sort_by_key(|&i|events[i].start);
     let cycle_of=|i:usize|cycles.and_then(|c|c.cycle_of(i));
     let same_block=|a:usize,b:usize|{
         if let (Some(a),Some(b))=(cycle_of(a),cycle_of(b)){return a==b;}
@@ -1759,56 +1764,51 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
     };
     let confirmed_names=names.iter().copied().filter(|a|!provisional.contains(a))
         .collect::<Vec<_>>();
-    let mut anchors=names;
-    // Identify positive structural separation, not a required set of
-    // missing/present fields. A distinct destination already supported
-    // in a different named block is evidence against one-record fusion.
-    let named_addresses=addresses.iter().copied().filter(|&a|
+    let mut sources=names.clone();
+    sources.extend(fields.iter().copied());
+    // Existing item evidence is independent of the field chosen as
+    // a block representative. Common-order items do not distinguish
+    // individual destinations. No second parse or item match is used.
+    let product_supported=sources.iter().copied().filter(|&a|
+        hits.iter().any(|hit|!hit.common&&same_block(a,hit.evidence)))
+        .collect::<HashSet<_>>();
+    let named_addresses=fields.iter().copied().filter(|&a|events[a].kind=="address"&&
         confirmed_names.iter().any(|&n|same_block(a,n))).collect::<Vec<_>>();
-    for &a in &addresses{
-        let named_block=confirmed_names.iter().any(|&n|same_block(a,n))||
+    let mut alternatives=Vec::new();
+    for &a in &fields{
+        let same_named_block=names.iter().any(|&n|same_block(a,n))||
             explicit_recipient_anchor(&confirmed_names,events,a,rows).is_some();
-        let distinct_named_destination=named_addresses.iter().any(|&b|
+        let distinct_destination=named_addresses.iter().any(|&b|
             !same_block(a,b)&&incompatible_destinations(&events[a],&events[b]));
-        let separate_repeat=confirmed_names.iter().any(|&n|
-            match (cycle_of(a),cycle_of(n)){
-                (Some(a),Some(n))=>a!=n,
-                _=>shared.and_then(|f|f.repeat_relation(events[a].start,events[n].start))
-                    .is_some_and(|(_,a,n)|a!=n)
-            });
-        // Identical destinations in distinct source blocks can be separate
-        // deliveries. Only shared block identity collapses representatives.
-        let existing_address_block=anchors.iter().any(|&b|events[b].kind=="address"&&
-            same_block(a,b));
-        let independent_destination=!named_block&&!existing_address_block&&
-            (confirmed_names.is_empty()||distinct_named_destination||separate_repeat);
-        if let Some(log)=trace.as_mut(){
-            log.push(json!({"kind":"recipientCompositionAlternative",
-                "anchorKind":"address","startByte":events[a].start,"endByte":events[a].end,
-                "namedBlock":named_block,"distinctDestination":distinct_named_destination,
-                "separateRepeat":separate_repeat,"existingAddressBlock":existing_address_block,
-                "entersOwnershipCompetition":independent_destination}));
-        }
-        if independent_destination{anchors.push(a);}
+        let separate_repeat=cycle_of(a).is_some()||confirmed_names.iter().any(|&n|
+            shared.and_then(|f|f.repeat_relation(events[a].start,events[n].start))
+                .is_some_and(|(_,a,n)|a!=n));
+        let separate_item_blocks=product_supported.contains(&a)&&
+            sources.iter().any(|&b|product_supported.contains(&b)&&!same_block(a,b));
+        // Preserve the existing single partial-address route, while
+        // permitting contact-only blocks on positive structural evidence.
+        let independent=!same_named_block&&(distinct_destination||separate_repeat||
+            separate_item_blocks||confirmed_names.is_empty()&&events[a].kind=="address");
+        alternatives.push((a,independent,distinct_destination,separate_repeat,separate_item_blocks));
     }
-    // A repeated delivery cycle may have a contact but neither an
-    // established name nor address. Use the same cycle evidence, not
-    // the existence of a phone number alone, to offer its representative.
-    // Multiple contacts within one observed cycle remain fields of that
-    // candidate; their original spans are not discarded.
-    let mut contacts=events.iter().enumerate().filter_map(|(i,e)|
-        matches!(e.kind,"phone"|"mobile").then_some(i)).collect::<Vec<_>>();
-    contacts.sort_by_key(|&i|events[i].start);
-    for a in contacts{
-        let Some(cycle)=cycle_of(a)else{continue;};
-        if anchors.iter().any(|&b|cycle_of(b)==Some(cycle))||
-            explicit_recipient_anchor(&confirmed_names,events,a,rows).is_some(){continue;}
-        anchors.push(a);
+    // Representative selection is only a coordinate for the existing
+    // ownership graph. All source fields remain competitors for their
+    // actual ownership and value. Prefer an address already present in
+    // the same block (the existing destination conflict relation uses it),
+    // not an address as an eligibility requirement for the block itself.
+    let mut anchors=names;
+    alternatives.sort_by_key(|&(a,..)|(events[a].kind!="address",events[a].start));
+    for (a,independent,distinct_destination,separate_repeat,separate_item_blocks) in alternatives{
+        let represented=anchors.iter().any(|&b|same_block(a,b));
+        let enter=independent&&!represented;
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":"recipientCompositionAlternative",
                 "anchorKind":events[a].kind,"startByte":events[a].start,"endByte":events[a].end,
-                "repeatCycle":cycle,"entersOwnershipCompetition":true}));
+                "distinctDestination":distinct_destination,"separateRepeat":separate_repeat,
+                "separateItemBlocks":separate_item_blocks,"existingBlock":represented,
+                "entersOwnershipCompetition":enter}));
         }
+        if enter{anchors.push(a);}
     }
     anchors.sort_by_key(|&a|events[a].start);
     anchors
@@ -3053,7 +3053,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         .collect::<HashSet<_>>();
     let cycles=shared_features.as_ref().and_then(|f|f.delivery_cycles(&events,&pattern_excluded));
     let mut anchors=recipient_composition_anchors(&events,recipient_name_candidates(&events),
-        &provisional,&rows,shared_features.as_ref(),cycles.as_ref(),&mut trace);
+        &provisional,&rows,&product_hits,shared_features.as_ref(),cycles.as_ref(),&mut trace);
     // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
         let mut empty=json!({"recipients":[],"candidates":[],"unassigned":[]});
@@ -4689,6 +4689,25 @@ mod tests {
                 assert_eq!(rows[1]["address"],"");
             }
         }
+    }
+    #[test]
+    fn nonrepeating_delivery_blocks_share_item_and_note_relationships(){
+        let raw=concat!(
+            "수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n709 2개\n",
+            "메모: 문 앞 배송\n\n",
+            "010-2345-6789\nGT-1 3개\n메모: 경비실 배송");
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["items"][0]["productId"],"p709");
+        assert_eq!(rows[0]["items"][0]["quantity"],2);
+        assert_eq!(rows[0]["note"],"문 앞 배송");
+        assert_eq!(rows[1]["name"],"");
+        assert_eq!(rows[1]["mobile"],"010-2345-6789");
+        assert_eq!(rows[1]["items"][0]["productId"],"pgt");
+        assert_eq!(rows[1]["items"][0]["quantity"],3);
+        assert_eq!(rows[1]["note"],"경비실 배송");
     }
     #[test]
     fn names_only_are_source_candidates_not_automatic_shipments(){
