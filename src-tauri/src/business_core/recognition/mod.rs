@@ -1783,13 +1783,9 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
             e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
         .collect::<Vec<_>>();
     fields.sort_by_key(|&i|events[i].start);
-    let cycle_of=|i:usize|cycles.and_then(|c|c.cycle_of(i));
-    let same_block=|a:usize,b:usize|{
-        if let (Some(a),Some(b))=(cycle_of(a),cycle_of(b)){return a==b;}
-        let (a,b)=(&events[a],&events[b]);
-        shared.and_then(|f|f.repeat_relation(a.start,b.start))
-            .map_or(a.paragraph==b.paragraph,|(_,a,b)|a==b)
-    };
+    let cycle_ids=(0..events.len()).map(|i|cycles.and_then(|c|c.cycle_of(i))).collect::<Vec<_>>();
+    let cycle_of=|i:usize|cycle_ids[i];
+    let same_block=|a:usize,b:usize|same_delivery_block(&cycle_ids,events,a,b,shared);
     let confirmed_names=names.iter().copied().filter(|a|!provisional.contains(a))
         .collect::<Vec<_>>();
     let mut sources=names.clone();
@@ -1931,12 +1927,37 @@ struct DeliveryOwnerIndex{
 // alternatives and delivery ownership; no second field parser.
 // A resolved cycle and the lexical cycle are alternative views of
 // one observed relation. Never add both repeat contributions.
+// Keep the distinction between an unknown repeat relation and an
+// observed different cycle. Paragraph proximity cannot erase a known
+// separate record. The original and narrowed views are alternatives.
+fn delivery_repeat_relation(cycles:&[Option<usize>],events:&[Evidence],a:usize,b:usize,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,usize,usize)>{
+    match (cycles.get(a).copied().flatten(),cycles.get(b).copied().flatten()){
+        (Some(a),Some(b))=>Some((usize::MAX,a,b)),
+        _=>shared.and_then(|f|f.repeat_relation(events[a].start,events[b].start))
+    }
+}
 fn delivery_cycle_identity(cycles:&[Option<usize>],events:&[Evidence],a:usize,b:usize,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,usize)>{
-    match (cycles.get(a).copied().flatten(),cycles.get(b).copied().flatten()){
-        (Some(a),Some(b))=>(a==b).then_some((usize::MAX,a)),
-        _=>shared.and_then(|f|f.shared_cycle_identity(events[a].start,events[b].start))
-    }
+    delivery_repeat_relation(cycles,events,a,b,shared)
+        .and_then(|(id,a,b)|(a==b).then_some((id,a)))
+}
+fn same_delivery_block(cycles:&[Option<usize>],events:&[Evidence],a:usize,b:usize,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
+    delivery_repeat_relation(cycles,events,a,b,shared)
+        .map_or(events[a].paragraph==events[b].paragraph,|(_,a,b)|a==b)
+}
+fn local_delivery_owner(anchors:&[usize],events:&[Evidence],source:usize,
+    cycles:&[Option<usize>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<usize>{
+    // A uniquely observed cycle is independent structural evidence.
+    // If several cycle candidates compete, do not erase that ambiguity
+    // by selecting the only anchor within the paragraph.
+    let repeated=anchors.iter().enumerate().filter_map(|(i,&a)|
+        delivery_cycle_identity(cycles,events,source,a,shared).is_some().then_some(i))
+        .collect::<Vec<_>>();
+    if !repeated.is_empty(){return unique_candidate(repeated.into_iter());}
+    unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
+        same_delivery_block(cycles,events,source,a,shared).then_some(i)))
 }
 fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
     rows:&[SelectedRecord<'_,'_>])->Option<usize>{
@@ -2304,7 +2325,7 @@ fn recipient_owner_index(
 // prerequisites. Conflicting delivery links still prevent local override.
 fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     rows:&[SelectedRecord<'_,'_>],owners:&[Option<usize>],conflict:&[bool],
-    cycles:&[Option<usize>])->Option<(usize,&'static str)>{
+    cycles:&[Option<usize>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,&'static str)>{
     if hit.common||anchors.len()<2{return None;}
     let product=&events[hit.evidence];
     let explicit=unique_candidate(rows.iter().filter_map(|selection|{
@@ -2321,18 +2342,11 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     // ProductHit.quantities are collected in the same source record as
     // its product. Do not recheck their paragraph or calculate distances
     // to answer a paragraph-membership question.
-    let product_cycle=cycles.get(hit.evidence).copied().flatten();
-    let local_cycle=product_cycle.and_then(|cycle|unique_candidate(anchors.iter().enumerate()
-        .filter_map(|(idx,&i)|(cycles.get(i).copied().flatten()==Some(cycle)).then_some(idx))));
-    let idx=local_cycle.or_else(||unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&i)|
-        (product.paragraph==events[i].paragraph).then_some(idx))))?;
+    let idx=local_delivery_owner(anchors,events,hit.evidence,cycles,shared)?;
     let mut address=false;
     let mut contact=false;
     for (i,e) in events.iter().enumerate().filter(|(_,e)|matches!(e.kind,"address"|"phone"|"mobile")){
-        let field_cycle=cycles.get(i).copied().flatten();
-        let local=if local_cycle.is_some()&&field_cycle.is_some(){field_cycle==product_cycle}
-            else{product.paragraph==e.paragraph};
-        if !local{continue;}
+        if !same_delivery_block(cycles,events,hit.evidence,i,shared){continue;}
         if owners[i]!=Some(idx)||e.kind=="address"&&conflict[idx]{return None;}
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"{address=true;}
         if matches!(e.kind,"phone"|"mobile"){contact=true;}
@@ -2545,7 +2559,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
     }
     // Evaluate item relationships on the same unprojected candidate graph.
     let local_owners=product_hits.iter().map(|hit|local_product_owner(anchors,events,hit,
-        rows,&owners,&conflict,&delivery_index.cycles)).collect::<Vec<_>>();
+        rows,&owners,&conflict,&delivery_index.cycles,shared_features)).collect::<Vec<_>>();
     // Linked quantities are not separate pattern slots. Common products
     // are not individual recipient records. The remaining resolved roles
     // restrict the shared feature view without re-reading raw text.
@@ -2560,8 +2574,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
         f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
     let detached_assessments=events.iter().enumerate().map(|(i,e)|{
         if e.kind!="quantity"||product_lines.contains(&e.line){return OwnerAssessment::default();}
-        let local=unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
-            (events[a].paragraph==e.paragraph).then_some(i)))
+        let local=local_delivery_owner(anchors,events,i,&delivery_index.cycles,shared_features)
             .map(|i|(i,"unambiguous_named_product_block"));
         assess_product_owner(anchors,events,e.start,quantity_leading,local,
             "observed_quantity_direction",i,&delivery_index,geometry,shared_features,&mut None,profile)
@@ -3540,11 +3553,12 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             let eligible=|owner:usize|candidate_to_recipient[owner].is_some()&&
                 supported_composition[owner];
             let local=linked.iter().enumerate().filter_map(|(owner,edges)|
-                (eligible(owner)&&edges.iter().any(|&j|events[j].paragraph==e.paragraph||
-                    delivery_cycle_identity(&delivery_index.cycles,&events,i,j,shared_features.as_ref()).is_some()))
+                (eligible(owner)&&edges.iter().any(|&j|
+                    same_delivery_block(&delivery_index.cycles,&events,i,j,shared_features.as_ref())))
                     .then_some(owner)).collect::<Vec<_>>();
             let local_anchors=anchors.iter().enumerate().filter_map(|(owner,&a)|
-                (events[a].paragraph==e.paragraph).then_some(owner)).collect::<Vec<_>>();
+                same_delivery_block(&delivery_index.cycles,&events,i,a,shared_features.as_ref())
+                    .then_some(owner)).collect::<Vec<_>>();
             let owner=match local.as_slice(){
                 [owner] if local_anchors.is_empty()||local_anchors.contains(owner)=>Some(*owner),
                 [] if local_anchors.is_empty()=>unique_candidate((0..graph_size).filter(|&o|eligible(o))),
@@ -4812,6 +4826,23 @@ mod tests {
         assert!(validate_assignment_graph("1",&[event.clone()],&recipients).is_ok());
         event.end=2;
         assert!(validate_assignment_graph("1",&[event],&recipients).is_err());
+    }
+    #[test]
+    fn distinct_delivery_cycles_do_not_fall_back_to_paragraph(){
+        let raw="가\n나\n다";
+        let geometry=SourceGeometry::new(raw);
+        let events=raw.char_indices().filter(|(_,ch)|*ch!='\n').map(|(start,ch)|{
+            let p=features::position(&geometry,start);
+            Evidence{kind:"address",value:ch.to_string(),start,end:start+ch.len_utf8(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        }).collect::<Vec<_>>();
+        let cycles=vec![Some(0),Some(1),Some(1)];
+        assert!(!same_delivery_block(&cycles,&events,0,2,None));
+        assert!(same_delivery_block(&cycles,&events,1,2,None));
+        assert_eq!(local_delivery_owner(&[0,1],&events,2,&cycles,None),Some(1));
+        assert_eq!(local_delivery_owner(&[0],&events,2,&cycles,None),None);
+        assert_eq!(local_delivery_owner(&[0,1],&events,2,&[None;3],None),None);
+        assert_eq!(local_delivery_owner(&[0],&events,2,&[None;3],None),Some(0));
     }
     #[test]
     fn indexed_source_gap_matches_direct_line_scan(){
