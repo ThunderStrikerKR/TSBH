@@ -214,20 +214,22 @@ pub(crate) fn norm_color(source: &str) -> String {
 struct ColorHint{base:String,color:String,term:String,span:(usize,usize)}
 fn code_color_hints(text:&str,ps:&[&Value],cache:&mut TermMatches)->Vec<ColorHint>{
     let mut found=Vec::new();
-    let number_suffix=Regex::new(concat!(
+    static NUMBER_SUFFIX:OnceLock<Regex>=OnceLock::new();
+    let number_suffix=NUMBER_SUFFIX.get_or_init(||Regex::new(concat!(
         r"(?i)(?:BD\s*)?(\d{3}(?:-\d+)?)\s*",
         r"(?:\(\s*(BK|BR|B|C|W|G|검정|블랙|크롬|화이트|그레이|브라운)\s*\)",
         r"|(BK|BR|B|C|W|G))"
-    )).expect("model color suffix");
+    )).expect("model color suffix"));
     for c in number_suffix.captures_iter(text) {
         let Some(m)=c.get(0)else{continue;};
         if !color_suffix_boundary(text,m.start(),m.end()) {continue;}
         let Some(color)=c.get(2).or_else(||c.get(3))else{continue;};
         found.push(ColorHint{base:c[1].to_owned(),color:norm_color(color.as_str()),term:m.as_str().to_owned(),span:(m.start(),m.end())});
     }
-    let number_prefix=Regex::new(
+    static NUMBER_PREFIX:OnceLock<Regex>=OnceLock::new();
+    let number_prefix=NUMBER_PREFIX.get_or_init(||Regex::new(
         r"(?i)(BK|BR|B|C|W|G)\s+(?:BD\s*)?(\d{3}(?:-\d+)?)"
-    ).expect("model color prefix");
+    ).expect("model color prefix"));
     for c in number_prefix.captures_iter(text) {
         let Some(m)=c.get(0)else{continue;};
         if is_boundary(text,m.start(),m.end()) {
@@ -237,8 +239,9 @@ fn code_color_hints(text:&str,ps:&[&Value],cache:&mut TermMatches)->Vec<ColorHin
     // The same code+color syntax also applies to alphabetic registered
     // models. The source implementation uses registered model names,
     // not unregistered fragments, as the only accepted bases.
-    let color_code=Regex::new(r"(?i)\s*(?:\(\s*(BK|BR|B|C|W|G)\s*\)|(BK|BR|B|C|W|G))")
-        .expect("registered color suffix");
+    static COLOR_CODE:OnceLock<Regex>=OnceLock::new();
+    let color_code=COLOR_CODE.get_or_init(||Regex::new(r"(?i)\s*(?:\(\s*(BK|BR|B|C|W|G)\s*\)|(BK|BR|B|C|W|G))")
+        .expect("registered color suffix"));
     for p in ps {
         for model in model_names(p) {
             for &(begin,end) in all_terms(text,&model,true,cache){
@@ -344,8 +347,10 @@ fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->Has
     // "A 타입" can overlap the real "타입B" while starting *inside* the
     // registered model code. A single alternation would consume that span
     // before the boundary rejection and hide the valid second candidate.
-    for expression in [r"(?i)([ab])\s*타입",r"(?i)타입\s*[:：]?\s*([ab])"] {
-        let type_re=Regex::new(expression).expect("type expression");
+    static TYPE_EXPRESSIONS:OnceLock<[Regex;2]>=OnceLock::new();
+    for type_re in TYPE_EXPRESSIONS.get_or_init(||
+        [r"(?i)([ab])\s*타입",r"(?i)타입\s*[:：]?\s*([ab])"]
+            .map(|expression|Regex::new(expression).expect("type expression"))) {
         for c in type_re.captures_iter(text) {
             let Some(span)=c.get(0) else {continue};
             // Complete option tokens can begin at a registered model's end,
@@ -512,7 +517,8 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
     } else if with_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("UNPERFORATED"));
     }
-    let numeric = Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex");
+    static NUMERIC:OnceLock<Regex>=OnceLock::new();
+    let numeric=NUMERIC.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex"));
     if let Some(m) = numeric.captures(text) {
         if let Some(whole) = m.get(0) {
             let base = m.get(1).map(|n| n.as_str()).unwrap_or("");
@@ -581,16 +587,18 @@ fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,ps:&[&'a Value],
 // model codes, registered names, or dealer aliases. More than one active
 // conductor SKU must remain an unresolved choice.
 fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a>>,bool) {
-    let phrase=Regex::new(
+    static PHRASE:OnceLock<Regex>=OnceLock::new();
+    let phrase=PHRASE.get_or_init(||Regex::new(
         r"지휘(?:자)?\s*용?\s*(?:악보\s*스탠드|보면대|악보대|뮤직\s*스탠드)"
-    ).expect("conductor role with score stand");
+    ).expect("conductor role with score stand"));
     let spans=phrase.find_iter(text).map(|m|(m.start(),m.end())).collect::<Vec<_>>();
     if spans.is_empty(){return (vec![],false);}
     // A separate model token is stronger evidence, even when it is not
     // registered in this catalog. Never silently reinterpret its model.
-    let competing_code=Regex::new(
+    static COMPETING_CODE:OnceLock<Regex>=OnceLock::new();
+    let competing_code=COMPETING_CODE.get_or_init(||Regex::new(
         r"(?i)(?:^|[\s(/])(?:BD\s*[- ]*)?(?:[A-Z]{1,7}[- ]?\d+|\d{3}(?:-\d+)?)(?:\b|\s|$)"
-    ).expect("independent model token");
+    ).expect("independent model token"));
     let allowed=!competing_code.is_match(text);
     let entries=ps.iter().copied()
         .filter(|p| str_field(p,"category").contains("보면대")
