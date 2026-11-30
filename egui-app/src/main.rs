@@ -11002,6 +11002,26 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recover-preview-records"){
+        let args:Vec<_>=std::env::args_os().skip(2).collect();
+        if args.len()!=1{
+            startup_failure("접수·학습 백업 파일 이름을 하나 지정하세요.","invalid recovery arguments");
+        }
+        match preview_store::PreviewStore::recover_learning_records(&args[0]){
+            Ok(counts)=>{
+                let message=format!("OCR 학습 {}건, 접수 정정 {}건을 복구했습니다. 기존 발주서와 이미지 기록은 변경하지 않았습니다.",counts["ocr"],counts["audit"]);
+                rfd::MessageDialog::new().set_title("접수·학습 기록 복구 완료").set_description(message).show();
+            },
+            Err(_)=>startup_failure("접수·학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let _preview_process_access=match preview_store::PreviewStore::process_access(){
+        Ok(lock)=>lock,
+        Err(_)=>startup_failure("접수·학습 DB 복구 작업 또는 저장 폴더 상태를 확인하세요.","preview admission rejected"),
+    };
     // Connect to an existing operating v2 DB before starting workers.
     // Debug builds do not auto-discover it. No DB is created here.
     match business_state::bind_existing_tauri_database() {

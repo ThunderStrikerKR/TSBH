@@ -305,6 +305,82 @@ fn verify_preview_identity(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
+#[cfg(any(windows,test))]
+fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File,String>{
+    let path=base.join("preview-access.lock");
+    match fs::symlink_metadata(&path){
+        Ok(_)=>crate::private_storage::protect_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("접수·학습 DB 접근 상태 확인 실패".into()),
+    }
+    let file=fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).open(&path).map_err(|_|"접수·학습 DB 접근 파일 열기 실패")?;
+    crate::private_storage::protect_file(&path)?;
+    let locked=if exclusive{file.try_lock()}else{file.try_lock_shared()};
+    locked.map_err(|_|"다른 반도허브 실행 또는 DB 복구 작업을 종료한 뒤 다시 시도하세요.")?;
+    Ok(file)
+}
+
+// Fixed immutable fields precede later enrichment fields.
+#[cfg(any(windows,test))]
+const OCR_RECORD_COLUMNS:&[&str]=&["id","order_id","original_text","corrected_text","changes_json","recorded_at","learning_used","model_suggestion","layout_trace_json","client_id","initial_analysis_json","corrected_analysis_json","analysis_comparison_json","analysis_status","analysis_error","analyzer_label","catalog_revision","analyzed_at"];
+#[cfg(any(windows,test))]
+const AUDIT_RECORD_COLUMNS:&[&str]=&["id","order_id","source_raw","initial_analysis_json","before_rows_json","after_rows_json","recorded_at","context_json"];
+
+#[cfg(any(windows,test))]
+fn recover_learning_records(current:&mut Connection,backup:&Connection)->Result<Value,String>{
+    let tx=current.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_|"접수·학습 기록 복구를 시작하지 못했습니다.")?;
+    PreviewStore::validate_backup(&tx)?;
+    let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECORD_COLUMNS,8,|_|Ok(true))?;
+    let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECORD_COLUMNS,7,|_|Ok(true))?;
+    tx.commit().map_err(|_|"접수·학습 기록 복구를 확정하지 못했습니다.")?;
+    Ok(json!({"ocr":ocr,"audit":audit}))
+}
+
+#[cfg(any(windows,test))]
+fn merge_missing_records(
+    current:&Connection,backup:&Connection,table:&str,columns:&[&str],stable:usize,
+    check:impl Fn(&[rusqlite::types::Value])->Result<bool,String>
+)->Result<usize,String>{
+    use rusqlite::{params_from_iter,types::Value as SqlValue};
+    let names=columns.join(",");
+    let key=columns[0];
+    let placeholders=vec!["?";columns.len()].join(",");
+    let select=format!("SELECT {names} FROM {table}");
+    let lookup=format!("{select} WHERE {key}=?1");
+    let insert=format!("INSERT INTO {table} ({names}) VALUES ({placeholders})");
+    let failure=||format!("{table} 기록 복구 실패");
+    let mut scan=backup.prepare(&select).map_err(|_|failure())?;
+    let mut rows=scan.query([]).map_err(|_|failure())?;
+    let mut existing=current.prepare(&lookup).map_err(|_|failure())?;
+    let mut write=current.prepare(&insert).map_err(|_|failure())?;
+    let read_row=|row:&rusqlite::Row<'_>|{
+        (0..columns.len()).map(|i|row.get::<_,SqlValue>(i)).collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let mut added=0;
+    while let Some(row)=rows.next().map_err(|_|failure())?{
+        let values=read_row(row).map_err(|_|failure())?;
+        if !matches!(&values[0],SqlValue::Text(id) if !id.trim().is_empty()) ||
+            !matches!(&values[1],SqlValue::Text(id) if !id.trim().is_empty()){
+            return Err(failure());
+        }
+        if !check(&values)?{continue}
+        let previous=existing.query_row([&values[0]],read_row).optional().map_err(|_|failure())?;
+        if let Some(previous)=previous{
+            if previous[..stable]!=values[..stable]{
+                return Err(format!("{table} 동일 기록의 내용이 충돌합니다. 변경하지 않았습니다."));
+            }
+            // Later analysis, client bindings and optional audit enrichment
+            // in the current database must not be rolled back.
+            continue;
+        }
+        write.execute(params_from_iter(values.iter())).map_err(|_|failure())?;
+        added+=1;
+    }
+    Ok(added)
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
         if crate::business_state::test_launch(){
@@ -312,6 +388,40 @@ impl PreviewStore {
         }
         let root=preview_data_root(std::env::var_os("LOCALAPPDATA"),std::env::var_os("HOME"))?;
         Ok(root.join("BANDO-HUB-egui-preview"))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn process_access()->Result<fs::File,String>{
+        let base=crate::private_storage::private_directory(&Self::directory()?)?;
+        preview_process_access(&base,false)
+    }
+
+    // Explicit offline maintenance. Only OCR and correction records are
+    // supported until image-return journal integration is complete.
+    #[cfg(windows)]
+    pub(crate) fn recover_learning_records(filename:&std::ffi::OsStr)->Result<Value,String>{
+        if cfg!(debug_assertions)&&!crate::business_state::test_launch(){
+            return Err("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.".into())
+        }
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let _exclusive=preview_process_access(&base,true)?;
+        let selected=bando_data_access::backup_service::list_backups(&base)?
+            .into_iter().map(PathBuf::from).find(|p|p.file_name()==Some(filename))
+            .ok_or("현재 접수·학습 백업 폴더의 파일 이름을 지정하세요.")?;
+        crate::private_storage::protect_sqlite_files(&selected)?;
+        let backup=Connection::open_with_flags(&selected,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"접수·학습 백업 조회 실패")?;
+        backup.execute_batch("PRAGMA query_only=ON; BEGIN;").map_err(|_|"백업 읽기 시작 실패")?;
+        Self::validate_backup(&backup)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        verify_preview_identity(&path)?;
+        let mut current=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+        current.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        recover_learning_records(&mut current,&backup)
     }
 
     pub fn initialize() -> Result<Self, String> {
@@ -1630,6 +1740,48 @@ mod preview_security_tests{
         assert!(!path.exists());
         assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery bytes");
         assert!(PreviewStore{path}.open_connection().is_err());
+    }
+    #[test]
+    fn learning_recovery_is_atomic_idempotent_and_preserves_current_source(){
+        let f=Fixture::new();
+        let live=PreviewStore::initialize_at(f.0.join("current")).unwrap();
+        let saved=PreviewStore::initialize_at(f.0.join("saved")).unwrap();
+        let mut current=live.open_connection().unwrap();
+        let backup=saved.open_connection().unwrap();
+        current.execute_batch("UPDATE working_source SET raw='current',revision=41;
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,client_id)
+            VALUES('shared','o','raw','corrected','[]','date','current-client');
+            INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at)
+            VALUES('shared-audit','o','current','{}','[]','[]','date');").unwrap();
+        backup.execute_batch("UPDATE working_source SET raw='old',revision=2;
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,client_id)
+            VALUES('shared','o','raw','corrected','[]','date','old-client'),('missing','o','raw','corrected','[]','date','old-client');
+            INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at)
+            VALUES('shared-audit','o','conflict','{}','[]','[]','date'),('missing-audit','o','raw','{}','[]','[]','date');
+            INSERT INTO folder_image_receipts(image_key,order_id) VALUES('returned-image','o');").unwrap();
+        assert!(recover_learning_records(&mut current,&backup).is_err());
+        assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        backup.execute("UPDATE reception_edit_audit SET source_raw='current' WHERE id='shared-audit'",[]).unwrap();
+        assert_eq!(recover_learning_records(&mut current,&backup).unwrap(),json!({"ocr":1,"audit":1}));
+        assert_eq!(recover_learning_records(&mut current,&backup).unwrap(),json!({"ocr":0,"audit":0}));
+        let source=PreviewStore::read_source(&current).unwrap();
+        assert_eq!((source.raw.as_str(),source.revision),("current",41));
+        assert_eq!(current.query_row("SELECT client_id FROM ocr_feedback WHERE id='shared'",[],|r|r.get::<_,String>(0)).unwrap(),"current-client");
+        assert_eq!(current.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn preview_recovery_lock_excludes_active_processes(){
+        let f=Fixture::new();
+        let base=crate::private_storage::private_directory(&f.0.join("preview")).unwrap();
+        let a=preview_process_access(&base,false).unwrap();
+        let b=preview_process_access(&base,false).unwrap();
+        assert!(preview_process_access(&base,true).is_err());
+        drop(a);drop(b);
+        let exclusive=preview_process_access(&base,true).unwrap();
+        assert!(preview_process_access(&base,false).is_err());
+        drop(exclusive);
+        assert!(preview_process_access(&base,false).is_ok());
     }
     #[test]
     fn automatic_backup_preserves_preview_records_and_never_recreates_missing_primary(){
