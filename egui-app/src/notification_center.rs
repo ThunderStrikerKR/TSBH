@@ -20,8 +20,7 @@ fn open_notification_db(write:bool)->Result<rusqlite::Connection,String>{
         if !crate::settings_store::data_service_available(){
             return Err("업무 데이터가 연결되지 않았습니다.".into());
         }
-        std::env::var_os("BANDO_EGUI_BUSINESS_DB").map(std::path::PathBuf::from)
-            .ok_or("업무 데이터가 연결되지 않았습니다.")?
+        crate::business_state::authorized_business_read_path()?
     };
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
     let conn=Connection::open_with_flags(path,flags).map_err(|e|e.to_string())?;

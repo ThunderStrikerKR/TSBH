@@ -109,6 +109,62 @@ fn reject_retired_workspace(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
+fn plain_entry(path:&std::path::Path,directory:bool)->Result<(),String>{
+    let meta=std::fs::symlink_metadata(path)
+        .map_err(|_|"업무 DB 또는 보관 경로를 확인할 수 없습니다.")?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0{
+            return Err("업무 DB 경로에 연결 또는 재분석 지점을 사용할 수 없습니다.".into());
+        }
+    }
+    if meta.file_type().is_symlink() ||
+        (directory && !meta.is_dir()) || (!directory && !meta.is_file()){
+        return Err("업무 DB 경로의 파일 형식이 올바르지 않습니다.".into());
+    }
+    Ok(())
+}
+// Preserve explicitly selected external databases as well as the standard
+// operating DB. Validate the actual file and SQLite sidecars before opening.
+// This is a path check, not a guarantee against concurrent external changes.
+fn checked_existing_db_path(path:&std::path::Path)->Result<PathBuf,String>{
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||std::path::Path::new("."));
+    plain_entry(parent,true)?;
+    plain_entry(path,false)?;
+    let canonical=path.canonicalize().map_err(|_|"업무 DB 경로 확인 실패")?;
+    let expected=parent.canonicalize().map_err(|_|"업무 DB 폴더 확인 실패")?
+        .join(path.file_name().ok_or("업무 DB 이름 오류")?);
+    if canonical!=expected{return Err("업무 DB 경로가 변경되었습니다.".into())}
+    plain_entry(&canonical,false)?;
+    for suffix in ["-wal","-shm","-journal"]{
+        let mut name=canonical.as_os_str().to_os_string();name.push(suffix);
+        let side=PathBuf::from(name);
+        match std::fs::symlink_metadata(&side){
+            Ok(_)=>plain_entry(&side,false)?,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err("운영 DB 보조 파일 경로 확인 실패".into()),
+        }
+    }
+    Ok(canonical)
+}
+
+pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
+    if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local"){
+        return Err("로컬 업무 DB 조회는 로컬 연결에서만 허용됩니다.".into());
+    }
+    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
+        return Err("거래처 JSON 인덱스와 업무 DB를 함께 연결할 수 없습니다.".into());
+    }
+    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").filter(|v|!v.is_empty()).map(PathBuf::from)
+        .ok_or("운영 DB가 연결되지 않았습니다.")?;
+    let actual=checked_existing_db_path(&path)?;
+    if test_launch(){
+        if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into())}
+    }else{reject_retired_workspace(&path)?;}
+    Ok(actual)
+}
+
 /// Existing DB read-only auto-binding happens once at the app entrypoint,
 /// before any workers start. Explicit configured DB/index or HTTP gateway wins.
 /// Debug builds cannot silently bind the production database.
@@ -169,6 +225,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
         Some(path)=>path.clone(),
         None=>standard.clone().ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")?,
     };
+    let path=checked_existing_db_path(&path)?;
     validate_existing_operating_db(&path)?;
     let standard_binding=standard.as_ref().is_some_and(|standard|same_existing_path(standard,&path));
     if standard_binding{
@@ -197,6 +254,7 @@ fn validate_existing_operating_db(path:&std::path::Path)->Result<(),String>{
     if !path.is_file(){
         return Err("기존 운영 DB가 없습니다. 백업 및 기존 데이터 위치를 확인해 주세요. 새 업무 DB를 생성하지 않았습니다.".into());
     }
+    let path=checked_existing_db_path(path)?;
     // A malformed existing file is NOT a reason to silently load a preview
     // seed. Fail here without touching it; Tauri owns all migrations.
     let connection=Connection::open_with_flags(
@@ -333,29 +391,10 @@ mod production_launch_defaults_tests{
 /// Debug application builds are read-only; compiled test harnesses retain
 /// explicitly supplied isolated fixtures. No retired developer workspace.
 pub fn authorized_business_write_path() -> Result<PathBuf,String> {
-    if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into())
-        .trim().eq_ignore_ascii_case("local"){
-        return Err("로컬 업무 DB 저장은 로컬 연결에서만 허용됩니다.".into());
-    }
-    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-        .filter(|v|!v.is_empty()).map(PathBuf::from)
-        .ok_or("운영 DB가 연결되지 않았습니다.")?;
-    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
-        return Err("거래처 JSON 인덱스를 운영 DB 저장과 함께 사용할 수 없습니다.".into());
-    }
-    if !path.is_file(){
-        return Err("지정한 업무 DB 파일이 없습니다. 새 DB를 만들지 않았습니다.".into());
-    }
-    if test_launch(){
-        let actual=path.canonicalize().map_err(|e|e.to_string())?;
-        if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB에만 저장할 수 있습니다.".into());}
-        return Ok(actual);
-    }
-    reject_retired_workspace(&path)?;
-    if cfg!(debug_assertions) && !cfg!(test){
+    if !test_launch() && cfg!(debug_assertions) && !cfg!(test){
         return Err("디버그 빌드에서는 운영 DB에 저장할 수 없습니다. Release 실행파일을 사용하세요.".into());
     }
-    Ok(path)
+    authorized_business_read_path()
 }
 
 /// Explicit startup maintenance, separate from read-only DB binding.
@@ -423,19 +462,7 @@ pub fn load_recommendation_state(client:&str)
 enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
 fn open_read_projection()->Result<Connection,String>{
-    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-        .filter(|p|!p.is_empty())
-        .map(PathBuf::from)
-        .ok_or("기존 운영 DB를 찾지 못했습니다. 원본 DB를 새로 생성하거나 초기화하지 않았습니다.")?;
-    if test_launch(){
-        if path.canonicalize().map_err(|e|e.to_string())?!=test_path()?{
-            return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into());
-        }
-    }else{reject_retired_workspace(&path)?;}
-    if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()) {
-        return Err("JSON 거래처 인덱스는 주문 가격 변경의 근거가 될 수 없습니다. 운영 DB 읽기 전용 연결을 사용하세요.".into());
-    }
-    if !path.is_file() {return Err("연결한 운영 DB 파일을 찾지 못했습니다.".into());}
+    let path=authorized_business_read_path()?;
     let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_|"운영 DB를 읽기 전용으로 열지 못했습니다.".to_owned())?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
@@ -497,6 +524,28 @@ fn finish_read_projection(conn:&Connection,state:&Value)->Result<(),String>{
 #[cfg(test)]
 mod auto_database_location_tests {
     use super::*;
+    #[test]
+    fn existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files(){
+        let root=std::env::temp_dir().join(format!("bando-db-path-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("explicit.sqlite");
+        let missing=root.join("missing.sqlite");
+        assert!(checked_existing_db_path(&missing).is_err());
+        assert!(!missing.exists());
+        std::fs::write(&path,b"synthetic").unwrap();
+        assert_eq!(checked_existing_db_path(&path).unwrap(),path.canonicalize().unwrap());
+        let side=root.join("explicit.sqlite-wal");
+        std::fs::create_dir(&side).unwrap();
+        assert!(checked_existing_db_path(&path).is_err());
+        std::fs::remove_dir(&side).unwrap();
+        #[cfg(unix)]{
+            std::os::unix::fs::symlink(&path,&side).unwrap();
+            assert!(checked_existing_db_path(&path).is_err());
+            std::fs::remove_file(&side).unwrap();
+        }
+        assert_eq!(std::fs::read(&path).unwrap(),b"synthetic");
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn resolves_only_the_existing_operating_database(){
         let root=std::path::Path::new("roaming-root");

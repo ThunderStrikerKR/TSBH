@@ -20,7 +20,7 @@ pub fn attach(mut catalog: Value) -> Result<Value, String> {
         (Some(_), Some(_)) =>
             return Err("거래처 인덱스와 읽기 전용 운영 DB 경로를 동시에 지정할 수 없습니다.".into()),
         (Some(file), None) => load_index(&PathBuf::from(file))?,
-        (None, Some(file)) => load_business_db(&PathBuf::from(file))?,
+        (None, Some(_)) => load_business_db(&crate::business_state::authorized_business_read_path()?)?,
         (None, None) => (json!([]), json!({"kakaoTitleMappings": {}})),
     };
     catalog["clients"] = clients;

@@ -279,10 +279,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let path=if write{
         business_state::authorized_business_write_path()?
     }else{
-        std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-            .filter(|path|!path.is_empty())
-            .map(PathBuf::from)
-            .ok_or("운영 DB 파일 경로가 설정되지 않았습니다.")?
+        business_state::authorized_business_read_path()?
     };
     if !path.is_file(){return Err("운영 DB 파일이 없습니다.".into());}
     let base=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;

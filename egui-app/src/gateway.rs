@@ -343,8 +343,8 @@ impl BandoGateway for LocalGateway {
         if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
         }
-        let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").ok_or("업무 DB 연결 없음")?;
-        let mut conn=rusqlite::Connection::open_with_flags(std::path::PathBuf::from(path),
+        let path=crate::business_state::authorized_business_read_path()?;
+        let mut conn=rusqlite::Connection::open_with_flags(path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
