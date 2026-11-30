@@ -700,9 +700,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     // Existing dealer-specific scope has precedence over common aliases.
     // Within the applicable scope retain every independently registered
     // identity and occurrence. Array order is not an identity decision.
-    let client_scope=aliases.iter().any(|a|a.alias.get("clientId").and_then(Value::as_str).is_some());
+    // Dealer scope overrides a common alias for the same written
+    // alias occurrence only. An independent common alias elsewhere
+    // is not removed by an unrelated dealer-specific occurrence.
+    let dealer_spans=aliases.iter().filter(|a|
+        a.alias.get("clientId").and_then(Value::as_str).is_some())
+        .flat_map(|a|a.spans.iter().copied()).collect::<HashSet<_>>();
     let scoped_aliases=aliases.iter().filter(|a|
-        a.alias.get("clientId").and_then(Value::as_str).is_some()==client_scope
+        a.alias.get("clientId").and_then(Value::as_str).is_some()||
+            a.spans.iter().any(|span|!dealer_spans.contains(span))
     ).collect::<Vec<_>>();
     let scoped_ids=scoped_aliases.iter().map(|a|str_field(a.product,"id"))
         .collect::<HashSet<_>>();
@@ -745,7 +751,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         .map(|alias|format!("{} 상품에 다른 상품의 모델명({})이 별칭으로 등록되어 있습니다.",
             lead(alias.product),str_field(alias.alias,"text")))
         .collect::<std::collections::BTreeSet<_>>();
-    let alias_conflict = (!exact.is_empty() && aliases.iter()
+    let alias_conflict = (!exact.is_empty() && scoped_aliases.iter()
             .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))&&
                 !registration_error(a)))
         || (exact.is_empty() && scoped_ids.len()>1);
@@ -758,7 +764,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let broad = category(text).is_some() && code_entries.is_empty() && aliases.is_empty();
     let mut available = if alias_conflict {
         let mut seen = HashSet::new();
-        exact.iter().map(|e| e.p).chain(aliases.iter().map(|a|a.product))
+        exact.iter().map(|e| e.p).chain(scoped_aliases.iter().filter(|a|!registration_error(a)).map(|a|a.product))
             .filter(|p| seen.insert(str_field(p,"id")))
             .map(|p| Entry {
                 p, priority: 0, span: lead_spans.get(str_field(p,"id")).copied().unwrap_or((0,text.len()))
@@ -1025,6 +1031,20 @@ mod option_boundary_tests {
             .map(|e|e.span).collect::<HashSet<_>>(),literal);
         let repeated=collect("GT-1 / GT-1",&state,"");
         assert_eq!(evaluate("GT-1 / GT-1",&repeated).product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn dealer_alias_scope_does_not_erase_independent_common_occurrence(){
+        let state=json!({"products":[
+            {"id":"a","name":"GT-1","variants":[]},
+            {"id":"b","name":"GT-2","variants":[]}
+        ],"aliases":[{"id":"local","text":"가상별칭","productId":"a","clientId":"dealer"},
+            {"id":"common","text":"가상별칭","productId":"b"},
+            {"id":"independent","text":"다른별칭","productId":"b"}]});
+        assert_eq!(decide("가상별칭",&state,"dealer").product_id.as_deref(),Some("a"));
+        let decision=decide("가상별칭 다른별칭",&state,"dealer");
+        assert_eq!(decision.kind,"CONFLICT");
+        assert!(decision.product_id.is_none());
+        assert_eq!(decision.candidates.len(),2);
     }
     #[test]
     fn independent_alias_warning_survives_another_alias_conflict(){
