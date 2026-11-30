@@ -316,7 +316,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
         "restore"=>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
-            bando_data_access::backup_service::restore_backup(&mut conn,base,file)?;
+            bando_data_access::backup_service::restore_backup_preserving_image_jobs(&mut conn,base,file)?;
             // Release exclusive admission before waking the aggregate worker.
             drop(conn);
             crate::excel_aggregate::notify(true);

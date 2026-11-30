@@ -293,6 +293,12 @@ fn activate_stage(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result
     let id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
     let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
     if !crate::preview_store::PreviewStore::owns_folder_image(key,id)?{return Ok(false)}
+    // A receipt key may outlive an operating order removed by DB restore.
+    // Only current drafts or current authoritative history permit staging.
+    if !confirmed_order_exists(conn,id)? &&
+        !crate::preview_store::PreviewStore::initialize()?.load_source()?.drafts.iter().any(|row|row.id==id){
+        return Ok(false)
+    }
     if job["awaitingReceipt"]==true{
         job["awaitingReceipt"]=json!(false);
         job["archivePending"]=json!(true);
@@ -475,10 +481,17 @@ fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(
     use serde_json::json;
     let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?.to_owned();
     let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?.to_owned();
-    if crate::preview_store::PreviewStore::initialize()?.load_source()?.drafts.iter().any(|row|row.id==order_id){
+    let preview=crate::preview_store::PreviewStore::initialize()?;
+    if preview.load_source()?.drafts.iter().any(|row|row.id==order_id){
         return Err("발주서가 아직 접수 목록에 있습니다.".into())
     }
     if confirmed_order_exists(conn,&order_id)?{return Err("이미 확정된 발주서의 이미지는 반환하지 않습니다.".into())}
+    // A restored pending return may refer to a file already returned and
+    // accepted by a different order. Never move that file again.
+    if preview.folder_image_returned(&key,&order_id)?{return Ok(())}
+    if !crate::preview_store::PreviewStore::owns_folder_image(&key,&order_id)?{
+        return Err("현재 이미지 접수 소유권을 확인하지 못했습니다. 기존 파일을 유지했습니다.".into())
+    }
     let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
     if !inbox.is_absolute(){return Err("수신 폴더 확인 실패".into())}
     let inbox=inbox.canonicalize().map_err(|_|"수신 폴더 확인 실패")?;

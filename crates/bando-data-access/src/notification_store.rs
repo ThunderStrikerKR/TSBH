@@ -61,6 +61,29 @@ pub fn find_image_archive_job(conn:&Connection,id:&str)->Result<Option<Value>,St
         AND json_extract(payload,'$.source')='발주 이미지'",[id],|r|r.get(0)).optional().map_err(err)?;
     raw.map(|value|serde_json::from_str(&value).map_err(err)).transpose()
 }
+// File movement is an external side effect, not an order revision.
+// Carry current journal rows forward after the selected snapshot is copied.
+pub(crate) fn preserve_image_archive_jobs(restored:&mut Connection,previous:&Connection)->Result<(),String>{
+    let exists:bool=previous.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",
+        [],|r|r.get(0)).map_err(err)?;
+    if !exists{return Ok(())}
+    let mut stmt=previous.prepare("SELECT id,at,read,payload FROM hub_notifications
+        WHERE json_extract(payload,'$.source')='발주 이미지'").map_err(err)?;
+    let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
+        r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).map_err(err)?;
+    let tx=restored.transaction().map_err(err)?;
+    initialize(&tx)?;
+    for row in rows{
+        let (id,at,read,payload)=row.map_err(err)?;
+        let changed=tx.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,?2,?3,?4)
+            ON CONFLICT(id) DO UPDATE SET at=excluded.at,read=excluded.read,payload=excluded.payload
+            WHERE json_extract(hub_notifications.payload,'$.source')='발주 이미지'",
+            params![id,at,read,payload]).map_err(err)?;
+        if changed!=1{return Err("복원 시 이미지 보관 기록 ID가 다른 알림과 충돌합니다.".into())}
+    }
+    tx.commit().map_err(err)
+}
 pub fn unfinished_image_processing(conn:&Connection)->Result<Vec<Value>,String>{
     let exists:bool=conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",

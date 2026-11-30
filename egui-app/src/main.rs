@@ -10670,6 +10670,10 @@ impl eframe::App for BandoEgui {
             // price/client/order snapshot. Never keep stale native matches.
             self.invalidate_reception_metadata();
             self.notification_center=Default::default();
+            // A restore must not restart intake from the earlier folder
+            // settings or reuse a queue observed before the restore.
+            self.folder_intake_requested=false;
+            self.folder_watch.sync(None,ctx);
             // Do not retain completed-file observations from the newer DB.
             // The next scan consults the restored authoritative reply records.
             self.factory_reply_inbox=Default::default();

@@ -727,6 +727,12 @@ impl PreviewStore {
             params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
     }
 
+    pub(crate) fn folder_image_returned(&self,key:&str,id:&str)->Result<bool,String>{
+        let conn=self.open_connection()?;
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+            params![image_returned_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
     pub(crate) fn pending_image_return(&self,key:&str,id:&str)->Result<bool,String>{
         let conn=self.open_connection()?;
         pending_image_return(&conn,key,id)

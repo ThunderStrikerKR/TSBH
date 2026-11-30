@@ -226,8 +226,8 @@ pub fn copy_snapshot_with(source:&Connection,target:&mut Connection,
     validate(target)
 }
 
-fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
-    -> Result<String, String> {
+fn restore_selected(conn: &mut Connection, base: &Path, filename: &str,
+    preserve_image_jobs: bool) -> Result<String, String> {
     let allowed = checked_backup_dir(base, false)?.ok_or("백업 폴더 누락")?;
     plain_entry(Path::new(filename), false)?;
     let selected = fs::canonicalize(filename).map_err(err)?;
@@ -272,6 +272,10 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
         crate::product_colors::migrate_v2_with_verified_restore_backup(conn)?;
         let restored_revision=get_snapshot(conn)?["revision"].as_u64().ok_or("복원 DB 리비전 오류")?;
         crate::excel_aggregate_jobs::invalidate_after_restore(conn,restored_revision)?;
+        if preserve_image_jobs{
+            let previous=read_backup(&safety)?;
+            crate::notification_store::preserve_image_archive_jobs(conn,&previous)?;
+        }
         validate_database(conn)
     })();
     if let Err(primary_error) = result {
@@ -291,7 +295,15 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
 
 pub fn restore_backup(conn: &mut Connection, base: &Path, filename: &str)
     -> Result<String, String> {
-    restore_selected(conn, base, filename)
+    restore_selected(conn, base, filename,false)
+}
+
+/// Native egui keeps image movement evidence at the current filesystem
+/// generation. Order data still reverts to the selected backup. A failed
+/// journal merge participates in the ordinary safety-copy rollback.
+pub fn restore_backup_preserving_image_jobs(conn:&mut Connection,base:&Path,filename:&str)
+    ->Result<String,String>{
+    restore_selected(conn,base,filename,true)
 }
 
 
@@ -404,6 +416,39 @@ mod operational_backup_tests {
         assert_eq!((restored.desired,restored.saved,restored.hash),(9,0,None));
         assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
         assert_eq!(jobs::jobs(&conn,0,false).unwrap().len(),1);
+    }
+    #[test]
+    fn image_file_journal_keeps_latest_location_when_business_history_is_restored(){
+        use crate::notification_store as store;
+        let temp=Temp::new();let mut conn=fixture(&temp.0);
+        let mut stage=json!({"id":"image-processing:one","at":"old","source":"발주 이미지",
+            "phase":"processing","orderId":"one","imageKey":"key","archivePending":true});
+        store::begin_image_archive(&conn,&stage).unwrap();
+        store::record_file_error(&conn,"old","old.xlsx","date","old").unwrap();
+        let saved=manual_backup(&conn,&temp.0).unwrap();
+        stage["archivePending"]=json!(false);stage["dismissed"]=json!(true);
+        stage["destination"]=json!("staged.png");
+        store::update_image_archive(&conn,&stage).unwrap();
+        let final_job=json!({"id":"image-archive:one","at":"new","source":"발주 이미지",
+            "phase":"library","orderId":"one","imageKey":"key","destination":"library.png",
+            "archivePending":false,"dismissed":true});
+        store::begin_image_archive(&conn,&final_job).unwrap();
+        store::record_file_error(&conn,"new","new.xlsx","date","new").unwrap();
+        crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();next["settings"]["operatorName"]=json!("later");Ok(next)
+        }).unwrap();
+        let safety=restore_backup_preserving_image_jobs(&mut conn,&temp.0,&saved).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
+        assert_ne!(get_snapshot(&conn).unwrap()["settings"]["operatorName"],"later");
+        assert_eq!(store::image_archive_job(&conn,"image-processing:one").unwrap(),stage);
+        assert_eq!(store::image_archive_job(&conn,"image-archive:one").unwrap(),final_job);
+        let notices=store::load(&conn).unwrap();
+        assert!(notices.iter().any(|n|n["id"]=="old:error"));
+        assert!(!notices.iter().any(|n|n["id"]=="new:error"));
+        let old=read_backup(Path::new(&saved)).unwrap();
+        assert_eq!(store::image_archive_job(&old,"image-processing:one").unwrap()["archivePending"],true);
+        let prior=read_backup(Path::new(&safety)).unwrap();
+        assert_eq!(store::image_archive_job(&prior,"image-archive:one").unwrap(),final_job);
     }
     #[test]
     fn full_wal_backup_restore_preserves_core_auxiliary_and_pre_restore_snapshot(){
