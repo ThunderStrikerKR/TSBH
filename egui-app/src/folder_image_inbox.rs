@@ -216,6 +216,9 @@ fn stage_received_key(inbox:&str,key:&str,order_id:&str)->Result<(),String>{
         "inbox":inbox,"day":now.format("%Y-%m-%d").to_string()
     });
     let conn=crate::notification_center::open_notification_db(true)?;
+    if bando_data_access::notification_store::find_image_archive_job(&conn,&format!("image-return:{order_id}"))?.is_some(){
+        return Ok(())
+    }
     bando_data_access::notification_store::begin_image_archive(&conn,&job)?;
     retry_archive_inner(&conn,job["id"].as_str().unwrap_or(""),&serde_json::Value::Null)
 }
@@ -279,8 +282,96 @@ pub(crate) fn archive_paid(state:&serde_json::Value,group_id:&str)->Result<(),St
     if errors.is_empty(){Ok(())}else{Err(errors.join("\n"))}
 }
 
-/// Only a persisted, confirmed order can be retried. The operation never
-/// mutates the order, and only changes the original notification record.
+// Called after the explicit draft-delete CAS succeeds; never on confirmed
+// handoff. Preserve the original image identity and the receipt until the
+// source is safely back in the intake directory.
+pub(crate) fn return_deleted(order_id:&str,key:&str)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
+    let conn=crate::notification_center::open_notification_db(true)?;
+    let stage=store::find_image_archive_job(&conn,&format!("image-processing:{order_id}"))?;
+    let settings=crate::business_state::load_settings_metadata()?;
+    let inbox=stage.as_ref().and_then(|v|v["inbox"].as_str())
+        .or_else(||settings["settings"]["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty()))
+        .or_else(||settings["settings"]["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
+        .unwrap_or("");
+    let now=chrono::Local::now();
+    let job=json!({"id":format!("image-return:{order_id}"),"at":now.to_rfc3339(),
+        "source":"발주 이미지","tone":"error","title":"발주 이미지 반환 미완료",
+        "detail":"미확정 발주서 삭제 완료 · 이미지 반환 미완료",
+        "phase":"return","archivePending":true,"orderId":order_id,"imageKey":key,"inbox":inbox,
+        "day":now.format("%Y-%m-%d").to_string()});
+    store::begin_image_archive(&conn,&job)?;
+    retry_archive_inner(&conn,job["id"].as_str().unwrap_or(""),&serde_json::Value::Null)
+}
+
+fn return_image(conn:&rusqlite::Connection,job:&mut serde_json::Value)->Result<(),String>{
+    use bando_data_access::notification_store as store;
+    use serde_json::json;
+    let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?.to_owned();
+    let key=job["imageKey"].as_str().ok_or("이미지 식별자 누락")?.to_owned();
+    if crate::preview_store::PreviewStore::initialize()?.load_source()?.drafts.iter().any(|row|row.id==order_id){
+        return Err("발주서가 아직 접수 목록에 있습니다.".into())
+    }
+    let confirmed:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1 UNION ALL
+            SELECT 1 FROM order_index WHERE id=?1 UNION ALL
+            SELECT 1 FROM receipt_archive WHERE order_id=?1)",
+        [&order_id],|r|r.get(0)).map_err(|_|"확정 주문 이력 확인 실패")?;
+    if confirmed{return Err("이미 확정된 발주서의 이미지는 반환하지 않습니다.".into())}
+    let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
+    if !inbox.is_absolute(){return Err("수신 폴더 확인 실패".into())}
+    let inbox=inbox.canonicalize().map_err(|_|"수신 폴더 확인 실패")?;
+    let stage_id=format!("image-processing:{order_id}");
+    let stage=store::find_image_archive_job(conn,&stage_id)?;
+    // Cancel any outstanding stage retry before returning a file. Its
+    // durable source/destination fields remain available to this job.
+    if let Some(mut stage)=stage.clone(){
+        stage["archivePending"]=json!(false);stage["dismissed"]=json!(true);
+        store::update_image_archive(conn,&stage)?;
+    }
+    if job["identityPath"].is_null(){
+        if let Some(stage)=stage.as_ref(){
+            if stage["imageKey"].as_str()!=Some(key.as_str()){
+                return Err("처리 중 이미지 식별자가 일치하지 않습니다.".into())
+            }
+            if let (Some(original),Some(staged))=(stage["sourcePath"].as_str(),stage["destination"].as_str()){
+                job["identityPath"]=json!(original);
+                job["sourcePath"]=json!(staged);
+                store::update_image_archive(conn,job)?;
+            }
+        }
+    }
+    if job["identityPath"].is_null(){
+        // The first move may have failed before a destination was saved.
+        // Release only an exact original image that is still in the inbox.
+        let mut found=false;
+        for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
+            let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
+            if let Ok((actual,bytes))=read_image(&inbox,&path){
+                if fingerprint(&actual,&bytes)==key{found=true;break;}
+            }
+        }
+        if !found{return Err("반환할 이미지 원본을 찾지 못했습니다.".into())}
+    }else{
+        let original=PathBuf::from(job["identityPath"].as_str().ok_or("원본 이미지 경로 오류")?);
+        let staged=PathBuf::from(job["sourcePath"].as_str().ok_or("처리 중 이미지 경로 오류")?);
+        // A partially completed first move may already have left the
+        // original in the intake folder without any remaining stage copy.
+        if job["destination"].is_null()&&verified_archive(&inbox,&original,&original,&key)
+            &&matches!(fs::symlink_metadata(&staged),Err(ref e) if e.kind()==std::io::ErrorKind::NotFound){
+            job["destination"]=json!(original.to_string_lossy());
+            store::update_image_archive(conn,job)?;
+        }else{
+            archive_job_at(&inbox,job,|progress|store::update_image_archive(conn,progress))?;
+        }
+    }
+    crate::preview_store::PreviewStore::release_returned_image(&key,&order_id)
+}
+
+/// The operation never mutates a confirmed order, and only changes the
+/// original notification record and its explicitly discarded image receipt.
 pub(crate) fn retry_archive(conn:&rusqlite::Connection,id:&str,state:&serde_json::Value)->Result<(),String>{
     let _access=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
     retry_archive_inner(conn,id,state)
@@ -292,8 +383,14 @@ fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Val
     if job["archivePending"]!=true{return Ok(())}
     let client=job["client"].as_str().unwrap_or("").to_owned();
     let processing=job["phase"]=="processing";
+    let returning=job["phase"]=="return";
     let result=(||{
+        if returning{return return_image(conn,&mut job)}
         if processing{
+            let order_id=job["orderId"].as_str().ok_or("발주서 ID 누락")?;
+            if store::find_image_archive_job(conn,&format!("image-return:{order_id}"))?.is_some(){
+                return Ok(())
+            }
             let inbox=PathBuf::from(job["inbox"].as_str().ok_or("수신 폴더 확인 실패")?);
             return archive_job_at(&inbox,&mut job,|progress|store::update_image_archive(conn,progress));
         }
@@ -324,7 +421,7 @@ fn retry_archive_inner(conn:&rusqlite::Connection,id:&str,state:&serde_json::Val
             store::update_image_archive(conn,&job)
         }
         Err(error)=>{
-            job["title"]=json!(if processing{"발주 이미지 처리 중 이동 실패"}else{"발주 이미지 보관 실패"});
+            job["title"]=json!(if returning{"발주 이미지 반환 실패"}else if processing{"발주 이미지 처리 중 이동 실패"}else{"발주 이미지 보관 실패"});
             job["detail"]=json!(format!("{client}\n{error}"));
             store::update_image_archive(conn,&job)?;
             Err(error)
@@ -342,7 +439,8 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     let original_inbox=Path::new(inbox_raw).canonicalize().map_err(|_|"발주 이미지 수신 폴더 확인 실패")?;
     let processing=job["phase"]=="processing";
     let library=job["phase"]=="library";
-    let inbox=if library{original_inbox.join("처리 중")}else{original_inbox.clone()};
+    let returning=job["phase"]=="return";
+    let inbox=if library||returning{original_inbox.join("처리 중")}else{original_inbox.clone()};
     if inbox.canonicalize().ok().as_ref()!=Some(&inbox){return Err("처리 중 폴더 경로 확인 실패".into())}
     let root=root.canonicalize().map_err(|_|"공동 저장소 경로 확인 실패")?;
     let identity=job["identityPath"].as_str().map(PathBuf::from);
@@ -352,13 +450,13 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     let name=if name.is_empty(){"거래처"}else{name}.to_owned();
     let day=job["day"].as_str().unwrap_or("").to_owned();
     let date=chrono::NaiveDate::parse_from_str(&day,"%Y-%m-%d").map_err(|_|"이미지 보관 날짜 형식 오류")?;
-    let dir=if processing{original_inbox.join("처리 중")}else{
+    let dir=if returning{original_inbox.clone()}else if processing{original_inbox.join("처리 중")}else{
         root.join("발주 이미지").join(date.format("%Y년").to_string())
             .join(date.format("%m월").to_string()).join(&name)
     };
-    if !processing&&dir.starts_with(&original_inbox){return Err("공동 보관 폴더는 수신 폴더 외부에 있어야 합니다.".into())}
+    if !processing&&!returning&&dir.starts_with(&original_inbox){return Err("공동 보관 폴더는 수신 폴더 외부에 있어야 합니다.".into())}
     // Check each existing component before creating its child.
-    let base=if processing{&original_inbox}else{&root};
+    let base=if processing||returning{&original_inbox}else{&root};
     let mut current=base.to_path_buf();
     for component in dir.strip_prefix(base).map_err(|_|"보관 폴더 경로 오류")?.components(){
         current.push(component);
@@ -408,6 +506,16 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     };
     let (_,latest)=read_image(&inbox,&source)?;
     if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+    // If staging copied the file but could not remove the original, use
+    // the exact original rather than creating a second inbox image.
+    if returning&&job["destination"].is_null(){
+        if let Some(original)=identity.as_ref(){
+            if verified_archive(&dir,original,original,&key){
+                job["destination"]=json!(original.to_string_lossy());
+                persist(job)?;
+            }
+        }
+    }
     // Retry the exact destination already recorded by this job. Never
     // equate a different order's image with this one based on bytes alone.
     if let Some(dest)=job["destination"].as_str(){
@@ -418,9 +526,10 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         fs::remove_file(&source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.")?;
         return Ok(())
     }
+    let return_stem=identity.as_ref().and_then(|p|p.file_stem()).and_then(|v|v.to_str()).unwrap_or("발주 이미지");
     for n in 1..=10000{
         let suffix=if n==1{String::new()}else{format!("-{n}")};
-        let stem=if processing{format!("{key}{suffix}")}else{format!("{day}-{name}{suffix}")};
+        let stem=if returning{format!("{return_stem}{suffix}")}else if processing{format!("{key}{suffix}")}else{format!("{day}-{name}{suffix}")};
         let dest=dir.join(format!("{stem}.{ext}"));
         let mut file=match fs::OpenOptions::new().write(true).create_new(true).open(&dest){
             Ok(file)=>file,
@@ -438,7 +547,7 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
         job["sourcePath"]=json!(source.to_string_lossy());
         job["destination"]=json!(dest.to_string_lossy());
         if let Err(error)=persist(job){
-            if !library{job["sourcePath"]=serde_json::Value::Null;}
+            if !library&&!returning{job["sourcePath"]=serde_json::Value::Null;}
             job["destination"]=serde_json::Value::Null;
             let _=fs::remove_file(&dest);
             return Err(format!("이미지 보관 위치 기록 실패: {error}"))
@@ -525,6 +634,27 @@ mod folder_image_inbox_tests{
         assert!(watch.folder.is_none());
         assert!(!watch.retry_available());
         assert!(watch.error().is_none());
+    }
+    #[test]
+    fn discarded_image_returns_without_overwriting_unrelated_inbox_file(){
+        use serde_json::json;
+        let root=std::env::temp_dir().join(format!("bando-return-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let inbox=root.canonicalize().unwrap();
+        let source=inbox.join("one.png");
+        fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        let mut stage=json!({"phase":"processing","inbox":inbox,"imageKey":key,"day":"2026-11-30"});
+        archive_job_at(&inbox,&mut stage,|_|Ok(())).unwrap();
+        fs::write(&source,b"unrelated").unwrap();
+        let mut job=json!({"phase":"return","inbox":inbox,"imageKey":key,"day":"2026-11-30",
+            "identityPath":stage["sourcePath"],"sourcePath":stage["destination"]});
+        archive_job_at(&inbox,&mut job,|_|Ok(())).unwrap();
+        assert_eq!(fs::read(&source).unwrap(),b"unrelated");
+        assert_eq!(fs::read(inbox.join("one-2.png")).unwrap(),b"original");
+        archive_job_at(&inbox,&mut job,|_|Ok(())).unwrap();
+        assert!(!inbox.join("one-3.png").exists());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn two_stage_archive_keeps_original_identity_and_waits_for_all_payment_steps(){

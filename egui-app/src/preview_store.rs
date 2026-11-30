@@ -714,6 +714,21 @@ impl PreviewStore {
             .map_err(|e|e.to_string())
     }
 
+    // Explicitly discarded, unconfirmed image orders may be accepted again.
+    // Release only the deleted order's own receipt, after the file is back.
+    pub(crate) fn release_returned_image(key:&str,id:&str)->Result<(),String>{
+        let store=Self::initialize()?;
+        let mut conn=store.open_connection()?;
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e|e.to_string())?;
+        if Self::read_source(&tx)?.drafts.iter().any(|row|row.id==id){
+            return Err("발주서가 아직 접수 목록에 있습니다.".into())
+        }
+        tx.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
+            params![key,id]).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {

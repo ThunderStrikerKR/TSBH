@@ -9739,6 +9739,20 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             return;
         }
         let was_active=self.active_id.as_deref()==Some(id);
+        // The deletion has committed. Do not return images on confirmation
+        // handoff or a failed deletion. Keep the existing UI nonblocking.
+        if let Some(key)=self.drafts.iter().find(|row|row.id==id)
+            .and_then(|row|row.folder_image_key.clone()){
+            let order_id=id.to_owned();
+            let context=ctx.clone();
+            std::thread::spawn(move||{
+                if let Err(error)=folder_image_inbox::return_deleted(&order_id,&key){
+                    floating_notice::publish(&context,"reception.workflow",floating_notice::Tone::Error,
+                        format!("발주서 삭제 완료 · 이미지 반환 실패: {error}"));
+                }
+                context.request_repaint();
+            });
+        }
         self.drafts.retain(|row|row.id!=id);
         self.pending_display=None;
         self.pending_review_panel.clear();
