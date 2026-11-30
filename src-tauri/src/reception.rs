@@ -96,7 +96,7 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
             let pid = item["productId"].as_str().ok_or("상품을 선택하세요.")?;
             let vid = item["variantId"].as_str().ok_or("상품 옵션을 선택하세요.")?;
             let product = products.get(pid).ok_or("등록되지 않은 상품입니다.")?;
-            if product["active"] == false || !bando_data_access::registered_product(product)
+            if !bando_data_access::selectable_product(product)
                 || !list(product, "variants").iter().any(|v| v["id"].as_str() == Some(vid)) {
                 return Err("사용 가능한 상품과 옵션을 확인하세요.".into());
             }

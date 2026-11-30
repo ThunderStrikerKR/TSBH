@@ -144,9 +144,7 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
         let name = normalized_name(field(product, "name"));
         if existing.iter().any(|other| {
             field(other, "id") != field(product, "id")
-                && other.get("active") != Some(&Value::Bool(false))
-                && !value_present(other, "deletedAt")
-                && !value_present(other, "supersededBy")
+                && bando_data_access::active_catalog_record(other)
                 && other.get("catalog") == product.get("catalog")
                 && normalized_name(field(other, "name")) == name
         }) {

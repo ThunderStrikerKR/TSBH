@@ -6,7 +6,7 @@ extern crate self as bando_data_access;
 #[path = "../../../src-tauri/src/business_core/rules/catalog_membership.rs"]
 pub mod catalog_membership;
 #[cfg(test)]
-pub use catalog_membership::registered_product;
+pub use catalog_membership::{registered_product,selectable_product};
 // Exercise the exact Rust reception boundary used in the Windows Tauri app.
 #[cfg(test)]
 #[path = "../../../src-tauri/src/reception.rs"]

@@ -271,8 +271,7 @@ fn edit_fields(
                 let product=if !desired_pid.is_empty(){
                     Some(list(state,"products")?.iter().find(|p|
                         s(p,"id")==desired_pid &&
-                        crate::registered_product(p) &&
-                        p.get("active")!=Some(&Value::Bool(false))
+                        crate::selectable_product(p)
                     ).ok_or("등록되지 않은 상품을 수동으로 선택했습니다.")?)
                 }else{None};
                 if let Some(product)=product {

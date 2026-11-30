@@ -500,8 +500,7 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
         for item in rows(field(row,"items")){
             let found=rows(field(state,"products")).iter().any(|p|
                 str_field(p,"id")==str_field(item,"productId")&&
-                super::catalog_membership::registered_product(p)&&
-                field(p,"active").as_bool()!=Some(false)&&
+                super::catalog_membership::selectable_product(p)&&
                 array_has(field(p,"variants"),str_field(item,"variantId")));
             if !found {issues.push("등록된 상품과 옵션을 선택하세요.".into());}
             if field(item,"quantityConfirmed").as_bool()!=Some(true)
@@ -608,8 +607,7 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
             for item in rows(field(row,"items")){
                 let valid=rows(field(state,"products")).iter().any(|p|
                     str_field(p,"id")==str_field(item,"productId") &&
-                    super::catalog_membership::registered_product(p) &&
-                    field(p,"active").as_bool()!=Some(false) &&
+                    super::catalog_membership::selectable_product(p) &&
                     array_has(field(p,"variants"),str_field(item,"variantId")));
                 if !valid{return Err("등록된 독립 상품과 가격 기록을 확인하세요.".into());}
             }

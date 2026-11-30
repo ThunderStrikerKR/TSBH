@@ -760,7 +760,7 @@ impl FreightManager {
         let state=self.state.as_ref().ok_or("운임 기준을 읽지 못했습니다.")?;
         let projection=self.projection.as_ref().ok_or("운임 기준을 읽지 못했습니다.")?;
         let pid=text(target,"productId");
-        let product=rows(&state["products"]).iter().find(|p|text(p,"id")==pid&&registered_product(p)&&p["active"]!=false)
+        let product=rows(&state["products"]).iter().find(|p|text(p,"id")==pid&&bando_data_access::selectable_product(p))
             .ok_or("상품을 찾을 수 없습니다. 확인할 내용을 다시 확인하세요.")?;
         let gid=text(product,"shippingGroupId");
         if gid!=text(target,"groupId"){

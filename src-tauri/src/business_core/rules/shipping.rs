@@ -720,8 +720,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 str_field(g,"id")==id && !has_value(field(g,"deletedAt")))
                 .ok_or("현재 그룹이 없습니다.")?;
             let linked=rows(field(&state,"products")).iter().filter(|p|
-                !has_value(field(p,"deletedAt")) &&
-                !has_value(field(p,"supersededBy")) &&
+                super::catalog_membership::registered_product(p) &&
                 str_field(p,"shippingGroupId")==id)
                 .map(|p|str_field(p,"name").to_string())
                 .collect::<Vec<_>>();
@@ -729,7 +728,8 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 return Err(format!("사용 중인 상품: {}",linked.join(", ")));
             }
             for product in state["products"].as_array_mut().ok_or("상품 목록 누락")? {
-                if str_field(product,"shippingGroupId")==id {
+                if str_field(product,"shippingGroupId")==id &&
+                    !super::catalog_membership::archived_product(product) {
                     product.as_object_mut().ok_or("상품 정보 오류")?.remove("shippingGroupId");
                 }
             }
@@ -951,6 +951,32 @@ mod p1_product_freight_tests {
         let mut legacy=state["shipping"]["combinations"][0].clone();
         legacy["versions"]=json!({"group:g":"v"});
         assert!(!current_combination(&legacy,&state,&state["shipping"]));
+    }
+    #[test]
+    fn deleting_group_preserves_retired_product_links_and_tariff_history(){
+        let state=json!({"products":[
+            {"id":"live","shippingGroupId":"g"},
+            {"id":"old","shippingGroupId":"g","deletedAt":"2026-11-29"},
+            {"id":"replaced","shippingGroupId":"g","supersededBy":"live"},
+            {"id":"demo","shippingGroupId":"g","catalog":"DEMO"}],
+            "shipping":{"groups":[{"id":"g","current":{"version":"v1"},"history":[{"version":"v0"}]}],
+                "combinations":[{"id":"c","active":true,"versions":{"group:g":"v1"},"charge":3000}]}});
+        let apply=|state:&Value,detach:bool|shipping_action(&json!({
+            "action":"delete_group","state":state,"groupId":"g","detach":detach,"now":"2026-11-30"
+        }));
+        assert!(apply(&state,false).is_err());
+        let next=apply(&state,true).unwrap()["state"].clone();
+        assert!(next["products"][0]["shippingGroupId"].is_null());
+        assert_eq!(next["products"][1],state["products"][1]);
+        assert_eq!(next["products"][2],state["products"][2]);
+        assert!(next["products"][3]["shippingGroupId"].is_null());
+        assert_eq!(next["shipping"]["groups"][0]["history"],state["shipping"]["groups"][0]["history"]);
+        assert_eq!(next["shipping"]["groups"][0]["current"],state["shipping"]["groups"][0]["current"]);
+        assert_eq!(next["shipping"]["combinations"][0]["charge"],3000);
+        assert_eq!(next["shipping"]["combinations"][0]["active"],false);
+        let mut only_retired=state.clone();
+        only_retired["products"].as_array_mut().unwrap().remove(0);
+        assert!(apply(&only_retired,false).is_ok());
     }
     #[test]
     fn reception_manual_freight_replaces_tariff_without_double_adding_remote(){
