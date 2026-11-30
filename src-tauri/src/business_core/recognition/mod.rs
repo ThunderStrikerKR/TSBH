@@ -2780,6 +2780,8 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     // The fused graph's confirmed links are invariant across all splits.
     // Build this index lazily only for a conflicting document.
     let mut base_links=None;
+    let mut base_quantities=None;
+    let mut quantity_scores=HashMap::new();
     if shared.is_some(){
         'parents: for parent in 0..anchors.len(){
             let mut conflicting=Vec::new();
@@ -2800,12 +2802,25 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                 let split=evaluate_composition(&split_anchors,&split_reps,events,rows,product_hits,
                     provisional,geometry,shared,cycles,&mut split_trace,profile);
                 let base_links=base_links.get_or_insert_with(||base.confirmed_links());
-                let viable=split_preserves_relations(&base,base_links,anchors,&split,&split_anchors,&split_reps,
+                let structural_viable=split_preserves_relations(&base,base_links,anchors,&split,&split_anchors,&split_reps,
                     parent,source,&conflicting);
+                // Only structurally viable conflicts need an item plan.
+                // Reuse scores across alternatives; normal documents
+                // still evaluate their final item plan exactly once.
+                let quantity_viable=if structural_viable{
+                    let original=base_quantities.get_or_insert_with(||composition_quantity_plan(
+                        &base,product_hits,events,geometry,shared,profile,&mut quantity_scores));
+                    let alternative=composition_quantity_plan(&split,product_hits,events,
+                        geometry,shared,profile,&mut quantity_scores);
+                    let allowed=split_quantity_rows(&base,anchors,&split,&split_anchors,parent,source);
+                    Some(split_preserves_item_quantities(original,&alternative,&allowed))
+                }else{None};
+                let viable=structural_viable&&quantity_viable==Some(true);
                 if let Some(log)=comparisons.as_mut(){
                     log.push(json!({"kind":"recipientPartitionAlternative",
                         "fusedAnchorByte":events[anchors[parent]].start,"splitAnchorByte":events[source].start,
-                        "conflictingSources":&conflicting,"preservesIndependentRelations":viable}));
+                        "conflictingSources":&conflicting,"preservesIndependentRelations":structural_viable,
+                        "preservesItemQuantityRelations":quantity_viable}));
                 }
                 if viable{
                     if winning.is_some(){
@@ -2967,6 +2982,81 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         }
     }
     selected
+}
+// Evaluate the actual projected item/quantity relations from an immutable
+// composition. Reuse exactly the same plan for alternatives and output.
+struct ItemQuantityPlan{
+    attachments:Vec<Vec<(usize,usize)>>,
+    quantity_links:Vec<Vec<Option<usize>>>,
+}
+fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:usize,
+    product_owners:&[Option<usize>],detached_owners:&[Option<usize>],
+    trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
+    scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->ItemQuantityPlan{
+    let claims=direct_quantity_claims(hits,events.len());
+    let mut item_hits=vec![Vec::<usize>::new();recipient_count];
+    let mut attachments=vec![Vec::<(usize,usize)>::new();hits.len()];
+    for (hit_index,hit) in hits.iter().enumerate(){
+        let attach_to=if hit.common{
+            (0..recipient_count).filter(|&idx|item_hits[idx].is_empty()).collect::<Vec<_>>()
+        }else{product_owners[hit_index].into_iter().collect()};
+        for idx in attach_to{
+            attachments[hit_index].push((idx,item_hits[idx].len()));
+            item_hits[idx].push(hit_index);
+        }
+    }
+    let mut standalone=vec![Vec::<usize>::new();recipient_count];
+    for (i,e) in events.iter().enumerate(){
+        if claims[i]==0&&e.kind=="quantity"&&e.item_id.is_none()&&
+            e.value.parse::<i64>().is_ok_and(|v|v>0){
+            if let Some(owner)=detached_owners[i]{standalone[owner].push(i);}
+        }
+    }
+    let quantity_links=item_hits.iter().enumerate().map(|(idx,items)|
+        evaluate_quantity_relationships(hits,items,events,&claims,
+            &standalone[idx],idx,trace,geometry,shared,profile,scores)).collect();
+    ItemQuantityPlan{attachments,quantity_links}
+}
+fn composition_quantity_plan(composition:&CompositionEvaluation,hits:&[ProductHit],
+    events:&[Evidence],geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
+    scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->ItemQuantityPlan{
+    let project=|owner:Option<usize>|owner.and_then(|i|
+        composition.candidate_to_recipient.get(i).copied().flatten());
+    let products=composition.product_owners.iter().copied().map(project).collect::<Vec<_>>();
+    let detached=composition.detached_owners.iter().copied().map(project).collect::<Vec<_>>();
+    let count=composition.candidate_to_recipient.iter().flatten().count();
+    plan_item_quantities(hits,events,count,&products,&detached,&mut None,
+        geometry,shared,profile,scores)
+}
+// An accepted split must preserve source-backed product/quantity pairs,
+// not just each field's independently proposed recipient. A quantity can
+// follow its original item into either child; an unrelated recipient's
+// established relationship must remain with that same recipient.
+fn split_preserves_item_quantities(base:&ItemQuantityPlan,split:&ItemQuantityPlan,
+    allowed_rows:&[Vec<usize>])->bool{
+    base.attachments.iter().enumerate().all(|(hit,attachments)|
+        attachments.iter().all(|&(row,item)|{
+            let Some(source)=base.quantity_links[row][item]else{return true;};
+            split.attachments[hit].iter().any(|&(other,other_item)|
+                allowed_rows[row].contains(&other)&&split.quantity_links[other][other_item]==Some(source))
+        }))
+}
+fn split_quantity_rows(base:&CompositionEvaluation,base_anchors:&[usize],
+    split:&CompositionEvaluation,split_anchors:&[usize],parent:usize,source:usize)->Vec<Vec<usize>>{
+    let mut allowed=vec![Vec::new();base.candidate_to_recipient.iter().flatten().count()];
+    for (owner,&anchor) in base_anchors.iter().enumerate(){
+        let Some(row)=base.candidate_to_recipient[owner]else{continue;};
+        for (other,&other_anchor) in split_anchors.iter().enumerate(){
+            if other_anchor==anchor||(owner==parent&&other_anchor==source){
+                if let Some(next)=split.candidate_to_recipient[other]{allowed[row].push(next);}
+            }
+        }
+    }
+    // The existing anonymous fallback can have one projected row even
+    // without an anchor. No named split is considered for that graph.
+    allowed
 }
 /// Original TypeScript resolvePrice for the recognition Item shape.
 /// The separate pricing migration remains authoritative for business rules.
@@ -3873,33 +3963,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             row["addressParts"] = parts;
         }
     }
-    let quantity_claims=direct_quantity_claims(&product_hits,events.len());
-    // Plan exactly the existing item projection before mutating evidence.
-    // Preserve common-item inheritance policy, but quantity matching
-    // now sees every planned item (including explicit direct links).
-    let mut item_hits=vec![Vec::<usize>::new();recipients.len()];
-    let mut attachments=vec![Vec::<(usize,usize)>::new();product_hits.len()];
-    for (hit_index,hit) in product_hits.iter().enumerate(){
-        let attach_to=if hit.common{
-            (0..recipients.len()).filter(|&idx|item_hits[idx].is_empty()).collect::<Vec<_>>()
-        }else{product_owners[hit_index].into_iter().collect()};
-        for idx in attach_to{
-            attachments[hit_index].push((idx,item_hits[idx].len()));
-            item_hits[idx].push(hit_index);
-        }
-    }
-    let mut standalone=vec![Vec::<usize>::new();recipients.len()];
-    for (i,e) in events.iter().enumerate(){
-        if quantity_claims[i]==0&&e.kind=="quantity"&&e.item_id.is_none()&&
-            e.value.parse::<i64>().is_ok_and(|v|v>0){
-            if let Some(owner)=detached_owners[i]{standalone[owner].push(i);}
-        }
-    }
-    let mut quantity_scores=HashMap::new();
-    let quantity_links=item_hits.iter().enumerate().map(|(idx,hits)|
-        evaluate_quantity_relationships(&product_hits,hits,&events,&quantity_claims,
-            &standalone[idx],idx,&mut trace,&geometry,shared_features.as_ref(),profile,
-            &mut quantity_scores)).collect::<Vec<_>>();
+    let ItemQuantityPlan{attachments,quantity_links}=plan_item_quantities(
+        &product_hits,&events,recipients.len(),&product_owners,&detached_owners,
+        &mut trace,&geometry,shared_features.as_ref(),profile,&mut HashMap::new());
     for (hit_index,hit) in product_hits.iter().enumerate() {
         let attach_to=&attachments[hit_index];
         if attach_to.is_empty()&&!hit.common{
@@ -4934,6 +5000,39 @@ mod tests {
         for profile in weights::EXPERIMENTS{
             assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[3],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![Some(2),Some(3)]);
+        }
+    }
+    #[test]
+    fn composition_split_cannot_drop_an_established_item_quantity_pair(){
+        let raw="가 2\n\n나 3";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","가"),make("product","나"),
+            make("quantity","2"),make("quantity","3")];
+        let hit=|evidence|ProductHit{evidence,source_start:0,line:0,
+            raw:raw.to_owned(),decision:Value::Null,quantities:vec![],common:false,each:false};
+        let hits=vec![hit(0),hit(1)];
+        for profile in weights::EXPERIMENTS{
+            let mut scores=HashMap::new();
+            let base=plan_item_quantities(&hits,&events,1,&[Some(0),Some(0)],
+                &[None,None,Some(0),Some(0)],&mut None,&geometry,None,profile,&mut scores);
+            assert_eq!(base.quantity_links,vec![vec![Some(2),Some(3)]]);
+            // The quantity and item can individually retain valid
+            // recipient proposals yet no longer reach each other.
+            let broken=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
+                &[None,None,Some(0),Some(0)],&mut None,&geometry,None,profile,&mut scores);
+            assert!(!split_preserves_item_quantities(&base,&broken,&[vec![0,1]]));
+            // A genuine split carries the original pairs with it.
+            let supported=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
+                &[None,None,Some(0),Some(1)],&mut None,&geometry,None,profile,&mut scores);
+            assert_eq!(supported.quantity_links,vec![vec![Some(2)],vec![Some(3)]]);
+            assert!(split_preserves_item_quantities(&base,&supported,&[vec![0,1]]));
+            assert!(!split_preserves_item_quantities(&base,&supported,&[vec![0]]));
         }
     }
     #[test]
