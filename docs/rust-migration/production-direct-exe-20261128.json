@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "Original contract and integrated source diff reviewed; integrated CI passed on 04c9a8e. Further actual distribution/store acceptance remains open.",
-    "unit": "Integrated security and existing regression gates passed on 04c9a8e; isolated Release acceptance 1 passed, 0 failed.",
-    "ci": "04c9a8e: historical 12/12 PASS. d93aa38 Windows compile passed, P01 repair fixture failed; targeted test fixture correction pending CI.",
+    "static": "Integrated source and P01-P04 targeted changes reviewed; ead5b1e CI passed. Full source/performance audit and actual distribution/store acceptance remain open.",
+    "unit": "ead5b1e: all regression/security gates passed; isolated Release acceptance 1 passed, 0 failed (6.62s).",
+    "ci": "ead5b1e: 12/12 PASS; prior P01 Windows ACL repair fixture failure resolved by independently verifying actual changed ACE.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Paired performance and memory comparison; remaining preview initialization optimization evaluation; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -136,14 +136,14 @@
     },
     "performance_194": {
       "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
-      "status": "P01_TEST_FIX_PENDING_CI",
+      "status": "FIRST_OPTIMIZATION_CI_PASS_PERFORMANCE_COMPARISON_OPEN",
       "scope": {
         "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
         "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
         "P03": "Factory reply uses one guarded authorization/open and returned canonical path; denial terminology preserved.",
         "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
       },
-      "verification": "New Windows ACL no-op and repair, preview audit lock, canonical path and invalid sidecar regressions required; actual latency/peak-memory comparison not yet obtained.",
+      "verification": "ead5b1e: Windows ACL no-op and changed permission repair, preview audit lock, canonical path/invalid sidecar regressions, full existing CI and isolated Release passed. No pre-change paired timing or peak-memory comparison.",
       "remaining": "PreviewStore complete schema initialization separation and empirical end-to-end performance measurements remain open; P05-P06 out of scope.",
       "first_ci": {
         "commit": "d93aa38750b58c2bcf6f75d1c3d9ac95055a3b9e",
@@ -152,6 +152,32 @@
         "compile": "PASS",
         "measurement": "40 fresh permission checks, 0 writes, 1312 us total (32.8 us/check); no pre-change baseline",
         "failure": "Windows repair fixture assert failed after requesting DACL unprotection; fixture did not independently establish changed persisted ACL. New fixture modifies concrete SYSTEM ACE mask on disposable file, verifies persisted change, and retains repair/no-op assertions. Production guard unchanged. Cause not conclusively proven until retest."
+      },
+      "final_ci": {
+        "commit": "ead5b1ef602c426277b8ab629ea7d1093a6b3819",
+        "workflows": "12/12 PASS",
+        "security_run": 46476718101,
+        "security_job": 142052751008,
+        "release_run": 46476718016,
+        "release_job": 142052809241,
+        "freight_run": 46476717995,
+        "measurement": {
+          "checks": 40,
+          "acl_rewrites": 0,
+          "elapsed_us": 1159,
+          "mean_us": 28.975,
+          "limitations": "Single optimized Windows hosted measurement; no paired baseline or peak memory; not whole app latency."
+        },
+        "regressions": [
+          "changed ACL independently persisted and repaired",
+          "private DACL remains protected",
+          "existing bytes preserved",
+          "invalid sidecar rejected",
+          "initialized audit context does not acquire another writer reservation",
+          "canonical standard DB and invalid sidecar checks pass",
+          "all 12 freight CI stages pass"
+        ],
+        "release": "All seven ENV14 runtime markers present; 1 passed, 0 failed, 6.62s. Hosted actual EXE startup plus separate Release fixture; not actual GUI click or distribution/store acceptance."
       }
     }
   },
@@ -164,13 +190,13 @@
         "id": "LAUNCH",
         "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
         "status": "HOSTED_RELEASE_CI_PASS",
-        "evidence": "04c9a8e; run 46469295576 actual EXE launch against isolated standard DB; compile/security and operating DB regression gates pass. Distribution and store launch separate."
+        "evidence": "ead5b1e; run 46476718016 exact EXE launch against isolated standard DB; compile/security and operating DB regression gates pass. Distribution and store launch separate."
       },
       {
         "id": "WRITES",
         "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
         "status": "ISOLATED_RELEASE_CI_PASS",
-        "evidence": "04c9a8e; run 46469295576 persisted group/product/client/settings, ignored retired flags, denied all five alternate DB write domains with both DBs unchanged. Not actual EXE interaction or Excel end-to-end."
+        "evidence": "ead5b1e; run 46476718016 persisted group/product/client/settings, ignored retired flags, denied all five alternate DB write domains with both DBs unchanged. Separate Release fixture; not actual EXE GUI interaction or Excel end-to-end."
       },
       {
         "id": "EXCEL",
@@ -196,6 +222,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "C01-C08 integrated source CI passed at 04c9a8e; 192 branch may advance independently, so later changes require reconciliation. Overall acceptance OPEN."
+    "integration_risk": "C01-C08 integrated source and P01-P04 first optimization CI passed at ead5b1e; 192 branch may advance independently. Overall acceptance OPEN."
   }
 }
