@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
-    "unit": "Previous flags policy acceptance passed on f59150b. Reconciled common DB policy pending.",
-    "ci": "4fbd919: unused-code gate failed on both platforms, other checks not all finished; fix pending CI",
-    "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
+    "static": "Original contract and integrated source diff reviewed; integrated CI passed on 04c9a8e. Further actual distribution/store acceptance remains open.",
+    "unit": "Integrated security and existing regression gates passed on 04c9a8e; isolated Release acceptance 1 passed, 0 failed.",
+    "ci": "04c9a8e: 12/12 PASS, including previous unused-code failures on both platforms and operating Release acceptance.",
+    "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "Combined CI, actual EXE UI, actual Excel output/factory reply, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -103,7 +103,7 @@
       "common_policy": "SAFE-P01~P05 standard/isolated TEST write only, explicit alternate read only; obsolete flags never grant or deny",
       "preserved_192": "I09 guarded Connection lifetime, shared/exclusive restore gate, schema validation on opened handle, DB/sidecar checks, private storage, native workbook and dependency hardening, backup workspace isolation and automatic backup result delivery",
       "preserved_191": "absolute APPDATA and explicit precedence, hardlink TEST isolation, 250ms display-only probe, actual Release boot and independent persistence/deny test, no flags in launcher",
-      "status": "FIRST_COMBINED_CI_FAILED_UNUSED_CODE_RETEST_PENDING",
+      "status": "CI_PASS_12_OF_12",
       "scope": "Merge fixed 192 source snapshot into PR76; original 192 ref untouched. No main merge. Preserve 192 independent changes, including external read-only backup listing; external backup workspace creation only under authorized write boundary."
     },
     "combined_ci_unused": {
@@ -113,8 +113,26 @@
       "ubuntu_job": 142020656786,
       "diagnostics": "unused Connection/Duration imports; private_storage functions incomplete on production preview path",
       "fix": "remove unused imports; connect I09 private-directory/file helpers to existing preview initialization, validate file/sidecar entry types and existing preview signature before writable open and permission change; protect only dedicated preview directory and its SQLite files; retain read-only audit path; test actual initialization and non-preview bytes preservation; no suppression or removal of security helpers",
-      "status": "RETEST_PENDING",
+      "status": "RETEST_PASS",
       "scope": "192 source snapshot was incomplete; fixes limited to PR76. Separate 192 branch continues independently; future changes require reconciliation."
+    },
+    "cross_branch_final_194": {
+      "commit": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+      "ci": "12/12 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295576",
+      "release_job": 142026539539,
+      "freight_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295658",
+      "compile_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295740",
+      "unused_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295550",
+      "release_test": "1 passed; 0 failed; 0 ignored; 6.52s",
+      "confirmed": [
+        "Exact Release EXE booted against isolated standard DB using CI-only software OpenGL",
+        "Separate Release egui fixture opened both originally reported native editor paths",
+        "Actual SQLite shipping group, product, client and settings persistence; retired flags ignored",
+        "Nonstandard DB readable; all five write domains denied; both DBs unchanged",
+        "All twelve workflow runs completed successfully"
+      ],
+      "limits": "Not actual EXE GUI interaction, real end-to-end Excel/factory reply acceptance, exact distribution ZIP or store PC. No main merge. No performance equivalence claim from CI success alone."
     }
   },
   "acceptance": {
@@ -125,14 +143,14 @@
       {
         "id": "LAUNCH",
         "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
-        "status": "CROSS_BRANCH_CI_PENDING",
-        "evidence": "Prior 191 CI passed; integrated guarded connection and new dependencies need fresh verification."
+        "status": "HOSTED_RELEASE_CI_PASS",
+        "evidence": "04c9a8e; run 46469295576 actual EXE launch against isolated standard DB; compile/security and operating DB regression gates pass. Distribution and store launch separate."
       },
       {
         "id": "WRITES",
         "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
-        "status": "CROSS_BRANCH_CI_PENDING",
-        "evidence": "Prior 191 CI passed; integrated guarded connection and new dependencies need fresh verification."
+        "status": "ISOLATED_RELEASE_CI_PASS",
+        "evidence": "04c9a8e; run 46469295576 persisted group/product/client/settings, ignored retired flags, denied all five alternate DB write domains with both DBs unchanged. Not actual EXE interaction or Excel end-to-end."
       },
       {
         "id": "EXCEL",
@@ -158,6 +176,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "C01-C08 reconciled in source; verify exact integrated source, no previous PASS transfer; 192 branch may advance independently."
+    "integration_risk": "C01-C08 integrated source CI passed at 04c9a8e; 192 branch may advance independently, so later changes require reconciliation. Overall acceptance OPEN."
   }
 }
