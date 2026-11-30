@@ -2952,6 +2952,20 @@ fn independent_composition_links(composition:&CompositionEvaluation,anchors:&[us
     }
     links
 }
+// A different coordinate for the same delivery is not a gained or
+// lost independent source relationship. Compare the other sources
+// against the corresponding composition, without counting either
+// of its representative coordinates as a new vote.
+fn compare_recipient_role_links(base:&HashMap<usize,usize>,next:&HashMap<usize,usize>,
+    source:usize,replaced:Option<usize>)->(bool,bool){
+    let preserves=base.iter().all(|(&e,&a)|{
+        if e==source&&replaced==Some(a){return true;}
+        next.get(&e)==Some(&if replaced==Some(a){source}else{a})
+    });
+    let new_relation=next.iter().any(|(&e,&a)|a==source&&
+        replaced!=Some(e)&&e!=source&&!base.contains_key(&e));
+    (preserves,new_relation)
+}
 fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
     provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,geometry:&SourceGeometry<'_>,
@@ -3043,9 +3057,8 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
             &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
         let next_links=independent_composition_links(&next,&next_anchors,&next_events,shared);
-        let preserves=base_links.iter().all(|(&e,&a)|next_links.get(&e)==
-            Some(&if replaced==Some(a){source}else{a}));
-        let new_relation=next_links.iter().any(|(&e,&a)|a==source&&!base_links.contains_key(&e));
+        let (preserves,new_relation)=compare_recipient_role_links(&base_links,&next_links,
+            source,replaced);
         let viable=preserves&&new_relation&&next.candidate_to_recipient[at].is_some()&&
             !next.conflict[at]&&next.contact_conflict_sources[at].is_empty();
         if let Some(log)=comparisons.as_mut(){
@@ -6116,6 +6129,22 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn representative_replacement_does_not_manufacture_independent_relationships(){
+        // Same delivery, different representative: the old address
+        // becomes an ordinary field and the new representative ceases
+        // to be counted as an independent edge. No new evidence exists.
+        let base=HashMap::from([(1,0),(2,0),(8,7)]);
+        let next=HashMap::from([(0,1),(2,1),(8,7)]);
+        assert_eq!(compare_recipient_role_links(&base,&next,1,Some(0)),(true,false));
+        let mut expanded=next.clone();
+        expanded.insert(3,1);
+        assert_eq!(compare_recipient_role_links(&base,&expanded,1,Some(0)),(true,true));
+        expanded.remove(&8);
+        assert_eq!(compare_recipient_role_links(&base,&expanded,1,Some(0)),(false,true));
+        let added=HashMap::from([(1,0),(2,0),(8,7),(5,4)]);
+        assert_eq!(compare_recipient_role_links(&base,&added,4,None),(true,true));
     }
     #[test]
     fn proposed_delivery_representative_does_not_preassign_its_own_field(){
