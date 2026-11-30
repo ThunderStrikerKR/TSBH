@@ -146,7 +146,7 @@ pub(crate) fn find_term(text: &str, term: &str, is_model: bool) -> Option<(usize
         .map(|m|(m.start(),m.end()));
     found
 }
-pub(crate) fn model_names(p: &Value) -> Vec<String> {
+pub fn model_names(p: &Value) -> Vec<String> {
     let name = lead(p);
     if name.is_empty() { return vec![]; }
     static BD_PREFIX:OnceLock<Regex>=OnceLock::new();
@@ -156,7 +156,7 @@ pub(crate) fn model_names(p: &Value) -> Vec<String> {
     if bare == name { vec![name.to_owned()] }
     else { vec![name.to_owned(), bare.into_owned()] }
 }
-pub(crate) fn norm_color(source: &str) -> String {
+pub fn norm_color(source: &str) -> String {
     match source.trim().to_lowercase().as_str() {
         "black" | "블랙" | "검정" | "검정색" | "b" | "bk" => "Black",
         "white" | "화이트" | "흰색" | "w" => "White",
@@ -218,7 +218,7 @@ fn code_color_hint(text: &str, ps: &[&Value]) -> Option<(String,String,String)> 
     }
     None
 }
-fn written_color(text: &str) -> Option<String> {
+pub fn written_color(text: &str) -> Option<String> {
     for word in ["rose gold","로즈골드","cosmo black","cosmoblack","코스모블랙",
         "gold","골드","black","블랙","검정","gray","grey","그레이",
         "회색","white","화이트","흰색","brown","브라운","clear",
@@ -230,7 +230,7 @@ fn written_color(text: &str) -> Option<String> {
     }
     None
 }
-fn model_key(source: &str) -> String {
+pub fn model_key(source: &str) -> String {
     source.to_uppercase().chars().filter(|c|!c.is_whitespace()).collect::<String>()
         .trim_start_matches("BD").to_owned()
 }

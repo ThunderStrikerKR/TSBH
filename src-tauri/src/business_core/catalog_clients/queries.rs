@@ -12,6 +12,8 @@ use super::{field,items};
 mod resolution_suggestions;
 #[path = "queries/sale_order_counts.rs"]
 mod sale_order_counts;
+#[path = "queries/selection_history.rs"]
+mod selection_history;
 use bando_data_access::category_evidence;
 
 fn active(p:&Value)->bool{
@@ -123,14 +125,6 @@ fn product_search<'a>(state:&'a Value,query:&str,client:&str,category:&str)
         })
     }).collect()
 }
-// The JS modelKey drops only an initial BD; keep the original key when there
-// is no prefix (not an empty identity).
-fn model_expression(text:&str)->String{
-    let re=Regex::new(r"(?i)\s*\d+\s*(?:개|대|세트|ea).*$").unwrap();
-    let compact=re.replace(text,"").trim().to_uppercase().chars()
-        .filter(|c|!c.is_whitespace()).collect::<String>();
-    compact.strip_prefix("BD").unwrap_or(&compact).to_owned()
-}
 fn accessory(text:&str)->bool{
     ["부속","라이트","바퀴","조명","브라켓","홀더","보면대등","부품","판대","스마트폰"]
         .iter().any(|s|text.contains(s))
@@ -160,25 +154,7 @@ fn representative_products_filtered(state:&Value,raw:&str,client:&str,
     let mut pool=items(state,"products").iter()
         .filter(|p|recommendable_product(p)&&selectable(p)&&category.matches(&categories,p))
         .collect::<Vec<_>>();
-    let mut history=HashMap::<String,u64>::new();
-    let requested=model_expression(raw);
-    for order in items(state,"orders"){
-        if !field(order,"deletedAt").is_empty()||field(order,"confirmedAt").is_empty()||
-            field(order,"clientId")!=client{continue}
-        let mut seen=HashSet::new();
-        for recipient in items(order.get("confirmationSnapshot").unwrap_or(&Value::Null),"recipients"){
-            for item in items(recipient,"items"){
-                let evidence=item.get("selectionEvidence").unwrap_or(&Value::Null);
-                if evidence.is_null()||model_expression(field(evidence,"expression"))!=requested||
-                    field(evidence,"productId")!=field(item,"productId")||
-                    field(evidence,"variantId")!=field(item,"variantId"){continue}
-                let identity=format!("{}|{}",field(evidence,"productId"),field(evidence,"variantId"));
-                if seen.insert(identity){
-                    *history.entry(field(evidence,"productId").to_owned()).or_default()+=1;
-                }
-            }
-        }
-    }
+    let history=selection_history::selected_history(state,raw,client);
     let sold=sale_order_counts::SaleOrderCounts::current(state,client);
     pool.sort_by(|a,b|{
         let text_a=format!("{} {} {}",field(a,"category"),field(a,"name"),field(a,"subtitle"));
@@ -247,7 +223,8 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
         variants.len()==1 && p["requiresOption"]!=true && !field(&variants[0],"id").is_empty()
     };
     let mut ids=if broad {representative_products_filtered(state,raw,client,selectable)}
-        else {resolution_suggestions::candidates_filtered(state,raw,client,selectable)};
+        else {resolution_suggestions::candidates_with_evidence(state,raw,client,selectable,
+            items(payload,"candidateIds"),payload.get("color").and_then(Value::as_str))};
     // A designated representative is a separate, explicit catalog rule,
     // not a popularity bonus. Never override an explicitly stated color or
     // a model/category/alias conflict using the group default.

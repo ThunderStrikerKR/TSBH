@@ -1,6 +1,6 @@
 //! Standalone recognition engine. Integration with Tauri and price/freight lives elsewhere.
 //! All spans exposed to TypeScript use UTF-16 offsets, not Rust byte positions.
-mod model;
+pub(crate) mod model;
 pub mod category_evidence;
 mod quantity;
 mod corrections;

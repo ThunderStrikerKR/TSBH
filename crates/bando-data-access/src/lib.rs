@@ -39,6 +39,8 @@ pub use rules::terminology;
 #[path = "../../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
 pub use recognition::category_evidence;
+pub use recognition::model::{model_key as recognition_model_key,model_names as recognition_model_names,
+    norm_color as recognition_normalize_color,written_color as recognition_written_color};
 mod reception_manual;
 mod reception_commands;
 mod recovery;

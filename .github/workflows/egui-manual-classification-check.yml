@@ -177,6 +177,8 @@ jobs:
             'catalog_query_bridge::native_queries::tests::category_recommendations_follow_live_ids_and_rename',
             'catalog_query_bridge::native_queries::tests::review_group_representative_uses_designation_not_popularity',
             'catalog_query_bridge::native_queries::sale_order_counts::tests::count_once_per_order_with_recency_and_cancelled_scope',
+            'catalog_query_bridge::native_queries::selection_history::tests::same_expression_counts_distinct_confirmed_orders_per_product',
+            'catalog_query_bridge::native_queries::resolution_suggestions::tests::recommendation_reuses_recognized_color_and_candidate_evidence',
             'catalog_query_bridge::native_queries::resolution_suggestions::sales_balance_tests::popularity_breaks_evidence_ties_without_overriding_identity'
           )
           $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list

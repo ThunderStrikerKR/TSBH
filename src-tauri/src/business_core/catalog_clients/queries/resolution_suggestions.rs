@@ -3,21 +3,20 @@
 //! A shortened model spelling can nominate several independent SKU choices.
 use regex::Regex;
 use serde_json::Value;
-use std::collections::{HashMap,HashSet};
-use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts};
+use std::collections::HashSet;
+use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::selected_history};
+use bando_data_access::{recognition_model_names,recognition_model_key,recognition_normalize_color,recognition_written_color};
 
 fn no_space(text:&str)->String {
     text.to_lowercase().chars().filter(|c|!c.is_whitespace()).collect()
 }
 fn compact_code(text:&str)->String {
-    let cleaned=text.trim().to_uppercase().chars()
-        .filter(|c|c.is_ascii_alphanumeric()).collect::<String>();
-    // "BD" is a catalog prefix, not part of the model identity.
-    cleaned.strip_prefix("BD").unwrap_or(&cleaned).to_owned()
+    // Fuzzy comparison additionally ignores punctuation, unlike exact identity.
+    recognition_model_key(text).chars().filter(|c|c.is_ascii_alphanumeric()).collect()
 }
 fn product_codes(product:&Value)->Vec<String>{
-    let mut raw=Vec::new();
-    raw.push(field(product,"name").split('/').next().unwrap_or(""));
+    let names=recognition_model_names(product);
+    let mut raw=names.iter().map(String::as_str).collect::<Vec<_>>();
     if let Some(codes)=product.get("modelCodes").and_then(Value::as_array){
         raw.extend(codes.iter().filter_map(Value::as_str));
     }
@@ -100,71 +99,33 @@ fn semantic_points(raw:&str,category:&super::category_evidence::CategoryEvidence
     let matched=category_match+descriptors;
     (matched.min(4) as i32*30,matched)
 }
-fn selected_history(state:&Value,raw:&str,client:&str)->HashMap<String,u32>{
-    let requested=no_space(raw);
-    let requested=Regex::new(r"(?i)\d+(?:ea|pcs|개|대|세트)$")
-        .unwrap().replace(&requested,"").to_string();
-    let mut result=HashMap::new();
-    if client.is_empty()||requested.is_empty(){return result;}
-    for order in items(state,"orders"){
-        if !field(order,"deletedAt").is_empty()||
-            field(order,"confirmedAt").is_empty()||
-            field(order,"clientId")!=client {continue;}
-        let snapshot=order.get("confirmationSnapshot").unwrap_or(&Value::Null);
-        for recipient in items(snapshot,"recipients"){
-            for item in items(recipient,"items"){
-                let e=item.get("selectionEvidence").unwrap_or(&Value::Null);
-                if e.is_null()||field(e,"productId")!=field(item,"productId")||
-                    field(e,"variantId")!=field(item,"variantId"){continue;}
-                let expression=no_space(field(e,"expression"));
-                let expression=Regex::new(r"(?i)\d+(?:ea|pcs|개|대|세트)$")
-                    .unwrap().replace(&expression,"").to_string();
-                if expression==requested {
-                    *result.entry(field(item,"productId").to_owned()).or_insert(0)+=1;
-                }
-            }
-        }
-    }
-    result
-}
-fn color_hint(raw:&str)->Option<&'static str>{
-    let s=no_space(raw);
-    if s.contains("그레이")||s.contains("회색")||s.contains("gray"){Some("gray")}
-    else if s.contains("블랙")||s.contains("검정")||s.contains("black"){Some("black")}
-    else if s.contains("화이트")||s.contains("흰색")||s.contains("white"){Some("white")}
-    else if s.contains("브라운")||s.contains("brown"){Some("brown")}
-    else if s.contains("실버")||s.contains("silver"){Some("silver")}
-    else {None}
-}
-fn product_color(product:&Value)->String{
-    let s=no_space(&format!("{} {}",field(product,"name"),field(product,"subtitle")));
-    if s.contains("그레이")||s.contains("gray"){return "gray".into();}
-    if s.contains("블랙")||s.contains("black"){return "black".into();}
-    if s.contains("화이트")||s.contains("white"){return "white".into();}
-    if s.contains("브라운")||s.contains("brown"){return "brown".into();}
-    if s.contains("실버")||s.contains("silver"){return "silver".into();}
-    let colors=items(product,"variants").iter().map(|v|no_space(field(v,"color")))
-        .collect::<Vec<_>>();
-    if colors.len()==1 {
-        let c=&colors[0];
-        if c.contains("그레이")||c.contains("gray"){return "gray".into();}
-        if c.contains("블랙")||c.contains("black"){return "black".into();}
-        if c.contains("화이트")||c.contains("white"){return "white".into();}
-        if c.contains("브라운")||c.contains("brown"){return "brown".into();}
-        if c.contains("실버")||c.contains("silver"){return "silver".into();}
-    }
-    String::new()
+fn product_colors(product:&Value)->HashSet<String>{
+    items(product,"variants").iter().filter_map(|variant|{
+        let color=field(variant,"color");
+        (!matches!(color,""|"색상 미표기"|"단일")).then(||recognition_normalize_color(color))
+    }).collect()
 }
 pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
     candidates_filtered(state,raw,client,|_|true)
 }
 pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool)->Vec<String>{
+    candidates_with_evidence(state,raw,client,selectable,&[],None)
+}
+pub(super) fn candidates_with_evidence(state:&Value,raw:&str,client:&str,
+    selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>)->Vec<String>{
     let input=input_codes(raw);
     let category=super::category_evidence::CategoryEvidence::new(state);
     let categories=category.matching(raw);
     let history=selected_history(state,raw,client);
-    let hint=color_hint(raw);
+    // Operational review already carries the parser's explicit color,
+    // including protected full codes and model-associated color abbreviations.
+    let hint=match recognized_color{
+        Some(color) if matches!(color,""|"색상 미표기"|"단일")=>None,
+        Some(color)=>Some(recognition_normalize_color(color)),
+        None=>recognition_written_color(raw),
+    };
+    let recognized=recognized.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
     let sold=SaleOrderCounts::current(state,client);
     let mut scored=Vec::new();
     for p in items(state,"products").iter().filter(|p|recommendable_product(p)&&selectable(p)) {
@@ -175,24 +136,25 @@ pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
         // such as "가방" cannot nominate dozens of unrelated catalog items.
         if code==0 && previous==0 && matched<2 {continue;}
         let mut score=code+semantic+if previous>0 {115+12*previous.min(3) as i32} else {0};
-        if let Some(desired)=hint{
-            let actual=product_color(p);
-            if actual==desired {score+=28;}
+        if let Some(desired)=hint.as_ref(){
+            let actual=product_colors(p);
+            if actual.contains(desired) {score+=28;}
             else if !actual.is_empty() {score-=70;}
         }
         // A weak edit alone is insufficient unless the category also fits.
         if score<55 || (code>0 && code<100 && matched==0 && previous==0){continue;}
-        scored.push((p,score,code,matched,previous));
+        scored.push((p,score,code,matched,previous,recognized.contains(field(p,"id"))));
     }
     scored.sort_by(|a,b|b.1.cmp(&a.1)
         .then_with(||b.2.cmp(&a.2))
         .then_with(||b.3.cmp(&a.3))
         .then_with(||b.4.cmp(&a.4))
+        .then_with(||b.5.cmp(&a.5))
         // Popularity breaks ties only: it cannot admit a weak candidate or
         // overturn stronger model, category, color or selection evidence.
         .then_with(||sold.rank(field(b.0,"id")).cmp(&sold.rank(field(a.0,"id"))))
         .then_with(||natural_cmp(field(a.0,"name"),field(b.0,"name"))));
-    scored.into_iter().take(8).map(|(p,_,_,_,_)|field(p,"id").to_owned()).collect()
+    scored.into_iter().take(8).map(|(p,_,_,_,_,_)|field(p,"id").to_owned()).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -225,6 +187,21 @@ mod tests {
             "Two independent product-use cues should find the speaker case: {speaker_bag:?}");
         assert!(!candidates(&state,"반도 705 보면대 1EA","").is_empty(),
             "A numeric three-digit model must remain searchable");
+    }
+    #[test]
+    fn recommendation_reuses_recognized_color_and_candidate_evidence(){
+        let state=json!({"products":[
+            {"id":"a","name":"BD 709 / A","variants":[{"id":"va","color":"Black"}]},
+            {"id":"b","name":"BD 709 / B","variants":[{"id":"vb","color":"White"}]},
+            {"id":"c","name":"BD 709 / C","variants":[{"id":"vc","color":"Gold"}]},
+            {"id":"unrelated","name":"ZZ-111","variants":[{"id":"vu","color":"White"}]}
+        ]});
+        let ids=candidates_with_evidence(&state,"709","",|_|true,&[json!("b"),json!("unrelated")],Some(""));
+        assert_eq!(ids.first().map(String::as_str),Some("b"));
+        assert!(!ids.iter().any(|id|id=="unrelated"));
+        let ids=candidates_with_evidence(&state,"709","",|_|true,&[json!("b")],Some("골드"));
+        assert_eq!(ids.first().map(String::as_str),Some("c"));
+        assert_eq!(candidates(&state,"709 골드","").first().map(String::as_str),Some("c"));
     }
     #[test]
     fn history_only_comes_from_confirmed_client_selected_evidence(){
