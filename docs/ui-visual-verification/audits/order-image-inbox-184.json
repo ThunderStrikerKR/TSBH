@@ -14,6 +14,6 @@
     "egui-app/src/notification_center.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "이미지 보관/반환 재시도 버튼, 실제 Windows 및 공유 폴더 확인 전",
+  "reason": "새 주문 기반 5초 폴더 확인, OCR 취소 및 단일 재인식 실제 Windows 동작 확인 전",
   "releaseDecision": "NOT_APPROVED"
 }

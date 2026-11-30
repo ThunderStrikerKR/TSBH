@@ -1,4 +1,4 @@
-//! Native event-driven folder intake and verified processing-folder movement.
+//! Explicit new-order folder intake and verified processing-folder movement.
 //! Only a durable, owned reception may move an accepted image.
 use crate::clipboard_intake::ClipboardImage;
 use eframe::egui::Context;
@@ -76,7 +76,7 @@ type Message=Result<Candidate,String>;
 pub(crate) struct Watch{
     folder:Option<String>,stop:Option<Arc<AtomicBool>>,
     receiver:Option<mpsc::Receiver<Message>>,queue:VecDeque<Candidate>,seen:HashSet<String>,
-    error:Option<String>,deferred:bool,
+    error:Option<String>,deferred:bool,single_attempt:bool,
 }
 impl Watch{
     pub(crate) fn sync(&mut self,folder:Option<&str>,ctx:&Context){
@@ -90,10 +90,14 @@ impl Watch{
         self.stop=Some(stop);
         self.receiver=Some(rx);
         let ctx=ctx.clone();
+        let single_attempt=self.single_attempt;
         std::thread::spawn(move||{
-            if let Err(error)=run(&folder,&signal,&tx,&ctx){
-                let _=tx.send(Err(error));ctx.request_repaint();
+            if let Err(error)=run(&folder,&signal,&tx,&ctx,single_attempt){
+                let _=tx.send(Err(error));
             }
+            // Drop the sender before waking the UI so completion is observable.
+            drop(tx);
+            ctx.request_repaint();
         });
     }
     fn stop(&mut self){
@@ -118,13 +122,21 @@ impl Watch{
     pub(crate) fn error(&self)->Option<&str>{self.error.as_deref()}
     pub(crate) fn retry_available(&self)->bool{self.deferred}
     pub(crate) fn retry(&mut self){
-        self.stop();self.folder=None;
+        self.stop();self.folder=None;self.single_attempt=false;
+    }
+    pub(crate) fn retry_once(&mut self){
+        self.retry();self.single_attempt=true;
+    }
+    // A disconnected one-shot worker may still have queued a stable image.
+    // End the request only after all delivered candidates have been consumed.
+    pub(crate) fn single_attempt_finished(&self)->bool{
+        self.single_attempt&&self.folder.is_some()&&self.receiver.is_none()&&self.queue.is_empty()
     }
 }
 impl Drop for Watch{fn drop(&mut self){self.stop();}}
 
 #[cfg(not(windows))]
-fn run(_folder:&str,_stop:&AtomicBool,_tx:&mpsc::Sender<Message>,_ctx:&Context)->Result<(),String>{
+fn run(_folder:&str,_stop:&AtomicBool,_tx:&mpsc::Sender<Message>,_ctx:&Context,_single_attempt:bool)->Result<(),String>{
     Err("발주 이미지 자동 수신은 Windows에서 지원합니다.".into())
 }
 #[cfg(windows)]
@@ -182,59 +194,28 @@ fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,mut accepted:impl FnM
 }
 
 #[cfg(windows)]
-mod native{
-    use std::{io,path::Path,os::windows::ffi::OsStrExt};
-    #[link(name="kernel32")]
-    unsafe extern "system"{
-        fn FindFirstChangeNotificationW(path:*const u16,subtree:i32,filter:u32)->isize;
-        fn FindNextChangeNotification(handle:isize)->i32;
-        fn FindCloseChangeNotification(handle:isize)->i32;
-        fn WaitForSingleObject(handle:isize,milliseconds:u32)->u32;
-    }
-    pub(super) struct Change(isize);
-    impl Change{
-        pub(super) fn open(path:&Path)->Result<Self,String>{
-            let path:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // File name, size, last-write and creation. No recursive watch.
-            let handle=unsafe{FindFirstChangeNotificationW(path.as_ptr(),0,0x01|0x08|0x10|0x40)};
-            if handle==-1||handle==0{return Err(io::Error::last_os_error().to_string());}
-            Ok(Self(handle))
-        }
-        pub(super) fn wait(&self,milliseconds:u32)->Result<bool,String>{
-            match unsafe{WaitForSingleObject(self.0,milliseconds)}{
-                0=>{if unsafe{FindNextChangeNotification(self.0)}==0{
-                    Err(io::Error::last_os_error().to_string())
-                }else{Ok(true)}},
-                258=>Ok(false),
-                _=>Err(io::Error::last_os_error().to_string())
-            }
-        }
-    }
-    impl Drop for Change{fn drop(&mut self){unsafe{FindCloseChangeNotification(self.0);}}}
-}
-#[cfg(windows)]
-fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Result<(),String>{
+fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context,single_attempt:bool)->Result<(),String>{
     let path=Path::new(folder);
     if !path.is_absolute(){return Err("발주 이미지 수신 폴더는 절대 경로여야 합니다.".into());}
     let root=path.canonicalize().map_err(|_|"발주 이미지 수신 폴더를 찾을 수 없습니다.")?;
     if !root.is_dir(){return Err("발주 이미지 수신 폴더가 아닙니다.".into());}
-    let change=native::Change::open(&root)?;
     let store=crate::preview_store::PreviewStore::initialize()?;
     let mut seen=HashMap::new();
-    // Initial scan recovers unaccepted files from before restart. After that,
-    // no directory enumeration occurs unless Windows signals a change or a
-    // pending stability observation is due. The bounded wait only checks stop.
-    let mut due=Some(Instant::now());
+    let mut due=Instant::now();
+    let mut first=true;
     while !stop.load(Ordering::Acquire){
-        if due.is_some_and(|deadline|Instant::now()>=deadline){
-            due=if scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?{
-                Some(Instant::now()+Duration::from_millis(750))
-            }else{None};
+        if Instant::now()>=due{
+            let pending=scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?;
+            // The first explicit attempt can verify a file's stability
+            // promptly; subsequent idle checks occur every five seconds.
+            // Manual retry is one attempt: a second observation is only
+            // needed for files seen in the first pass, never idle polling.
+            if single_attempt&&(!first||!pending){break;}
+            let interval=if first&&pending{Duration::from_millis(750)}else{Duration::from_secs(5)};
+            first=false;
+            due=Instant::now()+interval;
         }
-        let timeout=due.map(|deadline|deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1,250) as u32).unwrap_or(250);
-        if change.wait(timeout)?{
-            due=Some(Instant::now()+Duration::from_millis(750));
-        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(250)));
     }
     Ok(())
 }
@@ -1431,16 +1412,24 @@ mod folder_image_inbox_tests{
         assert!(!watch.retry_available());
         assert!(watch.error().is_none());
     }
-    #[cfg(windows)]
     #[test]
-    fn native_change_event_wakes_waiter_for_new_file(){
-        let dir=std::env::temp_dir().join(format!("bando-watch-event-{}",uuid::Uuid::new_v4()));
-        fs::create_dir(&dir).unwrap();
-        let change=native::Change::open(&dir).unwrap();
-        assert!(!change.wait(20).unwrap());
-        fs::write(dir.join("new.png"),b"synthetic").unwrap();
-        assert!(change.wait(3000).unwrap());
-        drop(change);
-        fs::remove_dir_all(dir).unwrap();
+    fn one_shot_retry_finishes_only_after_worker_and_queue_are_drained(){
+        let mut watch=Watch::default();
+        watch.retry_once();
+        assert!(!watch.single_attempt_finished());
+        watch.folder=Some("synthetic".into());
+        let (tx,rx)=mpsc::channel();
+        watch.receiver=Some(rx);
+        assert!(!watch.single_attempt_finished());
+        let item=Candidate::synthetic(PathBuf::from("synthetic"),"a".repeat(64));
+        tx.send(Ok(item)).unwrap();
+        drop(tx);
+        watch.poll();
+        assert!(!watch.single_attempt_finished());
+        assert!(watch.take().is_some());
+        assert!(watch.single_attempt_finished());
+        watch.retry();
+        assert!(!watch.single_attempt_finished());
+        assert!(!watch.single_attempt);
     }
 }
