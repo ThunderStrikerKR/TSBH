@@ -747,6 +747,8 @@ struct FieldTypeSelection{
     selected:Vec<FieldTypeCandidate>,
     rejected:Vec<FieldTypeCandidate>,
     unresolved:Vec<FieldTypeCandidate>,
+    // A local rank loss is not a source constraint on a recipient.
+    recipient_alternatives:Vec<FieldTypeCandidate>,
 }
 impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
@@ -866,7 +868,14 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     let mut result=FieldTypeSelection::default();
     result.rejected.extend(invalid_addresses.iter().copied());
     for (i,candidate) in candidates.iter().copied().enumerate(){
-        if dominated[i]{result.rejected.push(candidate);continue;}
+        if dominated[i]{
+            if candidate.kind=="name"&&!candidates.iter().any(|other|
+                other.structural&&other.dominates(&candidate,&candidates)){
+                result.recipient_alternatives.push(candidate);
+            }
+            result.rejected.push(candidate);
+            continue;
+        }
         let competing=candidates.iter().enumerate().any(|(j,other)|
             !dominated[j]&&candidate.competes(other));
         let missing=!candidate.structural&&incomplete.iter().any(|other|
@@ -2061,8 +2070,10 @@ impl DeliveryOwnerIndex{
             f.delivery_order(kind,profile.direction));
         // Keep the source sequence and paragraph membership once. These
         // describe possible competing record explanations, not owners.
+        let active_names=anchors.iter().copied().collect::<HashSet<_>>();
         let mut core=events.iter().enumerate().filter_map(|(i,e)|
             (matches!(e.kind,"name"|"address"|"phone"|"mobile"|"product"|"quantity")&&
+                (e.kind!="name"||active_names.contains(&i))&&
                 e.reason!="수취인 여부 미확정; 확인 필요").then_some(i)).collect::<Vec<_>>();
         core.sort_by_key(|&i|(events[i].start,events[i].end));
         let mut preceding_core=vec![None;events.len()];
@@ -2926,6 +2937,148 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
         base
     }
 }
+// Compare local role/representative alternatives using the same full
+// document composition evaluator. A lexical rank or provisional name
+// cannot veto an independent delivery hypothesis. Compare source links,
+// not recipient counts, and do not multiply unrelated alternatives.
+fn independent_composition_links(composition:&CompositionEvaluation,anchors:&[usize],
+    events:&[Evidence],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)
+    ->HashMap<usize,usize>{
+    let mut links=HashMap::new();
+    for (owner,sources) in composition.independent.iter().enumerate(){
+        let Some(&anchor)=anchors.get(owner)else{continue;};
+        if composition.candidate_to_recipient[owner].is_none(){continue;}
+        for &source in sources{
+            if source==anchor||!composition.linked[owner].contains(&source){continue;}
+            if anchors.len()==1&&!same_delivery_block(&composition.delivery_index.cycles,
+                events,anchor,source,shared){continue;}
+            links.insert(source,anchor);
+        }
+    }
+    links
+}
+fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
+    events:&[Evidence],rows:&[SelectedRecord<'_,'_>],hits:&mut Vec<ProductHit>,
+    provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,geometry:&SourceGeometry<'_>,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>,cycles:Option<&features::DeliveryCycles>,
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->CompositionEvaluation{
+    let mut base_trace=trace.as_ref().map(|_|Vec::new());
+    let base=compare_conflicting_compositions(anchors,representatives,events,rows,hits,
+        provisional,geometry,shared,cycles,&mut base_trace,profile);
+    if shared.is_none()||provisional.is_empty(){
+        if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
+        return base;
+    }
+    let cycle_ids=&base.delivery_index.cycles;
+    let same_block=|a,b|same_delivery_block(cycle_ids,events,a,b,shared);
+    let overlaps=|a:usize,b:usize|events[a].start<events[b].end&&events[b].start<events[a].end;
+    let mut proposals=BTreeSet::<(usize,Option<usize>)>::new();
+    // A rank-losing name is an alternative, not a second confirmed
+    // recipient at the same source. Reuse the already collected span.
+    for &name in reconsidered{
+        let competing=anchors.iter().copied().filter(|&a|
+            overlaps(name,a)||(events[a].kind=="name"&&events[a].line==events[name].line)||
+            ((events[a].kind!="name"||provisional.contains(&a))&&same_block(name,a)))
+            .collect::<Vec<_>>();
+        match competing.as_slice(){
+            []=>{proposals.insert((name,None));}
+            [a] if !events[*a].reason.eq("명시적 수취인 이름")=>{
+                proposals.insert((name,Some(*a)));
+            }
+            _=>{}
+        }
+    }
+    // A provisional name in a block is not a reason to suppress
+    // name-free delivery alternatives from the same original fields.
+    for &a in anchors.iter().filter(|a|provisional.contains(a)){
+        for (source,e) in events.iter().enumerate(){
+            if !matches!(e.kind,"address"|"phone"|"mobile")||
+                e.reason=="들여쓰기된 상세주소 연속 행"||
+                anchors.contains(&source)||!same_block(a,source){continue;}
+            if explicit_recipient_anchor(anchors,events,source,rows)
+                .is_some_and(|owner|anchors[owner]!=a){continue;}
+            proposals.insert((source,Some(a)));
+        }
+    }
+    let base_links=independent_composition_links(&base,anchors,events,shared);
+    let mut quantity_scores=HashMap::new();
+    let mut independent_pairs=None;
+    let mut winning=None;
+    let mut ambiguous=false;
+    let mut comparisons=trace.as_ref().map(|_|Vec::new());
+    for (source,replaced) in proposals{
+        let is_name=events[source].kind=="name";
+        // A real, incompatible source role cannot be consumed twice.
+        // Compare a competing item interpretation without that item in
+        // the alternative graph; preserve actual independent quantities.
+        if is_name&&events.iter().enumerate().any(|(i,e)|
+            matches!(e.kind,"address"|"phone"|"mobile"|"quantity"|"note")&&overlaps(source,i)){
+            continue;
+        }
+        let conflicting=hits.iter().enumerate().filter_map(|(i,h)|
+            (is_name&&overlaps(source,h.evidence)).then_some(i)).collect::<HashSet<_>>();
+        if !conflicting.is_empty(){
+            let pairs=independent_pairs.get_or_insert_with(||independent_quantity_pairs(
+                hits,events,geometry,shared,profile,&mut quantity_scores));
+            if conflicting.iter().any(|&i|!hits[i].quantities.is_empty()||
+                pairs.iter().any(|&(hit,_)|hit==i)){continue;}
+        }
+        let mut next_anchors=anchors.clone();
+        let mut next_reps=representatives.clone();
+        let mut next_provisional=provisional.clone();
+        if let Some(old)=replaced{
+            let at=next_anchors.iter().position(|&a|a==old).expect("alternative source");
+            next_anchors.remove(at);
+            next_reps.remove(at);
+            if events[old].kind=="name"{next_provisional.insert(old);}
+        }
+        let at=next_anchors.partition_point(|&a|events[a].start<events[source].start);
+        next_anchors.insert(at,source);
+        next_reps.insert(at,vec![source]);
+        if is_name{next_provisional.remove(&source);}
+        let next_hits=hits.iter().enumerate().filter(|(i,_)|!conflicting.contains(i))
+            .map(|(_,h)|h.clone()).collect::<Vec<_>>();
+        let mut next_events=events.to_vec();
+        for &i in &conflicting{next_events[hits[i].evidence].kind="unknown";}
+        let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
+            .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+            .collect::<HashSet<_>>();
+        let next_cycles=shared.and_then(|f|f.delivery_cycles(&next_events,&excluded));
+        let mut next_trace=trace.as_ref().map(|_|Vec::new());
+        let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
+            &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
+        let next_links=independent_composition_links(&next,&next_anchors,&next_events,shared);
+        let preserves=base_links.iter().all(|(&e,&a)|next_links.get(&e)==
+            Some(&if replaced==Some(a){source}else{a}));
+        let new_relation=next_links.iter().any(|(&e,&a)|a==source&&!base_links.contains_key(&e));
+        let viable=preserves&&new_relation&&next.candidate_to_recipient[at].is_some()&&
+            !next.conflict[at]&&next.contact_conflict_sources[at].is_empty();
+        if let Some(log)=comparisons.as_mut(){
+            log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
+                "sourceKind":events[source].kind,"replacedByte":replaced.map(|a|events[a].start),
+                "preservesIndependentRelations":preserves,"newIndependentRelation":new_relation,
+                "viable":viable}));
+        }
+        if viable{
+            if winning.is_some(){ambiguous=true;}
+            else{winning=Some((next_anchors,next_reps,next_provisional,next_hits,next,next_trace));}
+        }
+    }
+    if let Some(log)=trace.as_mut(){
+        if let Some(entries)=comparisons{log.extend(entries);}
+        log.push(json!({"kind":"recipientRoleDecision","alternativeSelected":winning.is_some()&&!ambiguous,
+            "multipleSupportedAlternatives":ambiguous}));
+    }
+    if !ambiguous{
+        if let Some((a,r,p,h,result,entries))=winning{
+            *anchors=a;*representatives=r;*provisional=p;*hits=h;
+            if let (Some(log),Some(entries))=(trace.as_mut(),entries){log.extend(entries);}
+            return result;
+        }
+    }
+    if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
+    base
+}
 fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->(i64,Option<bool>){
     let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
@@ -3408,6 +3561,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Keep its name hypothesis separately until the existing ownership
     // graph is assembled. It cannot itself confirm a recipient.
     let mut competing_names:Vec<Evidence>=Vec::new();
+    let mut alternative_names:Vec<Evidence>=Vec::new();
     let mut product_hits:Vec<ProductHit>=Vec::new();
     let mut note_continuation: Option<usize>=None;
     let mut field_selections=Vec::<Option<FieldTypeSelection>>::with_capacity(rows.len());
@@ -3564,6 +3718,11 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // A common-product label owns the field, not a recipient name.
         // Keep its competing name hypotheses in the shared document pool.
         let name_span=field_selection.name;
+        for candidate in &field_selection.recipient_alternatives{
+            let (a,b)=candidate.span;
+            add_match(&mut alternative_names,line,a,b,"name",line.text[a..b].to_owned(),
+                "수취인 정보 유형 경합; 확인 필요");
+        }
         for candidate in &field_selection.unresolved{
             let (a,b)=candidate.span;
             let value=if candidate.kind=="address"{
@@ -3802,6 +3961,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let index=add_evidence(&mut events,candidate);
         if index==before{provisional.insert(index);}
     }
+    let mut reconsidered_names=HashSet::new();
+    for candidate in alternative_names{
+        let before=events.len();
+        let index=add_evidence(&mut events,candidate);
+        if index==before{
+            provisional.insert(index);
+            reconsidered_names.insert(index);
+        }
+    }
     // Reuse one narrowed structural view for candidate discovery and
     // delivery/product/quantity ownership. Provisional names are not
     // established type evidence for detecting the repeated layout.
@@ -3809,7 +3977,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         .chain(hit.common.then_some(hit.evidence))).chain(provisional.iter().copied())
         .collect::<HashSet<_>>();
     let cycles=shared_features.as_ref().and_then(|f|f.delivery_cycles(&events,&pattern_excluded));
-    let (mut anchors,mut representatives)=recipient_composition_anchors(&events,recipient_name_candidates(&events),
+    let initial_names=recipient_name_candidates(&events).into_iter()
+        .filter(|i|!reconsidered_names.contains(i)).collect();
+    let (mut anchors,mut representatives)=recipient_composition_anchors(&events,initial_names,
         &provisional,&rows,&product_hits,shared_features.as_ref(),cycles.as_ref(),&mut trace);
     // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
@@ -3822,8 +3992,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
         mut product_owners,mut detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
-        candidate_to_recipient,manual_document}=compare_conflicting_compositions(&mut anchors,&mut representatives,&events,
-            &rows,&product_hits,&provisional,&geometry,shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
+        candidate_to_recipient,manual_document}=compare_recipient_alternatives(&mut anchors,&mut representatives,&events,
+            &rows,&mut product_hits,&mut provisional,&reconsidered_names,&geometry,
+            shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
     let graph_size=anchors.len().max(1);
     let candidate_anchors=anchors.clone();
     for source in contact_conflict_sources.into_iter().flatten(){
@@ -4492,7 +4663,9 @@ mod tests {
         assert_eq!(document.selected_rows(&search)[3].zone,SourceZone::Sender);
         assert_eq!(rows[3].contacts[0].value,"010-3456-7890");
         assert!(rows.iter().all(|r|r.line.text==&raw[r.line.start..r.line.start+r.line.text.len()]));
-        assert_eq!(project_name(rows[0].line.text,&rows[0].names,&mut search,&mut None),None);
+        let local=evaluate_field_types(rows[0].line.text,&rows[0].names,&mut search,&mut None,&[],&[],None);
+        assert_eq!(local.name,None);
+        assert!(local.recipient_alternatives.iter().any(|c|c.kind=="name"&&c.span==(0,4)));
         assert!(search.probes.get("GT-1").is_some_and(|p|p.evaluated.is_some()));
     }
     #[test]
