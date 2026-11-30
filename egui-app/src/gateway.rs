@@ -331,18 +331,6 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
     Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients)})))
 }
 
-// Operation-level flags are always read live. The UI's cached availability
-// hint must not accept or reject an actual write request.
-fn product_write_requested()->bool{
-    std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()==Some("1")
-}
-fn shipping_write_requested()->bool{
-    std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE").ok().as_deref()==Some("1")
-}
-fn model_group_write_requested()->bool{
-    product_write_requested() && crate::settings_store::settings_write_requested()
-}
-
 #[derive(Default)]
 pub struct LocalGateway;
 
@@ -410,15 +398,10 @@ impl BandoGateway for LocalGateway {
         crate::settings_store::patch(changes,expected)
     }
     fn model_group_write_enabled(&self)->bool{
-        // Retain the required manual backup permission until backup itself
-        // is migrated. The model-family SAVE no longer uses settings CLI.
-        model_group_write_requested() &&
         crate::business_state::ui_business_write_available()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
-        if !model_group_write_requested(){
-            return Err("모델군 설정 변경 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()?;
         if !groups.is_object() {
             return Err("모델군 목록은 객체여야 합니다.".into());
         }
@@ -460,15 +443,11 @@ impl BandoGateway for LocalGateway {
             .is_none_or(|value|value.is_empty())
     }
     fn product_write_enabled(&self)->bool{
-        product_write_requested() &&
         crate::business_state::ui_business_write_available()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
         use rusqlite::OpenFlags;
-        if !product_write_requested(){
-            return Err("운영 상품을 수정할 수 있는 연결이 아닙니다.".into());
-        }
         // The explicit path is validated against the Tauri test DB in
         // debug/developer mode; never fall back to egui's preview SQLite.
         let request=serde_json::json!({
@@ -497,7 +476,7 @@ impl BandoGateway for LocalGateway {
     }
     fn excel_write_enabled(&self)->bool{crate::excel_service::ui_writable()}
     fn shipment_memo_write_enabled(&self)->bool{
-        crate::excel_service::ui_writable()
+        crate::business_state::ui_business_write_available()
     }
     fn save_shipment_management_memo(
         &self,revision:u64,shipment_id:&str,memo:&str
@@ -537,9 +516,7 @@ impl BandoGateway for LocalGateway {
         bando_data_access::preview_unified_product_workbook(&snapshot,&source)
     }
     fn apply_product_workbook(&self,preview:Value)->Result<Value,String>{
-        if !product_write_requested(){
-            return Err("운영 상품 변경 저장 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()?;
         let revision=preview["revision"].as_u64()
             .ok_or("상품 Excel 검토 리비전을 확인할 수 없습니다.")?;
         let now=self.load_business_state()?;
@@ -574,15 +551,11 @@ impl BandoGateway for LocalGateway {
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }
     fn shipping_write_enabled(&self) -> bool {
-        shipping_write_requested() &&
         crate::business_state::ui_business_write_available()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
         use rusqlite::OpenFlags;
-        if !shipping_write_requested() {
-            return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
-        }
         // Preserve the existing helper's request-size contract.
         let request=serde_json::json!({
             "expectedRevision":revision,"action":action,"data":&data,
@@ -1141,10 +1114,14 @@ mod shipping_gateway_direct_roundtrip_tests {
         assert!(invalid.contains("허용되지 않은 운임 변경 명령"),"{invalid}");
         assert_eq!(api.load_business_state().unwrap(),after);
         std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","0");
+        assert!(api.shipping_write_enabled());
+        std::env::remove_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE");
+        std::env::set_var("BANDO_EGUI_CLIENT_INDEX","isolated-invalid-index.json");
         assert!(!api.shipping_write_enabled());
         let disabled=api.mutate_shipping(revision+1,"save_group_rule",update)
-            .expect_err("disabled gateway must not write");
-        assert!(disabled.contains("운영 운임을 변경할 수 있는 연결이 아닙니다."));
+            .expect_err("unauthorized connection must not write");
+        std::env::remove_var("BANDO_EGUI_CLIENT_INDEX");
+        assert!(disabled.contains("JSON 인덱스"),"{disabled}");
         assert_eq!(api.load_business_state().unwrap(),after);
         // The CI runner owns and disposes of this dedicated test DB. Do not
         // delete any operational file or write to a non-isolated path.

@@ -237,8 +237,7 @@ fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
 /// Never mutate a debug or TEST DB.
 #[cfg(feature="product-image-migration")]
 pub fn migrate_bound_default_photos()->Result<usize,String>{
-    if cfg!(debug_assertions)||crate::business_state::test_launch()
-        || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+    if cfg!(debug_assertions)||crate::business_state::test_launch(){
         return Ok(0);
     }
     let db=crate::business_state::authorized_business_write_path()?;

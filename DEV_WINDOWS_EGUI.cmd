@@ -24,11 +24,6 @@ rem Samples are opt-in for existing workspaces, automatic for a new workspace.
 set "BANDO_EGUI_UI_SAMPLE_DATA=0"
 if not exist "%APPDATA%\com.bandostand.bandohub.tauri\developer-test\bando-hub-test.sqlite" set "BANDO_EGUI_UI_SAMPLE_DATA=1"
 if /I "%~1"=="samples" set "BANDO_EGUI_UI_SAMPLE_DATA=1"
-set "BANDO_EGUI_ENABLE_CLIENT_WRITE=1"
-set "BANDO_EGUI_ENABLE_PRODUCT_WRITE=1"
-set "BANDO_EGUI_ENABLE_SHIPPING_WRITE=1"
-set "BANDO_EGUI_ENABLE_SETTINGS_WRITE=1"
-set "BANDO_EGUI_ENABLE_EXCEL_WRITE=1"
 
 rem Reuse an EXISTING, packaged BANDO OCR runtime without copying or
 rem modifying any React/Tauri files. An explicit user override wins.

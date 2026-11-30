@@ -1,6 +1,6 @@
 //! Shipment-scoped management notes for the order history screen.
 //! Never write to a preview DB or bypass the native revision transaction.
-use crate::{excel_service,gateway};
+use crate::gateway;
 use chrono::Utc;
 use rusqlite::OpenFlags;
 use serde_json::{json,Value};
@@ -8,7 +8,7 @@ use serde_json::{json,Value};
 pub fn writable()->bool{
     // This is shipment workflow metadata: use the existing authorized
     // operational shipment writer permission, not Settings or a new DB.
-    excel_service::writable()
+    crate::business_state::authorized_business_write_path().is_ok()
 }
 
 pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)

@@ -43,7 +43,7 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 ## 배포 컴퓨터
 1. 기존 프로그램 종료 후 운영 DB와 기존 실행 파일을 백업한다.
 2. 전체 ZIP은 별도 폴더에 압축 해제한다. 업데이트 ZIP은 종료한 기존 호환 설치 폴더에 적용하며 기존 ocr 폴더를 삭제하거나 교체하지 않는다.
-3. BANDO-HUB.exe를 직접 실행하거나 선택적으로 RUN_BANDO_HUB.cmd를 실행한다. CMD는 실행 환경이나 DB 경로를 변경하지 않고 EXE만 시작한다. 두 진입점 모두 동일한 실행 환경에서는 EXE의 Gateway 선택, DB 검증 및 권한 초기화 규칙을 사용한다. 표준 운영 DB 연결에서는 미설정 쓰기 권한을 초기화하며 명시적으로 차단된 권한은 유지한다. 명시적인 외부 DB 설정을 CMD가 표준 운영 DB로 덮어쓰지 않으며 Release의 HTTP 연결 요청은 거부한다. ocr 폴더를 EXE 옆에 유지하며 product-images는 명시적 유지보수 패키지에만 포함한다.
+3. BANDO-HUB.exe를 직접 실행하거나 선택적으로 RUN_BANDO_HUB.cmd를 실행한다. CMD는 실행 환경이나 DB 경로를 변경하지 않고 EXE만 시작한다. 두 진입점 모두 동일한 실행 환경에서는 EXE의 Gateway 선택, DB 검증 및 권한 초기화 규칙을 사용한다. 표준 운영 DB와 검증된 격리 개발자 TEST DB에서만 저장을 허용한다. 업무별 쓰기 활성화 환경변수는 폐지하며, 명시적으로 연결한 비표준 DB는 읽기 전용이다. 명시적인 외부 DB 설정을 CMD가 표준 운영 DB로 덮어쓰지 않으며 Release의 HTTP 연결 요청은 거부한다. ocr 폴더를 EXE 옆에 유지하며 product-images는 명시적 유지보수 패키지에만 포함한다.
 4. 기존 %APPDATA%\com.bandostand.bandohub.tauri\bando-hub-v001.sqlite의 호환 스키마가 필요하다. 신규 운영 DB 초기화는 이 패키지 범위가 아니다.
 5. 설정 버전, 접수, 상품/거래처 수정, 엑셀 송장 출력 및 회신, OCR, 주문 내역 및 일일 결산을 점검한다. 기존 DB에 자동 색상 정리 경로가 있으므로 업그레이드 전 백업은 필수다.
 

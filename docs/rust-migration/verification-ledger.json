@@ -4356,5 +4356,14 @@
     "build": "Existing Windows compile workflow includes I09-branch-only locked x64 Release build of ordinary and explicit product-image-migration variants; no OCR packaging, artifact publication, or runtime DB use.",
     "status": "STRUCTURAL_FIX_COMMITTED_BUILD_PENDING",
     "constraints": "No change to business calculations, backup policy/retention, production data or main. No additional recurring production job."
+  },
+  "i10ParallelPolicyIntegration20261201": {
+    "baseline": "9617de99f09f3aa3e154aebd70079aea2f3c45c8",
+    "pr74": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+    "pr75": "64e42a902159d2d6af98d832d94e1aae478a8d35",
+    "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
+    "status": "COMMON_POLICY_SOURCE_PENDING_CI",
+    "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
+    "remaining": "Port PR76 actual Release acceptance evidence contract and reconcile independently approved performance and other overlapping changes; no main merge or actual operating data access."
   }
 }

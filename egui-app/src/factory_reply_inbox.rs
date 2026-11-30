@@ -313,14 +313,14 @@ impl Inbox{
                 _=>{}
             }
         }
-        if self.receiver.is_none()&&self.last.is_none_or(|t|t.elapsed()>=INTERVAL)&&
-            !cfg!(test)&&std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1"){
+        let enabled=!cfg!(test)&&excel_service::ui_writable();
+        if self.receiver.is_none()&&self.last.is_none_or(|t|t.elapsed()>=INTERVAL)&&enabled{
             self.last=Some(Instant::now());
             let mut cache=self.cache.take().unwrap_or_default();
             let (tx,rx)=mpsc::channel();self.receiver=Some(rx);let ctx=ctx.clone();
             std::thread::spawn(move||{let answer=scan(&mut cache);let _=tx.send((cache,answer));ctx.request_repaint();});
         }
-        if !cfg!(test)&&std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1"){
+        if enabled{
             ctx.request_repaint_after(INTERVAL);
         }
         result

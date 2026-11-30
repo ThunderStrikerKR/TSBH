@@ -84,5 +84,4 @@ jobs:
       - name: Verify egui Gateway direct shared Rust service to SQLite roundtrip
         env:
           BANDO_EGUI_BUSINESS_DB: ${{ runner.temp }}\bando-freight-gateway-e2e.sqlite
-          BANDO_EGUI_ENABLE_SHIPPING_WRITE: '1'
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shipping_gateway_direct_roundtrip -- --nocapture

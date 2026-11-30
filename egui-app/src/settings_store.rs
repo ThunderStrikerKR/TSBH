@@ -35,16 +35,11 @@ fn local_defaults()->Value {
 fn using_business()->bool {
     std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|v|!v.is_empty())
 }
-pub(crate) fn settings_write_requested()->bool{
-    std::env::var("BANDO_EGUI_ENABLE_SETTINGS_WRITE").ok().as_deref()==Some("1")
-}
 pub fn writable_business()->bool{
-    using_business() && settings_write_requested() &&
     business_state::authorized_business_write_path().is_ok()
 }
-/// Display-only hint; actual writes use writable_business and guarded open.
+/// Display-only hint; actual writes use guarded open.
 pub(crate) fn ui_writable_business()->bool{
-    using_business() && settings_write_requested() &&
     business_state::ui_business_write_available()
 }
 /// Full SQLite backups and archive reads use the shared in-process Rust

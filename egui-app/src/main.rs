@@ -11118,7 +11118,7 @@ fn main() -> eframe::Result<()> {
     // Debug builds do not auto-discover it. No DB is created here.
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
-            if !cfg!(debug_assertions) || business_state::test_launch() {
+            if business_state::authorized_business_write_path().is_ok() {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
                     startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
                 }
