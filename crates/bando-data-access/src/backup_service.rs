@@ -86,6 +86,14 @@ pub fn read_backup(path: &Path) -> Result<Connection, String> {
 
 fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     -> Result<PathBuf, String> {
+    write_backup_with(conn,base,kind,date,validate_database,|_|Ok(()))
+}
+
+// Callers with a separate SQLite schema supply their validator and file
+// protection. The snapshot, naming, cleanup and retention stay shared.
+fn write_backup_with(conn: &Connection, base: &Path, kind: &str, date: NaiveDate,
+    validate: impl Fn(&Connection)->Result<(),String>,
+    protect: impl Fn(&Path)->Result<(),String>) -> Result<PathBuf, String> {
     let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     let path = dir.join(filename(kind, date)?);
     if path.exists() { return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()); }
@@ -93,7 +101,10 @@ fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     // database. Incomplete files are removed if creation/verification fails.
     let outcome = (|| {
         conn.execute("VACUUM INTO ?1", [path.to_string_lossy().to_string()]).map_err(err)?;
-        let snapshot = read_backup(&path)?;
+        protect(&path)?;
+        plain_entry(&path,false)?;
+        let snapshot=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        validate(&snapshot)?;
         drop(snapshot);
         Ok::<_, String>(())
     })();
@@ -105,6 +116,13 @@ fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
 pub fn manual_backup(conn: &Connection, base: &Path) -> Result<String, String> {
     let path = write_backup(conn, base, "manual", Local::now().date_naive())?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+pub fn manual_backup_with(conn:&Connection,base:&Path,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<String,String>{
+    Ok(write_backup_with(conn,base,"manual",Local::now().date_naive(),validate,protect)?
+        .to_string_lossy().into_owned())
 }
 
 pub fn list_backups(base: &Path) -> Result<Vec<String>, String> {
@@ -177,13 +195,19 @@ pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
 pub fn automatic_backup_if_needed(
     conn: &Connection, base: &Path, today: NaiveDate
 ) -> Result<Option<String>, String> {
+    automatic_backup_if_needed_with(conn,base,today,validate_database,|_|Ok(()))
+}
+
+pub fn automatic_backup_if_needed_with(conn:&Connection,base:&Path,today:NaiveDate,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<Option<String>,String>{
     let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     if day_has_automatic(&dir, today)? {
         prune_automatic(&dir, today)?;
         return Ok(None);
     }
     let kind = if month_has_permanent(&dir, today)? { "auto" } else { "monthly" };
-    let path = write_backup(conn, base, kind, today)?;
+    let path = write_backup_with(conn,base,kind,today,validate,protect)?;
     prune_automatic(&dir, today)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }

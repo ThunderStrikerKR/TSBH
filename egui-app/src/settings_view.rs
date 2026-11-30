@@ -39,7 +39,8 @@ pub struct SettingsView{
     archive_query:String,
     archive_open:bool,
     backups:Vec<String>,
-    backup_refresh_after_create:bool,
+    preview_backups:Vec<String>,
+    backup_refresh_after_create:Option<&'static str>,
     restore_target:Option<String>,
     restored:bool,
     requested_tab:Option<SettingsTab>,
@@ -229,7 +230,7 @@ impl SettingsView{
             loaded:false,loading,saving:None,
             folder_picker:None,data_request:None,
             archive:None,archive_cache:Default::default(),archive_query:String::new(),archive_open:false,
-            backups:Vec::new(),backup_refresh_after_create:false,
+            backups:Vec::new(),preview_backups:Vec::new(),backup_refresh_after_create:None,
             restore_target:None,restored:false,
             requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
@@ -353,11 +354,18 @@ impl SettingsView{
                                 .unwrap_or_default().iter()
                                 .filter_map(Value::as_str).map(str::to_owned).collect();
                         }
-                        "backup"=>{
+                        "preview-backups"=>{
+                            self.preview_backups=payload.as_array().cloned()
+                                .unwrap_or_default().iter()
+                                .filter_map(Value::as_str).map(str::to_owned).collect();
+                        }
+                        "backup"|"preview-backup"=>{
                             self.notice=Some(format!(
                                 "백업 완료: {}",payload.as_str().unwrap_or("")
                             ));
-                            self.backup_refresh_after_create=true;
+                            self.backup_refresh_after_create=Some(
+                                if kind=="preview-backup"{"preview-backups"}else{"backups"}
+                            );
                         }
                         "restore"=>{
                             self.restore_target=None;
@@ -384,9 +392,10 @@ impl SettingsView{
                 Err(mpsc::TryRecvError::Empty)=>{}
             }
         }
-        if self.backup_refresh_after_create && self.data_request.is_none(){
-            self.backup_refresh_after_create=false;
-            self.data_action("backups",None,Arc::clone(&gateway),ctx.clone());
+        if self.data_request.is_none(){
+            if let Some(operation)=self.backup_refresh_after_create.take(){
+                self.data_action(operation,None,Arc::clone(&gateway),ctx.clone());
+            }
         }
         if let Some((key,rx))=self.folder_picker.as_ref(){
             match rx.try_recv(){
@@ -893,33 +902,39 @@ impl SettingsView{
             });
         });
         ui.add_space(theme::SPACE_12);
-        card(ui,"데이터 백업 및 복구",|panel|{
+        for (preview,title,backup_action,list_action) in [
+            (false,"데이터 백업 및 복구","backup","backups"),
+            (true,"접수·학습 데이터 백업","preview-backup","preview-backups"),
+        ]{
+        if preview{ui.add_space(theme::SPACE_12);}
+        card(ui,title,|panel|{
             panel.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|actions|{
                 if crate::button::action(actions,"지금 백업",ButtonRole::Standard,
                     business&&self.data_available()&&!self.read_only()&&!reading).clicked(){
                     self.data_action(
-                        "backup",None,Arc::clone(&gateway),actions.ctx().clone()
+                        backup_action,None,Arc::clone(&gateway),actions.ctx().clone()
                     );
                 }
                 if crate::button::action(actions,"백업 목록",ButtonRole::Standard,
                     business&&self.data_available()&&!reading).clicked(){
                     self.data_action(
-                        "backups",None,Arc::clone(&gateway),actions.ctx().clone()
+                        list_action,None,Arc::clone(&gateway),actions.ctx().clone()
                     );
                 }
             });
-            let restore_allowed=!self.read_only()&&!reading;
+            let restore_allowed=!preview&&!self.read_only()&&!reading;
             let mut chosen_backup=None;
-            if !self.backups.is_empty(){
+            let backups=if preview{&self.preview_backups}else{&self.backups};
+            if !backups.is_empty(){
                 crate::ui_primitives::section_divider(panel);
-                let count=self.backups.len();
-                crate::table::registry_table(panel,"settings-backup-list",
+                let count=backups.len();
+                crate::table::registry_table(panel,if preview{"settings-preview-backup-list"}else{"settings-backup-list"},
                     ["백업 파일","보관 규정",""],
                     [theme::CATALOG_SEARCH_WIDTH/2.0,theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH,
                         theme::MANAGEMENT_TOOLBAR_ACTIONS_WIDTH/1.5],
                     count.min(6) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT,
                     count,|_|false,|row,cells,index,_|{
-                        let filename=&self.backups[index];
+                        let filename=&backups[index];
                         let name=std::path::Path::new(filename).file_name()
                             .and_then(|p|p.to_str()).unwrap_or(filename);
                         let policy=if name.starts_with("monthly-"){
@@ -938,7 +953,7 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[1],policy,
                             typography::ManagementTableCellRole::Muted,false,(index,"backup-policy"));
                         crate::table::registry_actions(row,cells[2],|actions|{
-                            if crate::button::action(actions,"이 백업으로 복구",
+                            if !preview&&crate::button::action(actions,"이 백업으로 복구",
                                 ButtonRole::Standard,restore_allowed).clicked(){
                                 chosen_backup=Some(filename.clone());
                             }
@@ -947,6 +962,7 @@ impl SettingsView{
             }
             if let Some(filename)=chosen_backup{self.restore_target=Some(filename);}
         });
+        }
         // A help-only card has no usable content while contextual help is
         // suspended. Keep its entry ready for the approved help review.
         if crate::settings_help::HELP_ICONS_ENABLED{

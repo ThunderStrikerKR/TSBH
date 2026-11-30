@@ -541,6 +541,10 @@ impl PreviewStore {
 
     pub fn load_source(&self) -> Result<WorkingSource, String> {
         let conn = self.open_connection()?;
+        Self::read_source(&conn)
+    }
+
+    fn read_source(conn:&Connection)->Result<WorkingSource,String>{
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -865,6 +869,70 @@ impl PreviewStore {
             .map_err(|e|e.to_string())?;
         if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into());}
         query_reception_audit_page(&conn,query)
+    }
+
+    // Backups must never initialize a replacement database when the
+    // existing source is missing, nor use the operating DB validator.
+    fn existing_backup_source()->Result<(Connection,PathBuf),String>{
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB가 없습니다.".into())}
+        let directory=crate::private_storage::private_directory(&directory)?;
+        let path=directory.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_|"기존 접수·학습 DB를 열지 못했습니다.".to_owned())?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 DB 식별자를 확인하지 못했습니다.".to_owned())?;
+        if signature!=SIGNATURE{return Err("접수·학습 DB 식별자가 다릅니다.".into())}
+        Ok((conn,directory))
+    }
+
+    fn validate_backup(conn:&Connection)->Result<(),String>{
+        let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 무결성 확인 실패".to_owned())?;
+        if integrity!="ok"{return Err("접수·학습 백업 무결성 오류".into())}
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 식별자 확인 실패".to_owned())?;
+        if signature!=SIGNATURE{return Err("접수·학습 백업 식별자가 다릅니다.".into())}
+        Self::read_source(conn)?;
+        let payload:String=conn.query_row("SELECT payload FROM catalog_snapshot WHERE id=1",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 상품 자료 확인 실패".to_owned())?;
+        let catalog:Value=serde_json::from_str(&payload).map_err(|_|"접수·학습 백업 상품 자료 오류".to_owned())?;
+        if !["products","aliases","brands"].iter().all(|key|catalog[*key].is_array()){
+            return Err("접수·학습 백업 상품 자료 형식 오류".into())
+        }
+        for query in [
+            "SELECT count(original_text),count(corrected_text) FROM ocr_feedback",
+            "SELECT count(source_raw),count(before_rows_json),count(after_rows_json) FROM reception_edit_audit",
+            "SELECT count(image_key),count(order_id) FROM folder_image_receipts",
+        ]{
+            conn.query_row(query,[],|row|row.get::<_,i64>(0))
+                .map_err(|_|"접수·학습 백업 필수 기록 확인 실패".to_owned())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn automatic_backup(today:chrono::NaiveDate)->Result<(),String>{
+        let (conn,base)=Self::existing_backup_source()?;
+        crate::private_storage::private_directory(&base.join("backups"))?;
+        bando_data_access::backup_service::automatic_backup_if_needed_with(
+            &conn,&base,today,Self::validate_backup,crate::private_storage::protect_file)?;
+        Ok(())
+    }
+
+    pub(crate) fn manual_backup()->Result<String,String>{
+        let (conn,base)=Self::existing_backup_source()?;
+        crate::private_storage::private_directory(&base.join("backups"))?;
+        bando_data_access::backup_service::manual_backup_with(
+            &conn,&base,Self::validate_backup,crate::private_storage::protect_file)
+    }
+
+    pub(crate) fn list_backups()->Result<Vec<String>,String>{
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Ok(Vec::new())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        bando_data_access::backup_service::list_backups(&base)
     }
 
     pub fn path(&self) -> &std::path::Path { &self.path }

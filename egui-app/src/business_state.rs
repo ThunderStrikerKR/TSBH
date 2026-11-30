@@ -551,7 +551,10 @@ pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context){
                 &conn,base,chrono::Local::now().date_naive())?;
             Ok::<(),String>(())
         })();
-        if result.is_err(){report(&ctx);}
+        // The two databases have independent snapshots and failure domains.
+        // Attempt the local learning backup even if the business backup failed.
+        let preview=crate::preview_store::PreviewStore::automatic_backup(chrono::Local::now().date_naive());
+        if result.is_err()||preview.is_err(){report(&ctx);}
     }).is_err(){report(&failure_ctx);}
 }
 

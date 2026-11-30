@@ -264,6 +264,16 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     if !data_service_available(){
         return Err("운영 감사 기록과 백업을 조회하려면 업무 DB 연결이 필요합니다.".into());
     }
+    if matches!(operation,"preview-backups"|"preview-backup"){
+        if operation=="preview-backup"&&!writable_business(){
+            return Err("현재 데이터는 읽기 전용입니다. 백업 권한을 확인하세요.".into())
+        }
+        return if operation=="preview-backups"{
+            Ok(json!(PreviewStore::list_backups()?))
+        }else{
+            Ok(json!(PreviewStore::manual_backup()?))
+        }
+    }
     if !matches!(operation,"archive"|"backups"|"backup"|"restore"){
         return Err("허용되지 않은 데이터 관리 작업입니다.".into());
     }
