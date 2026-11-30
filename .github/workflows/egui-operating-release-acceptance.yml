@@ -29,6 +29,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = (Resolve-Path 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe').Path
           "BANDO_ENV14_RELEASE_EXE=$exe" >> $env:GITHUB_ENV
+      # Only the disposable test EXE receives Mesa; production build/artifacts stay untouched.
+      - name: Prepare CI-only x64 software OpenGL
+        shell: pwsh
+        run: |
+          $tag = '26.3.1'
+          $name = "mesa-llvmpipe-x64-$tag.7z"
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/mmozeiko/build-mesa/releases/tags/$tag"
+          $assets = @($release.assets | Where-Object { $_.name -eq $name })
+          if ($release.tag_name -ne $tag -or $assets.Count -ne 1) { throw 'Expected pinned Mesa asset missing' }
+          $asset = $assets[0]
+          $url = "https://github.com/mmozeiko/build-mesa/releases/download/$tag/$name"
+          if ($asset.browser_download_url -ne $url -or $asset.digest -notmatch '^sha256:[0-9a-fA-F]{64}
+        shell: pwsh
+        run: |
+          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $result | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          if (($result | Out-String) -notmatch '1 passed; 0 failed' -or ($result | Out-String) -notmatch 'ENV14: actual SQLite group registration persisted') { throw 'Release acceptance did not execute successfully' }
+) { throw 'Mesa asset integrity metadata missing' }
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          $dest = Join-Path $env:RUNNER_TEMP 'env14-mesa'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actual -ne $asset.digest.Substring(7)) { throw 'Mesa SHA256 mismatch' }
+          Write-Host "CI-only Mesa $tag SHA256: $actual"
+          New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
+          & 7z.exe x $archive "-o$dest" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $drivers = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter 'opengl32.dll')
+          if ($drivers.Count -ne 1) { throw 'Expected one x64 software OpenGL driver' }
+          "BANDO_ENV14_MESA_DIR=$($drivers[0].Directory.FullName)" >> $env:GITHUB_ENV
       - name: Verify actual Release startup and first reported management action admission
         shell: pwsh
         run: |
