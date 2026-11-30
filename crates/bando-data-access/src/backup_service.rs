@@ -105,7 +105,7 @@ fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
         conn.execute("VACUUM INTO ?1", [pending.to_string_lossy().to_string()]).map_err(err)?;
         let snapshot = read_backup(&pending)?;
         drop(snapshot);
-        fs::File::open(&pending).and_then(|file|file.sync_all()).map_err(err)?;
+        fs::OpenOptions::new().write(true).open(&pending).and_then(|file|file.sync_all()).map_err(err)?;
         plain_entry(&pending,false)?;
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
