@@ -280,6 +280,10 @@ fn prepare_preview_primary(path:&std::path::Path)->Result<bool,String>{
                 Err(_)=>return Err("기존 접수·학습 DB 보조 파일 확인 실패".into()),
             }
         }
+        let base=path.parent().ok_or("접수·학습 DB 저장 폴더 오류")?;
+        if !bando_data_access::backup_service::list_backups(base)?.is_empty(){
+            return Err("접수·학습 DB가 누락되었습니다. 기존 백업을 보존하고 복구하세요.".into())
+        }
         fs::OpenOptions::new().write(true).create_new(true).open(path)
             .map_err(|_|"egui 전용 DB 생성 실패")?;
     }
@@ -311,7 +315,10 @@ impl PreviewStore {
     }
 
     pub fn initialize() -> Result<Self, String> {
-        let directory=Self::directory()?;
+        Self::initialize_at(Self::directory()?)
+    }
+
+    fn initialize_at(directory:PathBuf)->Result<Self,String>{
         #[cfg(unix)]
         if let Some(parent)=directory.parent(){fs::create_dir_all(parent).map_err(|_|"egui 전용 상위 폴더 생성 실패")?;}
         let directory=crate::private_storage::private_directory(&directory)?;
@@ -561,6 +568,10 @@ impl PreviewStore {
 
     pub fn load_source(&self) -> Result<WorkingSource, String> {
         let conn = self.open_connection()?;
+        Self::read_source(&conn)
+    }
+
+    fn read_source(conn:&Connection)->Result<WorkingSource,String>{
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -886,6 +897,79 @@ impl PreviewStore {
             .map_err(|e|e.to_string())?;
         if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into());}
         query_reception_audit_page(&conn,query)
+    }
+
+    fn validate_backup(conn:&Connection)->Result<(),String>{
+        let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 무결성 확인 실패".to_owned())?;
+        if integrity!="ok"{return Err("접수·학습 백업 무결성 오류".into())}
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 식별자 확인 실패".to_owned())?;
+        if signature!=SIGNATURE{return Err("접수·학습 백업 식별자가 다릅니다.".into())}
+        Self::read_source(conn)?;
+        let payload:String=conn.query_row("SELECT payload FROM catalog_snapshot WHERE id=1",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 상품 자료 확인 실패".to_owned())?;
+        let catalog:Value=serde_json::from_str(&payload).map_err(|_|"접수·학습 백업 상품 자료 오류".to_owned())?;
+        if !["products","aliases","brands"].iter().all(|key|catalog[*key].is_array()){
+            return Err("접수·학습 백업 상품 자료 형식 오류".into())
+        }
+        // Use the same fixed columns as record restoration, including the
+        // enrichment fields queried by the live OCR/audit readers.
+        for (table,columns) in [("ocr_feedback","id,order_id,original_text,corrected_text,changes_json,layout_trace_json,client_id,recorded_at,learning_used,model_suggestion,initial_analysis_json,corrected_analysis_json,analysis_comparison_json,analysis_status,analysis_error,analyzer_label,catalog_revision,analyzed_at"),
+            ("reception_edit_audit","id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at,context_json"),
+            ("folder_image_receipts","image_key,order_id,accepted_at")]{
+            conn.prepare(&format!("SELECT {} FROM {table} LIMIT 0",columns))
+                .map_err(|_|"접수·학습 백업 필수 기록 구조 오류".to_owned())?;
+        }
+        conn.prepare("SELECT updated_at FROM working_source LIMIT 0")
+            .map_err(|_|"접수·학습 백업 저장 구조 오류".to_owned())?;
+        // Check the actual row formats read by existing learning and audit
+        // paths. integrity_check alone is not an application schema check.
+        for sql in [
+            "SELECT EXISTS(SELECT 1 FROM ocr_feedback WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(original_text)<>'text' OR typeof(corrected_text)<>'text'
+             OR typeof(recorded_at)<>'text' OR typeof(learning_used)<>'integer'
+             OR learning_used NOT IN (0,1) OR NOT json_valid(changes_json)
+             OR (client_id IS NOT NULL AND typeof(client_id)<>'text')
+             OR (layout_trace_json IS NOT NULL AND NOT json_valid(layout_trace_json))
+             OR (initial_analysis_json IS NOT NULL AND NOT json_valid(initial_analysis_json))
+             OR (corrected_analysis_json IS NOT NULL AND NOT json_valid(corrected_analysis_json))
+             OR (analysis_comparison_json IS NOT NULL AND NOT json_valid(analysis_comparison_json)))",
+            "SELECT EXISTS(SELECT 1 FROM reception_edit_audit WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(source_raw)<>'text' OR typeof(recorded_at)<>'text'
+             OR NOT json_valid(initial_analysis_json) OR NOT json_valid(before_rows_json)
+             OR NOT json_valid(after_rows_json) OR (context_json IS NOT NULL AND NOT json_valid(context_json)))",
+            "SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE
+             typeof(image_key)<>'text' OR image_key='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(accepted_at)<>'text')",
+        ]{
+            let invalid:bool=conn.query_row(sql,[],|row|row.get(0))
+                .map_err(|_|"접수·학습 백업 기록 확인 실패".to_owned())?;
+            if invalid{return Err("접수·학습 백업 기록 형식 오류".into())}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn automatic_backup(today:chrono::NaiveDate)->Result<(),String>{
+        Self::automatic_backup_at(Self::directory()?,today).map(|_|())
+    }
+
+    fn automatic_backup_at(directory:PathBuf,today:chrono::NaiveDate)->Result<Option<String>,String>{
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"기존 접수·학습 DB 조회 실패")?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 DB 식별자 확인 실패")?;
+        if signature!=SIGNATURE{return Err("접수·학습 DB 식별자가 다릅니다.".into())}
+        crate::private_storage::private_directory(&base.join("backups"))?;
+        bando_data_access::backup_service::automatic_backup_if_needed_with(
+            &conn,&base,today,Self::validate_backup,crate::private_storage::protect_file)
     }
 
     pub fn path(&self) -> &std::path::Path { &self.path }
@@ -1546,6 +1630,32 @@ mod preview_security_tests{
         assert!(!path.exists());
         assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery bytes");
         assert!(PreviewStore{path}.open_connection().is_err());
+    }
+    #[test]
+    fn automatic_backup_preserves_preview_records_and_never_recreates_missing_primary(){
+        let f=Fixture::new();
+        let root=f.0.join("preview");
+        let store=PreviewStore::initialize_at(root.clone()).unwrap();
+        let conn=store.open_connection().unwrap();
+        conn.execute("UPDATE working_source SET raw='합성 발주 원문' WHERE id=1",[]).unwrap();
+        conn.execute("INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('a','order','원문','수정문','[]')",[]).unwrap();
+        conn.execute("INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at) VALUES('b','order','원문','{}','[]','[]','2026-11-30')",[]).unwrap();
+        conn.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('image','order')",[]).unwrap();
+        let day=chrono::NaiveDate::from_ymd_opt(2026,11,30).unwrap();
+        let saved=PreviewStore::automatic_backup_at(root.clone(),day).unwrap().unwrap();
+        assert!(PreviewStore::automatic_backup_at(root.clone(),day).unwrap().is_none());
+        let backup=Connection::open_with_flags(&saved,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        PreviewStore::validate_backup(&backup).unwrap();
+        assert_eq!(PreviewStore::read_source(&backup).unwrap().raw,"합성 발주 원문");
+        for table in ["ocr_feedback","reception_edit_audit","folder_image_receipts"]{
+            assert_eq!(backup.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        }
+        drop(backup);drop(conn);
+        fs::remove_file(store.path()).unwrap();
+        assert!(PreviewStore::initialize_at(root.clone()).is_err());
+        assert!(PreviewStore::automatic_backup_at(root.clone(),day).is_err());
+        assert!(!store.path().exists());
+        assert_eq!(bando_data_access::backup_service::list_backups(&root).unwrap().len(),1);
     }
     #[test]
     fn existing_identity_is_checked_before_wal_and_bytes_are_preserved(){

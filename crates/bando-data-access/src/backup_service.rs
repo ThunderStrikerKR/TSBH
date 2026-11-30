@@ -86,6 +86,13 @@ pub fn read_backup(path: &Path) -> Result<Connection, String> {
 
 fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     -> Result<PathBuf, String> {
+    write_backup_with(conn,base,kind,date,validate_database,|_|Ok(()))
+}
+
+// Keep the same staged publication and retention for private, separate schemas.
+fn write_backup_with(conn:&Connection,base:&Path,kind:&str,date:NaiveDate,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<PathBuf,String>{
     let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     let path = dir.join(filename(kind, date)?);
     // Publish only verified snapshots. A crash during VACUUM or verification
@@ -102,8 +109,11 @@ fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     // empty existing file; never overwrite a pre-existing staging entry.
     fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(err)?;
     let outcome = (|| {
+        protect(&pending)?;
         conn.execute("VACUUM INTO ?1", [pending.to_string_lossy().to_string()]).map_err(err)?;
-        let snapshot = read_backup(&pending)?;
+        plain_entry(&pending,false)?;
+        let snapshot=Connection::open_with_flags(&pending,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        validate(&snapshot)?;
         drop(snapshot);
         fs::OpenOptions::new().write(true).open(&pending).and_then(|file|file.sync_all()).map_err(err)?;
         plain_entry(&pending,false)?;
@@ -198,13 +208,19 @@ pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
 pub fn automatic_backup_if_needed(
     conn: &Connection, base: &Path, today: NaiveDate
 ) -> Result<Option<String>, String> {
+    automatic_backup_if_needed_with(conn,base,today,validate_database,|_|Ok(()))
+}
+
+pub fn automatic_backup_if_needed_with(conn:&Connection,base:&Path,today:NaiveDate,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<Option<String>,String>{
     let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     if day_has_automatic(&dir, today)? {
         prune_automatic(&dir, today)?;
         return Ok(None);
     }
     let kind = if month_has_permanent(&dir, today)? { "auto" } else { "monthly" };
-    let path = write_backup(conn, base, kind, today)?;
+    let path = write_backup_with(conn,base,kind,today,validate,protect)?;
     prune_automatic(&dir, today)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }

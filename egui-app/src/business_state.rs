@@ -607,11 +607,12 @@ pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context)->Option<Startup
                 &conn,&base,chrono::Local::now().date_naive())?;
             Ok::<(),String>(())
         })();
+        // Independent private DB backup is attempted even if the operating
+        // backup failed. Reuse the existing worker and one generic outcome.
+        let preview=crate::preview_store::PreviewStore::automatic_backup(chrono::Local::now().date_naive());
         // The GUI receives only the outcome, never sensitive diagnostics.
-        let _=tx.send(result.map_err(|_|()));
+        let _=tx.send(result.and(preview).map_err(|_|()));
         worker_ctx.request_repaint();
-        // Independent preview/learning backups are integrated with their
-        // private storage and schema validation in the next security scope.
     }).is_err(){
         // Dropping the failed spawn's closure disconnects the receiver.
         ctx.request_repaint();
