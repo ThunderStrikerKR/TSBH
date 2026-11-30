@@ -762,6 +762,84 @@ fn finish_read_projection(conn:&Connection,state:&Value)->Result<(),String>{
 #[cfg(test)]
 mod auto_database_location_tests {
     use super::*;
+    // Preserve the current explicit-external-DB policy while testing the
+    // read-only schema and path boundaries of the actual startup validator.
+    struct SchemaFixture(PathBuf);
+    impl SchemaFixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("bando-schema-test-{}",uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
+        fn valid_db(&self)->PathBuf{
+            let db=tauri_database_path(&self.0).unwrap();
+            std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+            let conn=Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE core_schema(key TEXT PRIMARY KEY,version INTEGER);
+                INSERT INTO core_schema VALUES('business-core',2);").unwrap();
+            db
+        }
+    }
+    impl Drop for SchemaFixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn standard_and_explicit_existing_valid_db_are_accepted_without_mutation(){
+        let t=SchemaFixture::new();
+        let db=t.valid_db();
+        let external=t.0.join("external.sqlite");
+        std::fs::copy(&db,&external).unwrap();
+        for path in [&db,&external]{
+            let before=std::fs::read(path).unwrap();
+            assert!(validate_existing_operating_db(path).is_ok());
+            assert_eq!(std::fs::read(path).unwrap(),before);
+        }
+        assert!(!same_existing_path(&db,&external));
+    }
+    #[test]
+    fn missing_or_invalid_schema_does_not_create_or_change_database(){
+        let t=SchemaFixture::new();
+        let db=t.0.join("invalid.sqlite");
+        assert!(validate_existing_operating_db(&db).is_err());
+        assert!(!db.exists());
+        std::fs::write(&db,b"synthetic non-database").unwrap();
+        assert!(validate_existing_operating_db(&db).is_err());
+        assert_eq!(std::fs::read(&db).unwrap(),b"synthetic non-database");
+        let other=t.0.join("no-schema.sqlite");
+        let conn=Connection::open(&other).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated(id INTEGER);").unwrap();
+        drop(conn);
+        let before=std::fs::read(&other).unwrap();
+        assert!(validate_existing_operating_db(&other).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(),before);
+    }
+    #[test]
+    fn wrong_schema_version_rejected_read_only(){
+        let t=SchemaFixture::new();
+        let db=t.valid_db();
+        let conn=Connection::open(&db).unwrap();
+        conn.execute("UPDATE core_schema SET version=1",[]).unwrap();
+        drop(conn);
+        let before=std::fs::read(&db).unwrap();
+        assert!(validate_existing_operating_db(&db).is_err());
+        assert_eq!(std::fs::read(&db).unwrap(),before);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlink_database_and_directory_are_rejected(){
+        use std::os::unix::fs::symlink;
+        let t=SchemaFixture::new();
+        let db=t.valid_db();
+        let other=t.0.join("other.sqlite");
+        std::fs::rename(&db,&other).unwrap();
+        symlink(&other,&db).unwrap();
+        assert!(checked_existing_db_path(&db).is_err());
+        std::fs::remove_file(&db).unwrap();
+        std::fs::rename(&other,&db).unwrap();
+        let dir=db.parent().unwrap();
+        let moved=t.0.join("other-dir");
+        std::fs::rename(dir,&moved).unwrap();
+        symlink(&moved,dir).unwrap();
+        assert!(checked_existing_db_path(&db).is_err());
+    }
     #[test]
     fn existing_explicit_db_path_rejects_invalid_sidecars_without_creating_files(){
         let root=std::env::temp_dir().join(format!("bando-db-path-{}",uuid::Uuid::new_v4()));

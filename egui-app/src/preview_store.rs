@@ -305,7 +305,7 @@ fn verify_preview_identity(path:&std::path::Path)->Result<(),String>{
     Ok(())
 }
 
-#[cfg(any(windows,test))]
+#[cfg(windows)]
 fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File,String>{
     let path=base.join("preview-access.lock");
     match fs::symlink_metadata(&path){

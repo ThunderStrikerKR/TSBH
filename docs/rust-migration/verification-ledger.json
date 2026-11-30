@@ -4279,5 +4279,40 @@
     ],
     "status": "CORRECTIONS_COMMITTED_CI_PENDING",
     "decision": "No business calculation, security boundary, UI geometry or test suppression changed. Existing advisory not changed. Prior successful scans not valid for exact new release SHA. All new CI results, actual Release/OCR approval, live DB recovery and operational verification remain open."
+  },
+  "i09CiFollowup20261201": {
+    "testedCodeHead": "f48f692842eec7e010b04810758a0b9c482adc50",
+    "passedRuns": [
+      46518309321,
+      46518309140,
+      46518309043,
+      46518309099,
+      46518309042
+    ],
+    "failedRun": 46518309127,
+    "windowsUnused": "PASS",
+    "linuxUnused": "one dead code diagnostic for Windows-only preview process lock",
+    "securityEvidenceHead": "824a33a73a754d102aa031dcfbbd787ef3c4dabf",
+    "secretRun": {
+      "id": 46518378533,
+      "result": "success"
+    },
+    "dependencyRun": {
+      "id": 46518378455,
+      "result": "failure",
+      "passedJobs": [
+        "python",
+        "rust (crates/bando-data-access)",
+        "rust (egui-app)"
+      ],
+      "failedJob": 142200255068,
+      "reason": "5 DB-path tests passed but original gate requires >=7; 11 XLSX tests passed. Later steps not executed."
+    },
+    "corrections": [
+      "Restrict preview_process_access to Windows, matching actual callers and lock test.",
+      "Restore 3 cross-platform schema validation cases and 1 Unix symlink path case on existing validator. Explicit external DB permitted per latest main; existing non-file sidecar test retained. No gate count reduction."
+    ],
+    "status": "FIXES_PENDING_CI",
+    "note": "Ledger included in same source commit to avoid superseding exact-SHA security runs with separate documentation commit. No business algorithm, security behavior, or threshold changed."
   }
 }
