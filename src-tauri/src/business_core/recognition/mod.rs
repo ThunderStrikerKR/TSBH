@@ -1737,6 +1737,53 @@ fn recipient_name_candidates(events:&[Evidence])->Vec<usize>{
     anchors.dedup_by_key(|i|(events[*i].start,events[*i].end));
     anchors
 }
+// A destination may represent a delivery record even without a name.
+// An address in a named block remains evidence for that block; a blank
+// line alone cannot turn an optional missing name into another shipment.
+// Use the existing repeat and paragraph relationships and the same
+// incompatible-destination constraint used by the composition evaluator.
+fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
+    provisional:&HashSet<usize>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
+    trace:&mut Option<Vec<Value>>)->Vec<usize>{
+    let addresses=events.iter().enumerate().filter_map(|(i,e)|
+        (e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
+        .collect::<Vec<_>>();
+    let same_block=|a:usize,b:usize|{
+        let (a,b)=(&events[a],&events[b]);
+        shared.and_then(|f|f.repeat_relation(a.start,b.start))
+            .map_or(a.paragraph==b.paragraph,|(_,a,b)|a==b)
+    };
+    let confirmed_names=names.iter().copied().filter(|a|!provisional.contains(a))
+        .collect::<Vec<_>>();
+    let mut anchors=names;
+    // Identify positive structural separation, not a required set of
+    // missing/present fields. A distinct destination already supported
+    // in a different named block is evidence against one-record fusion.
+    let named_addresses=addresses.iter().copied().filter(|&a|
+        confirmed_names.iter().any(|&n|same_block(a,n))).collect::<Vec<_>>();
+    for &a in &addresses{
+        let named_block=confirmed_names.iter().any(|&n|same_block(a,n));
+        let distinct_named_destination=named_addresses.iter().any(|&b|
+            !same_block(a,b)&&incompatible_destinations(&events[a],&events[b]));
+        let separate_repeat=confirmed_names.iter().any(|&n|shared
+            .and_then(|f|f.repeat_relation(events[a].start,events[n].start))
+            .is_some_and(|(_,a,n)|a!=n));
+        let existing_address_block=anchors.iter().any(|&b|events[b].kind=="address"&&
+            (same_block(a,b)||!incompatible_destinations(&events[a],&events[b])));
+        let independent_destination=!named_block&&!existing_address_block&&
+            (confirmed_names.is_empty()||distinct_named_destination||separate_repeat);
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientCompositionAlternative",
+                "anchorKind":"address","startByte":events[a].start,"endByte":events[a].end,
+                "namedBlock":named_block,"distinctDestination":distinct_named_destination,
+                "separateRepeat":separate_repeat,"existingAddressBlock":existing_address_block,
+                "entersOwnershipCompetition":independent_destination}));
+        }
+        if independent_destination{anchors.push(a);}
+    }
+    anchors.sort_by_key(|&a|events[a].start);
+    anchors
+}
 fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
     anchors.partition_point(|&i|events[i].start<=offset).saturating_sub(1)
 }
@@ -2034,7 +2081,7 @@ fn assess_recipient_owner(
         // The generic initial hypothesis is never added to ownership.
         // A shared source alone does not establish statistical independence.
         let before=events[a].start<candidate.start;
-        profile.observed_direction(observed_order==Some(before))
+        profile.observed_direction(events[a].kind=="name"&&observed_order==Some(before))
     }).collect::<Vec<_>>();
     let scores=direct.iter().enumerate().map(|(i,&evidence)|
         evidence.score(profile)+context[i].3+address_votes[i]+pattern_support[i]
@@ -2054,8 +2101,8 @@ fn assess_recipient_owner(
     let cycle_owner=unique_candidate(direct.iter().enumerate().filter_map(|(i,e)|
         e.cycle.is_some().then_some(i)));
     let pattern_owner=observed_order.and_then(|name_first|if name_first{
-        boundary.checked_sub(1)
-    }else{(boundary<anchors.len()).then_some(boundary)});
+        (0..boundary).rev().find(|&i|events[anchors[i]].kind=="name")
+    }else{(boundary..anchors.len()).find(|&i|events[anchors[i]].kind=="name")});
     let neighboring=index.preceding_core[evidence_index].into_iter()
         .chain(index.following_core[evidence_index]).filter_map(|j|{
             if events[j].paragraph!=candidate.paragraph{return None;}
@@ -2158,7 +2205,6 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     // to answer a paragraph-membership question.
     let idx=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&i)|
         (product.paragraph==events[i].paragraph).then_some(idx)))?;
-    if events[anchors[idx]].kind!="name"{return None;}
     let mut address=false;
     let mut contact=false;
     for (i,e) in events.iter().enumerate().filter(|(_,e)|matches!(e.kind,"address"|"phone"|"mobile")
@@ -2180,6 +2226,9 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
     let mut directions=vec![0u8;anchors.len()];
     for (hit,owner) in hits.iter().zip(local){
         if let Some((idx,_))=*owner{
+            // Name-relative order cannot be inferred from an address
+            // used as the representative of a nameless delivery block.
+            if events[anchors[idx]].kind!="name"{continue;}
             let product=events[hit.evidence].start;
             let anchor=events[anchors[idx]].start;
             if product!=anchor{directions[idx]|=if product<anchor{1}else{2};}
@@ -2226,7 +2275,7 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         // The narrowed repeat and raw-candidate repeat describe the same
         // structural fact. Do not count both or favor two conflicting cycles.
         let in_cycle=resolved_cycle_owner.map_or(direct.cycle.is_some(),|owner|owner==idx);
-        let preferred=leading.is_some_and(|l|l==(anchor.start>offset));
+        let preferred=anchor.kind=="name"&&leading.is_some_and(|l|l==(anchor.start>offset));
         let score=profile.relation_score(direct.distance,direct.paragraph,in_cycle)
             +profile.observed_direction(preferred);
         (r,in_cycle,preferred,score)
@@ -2237,8 +2286,9 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         c.1.then_some(i)));
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
-    let patterned=leading.and_then(|l|if l{(boundary<anchors.len()).then_some(boundary)}
-        else{boundary.checked_sub(1)});
+    let patterned=leading.and_then(|l|if l{
+        (boundary..anchors.len()).find(|&i|events[anchors[i]].kind=="name")
+    }else{(0..boundary).rev().find(|&i|events[anchors[i]].kind=="name")});
     let selected=match local_owner{
         Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=>Some(owner),
         Some((owner,_)) if recommended==Some(owner)||patterned==Some(owner)=>Some(owner),
@@ -2939,28 +2989,22 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "미분류 원문; 확인 필요");
         }
     }
-    let mut anchors=recipient_name_candidates(&events);
-    let named_composition=!anchors.is_empty();
-    // Retain the existing independent unnamed-destination path when
-    // no name type was established. Otherwise compare unresolved name
-    // alternatives against the established names using the same graph.
+    let names=recipient_name_candidates(&events);
+    // Unresolved name types remain alternatives; their presence is not
+    // permission to replace a supported address or invent a recipient.
     let mut provisional=HashSet::<usize>::new();
-    if named_composition{
+    if !names.is_empty(){
         for candidate in competing_names{
             let before=events.len();
             let index=add_evidence(&mut events,candidate);
             if index==before{provisional.insert(index);}
         }
-        anchors=recipient_name_candidates(&events);
     }else{
         for candidate in competing_names{add_evidence(&mut deferred,candidate);}
     }
-    if anchors.is_empty() {
-        anchors = events.iter().enumerate()
-            .filter_map(|(i,e)| (e.kind=="address").then_some(i)).collect();
-        anchors.sort_by_key(|i|events[*i].start);
-    }
-    // If a document has only one unnamed destination, keep exactly one row.
+    let mut anchors=recipient_composition_anchors(&events,recipient_name_candidates(&events),
+        &provisional,shared_features.as_ref(),&mut trace);
+    // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
         let mut empty=json!({"recipients":[],"candidates":[],"unassigned":[]});
         if include_trace{empty["decisionTrace"]=json!({"complete":true,"entries":[]});}
@@ -2969,7 +3013,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         return Ok(empty);
     }
     let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),profile);
-    // Resolve against every name hypothesis before deciding which
+    // Resolve against the shared delivery composition hypotheses before deciding which
     // records the source actually supports. No recipient row exists yet.
     let graph_size=anchors.len().max(1);
     // Evaluate all delivery relationships before deciding whether the
@@ -3168,17 +3212,18 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // An independently explicit name is preserved for review when
     // discovery is incomplete. It does not by itself prove an order.
     let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
-    let shared_destinations=if common_order&&named_composition{
-        if anchors.len()==1{vec![0]}
-        else{explicit.iter().enumerate().filter_map(|(i,&v)|v.then_some(i)).collect()}
+    let shared_destinations=if common_order{
+        if graph_size==1{vec![0]}
+        else{anchors.iter().enumerate().filter_map(|(i,&a)|
+            (explicit[i]||events[a].kind=="address").then_some(i)).collect()}
     }else{Vec::new()};
     let has_order_relation=linked.iter().enumerate().any(|(i,edges)|
         type_confirmed.get(i).copied().unwrap_or(true)&&!edges.is_empty())||!shared_destinations.is_empty();
-    let manual_document=named_composition&&!has_order_relation&&!explicit_partial;
+    let manual_document=!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
-        let present=!named_composition||!linked[i].is_empty()||
-            shared_destinations.contains(&i)||explicit[i];
+        let present=!linked[i].is_empty()||
+            shared_destinations.contains(&i)||explicit.get(i).copied().unwrap_or(false);
         if manual_document||!present||!type_confirmed.get(i).copied().unwrap_or(true){return None;}
         let result=next_recipient;
         next_recipient+=1;
@@ -3226,20 +3271,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "nameTypeConfirmed":type_confirmed.get(owner).copied().unwrap_or(true)}));
         }
     }
-    if named_composition{
+    {
         for (i,&a) in candidate_anchors.iter().enumerate(){
             let e=&mut events[a];
             if let Some(log)=trace.as_mut(){
                 log.push(json!({"kind":"recipientAnchor","startByte":e.start,"endByte":e.end,
-                    "candidateRecipient":i,"explicit":explicit[i],
-                    "nameTypeConfirmed":type_confirmed[i],
+                    "candidateRecipient":i,"explicit":explicit[i],"anchorKind":e.kind,
+                    "nameTypeConfirmed":e.kind=="name"&&type_confirmed[i],
                     "independentRelationship":!linked[i].is_empty()||shared_destinations.contains(&i),
                     "selected":candidate_to_recipient[i].is_some(),
                     "projectedRecipient":candidate_to_recipient[i],
                     "reason":if candidate_to_recipient[i].is_some(){"supported_recipient_composition"}
                         else{"recipient_composition_unconfirmed"}}));
             }
-            if candidate_to_recipient[i].is_none()&&type_confirmed[i]{e.reason="수취인 여부 미확정; 확인 필요";}
+            if candidate_to_recipient[i].is_none()&&e.kind=="name"&&type_confirmed[i]{e.reason="수취인 여부 미확정; 확인 필요";}
         }
     }
     anchors=candidate_anchors.iter().enumerate().filter_map(|(i,&a)|
@@ -4516,6 +4561,23 @@ mod tests {
             assert_eq!(rows[0]["items"][0]["productId"],"p709");
             assert_eq!(rows[0]["items"][0]["quantity"],2);
         }
+    }
+    #[test]
+    fn named_and_unnamed_shipping_blocks_share_ownership_competition(){
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 2개\n\n주소: 경기도 성남시 분당구 불정로 6\n010-2345-6789\nGT-1 3개";
+        let out=analyze(raw,&state(),None).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert_eq!(rows[0]["items"][0]["productId"],"p709");
+        assert_eq!(rows[0]["items"][0]["quantity"],2);
+        assert_eq!(rows[1]["name"],"");
+        assert_eq!(rows[1]["address"],"경기도 성남시 분당구 불정로 6");
+        assert_eq!(rows[1]["mobile"],"010-2345-6789");
+        assert_eq!(rows[1]["items"][0]["productId"],"pgt");
+        assert_eq!(rows[1]["items"][0]["quantity"],3);
     }
     #[test]
     fn names_only_are_source_candidates_not_automatic_shipments(){
