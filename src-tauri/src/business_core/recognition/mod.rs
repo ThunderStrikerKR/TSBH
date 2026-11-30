@@ -5464,8 +5464,15 @@ mod tests {
         let state=state();
         for address in ["","주소: 서울특별시 마포구 월드컵로 20\n"]{
             let raw=format!("수취인: 김가상\n{address}010-1234-5678\n709 2개\n\n{address}010-2345-6789\nGT-1 3개");
-            let out=analyze(&raw,&state,None).unwrap();
+            let out=analyze_with_trace(&raw,&state,None,true).unwrap();
             let rows=out["recipients"].as_array().unwrap();
+            if address.is_empty(){
+                let source=raw.find("010-2345-6789").unwrap();
+                assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|entry|
+                    entry["kind"]=="recipientOwner"&&entry["startByte"].as_u64()==Some(source as u64)&&
+                    entry["candidateScores"].as_array().is_some_and(|scores|scores.len()==2)),
+                    "the unnamed delivery's representative must participate in actual owner comparison");
+            }
             assert_eq!(rows.len(),2);
             assert_eq!(rows[0]["name"],"김가상");
             assert_eq!(rows[0]["mobile"],"010-1234-5678");
