@@ -3,7 +3,7 @@
 //! Original TS oracles: domain.ts, product-search.ts, product-registry.ts,
 //! model-groups.ts and official-links.ts.
 use serde_json::{json,Value};
-use std::collections::HashSet;
+use std::collections::{HashMap,HashSet};
 use std::cmp::Ordering;
 use regex::Regex;
 use url::Url;
@@ -162,13 +162,34 @@ fn representative_products_prepared(context:&resolution_suggestions::Recommendat
     });
     pool.iter().take(3).map(|p|field(p.product,"id").to_owned()).collect()
 }
+// Request-local lookup over the same authoritative product rows. Preserve
+// source order even for repeated IDs, so each original predicate still finds
+// the same first eligible row. No cached product or membership decisions.
+struct ProductIdLookup<'a>{
+    by_id:HashMap<&'a str,Vec<&'a Value>>,
+}
+impl<'a> ProductIdLookup<'a>{
+    fn new(state:&'a Value)->Self{
+        let mut by_id=HashMap::<&str,Vec<&Value>>::new();
+        for product in items(state,"products"){
+            by_id.entry(field(product,"id")).or_default().push(product);
+        }
+        Self{by_id}
+    }
+    fn find(&self,id:&str,predicate:impl Fn(&Value)->bool)->Option<&'a Value>{
+        self.by_id.get(id)?.iter().copied().find(|p|predicate(p))
+    }
+}
 fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
+    suggest_group_prepared(state,candidate_ids,&ProductIdLookup::new(state))
+}
+fn suggest_group_prepared(state:&Value,candidate_ids:&[Value],products:&ProductIdLookup<'_>)->Value{
     let mut unique=Vec::<String>::new();
     for id in candidate_ids.iter().filter_map(Value::as_str){
         if !unique.iter().any(|x|x==id){unique.push(id.to_owned())}
     }
     if unique.len()<2{return Value::Null}
-    if unique.iter().any(|id|!items(state,"products").iter().any(|p|active(p)&&field(p,"id")==id)){
+    if unique.iter().any(|id|products.find(id,active).is_none()){
         return Value::Null
     }
     let Some(groups)=state.get("settings").and_then(|s|s.get("colorGuidanceGroups"))
@@ -186,11 +207,9 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
     if members.len()<2 || members.iter().filter_map(Value::as_str).collect::<HashSet<_>>().len()!=members.len() ||
         !members.iter().any(|m|m.as_str()==Some(rep)) {return Value::Null}
     for id in members.iter().filter_map(Value::as_str){
-        let Some(p)=items(state,"products").iter().find(|p|selectable_product(p)&&field(p,"id")==id &&items(p,"variants").len()==1)else{return Value::Null};
-        let _=p;
+        if products.find(id,|p|selectable_product(p)&&items(p,"variants").len()==1).is_none(){return Value::Null}
     }
-    let Some(product)=items(state,"products").iter().find(|p|
-        field(p,"id")==rep && recommendable_product(p))else{return Value::Null};
+    let Some(product)=products.find(rep,recommendable_product)else{return Value::Null};
     json!({"groupId":group_id,"productId":rep,"productName":field(product,"name")})
 }
 // One native read for the review card. Broad category requests and model
@@ -198,13 +217,14 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
 fn review_recommendations(state:&Value,payload:&Value)->Value{
     let client=field(payload,"clientId");
     let context=resolution_suggestions::RecommendationContext::new(state,client);
+    let products=ProductIdLookup::new(state);
     if let Some(requests)=payload.get("requests").and_then(Value::as_array){
-        return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context,client)).collect::<Vec<_>>());
+        return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context,client,&products)).collect::<Vec<_>>());
     }
-    review_recommendation_prepared(state,payload,&context,client)
+    review_recommendation_prepared(state,payload,&context,client,&products)
 }
 fn review_recommendation_prepared(state:&Value,payload:&Value,
-    context:&resolution_suggestions::RecommendationContext<'_>,client:&str)->Value{
+    context:&resolution_suggestions::RecommendationContext<'_>,client:&str,products:&ProductIdLookup<'_>)->Value{
     let raw=field(payload,"text");
     let kind=field(payload,"kind");
     if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
@@ -244,18 +264,16 @@ fn review_recommendation_prepared(state:&Value,payload:&Value,
     // a model/category/alias conflict using the group default.
     let group=if kind=="MODEL_CHOICE" &&
         matches!(color.unwrap_or(""),""|"색상 미표기"|"단일") {
-        suggest_group(state,candidate_ids)
+        suggest_group_prepared(state,candidate_ids,products)
     }else{Value::Null};
     let representative=field(&group,"productId");
-    if !representative.is_empty() && items(state,"products").iter().any(|p|
-        field(p,"id")==representative && recommendable_product(p) && selectable(p)){
+    if !representative.is_empty() && products.find(representative,|p|recommendable_product(p) && selectable(p)).is_some(){
         ids.retain(|id|id!=representative);
         ids.insert(0,representative.to_owned());
         ids.truncate(8);
     }
     json!(ids.iter().filter_map(|id|{
-        let p=items(state,"products").iter().find(|p|
-            field(p,"id")==id && recommendable_product(p))?;
+        let p=products.find(id,recommendable_product)?;
         let variants=items(p,"variants");
         if variants.len()!=1 || p["requiresOption"]==true ||
             field(&variants[0],"id").is_empty(){return None;}
@@ -391,6 +409,24 @@ mod tests{
     }
 
     use super::*;
+    #[test]
+    fn product_id_lookup_keeps_original_predicate_and_row_order(){
+        let state=json!({"products":[
+            {"id":"p","name":"retired","deletedAt":"2026-01-01","variants":[{"id":"old"}]},
+            {"id":"p","name":"out","saleStatus":"품절","variants":[{"id":"out"}]},
+            {"id":"p","name":"first eligible","variants":[{"id":"v1"}]},
+            {"id":"p","name":"second eligible","variants":[{"id":"v2"}]},
+            {"id":"q","name":"other","variants":[{"id":"v3"}]}
+        ]});
+        let lookup=ProductIdLookup::new(&state);
+        let predicates:[fn(&Value)->bool;3]=[active,selectable_product,recommendable_product];
+        for id in ["p","q","missing",""]{
+            for predicate in predicates{
+                assert_eq!(lookup.find(id,predicate),
+                    items(&state,"products").iter().find(|p|field(p,"id")==id&&predicate(p)));
+            }
+        }
+    }
     #[test]
     fn review_group_representative_uses_designation_not_popularity(){
         let mut state=json!({"products":[

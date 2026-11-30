@@ -634,13 +634,26 @@ mod shared_ui_base_113_contract_tests {
     #[test]
     fn registry_tables_share_fixed_column_geometry(){
         let shared=include_str!("mod.rs");
+        // Both registry entry points must use the same geometry owner.
         let registry=shared.split("pub(crate) fn registry_table<").nth(1).unwrap()
-            .split("pub(crate) enum InlineHeader").next().unwrap();
+            .split("pub(crate) fn registry_table_min_rows<").next().unwrap();
+        let worksheet=shared.split("pub(crate) fn registry_table_min_rows<").nth(1).unwrap()
+            .split("fn registry_table_inner<").next().unwrap();
+        assert!(registry.contains("registry_table_inner("));
+        assert!(worksheet.contains("registry_table_inner("));
+        let inner=shared.split("fn registry_table_inner<").nth(1).unwrap()
+            .split("pub(crate) fn registry_cell(").next().unwrap();
         for required in ["crate::table::show(","crate::table::header_columns(",
-            "crate::table::fixed_rows(","crate::table::fixed_row(",
-            "crate::table::paint_management_text_cell("]{
-            assert!(registry.contains(required),"{required}");
+            "fixed_rows_with_minimum_height(","crate::table::fixed_row("]{
+            assert!(inner.contains(required),"{required}");
         }
+        let shared_rows=shared.split("fn fixed_rows_with_minimum_height<").nth(1).unwrap()
+            .split("pub(crate) fn variable_rows_snapshot<").next().unwrap();
+        assert!(shared_rows.contains("virtual_fixed_rows("));
+        assert!(shared_rows.contains("viewport_scroll("));
+        let cell=shared.split("pub(crate) fn registry_cell(").nth(1).unwrap()
+            .split("pub(crate) fn paint_tag_blocks(").next().unwrap();
+        assert!(cell.contains("crate::table::paint_management_text_cell("));
         for source in [include_str!("../brand_manager.rs"),include_str!("../alias_manager.rs"),
             include_str!("../model_group_manager.rs")]{
             let production=production_source_for_contract(source);
