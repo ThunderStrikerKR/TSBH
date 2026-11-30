@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$ZipPath,
     [Parameter(Mandatory = $true)][string]$HarnessPath,
-    [string]$UpdateZipPath
+    [string]$UpdateZipPath,
+    [switch]$ExpectImageMigration
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -15,7 +16,8 @@ $ruleCreated = $false
 try {
     Expand-Archive -LiteralPath $ZipPath -DestinationPath $root
     $exe = Join-Path $root "BANDO-HUB.exe"
-    $expected = @("BANDO-HUB.exe","RUN_BANDO_HUB.cmd","README.txt","build-info.json","ocr","product-images","ocr-required-id.txt")
+    $expected = @("BANDO-HUB.exe","RUN_BANDO_HUB.cmd","README.txt","build-info.json","ocr","ocr-required-id.txt")
+    if ($ExpectImageMigration -and !$UpdateZipPath) { $expected += "product-images" }
     $actual = @(Get-ChildItem -LiteralPath $root -Force | ForEach-Object { $_.Name })
     if (@(Compare-Object -ReferenceObject $expected -DifferenceObject $actual).Count -ne 0) {
         throw "Unexpected release archive contents"
@@ -30,6 +32,7 @@ try {
         try {
             Expand-Archive -LiteralPath $UpdateZipPath -DestinationPath $updateRoot
             $updateExpected = @($expected | Where-Object { $_ -ne "ocr" })
+            if ($ExpectImageMigration) { $updateExpected += "product-images" }
             $updateActual = @(Get-ChildItem -LiteralPath $updateRoot -Force | ForEach-Object { $_.Name })
             if (@(Compare-Object -ReferenceObject $updateExpected -DifferenceObject $updateActual).Count -ne 0) { throw "Unexpected update archive contents" }
             $updateInfo = Get-Content -Raw -LiteralPath (Join-Path $updateRoot "build-info.json") | ConvertFrom-Json
@@ -43,20 +46,24 @@ try {
         }
     }
     if ((Get-Content -Raw -LiteralPath (Join-Path $root "ocr-required-id.txt")).Trim() -cne $fingerprint) { throw "Required OCR identity mismatch" }
-    $imageMap = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../src/tauri-product-images.json") -Raw | ConvertFrom-Json
-    $imageNames = @($imageMap.PSObject.Properties | ForEach-Object { [string]$_.Value } | Sort-Object -Unique)
-    $actualImages = @(Get-ChildItem -LiteralPath (Join-Path $root "product-images") -Force | ForEach-Object { $_.Name })
-    $expectedImages = @($imageNames) + @("bando-image-pack.json")
-    if (@(Compare-Object -ReferenceObject $expectedImages -DifferenceObject $actualImages).Count -ne 0) {
-        throw "Product image inventory mismatch"
-    }
-    $imageHashes = Get-Content -Raw -LiteralPath (Join-Path $root "product-images/bando-image-pack.json") | ConvertFrom-Json
-    if (@($imageHashes.PSObject.Properties).Count -ne $imageNames.Count) { throw "Product image manifest count mismatch" }
-    foreach ($name in $imageNames) {
-        $source = Join-Path $PSScriptRoot "../public/product-images/$name"
-        $image = Join-Path $root "product-images/$name"
-        $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-        if ($sourceHash -ne (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash -or $sourceHash -ne $imageHashes.$name) { throw "Packaged image hash mismatch: $name" }
+    if ($ExpectImageMigration) {
+        $imageMap = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../src/tauri-product-images.json") -Raw | ConvertFrom-Json
+        $imageNames = @($imageMap.PSObject.Properties | ForEach-Object { [string]$_.Value } | Sort-Object -Unique)
+        $actualImages = @(Get-ChildItem -LiteralPath (Join-Path $root "product-images") -Force | ForEach-Object { $_.Name })
+        $expectedImages = @($imageNames) + @("bando-image-pack.json")
+        if (@(Compare-Object -ReferenceObject $expectedImages -DifferenceObject $actualImages).Count -ne 0) {
+            throw "Product image inventory mismatch"
+        }
+        $imageHashes = Get-Content -Raw -LiteralPath (Join-Path $root "product-images/bando-image-pack.json") | ConvertFrom-Json
+        if (@($imageHashes.PSObject.Properties).Count -ne $imageNames.Count) { throw "Product image manifest count mismatch" }
+        foreach ($name in $imageNames) {
+            $source = Join-Path $PSScriptRoot "../public/product-images/$name"
+            $image = Join-Path $root "product-images/$name"
+            $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            if ($sourceHash -ne (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash -or $sourceHash -ne $imageHashes.$name) { throw "Packaged image hash mismatch: $name" }
+        }
+    } elseif (Test-Path -LiteralPath (Join-Path $root "product-images")) {
+        throw "Ordinary package unexpectedly includes migration images"
     }
     if ((Get-FileHash -LiteralPath (Join-Path $root "RUN_BANDO_HUB.cmd")).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot "RUN_BANDO_HUB.cmd")).Hash) { throw "Launcher hash mismatch" }
     $python = Join-Path $root "ocr/runtime/python.exe"
@@ -64,6 +71,7 @@ try {
     if ($info.commit -ne $env:GITHUB_SHA -or $info.architecture -ne "Windows x64" -or $info.ocrFingerprint -cne $fingerprint) { throw "Build provenance mismatch" }
     $expectedType = if ($UpdateZipPath) { "update" } else { "full" }
     if ($info.packageType -ne $expectedType) { throw "Package type mismatch" }
+    if ($info.productImageMigration -ne [bool]$ExpectImageMigration) { throw "Image migration mode mismatch" }
     $version = [regex]::Match((Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "../egui-app/Cargo.toml")), '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$').Groups[1].Value
     if (!$version -or $info.version -ne $version) { throw "Package version mismatch" }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $info.executableSha256) { throw "Extracted EXE hash mismatch" }

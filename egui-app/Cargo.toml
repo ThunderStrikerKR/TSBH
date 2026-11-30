@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "BANDO HUB native Windows application"
 
+[features]
+# One-time maintenance package only; ordinary builds never import or delete image files.
+product-image-migration = []
+
 [dependencies]
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 regex = "1"

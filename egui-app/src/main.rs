@@ -11005,6 +11005,7 @@ fn main() -> eframe::Result<()> {
                 }
                 // Photo import is optional maintenance: a missing bundle must
                 // not prevent access to existing business records.
+                #[cfg(feature="product-image-migration")]
                 if let Err(error)=product_images::migrate_bound_default_photos(){
                     eprintln!("[BANDO HUB] 상품 이미지 이전 실패: {error}");
                     #[cfg(windows)]

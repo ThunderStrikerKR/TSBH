@@ -10,6 +10,9 @@ on:
       - 'scripts/package-windows-egui.ps1'
       - 'scripts/ocr-package-identity.ps1'
       - 'egui-app/src/clipboard_intake.rs'
+      - 'egui-app/src/product_images.rs'
+      - 'egui-app/src/main.rs'
+      - 'egui-app/Cargo.toml'
       - 'scripts/verify-egui-portable-ocr.ps1'
       - 'scripts/verify-packaged-ocr.ps1'
       - 'scripts/verify-portable-ocr.py'
@@ -82,6 +85,17 @@ jobs:
       - name: Verify actual OCR after overlaying lightweight update
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_UPDATE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
+      - name: Verify explicitly enabled image migration maintenance package
+        shell: powershell
+        run: |
+          ./scripts/package-windows-egui.ps1 -ImportProductImages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $maintenance = @(Get-ChildItem -LiteralPath release -Filter "BANDO-HUB-v*-update-x64-image-migration.zip" -File)
+          if ($maintenance.Count -ne 1) { throw "Expected one maintenance update ZIP" }
+          "BANDO_CI_MAINTENANCE_ZIP=$($maintenance[0].FullName)" >> $env:GITHUB_ENV
+      - name: Verify maintenance image inventory and OCR compatibility
+        shell: pwsh
+        run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_MAINTENANCE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS -ExpectImageMigration
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@v4
         with:

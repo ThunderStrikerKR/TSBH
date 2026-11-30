@@ -82,6 +82,7 @@ fn bytes_for_product(product:&Value)->Option<Vec<u8>>{
     manual()
 }
 
+#[cfg(any(feature="product-image-migration",test))]
 fn default_import_filename(product:&Value)->Option<String>{
     // Never alter an existing photo, a deliberate hide, or an archived product.
     if matches!(text(product,"imageOverride"),"HIDDEN"|"MANUAL")
@@ -93,6 +94,7 @@ fn default_import_filename(product:&Value)->Option<String>{
     historical_filename(product)
 }
 
+#[cfg(any(feature="product-image-migration",test))]
 fn import_default_photos(state:&mut Value,mut load:impl FnMut(&str)->Result<String,String>)
     ->Result<usize,String>{
     let products=state["products"].as_array_mut().ok_or("상품 이미지 이전 대상 목록이 없습니다.")?;
@@ -106,6 +108,7 @@ fn import_default_photos(state:&mut Value,mut load:impl FnMut(&str)->Result<Stri
     Ok(count)
 }
 
+#[cfg(feature="product-image-migration")]
 fn packaged_photo_data(filename:&str)->Result<String,String>{
     let path=std::env::current_exe().map_err(|e|e.to_string())?
         .parent().ok_or("프로그램 폴더를 확인할 수 없습니다.")?
@@ -131,8 +134,10 @@ fn packaged_photo_data(filename:&str)->Result<String,String>{
 }
 
 
+#[cfg(any(feature="product-image-migration",test))]
 const PACK_MANIFEST:&str="bando-image-pack.json";
 
+#[cfg(any(feature="product-image-migration",test))]
 fn ordinary_entry(meta:&fs::Metadata)->bool{
     if meta.file_type().is_symlink(){return false;}
     #[cfg(windows)]
@@ -144,6 +149,7 @@ fn ordinary_entry(meta:&fs::Metadata)->bool{
     true
 }
 
+#[cfg(any(feature="product-image-migration",test))]
 fn sha256_hex(bytes:&[u8])->String{
     use sha2::{Digest,Sha256};
     format!("{:x}",Sha256::digest(bytes))
@@ -151,6 +157,7 @@ fn sha256_hex(bytes:&[u8])->String{
 
 // Only a real, manifested distribution directory beside the running EXE
 // may be cleaned. Never recurse or remove unrelated user files.
+#[cfg(any(feature="product-image-migration",test))]
 fn pack_cleanup_plan(root:&Path)->Result<Option<Vec<PathBuf>>,String>{
     let metadata=match fs::symlink_metadata(root){
         Ok(m)=>m,
@@ -197,6 +204,7 @@ fn pack_cleanup_plan(root:&Path)->Result<Option<Vec<PathBuf>>,String>{
     Ok(Some(files))
 }
 
+#[cfg(any(feature="product-image-migration",test))]
 fn all_live_mapped_photos_stored(state:&Value)->Result<(),String>{
     for product in state["products"].as_array().ok_or("상품 이미지 조회 오류")?{
         if historical_filename(product).is_none()
@@ -212,6 +220,7 @@ fn all_live_mapped_photos_stored(state:&Value)->Result<(),String>{
     Ok(())
 }
 
+#[cfg(any(feature="product-image-migration",test))]
 fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
     for path in files{
         fs::remove_file(path).map_err(|e|e.to_string())?;
@@ -226,6 +235,7 @@ fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
 
 /// One-time per-product import and verified distribution cleanup.
 /// Never mutate a debug or TEST DB.
+#[cfg(feature="product-image-migration")]
 pub fn migrate_bound_default_photos()->Result<usize,String>{
     if cfg!(debug_assertions)||crate::business_state::test_launch()
         || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
