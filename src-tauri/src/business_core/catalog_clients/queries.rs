@@ -459,7 +459,7 @@ mod tests{
         let run=|kind:&str,raw:&str|execute("review_product_recommendations",
             &json!({"state":state,"kind":kind,"text":raw})).unwrap();
         assert_eq!(run("MODEL_CHOICE","보면대 3개"),
-            json!([{"productId":"selling","variantId":"v1","name":"BD 709 / 보면대","categories":["music"],"color":"Black"}]));
+            json!([{"productId":"selling","variantId":"v1","name":"BD 709 / 보면대","color":"Black"}]));
         assert_eq!(run("MODEL","BD 709 보면대 3개")[0]["productId"],"selling");
         assert_eq!(run("MODEL_CONFIRM","보면대 3개"),json!([]));
         assert_eq!(run("MODEL_CHOICE","마이크 가방 3개"),json!([]));
