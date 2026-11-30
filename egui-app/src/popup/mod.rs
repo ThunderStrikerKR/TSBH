@@ -1176,16 +1176,30 @@ fn show_change_confirmation(
 )->ChangeDecision{
     let mut result=ChangeDecision::Pending;
     show_decision_window(ctx,title,id,area,|ui|{
+        // Use the safe-area content width, not the previous auto-sized window
+        // width. The action slots must be present even after a narrow layout.
+        let width=modal_wide_content_width(area.width()).min(theme::MODAL_DECISION_MAX_WIDTH);
+        ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
         let (cancelled,action)=decision_content(ui,title,cancel_label,enabled,
             |body|{body.label(typography::body(message));},
             |actions|{
                 let mut action=ChangeDecision::Pending;
                 if let Some((label,can_save))=save{
-                    if crate::button::action(actions,label,theme::ButtonRole::Primary,enabled&&can_save).clicked(){
-                        action=ChangeDecision::Save;
-                    }
-                }
-                if crate::button::action(actions,discard_label,theme::ButtonRole::Danger,enabled).clicked(){
+                    // Independent slots prevent the first action from taking
+                    // the entire right-to-left row and clipping the other.
+                    actions.columns(2,|columns|{
+                        columns[0].with_layout(Layout::left_to_right(Align::Center),|left|{
+                            if crate::button::action(left,discard_label,theme::ButtonRole::Danger,enabled).clicked(){
+                                action=ChangeDecision::Discard;
+                            }
+                        });
+                        columns[1].with_layout(Layout::right_to_left(Align::Center),|right|{
+                            if crate::button::action(right,label,theme::ButtonRole::Primary,enabled&&can_save).clicked(){
+                                action=ChangeDecision::Save;
+                            }
+                        });
+                    });
+                }else if crate::button::action(actions,discard_label,theme::ButtonRole::Danger,enabled).clicked(){
                     action=ChangeDecision::Discard;
                 }
                 action
@@ -1193,6 +1207,12 @@ fn show_change_confirmation(
         );
         result=if cancelled{ChangeDecision::Cancel}else{action};
     });
+    // Escape is a non-destructive exit, never a save or discard.
+    if result==ChangeDecision::Pending && enabled &&
+        crate::overlay::modal_scope(ctx)==Some(modal_window_layer(id)) &&
+        crate::overlay::take_modal_escape(ctx){
+        result=ChangeDecision::Cancel;
+    }
     result
 }
 
