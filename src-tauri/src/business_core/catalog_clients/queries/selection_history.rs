@@ -10,10 +10,17 @@ fn expression(raw:&str)->String{
         .replace(raw,"");
     bando_data_access::recognition_model_key(&text)
 }
-pub(super) fn selected_history(state:&Value,raw:&str,client:&str)->HashMap<String,u32>{
-    let requested=expression(raw);
-    let mut result=HashMap::new();
-    if client.is_empty()||requested.is_empty(){return result;}
+#[derive(Default)]
+pub(super) struct SelectionHistory{
+    by_expression:HashMap<String,HashMap<String,u32>>,
+}
+impl SelectionHistory{
+    pub(super) fn for_text(&self,raw:&str)->Option<&HashMap<String,u32>>{
+        self.by_expression.get(&expression(raw))
+    }
+    pub(super) fn new(state:&Value,client:&str)->Self{
+    let mut result=Self::default();
+    if client.is_empty(){return result;}
     let mut seen_orders=HashSet::new();
     for order in items(state,"orders"){
         let oid=field(order,"id");
@@ -28,16 +35,22 @@ pub(super) fn selected_history(state:&Value,raw:&str,client:&str)->HashMap<Strin
                 let pid=field(item,"productId");
                 let vid=field(item,"variantId");
                 if pid.is_empty()||vid.is_empty()||evidence.is_null()||
-                    field(evidence,"productId")!=pid||field(evidence,"variantId")!=vid||
-                    expression(field(evidence,"expression"))!=requested {continue;}
-                if seen_products.insert(pid){
-                    let count=result.entry(pid.to_owned()).or_insert(0u32);
+                    field(evidence,"productId")!=pid||field(evidence,"variantId")!=vid{continue;}
+                let expr=expression(field(evidence,"expression"));
+                if expr.is_empty(){continue;}
+                if seen_products.insert((expr.clone(),pid)){
+                    let count=result.by_expression.entry(expr).or_default().entry(pid.to_owned()).or_insert(0u32);
                     *count=count.saturating_add(1);
                 }
             }
         }
     }
     result
+    }
+}
+#[cfg(test)]
+fn selected_history(state:&Value,raw:&str,client:&str)->HashMap<String,u32>{
+    SelectionHistory::new(state,client).for_text(raw).cloned().unwrap_or_default()
 }
 #[cfg(test)]
 mod tests{

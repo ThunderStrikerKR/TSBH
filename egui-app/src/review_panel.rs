@@ -481,7 +481,9 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
             return;
         }
     };
-    for issue in issues.iter_mut().filter(|issue|recommendation_issue(issue)){
+    let mut requests=Vec::new();
+    let mut indexes=Vec::new();
+    for (index,issue) in issues.iter().enumerate().filter(|(_,issue)|recommendation_issue(issue)){
         let rid=text(issue,"recipientId");
         let iid=text(issue,"itemId");
         let Some(item)=order["recipients"].as_array().into_iter().flatten()
@@ -489,14 +491,21 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
             .into_iter().flatten().find(|item|text(item,"id")==iid)else{continue;};
         let raw=text(item,"raw");
         if raw.trim().is_empty(){continue;}
-        match gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
-            "state":&state,"kind":text(issue,"kind"),"text":raw,
-            "clientId":text(order,"clientId"),"candidateIds":item["match"]["productIds"],
-            "color":text(item,"color")
-        })){
-            Ok(value) if value.is_array()=>issue["productRecommendations"]=value,
-            _=>issue["productRecommendationUnavailable"]=json!(true),
+        requests.push(json!({"kind":text(issue,"kind"),"text":raw,
+            "candidateIds":item["match"]["productIds"],"matchKind":item["match"]["kind"],
+            "color":text(item,"color")}));
+        indexes.push(index);
+    }
+    if requests.is_empty(){return;}
+    match gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
+        "state":state,"clientId":text(order,"clientId"),"requests":requests
+    })){
+        Ok(value) if value.as_array().is_some_and(|rows|rows.len()==indexes.len()&&rows.iter().all(Value::is_array))=>{
+            for (index,result) in indexes.into_iter().zip(value.as_array().unwrap()){
+                issues[index]["productRecommendations"]=result.clone();
+            }
         }
+        _=>for index in indexes{issues[index]["productRecommendationUnavailable"]=json!(true);}
     }
 }
 fn issue_card(

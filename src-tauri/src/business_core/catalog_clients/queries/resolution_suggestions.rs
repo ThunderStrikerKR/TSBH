@@ -3,8 +3,8 @@
 //! A shortened model spelling can nominate several independent SKU choices.
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashSet;
-use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::selected_history};
+use std::{collections::HashSet,sync::OnceLock};
+use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::SelectionHistory};
 use bando_data_access::{recognition_model_names,recognition_model_key,recognition_normalize_color,recognition_written_color};
 
 fn no_space(text:&str)->String {
@@ -26,15 +26,16 @@ fn product_codes(product:&Value)->Vec<String>{
     let mut seen=HashSet::new();
     raw.into_iter().filter(|s| {
         let compact=s.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>();
-        !Regex::new(r"(?i)^P[0-9A-Z]{6,}$").unwrap().is_match(&compact)
+        static MALL_CODE:OnceLock<Regex>=OnceLock::new();
+        !MALL_CODE.get_or_init(||Regex::new(r"(?i)^P[0-9A-Z]{6,}$").unwrap()).is_match(&compact)
     }).map(compact_code)
         .filter(|s|s.len()>=2&&s.len()<=32&&seen.insert(s.clone())).collect()
 }
 pub(super) fn input_codes(raw:&str)->Vec<String>{
-    let trimmed=Regex::new(r"(?i)\s+\d+\s*(?:ea|pcs|개|대|세트)\s*$")
-        .expect("quantity suffix").replace(raw,"");
-    let re=Regex::new(r"(?i)[A-Z0-9]+(?:-[A-Z0-9]+)*")
-        .expect("model tokens");
+    static QUANTITY:OnceLock<Regex>=OnceLock::new();
+    static MODEL:OnceLock<Regex>=OnceLock::new();
+    let trimmed=QUANTITY.get_or_init(||Regex::new(r"(?i)\s+\d+\s*(?:ea|pcs|개|대|세트)\s*$").expect("quantity suffix")).replace(raw,"");
+    let re=MODEL.get_or_init(||Regex::new(r"(?i)[A-Z0-9]+(?:-[A-Z0-9]+)*").expect("model tokens"));
     let words=re.find_iter(&trimmed)
         .map(|m|m.as_str().to_uppercase())
         .filter(|s| !["EA","PCS","BANDO"].contains(&s.as_str()))
@@ -68,11 +69,10 @@ fn distance(a:&str,b:&str)->usize {
     }
     row[bc.len()]
 }
-fn code_points(input:&[String],product:&Value)->i32{
-    let candidates=product_codes(product);
+fn code_points(input:&[String],candidates:&[String])->i32{
     let mut best=0;
     for token in input {
-        for model in &candidates {
+        for model in candidates {
             if token==model { best=best.max(180);continue; }
             // Short model names (Z4, SS-B, GT-U, 705) are too similar to
             // unrelated inventory to use edit-distance matching.
@@ -87,15 +87,16 @@ fn code_points(input:&[String],product:&Value)->i32{
 }
 // Category membership and supplementary product-description evidence are
 // separate. Description tokens are derived from the registered text.
-fn semantic_points(raw:&str,category:&super::category_evidence::CategoryEvidence,
-    categories:&HashSet<String>,product:&Value)->(i32,usize){
-    let category_match=usize::from(category.matches(categories,product));
-    let description=no_space(&format!("{} {}",field(product,"name"),field(product,"subtitle")));
+fn description_tokens(raw:&str,category:&bando_data_access::category_evidence::CategoryEvidence,
+    categories:&HashSet<String>)->HashSet<String>{
+    static WORDS:OnceLock<Regex>=OnceLock::new();
     let remainder=category.residual(raw,categories);
-    let words=Regex::new(r"[가-힣]{2,}").unwrap();
-    let mut seen=HashSet::new();
-    let descriptors=words.find_iter(&remainder).filter(|w|
-        seen.insert(w.as_str()) && description.contains(w.as_str())).count();
+    WORDS.get_or_init(||Regex::new(r"[가-힣]{2,}").unwrap()).find_iter(&remainder)
+        .map(|w|w.as_str().to_owned()).collect()
+}
+fn semantic_points(tokens:&HashSet<String>,categories:&HashSet<String>,product:&PreparedProduct<'_>)->(i32,usize){
+    let category_match=usize::from(!categories.is_disjoint(&product.categories));
+    let descriptors=tokens.iter().filter(|w|product.description.contains(w.as_str())).count();
     let matched=category_match+descriptors;
     (matched.min(4) as i32*30,matched)
 }
@@ -104,6 +105,29 @@ fn product_colors(product:&Value)->HashSet<String>{
         let color=field(variant,"color");
         (!matches!(color,""|"색상 미표기"|"단일")).then(||recognition_normalize_color(color))
     }).collect()
+}
+pub(super) struct PreparedProduct<'a>{
+    pub(super) product:&'a Value,
+    pub(super) categories:HashSet<String>,
+    codes:Vec<String>,
+    colors:HashSet<String>,
+    description:String,
+}
+pub(super) struct RecommendationContext<'a>{
+    pub(super) category:bando_data_access::category_evidence::CategoryEvidence,
+    pub(super) products:Vec<PreparedProduct<'a>>,
+    pub(super) history:SelectionHistory,
+    pub(super) sold:SaleOrderCounts,
+}
+impl<'a> RecommendationContext<'a>{
+    pub(super) fn new(state:&'a Value,client:&str)->Self{
+        let category=bando_data_access::category_evidence::CategoryEvidence::new(state);
+        let products=items(state,"products").iter().filter(|p|recommendable_product(p)).map(|product|PreparedProduct{
+            product,categories:category.product_ids(product),codes:product_codes(product),
+            colors:product_colors(product),description:no_space(&format!("{} {}",field(product,"name"),field(product,"subtitle")))
+        }).collect();
+        Self{category,products,history:SelectionHistory::new(state,client),sold:SaleOrderCounts::current(state,client)}
+    }
 }
 pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
     candidates_filtered(state,raw,client,|_|true)
@@ -114,10 +138,16 @@ pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
 }
 pub(super) fn candidates_with_evidence(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>)->Vec<String>{
+    let context=RecommendationContext::new(state,client);
+    let categories=context.category.matching(raw);
+    candidates_prepared(&context,raw,&categories,selectable,recognized,recognized_color,false)
+}
+pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,categories:&HashSet<String>,
+    selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>,
+    confirmed_conflict:bool)->Vec<String>{
     let input=input_codes(raw);
-    let category=super::category_evidence::CategoryEvidence::new(state);
-    let categories=category.matching(raw);
-    let history=selected_history(state,raw,client);
+    let tokens=description_tokens(raw,&context.category,categories);
+    let history=context.history.for_text(raw);
     // Operational review already carries the parser's explicit color,
     // including protected full codes and model-associated color abbreviations.
     let hint=match recognized_color{
@@ -126,35 +156,38 @@ pub(super) fn candidates_with_evidence(state:&Value,raw:&str,client:&str,
         None=>recognition_written_color(raw),
     };
     let recognized=recognized.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
-    let sold=SaleOrderCounts::current(state,client);
     let mut scored=Vec::new();
-    for p in items(state,"products").iter().filter(|p|recommendable_product(p)&&selectable(p)) {
-        let code=code_points(&input,p);
-        let (semantic,matched)=semantic_points(raw,&category,&categories,p);
-        let previous=history.get(field(p,"id")).copied().unwrap_or(0);
+    for prepared in context.products.iter().filter(|p|selectable(p.product)) {
+        let p=prepared.product;
+        let code=code_points(&input,&prepared.codes);
+        let (semantic,matched)=semantic_points(&tokens,categories,prepared);
+        let previous=history.and_then(|h|h.get(field(p,"id"))).copied().unwrap_or(0);
+        let known=recognized.contains(field(p,"id"));
+        // A parser-confirmed conflict is independent identity evidence.
+        // Brand-only/category candidate lists are not identity evidence.
+        let proven=known&&confirmed_conflict;
         // Without a model or verified past selection, a single generic word
         // such as "가방" cannot nominate dozens of unrelated catalog items.
-        if code==0 && previous==0 && matched<2 {continue;}
+        if !proven && code==0 && previous==0 && matched<2 {continue;}
         let mut score=code+semantic+if previous>0 {115+12*previous.min(3) as i32} else {0};
         if let Some(desired)=hint.as_ref(){
-            let actual=product_colors(p);
-            if actual.contains(desired) {score+=28;}
-            else if !actual.is_empty() {score-=70;}
+            if prepared.colors.contains(desired) {score+=28;}
+            else if !prepared.colors.is_empty() {score-=70;}
         }
         // A weak edit alone is insufficient unless the category also fits.
-        if score<55 || (code>0 && code<100 && matched==0 && previous==0){continue;}
-        scored.push((p,score,code,matched,previous,recognized.contains(field(p,"id"))));
+        if !proven && (score<55 || (code>0 && code<100 && matched==0 && previous==0)){continue;}
+        scored.push((p,score,code,matched,previous,known,proven));
     }
-    scored.sort_by(|a,b|b.1.cmp(&a.1)
+    scored.sort_by(|a,b|b.6.cmp(&a.6).then_with(||b.1.cmp(&a.1))
         .then_with(||b.2.cmp(&a.2))
         .then_with(||b.3.cmp(&a.3))
         .then_with(||b.4.cmp(&a.4))
         .then_with(||b.5.cmp(&a.5))
         // Popularity breaks ties only: it cannot admit a weak candidate or
         // overturn stronger model, category, color or selection evidence.
-        .then_with(||sold.rank(field(b.0,"id")).cmp(&sold.rank(field(a.0,"id"))))
+        .then_with(||context.sold.rank(field(b.0,"id")).cmp(&context.sold.rank(field(a.0,"id"))))
         .then_with(||natural_cmp(field(a.0,"name"),field(b.0,"name"))));
-    scored.into_iter().take(8).map(|(p,_,_,_,_,_)|field(p,"id").to_owned()).collect()
+    scored.into_iter().take(8).map(|(p,_,_,_,_,_,_)|field(p,"id").to_owned()).collect()
 }
 #[cfg(test)]
 mod tests {

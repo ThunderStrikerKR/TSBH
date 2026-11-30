@@ -14,7 +14,6 @@ mod resolution_suggestions;
 mod sale_order_counts;
 #[path = "queries/selection_history.rs"]
 mod selection_history;
-use bando_data_access::category_evidence;
 
 fn active(p:&Value)->bool{
     p.get("active")!=Some(&Value::Bool(false)) &&
@@ -125,14 +124,11 @@ fn product_search<'a>(state:&'a Value,query:&str,client:&str,category:&str)
         })
     }).collect()
 }
-fn accessory(text:&str)->bool{
-    ["부속","라이트","바퀴","조명","브라켓","홀더","보면대등","부품","판대","스마트폰"]
-        .iter().any(|s|text.contains(s))
-}
 fn natural_cmp(a:&str,b:&str)->Ordering{
     // Korean JavaScript Intl.Collator's numeric option is preserved for
     // mixed name prefixes. Hangul UTF8 codepoint order is already syllabic.
-    let number=Regex::new(r"\d+|\D+").unwrap();
+    static NUMBER:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let number=NUMBER.get_or_init(||Regex::new(r"\d+|\D+").unwrap());
     let left=number.find_iter(a).map(|v|v.as_str()).collect::<Vec<_>>();
     let right=number.find_iter(b).map(|v|v.as_str()).collect::<Vec<_>>();
     for (x,y) in left.iter().zip(&right){
@@ -148,26 +144,27 @@ fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
 }
 fn representative_products_filtered(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool)->Vec<String>{
-    let category=category_evidence::CategoryEvidence::new(state);
-    let categories=category.matching(raw);
+    let context=resolution_suggestions::RecommendationContext::new(state,client);
+    let categories=context.category.matching(raw);
+    representative_products_prepared(&context,raw,&categories,selectable)
+}
+fn representative_products_prepared(context:&resolution_suggestions::RecommendationContext<'_>,
+    raw:&str,categories:&HashSet<String>,selectable:impl Fn(&Value)->bool)->Vec<String>{
     if categories.is_empty(){return vec![];}
-    let mut pool=items(state,"products").iter()
-        .filter(|p|recommendable_product(p)&&selectable(p)&&category.matches(&categories,p))
+    let mut pool=context.products.iter()
+        .filter(|p|selectable(p.product)&&!categories.is_disjoint(&p.categories))
         .collect::<Vec<_>>();
-    let history=selection_history::selected_history(state,raw,client);
-    let sold=sale_order_counts::SaleOrderCounts::current(state,client);
+    let history=context.history.for_text(raw);
+    let count=|p:&Value|history.and_then(|h|h.get(field(p,"id"))).copied().unwrap_or(0);
     pool.sort_by(|a,b|{
-        let text_a=format!("{} {} {}",field(a,"category"),field(a,"name"),field(a,"subtitle"));
-        let text_b=format!("{} {} {}",field(b,"category"),field(b,"name"),field(b,"subtitle"));
-        accessory(&text_a).cmp(&accessory(&text_b))
-            .then_with(||history.get(field(b,"id")).unwrap_or(&0).cmp(
-                history.get(field(a,"id")).unwrap_or(&0)))
-            .then_with(||sold.rank(field(b,"id")).cmp(&sold.rank(field(a,"id"))))
-            .then_with(||(b.get("isDefaultSale")==Some(&Value::Bool(true))).cmp(
-                &(a.get("isDefaultSale")==Some(&Value::Bool(true)))))
-            .then_with(||natural_cmp(field(a,"name"),field(b,"name")))
+        context.category.accessory_category(&a.categories).cmp(&context.category.accessory_category(&b.categories))
+            .then_with(||count(b.product).cmp(&count(a.product)))
+            .then_with(||context.sold.rank(field(b.product,"id")).cmp(&context.sold.rank(field(a.product,"id"))))
+            .then_with(||(b.product.get("isDefaultSale")==Some(&Value::Bool(true))).cmp(
+                &(a.product.get("isDefaultSale")==Some(&Value::Bool(true)))))
+            .then_with(||natural_cmp(field(a.product,"name"),field(b.product,"name")))
     });
-    pool.iter().take(3).map(|p|field(p,"id").to_owned()).collect()
+    pool.iter().take(3).map(|p|field(p.product,"id").to_owned()).collect()
 }
 fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
     let mut unique=Vec::<String>::new();
@@ -205,15 +202,23 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
 // One native read for the review card. Broad category requests and model
 // resolution remain distinct evidence paths; no automatic product assignment.
 fn review_recommendations(state:&Value,payload:&Value)->Value{
+    let context=resolution_suggestions::RecommendationContext::new(state,field(payload,"clientId"));
+    if let Some(requests)=payload.get("requests").and_then(Value::as_array){
+        return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context)).collect::<Vec<_>>());
+    }
+    review_recommendation_prepared(state,payload,&context)
+}
+fn review_recommendation_prepared(state:&Value,payload:&Value,
+    context:&resolution_suggestions::RecommendationContext<'_>)->Value{
     let raw=field(payload,"text");
-    let client=field(payload,"clientId");
     let kind=field(payload,"kind");
     if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
         return json!([]);
     }
-    let category=category_evidence::CategoryEvidence::new(state);
-    let category_text=Regex::new(r"(?i)\s*\d+\s*(?:ea|pcs|개|대|세트)\s*$")
-        .unwrap().replace(raw,"");
+    let category=&context.category;
+    let categories=category.matching(raw);
+    static QUANTITY:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let category_text=QUANTITY.get_or_init(||Regex::new(r"(?i)\s*\d+\s*(?:ea|pcs|개|대|세트)\s*$").unwrap()).replace(raw,"");
     let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
         && resolution_suggestions::input_codes(raw).is_empty()
         && category.generic(&category_text);
@@ -222,9 +227,10 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
         let variants=items(p,"variants");
         variants.len()==1 && p["requiresOption"]!=true && !field(&variants[0],"id").is_empty()
     };
-    let mut ids=if broad {representative_products_filtered(state,raw,client,selectable)}
-        else {resolution_suggestions::candidates_with_evidence(state,raw,client,selectable,
-            items(payload,"candidateIds"),payload.get("color").and_then(Value::as_str))};
+    let mut ids=if broad {representative_products_prepared(context,raw,&categories,selectable)}
+        else {resolution_suggestions::candidates_prepared(context,raw,&categories,selectable,
+            items(payload,"candidateIds"),payload.get("color").and_then(Value::as_str),
+            matches!(field(payload,"matchKind"),"CONFLICT"|"CATEGORY_CONFLICT"))};
     // A designated representative is a separate, explicit catalog rule,
     // not a popularity bonus. Never override an explicitly stated color or
     // a model/category/alias conflict using the group default.
@@ -404,6 +410,29 @@ mod tests{
         let result=run(&state,"MODEL_CHOICE","",json!(["a","b"]));
         assert!(result.as_array().unwrap().iter().all(|row|row["productId"]!="b" &&
             row.get("representativeGroupId").is_none()));
+    }
+    #[test]
+    fn batch_review_reuses_prepared_catalog_and_keeps_request_identity(){
+        let state=json!({"categories":[{"id":"c","name":"신규 분류"}],"products":[
+            {"id":"a","name":"X100","categories":["c"],"variants":[{"id":"v1"}]},
+            {"id":"b","name":"Y200","variants":[{"id":"v2"}]},
+            {"id":"out","name":"Z300","saleStatus":"품절","variants":[{"id":"v3"}]}
+        ]});
+        let requests=json!([
+            {"kind":"MODEL_CHOICE","text":"신규 분류 3개"},
+            {"kind":"ALIAS_CONFLICT","text":"미등록 별칭","matchKind":"CONFLICT","candidateIds":["b","out"]},
+            {"kind":"MODEL","text":"무관 표현","candidateIds":["b"]}
+        ]);
+        let batch=execute("review_product_recommendations",&json!({"state":state,"requests":requests})).unwrap();
+        assert_eq!(batch[0][0]["productId"],"a");
+        assert_eq!(batch[1][0]["productId"],"b");
+        assert_eq!(batch[1].as_array().unwrap().len(),1);
+        assert_eq!(batch[2],json!([]));
+        for (i,request) in requests.as_array().unwrap().iter().enumerate(){
+            let mut single=request.clone();
+            single["state"]=state.clone();
+            assert_eq!(batch[i],execute("review_product_recommendations",&single).unwrap());
+        }
     }
     #[test]
     fn category_recommendations_follow_live_ids_and_rename(){

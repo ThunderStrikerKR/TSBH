@@ -76,6 +76,11 @@ impl CategoryEvidence{
         hits.iter().filter(|id|!hits.iter().any(|other|other!=*id&&
             self.ancestry(other).contains(*id))).cloned().collect()
     }
+    // Accessory priority comes from the registered category, not SKU words.
+    pub fn accessory_category(&self,ids:&HashSet<String>)->bool{
+        ids.iter().any(|id|self.nodes.get(id).is_some_and(|node|
+            node.label.contains("악세사리")||node.label.contains("악세서리")))
+    }
     pub fn matches(&self,ids:&HashSet<String>,product:&Value)->bool{
         !ids.is_disjoint(&self.product_ids(product))
     }
