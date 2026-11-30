@@ -19,9 +19,11 @@ jobs:
       D14_ORDERS: 100000
       D14_REQUESTS: 5
       D14_SAMPLES: 20
-      D14_DB: ${{ runner.temp }}/d14-synthetic.sqlite
     steps:
       - uses: actions/checkout@v4
+      - name: Set isolated database path
+        shell: bash
+        run: echo "D14_DB=$RUNNER_TEMP/d14-synthetic.sqlite" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
       - uses: Swatinem/rust-cache@v2
