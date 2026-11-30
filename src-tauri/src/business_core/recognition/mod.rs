@@ -1291,10 +1291,11 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
+                    let explicit_clauses=explicit_product_partition(partition);
                     let evidence=partition.rows.windows(2).filter_map(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
-                            (explicit_product_partition(partition)||
+                            (explicit_clauses||
                                 supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]])))
                             .then_some((a,b))
                     }).collect::<BTreeSet<_>>();
@@ -1338,6 +1339,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     }){sender_active=None;}
                 continue;
             }
+            let product_clause=explicit_product_partition(best);
             for &i in &best.rows{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=Some(true);}
@@ -1349,7 +1351,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     else if row.common_hint{SourceZone::Common}
                     else{SourceZone::Unspecified}
                 });
-                selected.push(SelectedRecord{row,zone,unresolved,product_clause:explicit_product_partition(best)});
+                selected.push(SelectedRecord{row,zone,unresolved,product_clause});
             }
         }
         selected
@@ -1927,13 +1929,19 @@ impl OwnerAssessment{
 // A recipient has one destination; nested/identical address values
 // can describe the same destination. Reuse this constraint when
 // comparing alternative ownership compositions.
+fn address_extends(short:&str,long:&str)->bool{
+    let short=short.trim();
+    let long=long.trim();
+    !short.is_empty()&&long.strip_prefix(short).is_some_and(|tail|
+        tail.is_empty()||tail.chars().next().is_some_and(|c|c.is_whitespace()||c=='('))
+}
 fn incompatible_destinations(a:&Evidence,b:&Evidence)->bool{
     if a.kind!="address"||b.kind!="address"||
         a.reason=="들여쓰기된 상세주소 연속 행"||b.reason=="들여쓰기된 상세주소 연속 행"||
         address_format(&a.value)=="UNKNOWN"||address_format(&b.value)=="UNKNOWN"{return false;}
     let a=a.value.trim();
     let b=b.value.trim();
-    a!=b&&!a.contains(b)&&!b.contains(a)
+    !address_extends(a,b)&&!address_extends(b,a)
 }
 // All delivery candidates use the same scoring formula at every position.
 // Ranking is not confirmation: ties, incomplete evidence and explicit
@@ -3318,8 +3326,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         let previous = recipients[row_index][kind].as_str().unwrap_or("").to_owned();
         if previous.is_empty() {
             recipients[row_index][kind] = json!(v);
-        } else if kind=="address" && !previous.contains(&v) {
-            recipients[row_index]["address"] = if v.contains(&previous){json!(v)}
+        } else if kind=="address" && !address_extends(&v,&previous) {
+            recipients[row_index]["address"] = if address_extends(&previous,&v){json!(v)}
                 else{json!(format!("{previous} {v}"))};
         } else if kind=="note" && !previous.lines().any(|line|line==v.as_str()) && previous!=v {
             // Multiple independent delivery instructions share the existing
@@ -4179,6 +4187,31 @@ mod tests {
         assert_eq!(rows[3].product_slices[&None].quantities[0].value,5);
         assert_eq!(rows[4].line.text,"미분류 안내");
         assert!(rows.iter().all(|r|r.line.text==&raw[r.line.start..r.line.start+r.line.text.len()]));
+    }
+    #[test]
+    fn ordered_model_and_memo_occurrences_preserve_distinct_roles(){
+        let state=state();
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 1개\n메모: 709 상품은 문 앞에 부탁드립니다";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let expected=raw.match_indices("709").map(|(start,term)|
+            DocumentSpan{start,end:start+term.len()}).collect::<BTreeSet<_>>();
+        let actual=document.occurrences.iter().filter(|c|
+            c.kind=="registered"&&c.product==Some("p709"))
+            .map(|c|c.span).collect::<BTreeSet<_>>();
+        assert_eq!(actual,expected);
+        let result=analyze(raw,&state,None).unwrap();
+        let rows=result["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(rows[0]["note"],"709 상품은 문 앞에 부탁드립니다");
+        let items=rows[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0]["productId"],"p709");
+        assert_eq!(items[0]["quantity"],1);
     }
     #[test]
     fn document_candidates_keep_all_absolute_source_spans(){

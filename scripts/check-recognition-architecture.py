@@ -32,7 +32,7 @@ PHASE02_TESTS = {
               "physical_line_contexts_are_partition_invariant"),
     "02-03": ("product_hypotheses_survive_evaluation_and_cache_reuse",
               "common_lexical_candidates_precede_document_evaluation",
-              "competing_information_types_survive_legacy_projection",
+              "ordered_model_and_memo_occurrences_preserve_distinct_roles",
               "competing_address_ranges_survive_legacy_projection"),
     "02-04": ("explicit_same_line_recipient_records_keep_distinct_source_offsets",
               "same_line_recipient_boundary_alternatives_survive_collection"),
@@ -95,7 +95,7 @@ def verify_discovery(listed, ignored, final, phase02=False, phase03=False, phase
         "common_lexical_candidates_precede_document_evaluation",
         "repeated_registered_terms_and_aliases_preserve_each_occurrence",
         "physical_line_contexts_are_partition_invariant",
-        "competing_information_types_survive_legacy_projection",
+        "ordered_model_and_memo_occurrences_preserve_distinct_roles",
         "competing_address_ranges_survive_legacy_projection",
     ]
     if phase02 or final:

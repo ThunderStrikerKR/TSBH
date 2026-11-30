@@ -72,7 +72,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
             let configured=key.and_then(|k|settings.get("automaticMessageTemplates")
                 .and_then(|v|v.get(k)).and_then(Value::as_str))
                 .is_some_and(|v|!v.is_empty());
-            if let Some(key)=key.filter(|_|configured){
+            if let Some(key)=key.filter(|key|configured||matches!(*key,"recipientName"|"quantityMissing")){
                 custom.push(render(settings,key,&json!({
                     "수취인":if s(row,"name").is_empty(){"수취인"}else{s(row,"name")},
                     "상품명":item_name(row,issue),

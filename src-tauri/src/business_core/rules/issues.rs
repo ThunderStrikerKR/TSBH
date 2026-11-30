@@ -116,7 +116,8 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
     if parts.len()<2 {return false;}
     let normalized=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ");
     let complete=normalized(address);
-    if parts.iter().all(|part|complete.starts_with(&normalized(part)))&&
+    if parts.iter().all(|part|complete.strip_prefix(&normalized(part)).is_some_and(|tail|
+        tail.is_empty()||tail.starts_with(' ')||tail.starts_with('(')))&&
         parts.iter().any(|part|normalized(part)==complete){return true;}
     if normalized(&parts.join(" "))!=complete{return false;}
     if parts.iter().filter(|value|valid_address(value)).count()>1{return false;}
@@ -520,7 +521,7 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
         let zero=json!(0);
         let analyzed_source=!str_field(o,"raw").trim().is_empty()&&
             field(o,"analysisRaw")==field(o,"raw")&&field(o,"analysisEvidence").is_array();
-        let title=if analyzed_source{"발주서 인식 불가: 수동 분류를 진행하세요"}
+        let title=if analyzed_source{"발주서 인식 불가: 발주 내용을 확인하세요"}
             else{"수취인과 상품을 추가하세요"};
         add(&mut issues,o,None,None,"RECIPIENT",title,
             "recipient",Some(&zero),1,None,None);

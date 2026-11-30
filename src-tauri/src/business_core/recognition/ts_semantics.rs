@@ -209,6 +209,6 @@ mod tests {
     #[test]
     fn contact_not_a_model() {
         assert!(only_contact_or_identity("TEL 031-123-4567",&[(4,16)]));
-        assert!(only_contact_or_identity("김가상 010-1234-5678",&[(10,23)]) || person("김가상"));
+        assert!(only_contact_or_identity("김가상 010-1234-5678",&[(10,23)]));
     }
 }
