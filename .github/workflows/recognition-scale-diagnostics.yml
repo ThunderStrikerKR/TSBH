@@ -1,0 +1,195 @@
+name: Recognition catalog scale diagnostics
+on:
+  push:
+    branches: [integration-recognition-rebuild]
+    paths:
+      - .github/workflows/recognition-scale-diagnostics.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recognition-scale-diagnostics
+  cancel-in-progress: false
+jobs:
+  scale-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cb6ad0fed5fd7f37f4bcd9e86e0549c9446e15ca
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build pinned production engine and synthetic scale harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=tests/rust-migration/recognition
+          rustc -Vv
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+          mkdir -p "$root/src/bin"
+          # Instrument disposable checkout only; do not edit branch source.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("src-tauri/src/business_core/recognition/model.rs")
+          s=p.read_text()
+          pairs=[["const TERM_CACHE_LIMIT:usize=16_384;","\nuse std::sync::atomic::{AtomicU64,Ordering::Relaxed};\nstatic DIAG_LOOKUPS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_HITS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_COMPILES:AtomicU64=AtomicU64::new(0);\nstatic DIAG_COMPILE_NS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_EVICTIONS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_EVICTED:AtomicU64=AtomicU64::new(0);\nstatic DIAG_PEAK:AtomicU64=AtomicU64::new(0);\nstatic DIAG_PROBES:AtomicU64=AtomicU64::new(0);\nstatic DIAG_PROBE_NS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_TERM_CALLS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_TERM_SCANS:AtomicU64=AtomicU64::new(0);\nstatic DIAG_MATCHED_SCANS:AtomicU64=AtomicU64::new(0);\npub(super) fn scale_diagnostics()->Value { serde_json::json!({\"lookups\":DIAG_LOOKUPS.load(Relaxed),\"hits\":DIAG_HITS.load(Relaxed),\"compiles\":DIAG_COMPILES.load(Relaxed),\"compile_ns\":DIAG_COMPILE_NS.load(Relaxed),\"evictions\":DIAG_EVICTIONS.load(Relaxed),\"evicted\":DIAG_EVICTED.load(Relaxed),\"peak\":DIAG_PEAK.load(Relaxed),\"probes\":DIAG_PROBES.load(Relaxed),\"probe_ns\":DIAG_PROBE_NS.load(Relaxed),\"term_calls\":DIAG_TERM_CALLS.load(Relaxed),\"term_scans\":DIAG_TERM_SCANS.load(Relaxed),\"matched_scans\":DIAG_MATCHED_SCANS.load(Relaxed)}) }\nconst TERM_CACHE_LIMIT:usize=16_384;"],["        RegexBuilder::new(pattern).case_insensitive(true).build().ok()","        DIAG_COMPILES.fetch_add(1,Relaxed);\n        let start=std::time::Instant::now();\n        let result=RegexBuilder::new(pattern).case_insensitive(true).build().ok();\n        DIAG_COMPILE_NS.fetch_add(start.elapsed().as_nanos() as u64,Relaxed);\n        result"],["        if pattern.len()>TERM_CACHE_MAX_KEY_BYTES","        DIAG_LOOKUPS.fetch_add(1,Relaxed);\n        if pattern.len()>TERM_CACHE_MAX_KEY_BYTES"],["*last_used=self.generation;","DIAG_HITS.fetch_add(1,Relaxed);\n            *last_used=self.generation;"],["            self.entries.retain(|_,(_,age)|*age>cutoff);","            let before=self.entries.len();\n            self.entries.retain(|_,(_,age)|*age>cutoff);\n            DIAG_EVICTIONS.fetch_add(1,Relaxed);\n            DIAG_EVICTED.fetch_add((before-self.entries.len()) as u64,Relaxed);"],["        self.entries.insert(pattern.to_owned(),(compiled.clone(),self.generation));","        self.entries.insert(pattern.to_owned(),(compiled.clone(),self.generation));\n        DIAG_PEAK.fetch_max(self.entries.len() as u64,Relaxed);"],["    let pattern=spell(term.trim(),is_model);\n    cache.entry(pattern.clone()).or_insert_with(||{\n        term_regex(&pattern).map_or_else(Vec::new,|re|\n            re.find_iter(text).filter(|m|is_boundary(text,m.start(),m.end()))\n                .map(|m|(m.start(),m.end())).collect())\n    }).as_slice()","    DIAG_TERM_CALLS.fetch_add(1,Relaxed);\n    let pattern=spell(term.trim(),is_model);\n    cache.entry(pattern.clone()).or_insert_with(||{\n        DIAG_TERM_SCANS.fetch_add(1,Relaxed);\n        let found:Vec<_>=term_regex(&pattern).map_or_else(Vec::new,|re|\n            re.find_iter(text).filter(|m|is_boundary(text,m.start(),m.end()))\n                .map(|m|(m.start(),m.end())).collect());\n        if !found.is_empty(){DIAG_MATCHED_SCANS.fetch_add(1,Relaxed);}\n        found\n    }).as_slice()"],["    let ps=&catalog.ps;\n    let verified=Arc::clone(&catalog.verified);","    DIAG_PROBES.fetch_add(1,Relaxed);\n    let diag_start=std::time::Instant::now();\n    let ps=&catalog.ps;\n    let verified=Arc::clone(&catalog.verified);"],["    ProductHypotheses{verified,names,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,branded,known_brand}","    DIAG_PROBE_NS.fetch_add(diag_start.elapsed().as_nanos() as u64,Relaxed);\n    ProductHypotheses{verified,names,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,branded,known_brand}"]]
+          for a,b in pairs:
+              assert s.count(a)==1
+              s=s.replace(a,b)
+          p.write_text(s)
+          p=Path("src-tauri/src/business_core/recognition/mod.rs")
+          p.write_text(p.read_text()+"\n#[doc(hidden)]\npub fn scale_diagnostics()->serde_json::Value {model::scale_diagnostics()}\n")
+          PY
+          cat > "$root/src/bin/recognition_scale.rs" <<'RS'
+          use serde_json::{json, Value};
+          use std::{hint::black_box, time::Instant, collections::HashSet};
+          use tsbh_recognition_regression::recognition;
+          fn synthetic(i:usize)->Value {
+              // Unique non-overlapping model namespace, realistic product shape.
+              let code=format!("QZXSCL-{i:06}");
+              let id=format!("ci-scale-{i:06}");
+              let color=["블랙","화이트","실버","그레이"][i%4];
+              let category=["보면대","마이크 스탠드","키보드 스탠드"][i%3];
+              let descriptor=format!("확장검증{i:06} {category}");
+              json!({"id":id,"catalog":"BANDOSTAND","code":code,
+                  "name":format!("{code} / {color} / {descriptor}"),
+                  "modelCodes":[code],"category":category,"origin":"FACTORY",
+                  "defaultColor":color,"active":true,"saleStatus":"판매 표시",
+                  "saleUnit":true,"requiresOption":false,"baseRetail":30000,
+                  "variants":[{"id":format!("{id}-single"),"color":color,"option":"",
+                    "retail":30000,"wholesale":20000,"semi":25000}],"priceHistory":[]})
+          }
+          fn scheduler()->[u64;2] {
+              let raw=std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+              let mut f=raw.split_whitespace();
+              [f.next().unwrap().parse().unwrap(),f.next().unwrap().parse().unwrap()]
+          }
+          fn main(){
+              let target:usize=std::env::args().nth(1).unwrap().parse().unwrap();
+              let fixtures:Vec<Value>=serde_json::from_str(include_str!(
+                  "../../operational-order-samples.json")).unwrap();
+              assert_eq!(fixtures.len(),20);
+              let mut state:Value=serde_json::from_str(include_str!(
+                  "../../../../../src-tauri/resources/state-seed.json")).unwrap();
+              let products=state["products"].as_array_mut().unwrap();
+              let original=products.len();
+              assert_eq!(original,360);
+              assert!(target>=original);
+              for i in original..target {products.push(synthetic(i));}
+              let ids:HashSet<_>=products.iter().map(|p|p["id"].as_str().unwrap()).collect();
+              assert_eq!(ids.len(),target);
+              let active=products.iter().filter(|p|p["active"]!=false).count();
+              let client=json!({"id":"ci-dealer","name":"가상거래처","tier":"wholesale",
+                  "overrides":{},"active":true,"payment":"PREPAID"});
+              let run=|raw:&Value| {
+                  let input=json!({"raw":raw,"client":client,"state":state});
+                  recognition::execute("analyze_order",black_box(input))
+                      .unwrap_or_else(|_|panic!("recognition execution failed"))
+              };
+              let expected:Vec<_>=fixtures.iter().map(|f|run(&f["raw"])).collect();
+              let mut rows=Vec::new();
+              for repeat in 0..2 {
+                  for (i,f) in fixtures.iter().enumerate(){
+                      // Only one payload at a time, clone outside elapsed interval.
+                      let input=json!({"raw":f["raw"],"client":client,"state":state});
+                      let a=scheduler();
+                      let start=Instant::now();
+                      let output=black_box(recognition::execute("analyze_order",black_box(input))
+                          .unwrap_or_else(|_|panic!("recognition execution failed")));
+                      let ns=u64::try_from(start.elapsed().as_nanos()).unwrap();
+                      let b=scheduler();
+                      assert!(output==expected[i],"unstable response case {}",i+1);
+                      rows.push(json!({"case":i+1,"repeat":repeat+1,"wallNs":ns,
+                          "cpuNs":b[0].checked_sub(a[0]).unwrap(),
+                          "waitNs":b[1].checked_sub(a[1]).unwrap()}));
+                  }
+              }
+              // Separate untimed positive controls: recognize first and last added model.
+              let mut controls=Vec::new();
+              if target>original {
+                  for i in [original,target-1] {
+                      let raw=json!(format!("수취인: 가상수취인\n주소: 서울특별시 종로구 삼일대로 428\n연락처: 010-0000-0000\nQZXSCL-{i:06} 2개"));
+                      let out=run(&raw);
+                      let id=format!("ci-scale-{i:06}");
+                      let items=out["recipients"].as_array().into_iter().flatten()
+                          .flat_map(|r|r["items"].as_array().into_iter().flatten())
+                          .collect::<Vec<_>>();
+                      controls.push(json!({"modelMatch":items.iter().any(|x|x["productId"]==id),
+                          "quantityMatch":items.iter().any(|x|x["productId"]==id&&
+                              x["quantity"]==2&&x["quantityConfirmed"]==true)}));
+                  }
+              }
+              println!("{}",json!({"catalogCount":target,"activeCount":active,
+                  "fixtureIds":fixtures.iter().map(|f|&f["id"]).collect::<Vec<_>>(),
+                  "outputs":expected,"samples":rows,"controls":controls,"diagnostics":recognition::scale_diagnostics()}));
+          }
+          RS
+          cargo generate-lockfile --manifest-path "$root/Cargo.toml"
+          cargo build --release --locked --manifest-path "$root/Cargo.toml" \
+            --bin recognition_scale --target-dir "$RUNNER_TEMP/recognition-scale-target"
+      - name: Measure diagnostic counters at four sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          round=0
+          for order in "360 1000 3000 5000"; do
+            round=$((round+1))
+            for size in $order; do
+              if ! /usr/bin/time -f "%M" -o "$scratch/$round-$size.rss" \
+                "$RUNNER_TEMP/recognition-scale-target/release/recognition_scale" "$size" \
+                > "$scratch/$round-$size.json" 2> "$scratch/stderr"; then
+                echo "Scale process failed: round $round size $size (raw diagnostics withheld)"
+                exit 1
+              fi
+              echo "Completed scale process: round $round size $size"
+            done
+          done
+          python3 - "$scratch" <<'PY'
+          import json, math, pathlib, statistics, sys
+          root=pathlib.Path(sys.argv[1])
+          def summary(values):
+              return {"medianUs":statistics.median(values)/1000,
+                      "p95Us":sorted(values)[math.ceil(len(values)*.95)-1]/1000,
+                      "maxUs":max(values)/1000,"samples":len(values)}
+          baseline=json.loads((root/"1-360.json").read_text())
+          result=[]
+          for size in (360,1000,3000,5000):
+              rows=[]; rss=[]; rounds=[]; differences=set(); controls=[]
+              active=None
+              for r in (1,):
+                  x=json.loads((root/f"{r}-{size}.json").read_text())
+                  assert x["catalogCount"]==size and x["fixtureIds"]==baseline["fixtureIds"]
+                  assert len(x["outputs"])==20 and len(x["samples"])==40
+                  assert len({(s["case"],s["repeat"]) for s in x["samples"]})==40
+                  assert all(s["wallNs"]>0 and s["cpuNs"]>=0 and s["waitNs"]>=0 for s in x["samples"])
+                  active=x["activeCount"]
+                  assert active==size-2
+                  assert len(x["controls"])==(0 if size==360 else 2)
+                  controls.extend(x["controls"])
+                  differences.update(i+1 for i,(a,b) in enumerate(zip(baseline["outputs"],x["outputs"])) if a!=b)
+                  rows.extend(x["samples"])
+                  peak=int((root/f"{r}-{size}.rss").read_text())
+                  assert peak>0
+                  rss.append(peak)
+                  rounds.append({"round":r,"wall":summary([s["wallNs"] for s in x["samples"]]),"peakRssKiB":peak})
+              result.append({"catalogCount":size,"activeCount":active,
+                  "wall":summary([s["wallNs"] for s in rows]),
+                  "cpu":summary([s["cpuNs"] for s in rows]),
+                  "wait":summary([s["waitNs"] for s in rows]),
+                  "peakRssKiB":{"rounds":rss,"median":statistics.median(rss),"max":max(rss)},
+                  "changedCaseIndices":sorted(differences),
+                  "fullResponseEqualityTo360":not differences,
+                  "positiveControls":{"total":len(controls),
+                      "modelCorrect":sum(c["modelMatch"] for c in controls),
+                      "quantityCorrect":sum(c["quantityMatch"] for c in controls)},
+                  "rounds":rounds,"diagnostics":x["diagnostics"]})
+          print("RECOGNITION_CATALOG_SCALE_DIAGNOSTICS",json.dumps({"schemaVersion":1,
+                "fixtureCount":20,"sizes":result},ensure_ascii=True))
+          # A changed response is a diagnostic, not automatically a recognition error.
+          assert result[0]["fullResponseEqualityTo360"], "Baseline repeat mismatch"
+          PY
