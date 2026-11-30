@@ -174,7 +174,11 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             let mut unknown = false;
             let mut expired = false;
             for item in &items {
-                let product = find_by_id(field(state,"products"),str_field(item,"productId"));
+                // A new automatic quote must not consume a retired tariff.
+                // Previously approved charges are owned by the shipment and
+                // preserved by reconciliation, not by this current-rate lookup.
+                let product = find_by_id(field(state,"products"),str_field(item,"productId"))
+                    .filter(|p|super::catalog_membership::registered_product(p));
                 let Some(product) = product else { unknown = true; continue };
                 let (group, basis) = rule_for(shipping,product);
                 if has_value(field(recipient,"dispatchOrigin"))
@@ -988,6 +992,16 @@ mod p1_product_freight_tests {
         assert_eq!(quote["total"],json!(4000));
         assert_eq!(quote["bundles"][0]["recommendation"],json!(4000));
         assert_eq!(quote["bundles"][0]["source"],json!("GROUP"));
+        let mut retired=state.clone();
+        for (key,value) in [("deletedAt",json!("2026-11-30")),
+            ("supersededBy",json!("replacement")),("catalog",json!("DEMO"))] {
+            retired["products"][0]=state["products"][0].clone();
+            retired["products"][0][key]=value;
+            let quote=recommend(&order,&retired).unwrap();
+            assert!(quote["total"].is_null());
+            assert_eq!(quote["bundles"][0]["source"],"MANUAL");
+            assert_eq!(retired["shipping"],state["shipping"]);
+        }
     }
 
     #[test]

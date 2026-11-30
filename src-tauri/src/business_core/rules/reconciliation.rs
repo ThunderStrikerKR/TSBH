@@ -1029,6 +1029,13 @@ mod reception_freight_reset_tests {
         let frozen=project(frozen);
         assert_eq!(frozen["workflow"]["shipments"][0]["chargeMode"],"AUTO");
         assert_eq!(frozen["workflow"]["shipments"][0]["charges"]["FACTORY"],5200);
+        // Archiving the product does not reopen the already frozen charge.
+        let mut retired=frozen.clone();
+        retired["products"][0]["deletedAt"]=json!("2026-11-30");
+        let retired=project(retired);
+        assert_eq!(retired["workflow"]["shipments"][0]["charges"]["FACTORY"],5200);
+        assert_eq!(retired["orders"][0]["recipients"][0]["items"],
+            frozen["orders"][0]["recipients"][0]["items"]);
     }
 }
 
