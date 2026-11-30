@@ -1926,7 +1926,7 @@ impl DeliveryOwnerIndex{
         // Explicit source links constrain only that address's affinity.
         let addresses=events.iter().enumerate().filter(|(_,e)|
             e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행")
-            .map(|(index,address)|{
+            .map(|(index,_)|{
                 let affinity=anchors.iter().enumerate().map(|(i,&a)|
                     match explicit[index]{
                         Some(owner) if owner==i=>AddressAffinity::Explicit,
@@ -4632,6 +4632,31 @@ mod tests {
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
         assert_eq!(rows[1]["items"][0]["productId"],"pgt");
         assert_eq!(rows[1]["items"][0]["quantity"],3);
+    }
+    #[test]
+    fn repeated_delivery_blocks_allow_missing_name_and_address(){
+        let state=state();
+        for address in ["","주소: 서울특별시 마포구 월드컵로 20\n"]{
+            let raw=format!("수취인: 김가상\n{address}010-1234-5678\n709 2개\n\n{address}010-2345-6789\nGT-1 3개");
+            let out=analyze(&raw,&state,None).unwrap();
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),2);
+            assert_eq!(rows[0]["name"],"김가상");
+            assert_eq!(rows[0]["mobile"],"010-1234-5678");
+            assert_eq!(rows[0]["items"][0]["productId"],"p709");
+            assert_eq!(rows[0]["items"][0]["quantity"],2);
+            assert_eq!(rows[1]["name"],"");
+            assert_eq!(rows[1]["mobile"],"010-2345-6789");
+            assert_eq!(rows[1]["items"][0]["productId"],"pgt");
+            assert_eq!(rows[1]["items"][0]["quantity"],3);
+            if !address.is_empty(){
+                assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
+                assert_eq!(rows[1]["address"],rows[0]["address"]);
+            }else{
+                assert_eq!(rows[0]["address"],"");
+                assert_eq!(rows[1]["address"],"");
+            }
+        }
     }
     #[test]
     fn names_only_are_source_candidates_not_automatic_shipments(){
