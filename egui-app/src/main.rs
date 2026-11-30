@@ -8222,7 +8222,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut next_target=None;
             let preview_source=self.drafts.iter().find(|row|row.id==draft.id);
             self.pending_review_panel.refresh_preview(ui.ctx(),Arc::clone(&self.gateway),
-                preview_source,draft.review_analysis.as_ref());
+                preview_source,draft.review_analysis.as_ref(),self.reception_metadata_revision);
             ui.scope_builder(
                 UiBuilder::new().id_salt("pending-hover-review")
                     .aligned_max_rect(review_rect).layout(Layout::top_down(Align::Min)),
@@ -10643,8 +10643,8 @@ impl eframe::App for BandoEgui {
                 self.start_source_analysis(ctx.clone());
             }
         }
-        // Refresh native staff issues only when the actual source-bound order
-        // input changes. The background worker rejects all stale replies.
+        // Refresh native issues when the source-bound order or the existing DB
+        // revision clock changes. The background worker rejects stale replies.
         if self.page==Page::Reception {
             let active=self.active_id.as_deref()
                 .and_then(|id|self.drafts.iter().find(|row|row.id==id));
@@ -10654,7 +10654,7 @@ impl eframe::App for BandoEgui {
                 self.review_panel.clear();
             }else{
                 self.review_panel.refresh(
-                    ctx,Arc::clone(&self.gateway),active,self.analysis.as_ref()
+                    ctx,Arc::clone(&self.gateway),active,self.analysis.as_ref(),self.reception_metadata_revision
                 );
             }
             self.poll_input_guidance(ctx);

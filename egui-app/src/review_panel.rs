@@ -39,6 +39,7 @@ fn remote_notice(analysis:&ReceptionAnalysis,selected_recipient:usize)->Option<&
 struct ReviewKey {
     id:String,raw:String,order_type:String,client_id:Option<String>,
     recipients:Value,client_match:Value,price:Option<Value>,client_selection:Option<String>,
+    business_revision:Option<u64>,
 }
 impl ReviewKey {
     // Compare the actual borrowed inputs before allocating any owned key.
@@ -94,17 +95,17 @@ impl ReviewPanel {
     }
     pub fn refresh(
         &mut self,ctx:&egui::Context,gateway:Arc<dyn BandoGateway>,
-        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,
+        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,business_revision:Option<u64>,
     ){
-        self.refresh_inner(ctx,gateway,source,analysis,true);
+        self.refresh_inner(ctx,gateway,source,analysis,business_revision,true);
     }
     pub fn refresh_preview(&mut self,ctx:&egui::Context,gateway:Arc<dyn BandoGateway>,
-        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>){
-        self.refresh_inner(ctx,gateway,source,analysis,false);
+        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,business_revision:Option<u64>){
+        self.refresh_inner(ctx,gateway,source,analysis,business_revision,false);
     }
     fn refresh_inner(
         &mut self,ctx:&egui::Context,gateway:Arc<dyn BandoGateway>,
-        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,render_message:bool,
+        source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,business_revision:Option<u64>,render_message:bool,
     ){
         let (Some(source),Some(analysis))=(source,analysis) else {
             self.clear();return;
@@ -115,13 +116,13 @@ impl ReviewPanel {
             ||source.analysis_evidence.is_none()){
             self.clear();return;
         }
-        if !self.key.as_ref().is_some_and(|key|key.matches(source,analysis)){
+        if !self.key.as_ref().is_some_and(|key|key.matches(source,analysis)&&key.business_revision==business_revision){
         let key=ReviewKey{
             id:source.id.clone(),raw:source.raw.clone(),
             order_type:source.order_type.clone(),client_id:source.client_id.clone(),
             recipients:analysis.recognition.get("recipients").cloned().unwrap_or(Value::Null),
             client_match:source.client_match.clone().unwrap_or_else(||analysis.client_match.clone()),
-            price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),
+            price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),business_revision,
         };
             let same_source=self.key.as_ref().is_some_and(|last|
                 last.id==key.id && last.raw==key.raw);
@@ -1080,13 +1081,16 @@ mod tests {
             id:"a".into(),raw:"원문".into(),order_type:"AGENCY".into(),
             client_id:Some("c1".into()),
             recipients:json!([{"id":"r1","name":"원본"}]),
-            client_match:Value::Null,price:None,client_selection:None
+            client_match:Value::Null,price:None,client_selection:None,business_revision:Some(17)
         };
         let mut changed=first.clone();
         changed.recipients[0]["name"]=json!("수정");
         assert_ne!(first,changed);
         changed=first.clone();
         changed.client_id=Some("c2".into());
+        assert_ne!(first,changed);
+        changed=first.clone();
+        changed.business_revision=Some(18);
         assert_ne!(first,changed);
     }
 }
