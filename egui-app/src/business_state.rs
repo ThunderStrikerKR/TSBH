@@ -174,7 +174,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
     let path=match explicit{
         Some(path)=>path,
         None=>std::env::var_os("APPDATA").filter(|v|!v.is_empty())
-            .ok_or("운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.")
+            .ok_or_else(||"운영 데이터 폴더를 확인할 수 없습니다. 기존 업무 데이터를 확인해 주세요.".to_owned())
             .and_then(|roaming|tauri_database_path(std::path::Path::new(&roaming)))?,
     };
     validate_existing_operating_db(&path)?;
