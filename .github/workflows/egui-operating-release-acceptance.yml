@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/egui-operating-release-acceptance.yml'
+      - 'scripts/env14-capture-real-window.ps1'
       - 'egui-app/Cargo.toml'
       - 'egui-app/Cargo.lock'
       - 'egui-app/build.rs'
