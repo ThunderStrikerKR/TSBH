@@ -288,6 +288,23 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
                 }
                 event_cycles[i]=c;
             }
+            // Notes do not establish a core role or a new cycle. They
+            // may consume an already observed cycle when their full span
+            // lies within it. A note in the gap between cycles stays
+            // unknown; do not extend the inferred layout to capture it.
+            let spans=grouped.chunks(p).map(|tokens|DocumentSpan{
+                start:tokens[0].span.start,
+                end:tokens.iter().map(|t|t.span.end).max().unwrap_or(tokens[0].span.end),
+            }).collect::<Vec<_>>();
+            for (i,e) in events.iter().enumerate(){
+                if e.kind!="note"||excluded.contains(&i){continue;}
+                let at=spans.partition_point(|span|span.start<=e.start).checked_sub(1);
+                if let Some(c)=at.filter(|&c|e.end<=spans[c].end&&
+                    (c==0||spans[c-1].end<=e.start)&&
+                    spans.get(c+1).is_none_or(|next|e.end<=next.start)){
+                    event_cycles[i]=Some(c);
+                }
+            }
             let name_direction=if omit_name{None}else{
                 observed_delivery_order(layout,PRODUCT).map(|name_first|!name_first)
             };
