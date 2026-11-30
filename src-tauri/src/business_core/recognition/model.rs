@@ -460,6 +460,17 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
         if let Some(whole) = m.get(0) {
             let base = m.get(1).map(|n| n.as_str()).unwrap_or("");
             if is_boundary(text, whole.start(), whole.end()) && verified.contains(base) {
+                // Family defaults refine a bare numeric reference only.
+                // A longer, independently registered model at the same
+                // occurrence is literal identity evidence, not a default
+                // family choice. Keep the normal candidate competition.
+                let has_extended_model=entries.iter().any(|e|
+                    e.priority>=2&&e.span.0<=whole.start()&&e.span.1>whole.end()&&
+                    model_names(e.p).iter().any(|name|
+                        model_key(name)==model_key(&text[e.span.0..e.span.1])));
+                if has_extended_model{
+                    return strongest(text,entries,profile,proof,verified);
+                }
                 let desired = if no_holes(text) { "UNPERFORATED" } else { "PERFORATED" };
                 let family: Vec<_> = entries.iter()
                     .filter(|e| score_model(e.p).map_or(false, |(b,_,_)| b == base)
@@ -1060,6 +1071,17 @@ mod option_boundary_tests {
         assert!(d.product_id.is_none());
         assert!(decision_json(&d)["aliasRegistrationWarning"].as_str()
             .is_some_and(|s|s.contains("GT-1")&&s.contains("GT-2")));
+    }
+    #[test]
+    fn complete_registered_model_is_not_replaced_by_bare_family_default(){
+        let state:Value=serde_json::from_str(include_str!(
+            "../../../resources/state-seed.json"
+        )).expect("catalog");
+        for profile in super::super::weights::EXPERIMENTS{
+            let raw="BD 708 BR";
+            let decision=evaluate_with_profile(raw,&collect(raw,&state,""),false,profile);
+            assert_eq!(decision.product_id.as_deref(),Some("bando-site-40"),"{}",profile.id);
+        }
     }
     #[test]
     fn explicit_colors_compete_without_vocabulary_or_hint_order(){
