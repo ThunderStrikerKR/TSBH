@@ -2825,8 +2825,13 @@ fn merge_quantity_bridges(base:&CompositionEvaluation,anchors:&[usize],represent
         // index avoids comparing unrelated product/quantity pairs.
         for &hit in by_paragraph.get(&events[source].paragraph).into_iter().flatten(){
             let left=base.product_owners[hit].expect("indexed owner");
-            if left==right||!same_delivery_block(&base.delivery_index.cycles,events,
-                hits[hit].evidence,source,shared){continue;}
+            // This merge route handles a separated quantity relation,
+            // not a simultaneous unresolved address/contact split.
+            if left==right||base.conflict[left]||base.conflict[right]||
+                !base.contact_conflict_sources[left].is_empty()||
+                !base.contact_conflict_sources[right].is_empty()||
+                !same_delivery_block(&base.delivery_index.cycles,events,
+                    hits[hit].evidence,source,shared){continue;}
             let (a,b)=(left.min(right),left.max(right));
             if merge_pair_compatible(anchors,representatives,events,a,b,
                 &base.delivery_index.cycles,shared){pairs.insert((a,b));}
@@ -2845,6 +2850,9 @@ fn merge_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
     let related=base.linked[left].iter().chain(&base.linked[right]).copied().collect::<Vec<_>>();
     if related.iter().enumerate().any(|(i,&a)|related[i+1..].iter().any(|&b|
         incompatible_destinations(&events[a],&events[b]))){return false;}
+    if base.linked[left].iter().any(|&a|base.linked[right].iter().any(|&b|
+        delivery_repeat_relation(&base.delivery_index.cycles,events,a,b,shared)
+            .is_some_and(|(_,a,b)|a!=b))){return false;}
     let links=merged.confirmed_links();
     for (evidence,owner) in base.confirmed_links(){
         let actual=links.get(&evidence).copied();
