@@ -65,8 +65,7 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             let mut versions=Map::new();
             for (index,(product_id,target)) in assignments.iter().enumerate() {
                 if !existing.iter().any(|product|product["id"].as_str()==Some(product_id.as_str())
-                    && product["deletedAt"].is_null()
-                    && product["supersededBy"].is_null()) {
+                    && crate::registered_product(product)) {
                     return Err(format!("등록된 상품을 찾지 못했습니다: {product_id}"));
                 }
                 let group_id=target.as_str().ok_or("배송 그룹 지정값 형식 오류")?;
@@ -94,8 +93,7 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             let products=before["products"].as_array().ok_or("상품 목록 오류")?;
             let product=products.iter().find(|p|
                 p["id"].as_str()==Some(product_id) &&
-                p["deletedAt"].is_null() &&
-                p["supersededBy"].is_null() &&
+                crate::registered_product(p) &&
                 p["active"]!=false
             ).ok_or("등록된 상품을 찾을 수 없습니다.")?;
             let group_id=product["shippingGroupId"].as_str().unwrap_or("");
@@ -132,8 +130,7 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             for (index,id) in ids.iter().enumerate(){
                 let pid=id.as_str().ok_or("상품 식별자 형식 오류")?;
                 if !products.iter().any(|p|p["id"].as_str()==Some(pid)
-                    && p["deletedAt"].is_null()
-                    && p["supersededBy"].is_null()
+                    && crate::registered_product(p)
                     && p["active"]!=false){
                     return Err("등록된 상품을 찾을 수 없습니다.".into());
                 }
@@ -153,17 +150,23 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             let groups=shipping["groups"].as_array().ok_or("배송 그룹 목록 오류")?;
             let mut group_versions=Map::new();
             for (i,g) in groups.iter().enumerate() {
-                if target.is_none_or(|id|g["id"].as_str()==Some(id)) {
+                if g["deletedAt"].is_null() && target.is_none_or(|id|g["id"].as_str()==Some(id)) {
                     let id=g["id"].as_str().ok_or("배송 그룹 ID 오류")?;
                     group_versions.insert(id.to_owned(),json!(unique("basis",i)?));
                 }
+            }
+            if target.is_some_and(|id|!group_versions.contains_key(id)){
+                return Err("현재 배송 그룹을 선택하세요.".into());
             }
             payload["groupVersions"]=Value::Object(group_versions);
             if target.is_none(){
                 let mut product_versions=Map::new();
                 if let Some(rules)=shipping["productRules"].as_object(){
                     for (i,id) in rules.keys().enumerate(){
-                        product_versions.insert(id.clone(),json!(unique("product",i)?));
+                        if before["products"].as_array().into_iter().flatten().any(|p|
+                            p["id"].as_str()==Some(id.as_str()) && crate::registered_product(p)){
+                            product_versions.insert(id.clone(),json!(unique("product",i)?));
+                        }
                     }
                 }
                 payload["productVersions"]=Value::Object(product_versions);
@@ -188,4 +191,25 @@ fn rate_input_supports_more_than_ten_quantities_and_rejects_out_of_bounds(){
     assert!(validate_rate_input(&json!({"maxBundle":12,"fees":{"1":2900,"11":null,"12":9000}})).is_ok());
     assert!(validate_rate_input(&json!({"maxBundle":MAX_BUNDLE_QUANTITY+1,"fees":{}})).is_err());
     assert!(validate_rate_input(&json!({"maxBundle":12,"fees":{"0":3000}})).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn freight_write_uses_current_catalog_membership(){
+    let base=json!({"products":[{"id":"live","deletedAt":"","supersededBy":""},
+        {"id":"archived","deletedAt":"2026-11-30"},{"id":"replaced","supersededBy":"live"},
+        {"id":"demo","catalog":"DEMO"}],"shipping":{"groups":[{"id":"g","current":{"fees":{"1":3000}}}],
+        "productRules":{"live":{},"archived":{},"replaced":{},"demo":{}}}});
+    let rule=json!({"fees":{"1":3000},"maxBundle":1});
+    for id in ["live","archived","replaced","demo"]{
+        let expected=id=="live";
+        let mut assignments=Map::new();assignments.insert(id.to_owned(),json!("g"));
+        assert_eq!(action_payload("assign_products",&json!({"assignments":assignments}),&base).is_ok(),expected);
+        assert_eq!(action_payload("save_product_rule",&json!({"productId":id,"rule":rule}),&base).is_ok(),expected);
+        assert_eq!(action_payload("reset_product_freight_rule",&json!({"productId":id}),&base).is_ok(),expected);
+        assert_eq!(action_payload("copy_group_rule",&json!({"groupId":"g","productIds":[id]}),&base).is_ok(),expected);
+    }
+    let payload=action_payload("change_basis",&json!({}),&base).unwrap();
+    assert_eq!(payload["productVersions"].as_object().unwrap().len(),1);
+    assert!(payload["productVersions"]["live"].is_string());
 }

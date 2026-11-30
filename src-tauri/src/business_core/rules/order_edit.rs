@@ -460,7 +460,7 @@ fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
             let pid=required_str(value,"productId")?;
             let vid=required_str(value,"variantId")?;
             let product=rows(field(before,"products")).iter().find(|p|
-                str_field(p,"id")==pid && !has_value(field(p,"deletedAt")) &&
+                str_field(p,"id")==pid && super::catalog_membership::registered_product(p) &&
                 field(p,"active").as_bool()!=Some(false))
                 .ok_or("최신 상품 목록에서 상품을 확인하세요.")?;
             let variants=rows(field(product,"variants"));

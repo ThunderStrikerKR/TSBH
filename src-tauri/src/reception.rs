@@ -96,7 +96,7 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
             let pid = item["productId"].as_str().ok_or("상품을 선택하세요.")?;
             let vid = item["variantId"].as_str().ok_or("상품 옵션을 선택하세요.")?;
             let product = products.get(pid).ok_or("등록되지 않은 상품입니다.")?;
-            if product["active"] == false || product.get("deletedAt").is_some_and(|v| !v.is_null())
+            if product["active"] == false || !bando_data_access::registered_product(product)
                 || !list(product, "variants").iter().any(|v| v["id"].as_str() == Some(vid)) {
                 return Err("사용 가능한 상품과 옵션을 확인하세요.".into());
             }
@@ -265,6 +265,16 @@ mod tests {
             "events":[{"action":"주문 확인 완료","shipmentIds":["ship-1"]}]
         });
         assert!(validate_reception(&before,&after).is_ok());
+        // A retired catalog identity may remain in a confirmed receipt,
+        // but it cannot be used to create a new receipt.
+        for (key,value) in [("deletedAt",json!("2026-11-30")),
+            ("supersededBy",json!("new-id")),("catalog",json!("DEMO"))] {
+            let mut retired=after.clone();
+            retired["products"][0][key]=value;
+            assert!(validate_reception(&before,&retired).is_err());
+            assert!(validate_reception(&after,&retired).is_ok());
+            assert_eq!(retired["orders"],after["orders"]);
+        }
         let audit=new_archive_entries(&before,&after).unwrap();
         assert_eq!(audit.len(),1);
         assert_eq!(audit[0].0,"receipt:order-1");

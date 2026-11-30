@@ -24,8 +24,9 @@ pub(super) fn project(payload:&Value)->Result<Value,String>{
     let state=payload.get("state").ok_or("운임 상태가 없습니다.")?;
     let shipping=field(state,"shipping");
     let mut effective=Vec::new();
-    for product in list(state,"products"){
+    for product in list(state,"products").iter().filter(|p|super::catalog_membership::registered_product(p)){
         let pid=str_field(product,"id");
+        if pid.is_empty(){continue;}
         let group_id=str_field(product,"shippingGroupId");
         let group=list(shipping,"groups").iter().find(|g|
             str_field(g,"id")==group_id && !has_value(field(g,"deletedAt")));
@@ -66,4 +67,18 @@ mod tests{
         assert_eq!(r["effective"][1]["rule"]["version"],"v2");
         assert_eq!(r["combinations"][0]["current"],true);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn current_freight_projections_exclude_retired_catalog_identities(){
+    let state=json!({"products":[{"id":"live"},{"id":"deleted","deletedAt":"2026-11-30"},
+        {"id":"replaced","supersededBy":"live"},{"id":"demo","catalog":"DEMO"}],
+        "shipping":{"groups":[],"productRules":{}}});
+    let projected=project(&json!({"state":state})).unwrap();
+    assert_eq!(projected["effective"].as_array().unwrap().len(),1);
+    assert_eq!(projected["effective"][0]["productId"],"live");
+    let views=super::super::shipping::shipping_action(&json!({"action":"product_freight_view","state":state})).unwrap();
+    assert_eq!(views["views"].as_object().unwrap().len(),1);
+    assert!(views["views"].get("live").is_some());
 }

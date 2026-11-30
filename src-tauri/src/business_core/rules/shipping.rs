@@ -824,7 +824,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let mut views=serde_json::Map::new();
             for product in rows(field(state,"products")){
                 let pid=str_field(product,"id");
-                if pid.is_empty(){continue;}
+                if pid.is_empty() || !super::catalog_membership::registered_product(product){continue;}
                 let group_id=str_field(product,"shippingGroupId");
                 let group=rows(field(shipping,"groups")).iter()
                     .find(|g|str_field(g,"id")==group_id &&
