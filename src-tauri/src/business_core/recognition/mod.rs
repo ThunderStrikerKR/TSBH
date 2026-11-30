@@ -1851,13 +1851,13 @@ impl DeliveryRelationEvidence{
 }
 // Alternative coordinates describe one relationship, not extra votes.
 // Exclude a source's self-link when another coordinate is available.
-fn best_representative_relation(representatives:&[usize],anchor:usize,source:usize,
-    profile:weights::Profile,relation:&impl Fn(usize,usize)->DeliveryRelationEvidence)
-    ->DeliveryRelationEvidence{
-    let mut best=None::<DeliveryRelationEvidence>;
+fn best_representative_relation<T>(representatives:&[usize],anchor:usize,source:usize,
+    profile:weights::Profile,relation:&impl Fn(usize,usize)->(DeliveryRelationEvidence,T))
+    ->(DeliveryRelationEvidence,T){
+    let mut best=None::<(DeliveryRelationEvidence,T)>;
     for &a in representatives.iter().filter(|&&a|a!=source){
         let candidate=relation(a,source);
-        if best.is_none_or(|b|candidate.score(profile)>b.score(profile)){best=Some(candidate);}
+        if best.as_ref().is_none_or(|b|candidate.0.score(profile)>b.0.score(profile)){best=Some(candidate);}
     }
     best.unwrap_or_else(||relation(anchor,source))
 }
@@ -1945,8 +1945,8 @@ impl DeliveryOwnerIndex{
         let affinity_score=|a:usize,b:usize|{
             let (a_start,b_start)=(events[a].start,events[b].start);
             let r=shared.map_or_else(||features::relation(geometry,a_start,b_start),|f|f.between(a_start,b_start));
-            delivery_relation_evidence(profile,&r,
-                delivery_cycle_identity(&cycle_ids,events,a,b,shared))
+            (delivery_relation_evidence(profile,&r,
+                delivery_cycle_identity(&cycle_ids,events,a,b,shared)),())
         };
         // Keep each address's affinity to every anchor. An uncertain
         // address must not first be assigned to an adjacent winner.
@@ -1959,7 +1959,7 @@ impl DeliveryOwnerIndex{
                         Some(owner) if owner==i=>AddressAffinity::Explicit,
                         Some(_)=>AddressAffinity::Excluded,
                         None=>AddressAffinity::Observed(best_representative_relation(
-                            &representatives[i],a,index,profile,&affinity_score)),
+                            &representatives[i],a,index,profile,&affinity_score).0),
                     }).collect::<Vec<_>>();
                 (index,affinity)
             }).collect();
@@ -2107,10 +2107,10 @@ fn assess_recipient_owner(
     // Compute direct evidence once; reuse it for the indirect chain
     // and the final score, rather than counting a shared structural fact
     // twice through an address.
-    let direct_relation=|a:usize,b:usize|delivery_relation_evidence(profile,
-        &relation(&events[a],&events[b]),delivery_cycle_identity(&index.cycles,events,a,b,shared));
+    let direct_relation=|a:usize,b:usize|(delivery_relation_evidence(profile,
+        &relation(&events[a],&events[b]),delivery_cycle_identity(&index.cycles,events,a,b,shared)),());
     let direct=anchors.iter().enumerate().map(|(i,&a)|
-        best_representative_relation(&index.representatives[i],a,evidence_index,profile,&direct_relation))
+        best_representative_relation(&index.representatives[i],a,evidence_index,profile,&direct_relation).0)
         .collect::<Vec<_>>();
     let mut address_votes=vec![0;anchors.len()];
     if contact{
@@ -2121,7 +2121,11 @@ fn assess_recipient_owner(
             // The strongest independent address chain can corroborate
             // ownership. Remove only structure already counted directly,
             // before applying the existing weaker-link bound.
-            for ((vote,&link),&direct_evidence) in address_votes.iter_mut().zip(affinity).zip(&direct){
+            for (owner,((vote,&link),&direct_evidence)) in address_votes.iter_mut().zip(affinity).zip(&direct).enumerate(){
+                // A chain through an alternative representative must not
+                // return to its own source or repeat a direct relation.
+                let representatives=&index.representatives[owner];
+                if representatives.contains(address)||representatives.contains(&evidence_index){continue;}
                 *vote=(*vote).max(address_chain_support(profile,direct_evidence,local,link));
             }
         }
@@ -2286,9 +2290,11 @@ fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
         (product.paragraph==events[i].paragraph).then_some(idx))))?;
     let mut address=false;
     let mut contact=false;
-    for (i,e) in events.iter().enumerate().filter(|(_,e)|matches!(e.kind,"address"|"phone"|"mobile")
-        &&product.paragraph==e.paragraph){
-        if local_cycle.is_some()&&cycles.get(i).copied().flatten().is_some_and(|c|Some(c)!=product_cycle){continue;}
+    for (i,e) in events.iter().enumerate().filter(|(_,e)|matches!(e.kind,"address"|"phone"|"mobile")){
+        let field_cycle=cycles.get(i).copied().flatten();
+        let local=if local_cycle.is_some()&&field_cycle.is_some(){field_cycle==product_cycle}
+            else{product.paragraph==e.paragraph};
+        if !local{continue;}
         if owners[i]!=Some(idx)||e.kind=="address"&&conflict[idx]{return None;}
         if e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"{address=true;}
         if matches!(e.kind,"phone"|"mobile"){contact=true;}
@@ -2349,14 +2355,13 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     let direct_relation=|a:usize,b:usize|{
         let r=features.map_or_else(||features::relation(geometry,events[b].start,events[a].start),
             |f|f.between(events[b].start,events[a].start));
-        delivery_relation_evidence(profile,&r,
-            delivery_cycle_identity(&delivery_index.cycles,events,b,a,features))
+        let direct=delivery_relation_evidence(profile,&r,
+            delivery_cycle_identity(&delivery_index.cycles,events,b,a,features));
+        (direct,r)
     };
     let candidates=anchors.iter().enumerate().map(|(i,&a)|{
         let anchor=&events[a];
-        let r=features.map_or_else(||features::relation(geometry,offset,anchor.start),
-            |f|f.between(offset,anchor.start));
-        let direct=best_representative_relation(&delivery_index.representatives[i],a,
+        let (direct,r)=best_representative_relation(&delivery_index.representatives[i],a,
             evidence_index,profile,&direct_relation);
         // Multiple candidates within one cycle compete; a unique cycle
         // relation is not manufactured by falling back to raw offsets.
@@ -3381,6 +3386,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "selected":candidate_to_recipient[owner].is_some(),
                 "explicit":explicit.get(owner).copied().unwrap_or(false),
                 "anchorKind":candidate_anchors.get(owner).map(|&a|events[a].kind),
+                "representativeAlternatives":representatives.get(owner).into_iter().flatten()
+                    .map(|&i|json!({"kind":events[i].kind,"startByte":events[i].start,"endByte":events[i].end}))
+                    .collect::<Vec<_>>(),
                 "nameTypeConfirmed":candidate_anchors.get(owner).is_some_and(|&a|
                     events[a].kind=="name"&&type_confirmed[owner])}));
         }
