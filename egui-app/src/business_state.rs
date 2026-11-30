@@ -364,6 +364,285 @@ pub(crate) fn production_write_warning()->Option<String>{
 mod production_launch_defaults_tests{
     use super::{clear_local_binding,same_existing_path,validate_existing_operating_db,require_standard_write_target};
     use rusqlite::{Connection,ErrorCode};
+    // The exact non-test EXE is shared setup only. Each acceptance test
+    // runs in its own process and has an independent, unconditional contract.
+    #[cfg(all(windows,not(debug_assertions)))]
+    struct ReleaseCleanup(std::path::PathBuf);
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl Drop for ReleaseCleanup{
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    struct ReleaseApp(std::process::Child);
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl Drop for ReleaseApp{
+        fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    struct ReleaseFixture{
+        root:std::path::PathBuf,
+        roaming:std::path::PathBuf,
+        local:std::path::PathBuf,
+        work:std::path::PathBuf,
+        db:std::path::PathBuf,
+        packaged:std::path::PathBuf,
+        _cleanup:ReleaseCleanup,
+    }
+    #[cfg(all(windows,not(debug_assertions)))]
+    impl ReleaseFixture{
+        fn new()->Self{
+            use std::path::PathBuf;
+            let exe=std::path::PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE")
+                .expect("CI must provide the exact built Release executable"));
+            assert!(exe.is_absolute()&&exe.is_file());
+            let root=std::env::temp_dir().join(format!("bando-env14-{}",uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            let cleanup=ReleaseCleanup(root.clone());
+            let roaming=root.join("Roaming");
+            let local=root.join("Local");
+            let work=root.join("working");
+            std::fs::create_dir_all(&local).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            let db=super::tauri_database_path(&roaming).unwrap();
+            std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+            super::test_workspace_init::initialize_new(&db).unwrap();
+            let packaged=root.join("BANDO-HUB.exe");
+            std::fs::copy(&exe,&packaged).unwrap();
+            // Hosted Windows runners lack a suitable OpenGL ICD. The CI-only
+            // software driver is staged beside this disposable EXE, never installed
+            // into Windows or included in the distributed application.
+            if let Some(value)=std::env::var_os("BANDO_ENV14_MESA_DIR"){
+                let driver=PathBuf::from(value);
+                assert!(driver.is_absolute()&&driver.join("opengl32.dll").is_file());
+                for entry in std::fs::read_dir(&driver).unwrap(){
+                    let entry=entry.unwrap();
+                    let source=entry.path();
+                    if entry.file_type().unwrap().is_file()&&source.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("dll")){
+                        std::fs::copy(&source,root.join(entry.file_name())).unwrap();
+                    }
+                }
+            }
+            // Never inherit an employee DB, developer profile or forced write flag.
+            for (name,_) in std::env::vars_os(){
+                let key=name.to_string_lossy().to_ascii_uppercase();
+                if key.starts_with("BANDO_EGUI_")||key.starts_with("BANDO_HUB_")||key.starts_with("BANDO_OCR_"){
+                    std::env::remove_var(name);
+                }
+            }
+            std::env::set_var("APPDATA",&roaming);
+            std::env::set_var("LOCALAPPDATA",&local);
+            Self{root,roaming,local,work,db,packaged,_cleanup:cleanup}
+        }
+        fn launch(&self)->ReleaseApp{
+            use std::process::Command;
+            // The exact non-test EXE must start without the DEV launcher
+            // and with a different current working directory.
+            let mut app=ReleaseApp(Command::new(&self.packaged).current_dir(&self.work).spawn().unwrap());
+            let script=format!(r#"$deadline=(Get-Date).AddSeconds(45); do {{ $p=Get-Process -Id {} -ErrorAction Stop; if ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -eq 'BANDO HUB' -and $p.Responding) {{ Start-Sleep -Seconds 2; $p.Refresh(); if (!$p.HasExited -and $p.Responding) {{ exit 0 }} }}; Start-Sleep -Milliseconds 250 }} while ((Get-Date) -lt $deadline); exit 1"#,app.0.id());
+            let status=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",&script]).status().unwrap();
+            assert!(status.success(),"Actual Release window did not become responsive");
+            assert!(app.0.try_wait().unwrap().is_none(),"Release EXE exited unexpectedly");
+            assert!(self.local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
+            app
+        }
+    }
+
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "requires exact Windows Release EXE and interactive desktop; run in a separate process"]
+    fn isolated_release_actual_ui_capture(){
+        use std::{path::PathBuf,process::Command};
+        let output=PathBuf::from(std::env::var_os("BANDO_ENV14_UI_EVIDENCE_DIR")
+            .expect("CI must provide actual UI evidence output directory"));
+        assert!(output.is_absolute(),"capture output must be absolute");
+        let fixture=ReleaseFixture::new();
+        let app=fixture.launch();
+        let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../scripts/env14-capture-real-window.ps1");
+        assert!(script.is_file());
+        let status=Command::new("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
+            .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
+            .arg("-OutputDirectory").arg(&output).status().unwrap();
+        assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
+        assert!(output.join("manifest.json").is_file());
+        for name in ["default-1920x1080.png","small-1440x900.png"]{
+            assert!(output.join(name).is_file());
+        }
+        println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
+    }
+
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "requires exact Windows Release executable; run in a separate process"]
+    fn isolated_release_first_reported_buttons(){
+        use std::{sync::Arc,time::Duration};
+        use eframe::egui;
+        let fixture=ReleaseFixture::new();
+        // Unconditional startup and management contract; no UI evidence switch.
+        drop(fixture.launch());
+        let root=&fixture.root;
+        let db=&fixture.db;
+        let roaming=&fixture.roaming;
+        println!("ENV14: exact Release EXE booted against isolated standard DB");
+        // Same Release configuration and native startup policy, not a fake gateway.
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
+        super::migrate_bound_product_colors().unwrap();
+        let gateway=crate::gateway::from_environment().unwrap();
+        assert!(gateway.product_write_enabled());
+        assert!(gateway.shipping_write_enabled());
+        assert!(gateway.excel_write_enabled());
+        assert!(crate::client_master::editable());
+        assert!(crate::settings_store::writable_business());
+        // The retired feature toggles must not disable a valid standard DB.
+        for name in ["CLIENT","PRODUCT","SHIPPING","SETTINGS","EXCEL"]{
+            std::env::set_var(format!("BANDO_EGUI_ENABLE_{name}_WRITE"),"0");
+        }
+        assert!(gateway.product_write_enabled()&&gateway.shipping_write_enabled()
+            &&gateway.excel_write_enabled()&&crate::client_master::editable()
+            &&crate::settings_store::writable_business());
+        // Reuse loaded management fixtures solely to isolate the button
+        // admission path. The authorization gateway is the real local service.
+        fn probe(
+            ctx:&egui::Context,label:&str,modal:&str,mut draw:impl FnMut(&egui::Context)
+        ){
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0));
+            let mut frame=|events:Vec<egui::Event>|{
+                let time=ctx.input(|i|i.time)+1.0/60.0;
+                ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,focused:true,..Default::default()},|ctx|draw(ctx))
+            };
+            let mut output=frame(vec![]);
+            for _ in 0..6{output=frame(vec![]);}
+            let rect=crate::ui_test_support::painted_text_rects(&output,label).into_iter()
+                .find(|(text,clip)|clip.contains(text.center())).expect("actual action label must be visible").0;
+            let pos=rect.center();
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+            for _ in 0..10{
+                output=frame(vec![]);
+                if !crate::ui_test_support::painted_text_rects(&output,modal).is_empty(){return;}
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("Release management action did not open its actual editor: {label}");
+        }
+        {
+            let ctx=crate::ui_test_support::test_context();
+            let mut page=crate::product_manager::ProductManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),0,true);
+            probe(&ctx,"상품 추가","상품 등록",|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|page.show_page(ui));
+                page.show_detail(ctx,egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,900.0)));
+            });
+        }
+        {
+            let ctx=crate::ui_test_support::test_context();
+            let mut page=crate::freight_manager::FreightManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),1,true);
+            probe(&ctx,"배송 그룹 추가","배송 그룹명",|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|page.show_page(ui));
+            });
+        }
+        println!("ENV14: both originally reported actions opened real native editor paths");
+        let state=super::load().unwrap();
+        let revision=state["revision"].as_u64().unwrap();
+        let name=format!("ENV14-{}",&uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let group_request=serde_json::json!({"name":name});
+        gateway.mutate_shipping(revision,"create_group",group_request).unwrap();
+        let saved=super::load().unwrap();
+        assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
+        println!("ENV14: actual SQLite group registration persisted");
+
+        // Verify real persistence through the canonical gateway with all
+        // retired flags set to zero; the DB identity is the write boundary.
+        use serde_json::{json,Value};
+        let before=super::load().unwrap();
+        let revision=before["revision"].as_u64().unwrap();
+        let product_name=format!("ENV14 상품 {}",uuid::Uuid::new_v4().simple());
+        let at=chrono::Utc::now().to_rfc3339();
+        let product=json!({"id":"","code":product_name,"name":product_name,
+            "subtitle":"","category":"","categories":[],"catalog":"BANDOSTAND",
+            "origin":"FACTORY","defaultColor":"","active":true,"saleStatus":"판매중",
+            "saleUnit":true,"colorStatus":"NOT_REQUIRED","createdAt":at,"updatedAt":at,
+            "variants":[{"id":"","color":"","option":"","wholesale":1000,"semi":1500,
+                "retail":2000,"url":"","source":"MANUAL"}]});
+        let request=json!({"product":product,"expectedEntity":null});
+        gateway.mutate_product(revision,"upsert_product",request.clone()).unwrap();
+        let after=super::load().unwrap();
+        let registered=after["products"].as_array().unwrap().iter()
+            .find(|p|p["name"].as_str()==Some(product_name.as_str())).expect("product must persist in SQLite");
+        assert!(!registered["id"].as_str().unwrap().is_empty());
+        assert_eq!(registered["variants"][0]["retail"],2000);
+        assert!(after["revision"].as_u64().unwrap()>revision);
+        println!("ENV14: actual SQLite product registration persisted");
+
+        let client_id=uuid::Uuid::new_v4().to_string();
+        // Match the actual new-client editor's complete registration fields.
+        // The shared SQLite validator must keep enforcing the selected tier.
+        let client=json!({"id":client_id,"name":"ENV14 테스트 거래처",
+            "shortNames":"","identifiers":"","address":"테스트 주소",
+            "phone":"02-0000-0000","mobile":"","tier":"wholesale","payment":"PREPAID",
+            "preferredAccountId":null,"shippingFeeExcluded":false,
+            "defaultApplyVat":false,"active":true,"contact":"","overrides":{}});
+        let mut invalid_client=client.clone();
+        invalid_client.as_object_mut().unwrap().remove("tier");
+        let invalid=gateway.mutate_client_master(Value::Null,"upsert_client",invalid_client)
+            .expect_err("new client without a tier must be rejected");
+        assert!(invalid.contains("거래처 가격 등급"),"{invalid}");
+        assert_eq!(super::load().unwrap(),after);
+        gateway.mutate_client_master(Value::Null,"upsert_client",client.clone()).unwrap();
+        let after_client=super::load().unwrap();
+        assert!(after_client["clients"].as_array().unwrap().iter().any(|c|
+            c["id"].as_str()==Some(client_id.as_str())&&c["name"]=="ENV14 테스트 거래처"
+            &&c["tier"]=="wholesale"&&c["payment"]=="PREPAID"));
+        println!("ENV14: actual SQLite client registration persisted");
+
+        let old_operator=after_client["settings"]["operatorName"].clone();
+        let expected=json!({"operatorName":old_operator});
+        let changes=json!({"operatorName":"ENV14 테스트"});
+        gateway.patch_settings(changes,expected).unwrap();
+        let after_settings=super::load().unwrap();
+        assert_eq!(after_settings["settings"]["operatorName"],"ENV14 테스트");
+        assert!(gateway.excel_write_enabled());
+        println!("ENV14: actual SQLite settings change persisted; retired flags ignored");
+        // The alternate file is schema-valid and readable but cannot be
+        // modified through any business writer. Release tests do not use
+        // the Debug fixture-only authorization exception.
+        let alternate=root.join("readonly-copy.sqlite");
+        std::fs::copy(&db,&alternate).unwrap();
+        let standard_snapshot=super::load().unwrap();
+        std::env::set_var("BANDO_EGUI_BUSINESS_DB",&alternate);
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(alternate.canonicalize().unwrap()));
+        let readonly=super::load().unwrap();
+        assert_eq!(readonly,standard_snapshot,"schema-valid copy must contain the same snapshot");
+        let readonly_revision=readonly["revision"].as_u64().unwrap();
+        assert!(!gateway.product_write_enabled()&&!gateway.shipping_write_enabled()
+            &&!gateway.excel_write_enabled()&&!crate::client_master::editable()
+            &&!crate::settings_store::writable_business());
+        assert!(gateway.mutate_shipping(readonly_revision,"create_group",json!({"name":"denied"}))
+            .unwrap_err().contains("표준 운영 DB 이외의 연결은 읽기 전용입니다"));
+        assert!(gateway.mutate_product(readonly_revision,"upsert_product",request)
+            .unwrap_err().contains("표준 운영 DB 이외의 연결은 읽기 전용입니다"));
+        assert!(gateway.mutate_client_master(Value::Null,"upsert_client",client)
+            .unwrap_err().contains("거래처 저장 권한이 없거나 운영 DB가 연결되지 않았습니다"));
+        assert!(gateway.patch_settings(json!({"operatorName":"denied"}),
+            json!({"operatorName":readonly["settings"]["operatorName"]}))
+            .unwrap_err().contains("운영 설정은 읽기 전용입니다"));
+        assert!(gateway.export_excel("FACTORY",&[])
+            .unwrap_err().contains("Excel 출력 권한 또는 운영 DB 연결이 없습니다"));
+        assert_eq!(super::load().unwrap(),readonly);
+        // Invalid APPDATA cannot authorize a write or block an explicit
+        // read-only connection. With no explicit DB, discovery must fail.
+        std::env::set_var("APPDATA","relative-appdata");
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(alternate.canonicalize().unwrap()));
+        assert!(super::authorized_business_write_path().is_err());
+        assert_eq!(super::load().unwrap(),readonly);
+        std::env::remove_var("BANDO_EGUI_BUSINESS_DB");
+        assert!(super::bind_existing_tauri_database().is_err());
+        std::env::set_var("APPDATA",&roaming);
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
+        assert_eq!(super::load().unwrap(),standard_snapshot);
+        println!("ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged");
+    }
     #[test]
     fn remote_mode_detaches_only_local_paths(){
         let mut removed=Vec::new();
