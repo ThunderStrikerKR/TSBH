@@ -49,7 +49,8 @@ jobs:
           for count in 1 5 20 50; do
             for stale in 0 1; do
               D14_REQUESTS="$count" D14_STALE="$stale" "$executable" --ignored --exact recommendation_release_scale --nocapture --test-threads=1 | tee "case-$count-$stale.log"
-              grep '^D14_RESULT ' "case-$count-$stale.log" | sed 's/^D14_RESULT //' >> results.jsonl
+              # libtest may prefix uncaptured output with "test NAME ... ".
+              grep -o 'D14_RESULT .*' "case-$count-$stale.log" | sed 's/^D14_RESULT //' >> results.jsonl
             done
           done
           test "$(wc -l < results.jsonl)" -eq 8
