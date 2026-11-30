@@ -906,15 +906,15 @@ impl BandoGateway for LocalGateway {
     }
 
     fn load_working_source(&self) -> Result<WorkingSource, String> {
-        PreviewStore::initialize()?.load_source()
+        PreviewStore::load_initialized_source()
     }
 
     fn save_working_source(&self, source: &WorkingSource) -> Result<u64, String> {
-        PreviewStore::initialize()?.save_source(source)
+        PreviewStore::save_initialized_source(source,None,&[])
     }
     fn save_working_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
         images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
-        PreviewStore::initialize()?.save_source_with_images(source,deleted,images)
+        PreviewStore::save_initialized_source(source,deleted,images)
     }
 
     fn render_automatic_preview(&self,payload:Value)->Result<Value,String>{

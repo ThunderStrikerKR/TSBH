@@ -150,15 +150,18 @@ fn checked_existing_db_path(path:&std::path::Path)->Result<PathBuf,String>{
     Ok(canonical)
 }
 
-pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
+fn configured_business_path()->Result<PathBuf,String>{
     if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local"){
         return Err("로컬 업무 DB 조회는 로컬 연결에서만 허용됩니다.".into());
     }
     if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty()){
         return Err("거래처 JSON 인덱스와 업무 DB를 함께 연결할 수 없습니다.".into());
     }
-    let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").filter(|v|!v.is_empty()).map(PathBuf::from)
-        .ok_or("운영 DB가 연결되지 않았습니다.")?;
+    std::env::var_os("BANDO_EGUI_BUSINESS_DB").filter(|v|!v.is_empty()).map(PathBuf::from)
+        .ok_or("운영 DB가 연결되지 않았습니다.".into())
+}
+pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
+    let path=configured_business_path()?;
     let actual=checked_existing_db_path(&path)?;
     if test_launch(){
         if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into())}
@@ -725,8 +728,13 @@ mod production_launch_defaults_tests{
 
 /// The only writable production target is the verified standard DB.
 /// Explicit valid nonstandard DBs remain readable, never writable.
-fn require_standard_write_target(actual:PathBuf,standard:&std::path::Path)->Result<PathBuf,String>{
+fn require_standard_write_target(path:PathBuf,standard:&std::path::Path)->Result<PathBuf,String>{
+    // Only identical raw or freshly canonical spelling may reuse the checked
+    // standard path. Other spellings still get independent validation.
+    if retired_workspace_path(&path){return Err("폐기된 개발자 DB는 운영 DB로 사용할 수 없습니다.".into());}
     let expected=checked_existing_db_path(standard)?;
+    let actual=if path==standard||path==expected{expected.clone()}else{checked_existing_db_path(&path)?};
+    if retired_workspace_path(&actual){return Err("폐기된 개발자 DB는 운영 DB로 사용할 수 없습니다.".into());}
     if actual!=expected{return Err("표준 운영 DB 이외의 연결은 읽기 전용입니다.".into());}
     Ok(actual)
 }
@@ -734,13 +742,13 @@ pub fn authorized_business_write_path()->Result<PathBuf,String>{
     if cfg!(debug_assertions)&&!test_launch()&&!cfg!(test){
         return Err("디버그 빌드에서는 운영 DB에 저장할 수 없습니다. Release 실행파일을 사용하세요.".into());
     }
-    let actual=authorized_business_read_path()?;
     // Only debug unit tests may use explicit synthetic fixtures. Release
     // acceptance must exercise the same boundary as the ordinary executable.
-    if test_launch()||cfg!(all(test,debug_assertions)){return Ok(actual);}
+    if test_launch()||cfg!(all(test,debug_assertions)){return authorized_business_read_path();}
+    let path=configured_business_path()?;
     let roaming=std::env::var_os("APPDATA").filter(|v|!v.is_empty())
         .ok_or("표준 운영 데이터 폴더를 확인할 수 없습니다.")?;
-    require_standard_write_target(actual,&tauri_database_path(std::path::Path::new(&roaming))?)
+    require_standard_write_target(path,&tauri_database_path(std::path::Path::new(&roaming))?)
 }
 
 // Display-only availability. Several controls ask this in a single egui

@@ -469,6 +469,11 @@ impl PreviewStore {
     }
 
     fn initialize_at(directory:PathBuf)->Result<Self,String>{
+        Self::initialize_open(directory).map(|(store,_)|store)
+    }
+
+    // Keep the freshly initialized handle only for this operation.
+    fn initialize_open(directory:PathBuf)->Result<(Self,Connection),String>{
         #[cfg(unix)]
         if let Some(parent)=directory.parent(){fs::create_dir_all(parent).map_err(|_|"egui 전용 상위 폴더 생성 실패")?;}
         let directory=crate::private_storage::private_directory(&directory)?;
@@ -669,6 +674,7 @@ impl PreviewStore {
         let columns = stmt.query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
         if !columns.iter().any(|name| name == "order_type") {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN order_type TEXT
@@ -686,7 +692,9 @@ impl PreviewStore {
                 "ALTER TABLE working_source ADD COLUMN drafts_json TEXT NOT NULL DEFAULT '[]'"
             ).map_err(|e| format!("egui 접수 목록 마이그레이션 실패: {e}"))?;
         }
-        Ok(store)
+        // Preserve the fresh permission check formerly performed by reopening.
+        crate::private_storage::protect_sqlite_files(&store.path)?;
+        Ok((store,conn))
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
@@ -716,6 +724,12 @@ impl PreviewStore {
         Ok(catalog)
     }
 
+    pub(crate) fn load_initialized_source()->Result<WorkingSource,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::read_source(&conn)
+    }
+
+    #[cfg(test)]
     pub fn load_source(&self) -> Result<WorkingSource, String> {
         let conn = self.open_connection()?;
         Self::read_source(&conn)
@@ -907,12 +921,26 @@ impl PreviewStore {
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
+    pub(crate) fn save_initialized_source(source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::save_source_using(source,deleted,images,||Ok(conn))
+    }
+
+    #[cfg(test)]
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
         self.save_source_with_images(source,None,&[])
     }
 
+    #[cfg(test)]
     pub(crate) fn save_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
         images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        Self::save_source_using(source,deleted,images,||self.open_connection())
+    }
+
+    fn save_source_using(source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)],
+        open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
         validate_source(source)?;
         if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
             return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
@@ -942,7 +970,7 @@ impl PreviewStore {
             "folderImageKey": item.folder_image_key,
         })).collect());
         let encoded = payload.to_string();
-        let mut conn = self.open_connection()?;
+        let mut conn = open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let affected = tx.execute(
             "UPDATE working_source SET raw=?1,order_type=?2,revision=?3,
@@ -2036,6 +2064,19 @@ mod preview_security_tests{
         drop(exclusive);
         assert!(preview_process_access(&base,false).is_ok());
     }
+    #[test]
+    fn initialized_source_handle_preserves_cas(){
+        let f=Fixture::new();
+        let directory=f.0.join("preview");
+        let (_,conn)=PreviewStore::initialize_open(directory.clone()).unwrap();
+        let source=PreviewStore::read_source(&conn).unwrap();
+        assert_eq!(PreviewStore::save_source_using(&source,None,&[],||Ok(conn)).unwrap(),source.revision+1);
+        let (_,conn)=PreviewStore::initialize_open(directory.clone()).unwrap();
+        assert!(PreviewStore::save_source_using(&source,None,&[],||Ok(conn)).is_err());
+        let (_,conn)=PreviewStore::initialize_open(directory).unwrap();
+        assert_eq!(PreviewStore::read_source(&conn).unwrap().revision,source.revision+1);
+    }
+
     #[test]
     fn initialized_audit_context_does_not_take_another_writer_reservation(){
         let root=std::env::temp_dir().join(format!("bando-preview-audit-lock-{}",uuid::Uuid::new_v4()));
