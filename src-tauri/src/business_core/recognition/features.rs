@@ -161,6 +161,30 @@ pub(super) fn relation(geometry:&SourceGeometry<'_>,from:usize,to:usize)->Relati
         utf16_delta:delta(a.utf16,b.utf16),same_paragraph:a.paragraph==b.paragraph,
         gap:geometry.gap(a.line.min(b.line),a.line.max(b.line))}
 }
+// Ephemeral view of the common repeat detector, never persisted as a
+// learned pattern. Cycle membership is source evidence, not ownership.
+pub(super) struct DeliveryCycles{
+    event_cycles:Vec<Option<usize>>,
+    count:usize,
+    pub(super) name_direction:Option<bool>,
+}
+impl DeliveryCycles{
+    pub(super) fn cycle_of(&self,index:usize)->Option<usize>{
+        self.event_cycles.get(index).copied().flatten()
+    }
+    pub(super) fn resolve_owners(&self,anchors:&[usize])->Vec<Option<usize>>{
+        let mut owners=vec![None;self.count];
+        let mut ambiguous=vec![false;self.count];
+        for (owner,&a) in anchors.iter().enumerate(){
+            if let Some(c)=self.cycle_of(a){
+                if owners[c].is_some(){ambiguous[c]=true;}
+                owners[c]=Some(owner);
+            }
+        }
+        self.event_cycles.iter().map(|c|c.and_then(|c|
+            (!ambiguous[c]).then_some(owners[c]).flatten())).collect()
+    }
+}
 impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn build(geometry:&'g SourceGeometry<'a>,document:&'g DocumentCandidates<'a,'s>)->Option<Self>{
         let occurrences=document.complete_occurrences()?;
@@ -206,43 +230,60 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
         Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
     }
-    // Restrict the already collected roles to established type spans.
-    // This is an alternative view of the common features, not another
-    // parser or an ownership-dependent pattern. Only an observed full
-    // repeated layout with one name per cycle establishes this relation.
-    pub(super) fn resolved_repeat(&self,events:&[Evidence],anchors:&[usize],
-        excluded:&std::collections::HashSet<usize>)->(Option<bool>,Vec<Option<usize>>){
-        let mut owners=vec![None;events.len()];
-        if anchors.len()<2||anchors.iter().any(|&i|events[i].kind!="name"){
-            return (None,owners);
-        }
-        let anchor_indices=anchors.iter().copied().collect::<std::collections::HashSet<_>>();
+    // Derive delivery cycles once from the existing role sequence and
+    // repeat detector. A name is an optional field, not a cycle delimiter.
+    // The optional-name view is accepted only when actual non-name roles
+    // repeat and every written name can be located without ambiguity.
+    pub(super) fn delivery_cycles(&self,events:&[Evidence],
+        excluded:&std::collections::HashSet<usize>)->Option<DeliveryCycles>{
         let mut selected=events.iter().enumerate().filter_map(|(i,e)|{
-            if excluded.contains(&i)||e.kind=="name"&&!anchor_indices.contains(&i){return None;}
+            if excluded.contains(&i){return None;}
             let roles=learning_role(e.kind);
             (roles!=0).then_some((i,Token{roles,span:DocumentSpan{start:e.start,end:e.end},
                 paragraph:e.paragraph}))
         }).collect::<Vec<_>>();
         selected.sort_by_key(|(_,t)|(t.span.start,t.span.end));
-        let tokens=selected.iter().map(|(_,t)|*t).collect::<Vec<_>>();
-        let grouped=group_delivery_roles(&tokens,self.occurrences);
-        let Some(p)=period(&grouped)else{return (None,owners);};
-        let layout=&grouped[..p];
-        if layout.iter().filter(|t|t.roles==NAME).count()!=1{return (None,owners);}
-        let direction=observed_delivery_order(layout,PRODUCT).map(|name_first|!name_first);
-        let mut cycle_owners=vec![None;grouped.len().div_ceil(p)];
-        let cycle=|at:usize|grouped.partition_point(|t|t.span.start<=at)
-            .checked_sub(1).filter(|&i|at<grouped[i].span.end).map(|i|i/p);
-        for (i,&a) in anchors.iter().enumerate(){
-            if let Some(c)=cycle(events[a].start){
-                if cycle_owners[c].is_some(){return (None,owners);}
-                cycle_owners[c]=Some(i);
+        let evaluate=|omit_name:bool|->Option<DeliveryCycles>{
+            let tokens=selected.iter().filter(|(_,t)|!omit_name||t.roles!=NAME)
+                .map(|(_,t)|*t).collect::<Vec<_>>();
+            let grouped=group_delivery_roles(&tokens,self.occurrences);
+            let p=period(&grouped)?;
+            let layout=&grouped[..p];
+            let roles=layout.iter().fold(0,|bits,t|bits|t.roles);
+            // A repeated single field is not a distinct delivery pattern.
+            if roles.count_ones()<2||roles&(NAME|ADDRESS|CONTACT)==0{return None;}
+            if omit_name&&roles&(ADDRESS|CONTACT)==0{return None;}
+            let mut event_cycles=vec![None;events.len()];
+            let count=grouped.len().div_ceil(p);
+            let cycle=|at:usize|grouped.partition_point(|t|t.span.start<=at)
+                .checked_sub(1).filter(|&i|at<grouped[i].span.end).map(|i|i/p);
+            let mut paragraph_cycles=std::collections::HashMap::<usize,Vec<usize>>::new();
+            for (i,t) in grouped.iter().enumerate(){
+                let cs=paragraph_cycles.entry(t.paragraph).or_default();
+                if cs.last().copied()!=Some(i/p){cs.push(i/p);}
             }
-        }
-        for (i,token) in selected{
-            if let Some(c)=cycle(token.span.start){owners[i]=cycle_owners[c];}
-        }
-        (direction,owners)
+            let mut names=vec![0usize;count];
+            for &(i,t) in &selected{
+                let c=if omit_name&&t.roles==NAME{
+                    // Missing-name alignment must not rotate a pattern or
+                    // attach an intervening name to an arbitrary cycle.
+                    let local=paragraph_cycles.get(&t.paragraph)?;
+                    if local.len()!=1{return None;}
+                    Some(local[0])
+                }else{cycle(t.span.start)};
+                if t.roles==NAME{
+                    let c=c?;
+                    names[c]+=1;
+                    if names[c]>1{return None;}
+                }
+                event_cycles[i]=c;
+            }
+            let name_direction=if omit_name{None}else{
+                observed_delivery_order(layout,PRODUCT).map(|name_first|!name_first)
+            };
+            Some(DeliveryCycles{event_cycles,count,name_direction})
+        };
+        evaluate(false).or_else(||evaluate(true))
     }
     /// The full and partial orders are views of the same slots; gaps and
     /// competing same-start roles stay visible, never resolved by this module.
