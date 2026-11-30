@@ -1147,8 +1147,10 @@ mod receipt_sqlite_integration_tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn test_path() -> PathBuf {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        std::env::temp_dir().join(format!("bando-receipt-ci-{}-{id}.sqlite", std::process::id()))
+        let sequence = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("bando-receipt-ci-{}-{id}-{sequence}.sqlite", std::process::id()))
     }
 
     fn seed() -> Value {

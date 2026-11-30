@@ -5824,11 +5824,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 _=>{}
             }
         }
-        // Re-entering reception is a business refresh boundary independent
-        // of presentation snapshot expiry. A retained draft may have been
-        // opened before its catalog price or freight tariff was registered.
-        if previous!=self.page as usize && self.page==Page::Reception{
-            self.start_pricing_basis_check(ctx);
+        // All entry routes, including save/discard navigation guards,
+        // refresh the same business snapshots independent of view expiry.
+        if previous!=self.page as usize {
+            match self.page{
+                Page::Reception=>self.start_pricing_basis_check(ctx),
+                Page::Products=>if let Some(m)=self.product_manager.as_mut(){m.refresh(ctx.clone());},
+                Page::Freight=>if let Some(m)=self.freight_manager.as_mut(){m.refresh(ctx.clone());},
+                _=>{}
+            }
         }
         if !self.navigation_snapshots.visit(self.page as usize,now){return;}
         match self.page{
@@ -5999,22 +6003,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 history.refresh(ctx.clone());
                                             }
                                         }
-                                        if page==Page::Products && self.page!=Page::Products {
-                                            if let Some(products)=self.product_manager.as_mut(){
-                                                products.refresh(ctx.clone());
-                                            }
-                                        }
-                                        if self.page==Page::Products && page!=Page::Products {
+                                         if self.page==Page::Products && page!=Page::Products {
                                             if let Some(products)=self.product_manager.as_mut(){
                                                 products.close_detail();
                                             }
                                         }
-                                        if page==Page::Freight && self.page!=Page::Freight {
-                                            if let Some(manager)=self.freight_manager.as_mut(){
-                                                manager.refresh(ctx.clone());
-                                            }
-                                        }
-                                        // Clean navigation preserves the assignment selection.
+                                         // Clean navigation preserves the assignment selection.
                                         // Explicit discard still goes through the leave guard.
                                         self.page=page;
                                     }

@@ -622,6 +622,7 @@ pub struct FreightManager {
     requested_tab: Option<FreightTab>,
     saving_for_tab: bool,
     refresh_job: crate::screen_refresh::ReadRefresh<(Value,Value)>,
+    deferred_refresh: Option<(Value,Value)>,
     state: Option<Value>,
     display_cache:crate::screen_refresh::ViewProjectionCache<(),(Vec<Value>,Vec<usize>,ProductCategoryPaths,usize)>,
     rate_members_cache:crate::screen_refresh::ViewProjectionCache<String,Vec<String>>,
@@ -703,19 +704,20 @@ impl FreightManager {
         refresh.submit_required(ctx,move||management_queries::load_freight(gateway.as_ref()));
     }
     pub fn refresh(&mut self,ctx:egui::Context) {
-        if !self.refresh_job.pending() && !self.busy() && !self.dirty()
+        if !self.busy() && !self.dirty()
             && !self.has_other_modal() && !self.has_rate_modal() {
             self.error=None;
             self.notice=None;
+            self.deferred_refresh=None;
+            // Re-entry supersedes a read begun before leaving the page.
             Self::fetch(&mut self.refresh_job,Arc::clone(&self.gateway),ctx);
         }
     }
     fn refresh_after_conflict(&mut self,ctx:egui::Context) {
         // Keep local drafts while loading the authoritative newer revision.
         // Never reissue the failed write automatically.
-        if !self.refresh_job.pending() {
-            Self::fetch(&mut self.refresh_job,Arc::clone(&self.gateway),ctx);
-        }
+        self.deferred_refresh=None;
+        Self::fetch(&mut self.refresh_job,Arc::clone(&self.gateway),ctx);
     }
     pub fn new(gateway: Arc<dyn BandoGateway>, ctx: egui::Context) -> Self {
         let mut refresh_job=crate::screen_refresh::ReadRefresh::default();
@@ -741,6 +743,7 @@ impl FreightManager {
             requested_tab: None,
             saving_for_tab: false,
             refresh_job,
+            deferred_refresh: None,
             state: None,
             display_cache:Default::default(),assignment_cache:Default::default(),
             rate_members_cache:Default::default(),
@@ -886,26 +889,52 @@ impl FreightManager {
         }
     }
 
+    fn publish_snapshot(&mut self,state:Value,projection:Value){
+        self.state=Some(state);
+        self.projection=Some(projection);
+        self.display_cache.invalidate();
+        self.assignment_cache.invalidate();
+        self.rate_members_cache.invalidate();
+        self.refresh_job.verified();
+    }
+
+    fn accept_refresh(&mut self,state:Value,projection:Value)->Result<(),String>{
+        let incoming=state["revision"].as_u64().ok_or("운임 조회 리비전 누락")?;
+        let current=self.state.as_ref().and_then(|s|s["revision"].as_u64());
+        if current.is_some_and(|r|incoming<r){
+            // Do not unlock the editor on an obsolete response.
+            return Err("이전 운임 조회 결과입니다. 최신 정보를 다시 조회하세요.".into());
+        }
+        if self.state.is_some() && (self.busy()||self.dirty()||self.has_other_modal()||self.has_rate_modal()){
+            self.refresh_job.require();
+            self.deferred_refresh=Some((state,projection));
+        }else{
+            self.publish_snapshot(state,projection);
+        }
+        Ok(())
+    }
+
     fn poll(&mut self,ctx:egui::Context) {
         match self.refresh_job.poll(){
             Some(Ok((state,projection)))=>{
-                // A delayed refresh must not replace the baseline of an
-                // open editor or a pending assignment draft.
-                if self.state.is_none() || (!self.dirty() && !self.has_other_modal() && !self.has_rate_modal()){
-                    self.state=Some(state);self.display_cache.invalidate();self.assignment_cache.invalidate();self.rate_members_cache.invalidate();
-                    self.projection=Some(projection);
-                }
-                self.refresh_job.verified();
+                if let Err(error)=self.accept_refresh(state,projection){self.error=Some(error);}
             }
             Some(Err(error))=>self.error=Some(error),
             None=>{}
+        }
+        if !self.busy()&&!self.dirty()&&!self.has_other_modal()&&!self.has_rate_modal(){
+            if let Some((state,projection))=self.deferred_refresh.take(){
+                if let Err(error)=self.accept_refresh(state,projection){self.error=Some(error);}
+            }
         }
         if let Some(receiver)=self.write_receiver.as_ref(){
             match receiver.try_recv(){
                 Ok(Ok(result))=>{
                     if result["state"].is_object() && result["projection"].is_object(){
-                        self.state=Some(result["state"].clone());self.display_cache.invalidate();self.assignment_cache.invalidate();self.rate_members_cache.invalidate();
-                        self.projection=Some(result["projection"].clone());
+                        // A verified write supersedes reads started before it.
+                        self.refresh_job.cancel();
+                        self.deferred_refresh=None;
+                        self.publish_snapshot(result["state"].clone(),result["projection"].clone());
                         self.error=None;
                         let action=self.write_action.take().unwrap_or_default();
                         self.notice=Some(match action.as_str(){
@@ -956,7 +985,7 @@ impl FreightManager {
                 Ok(Err(error))=>{
                     let conflict=error.contains("다른 작업에서 데이터가 수정되었습니다.");
                     self.error=Some(if conflict {
-                        "다른 작업에서 운임 데이터가 수정되었습니다. 최신 값을 다시 불러옵니다. 현재 입력은 유지되므로 변경 내용을 비교한 뒤 저장하세요.".into()
+                        "다른 작업에서 운임 데이터가 수정되었습니다. 최신 값을 다시 불러옵니다. 현재 입력은 보존됩니다. 변경을 취소한 뒤 최신 기준에서 다시 편집하세요.".into()
                     }else{error});
                     self.write_receiver=None;
                     self.write_action=None;
