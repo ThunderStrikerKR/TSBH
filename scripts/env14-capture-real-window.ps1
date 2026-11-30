@@ -65,17 +65,12 @@ public static class BandoEvidenceWin32 {
     public static extern bool GetCursorPos(out POINT point);
     [DllImport("user32.dll",SetLastError=true)]
     static extern uint SendInput(uint count,INPUT[] input,int size);
-    public static bool LeftClick() {
-        INPUT[] events = new INPUT[2];
-        events[0].mouse.flags = 0x0002;
-        events[1].mouse.flags = 0x0004;
-        uint sent = SendInput(2,events,Marshal.SizeOf(typeof(INPUT)));
-        if (sent == 1) {
-            INPUT[] release = new INPUT[1];
-            release[0].mouse.flags = 0x0004;
-            SendInput(1,release,Marshal.SizeOf(typeof(INPUT)));
-        }
-        return sent == 2;
+    // Deliver down/up in separate native calls across rendered frames.
+    // Do not teleport the cursor away before the release is processed.
+    public static bool LeftButton(bool down) {
+        INPUT[] events = new INPUT[1];
+        events[0].mouse.flags = down ? 0x0002u : 0x0004u;
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
     }
     // DEVMODEW display union: 16 bytes (position, orientation, fixed output).
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
@@ -266,8 +261,21 @@ function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width
     if (![BandoEvidenceWin32]::GetCursorPos([ref]$actual) -or $actual.X -ne $point.X -or $actual.Y -ne $point.Y) {
         throw 'Native cursor did not reach target'
     }
+    # egui needs to observe hover, press and release in separate frames.
+    # Verify foreground and target ownership again immediately before input.
+    Start-Sleep -Milliseconds 200
     Assert-Foreground $bounds
-    if (![BandoEvidenceWin32]::LeftClick()) { throw 'SendInput did not deliver both mouse events' }
+    if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) {
+        throw 'Click target changed after pointer movement'
+    }
+    if (![BandoEvidenceWin32]::LeftButton($true)) { throw 'SendInput mouse-down failed' }
+    try {
+        Start-Sleep -Milliseconds 180
+        Assert-Foreground $bounds
+    } finally {
+        if (![BandoEvidenceWin32]::LeftButton($false)) { throw 'SendInput mouse-up failed' }
+    }
+    Start-Sleep -Milliseconds 250
     # Move off the toolbar so hover does not change selected-state sampling.
     if (![BandoEvidenceWin32]::SetCursorPos(($bounds.X+$width-24),($bounds.Y+$height-24))) {
         throw 'Cannot clear pointer from toolbar'
@@ -283,7 +291,9 @@ function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width
             }
         }
     } while ((Get-Date) -lt $deadline)
-    throw "Native click did not produce selected navigation state: $page"
+    $fromColor=Read-Pixel $bounds $fromX 15
+    $toColor=Read-Pixel $bounds $x 15
+    throw "Native click did not produce selected navigation state: $page (from=$fromColor; target=$toColor)"
 }
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
@@ -300,7 +310,13 @@ foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label=
                 $null=Invoke-ObservedNavigation 'reception' 262 $target.x $case.width $case.height
             }
         } catch {
-            $navigation += [ordered]@{viewport=$case.label;status='BLOCKED_NAVIGATION_OR_CAPTURE';reason=$_.Exception.Message}
+            $blocked=[ordered]@{viewport=$case.label;status='BLOCKED_NAVIGATION_OR_CAPTURE';reason=$_.Exception.Message}
+            try {
+                $blocked.capture=Save-CurrentCapture "$($case.label)-navigation-failure" $case.width $case.height
+            } catch {
+                $blocked.captureError=$_.Exception.Message
+            }
+            $navigation += $blocked
         }
     }
 }
