@@ -1745,11 +1745,14 @@ fn recipient_name_candidates(events:&[Evidence])->Vec<usize>{
 fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
     provisional:&HashSet<usize>,rows:&[SelectedRecord<'_,'_>],
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
+    cycles:Option<&features::DeliveryCycles>,
     trace:&mut Option<Vec<Value>>)->Vec<usize>{
     let addresses=events.iter().enumerate().filter_map(|(i,e)|
         (e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행").then_some(i))
         .collect::<Vec<_>>();
+    let cycle_of=|i:usize|cycles.and_then(|c|c.cycle_of(i));
     let same_block=|a:usize,b:usize|{
+        if let (Some(a),Some(b))=(cycle_of(a),cycle_of(b)){return a==b;}
         let (a,b)=(&events[a],&events[b]);
         shared.and_then(|f|f.repeat_relation(a.start,b.start))
             .map_or(a.paragraph==b.paragraph,|(_,a,b)|a==b)
@@ -1767,9 +1770,12 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
             explicit_recipient_anchor(&confirmed_names,events,a,rows).is_some();
         let distinct_named_destination=named_addresses.iter().any(|&b|
             !same_block(a,b)&&incompatible_destinations(&events[a],&events[b]));
-        let separate_repeat=confirmed_names.iter().any(|&n|shared
-            .and_then(|f|f.repeat_relation(events[a].start,events[n].start))
-            .is_some_and(|(_,a,n)|a!=n));
+        let separate_repeat=confirmed_names.iter().any(|&n|
+            match (cycle_of(a),cycle_of(n)){
+                (Some(a),Some(n))=>a!=n,
+                _=>shared.and_then(|f|f.repeat_relation(events[a].start,events[n].start))
+                    .is_some_and(|(_,a,n)|a!=n)
+            });
         // Identical destinations in distinct source blocks can be separate
         // deliveries. Only shared block identity collapses representatives.
         let existing_address_block=anchors.iter().any(|&b|events[b].kind=="address"&&
@@ -1784,6 +1790,25 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
                 "entersOwnershipCompetition":independent_destination}));
         }
         if independent_destination{anchors.push(a);}
+    }
+    // A repeated delivery cycle may have a contact but neither an
+    // established name nor address. Use the same cycle evidence, not
+    // the existence of a phone number alone, to offer its representative.
+    // Multiple contacts within one observed cycle remain fields of that
+    // candidate; their original spans are not discarded.
+    let mut contacts=events.iter().enumerate().filter_map(|(i,e)|
+        matches!(e.kind,"phone"|"mobile").then_some(i)).collect::<Vec<_>>();
+    contacts.sort_by_key(|&i|events[i].start);
+    for a in contacts{
+        let Some(cycle)=cycle_of(a)else{continue;};
+        if anchors.iter().any(|&b|cycle_of(b)==Some(cycle))||
+            explicit_recipient_anchor(&confirmed_names,events,a,rows).is_some(){continue;}
+        anchors.push(a);
+        if let Some(log)=trace.as_mut(){
+            log.push(json!({"kind":"recipientCompositionAlternative",
+                "anchorKind":events[a].kind,"startByte":events[a].start,"endByte":events[a].end,
+                "repeatCycle":cycle,"entersOwnershipCompetition":true}));
+        }
     }
     anchors.sort_by_key(|&a|events[a].start);
     anchors
@@ -1848,9 +1873,19 @@ struct DeliveryOwnerIndex{
     preceding_core:Vec<Option<usize>>,
     following_core:Vec<Option<usize>>,
     paragraph_core:HashMap<usize,Vec<usize>>,
+    cycles:Vec<Option<usize>>,
 }
 // The same explicit record constraint governs both composition
 // alternatives and delivery ownership; no second field parser.
+// A resolved cycle and the lexical cycle are alternative views of
+// one observed relation. Never add both repeat contributions.
+fn delivery_cycle_identity(cycles:&[Option<usize>],events:&[Evidence],a:usize,b:usize,
+    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,usize)>{
+    match (cycles.get(a).copied().flatten(),cycles.get(b).copied().flatten()){
+        (Some(a),Some(b))=>(a==b).then_some((usize::MAX,a)),
+        _=>shared.and_then(|f|f.shared_cycle_identity(events[a].start,events[b].start))
+    }
+}
 fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
     rows:&[SelectedRecord<'_,'_>])->Option<usize>{
     let e=&events[index];
@@ -1869,7 +1904,8 @@ fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
 impl DeliveryOwnerIndex{
     fn build(anchors:&[usize],events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
         geometry:&SourceGeometry<'_>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
-        profile:weights::Profile)->Self{
+        cycles:Option<&features::DeliveryCycles>,profile:weights::Profile)->Self{
+        let cycle_ids=(0..events.len()).map(|i|cycles.and_then(|c|c.cycle_of(i))).collect::<Vec<_>>();
         let mut explicit=vec![None;events.len()];
         let mut local=vec![Vec::new();anchors.len()];
         for (index,e) in events.iter().enumerate(){
@@ -1880,9 +1916,10 @@ impl DeliveryOwnerIndex{
             if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
         let affinity_score=|a:usize,b:usize|{
-            let r=shared.map_or_else(||features::relation(geometry,a,b),|f|f.between(a,b));
+            let (a_start,b_start)=(events[a].start,events[b].start);
+            let r=shared.map_or_else(||features::relation(geometry,a_start,b_start),|f|f.between(a_start,b_start));
             delivery_relation_evidence(profile,&r,
-                shared.and_then(|f|f.shared_cycle_identity(a,b)))
+                delivery_cycle_identity(&cycle_ids,events,a,b,shared))
         };
         // Keep each address's affinity to every anchor. An uncertain
         // address must not first be assigned to an adjacent winner.
@@ -1894,7 +1931,7 @@ impl DeliveryOwnerIndex{
                     match explicit[index]{
                         Some(owner) if owner==i=>AddressAffinity::Explicit,
                         Some(_)=>AddressAffinity::Excluded,
-                        None=>AddressAffinity::Observed(affinity_score(events[a].start,address.start)),
+                        None=>AddressAffinity::Observed(affinity_score(a,index)),
                     }).collect::<Vec<_>>();
                 (index,affinity)
             }).collect();
@@ -1917,7 +1954,7 @@ impl DeliveryOwnerIndex{
             previous=Some(i);
         }
         Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
-            preceding_core,following_core,paragraph_core}
+            preceding_core,following_core,paragraph_core,cycles:cycle_ids}
     }
     // Two consecutive contacts across a blank boundary may be one
     // recipient's additional number, or the beginning of another record.
@@ -1941,7 +1978,7 @@ impl DeliveryOwnerIndex{
         // connection or additional distinct shipping role may distinguish
         // the new record. A missing optional field alone never creates
         // the ambiguity: both competing source explanations must exist.
-        if shared.and_then(|f|f.shared_cycle_identity(field.start,events[anchors[other]].start)).is_some(){
+        if delivery_cycle_identity(&self.cycles,events,i,anchors[other],shared).is_some(){
             return false;
         }
         let distinct=self.paragraph_core.get(&field.paragraph).into_iter().flatten().any(|&j|{
@@ -2045,14 +2082,14 @@ fn assess_recipient_owner(
     let direct=anchors.iter().map(|&a|{
         let anchor=&events[a];
         delivery_relation_evidence(profile,&relation(anchor,candidate),
-            shared.and_then(|f|f.shared_cycle_identity(anchor.start,candidate.start)))
+            delivery_cycle_identity(&index.cycles,events,a,evidence_index,shared))
     }).collect::<Vec<_>>();
     let mut address_votes=vec![0;anchors.len()];
     if contact{
         for (address,affinity) in &index.addresses{
             let address_event=&events[*address];
             let local=delivery_relation_evidence(profile,&relation(candidate,address_event),
-                shared.and_then(|f|f.shared_cycle_identity(candidate.start,address_event.start)));
+                delivery_cycle_identity(&index.cycles,events,evidence_index,*address,shared));
             // The strongest independent address chain can corroborate
             // ownership. Remove only structure already counted directly,
             // before applying the existing weaker-link bound.
@@ -2189,7 +2226,7 @@ fn recipient_owner_index(
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,rows:&[SelectedRecord<'_,'_>],
     trace:&mut Option<Vec<Value>>,profile:weights::Profile
 )->Option<usize>{
-    let index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared,profile);
+    let index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared,None,profile);
     evaluate_recipient_owner(anchors,events,evidence_index,geometry,shared,&index,true,true,trace,profile)
 }
 // Explicit record boundaries and uniquely named product blocks are
@@ -3012,8 +3049,15 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     }else{
         for candidate in competing_names{add_evidence(&mut deferred,candidate);}
     }
+    // Reuse one narrowed structural view for candidate discovery and
+    // delivery/product/quantity ownership. Provisional names are not
+    // established type evidence for detecting the repeated layout.
+    let pattern_excluded=product_hits.iter().flat_map(|hit|hit.quantities.iter().copied()
+        .chain(hit.common.then_some(hit.evidence))).chain(provisional.iter().copied())
+        .collect::<HashSet<_>>();
+    let cycles=shared_features.as_ref().and_then(|f|f.delivery_cycles(&events,&pattern_excluded));
     let mut anchors=recipient_composition_anchors(&events,recipient_name_candidates(&events),
-        &provisional,&rows,shared_features.as_ref(),&mut trace);
+        &provisional,&rows,shared_features.as_ref(),cycles.as_ref(),&mut trace);
     // Empty raw text has no record hypothesis or source to preserve.
     if anchors.is_empty() && raw.trim().is_empty() {
         let mut empty=json!({"recipients":[],"candidates":[],"unassigned":[]});
@@ -3022,7 +3066,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
             "pattern":null,"complete":!document.incomplete});}
         return Ok(empty);
     }
-    let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),profile);
+    let delivery_index=DeliveryOwnerIndex::build(&anchors,&events,&rows,&geometry,shared_features.as_ref(),cycles.as_ref(),profile);
     // Resolve against the shared delivery composition hypotheses before deciding which
     // records the source actually supports. No recipient row exists yet.
     let graph_size=anchors.len().max(1);
@@ -3086,10 +3130,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Linked quantities are not separate pattern slots. Common products
     // are not individual recipient records. The remaining resolved roles
     // restrict the shared feature view without re-reading raw text.
-    let pattern_excluded=product_hits.iter().flat_map(|hit|hit.quantities.iter().copied()
-        .chain(hit.common.then_some(hit.evidence))).collect::<HashSet<_>>();
-    let (resolved_direction,resolved_cycle_owners)=shared_features.as_ref().map_or_else(
-        ||(None,vec![None;events.len()]),|f|f.resolved_repeat(&events,&anchors,&pattern_excluded));
+    let (resolved_direction,resolved_cycle_owners)=cycles.as_ref().map_or_else(
+        ||(None,vec![None;events.len()]),|c|(c.name_direction,c.resolve_owners(&anchors)));
     let (document_leading,direction_evidence)=document_product_direction(&anchors,&events,
         &product_hits,&local_owners,shared_features.as_ref(),profile,resolved_direction);
     // Detached quantity ownership uses the same observed source
@@ -3225,7 +3267,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let shared_destinations=if common_order{
         if graph_size==1{vec![0]}
         else{anchors.iter().enumerate().filter_map(|(i,&a)|
-            (explicit[i]||events[a].kind=="address").then_some(i)).collect()}
+            (explicit[i]||matches!(events[a].kind,"address"|"phone"|"mobile")).then_some(i)).collect()}
     }else{Vec::new()};
     let has_order_relation=linked.iter().enumerate().any(|(i,edges)|
         type_confirmed.get(i).copied().unwrap_or(true)&&!edges.is_empty())||!shared_destinations.is_empty();
@@ -5012,12 +5054,12 @@ mod tests {
         equal[2].start=equal[0].start;equal[2].end=equal[0].end;
         equal[2].line=equal[0].line;equal[2].paragraph=equal[0].paragraph;
         let anchors=[0,2];
-        let index=DeliveryOwnerIndex::build(&anchors,&equal,&[],&geometry,None,weights::BASELINE);
+        let index=DeliveryOwnerIndex::build(&anchors,&equal,&[],&geometry,None,None,weights::BASELINE);
         let mut trace=Some(Vec::new());
         assert_eq!(evaluate_recipient_owner(&anchors,&equal,1,&geometry,None,&index,true,true,
             &mut trace,weights::BASELINE),None);
         assert_eq!(trace.as_ref().unwrap()[0]["selected"],Value::Null);
-        let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,weights::BASELINE);
+        let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,weights::BASELINE);
         assert_eq!(evaluate_recipient_owner(&anchors,&events,1,&geometry,None,&index,false,true,
             &mut None,weights::BASELINE),None);
     }
