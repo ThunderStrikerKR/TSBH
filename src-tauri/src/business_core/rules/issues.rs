@@ -648,10 +648,16 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                     "추천 상품의 고객 확인이 필요합니다","product",Some(&evidence),
                     1,None,Some("PENDING_CUSTOMER"));
             }
-            if !str_field(item,"productId").is_empty()&&match_kind=="NAME"&&
-                !str_field(item,"recognitionReason").is_empty(){
+            // Registration errors are staff-facing facts, independent of
+            // whether another relation prevents product confirmation.
+            let registration_warning=item.get("aliasRegistrationWarning")
+                .filter(|v|v.as_str().is_some_and(|s|!s.is_empty()))
+                .or_else(||(!str_field(item,"productId").is_empty()&&match_kind=="NAME")
+                    .then(||item.get("recognitionReason")).flatten()
+                    .filter(|v|v.as_str().is_some_and(|s|!s.is_empty())));
+            if let Some(warning)=registration_warning{
                 add(&mut issues,o,Some(row),Some(item),"ALIAS_REGISTRATION_WARNING",
-                    str_field(item,"recognitionReason"),"product",item.get("recognitionReason"),
+                    warning.as_str().unwrap_or(""),"product",Some(warning),
                     0,None,Some("AUTO_APPLIED"));
             }
             if ["COMMON_INHERIT","CLIENT_ALIAS","COMMON_ALIAS"].contains(&match_kind)&&
