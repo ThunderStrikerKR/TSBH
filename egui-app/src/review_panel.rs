@@ -130,6 +130,8 @@ impl ReviewPanel {
             self.ready=false;
             self.key=Some(key.clone());
             let saved=source.clone();
+            let recommendation_evidence=analysis.recognition.get("recommendationTextEvidence").cloned();
+            let recognition_context=analysis.recognition.get("recognitionContext").cloned();
             let matched_name=analysis.matched_client_name.clone();
             self.draft_message=None;
             self.pending.submit_required(ctx.clone(),move||->Result<(Vec<Value>,Result<String,String>),String>{
@@ -192,7 +194,7 @@ impl ReviewPanel {
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
                     attach_product_recommendations(gateway.as_ref(),&order,&mut issues,
-                        saved.analysis_evidence.as_ref().and_then(|analysis|analysis.get("recommendationTextEvidence")));
+                        recommendation_evidence.as_ref(),recognition_context.as_ref());
                     let message=if render_message{(||->Result<String,String>{
                         let settings=gateway.load_settings()?;
                         let settings=settings.get("settings").filter(|v|v.is_object())
@@ -469,7 +471,7 @@ fn recommendation_issue(issue:&Value)->bool{
 // Called only on the existing source-bound background review refresh.
 // A full operational read supplies order history; isolated preview has no
 // operating sales ledger. A failed operational read is not a seed fallback.
-fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value],prepared:Option<&Value>){
+fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value],prepared:Option<&Value>,recognition_context:Option<&Value>){
     if !issues.iter().any(recommendation_issue){return;}
     let state=if gateway.isolated_client_identity_link(){gateway.load_catalog()}
         else{gateway.load_business_state()};
@@ -495,7 +497,8 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
         requests.push(json!({"kind":text(issue,"kind"),"text":raw,
             "candidateIds":item["match"]["productIds"],"matchKind":item["match"]["kind"],
             "color":text(item,"color"),
-            "textEvidence":prepared.and_then(|e|e.get(raw))}));
+            "textEvidence":prepared.and_then(|e|e.get(raw)),
+            "recognitionContext":recognition_context,"refreshRecognition":true}));
         indexes.push(index);
     }
     if requests.is_empty(){return;}
@@ -742,7 +745,7 @@ mod tests {
         let order=json!({"id":"o","raw":"보면대 3개","clientId":"c",
             "recipients":[{"id":"r","items":[item]}]});
         let mut issues=vec![json!({"kind":"MODEL_CHOICE","severity":"ACTION","recipientId":"r","itemId":"i"})];
-        attach_product_recommendations(&fixture,&order,&mut issues,None);
+        attach_product_recommendations(&fixture,&order,&mut issues,None,None);
         assert_eq!(issues[0]["productRecommendations"].as_array().unwrap().len(),1);
         let analysis=ReceptionAnalysis{
             recognition:order.clone(),reference:Vec::new(),client_match:json!({}),

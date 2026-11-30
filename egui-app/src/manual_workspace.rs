@@ -928,7 +928,7 @@ pub fn apply_inline(
                 let current=gateway.execute(ReadOperation::ReviewProductRecommendations,json!({
                     "state":&state,"kind":"MODEL_CHOICE","text":text(item,"raw"),
                     "clientId":text(&order,"clientId"),"candidateIds":item["match"]["productIds"],
-                    "color":text(item,"color")
+                    "color":text(item,"color"),"refreshRecognition":true
                 }))?;
                 if !current.as_array().into_iter().flatten().any(|candidate|
                     text(candidate,"representativeGroupId")==group &&

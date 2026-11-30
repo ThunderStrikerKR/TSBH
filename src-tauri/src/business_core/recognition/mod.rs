@@ -424,7 +424,7 @@ fn unlabelled_recipient_span(
     for q in quantity::extract(prefix).into_iter().rev(){
         let before=&prefix[..q.end];
         let decision=document.decision(before,client_id);
-        if !product_signal(before,&decision,&document.category){continue;}
+        if !product_signal(before,&decision,&document.catalog.category){continue;}
         let tail=&prefix[q.end..];
         let tail=tail.trim_start_matches(|c:char|c.is_whitespace()||c=='|'||c=='ㅣ');
         let a=q.end+prefix[q.end..].len()-tail.len();
@@ -441,7 +441,7 @@ fn unlabelled_recipient_span(
         // Address/phone prefixes with no product quantity must not promote
         // a known model to a consignee. The explicit label path has priority.
         let decision=document.decision(candidate,client_id);
-        if product_signal(candidate,&decision,&document.category){return None;}
+        if product_signal(candidate,&decision,&document.catalog.category){return None;}
         return Some((a,b));
     }
     let (a,b)=trim_span(line,0,line.len())?;
@@ -449,7 +449,7 @@ fn unlabelled_recipient_span(
     if other_recipient_field(candidate) || !quantity::extract(candidate).is_empty(){return None;}
     if !near_delivery && !weak_recipient_hint(candidate){return None;}
     let decision=document.decision(candidate,client_id);
-    if product_signal(candidate,&decision,&document.category){return None;}
+    if product_signal(candidate,&decision,&document.catalog.category){return None;}
     Some((a,b))
 }
 fn is_money_or_header(text: &str) -> bool { ts_semantics::ignored_document_line(text) }
@@ -855,10 +855,10 @@ fn analyze_with_text_evidence(raw:&str,state:&Value,client:Option<&Value>,includ
                 || (near_delivery && !other_recipient_field(text))
                 || weak_recipient_hint(text)
                 || (quantity::extract(line.text).len()>0
-                    && !document.category.matching(line.text).is_empty())
+                    && !document.catalog.category.matching(line.text).is_empty())
                 || {
                     let decision=document.decision(line.text,client_id);
-                    product_signal(line.text,&decision,&document.category)
+                    product_signal(line.text,&decision,&document.catalog.category)
                 };
             if !field && line.paragraph==events[i].paragraph {
                 events[i].end=line.start+line.text.len();
@@ -995,7 +995,7 @@ fn analyze_with_text_evidence(raw:&str,state:&Value,client:Option<&Value>,includ
             && decision.pointer("/match/kind").and_then(Value::as_str)==Some("UNKNOWN") {
             continue;
         }
-        if !product_signal(trimmed,&decision,&document.category) { continue; }
+        if !product_signal(trimmed,&decision,&document.catalog.category) { continue; }
         // Require model/category evidence, not a value made solely from a date or contact.
         if trimmed.contains("발주일") || trimmed.contains("발송일") { continue; }
         let skip_until = ts_semantics::table_product_prefix(trimmed);
@@ -1434,7 +1434,7 @@ fn analyze_with_text_evidence(raw:&str,state:&Value,client:Option<&Value>,includ
                 if let Some(raw)=item["raw"].as_str(){
                     if !raw.trim().is_empty(){
                         prepared.entry(raw.to_owned()).or_insert_with(||
-                            product_text_evidence::ProductTextEvidence::new(raw,&document.category).wire(raw,&state["revision"]));
+                            product_text_evidence::ProductTextEvidence::new(raw,&document.catalog.category).wire(raw,&state["revision"]));
                     }
                 }
             }

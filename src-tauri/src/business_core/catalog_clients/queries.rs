@@ -145,20 +145,19 @@ fn representative_products(state:&Value,raw:&str,client:&str)->Vec<String>{
 fn representative_products_filtered(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool)->Vec<String>{
     let context=resolution_suggestions::RecommendationContext::new(state,client);
-    let categories=context.category.matching(raw);
+    let categories=context.catalog.category.matching(raw);
     representative_products_prepared(&context,raw,&categories,selectable)
 }
 fn representative_products_prepared(context:&resolution_suggestions::RecommendationContext<'_>,
     raw:&str,categories:&HashSet<String>,selectable:impl Fn(&Value)->bool)->Vec<String>{
     if categories.is_empty(){return vec![];}
-    let mut pool=context.products.iter()
-        .filter(|p|selectable(p.product)&&!categories.is_disjoint(&p.categories))
+    let mut pool=context.catalog.products.iter()
+        .filter(|p|recommendable_product(p.product)&&selectable(p.product)&&!categories.is_disjoint(&p.categories))
         .collect::<Vec<_>>();
     let history=context.history.for_text(raw);
     let count=|p:&Value|history.and_then(|h|h.get(field(p,"id"))).copied().unwrap_or(0);
     pool.sort_by(|a,b|{
-        context.category.accessory_category(&a.categories).cmp(&context.category.accessory_category(&b.categories))
-            .then_with(||count(b.product).cmp(&count(a.product)))
+        count(b.product).cmp(&count(a.product))
             .then_with(||context.sold.rank(field(b.product,"id")).cmp(&context.sold.rank(field(a.product,"id"))))
             .then_with(||(b.product.get("isDefaultSale")==Some(&Value::Bool(true))).cmp(
                 &(a.product.get("isDefaultSale")==Some(&Value::Bool(true)))))
@@ -202,23 +201,40 @@ fn suggest_group(state:&Value, candidate_ids:&[Value])->Value{
 // One native read for the review card. Broad category requests and model
 // resolution remain distinct evidence paths; no automatic product assignment.
 fn review_recommendations(state:&Value,payload:&Value)->Value{
-    let context=resolution_suggestions::RecommendationContext::new(state,field(payload,"clientId"));
+    let client=field(payload,"clientId");
+    let context=resolution_suggestions::RecommendationContext::new(state,client);
     if let Some(requests)=payload.get("requests").and_then(Value::as_array){
-        return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context)).collect::<Vec<_>>());
+        return json!(requests.iter().map(|request|review_recommendation_prepared(state,request,&context,client)).collect::<Vec<_>>());
     }
-    review_recommendation_prepared(state,payload,&context)
+    review_recommendation_prepared(state,payload,&context,client)
 }
 fn review_recommendation_prepared(state:&Value,payload:&Value,
-    context:&resolution_suggestions::RecommendationContext<'_>)->Value{
+    context:&resolution_suggestions::RecommendationContext<'_>,client:&str)->Value{
     let raw=field(payload,"text");
     let kind=field(payload,"kind");
     if !matches!(kind,"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"){
         return json!([]);
     }
     use bando_data_access::product_text_evidence::ProductTextEvidence;
-    let evidence=ProductTextEvidence::from_wire(&payload["textEvidence"],raw,&state["revision"])
-        .unwrap_or_else(||ProductTextEvidence::new(raw,&context.category));
-    let broad=kind=="MODEL_CHOICE" && items(payload,"candidateIds").is_empty()
+    let reused=ProductTextEvidence::from_wire(&payload["textEvidence"],raw,&state["revision"]);
+    let recognition=&payload["recognitionContext"];
+    let current_client=field(recognition,"clientId")==client;
+    let fresh=reused.is_some()&&current_client&&recognition["catalogRevision"]==state["revision"];
+    let evidence=reused.unwrap_or_else(||ProductTextEvidence::new(raw,&context.catalog.category));
+    let refreshed=if payload["refreshRecognition"]==true&&!fresh{
+        Some(context.catalog.match_text(raw,client))
+    }else{None};
+    let candidate_ids=refreshed.as_ref().map(|v|items(&v["match"],"productIds"))
+        .unwrap_or_else(||items(payload,"candidateIds"));
+    let match_kind=refreshed.as_ref().map(|v|field(&v["match"],"kind"))
+        .unwrap_or_else(||field(payload,"matchKind"));
+    let color=refreshed.as_ref().map(|v|field(v,"color"))
+        .or_else(||payload.get("color").and_then(Value::as_str));
+    let kind=if refreshed.is_some(){match match_kind{
+        "CONFLICT"=>"ALIAS_CONFLICT","CATEGORY_CONFLICT"=>"CATEGORY_CONFLICT",
+        "CATEGORY"=>"MODEL_CHOICE",_=>"MODEL"
+    }}else{kind};
+    let broad=kind=="MODEL_CHOICE" && candidate_ids.is_empty()
         && evidence.codes.is_empty() && evidence.generic;
     // Exclude non-selectable records before ranking/capping, not after.
     let selectable=|p:&Value|{
@@ -227,14 +243,13 @@ fn review_recommendation_prepared(state:&Value,payload:&Value,
     };
     let mut ids=if broad {representative_products_prepared(context,raw,&evidence.categories,selectable)}
         else {resolution_suggestions::candidates_prepared(context,raw,&evidence,selectable,
-            items(payload,"candidateIds"),payload.get("color").and_then(Value::as_str),
-            matches!(field(payload,"matchKind"),"CONFLICT"|"CATEGORY_CONFLICT"))};
+            candidate_ids,color,matches!(match_kind,"CONFLICT"|"CATEGORY_CONFLICT"))};
     // A designated representative is a separate, explicit catalog rule,
     // not a popularity bonus. Never override an explicitly stated color or
     // a model/category/alias conflict using the group default.
     let group=if kind=="MODEL_CHOICE" &&
-        matches!(field(payload,"color"),""|"색상 미표기"|"단일") {
-        suggest_group(state,items(payload,"candidateIds"))
+        matches!(color.unwrap_or(""),""|"색상 미표기"|"단일") {
+        suggest_group(state,candidate_ids)
     }else{Value::Null};
     let representative=field(&group,"productId");
     if !representative.is_empty() && items(state,"products").iter().any(|p|
@@ -408,6 +423,20 @@ mod tests{
         let result=run(&state,"MODEL_CHOICE","",json!(["a","b"]));
         assert!(result.as_array().unwrap().iter().all(|row|row["productId"]!="b" &&
             row.get("representativeGroupId").is_none()));
+    }
+    #[test]
+    fn stale_conflict_candidates_are_not_authority_for_current_catalog(){
+        let state=json!({"revision":18,"products":[
+            {"id":"old","name":"ZZ-111","variants":[{"id":"v1","color":"Black"}]},
+            {"id":"current","name":"X100","variants":[{"id":"v2","color":"White"}]},
+            {"id":"out","name":"X100","saleStatus":"품절","variants":[{"id":"v3","color":"White"}]}
+        ]});
+        let result=execute("review_product_recommendations",&json!({"state":state,
+            "kind":"ALIAS_CONFLICT","matchKind":"CONFLICT","text":"X100",
+            "clientId":"new","recognitionContext":{"catalogRevision":17,"clientId":"old"},
+            "candidateIds":["old"],"color":"Black","refreshRecognition":true})).unwrap();
+        assert_eq!(result[0]["productId"],"current");
+        assert!(result.as_array().unwrap().iter().all(|p|p["productId"]!="old"&&p["productId"]!="out"));
     }
     #[test]
     fn review_text_evidence_is_reused_only_for_current_catalog_and_source(){

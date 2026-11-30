@@ -323,9 +323,9 @@ fn option_score(text: &str, p: &Value) -> usize {
         .filter(|s| !s.trim().is_empty() && find_term(text, s.trim(), false).is_some())
         .count()
 }
-fn terms(p: &Value, category:&super::category_evidence::CategoryEvidence) -> Vec<(String, u8, bool)> {
+fn terms(p: &Value, names:&[String], category:&super::category_evidence::CategoryEvidence) -> Vec<(String, u8, bool)> {
     let mut xs = vec![(str_field(p, "name").to_owned(), 3, false)];
-    xs.extend(model_names(p).into_iter().map(|s| (s, 2, true)));
+    xs.extend(names.iter().cloned().map(|s| (s, 2, true)));
     for segment in str_field(p, "name").split('/').skip(1) {
         let s = segment.trim();
         if s.chars().any(|c| ('가'..='힣').contains(&c)) &&
@@ -343,10 +343,11 @@ fn terms(p: &Value, category:&super::category_evidence::CategoryEvidence) -> Vec
 }
 #[derive(Clone)]
 struct Entry<'a> { p: &'a Value, priority: u8, span: (usize, usize) }
-fn evidence<'a>(text: &str, p: &'a Value, verified: &HashSet<String>,category:&super::category_evidence::CategoryEvidence) -> Option<Entry<'a>> {
-    for (term, priority, model) in terms(p,category) {
-        if let Some(span) = find_term(text, &term, model) {
-            return Some(Entry { p, priority, span });
+fn evidence<'a>(text: &str, indexed:&CatalogProduct<'a>, verified: &HashSet<String>) -> Option<Entry<'a>> {
+    let p=indexed.product;
+    for (term, priority, model) in &indexed.terms {
+        if let Some(span) = find_term(text, term, *model) {
+            return Some(Entry { p, priority:*priority, span });
         }
     }
     if let Some((base, _, _)) = score_model(p) {
@@ -377,9 +378,10 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
     if priority == 1 && xs.len() > 1 { return vec![]; }
     xs
 }
-fn name_entries<'a>(text: &str, ps: &[&'a Value],
-    verified: &HashSet<String>,category:&super::category_evidence::CategoryEvidence) -> Vec<Entry<'a>> {
-    let mut entries: Vec<_> = ps.iter().filter_map(|p| evidence(text, p, verified,category)).collect();
+fn name_entries<'a>(text: &str, indexed:&[CatalogProduct<'a>],
+    verified: &HashSet<String>) -> Vec<Entry<'a>> {
+    let mut entries: Vec<_> = indexed.iter().filter(|p|registered(p.product))
+        .filter_map(|p| evidence(text,p,verified)).collect();
     if no_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
     } else if with_holes(text) {
@@ -453,26 +455,69 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> Vec<Entry<'a>
             && str_field(p,"name").contains("보면대"))
         .map(|p|Entry{p,priority:1,span:(m.start(),m.end())}).collect()
 }
-pub(crate) struct DocumentModel<'a>{
+fn no_space(text:&str)->String {
+    text.to_lowercase().chars().filter(|c|!c.is_whitespace()).collect()
+}
+fn compact_code(text:&str)->String {
+    // Fuzzy comparison additionally ignores punctuation, unlike exact identity.
+    model_key(text).chars().filter(|c|c.is_ascii_alphanumeric()).collect()
+}
+fn product_codes(product:&Value,names:&[String])->Vec<String>{
+    let mut raw=names.iter().map(String::as_str).collect::<Vec<_>>();
+    if let Some(codes)=product.get("modelCodes").and_then(Value::as_array){
+        raw.extend(codes.iter().filter_map(Value::as_str));
+    }
+    let code=str_field(product,"code");
+    // P00000XX is a shopping-mall ID, not the manufacturer's model.
+    if !code.starts_with('P') || code.len() < 8 {raw.push(code);}
+    let mut seen=HashSet::new();
+    raw.into_iter().filter(|s| {
+        let compact=s.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>();
+        static MALL_CODE:OnceLock<Regex>=OnceLock::new();
+        !MALL_CODE.get_or_init(||Regex::new(r"(?i)^P[0-9A-Z]{6,}$").unwrap()).is_match(&compact)
+    }).map(compact_code)
+        .filter(|s|s.len()>=2&&s.len()<=32&&seen.insert(s.clone())).collect()
+}
+
+fn product_colors(product:&Value)->HashSet<String>{
+    variants(product).into_iter().filter_map(|variant|{
+        let color=str_field(variant,"color");
+        (!matches!(color,""|"색상 미표기"|"단일")).then(||norm_color(color))
+    }).collect()
+}
+
+pub struct CatalogProduct<'a>{
+    pub product:&'a Value,
+    pub categories:HashSet<String>,
+    pub codes:Vec<String>,
+    pub colors:HashSet<String>,
+    pub description:String,
+    names:Vec<String>,
+    terms:Vec<(String,u8,bool)>,
+}
+pub struct CatalogIndex<'a>{
     state:&'a Value,
     ps:Vec<&'a Value>,
     verified:HashSet<String>,
-    pub(crate) category:super::category_evidence::CategoryEvidence,
-    decisions:HashMap<String,Value>,
+    pub category:super::category_evidence::CategoryEvidence,
+    pub products:Vec<CatalogProduct<'a>>,
 }
-impl<'a> DocumentModel<'a>{
-    pub(crate) fn new(state:&'a Value)->Self{
+impl<'a> CatalogIndex<'a>{
+    pub fn new(state:&'a Value)->Self{
         let ps=products(state);
         let verified=verified_bases(&ps);
-        Self{state,ps,verified,category:super::category_evidence::CategoryEvidence::new(state),
-            decisions:HashMap::new()}
+        let category=super::category_evidence::CategoryEvidence::new(state);
+        let indexed=state["products"].as_array().into_iter().flatten().map(|p|{
+            let names=model_names(p);
+            CatalogProduct{product:p,categories:category.product_ids(p),
+                codes:product_codes(p,&names),colors:product_colors(p),
+                description:no_space(&format!("{} {}",str_field(p,"name"),str_field(p,"subtitle"))),
+                terms:terms(p,&names,&category),names}
+        }).collect();
+        Self{state,ps,verified,category,products:indexed}
     }
-    pub(crate) fn decision(&mut self,text:&str,client_id:&str)->Value{
-        // The document has one immutable client context.
-        if let Some(value)=self.decisions.get(text){return value.clone();}
-        let value=decision_json(&self.decide(text,client_id));
-        self.decisions.insert(text.to_owned(),value.clone());
-        value
+    pub fn match_text(&self,text:&str,client_id:&str)->Value{
+        decision_json(&self.decide(text,client_id))
     }
     fn decide(&self,text:&str,client_id:&str)->Decision{
     let state=self.state;
@@ -480,7 +525,7 @@ impl<'a> DocumentModel<'a>{
     let verified=&self.verified;
     let category=&self.category;
     let declared=category.matching(text);
-    let entries = name_entries(text, &ps, &verified,&category);
+    let entries = name_entries(text,&self.products,verified);
     // parser.ts:487-510 filters brand/catalog and DEMO before options.
     let (mut entries,known_brand) =
         filter_business_candidates(text,state,&ps,entries);
@@ -491,16 +536,16 @@ impl<'a> DocumentModel<'a>{
         // letter of a *registered full model* as a color suffix. Examples:
         // 700W (wide), 719B, 930BK, 801C. Once protected, that hint
         // must not be carried forward as an explicit requested color.
-        let protected=entries.iter().any(|e|model_names(e.p).iter()
-            .any(|name|model_key(name)==model_key(&term)));
+        let protected=entries.iter().any(|e|self.products.iter().any(|p|
+            std::ptr::eq(p.product,e.p)&&p.names.iter().any(|name|model_key(name)==model_key(&term))));
         if protected {
             hint=None;
         } else {
-            let mut matched:Vec<Entry<'_>>=ps.iter().copied()
-                .filter(|p|model_names(p).iter()
+            let mut matched:Vec<Entry<'_>>=self.products.iter()
+                .filter(|p|registered(p.product)&&p.names.iter()
                     .any(|name|model_key(name)==model_key(&base)))
                 .map(|p|Entry{
-                    p,priority:2,span:find_term(text,&term,false)
+                    p:p.product,priority:2,span:find_term(text,&term,false)
                         .unwrap_or((0,text.len()))
                 }).collect();
             if matched.iter().any(|e|!variants(e.p).iter()
@@ -658,8 +703,24 @@ impl<'a> DocumentModel<'a>{
     }
 }
 }
+pub(crate) struct DocumentModel<'a>{
+    pub(crate) catalog:CatalogIndex<'a>,
+    decisions:HashMap<(String,String),Value>,
+}
+impl<'a> DocumentModel<'a>{
+    pub(crate) fn new(state:&'a Value)->Self{
+        Self{catalog:CatalogIndex::new(state),decisions:HashMap::new()}
+    }
+    pub(crate) fn decision(&mut self,text:&str,client_id:&str)->Value{
+        let key=(text.to_owned(),client_id.to_owned());
+        if let Some(value)=self.decisions.get(&key){return value.clone();}
+        let value=self.catalog.match_text(text,client_id);
+        self.decisions.insert(key,value.clone());
+        value
+    }
+}
 pub(crate) fn decide(text:&str,state:&Value,client_id:&str)->Decision{
-    DocumentModel::new(state).decide(text,client_id)
+    CatalogIndex::new(state).decide(text,client_id)
 }
 pub(crate) fn decision_json(decision: &Decision) -> Value {
     json!({

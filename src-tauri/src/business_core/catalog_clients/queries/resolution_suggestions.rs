@@ -1,37 +1,12 @@
 //! Conservative, all-category suggestions for the *manual* issue resolver.
 //! Never sets productId/variantId: exact matching remains recognition::model.
 //! A shortened model spelling can nominate several independent SKU choices.
-use regex::Regex;
 use serde_json::Value;
-use std::{collections::HashSet,sync::OnceLock};
+use std::collections::HashSet;
 use bando_data_access::product_text_evidence::ProductTextEvidence;
-use super::{recommendable_product,field,items,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::SelectionHistory};
-use bando_data_access::{recognition_model_names,recognition_model_key,recognition_normalize_color,recognition_written_color};
+use super::{recommendable_product,field,natural_cmp,sale_order_counts::SaleOrderCounts,selection_history::SelectionHistory};
+use bando_data_access::{CatalogProduct,recognition_normalize_color,recognition_written_color};
 
-fn no_space(text:&str)->String {
-    text.to_lowercase().chars().filter(|c|!c.is_whitespace()).collect()
-}
-fn compact_code(text:&str)->String {
-    // Fuzzy comparison additionally ignores punctuation, unlike exact identity.
-    recognition_model_key(text).chars().filter(|c|c.is_ascii_alphanumeric()).collect()
-}
-fn product_codes(product:&Value)->Vec<String>{
-    let names=recognition_model_names(product);
-    let mut raw=names.iter().map(String::as_str).collect::<Vec<_>>();
-    if let Some(codes)=product.get("modelCodes").and_then(Value::as_array){
-        raw.extend(codes.iter().filter_map(Value::as_str));
-    }
-    let code=field(product,"code");
-    // P00000XX is a shopping-mall ID, not the manufacturer's model.
-    if !code.starts_with('P') || code.len() < 8 {raw.push(code);}
-    let mut seen=HashSet::new();
-    raw.into_iter().filter(|s| {
-        let compact=s.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>();
-        static MALL_CODE:OnceLock<Regex>=OnceLock::new();
-        !MALL_CODE.get_or_init(||Regex::new(r"(?i)^P[0-9A-Z]{6,}$").unwrap()).is_match(&compact)
-    }).map(compact_code)
-        .filter(|s|s.len()>=2&&s.len()<=32&&seen.insert(s.clone())).collect()
-}
 fn distance(a:&str,b:&str)->usize {
     let ac=a.chars().collect::<Vec<_>>();
     let bc=b.chars().collect::<Vec<_>>();
@@ -64,39 +39,21 @@ fn code_points(input:&[String],candidates:&[String])->i32{
 }
 // Category membership and supplementary product-description evidence are
 // separate. Description tokens are derived from the registered text.
-fn semantic_points(tokens:&HashSet<String>,categories:&HashSet<String>,product:&PreparedProduct<'_>)->(i32,usize){
+fn semantic_points(tokens:&HashSet<String>,categories:&HashSet<String>,product:&CatalogProduct<'_>)->(i32,usize){
     let category_match=usize::from(!categories.is_disjoint(&product.categories));
     let descriptors=tokens.iter().filter(|w|product.description.contains(w.as_str())).count();
     let matched=category_match+descriptors;
     (matched.min(4) as i32*30,matched)
 }
-fn product_colors(product:&Value)->HashSet<String>{
-    items(product,"variants").iter().filter_map(|variant|{
-        let color=field(variant,"color");
-        (!matches!(color,""|"색상 미표기"|"단일")).then(||recognition_normalize_color(color))
-    }).collect()
-}
-pub(super) struct PreparedProduct<'a>{
-    pub(super) product:&'a Value,
-    pub(super) categories:HashSet<String>,
-    codes:Vec<String>,
-    colors:HashSet<String>,
-    description:String,
-}
 pub(super) struct RecommendationContext<'a>{
-    pub(super) category:bando_data_access::category_evidence::CategoryEvidence,
-    pub(super) products:Vec<PreparedProduct<'a>>,
+    pub(super) catalog:bando_data_access::CatalogIndex<'a>,
     pub(super) history:SelectionHistory,
     pub(super) sold:SaleOrderCounts,
 }
 impl<'a> RecommendationContext<'a>{
     pub(super) fn new(state:&'a Value,client:&str)->Self{
-        let category=bando_data_access::category_evidence::CategoryEvidence::new(state);
-        let products=items(state,"products").iter().filter(|p|recommendable_product(p)).map(|product|PreparedProduct{
-            product,categories:category.product_ids(product),codes:product_codes(product),
-            colors:product_colors(product),description:no_space(&format!("{} {}",field(product,"name"),field(product,"subtitle")))
-        }).collect();
-        Self{category,products,history:SelectionHistory::new(state,client),sold:SaleOrderCounts::current(state,client)}
+        Self{catalog:bando_data_access::CatalogIndex::new(state),
+            history:SelectionHistory::new(state,client),sold:SaleOrderCounts::current(state,client)}
     }
 }
 pub(super) fn candidates(state:&Value,raw:&str,client:&str)->Vec<String>{
@@ -109,7 +66,7 @@ pub(super) fn candidates_filtered(state:&Value,raw:&str,client:&str,
 pub(super) fn candidates_with_evidence(state:&Value,raw:&str,client:&str,
     selectable:impl Fn(&Value)->bool,recognized:&[Value],recognized_color:Option<&str>)->Vec<String>{
     let context=RecommendationContext::new(state,client);
-    let evidence=ProductTextEvidence::new(raw,&context.category);
+    let evidence=ProductTextEvidence::new(raw,&context.catalog.category);
     candidates_prepared(&context,raw,&evidence,selectable,recognized,recognized_color,false)
 }
 pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,evidence:&ProductTextEvidence,
@@ -126,7 +83,7 @@ pub(super) fn candidates_prepared(context:&RecommendationContext<'_>,raw:&str,ev
     };
     let recognized=recognized.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
     let mut scored=Vec::new();
-    for prepared in context.products.iter().filter(|p|selectable(p.product)) {
+    for prepared in context.catalog.products.iter().filter(|p|recommendable_product(p.product)&&selectable(p.product)) {
         let p=prepared.product;
         let code=code_points(&evidence.codes,&prepared.codes);
         let (semantic,matched)=semantic_points(&evidence.descriptors,&evidence.categories,prepared);
