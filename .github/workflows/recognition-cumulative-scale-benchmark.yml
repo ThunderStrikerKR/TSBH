@@ -1,0 +1,260 @@
+name: Recognition cumulative scale benchmark
+on:
+  push:
+    branches: [integration-recognition-rebuild]
+    paths:
+      - .github/workflows/recognition-cumulative-scale-benchmark.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recognition-cumulative-scale-benchmark
+  cancel-in-progress: false
+jobs:
+  paired-scale-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d2f244b453fb0b12eb3a463f566b57d69372d1cd
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0f3ff4447251ace41fca4b524ad8599ac4e90249
+          path: after
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build identical scale harnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=tests/rust-migration/recognition
+          cmp "before/$root/Cargo.toml" "after/$root/Cargo.toml"
+          cmp "before/$root/operational-order-samples.json" "after/$root/operational-order-samples.json"
+          cmp "before/$root/src/recipient_regressions.rs" "after/$root/src/recipient_regressions.rs"
+          cmp "before/$root/catalog-color-corrections-15.json" "after/$root/catalog-color-corrections-15.json"
+          cmp before/src-tauri/resources/state-seed.json after/src-tauri/resources/state-seed.json
+          rustc -Vv
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+          mkdir -p "before/$root/src/bin" "after/$root/src/bin"
+          cat > "before/$root/src/bin/recognition_scale.rs" <<'RS'
+          use serde_json::{json, Value};
+          use std::{hint::black_box, time::Instant, collections::HashSet};
+          use tsbh_recognition_regression::recognition;
+          fn synthetic(i:usize)->Value {
+              // Unique non-overlapping model namespace, realistic product shape.
+              let code=format!("QZXSCL-{i:06}");
+              let id=format!("ci-scale-{i:06}");
+              let color=["블랙","화이트","실버","그레이"][i%4];
+              let category=["보면대","마이크 스탠드","키보드 스탠드"][i%3];
+              let descriptor=format!("확장검증{i:06} {category}");
+              json!({"id":id,"catalog":"BANDOSTAND","code":code,
+                  "name":format!("{code} / {color} / {descriptor}"),
+                  "modelCodes":[code],"category":category,"origin":"FACTORY",
+                  "defaultColor":color,"active":true,"saleStatus":"판매 표시",
+                  "saleUnit":true,"requiresOption":false,"baseRetail":30000,
+                  "variants":[{"id":format!("{id}-single"),"color":color,"option":"",
+                    "retail":30000,"wholesale":20000,"semi":25000}],"priceHistory":[]})
+          }
+          fn scheduler()->[u64;2] {
+              let raw=std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+              let mut f=raw.split_whitespace();
+              [f.next().unwrap().parse().unwrap(),f.next().unwrap().parse().unwrap()]
+          }
+          fn main(){
+              let target:usize=std::env::args().nth(1).unwrap().parse().unwrap();
+              let fixtures:Vec<Value>=serde_json::from_str(include_str!(
+                  "../../operational-order-samples.json")).unwrap();
+              assert_eq!(fixtures.len(),20);
+              let mut state:Value=serde_json::from_str(include_str!(
+                  "../../../../../src-tauri/resources/state-seed.json")).unwrap();
+              let products=state["products"].as_array_mut().unwrap();
+              let original=products.len();
+              assert_eq!(original,360);
+              assert!(target>=original);
+              for i in original..target {products.push(synthetic(i));}
+              let ids:HashSet<_>=products.iter().map(|p|p["id"].as_str().unwrap()).collect();
+              assert_eq!(ids.len(),target);
+              let active=products.iter().filter(|p|p["active"]!=false).count();
+              let client=json!({"id":"ci-dealer","name":"가상거래처","tier":"wholesale",
+                  "overrides":{},"active":true,"payment":"PREPAID"});
+              let run=|raw:&Value| {
+                  let input=json!({"raw":raw,"client":client,"state":state});
+                  recognition::execute("analyze_order",black_box(input))
+                      .unwrap_or_else(|_|panic!("recognition execution failed"))
+              };
+              let expected:Vec<_>=fixtures.iter().map(|f|run(&f["raw"])).collect();
+              let mut rows=Vec::new();
+              for repeat in 0..2 {
+                  for (i,f) in fixtures.iter().enumerate(){
+                      // Only one payload at a time, clone outside elapsed interval.
+                      let input=json!({"raw":f["raw"],"client":client,"state":state});
+                      let a=scheduler();
+                      let start=Instant::now();
+                      let output=black_box(recognition::execute("analyze_order",black_box(input))
+                          .unwrap_or_else(|_|panic!("recognition execution failed")));
+                      let ns=u64::try_from(start.elapsed().as_nanos()).unwrap();
+                      let b=scheduler();
+                      assert!(output==expected[i],"unstable response case {}",i+1);
+                      rows.push(json!({"case":i+1,"repeat":repeat+1,"wallNs":ns,
+                          "cpuNs":b[0].checked_sub(a[0]).unwrap(),
+                          "waitNs":b[1].checked_sub(a[1]).unwrap()}));
+                  }
+              }
+              // Separate untimed positive controls: recognize first and last added model.
+              let mut controls=Vec::new();
+              if target>original {
+                  for i in [original,target-1] {
+                      let raw=json!(format!("수취인: 가상수취인\n주소: 서울특별시 종로구 삼일대로 428\n연락처: 010-0000-0000\nQZXSCL-{i:06} 2개"));
+                      let out=run(&raw);
+                      let id=format!("ci-scale-{i:06}");
+                      let items=out["recipients"].as_array().into_iter().flatten()
+                          .flat_map(|r|r["items"].as_array().into_iter().flatten())
+                          .collect::<Vec<_>>();
+                      controls.push(json!({"modelMatch":items.iter().any(|x|x["productId"]==id),
+                          "quantityMatch":items.iter().any(|x|x["productId"]==id&&
+                              x["quantity"]==2&&x["quantityConfirmed"]==true)}));
+                  }
+              }
+              println!("{}",json!({"catalogCount":target,"activeCount":active,
+                  "fixtureIds":fixtures.iter().map(|f|&f["id"]).collect::<Vec<_>>(),
+                  "outputs":expected,"samples":rows,"controls":controls}));
+          }
+          RS
+          cp "before/$root/src/bin/recognition_scale.rs" "after/$root/src/bin/recognition_scale.rs"
+          cargo generate-lockfile --manifest-path "before/$root/Cargo.toml"
+          cp "before/$root/Cargo.lock" "after/$root/Cargo.lock"
+          cmp "before/$root/Cargo.lock" "after/$root/Cargo.lock"
+          for version in before after; do
+            cargo build --release --locked --manifest-path "$version/$root/Cargo.toml" \
+              --bin recognition_scale --target-dir "$RUNNER_TEMP/recognition-scale-$version-target"
+          done
+      - name: Paired scale measurements and full response comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          round=0
+          for sizes in "360 1000 3000 5000" "5000 3000 1000 360"; do
+            round=$((round+1))
+            for size in $sizes; do
+              if [[ "$round" == 1 ]]; then order="before after"; else order="after before"; fi
+              for version in $order; do
+                if ! /usr/bin/time -f "%M" -o "$scratch/$round-$size-$version.rss" \
+                    "$RUNNER_TEMP/recognition-scale-$version-target/release/recognition_scale" "$size" \
+                    > "$scratch/$round-$size-$version.json" 2> "$scratch/stderr"; then
+                  echo "Scale process failed: round $round size $size $version (raw diagnostics withheld)"
+                  exit 1
+                fi
+                echo "Completed scale process: round $round size $size $version"
+              done
+            done
+          done
+          python3 - "$scratch" <<'PY'
+          import json, math, pathlib, statistics, sys
+          root=pathlib.Path(sys.argv[1])
+          def summary(values):
+              assert values
+              return {"medianUs":statistics.median(values)/1000,
+                      "p95Us":sorted(values)[math.ceil(len(values)*.95)-1]/1000,
+                      "maxUs":max(values)/1000,"samples":len(values)}
+          baseline=json.loads((root/"1-360-before.json").read_text())
+          result=[]
+          for size in (360,1000,3000,5000):
+              reports={}
+              for version in ("before","after"):
+                  rows=[]; rss=[]; rounds=[]; differences=set(); controls=[]
+                  for r in (1,2):
+                      stem=f"{r}-{size}-{version}"
+                      x=json.loads((root/f"{stem}.json").read_text())
+                      assert x["catalogCount"]==size and x["activeCount"]==size-2
+                      assert x["fixtureIds"]==baseline["fixtureIds"]
+                      assert len(x["outputs"])==20 and len(x["samples"])==40
+                      assert len({(s["case"],s["repeat"]) for s in x["samples"]})==40
+                      assert all(s["wallNs"]>0 and s["cpuNs"]>=0 and s["waitNs"]>=0 for s in x["samples"])
+                      assert len(x["controls"])==(0 if size==360 else 2)
+                      controls.extend(x["controls"])
+                      differences.update(i+1 for i,(a,b) in enumerate(zip(baseline["outputs"],x["outputs"])) if a!=b)
+                      rows.extend(x["samples"])
+                      peak=int((root/f"{stem}.rss").read_text())
+                      assert peak>0
+                      rss.append(peak)
+                      rounds.append({"round":r,"wall":summary([s["wallNs"] for s in x["samples"]]),"peakRssKiB":peak})
+                  reports[version]={"wall":summary([s["wallNs"] for s in rows]),
+                      "cpu":summary([s["cpuNs"] for s in rows]),
+                      "wait":summary([s["waitNs"] for s in rows]),
+                      "peakRssKiB":{"rounds":rss,"median":statistics.median(rss),"max":max(rss)},
+                      "changedCaseIndices":sorted(differences),
+                      "fullResponseEqualityTo360":not differences,
+                      "positiveControls":{"total":len(controls),
+                          "modelCorrect":sum(c["modelMatch"] for c in controls),
+                          "quantityCorrect":sum(c["quantityMatch"] for c in controls)},
+                      "rounds":rounds}
+              result.append({"catalogCount":size,**reports})
+          print("RECOGNITION_CUMULATIVE_SCALE",json.dumps({"schemaVersion":1,"fixtureCount":20,
+                "sizes":result},ensure_ascii=True))
+          for row in result:
+              for version in ("before","after"):
+                  x=row[version]
+                  assert x["fullResponseEqualityTo360"], "Complete response changed"
+                  assert x["positiveControls"]["total"]==x["positiveControls"]["modelCorrect"]==x["positiveControls"]["quantityCorrect"], "Synthetic positive control failed"
+          PY
+      - name: Compare independent field accuracy on the same runner and release builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          root=tests/rust-migration/recognition
+          for version in before after; do
+            if ! cargo test --release --locked --manifest-path "$version/$root/Cargo.toml" \
+                --target-dir "$RUNNER_TEMP/recognition-scale-$version-target" --lib \
+                recipient_regressions::operational_field_truth_report -- --exact --nocapture \
+                > "$scratch/$version.log" 2>&1; then
+              echo "Independent field truth test failed: $version (raw diagnostics withheld)"
+              exit 1
+            fi
+            sed -n 's/^.*RECOGNITION_FIELD_TRUTH //p' "$scratch/$version.log" > "$scratch/$version.json"
+          done
+          python3 - "$scratch" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def flatten(report):
+              assert report["fixtureCount"] == 18 and len(report["fixtures"]) == 18
+              out = {}
+              for f in report["fixtures"]:
+                  fid = f["fixtureId"]
+                  for k in ("recipientCount", "sourceLinks"):
+                      out[(fid,-1,-1,k)] = f[k]
+                  for ri,r in enumerate(f["recipients"]):
+                      for k in ("name","addressAnchor","contacts","itemCount"):
+                          out[(fid,ri,-1,k)] = r[k]
+                      for ii,item in enumerate(r["items"]):
+                          for k,v in item.items():
+                              if v is not None:
+                                  out[(fid,ri,ii,k)] = v
+              assert len(out) == 179 and all(isinstance(v,bool) for v in out.values())
+              return out
+          reports = {v:json.loads((root/f"{v}.json").read_text()) for v in ("before","after")}
+          a,b = (flatten(reports[v]) for v in ("before","after"))
+          assert a.keys() == b.keys()
+          metrics = {}
+          for k in sorted({key[-1] for key in a}):
+              keys = [key for key in a if key[-1] == k]
+              metrics[k] = {"before":sum(a[key] for key in keys),
+                            "after":sum(b[key] for key in keys),"total":len(keys)}
+          result = {"fixtureCount":18,"beforeCorrect":sum(a.values()),
+                    "afterCorrect":sum(b.values()),"total":len(a),
+                    "fieldEquality":a==b,
+                    "regressions":sum(a[key] and not b[key] for key in a),
+                    "improvements":sum(not a[key] and b[key] for key in a),
+                    "metrics":metrics,"fullAddressTruth":False,"independentPatternTruth":False}
+          print("RECOGNITION_PAIRED_FIELD_ACCURACY",json.dumps(result,ensure_ascii=True))
+          assert result["fieldEquality"], "Independent field correctness changed"
+          PY
