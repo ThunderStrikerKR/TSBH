@@ -11099,6 +11099,7 @@ fn main() -> eframe::Result<()> {
                     cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
                 }
             }
+            business_state::start_automatic_backup(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );

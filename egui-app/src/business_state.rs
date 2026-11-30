@@ -549,6 +549,36 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
 }
 
+/// Existing operating DB automatic backup: once per normal application
+/// launch, after binding and startup maintenance, outside the GUI thread.
+/// The shared backup service owns the daily/monthly/retention policy.
+pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context){
+    if cfg!(test)||(cfg!(debug_assertions)&&!test_launch())||
+        std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_none_or(|p|p.is_empty()){
+        return;
+    }
+    let ctx=ctx.clone();
+    let failure_ctx=ctx.clone();
+    let report=|ctx:&eframe::egui::Context|{
+        crate::floating_notice::publish(ctx,"settings.backup",
+            crate::floating_notice::Tone::Error,
+            "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
+    };
+    if std::thread::Builder::new().name("bando-startup-backup".into()).spawn(move||{
+        let result=(||{
+            let path=authorized_business_write_path()?;
+            let base=path.parent().ok_or("백업 폴더를 확인할 수 없습니다.")?;
+            let conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            bando_data_access::backup_service::automatic_backup_if_needed(
+                &conn,base,chrono::Local::now().date_naive())?;
+            Ok::<(),String>(())
+        })();
+        if result.is_err(){report(&ctx);}
+        // Independent preview/learning backups are integrated with their
+        // private storage and schema validation in the next security scope.
+    }).is_err(){report(&failure_ctx);}
+}
+
 /// Backward-compatible client adapter; all direct writers use the same guard.
 pub fn authorized_client_write_path() -> Result<PathBuf,String> {
     authorized_business_write_path()
