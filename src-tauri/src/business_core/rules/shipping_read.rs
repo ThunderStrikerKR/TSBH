@@ -78,7 +78,7 @@ fn current_freight_projections_exclude_retired_catalog_identities(){
     let projected=project(&json!({"state":state})).unwrap();
     assert_eq!(projected["effective"].as_array().unwrap().len(),1);
     assert_eq!(projected["effective"][0]["productId"],"live");
-    let views=super::super::shipping::shipping_action(&json!({"action":"product_freight_view","state":state})).unwrap();
+    let views=super::shipping::shipping_action(&json!({"action":"product_freight_view","state":state})).unwrap();
     assert_eq!(views["views"].as_object().unwrap().len(),1);
     assert!(views["views"].get("live").is_some());
 }
