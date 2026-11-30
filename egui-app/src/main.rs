@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 //! BANDO HUB egui — first native visual implementation.
 //! UI preview only: uses existing read-only Rust business decisions and
 //! a separate egui-preview.sqlite3 for source continuity. Existing React/Tauri
@@ -10256,8 +10258,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.settings_pending_page=None;
             return;
         };
-        if self.settings_pending_save{
-            if view.busy(){return;}
+        if self.settings_pending_save && !view.busy(){
             if !view.dirty(){
                 self.page=next;
                 self.settings_pending_page=None;
@@ -10268,12 +10269,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.settings_pending_save=false;
         }
         crate::popup::modal_backdrop(ctx,"settings-page-leave-backdrop",false);
-        match crate::popup::show_save_confirmation(
+        match crate::popup::show_settings_save_confirmation(
             ctx,work_area,"settings-global-leave","저장하지 않은 변경사항",
             "설정에서 수정한 내용이 있습니다. 변경사항을 저장할까요?",
             "저장하고 이동",!view.busy(),!view.busy()&&!view.read_only()
         ){
-            crate::popup::ChangeDecision::Cancel=>self.settings_pending_page=None,
+            crate::popup::ChangeDecision::Cancel=>{
+                self.settings_pending_page=None;
+                self.settings_pending_save=false;
+            },
             crate::popup::ChangeDecision::Save=>{
                 self.settings_pending_save=true;
                 view.save(Arc::clone(&self.gateway),ctx.clone());
