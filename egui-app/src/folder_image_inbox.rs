@@ -470,14 +470,10 @@ fn return_image(conn:&rusqlite::Connection,preview:&mut rusqlite::Connection,job
     if job["identityPath"].is_null(){
         // The first move may have failed before a destination was saved.
         // Release only an exact original image that is still in the inbox.
-        let mut found=false;
-        for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
-            let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
-            if let Ok((actual,bytes))=read_image(&inbox,&path){
-                if fingerprint(&actual,&bytes)==key{found=true;break;}
-            }
-        }
-        if !found{return Err("반환할 이미지 원본을 찾지 못했습니다.".into())}
+        let intent=crate::preview_store::PreviewStore::pending_image_stage(preview,&order_id)?;
+        let path=stage.as_ref().and_then(|v|v["sourcePath"].as_str())
+            .or_else(||intent.as_ref().and_then(|v|v["sourcePath"].as_str()));
+        verify_unmoved_return(&inbox,path,&key)?;
     }else{
         let original=PathBuf::from(job["identityPath"].as_str().ok_or("원본 이미지 경로 오류")?);
         let staged=PathBuf::from(job["sourcePath"].as_str().ok_or("처리 중 이미지 경로 오류")?);
@@ -492,6 +488,23 @@ fn return_image(conn:&rusqlite::Connection,preview:&mut rusqlite::Connection,job
         }
     }
     crate::preview_store::PreviewStore::release_returned_image(preview,&key,&order_id)
+}
+
+// The fingerprint includes the canonical original path. With a known
+// path, no other image can satisfy it; scanning is only for legacy jobs.
+fn verify_unmoved_return(inbox:&Path,path:Option<&str>,key:&str)->Result<(),String>{
+    if let Some(path)=path{
+        let path=Path::new(path);
+        if path.parent()==Some(inbox)&&verified_archive(inbox,path,path,key){return Ok(())}
+        return Err("반환할 기존 이미지 원본을 확인하지 못했습니다.".into())
+    }
+    for entry in fs::read_dir(inbox).map_err(|_|"수신 폴더 조회 실패")?{
+        let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
+        if let Ok((actual,bytes))=read_image(inbox,&path){
+            if fingerprint(&actual,&bytes)==key{return Ok(())}
+        }
+    }
+    Err("반환할 이미지 원본을 찾지 못했습니다.".into())
 }
 
 fn paid_orders<'a>(state:&'a serde_json::Value,group:Option<&str>)->HashSet<&'a str>{
@@ -875,9 +888,7 @@ fn archive_job_with_removal(root:&Path,job:&mut serde_json::Value,mut persist:im
     // equate a different order's image with this one based on bytes alone.
     if let Some(dest)=job["destination"].as_str(){
         let dest=PathBuf::from(dest);
-        if !verified_archive(&dir,&dest,identity.as_deref().unwrap_or(&source),&key){
-            return Err("이전 보관 사본을 확인할 수 없습니다. 원본과 기존 보관 파일을 유지했습니다.".into())
-        }
+        let _destination_guard=lock_verified_destination(&dir,&dest,identity.as_deref().unwrap_or(&source),&key)?;
         remove(source_handle,&source)?;
         return Ok(())
     }
@@ -977,9 +988,7 @@ fn archive_job_with_removal(root:&Path,job:&mut serde_json::Value,mut persist:im
         published
     };
     let dest=promoted.ok_or("동일 이름의 이미지 보관 파일이 너무 많습니다.")?;
-    if !verified_archive(&dir,&dest,original,&key){
-        return Err("이미지 보관 파일 검증 실패. 원본을 유지했습니다.".into())
-    }
+    let _destination_guard=lock_verified_destination(&dir,&dest,original,&key)?;
     job["destination"]=json!(dest.to_string_lossy());
     // Keep the verified copy even if the destination commit fails: the
     // preceding durable plan permits recovery without another copy.
@@ -999,6 +1008,10 @@ fn archive_job_with_removal(root:&Path,job:&mut serde_json::Value,mut persist:im
 // normalized path and reject reparse points before reading any bytes.
 #[cfg(windows)]
 fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File),String>{
+    read_locked_archive_file(root,path,true)
+}
+#[cfg(windows)]
+fn read_locked_archive_file(root:&Path,path:&Path,delete_access:bool)->Result<(PathBuf,Vec<u8>,fs::File),String>{
     use std::os::windows::{ffi::OsStringExt,fs::MetadataExt,io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
     if !supported(path){return Err("지원하지 않는 발주 이미지 형식입니다.".into())}
@@ -1008,7 +1021,11 @@ fn read_archive_source(root:&Path,path:&Path)->Result<(PathBuf,Vec<u8>,fs::File)
     }
     let actual=path.canonicalize().map_err(|e|e.to_string())?;
     if actual.parent()!=Some(root){return Err("설정한 수신 폴더 밖의 파일은 읽지 않습니다.".into())}
-    let mut file=lock_source_for_move(&actual)?;
+    let mut file=if delete_access{lock_source_for_move(&actual)?}else{
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(1).custom_flags(0x0020_0000)
+            .open(&actual).map_err(|_|"보관 사본을 잠그지 못했습니다. 원본을 유지했습니다.")?
+    };
     let handle=file.as_raw_handle() as _;
     let needed=unsafe{GetFinalPathNameByHandleW(handle,std::ptr::null_mut(),0,0)};
     if needed==0||needed>32768{return Err("잠긴 원본 이미지 경로 확인 실패".into())}
@@ -1106,6 +1123,17 @@ fn same_archive_file(a:&Path,b:&Path)->bool{
 #[cfg(not(unix))]
 fn same_archive_file(_a:&Path,_b:&Path)->bool{false}
 
+fn lock_verified_destination(dir:&Path,dest:&Path,source:&Path,key:&str)->Result<fs::File,String>{
+    #[cfg(windows)]
+    let (actual,bytes,file)=read_locked_archive_file(dir,dest,false)?;
+    #[cfg(not(windows))]
+    let (actual,bytes,file)=read_archive_source(dir,dest)?;
+    if actual!=dest||fingerprint(source,&bytes)!=key{
+        return Err("보관 사본 검증 실패. 원본을 유지했습니다.".into())
+    }
+    Ok(file)
+}
+
 fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
     if dest.parent()!=Some(dir)||!supported(dest){return false}
     read_image(dir,dest).is_ok_and(|(_,bytes)|fingerprint(source,&bytes)==key)
@@ -1114,6 +1142,50 @@ fn verified_archive(dir:&Path,dest:&Path,source:&Path,key:&str)->bool{
 #[cfg(test)]
 mod folder_image_inbox_tests{
     use super::*;
+    #[test]
+    fn known_return_path_is_verified_without_substituting_another_image(){
+        let dir=std::env::temp_dir().join(format!("bando-return-path-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.canonicalize().unwrap();
+        let original=inbox.join("one.png");
+        let other=inbox.join("other.png");
+        fs::write(&original,b"same").unwrap();fs::write(&other,b"same").unwrap();
+        let key=fingerprint(&original,b"same");
+        assert!(verify_unmoved_return(&inbox,original.to_str(),&key).is_ok());
+        assert!(verify_unmoved_return(&inbox,other.to_str(),&key).is_err());
+        assert!(verify_unmoved_return(&inbox,None,&key).is_ok());
+        fs::remove_file(&original).unwrap();
+        assert!(verify_unmoved_return(&inbox,original.to_str(),&key).is_err());
+        assert!(verify_unmoved_return(&inbox,None,&key).is_err());
+        assert_eq!(fs::read(&other).unwrap(),b"same");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn destination_guard_denies_modification_until_verified_source_removal(){
+        use serde_json::json;
+        let dir=std::env::temp_dir().join(format!("bando-dest-guard-{}",uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let inbox=dir.canonicalize().unwrap();
+        let source=inbox.join("one.png");fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        let mut job=json!({"inbox":inbox,"imageKey":key,"sourcePath":source,"phase":"processing","day":"2026-11-30"});
+        let mut destination=None;
+        archive_job_with_removal(&inbox,&mut job,|progress|{
+            if let Some(path)=progress["destination"].as_str(){
+                let path=PathBuf::from(path);
+                assert!(fs::write(&path,b"tampered").is_err());
+                assert!(fs::remove_file(&path).is_err());
+                destination=Some(path);
+            }
+            Ok(())
+        },remove_verified_source).unwrap();
+        assert!(!source.exists());
+        let destination=destination.unwrap();
+        assert_eq!(fs::read(&destination).unwrap(),b"original");
+        fs::remove_file(&destination).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn payment_reversal_before_final_removal_preserves_staged_original(){
         use serde_json::json;
