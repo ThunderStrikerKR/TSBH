@@ -1050,16 +1050,44 @@ fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(us
     let contact_spans=phone.find_iter(text).map(|m|(m.start(),m.end())).collect();
     Some(ProductSlice{text,matching,offset,quantities,table_quantities,contact_spans,explicit_quantities})
 }
-// A known quantity column is independent source-role evidence. Its
-// position relative to the chosen model cannot veto that relationship.
-// Keep the existing headerless interpretation until its competing model
-// and quantity boundaries can be compared without a declared column.
+// Compare the collected identity occurrences and numeric cells, not
+// the selected product's representative endpoint. Explicit column roles
+// are independent evidence; in a headerless row a numeric cell before
+// any possible identity is not a supported trailing quantity.
 fn select_table_quantity_candidates(quantities:&[ts_semantics::TableQuantity],bars:&[usize],
-    header_quantity:Option<usize>,model_end:usize)->Vec<quantity::Quantity>{
-    quantities.iter().filter(|q|match header_quantity{
-        Some(column)=>column.checked_sub(1).and_then(|at|bars.get(at)).copied()==Some(q.pipe),
-        None=>q.pipe>=model_end,
-    }).map(|q|q.quantity.clone()).collect()
+    header_quantity:Option<usize>,identities:&[(usize,usize)])
+    ->(Vec<quantity::Quantity>,Vec<quantity::Quantity>){
+    let mut accepted=Vec::new();
+    let mut competing=Vec::new();
+    for q in quantities{
+        if let Some(column)=header_quantity{
+            if column.checked_sub(1).and_then(|at|bars.get(at)).copied()==Some(q.pipe){
+                accepted.push(q.quantity.clone());
+            }
+            continue;
+        }
+        if identities.iter().any(|&(a,b)|a<q.quantity.end&&q.quantity.start<b){
+            // It may be a registered numeric model, not an independent
+            // order count. Preserve the conflicting source for review.
+            competing.push(q.quantity.clone());
+        }else if identities.iter().all(|&(_,end)|end<=q.pipe){
+            accepted.push(q.quantity.clone());
+        }else if identities.iter().any(|&(_,end)|end<=q.pipe){
+            competing.push(q.quantity.clone());
+        }
+    }
+    (accepted,competing)
+}
+// Quantity and a registered identity/configuration may consume the
+// same characters. Preserve a conflicting quantity as review evidence
+// instead of deleting all order counts based on the selected variant.
+fn quantity_role_conflict(text:&str,q:&quantity::Quantity,
+    identities:&[(usize,usize)],configuration:&[(usize,usize)])->bool{
+    let overlap=|&(a,b):&(usize,usize)|a<q.end&&q.start<b;
+    if identities.iter().any(overlap)||configuration.iter().any(overlap){return true;}
+    let tail=text.get(q.end..).unwrap_or("").trim_start();
+    tail.strip_prefix("구성").is_some_and(|rest|rest.chars().next()
+        .is_none_or(|c|c.is_whitespace()||matches!(c,'/'|';'|'；'|')'|']'|',')))
 }
 fn address_text_candidate(line:&str,start:usize,phone:&Regex)->Option<TextCandidate>{
     let original=&line[start..];
@@ -2803,117 +2831,6 @@ fn split_preserves_relations(base:&CompositionEvaluation,base_links:&HashMap<usi
     }
     true
 }
-// Consider a merge only for an existing independent item/quantity
-// relationship whose endpoints are separated by the current composition.
-// Neither a missing name nor matching address strings is merge evidence.
-fn merge_pair_compatible(anchors:&[usize],representatives:&[Vec<usize>],
-    events:&[Evidence],left:usize,right:usize,cycles:&[Option<usize>],
-    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
-    if left==right||events[anchors[left]].kind=="name"&&events[anchors[right]].kind=="name"{
-        return false;
-    }
-    representatives[left].iter().all(|&a|representatives[right].iter().all(|&b|
-        !incompatible_destinations(&events[a],&events[b])&&
-        !delivery_repeat_relation(cycles,events,a,b,shared).is_some_and(|(_,a,b)|a!=b)))
-}
-fn merge_quantity_bridges(base:&CompositionEvaluation,anchors:&[usize],representatives:&[Vec<usize>],
-    hits:&[ProductHit],events:&[Evidence],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)
-    ->Vec<(usize,usize)>{
-    if anchors.len()<2||anchors.iter().all(|&a|events[a].kind=="name"){return Vec::new();}
-    let mut pairs=BTreeSet::new();
-    // Inspect only actual detached sources with a projected owner.
-    // A shared local source relation is a cheap necessary condition
-    // for the independent quantity evaluator used below.
-    let mut by_paragraph=HashMap::<usize,Vec<usize>>::new();
-    for (hit,item) in hits.iter().enumerate(){
-        if !item.common&&base.product_owners[hit].is_some_and(|o|base.candidate_to_recipient[o].is_some()){
-            by_paragraph.entry(events[item.evidence].paragraph).or_default().push(hit);
-        }
-    }
-    for (source,&owner) in base.detached_owners.iter().enumerate(){
-        let Some(right)=owner.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
-        // Same observed block, not proximity alone. The paragraph
-        // index avoids comparing unrelated product/quantity pairs.
-        for &hit in by_paragraph.get(&events[source].paragraph).into_iter().flatten(){
-            let left=base.product_owners[hit].expect("indexed owner");
-            // This merge route handles a separated quantity relation,
-            // not a simultaneous unresolved address/contact split.
-            if left==right||base.conflict[left]||base.conflict[right]||
-                !base.contact_conflict_sources[left].is_empty()||
-                !base.contact_conflict_sources[right].is_empty()||
-                !same_delivery_block(&base.delivery_index.cycles,events,
-                    hits[hit].evidence,source,shared){continue;}
-            let (a,b)=(left.min(right),left.max(right));
-            if merge_pair_compatible(anchors,representatives,events,a,b,
-                &base.delivery_index.cycles,shared){pairs.insert((a,b));}
-        }
-    }
-    pairs.into_iter().collect()
-}
-fn merge_preserves_relations(base:&CompositionEvaluation,base_anchors:&[usize],
-    merged:&CompositionEvaluation,merged_anchors:&[usize],merged_owner:usize,
-    left:usize,right:usize,events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
-    shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->bool{
-    if merged.candidate_to_recipient[merged_owner].is_none()||merged.conflict[merged_owner]||
-        !merged.contact_conflict_sources[merged_owner].is_empty(){return false;}
-    // Preserve independent destination boundaries even if their
-    // representatives were not address fields.
-    let related=base.linked[left].iter().chain(&base.linked[right]).copied().collect::<Vec<_>>();
-    if related.iter().enumerate().any(|(i,&a)|related[i+1..].iter().any(|&b|
-        incompatible_destinations(&events[a],&events[b]))){return false;}
-    if base.linked[left].iter().any(|&a|base.linked[right].iter().any(|&b|
-        delivery_repeat_relation(&base.delivery_index.cycles,events,a,b,shared)
-            .is_some_and(|(_,a,b)|a!=b))){return false;}
-    let links=merged.confirmed_links();
-    for (evidence,owner) in base.confirmed_links(){
-        let actual=links.get(&evidence).copied();
-        if owner==left||owner==right{
-            if actual==Some(merged_owner){continue;}
-            if actual.is_some()||explicit_recipient_anchor(base_anchors,events,evidence,rows)==Some(owner)||
-                base_anchors[owner]==evidence||
-                local_delivery_owner(merged_anchors,events,evidence,&merged.delivery_index.cycles,shared)==Some(merged_owner){
-                return false;
-            }
-        }else if actual.is_none_or(|o|base_anchors.get(owner)!=merged_anchors.get(o)){return false;}
-    }
-    for (owner,&anchor) in base_anchors.iter().enumerate(){
-        if owner==left||owner==right{continue;}
-        let Some(other)=merged_anchors.iter().position(|&a|a==anchor)else{return false;};
-        if base.candidate_to_recipient[owner].is_some()!=merged.candidate_to_recipient[other].is_some()||
-            (!base.conflict[owner]&&merged.conflict[other])||
-            (base.contact_conflict_sources[owner].is_empty()&&!merged.contact_conflict_sources[other].is_empty()){
-            return false;
-        }
-    }
-    for (source,&owner) in base.detached_owners.iter().enumerate(){
-        let Some(owner)=owner.filter(|&o|base.candidate_to_recipient[o].is_some())else{continue;};
-        let actual=merged.detached_owners[source].filter(|&o|merged.candidate_to_recipient[o].is_some());
-        if owner==left||owner==right{
-            if actual.is_some_and(|o|o!=merged_owner){return false;}
-        }else if actual.is_none_or(|o|base_anchors.get(owner)!=merged_anchors.get(o)){return false;}
-    }
-    true
-}
-fn merge_quantity_rows(base:&CompositionEvaluation,base_anchors:&[usize],
-    merged:&CompositionEvaluation,merged_anchors:&[usize],left:usize,right:usize,owner:usize)
-    ->(Vec<Vec<usize>>,Vec<usize>){
-    let mut allowed=vec![Vec::new();base.candidate_to_recipient.iter().flatten().count()];
-    let mut affected=Vec::new();
-    for (old,&anchor) in base_anchors.iter().enumerate(){
-        let Some(row)=base.candidate_to_recipient[old]else{continue;};
-        let target=if old==left||old==right{
-            affected.push(row);Some(owner)
-        }else{merged_anchors.iter().position(|&a|a==anchor)};
-        if let Some(next)=target.and_then(|o|merged.candidate_to_recipient[o]){
-            allowed[row].push(next);
-        }
-    }
-    (allowed,affected)
-}
-fn plan_has_quantity_pair(plan:&ItemQuantityPlan,hit:usize,source:usize,row:usize)->bool{
-    plan.attachments[hit].iter().any(|&(r,item)|
-        r==row&&plan.quantity_links[r][item]==Some(source))
-}
 fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut Vec<Vec<usize>>,
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],
     provisional:&HashSet<usize>,geometry:&SourceGeometry<'_>,
@@ -2928,7 +2845,6 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     let mut winning=None;
     let mut multiple=false;
-    let mut winning_merge=false;
     // The fused graph's confirmed links are invariant across all splits.
     // Build this index lazily only for a conflicting document.
     let mut base_links=None;
@@ -2991,70 +2907,12 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
             }
         }
     }
-    if shared.is_some()&&!multiple{
-        let pairs=merge_quantity_bridges(&base,anchors,representatives,product_hits,events,shared);
-        if !pairs.is_empty(){
-            let independent=independent_quantities.get_or_insert_with(||independent_quantity_pairs(
-                product_hits,events,geometry,shared,profile,&mut quantity_scores));
-            for (left,right) in pairs{
-                // A positive cross-composition source pair is required,
-                // not just an ambiguous owner or equal address.
-                let bridges=independent.iter().filter_map(|&(hit,source)|{
-                    let a=base.product_owners[hit]?;
-                    let b=base.detached_owners[source]?;
-                    (!product_hits[hit].common&&((a==left&&b==right)||(a==right&&b==left))&&
-                        base.candidate_to_recipient[a].is_some()&&base.candidate_to_recipient[b].is_some())
-                        .then_some((hit,source))
-                }).collect::<Vec<_>>();
-                if bridges.is_empty(){continue;}
-                // Keep an existing name coordinate if present, otherwise
-                // retain the earlier coordinate and every source rep.
-                let (keep,drop)=if events[anchors[right]].kind=="name"{(right,left)}else{(left,right)};
-                let mut next_anchors=anchors.clone();
-                let mut next_reps=representatives.clone();
-                let extras=next_reps[drop].clone();
-                next_reps[keep].extend(extras);
-                next_reps[keep].sort_unstable();
-                next_reps[keep].dedup();
-                next_anchors.remove(drop);next_reps.remove(drop);
-                let owner=if drop<keep{keep-1}else{keep};
-                let mut next_trace=trace.as_ref().map(|_|Vec::new());
-                let next=evaluate_composition(&next_anchors,&next_reps,events,rows,product_hits,
-                    provisional,geometry,shared,cycles,&mut next_trace,profile);
-                let structural=merge_preserves_relations(&base,anchors,&next,&next_anchors,
-                    owner,left,right,events,rows,shared);
-                let quantity=if structural{
-                    let original=base_quantities.get_or_insert_with(||composition_quantity_plan(
-                        &base,product_hits,events,geometry,shared,profile,&mut quantity_scores));
-                    let alternative=composition_quantity_plan(&next,product_hits,events,
-                        geometry,shared,profile,&mut quantity_scores);
-                    let (allowed,affected)=merge_quantity_rows(&base,anchors,&next,&next_anchors,left,right,owner);
-                    let row=next.candidate_to_recipient[owner].expect("supported merge");
-                    Some(bridges.iter().all(|&(hit,source)|plan_has_quantity_pair(&alternative,hit,source,row))&&
-                        split_preserves_item_quantities(original,&alternative,&allowed,&affected,product_hits,
-                            |hit,source|independent.contains(&(hit,source))))
-                }else{None};
-                let viable=structural&&quantity==Some(true);
-                if let Some(log)=comparisons.as_mut(){
-                    log.push(json!({"kind":"recipientMergeAlternative",
-                        "leftAnchorByte":events[anchors[left]].start,"rightAnchorByte":events[anchors[right]].start,
-                        "bridgeCount":bridges.len(),"preservesIndependentRelations":structural,
-                        "restoresItemQuantityRelations":quantity}));
-                }
-                if viable{
-                    if winning.is_some(){multiple=true;if trace.is_none(){break;}}
-                    else{winning=Some((next_anchors,next_reps,next,next_trace));winning_merge=true;}
-                }
-            }
-        }
-    }
     let selected=!multiple&&winning.is_some();
     if let Some(log)=trace.as_mut(){
         if let Some(entries)=comparisons{
             if !entries.is_empty(){
                 log.extend(entries);
-                log.push(json!({"kind":"recipientPartitionDecision","splitSelected":selected&&!winning_merge,
-                    "mergeSelected":selected&&winning_merge,
+                log.push(json!({"kind":"recipientPartitionDecision","splitSelected":selected,
                     "multipleSupportedAlternatives":multiple}));
             }
         }
@@ -3777,10 +3635,9 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if trimmed.contains("발주일")||trimmed.contains("발송일"){continue;}
         let skip_until=slice.matching;
         let matched=search.decision(skip_until);
-        let mut quantity_values=if trimmed.contains('|'){
-            let model_end=matched.pointer("/evidence/end").and_then(Value::as_u64).unwrap_or(0) as usize;
-            // Header-defined columns are independent evidence. In a
-            // headerless table retain all competing numeric cells.
+        let (identity_spans,configuration_spans)=search.probes.get(skip_until)
+            .map(|p|model::quantity_role_spans(skip_until,&p.hypotheses)).unwrap_or_default();
+        let (quantity_values,mut competing_quantities)=if trimmed.contains('|'){
             let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
             let header_quantity=geometry.lines[..line.number].iter().rev()
                 .filter(|l|l.text.contains('|')).find_map(|l|{
@@ -3789,32 +3646,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                         matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
                         .then(||cells.iter().position(|&c|c=="수량")).flatten()
                 });
-            select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,model_end)
-        }else{slice.quantities.clone()};
-        // parser.ts:537-552: a compound sale-unit phrase containing
-        // "2개" is part of the option name, not an order quantity.
-        if quantity_values.len()==1 {
-            if let Some(p)=matched.get("productId").and_then(Value::as_str)
-                .and_then(|pid|model::products(state).into_iter().find(|p|
-                    p.get("id").and_then(Value::as_str)==Some(pid))) {
-                let sale_unit=p.get("sellingUnit").and_then(Value::as_str);
-                let option=p.get("variants").and_then(Value::as_array)
-                    .and_then(|vs|vs.first())
-                    .and_then(|v|v.get("option")).and_then(Value::as_str);
-                if sale_unit==Some("2개 구성")
-                    && option.map_or(false,|o|!o.is_empty() && trimmed.contains(o)) {
-                    quantity_values.clear();
-                }
-            }
-        }
-        // A quantity followed by a configuration expression is not
-        // independent proof of how many sale units were ordered.
-        if quantity_values.len()==1&&skip_until.get(quantity_values[0].end..)
-            .is_some_and(|tail|tail.trim()=="구성"){
-            let q=&quantity_values[0];
+            select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,&identity_spans)
+        }else{(slice.quantities.clone(),Vec::new())};
+        let quantity_values=quantity_values.into_iter().filter(|q|{
+            if quantity_role_conflict(trimmed,q,&identity_spans,&configuration_spans){
+                competing_quantities.push(q.clone());
+                false
+            }else{true}
+        }).collect::<Vec<_>>();
+        // A number whose role competes with a product/configuration
+        // remains a source candidate but is not a free detached count.
+        // It cannot later be consumed by a different shipment.
+        for q in competing_quantities{
             add_match(&mut deferred,line,slice.offset+q.start,slice.offset+q.end,
                 "quantity",q.value.to_string(),"상품 구성과 주문 수량 상충; 확인 필요");
-            quantity_values.clear();
         }
         let offset=slice.offset;
         let term_span = matched.get("evidence").and_then(Value::as_object)
@@ -5287,41 +5132,6 @@ mod tests {
         }
     }
     #[test]
-    fn merge_requires_independent_quantity_bridge_and_compatible_destinations(){
-        let raw="가\n709\n3\n나\n서울특별시 종로구 삼일대로 428\n경기도 성남시 분당구 불정로 6";
-        let geometry=SourceGeometry::new(raw);
-        let make=|kind:&'static str,value:&str|{
-            let start=raw.find(value).unwrap();
-            let p=features::position(&geometry,start);
-            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
-                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
-        };
-        let events=vec![make("name","가"),make("product","709"),make("quantity","3"),
-            make("name","나"),make("address","서울특별시 종로구 삼일대로 428"),
-            make("address","경기도 성남시 분당구 불정로 6")];
-        let cycles=vec![None;events.len()];
-        assert!(merge_pair_compatible(&[0,4],&[vec![0],vec![4]],&events,0,1,&cycles,None));
-        assert!(!merge_pair_compatible(&[0,3],&[vec![0],vec![3]],&events,0,1,&cycles,None));
-        assert!(!merge_pair_compatible(&[4,5],&[vec![4],vec![5]],&events,0,1,&cycles,None));
-        let mut repeated=cycles.clone();repeated[0]=Some(0);repeated[4]=Some(1);
-        assert!(!merge_pair_compatible(&[0,4],&[vec![0],vec![4]],&events,0,1,&repeated,None));
-        let hits=vec![ProductHit{evidence:1,source_start:events[1].start,line:events[1].line,
-            raw:"709".into(),decision:Value::Null,quantities:vec![],common:false,each:false}];
-        for profile in weights::EXPERIMENTS{
-            let mut scores=HashMap::new();
-            let before=plan_item_quantities(&hits,&events,2,&[Some(0)],
-                &[None,None,Some(1),None,None,None],&mut None,&geometry,None,profile,&mut scores);
-            assert!(!plan_has_quantity_pair(&before,0,2,0));
-            let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
-            assert_eq!(independent,HashSet::from([(0,2)]));
-            let after=plan_item_quantities(&hits,&events,1,&[Some(0)],
-                &[None,None,Some(0),None,None,None],&mut None,&geometry,None,profile,&mut scores);
-            assert!(plan_has_quantity_pair(&after,0,2,0));
-            assert!(split_preserves_item_quantities(&before,&after,&[vec![0],vec![0]],&[0,1],&hits,
-                |h,q|independent.contains(&(h,q))));
-        }
-    }
-    #[test]
     fn composition_split_reconsiders_only_unsupported_parent_owner_links(){
         let raw="가\n709\n\n연락처\n\n나\nGT-1\n\n다";
         let geometry=SourceGeometry::new(raw);
@@ -5516,14 +5326,42 @@ mod tests {
         let row="EA | 2 | GT-1 | 3000 | 김가상";
         let bars=row.match_indices('|').map(|(i,_)|i).collect::<Vec<_>>();
         let quantities=ts_semantics::table_quantities(row);
-        let model_end=row.find("GT-1").unwrap()+"GT-1".len();
-        let declared=select_table_quantity_candidates(&quantities,&bars,Some(1),model_end);
+        let start=row.find("GT-1").unwrap();
+        let spans=[(start,start+"GT-1".len())];
+        let (declared,competing)=select_table_quantity_candidates(&quantities,&bars,Some(1),&spans);
         assert_eq!(declared.iter().map(|q|q.value).collect::<Vec<_>>(),vec![2]);
-        assert_eq!(&row[declared[0].start..declared[0].end],"2");
-        let later=select_table_quantity_candidates(&quantities,&bars,Some(3),model_end);
+        assert!(competing.is_empty());
+        let (later,_)=select_table_quantity_candidates(&quantities,&bars,Some(3),&spans);
         assert_eq!(later.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3000]);
-        let headerless=select_table_quantity_candidates(&quantities,&bars,None,model_end);
+        let (headerless,_)=select_table_quantity_candidates(&quantities,&bars,None,&spans);
         assert_eq!(headerless.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3000]);
+        let row="GT-1 | 2 | 709 | 3";
+        let bars=row.match_indices('|').map(|(i,_)|i).collect::<Vec<_>>();
+        let (accepted,competing)=select_table_quantity_candidates(&ts_semantics::table_quantities(row),
+            &bars,None,&[(0,4),(11,14)]);
+        assert_eq!(accepted.iter().map(|q|q.value).collect::<Vec<_>>(),vec![3]);
+        assert_eq!(competing.iter().map(|q|q.value).collect::<Vec<_>>(),vec![2,709]);
+    }
+    #[test]
+    fn quantity_role_conflict_is_positional_not_a_selected_variant_default(){
+        let raw="GT-1 2개 구성 3개";
+        let mut s=state();
+        s["products"][2]["sellingUnit"]=json!("2개 구성");
+        s["products"][2]["variants"]=json!([
+            {"id":"vgt","color":"Black","option":"가방 포함"},
+            {"id":"vgt2","color":"White","option":"2개 구성"}
+        ]);
+        let pool=model::collect(raw,&s,"");
+        let (identities,config)=model::quantity_role_spans(raw,&pool);
+        let q=quantity::extract(raw);
+        assert_eq!(q.len(),2);
+        assert!(!config.is_empty());
+        assert!(quantity_role_conflict(raw,&q[0],&identities,&config));
+        assert!(!quantity_role_conflict(raw,&q[1],&identities,&config));
+        let raw="GT-1 3개";
+        let pool=model::collect(raw,&s,"");
+        let (identities,config)=model::quantity_role_spans(raw,&pool);
+        assert!(!quantity_role_conflict(raw,&quantity::extract(raw)[0],&identities,&config));
     }
     #[test]
     fn table_name_discovery_keeps_quantity_boundary_hypothesis(){
