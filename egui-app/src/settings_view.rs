@@ -437,12 +437,15 @@ impl SettingsView{
     ){
         if self.requested_tab.is_none(){return;}
         crate::popup::modal_backdrop(ctx,"settings-tab-changes-backdrop",false);
-        match crate::popup::show_save_confirmation(
+        match crate::popup::show_settings_save_confirmation(
             ctx,area,"settings-tab-unsaved","저장하지 않은 변경사항",
             "현재 탭에서 수정한 설정이 있습니다. 변경사항을 저장할까요?",
             "저장하고 이동",!self.busy(),!self.busy()&&!self.read_only()
         ){
-            crate::popup::ChangeDecision::Cancel=>self.requested_tab=None,
+            crate::popup::ChangeDecision::Cancel=>{
+                self.requested_tab=None;
+                self.switch_after_save=false;
+            },
             crate::popup::ChangeDecision::Save=>{
                 self.switch_after_save=true;
                 self.save(gateway.clone(),ctx.clone());
