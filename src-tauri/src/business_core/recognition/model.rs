@@ -813,6 +813,38 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
     for &(kind,span) in &pool.lexical{visit(kind,span);}
     for h in &pool.color_hints{visit("color_hint",h.span);}
 }
+// Source-role constraints shared by product and quantity evaluation.
+// No chosen SKU, representative rank, first variant or candidate display
+// limit participates. Only actual registered source occurrences do.
+pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
+    let mut identities=Vec::new();
+    let mut products=HashMap::<&str,&Value>::new();
+    for entry in pool.names.iter().filter(|e|e.priority>=2)
+        .chain(pool.color_codes.iter()){
+        identities.push(entry.span);
+        products.insert(str_field(entry.p,"id"),entry.p);
+    }
+    for alias in &pool.aliases{
+        identities.extend(alias.spans.iter().copied());
+        products.insert(str_field(alias.product,"id"),alias.product);
+    }
+    // A bare numeric option is not enough to classify an order number.
+    // Use the existing sale-unit metadata and an actual, complete
+    // configuration phrase at its own position, for every variant.
+    let mut configuration=Vec::new();
+    let mut cache=TermMatches::new();
+    for p in products.values(){
+        if str_field(p,"sellingUnit")!="2개 구성"{continue;}
+        for variant in variants(p){
+            let option=str_field(variant,"option").trim();
+            if option.is_empty()||super::quantity::extract(option).is_empty(){continue;}
+            configuration.extend_from_slice(all_terms(text,option,false,&mut cache));
+        }
+    }
+    identities.sort_unstable();identities.dedup();
+    configuration.sort_unstable();configuration.dedup();
+    (identities,configuration)
+}
 pub(super) fn has_any_model_name(pool:&ProductHypotheses<'_>)->bool{pool.registered_model}
 pub(super) fn has_registered_model(pool:&ProductHypotheses<'_>)->bool{
     !pool.lead_spans.is_empty()
