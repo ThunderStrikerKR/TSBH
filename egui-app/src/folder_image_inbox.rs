@@ -50,6 +50,7 @@ fn read_regular(root:&Path,path:&Path,allow_empty:bool)->Result<(PathBuf,Vec<u8>
 pub(crate) struct Candidate{root:PathBuf,path:PathBuf,pub key:String}
 impl Candidate{
     pub(crate) fn inbox(&self)->String{self.root.to_string_lossy().into_owned()}
+    pub(crate) fn source_path(&self)->String{self.path.to_string_lossy().into_owned()}
     #[cfg(test)]
     pub(crate) fn synthetic(root:PathBuf,key:String)->Self{
         Self{path:root.join("synthetic.png"),root,key}
@@ -222,7 +223,7 @@ fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context,singl
 // After the operating order has committed, use its authoritative client
 // and the shared archive root. Never overwrite an image, never remove
 // the inbox copy before a verified and flushed destination exists.
- fn lock_archive_file(db:&Path)->Result<fs::File,String>{
+fn lock_archive_file(db:&Path)->Result<fs::File,String>{
     let db=db.canonicalize().map_err(|_|"업무 DB 경로 확인 실패")?;
     let mut name=db.as_os_str().to_os_string();name.push(".image-archive.lock");
     let path=PathBuf::from(name);
@@ -260,7 +261,8 @@ fn archive_access()->Result<fs::File,String>{
     lock_archive_file(&crate::business_state::authorized_business_write_path()?)
 }
 
-fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,day:Option<&str>)->Result<(),String>{
+fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,
+    intent:Option<&serde_json::Value>)->Result<(),String>{
     use bando_data_access::notification_store as store;
     use serde_json::json;
     let id=format!("image-processing:{order_id}");
@@ -274,13 +276,16 @@ fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,da
     // The existing notification row is a dormant write-ahead intent.
     // It is not a completed receipt and must not move or alert until the
     // separate preview database confirms ownership.
+    let intent=intent.filter(|v|v["imageKey"].as_str()==Some(key)&&v["inbox"].as_str()==Some(inbox));
     let job=json!({
         "id":id,"at":now.to_rfc3339(),
         "source":"발주 이미지","tone":"error","title":"발주 이미지 처리 중 이동 미완료",
         "detail":"접수 저장 완료 · 처리 중 폴더 이동 미완료",
         "phase":"processing","archivePending":false,"dismissed":true,"awaitingReceipt":true,
         "orderId":order_id,"imageKey":key,"inbox":inbox,
-        "day":day.map(str::to_owned).unwrap_or_else(||now.format("%Y-%m-%d").to_string())
+        "sourcePath":intent.and_then(|v|v["sourcePath"].as_str()),
+        "day":intent.and_then(|v|v["day"].as_str()).map(str::to_owned)
+            .unwrap_or_else(||now.format("%Y-%m-%d").to_string())
     });
     store::begin_image_archive(conn,&job)?;
     let saved=store::image_archive_job(conn,&id)?;
@@ -313,44 +318,34 @@ fn activate_stage(conn:&rusqlite::Connection,preview:&crate::preview_store::Prev
     Ok(true)
 }
 pub(crate) fn stage_received(candidate:&Candidate,order_id:&str)->Result<(),String>{
-    stage_received_key(&candidate.root.to_string_lossy(),&candidate.key,order_id)
+    stage_received_key(Some(&candidate.root.to_string_lossy()),&candidate.key,order_id)
 }
-fn stage_received_key(inbox:&str,key:&str,order_id:&str)->Result<(),String>{
+fn stage_received_key(fallback_inbox:Option<&str>,key:&str,order_id:&str)->Result<(),String>{
     use bando_data_access::notification_store as store;
     let _access=archive_access()?;
     let conn=crate::notification_center::open_notification_db(true)?;
     if store::find_image_archive_job(&conn,&format!("image-return:{order_id}"))?.is_some(){return Ok(())}
     let preview=crate::preview_store::PreviewStore::initialize()?;
-    let intent=preview.pending_image_stage(order_id)?;
-    let day=intent.as_ref().filter(|v|v["imageKey"].as_str()==Some(key))
-        .and_then(|v|v["day"].as_str());
-    prepare_stage(&conn,inbox,key,order_id,day)?;
     let id=format!("image-processing:{order_id}");
+    let intent=preview.pending_image_stage(order_id)?;
+    let existing=store::find_image_archive_job(&conn,&id)?;
+    if let Some(saved)=existing.as_ref().or(intent.as_ref()){
+        if saved["imageKey"].as_str()!=Some(key){return Err("발주 이미지 식별자가 일치하지 않습니다.".into())}
+    }
+    if existing.is_none(){
+        let inbox=intent.as_ref().and_then(|v|v["inbox"].as_str()).or(fallback_inbox)
+            .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
+        prepare_stage(&conn,inbox,key,order_id,intent.as_ref())?;
+    }
     // The retry validates ownership and activates the durable business job.
     retry_archive_inner(&conn,&id,&serde_json::Value::Null)?;
     preview.complete_image_stage(order_id,key)
 }
 
 pub(crate) fn archive_confirmed(state:&serde_json::Value,key:&str,_client_id:&str,order_id:&str)->Result<(),String>{
-    let conn=crate::notification_center::open_notification_db(true)?;
-    if let Some(stage)=bando_data_access::notification_store::find_image_archive_job(&conn,&format!("image-processing:{order_id}"))?{
-        if stage["imageKey"].as_str()!=Some(key){return Err("확정 발주 이미지 식별자가 일치하지 않습니다.".into())}
-        let inbox=stage["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?.to_owned();
-        drop(conn);
-        return stage_received_key(&inbox,key,order_id)
-    }
-    let preview=crate::preview_store::PreviewStore::initialize()?;
-    if let Some(intent)=preview.pending_image_stage(order_id)?{
-        if intent["imageKey"].as_str()!=Some(key){return Err("확정 발주 이미지 식별자가 일치하지 않습니다.".into())}
-        let inbox=intent["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?.to_owned();
-        drop(conn);
-        return stage_received_key(&inbox,key,order_id)
-    }
     let settings=&state["settings"];
     let inbox=settings["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty())
-        .or_else(||settings["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
-        .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
-    drop(conn);
+        .or_else(||settings["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()));
     stage_received_key(inbox,key,order_id)
 }
 
@@ -385,7 +380,7 @@ pub(crate) fn archive_paid(state:&serde_json::Value,group_id:&str)->Result<(),St
                 let Some(intent)=preview.pending_image_stage(order_id)? else{continue};
                 let key=intent["imageKey"].as_str().ok_or("이미지 식별자 누락")?;
                 let inbox=intent["inbox"].as_str().ok_or("기존 수신 폴더 확인 실패")?;
-                prepare_stage(&conn,inbox,key,order_id,intent["day"].as_str())?;
+                prepare_stage(&conn,inbox,key,order_id,Some(&intent))?;
                 store::image_archive_job(&conn,&stage_id)?
             }
         };
@@ -444,7 +439,7 @@ pub(crate) fn start_archive_reconciliation(ctx:&Context){
                     create_return_job(&conn,id,key,inbox)?;
                 }else if preview.owns_folder_image(key,id)? &&
                     (drafts.iter().any(|row|row.id==id)||confirmed_order_exists(&conn,id)?){
-                    prepare_stage(&conn,inbox,key,id,intent["day"].as_str())?;
+                    prepare_stage(&conn,inbox,key,id,Some(&intent))?;
                 }
             }
             let jobs=store::unfinished_image_processing(&conn)?;
@@ -827,12 +822,12 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
                 .map_err(|_|"임시 이미지 보관 파일 생성 실패")?;
             file.write_all(&bytes).and_then(|_|file.sync_all())
                 .map_err(|_|"임시 이미지 보관 파일 쓰기 실패")?;
+        }else{
+            // Only a recovered write might have been interrupted before flush.
+            let file=fs::OpenOptions::new().read(true).write(true).open(&temp)
+                .map_err(|_|"임시 이미지 보관 파일 열기 실패")?;
+            file.sync_all().map_err(|_|"임시 이미지 보관 파일 동기화 실패")?;
         }
-        // A prior write might have been interrupted before its flush.
-        let file=fs::OpenOptions::new().read(true).write(true).open(&temp)
-            .map_err(|_|"임시 이미지 보관 파일 열기 실패")?;
-        file.sync_all().map_err(|_|"임시 이미지 보관 파일 동기화 실패")?;
-        drop(file);
         if !read_regular(&dir,&temp,false).is_ok_and(|(_,v)|v==bytes){
             return Err("임시 이미지 보관 파일 검증 실패".into())
         }
@@ -878,8 +873,13 @@ fn archive_job_at(root:&Path,job:&mut serde_json::Value,mut persist:impl FnMut(&
     // Keep the verified copy even if the destination commit fails: the
     // preceding durable plan permits recovery without another copy.
     persist(job)?;
-    let (_,latest)=read_image(&inbox,&source)?;
-    if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
+    // Windows denies concurrent write/rename/delete while the verified
+    // handle is held; the final pathname reread adds no protection there.
+    #[cfg(not(windows))]
+    {
+        let (_,latest)=read_image(&inbox,&source)?;
+        if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
+    }
     remove_verified_source(source_handle,&source)?;
     Ok(())
 }
@@ -1101,12 +1101,15 @@ mod folder_image_inbox_tests{
         let inbox=inbox.canonicalize().unwrap();
         let source=inbox.join("one.png");fs::write(&source,b"synthetic").unwrap();
         let key=fingerprint(&source,b"synthetic");
-        let mut stage=json!({"phase":"processing","inbox":inbox,"imageKey":key,"day":"2026-11-30"});
+        fs::write(inbox.join("unrelated.png"),b"unrelated").unwrap();
+        let mut stage=json!({"phase":"processing","inbox":inbox,"imageKey":key,"day":"2026-11-30",
+            "sourcePath":source});
         archive_job_at(&inbox,&mut stage,|_|Ok(())).unwrap();
         assert!(!source.exists());
         let staged=PathBuf::from(stage["destination"].as_str().unwrap());
         assert_eq!(staged.parent(),Some(inbox.join("처리 중").as_path()));
         assert_eq!(fs::read(&staged).unwrap(),b"synthetic");
+        assert_eq!(fs::read(inbox.join("unrelated.png")).unwrap(),b"unrelated");
         let mut state=json!({"workflow":{"shipments":[{"orderId":"a","step":4},{"orderId":"a","step":3}]}});
         assert!(!fully_paid(&state,"a"));
         state["workflow"]["shipments"][1]["step"]=json!(4);

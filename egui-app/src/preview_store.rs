@@ -852,7 +852,7 @@ impl PreviewStore {
         for (id,image) in images{
             if source.drafts.iter().any(|row|row.id==*id&&row.folder_image_key.as_deref()==Some(image.key.as_str())){
                 let intent=json!({"orderId":id,"imageKey":image.key,"inbox":image.inbox(),
-                    "day":chrono::Local::now().format("%Y-%m-%d").to_string()});
+                    "sourcePath":image.source_path(),"day":chrono::Local::now().format("%Y-%m-%d").to_string()});
                 tx.execute("INSERT OR REPLACE INTO preview_meta(key,value) VALUES(?1,?2)",
                     params![image_stage_key(id),intent.to_string()]).map_err(|e|e.to_string())?;
             }
@@ -2226,6 +2226,7 @@ mod reception_edit_audit_tests {
         assert_eq!(store.save_source_with_images(&source,None,&images).unwrap(),1);
         let intent=store.pending_image_stage("order-1").unwrap().unwrap();
         assert_eq!(intent["inbox"],inbox.to_string_lossy().as_ref());
+        assert_eq!(intent["sourcePath"],inbox.join("synthetic.png").to_string_lossy().as_ref());
         assert_eq!(intent["imageKey"],"a".repeat(64));
         assert_eq!(store.pending_image_stages().unwrap(),vec![intent.clone()]);
         assert!(store.save_source_with_images(&source,None,&images).is_err());
