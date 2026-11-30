@@ -297,7 +297,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let version:i64=conn.query_row(
         "SELECT version FROM core_schema WHERE key='business-core'",
         [],|row|row.get(0),
-    )?;
+    ).map_err(|_|"DB 스키마 버전을 확인할 수 없습니다.".to_owned())?;
     if version!=2{return Err("지원하지 않는 업무 DB 버전입니다.".into());}
     let result=match operation{
         "archive"=>bando_data_access::audit_service::receipt_archive_from_conn(&conn)?,
