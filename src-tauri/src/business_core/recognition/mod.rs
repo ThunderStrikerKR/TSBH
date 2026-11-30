@@ -4895,6 +4895,51 @@ mod tests {
             &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
     }
     #[test]
+    fn direct_and_detached_quantities_compete_before_item_projection(){
+        let raw="가 2 3\n\n나";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","가"),make("product","나"),
+            make("quantity","2"),make("quantity","3")];
+        let hit=|evidence,quantities|ProductHit{evidence,source_start:0,line:0,
+            raw:raw.to_owned(),decision:Value::Null,quantities,common:false,each:false};
+        let hits=vec![hit(0,vec![2]),hit(1,vec![])];
+        let claims=direct_quantity_claims(&hits,events.len());
+        for profile in weights::EXPERIMENTS{
+            let mut scores=HashMap::new();
+            let mut trace=Some(Vec::new());
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[3],0,
+                &mut trace,&geometry,None,profile,&mut scores),vec![Some(2),None]);
+            assert!(trace.as_ref().unwrap().iter().any(|e|
+                e["kind"]=="detachedQuantityLink"&&e["candidateItem"]==0&&e["recommended"]==true&&e["selected"]==false));
+            assert_eq!(scores.len(),3);
+            assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&[3],0,
+                &mut None,&geometry,None,profile,&mut scores),vec![None,Some(2)]);
+            assert_eq!(scores.len(),3);
+        }
+        // A separate, uniquely supported detached quantity must still
+        // resolve even when another item has an explicit direct quantity.
+        let raw="가 2\n\n나 3";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","가"),make("product","나"),
+            make("quantity","2"),make("quantity","3")];
+        for profile in weights::EXPERIMENTS{
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[3],0,
+                &mut None,&geometry,None,profile,&mut HashMap::new()),vec![Some(2),Some(3)]);
+        }
+    }
+    #[test]
     fn assignment_graph_rejects_invalid_source_and_owner(){
         let mut event=Evidence{kind:"quantity",value:"1".into(),start:0,end:1,line:0,
             paragraph:0,reason:"test",recipient:Some(0),item_id:Some("missing".into())};
