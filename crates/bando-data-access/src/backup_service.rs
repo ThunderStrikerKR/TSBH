@@ -88,16 +88,35 @@ fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     -> Result<PathBuf, String> {
     let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     let path = dir.join(filename(kind, date)?);
-    if path.exists() { return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()); }
-    // VACUUM INTO is consistent with active WAL and never copies a partial
-    // database. Incomplete files are removed if creation/verification fails.
+    // Publish only verified snapshots. A crash during VACUUM or verification
+    // leaves a non-.sqlite staging name, never an apparent daily backup.
+    let pending = path.with_extension("sqlite.pending");
+    for candidate in [&path,&pending] {
+        match fs::symlink_metadata(candidate) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_)=>return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()),
+            Err(e)=>return Err(err(e)),
+        }
+    }
+    // Reserve the staging name exclusively. SQLite VACUUM INTO accepts an
+    // empty existing file; never overwrite a pre-existing staging entry.
+    fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(err)?;
     let outcome = (|| {
-        conn.execute("VACUUM INTO ?1", [path.to_string_lossy().to_string()]).map_err(err)?;
-        let snapshot = read_backup(&path)?;
+        conn.execute("VACUUM INTO ?1", [pending.to_string_lossy().to_string()]).map_err(err)?;
+        let snapshot = read_backup(&pending)?;
         drop(snapshot);
+        fs::File::open(&pending).and_then(|file|file.sync_all()).map_err(err)?;
+        plain_entry(&pending,false)?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_)=>return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()),
+            Err(e)=>return Err(err(e)),
+        }
+        // Both names are in the same checked directory.
+        fs::rename(&pending,&path).map_err(err)?;
         Ok::<_, String>(())
     })();
-    if outcome.is_err() { let _ = fs::remove_file(&path); }
+    if outcome.is_err() { let _ = fs::remove_file(&pending); }
     outcome?;
     Ok(path)
 }
@@ -127,9 +146,10 @@ fn month_has_permanent(dir: &Path, date: NaiveDate) -> Result<bool, String> {
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if plain_entry(&entry.path(), false).is_ok() && name.ends_with(".sqlite")
+        if name.ends_with(".sqlite")
             && name_date(&name, "monthly-").is_some_and(|saved|
-                saved.year() == date.year() && saved.month() == date.month()) {
+                saved.year() == date.year() && saved.month() == date.month())
+            && plain_entry(&entry.path(), false).is_ok() {
             return Ok(true);
         }
     }
@@ -140,11 +160,11 @@ fn day_has_automatic(dir: &Path, date: NaiveDate) -> Result<bool, String> {
     if !dir.exists() { return Ok(false); }
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
-        if plain_entry(&entry.path(), false).is_err() { continue; }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".sqlite") { continue; }
-        if name_date(&name, "auto-") == Some(date) ||
-            name_date(&name, "monthly-") == Some(date) { return Ok(true); }
+        if (name_date(&name, "auto-") == Some(date) ||
+            name_date(&name, "monthly-") == Some(date))
+            && plain_entry(&entry.path(), false).is_ok() { return Ok(true); }
     }
     Ok(false)
 }
@@ -161,9 +181,10 @@ pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let path = entry.path();
-        if plain_entry(&path, false).is_err() || path.extension().is_none_or(|v| v != "sqlite") { continue; }
+        if path.extension().is_none_or(|v| v != "sqlite") { continue; }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name_date(&name, "auto-").is_some_and(|saved| saved < oldest) {
+        if name_date(&name, "auto-").is_some_and(|saved| saved < oldest)
+            && plain_entry(&path, false).is_ok() {
             fs::remove_file(path).map_err(err)?;
         }
     }
@@ -476,7 +497,16 @@ mod operational_backup_tests {
         let temp=Temp::new();
         let conn=fixture(&temp.0);
         let day=|y,m,d|NaiveDate::from_ymd_opt(y,m,d).unwrap();
+        // Simulated interruption before a snapshot can be published.
+        let dir=backup_dir(&temp.0);
+        fs::create_dir_all(&dir).unwrap();
+        let incomplete=dir.join("monthly-20261001-interrupted.sqlite.pending");
+        fs::write(&incomplete,b"partial snapshot").unwrap();
+        assert!(list_backups(&temp.0).unwrap().is_empty());
         let monthly=automatic_backup_if_needed(&conn,&temp.0,day(2026,10,1)).unwrap().unwrap();
+        assert_eq!(fs::read(&incomplete).unwrap(),b"partial snapshot");
+        assert_eq!(list_backups(&temp.0).unwrap(),vec![monthly.clone()]);
+        assert!(!Path::new(&monthly).with_extension("sqlite.pending").exists());
         assert!(Path::new(&monthly).file_name().unwrap().to_string_lossy().starts_with("monthly-20261001-"));
         assert!(automatic_backup_if_needed(&conn,&temp.0,day(2026,10,1)).unwrap().is_none());
         let expired=automatic_backup_if_needed(&conn,&temp.0,day(2026,10,2)).unwrap().unwrap();
