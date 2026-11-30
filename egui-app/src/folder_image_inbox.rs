@@ -825,7 +825,7 @@ fn remove_verified_source(file:fs::File,_source:&Path)->Result<(),String>{
     use windows_sys::Win32::Storage::FileSystem::{SetFileInformationByHandle,FILE_DISPOSITION_INFO,FileDispositionInfo};
     // Mark the very handle whose bytes were verified for deletion. Do not
     // resolve its name again after the content check.
-    let info=FILE_DISPOSITION_INFO{DeleteFile:1 as _};
+    let info=FILE_DISPOSITION_INFO{DeleteFile:true};
     let result=unsafe{SetFileInformationByHandle(file.as_raw_handle() as _,FileDispositionInfo,
         (&info as *const FILE_DISPOSITION_INFO).cast(),std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32)};
     if result==0{return Err("보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.".into())}
