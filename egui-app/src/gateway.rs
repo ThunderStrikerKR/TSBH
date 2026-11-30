@@ -569,11 +569,7 @@ impl BandoGateway for LocalGateway {
         let mut conn=crate::business_state::open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
-        let version:i64=conn.query_row(
-            "SELECT version FROM core_schema WHERE key='business-core'",
-            [],|row|row.get(0),
-        ).map_err(|_|"운영 DB 스키마를 확인할 수 없습니다.".to_owned())?;
-        if !bando_data_access::supported_relational_version(version){return Err("지원하지 않는 운영 DB 버전입니다.".into());}
+        // The guarded connection has already verified the required v2 schema.
         let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{
         let current=before["revision"].as_u64().ok_or("운영 DB 리비전 오류")?;
         if let Some(token)=data["expectedScope"].as_str(){

@@ -5,7 +5,7 @@ use crate::{business_state,excel_service,native_workbooks};
 use crate::gateway::rules;
 use chrono::{FixedOffset,Utc};
 use eframe::egui::Context;
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::Connection;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{HashMap,HashSet},fs,io::{Read,Write},path::{Path,PathBuf},
@@ -20,10 +20,9 @@ fn valid_name(n:&str)->bool{!n.is_empty()&&!n.starts_with("~$")&&
     !n.strip_suffix("(취합).xlsx").is_some_and(|stem|stem.len()==8&&stem.bytes().all(|c|c.is_ascii_digit()))&&
     !n.contains('/')&&!n.contains('\\')&&!n.contains('\0')&&n.to_ascii_lowercase().ends_with(".xlsx")}
 pub(crate) fn open_db()->Result<(business_state::BusinessConnection,PathBuf),String>{
-    if !excel_service::writable(){return Err(bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED.into())}
-    let path=business_state::authorized_business_write_path()?;
+    let (conn,path)=business_state::open_bound_business_write_connection(
+        bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED)?;
     let base=path.parent().ok_or("업무 DB 경로 오류")?.to_path_buf();
-    let conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     Ok((conn,base))
 }

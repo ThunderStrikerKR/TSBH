@@ -13,7 +13,7 @@
   "verification": {
     "static": "Original contract and integrated source diff reviewed; integrated CI passed on 04c9a8e. Further actual distribution/store acceptance remains open.",
     "unit": "Integrated security and existing regression gates passed on 04c9a8e; isolated Release acceptance 1 passed, 0 failed.",
-    "ci": "04c9a8e: 12/12 PASS, including previous unused-code failures on both platforms and operating Release acceptance.",
+    "ci": "04c9a8e: 12/12 PASS (historical baseline); P01-P04 follow-up not yet verified.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
@@ -133,6 +133,18 @@
         "All twelve workflow runs completed successfully"
       ],
       "limits": "Not actual EXE GUI interaction, real end-to-end Excel/factory reply acceptance, exact distribution ZIP or store PC. No main merge. No performance equivalence claim from CI success alone."
+    },
+    "performance_194": {
+      "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
+      "status": "SOURCE_CHANGE_PENDING_CI",
+      "scope": {
+        "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
+        "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
+        "P03": "Factory reply uses one guarded authorization/open and returned canonical path; denial terminology preserved.",
+        "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
+      },
+      "verification": "New Windows ACL no-op and repair, preview audit lock, canonical path and invalid sidecar regressions required; actual latency/peak-memory comparison not yet obtained.",
+      "remaining": "PreviewStore complete schema initialization separation and empirical end-to-end performance measurements remain open; P05-P06 out of scope."
     }
   },
   "acceptance": {
