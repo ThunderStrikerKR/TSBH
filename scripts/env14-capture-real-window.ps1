@@ -48,6 +48,29 @@ public static class BandoEvidenceWin32 {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    // DEVMODEW display union: 16 bytes (position, orientation, fixed output).
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string DeviceName;
+        public ushort SpecVersion, DriverVersion, Size, DriverExtra;
+        public uint Fields;
+        public int PositionX, PositionY;
+        public uint DisplayOrientation, DisplayFixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string FormName;
+        public ushort LogPixels;
+        public uint BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+        public uint ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="EnumDisplaySettingsW")]
+    public static extern bool EnumDisplaySettings(string device,int mode,ref DEVMODE value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="ChangeDisplaySettingsExW")]
+    public static extern int ChangeDisplaySettingsEx(string device,ref DEVMODE mode,IntPtr hwnd,uint flags,IntPtr param);
+    public static DEVMODE NewMode() {
+        DEVMODE d = new DEVMODE();
+        d.Size = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+        return d;
+    }
 }
 '@
 # Set the capture thread to per-monitor-aware V2 before screen/window calls.
@@ -61,8 +84,54 @@ $handle = $process.MainWindowHandle
 if ($handle -eq [IntPtr]::Zero -or $process.MainWindowTitle -ne 'BANDO HUB') {
     throw 'Target is not the live BANDO HUB main window'
 }
-$desktop = [System.Windows.Forms.Screen]::FromHandle($handle).Bounds
+$screen = [System.Windows.Forms.Screen]::FromHandle($handle)
+$desktop = $screen.Bounds
+$initialDesktop = $desktop
 $records = @()
+$displayMode = [ordered]@{status='UNCHANGED'; attempts=@(); supported=@()}
+# Only change display modes on a disposable GitHub-hosted runner, never on
+# a developer/store machine or self-hosted runner. No registry persistence.
+$originalMode = [BandoEvidenceWin32]::NewMode()
+$changedDisplay = $false
+try {
+    if ($desktop.Width -lt 1920 -or $desktop.Height -lt 1080) {
+        if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            $displayMode.status = 'BLOCKED_NOT_HOSTED_RUNNER'
+        } elseif (![BandoEvidenceWin32]::EnumDisplaySettings($screen.DeviceName,-1,[ref]$originalMode)) {
+            $displayMode.status = 'BLOCKED_ENUM_CURRENT'
+        } else {
+            $candidates = @()
+            for ($i=0; ; $i++) {
+                $mode = [BandoEvidenceWin32]::NewMode()
+                if (![BandoEvidenceWin32]::EnumDisplaySettings($screen.DeviceName,$i,[ref]$mode)) { break }
+                $displayMode.supported += "$($mode.PelsWidth)x$($mode.PelsHeight)@$($mode.DisplayFrequency)"
+                if ($mode.PelsWidth -ge 1920 -and $mode.PelsHeight -ge 1080 -and
+                    $mode.BitsPerPel -eq $originalMode.BitsPerPel) {
+                    $candidates += $mode
+                }
+            }
+            $displayMode.supported = @($displayMode.supported | Sort-Object -Unique)
+            $displayMode.status = 'BLOCKED_NO_SUPPORTED_MODE'
+            foreach ($mode in @($candidates | Sort-Object @{Expression={[long]$_.PelsWidth * $_.PelsHeight}}, @{Expression={[Math]::Abs([long]$_.DisplayFrequency - [long]$originalMode.DisplayFrequency)}})) {
+                $candidate = $mode
+                $test = [BandoEvidenceWin32]::ChangeDisplaySettingsEx($screen.DeviceName,[ref]$candidate,[IntPtr]::Zero,2,[IntPtr]::Zero)
+                $attempt = [ordered]@{width=$candidate.PelsWidth;height=$candidate.PelsHeight;testCode=$test}
+                $displayMode.attempts += $attempt
+                if ($test -ne 0) { continue }
+                $apply = [BandoEvidenceWin32]::ChangeDisplaySettingsEx($screen.DeviceName,[ref]$candidate,[IntPtr]::Zero,0,[IntPtr]::Zero)
+                $attempt.applyCode = $apply
+                if ($apply -ne 0) { continue }
+                $changedDisplay = $true
+                Start-Sleep -Milliseconds 1000
+                $desktop = [System.Windows.Forms.Screen]::FromHandle($handle).Bounds
+                $displayMode.status = 'BLOCKED_ACTUAL_SIZE'
+                if ($desktop.Width -ge 1920 -and $desktop.Height -ge 1080) {
+                    $displayMode.status = 'CHANGED_AND_MEASURED'
+                    break
+                }
+            }
+        }
+    }
 function Get-ClientBounds {
     $rect = New-Object BandoEvidenceWin32+RECT
     $point = New-Object BandoEvidenceWin32+POINT
@@ -129,18 +198,26 @@ foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label=
         catch { $records += [ordered]@{ label=$case.label;status='BLOCKED_CAPTURE';reason=$_.Exception.Message } }
     }
 }
+} finally {
+    if ($changedDisplay) {
+        $restore = [BandoEvidenceWin32]::ChangeDisplaySettingsEx($screen.DeviceName,[ref]$originalMode,[IntPtr]::Zero,0,[IntPtr]::Zero)
+        $displayMode.restoreCode = $restore
+        if ($restore -ne 0) { $displayMode.status = 'BLOCKED_RESTORE_FAILED' }
+    }
+}
 $process.Refresh()
 if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
 $manifest = [ordered]@{
-    status='CAPTURE_ONLY_NOT_VISUAL_PASS'; sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
+    initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
     capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records;
     remaining=@('review actual PNG pixels','locate actual buttons and modal controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
 $manifest | ConvertTo-Json -Depth 8 | Write-Host
-if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -ne 2) {
+if ($manifest.status -ne 'CAPTURE_ONLY_NOT_VISUAL_PASS') {
     throw 'Both requested actual desktop captures are required; see evidence manifest'
 }
