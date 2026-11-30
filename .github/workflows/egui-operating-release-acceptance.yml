@@ -42,6 +42,12 @@ on:
       - 'src-tauri/resources/state-seed.json'
       - 'src-tauri/tauri.conf.json'
   workflow_dispatch:
+    inputs:
+      capture_actual_ui:
+        description: 'Capture real EXE desktop at both required sizes (interactive desktop required)'
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 concurrency:
@@ -129,3 +135,24 @@ jobs:
           foreach ($marker in $required) {
             if (!$log.Contains($marker)) { throw "Excel Release acceptance evidence missing: $marker" }
           }
+      - name: Capture real EXE desktop evidence (manual, not visual PASS)
+        id: capture
+        if: github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui
+        shell: pwsh
+        run: |
+          $env:BANDO_ENV14_UI_EVIDENCE_DIR = Join-Path $env:RUNNER_TEMP 'env14-actual-ui'
+          $result = & cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons -- --exact --ignored --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $result | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0) { exit $code }
+          $log = $result | Out-String
+          if (!$log.Contains('ENV14-UI: actual EXE desktop captures saved; visual review pending') -or !$log.Contains('1 passed; 0 failed')) {
+            throw 'Actual EXE desktop capture evidence missing'
+          }
+      - name: Upload actual EXE evidence including any blocker manifest
+        if: always() && steps.capture.outcome != 'skipped' && github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: env14-actual-ui-evidence
+          path: ${{ runner.temp }}/env14-actual-ui
+          if-no-files-found: warn
