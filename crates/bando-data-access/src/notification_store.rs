@@ -1,5 +1,5 @@
-//! Factory reply notification inbox. Read state is independent of business revisions.
-//! The existing hub_notifications table is reused; only factory reply events enter this path.
+//! Factory reply notification inbox and durable image archive journal.
+//! Both use hub_notifications; read state is independent of business revisions.
 use rusqlite::{params,Connection};
 use serde_json::{json,Value};
 fn err(e:impl std::fmt::Display)->String{e.to_string()}
@@ -44,6 +44,33 @@ pub fn record_file_error(conn:&Connection,id:&str,filename:&str,at:&str,detail:&
     insert(conn,&json!({"id":format!("{id}:error"),"at":at,"source":"공장 회신",
         "tone":"error","title":"공장 회신 파일 처리 실패","detail":format!("{filename}\n{detail}"),"filename":filename}))
 }
+// A pending archive is a durable retry record, not a second order write.
+// Keep its identity and original receipt information across restarts.
+pub fn begin_image_archive(conn:&Connection,job:&Value)->Result<(),String>{
+    if text(job,"source")!="발주 이미지"||text(job,"id").is_empty(){
+        return Err("발주 이미지 보관 기록 형식 오류".into());
+    }
+    insert(conn,job)?;
+    // INSERT OR IGNORE must not silently accept another notification's ID.
+    let saved=find_image_archive_job(conn,text(job,"id"))?
+        .ok_or("발주 이미지 보관 기록 ID가 다른 알림과 충돌합니다.")?;
+    for field in ["orderId","imageKey","phase"]{
+        if saved[field]!=job[field]{
+            return Err("기존 발주 이미지 작업 식별자가 일치하지 않습니다.".into())
+        }
+    }
+    Ok(())
+}
+pub fn find_image_archive_job(conn:&Connection,id:&str)->Result<Option<Value>,String>{
+    use rusqlite::OptionalExtension;
+    let exists:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",
+        [],|row|row.get(0)).map_err(err)?;
+    if !exists{return Ok(None)}
+    let raw:Option<String>=conn.query_row("SELECT payload FROM hub_notifications WHERE id=?1
+        AND json_extract(payload,'$.source')='발주 이미지'",[id],|r|r.get(0)).optional().map_err(err)?;
+    raw.map(|value|serde_json::from_str(&value).map_err(err)).transpose()
+}
 // File movement is an external side effect, not an order revision.
 // Carry current journal rows forward after the selected snapshot is copied.
 pub(crate) fn preserve_image_archive_jobs(restored:&mut Connection,previous:&Connection)->Result<(),String>{
@@ -72,6 +99,38 @@ pub(crate) fn preserve_image_archive_jobs(restored:&mut Connection,previous:&Con
         }
     }
     tx.commit().map_err(err)
+}
+pub fn unfinished_image_processing(conn:&Connection)->Result<Vec<Value>,String>{
+    let exists:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",
+        [],|row|row.get(0)).map_err(err)?;
+    if !exists{return Ok(Vec::new())}
+    let mut stmt=conn.prepare("SELECT p.payload FROM hub_notifications p
+        WHERE json_extract(p.payload,'$.source')='발주 이미지'
+          AND json_extract(p.payload,'$.phase')='processing'
+          AND NOT EXISTS(SELECT 1 FROM hub_notifications x
+            WHERE x.id IN ('image-return:'||json_extract(p.payload,'$.orderId'),
+                           'image-archive:'||json_extract(p.payload,'$.orderId')))").map_err(err)?;
+    let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+    let mut jobs=Vec::new();
+    for raw in rows{jobs.push(serde_json::from_str(&raw.map_err(err)?).map_err(err)?);}
+    Ok(jobs)
+}
+pub fn image_archive_job(conn:&Connection,id:&str)->Result<Value,String>{
+    find_image_archive_job(conn,id)?.ok_or("발주 이미지 보관 기록을 찾지 못했습니다.".into())
+}
+pub fn update_image_archive(conn:&Connection,job:&Value)->Result<(),String>{
+    if text(job,"source")!="발주 이미지"||text(job,"id").is_empty(){
+        return Err("발주 이미지 보관 기록 형식 오류".into())
+    }
+    let changed=conn.execute("UPDATE hub_notifications SET payload=?2,read=?3
+        WHERE id=?1 AND json_extract(payload,'$.source')='발주 이미지'
+        AND json_extract(payload,'$.orderId') IS json_extract(?2,'$.orderId')
+        AND json_extract(payload,'$.imageKey') IS json_extract(?2,'$.imageKey')
+        AND json_extract(payload,'$.phase') IS json_extract(?2,'$.phase')",
+        params![text(job,"id"),job.to_string(),i64::from(job["dismissed"]==true)]).map_err(err)?;
+    if changed!=1{return Err("발주 이미지 보관 기록을 찾지 못했습니다.".into())}
+    Ok(())
 }
 pub fn load(conn:&Connection)->Result<Vec<Value>,String>{
     let exists:bool=conn.query_row(
@@ -104,6 +163,53 @@ pub fn dismiss(conn:&Connection,id:Option<&str>)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn image_journal_persists_retries_and_preserves_factory_notifications(){
+        let conn=Connection::open_in_memory().unwrap();
+        record_file_error(&conn,"sample","reply.xlsx","2026-11-28","합성 오류").unwrap();
+        let factory=load(&conn).unwrap();
+        let mut job=json!({"id":"image-processing:one","at":"2026-11-30","source":"발주 이미지",
+            "orderId":"one","imageKey":"synthetic-key","phase":"processing",
+            "archivePending":false,"dismissed":true,"awaitingReceipt":true});
+        begin_image_archive(&conn,&job).unwrap();
+        begin_image_archive(&conn,&job).unwrap();
+        assert_eq!(unfinished_image_processing(&conn).unwrap(),vec![job.clone()]);
+        let mut bad=job.clone();bad["imageKey"]=json!("other");
+        assert!(begin_image_archive(&conn,&bad).is_err());
+        assert!(update_image_archive(&conn,&bad).is_err());
+        assert_eq!(image_archive_job(&conn,"image-processing:one").unwrap(),job);
+        let mut collision=job.clone();collision["id"]=json!("sample:error");
+        assert!(begin_image_archive(&conn,&collision).is_err());
+        assert!(update_image_archive(&conn,&collision).is_err());
+        job["awaitingReceipt"]=json!(false);
+        job["archivePending"]=json!(true);
+        job["dismissed"]=json!(false);
+        update_image_archive(&conn,&job).unwrap();
+        // Factory-only UI is intentionally unchanged until image retry UI is integrated.
+        assert_eq!(load(&conn).unwrap(),factory);
+        dismiss(&conn,None).unwrap();
+        assert_eq!(image_archive_job(&conn,"image-processing:one").unwrap(),job);
+        let return_job=json!({"id":"image-return:one","at":"2026-11-30","source":"발주 이미지",
+            "orderId":"one","imageKey":"synthetic-key","phase":"return","archivePending":true});
+        begin_image_archive(&conn,&return_job).unwrap();
+        assert!(unfinished_image_processing(&conn).unwrap().is_empty());
+        // Reuse the existing restore merge, never roll back current image side effects.
+        let mut restored=Connection::open_in_memory().unwrap();
+        preserve_image_archive_jobs(&mut restored,&conn).unwrap();
+        assert_eq!(image_archive_job(&restored,"image-processing:one").unwrap(),job);
+        assert_eq!(image_archive_job(&restored,"image-return:one").unwrap(),return_job);
+        assert!(load(&restored).unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_journal_reads_do_not_initialize_storage(){
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA query_only=ON;").unwrap();
+        assert!(find_image_archive_job(&conn,"missing").unwrap().is_none());
+        assert!(unfinished_image_processing(&conn).unwrap().is_empty());
+        assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_master WHERE name='hub_notifications'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+
     // Frozen ac0795a implementation, only compiled in the test binary.
     fn merge_before(restored:&mut Connection,previous:&Connection)->Result<(),String>{
         let exists:bool=previous.query_row(

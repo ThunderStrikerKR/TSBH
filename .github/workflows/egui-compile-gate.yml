@@ -138,6 +138,17 @@ jobs:
           $code = $LASTEXITCODE
           $output | Write-Output
           if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "OCR cancellation regression not passed" }
+      - name: Verify image journal and existing notification contracts
+        shell: pwsh
+        run: |
+          $filter = 'notification_store::tests::'
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in @('image_journal_persists_retries_and_preserves_factory_notifications','image_journal_reads_do_not_initialize_storage')) {
+            if (-not ($listed | Where-Object { $_ -eq "notification_store::tests::$($name): test" })) { throw "Missing image journal regression: $name" }
+          }
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory popup geometry and editor placement contracts
         shell: pwsh
         run: |
