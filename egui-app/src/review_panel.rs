@@ -470,12 +470,12 @@ fn recommendation_issue(issue:&Value)->bool{
     !text(issue,"recipientId").is_empty() && !text(issue,"itemId").is_empty()
 }
 // Called only on the existing source-bound background review refresh.
-// A full operational read supplies order history; isolated preview has no
-// operating sales ledger. A failed operational read is not a seed fallback.
+// The recommendation-only operational projection supplies order evidence.
+// Isolated preview has no operating ledger; a failed read is not a seed fallback.
 fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:&mut [Value],prepared:Option<&Value>,recognition_context:Option<&Value>){
     if !issues.iter().any(recommendation_issue){return;}
     let state=if gateway.isolated_client_identity_link(){gateway.load_catalog()}
-        else{gateway.load_business_state()};
+        else{gateway.load_recommendation_state(text(order,"clientId"))};
     let state=match state{
         Ok(state)=>state,
         Err(_)=>{

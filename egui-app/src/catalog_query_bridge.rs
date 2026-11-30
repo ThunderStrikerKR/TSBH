@@ -78,6 +78,87 @@ pub fn management_products(payload:&Value)->Result<Value,String>{
 mod tests {
     use super::*;
     #[test]
+    fn sqlite_recommendation_projection_preserves_full_snapshot_results(){
+        use rusqlite::{Connection,params};
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES ('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_product_prices(product_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_recipients(id TEXT PRIMARY KEY,order_id TEXT,position INTEGER,payload TEXT);
+            CREATE TABLE core_items(id TEXT PRIMARY KEY,recipient_id TEXT,position INTEGER,payload TEXT);").unwrap();
+        for (position,id,name) in [(0,"a","GT150H / 기타 스탠드 A"),(1,"b","GT150H / 기타 스탠드 B")]{
+            conn.execute("INSERT INTO core_products VALUES (?1,?2,?3)",
+                params![id,position,json!({"id":id,"name":name,"saleStatus":"판매중"}).to_string()]).unwrap();
+            conn.execute("INSERT INTO core_product_prices VALUES (?1,?2)",
+                params![id,json!({"id":format!("v-{id}"),"color":"Black"}).to_string()]).unwrap();
+        }
+        let mut root=json!({"revision":7,"settings":{},"workflow":{"shipments":[],"groups":[{"id":"deleted","deletedAt":"2026-01-01"}]}});
+        for (position,id,client,product,step,group,status,confirmed) in [
+            (0,"a1","c","a",1,"live","",true),
+            (1,"b1","c","b",1,"live","",true),
+            (2,"b2","c","b",0,"live","",true),
+            (3,"a2","c","a",1,"deleted","",true),
+            (4,"a3","c","a",1,"live","CANCELLED",true),
+            (5,"a4","c","a",1,"live","",false),
+            (6,"a5","other","a",1,"live","",true),
+        ]{
+            let snapshot=json!({"recipients":[{"items":[{"productId":product,
+                "variantId":format!("v-{product}"),"selectionEvidence":{
+                    "productId":product,"variantId":format!("v-{product}"),
+                    "expression":"특수 주문 2EA"}}]}]});
+            let order=json!({"id":id,"clientId":client,"status":status,
+                "confirmedAt":if confirmed{"2026-01-01"}else{""},
+                "raw":"large unrelated order payload","confirmationSnapshot":snapshot});
+            conn.execute("INSERT INTO core_orders VALUES (?1,?2,?3)",params![id,position,order.to_string()]).unwrap();
+            for recipient_no in 0..2{
+                let rid=format!("{id}-r{recipient_no}");
+                let recipient=json!({"id":rid,"address":"unrelated address","phone":"unrelated contact"});
+                conn.execute("INSERT INTO core_recipients VALUES (?1,?2,?3,?4)",
+                    params![rid,id,recipient_no,recipient.to_string()]).unwrap();
+                for item_no in 0..2{
+                    let iid=format!("{rid}-i{item_no}");
+                    conn.execute("INSERT INTO core_items VALUES (?1,?2,?3,?4)",
+                        params![iid,rid,item_no,json!({"id":iid,"productId":product,"quantity":1000}).to_string()]).unwrap();
+                }
+                root["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+                    "orderId":id,"recipientId":rid,"groupId":group,"step":step,"transferred":id=="b2"}));
+            }
+        }
+        conn.execute("INSERT INTO app_state VALUES (1,?1)",[root.to_string()]).unwrap();
+        conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED;").unwrap();
+        let full=bando_data_access::read_v2_snapshot(&conn).unwrap();
+        for client in ["c","other",""]{
+            let compact=bando_data_access::read_v2_recommendation_snapshot(&conn,client).unwrap();
+            assert_eq!(compact["workflow"],full["workflow"]);
+            assert_eq!(compact["products"],full["products"]);
+            assert_eq!(compact["orders"].as_array().unwrap().len(),7);
+            for order in compact["orders"].as_array().unwrap(){
+                assert!(order.get("raw").is_none());
+                assert_eq!(order["confirmationSnapshot"].is_null(),client.is_empty()||order["clientId"]!=client);
+                for recipient in order["recipients"].as_array().unwrap(){
+                    assert!(recipient.get("address").is_none()&&recipient.get("phone").is_none());
+                    assert_eq!(recipient["items"].as_array().unwrap().len(),1);
+                    assert!(recipient["items"][0].get("quantity").is_none());
+                }
+            }
+            let run=|state:&Value|review_product_recommendations(&json!({
+                "state":state,"clientId":client,"requests":[
+                    {"kind":"MODEL","text":"GT150H 기타 스탠드 1EA"},
+                    {"kind":"MODEL","text":"특수 주문 3개"},
+                    {"kind":"MODEL","text":"GT150H 기타 스탠드 1EA","refreshRecognition":true}
+                ]})).unwrap();
+            let expected=run(&full);
+            assert!(!expected[0].as_array().unwrap().is_empty());
+            assert_eq!(run(&compact),expected);
+        }
+        conn.execute_batch("COMMIT").unwrap();
+    }
+
+    #[test]
     fn native_catalog_search_respects_alias_and_demo() {
         let state=json!({
             "products":[

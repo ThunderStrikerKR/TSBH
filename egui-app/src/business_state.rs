@@ -411,9 +411,14 @@ pub fn load_export_metadata()->Result<Value,String>{
     load_projection(ReadScope::Exports)
 }
 
-enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
+/// Recommendation-only history projection; never use it for order editing.
+pub fn load_recommendation_state(client:&str)->Result<Value,String>{
+    load_projection(ReadScope::Recommendation(client))
+}
 
-fn load_projection(scope:ReadScope) -> Result<Value,String> {
+enum ReadScope<'a>{Full,Catalog,ReceptionCatalog,Recommendation(&'a str),Settings,Exports}
+
+fn load_projection(scope:ReadScope<'_>) -> Result<Value,String> {
     let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB")
         .filter(|p|!p.is_empty())
         .map(PathBuf::from)
@@ -442,6 +447,7 @@ fn load_projection(scope:ReadScope) -> Result<Value,String> {
     let state=match scope{
         ReadScope::Full=>bando_data_access::read_v2_snapshot(&conn)?,
         ReadScope::Catalog=>bando_data_access::read_v2_catalog_snapshot(&conn)?,
+        ReadScope::Recommendation(client)=>bando_data_access::read_v2_recommendation_snapshot(&conn,client)?,
         ReadScope::ReceptionCatalog=>{
             let mut catalog=bando_data_access::read_v2_catalog_snapshot(&conn)?;
             // Only compact match metadata, not recipients/items or raw orders.

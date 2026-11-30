@@ -213,6 +213,11 @@ pub trait BandoGateway: Send + Sync {
     fn load_business_state(&self) -> Result<Value, String> {
         Err("서버에는 주문 수정 미리보기 계약이 아직 없습니다.".into())
     }
+    /// Read the recommendation evidence only. Other adapters retain their
+    /// existing full-snapshot behavior; the local SQLite host projects it.
+    fn load_recommendation_state(&self,_client:&str)->Result<Value,String>{
+        self.load_business_state()
+    }
     /// Explicit client ID selection may be persisted in the isolated egui
     /// receipt when no business DB is configured; it is NOT native pricing,
     /// freight, order commit or an alternative to the Tauri writer.
@@ -428,6 +433,9 @@ impl BandoGateway for LocalGateway {
     }
     fn load_business_state(&self) -> Result<Value, String> {
         crate::business_state::load()
+    }
+    fn load_recommendation_state(&self,client:&str)->Result<Value,String>{
+        crate::business_state::load_recommendation_state(client)
     }
     fn isolated_client_identity_link(&self)->bool {
         std::env::var_os("BANDO_EGUI_BUSINESS_DB")

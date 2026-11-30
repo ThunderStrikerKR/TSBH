@@ -247,6 +247,36 @@ pub fn read_v2_catalog_snapshot(conn: &Connection) -> Result<Value, String> {
     Ok(state)
 }
 
+/// Read only the order evidence used by recommendation ranking. SQL removes
+/// unrelated payload fields and duplicate product IDs within a recipient.
+/// The existing Rust reducers still own admission, per-order deduplication,
+/// recency and confirmed expression matching. Keep the catalog, workflow
+/// and evidence in the caller's single read transaction.
+pub fn read_v2_recommendation_snapshot(conn:&Connection,client:&str)->Result<Value,String>{
+    let mut state=read_v2_catalog_snapshot(conn)?;
+    let orders=read_entities_with(conn,"SELECT json_object(
+        'id',json_extract(payload,'$.id'),
+        'clientId',json_extract(payload,'$.clientId'),
+        'confirmedAt',json_extract(payload,'$.confirmedAt'),
+        'deletedAt',json_extract(payload,'$.deletedAt'),
+        'status',json_extract(payload,'$.status'),
+        'confirmationSnapshot',json(CASE
+            WHEN ?1<>'' AND json_type(payload,'$.clientId')='text'
+                AND json_extract(payload,'$.clientId')=?1
+            THEN coalesce(payload -> '$.confirmationSnapshot','null')
+            ELSE 'null' END))
+        FROM core_orders ORDER BY position,id",[client])?;
+    let recipients=read_entities(conn,"SELECT json_object('id',json_extract(payload,'$.id'))
+        FROM core_recipients ORDER BY position,id")?;
+    let items=read_children(conn,"SELECT DISTINCT recipient_id,
+        json_object('productId',json_extract(payload,'$.productId'))
+        FROM core_items ORDER BY recipient_id,2")?;
+    let orders=attach_order_children(conn,orders,recipients,items,
+        "SELECT order_id,id FROM core_recipients ORDER BY order_id,position,id",[])?;
+    state["orders"]=Value::Array(orders);
+    Ok(state)
+}
+
 /// Metadata-only read: settings and export records are owned by the
 /// physical envelope, not the relational order or workflow ledger tables.
 /// The caller must hold the same consistent read transaction as full reads.
