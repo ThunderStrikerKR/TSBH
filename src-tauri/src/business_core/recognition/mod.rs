@@ -3036,18 +3036,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "미분류 원문; 확인 필요");
         }
     }
-    let names=recipient_name_candidates(&events);
-    // Unresolved name types remain alternatives; their presence is not
-    // permission to replace a supported address or invent a recipient.
+    // All unresolved name types enter the same source graph regardless
+    // of the presence of another established name. Their type remains
+    // unresolved; a positional hypothesis must not confirm the name.
     let mut provisional=HashSet::<usize>::new();
-    if !names.is_empty(){
-        for candidate in competing_names{
-            let before=events.len();
-            let index=add_evidence(&mut events,candidate);
-            if index==before{provisional.insert(index);}
-        }
-    }else{
-        for candidate in competing_names{add_evidence(&mut deferred,candidate);}
+    for candidate in competing_names{
+        let before=events.len();
+        let index=add_evidence(&mut events,candidate);
+        if index==before{provisional.insert(index);}
     }
     // Reuse one narrowed structural view for candidate discovery and
     // delivery/product/quantity ownership. Provisional names are not
@@ -3159,7 +3155,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // relationship alternatives. No field is re-ranked after a name is
     // removed. Use independent source links, not a raw count of fields.
     let candidate_anchors=anchors.clone();
-    let explicit=anchors.iter().map(|&a|events[a].kind=="name"&&
+    let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&&events[a].kind=="name"&&
         events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
     let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
     let common_order=product_hits.iter().any(|hit|hit.common);
@@ -3235,31 +3231,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
                 "confirmationBlocked":true,"reason":"indistinguishable_record_compositions"}));
         }
     }
-    // Notes inherit verified delivery relationships, not a bare name.
-    // An unresolved or conflicting address/contact cannot establish an
-    // owner for a note. Preserve unresolved notes for manual assignment.
-    if shared_features.is_some(){
-        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
-            let paragraph_links=delivery_index.paragraph_core.get(&e.paragraph).into_iter().flatten()
-                .filter_map(|&j|{
-                    let field=&events[j];
-                    if !matches!(field.kind,"address"|"phone"|"mobile"){return None;}
-                    let owner=owners[j]?;
-                    (field.kind!="address"||!conflict[owner]).then_some(owner)
-                }).collect::<HashSet<_>>();
-            let local=unique_candidate(anchors.iter().enumerate().filter_map(|(idx,&a)|
-                (events[a].paragraph==e.paragraph).then_some(idx)));
-            // A single candidate alone is not a delivery relationship.
-            // Use the already established delivery/item edges before
-            // accepting a document-level note; preserve unsupported text.
-            owners[i]=if anchors.len()<2{
-                linked.first().filter(|edges|!edges.is_empty()).map(|_|0)
-            }else if paragraph_links.len()==1{
-                paragraph_links.into_iter().next().filter(|&owner|local.is_none_or(|name|name==owner))
-            }else{None};
-        }
-    }
-    drop(delivery_index);
+    // Notes consume the same established source relations as the
+    // composition decision, but never establish a delivery themselves.
+    // Evaluate after composition confirmation, before projecting IDs.
+
     // An independently explicit name is preserved for review when
     // discovery is incomplete. It does not by itself prove an order.
     let explicit_partial=shared_features.is_none()&&explicit.iter().any(|&v|v);
@@ -3275,18 +3250,57 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let composition_supported=linked.iter().enumerate().map(|(i,edges)|
         edges.iter().any(|&e|graph_size==1||candidate_anchors.get(i).copied()!=Some(e)))
         .collect::<Vec<_>>();
-    let has_order_relation=composition_supported.iter().enumerate().any(|(i,&supported)|
-        type_confirmed.get(i).copied().unwrap_or(true)&&supported)||!shared_destinations.is_empty();
+    // Existence of a shipment and the type of its representative are
+    // separate conclusions. An unresolved name may locate a delivery
+    // composition, but only independent established edges can confirm
+    // that composition, and the name itself remains unassigned.
+    let supported_composition=composition_supported.iter().enumerate().map(|(i,&supported)|
+        supported&&(type_confirmed.get(i).copied().unwrap_or(true)||
+            independent[i].iter().any(|&e|candidate_anchors.get(i).copied()!=Some(e))))
+        .collect::<Vec<_>>();
+    let has_order_relation=supported_composition.iter().any(|&supported|supported)||
+        shared_destinations.iter().any(|&i|type_confirmed.get(i).copied().unwrap_or(true));
     let manual_document=!has_order_relation&&!explicit_partial;
     let mut next_recipient=0;
     let candidate_to_recipient=(0..graph_size).map(|i|{
-        let present=composition_supported[i]||
-            shared_destinations.contains(&i)||explicit.get(i).copied().unwrap_or(false);
-        if manual_document||!present||!type_confirmed.get(i).copied().unwrap_or(true){return None;}
+        let present=supported_composition[i]||
+            shared_destinations.contains(&i)&&type_confirmed.get(i).copied().unwrap_or(true)||
+            explicit.get(i).copied().unwrap_or(false);
+        if manual_document||!present{return None;}
         let result=next_recipient;
         next_recipient+=1;
         Some(result)
     }).collect::<Vec<_>>();
+    // Every note compares the same source-backed compositions. Prefer
+    // a unique paragraph/repeat relation; if none is observed, only a
+    // unique supported document composition may inherit a general note.
+    // A conflicting local anchor is not permission to use that fallback.
+    if shared_features.is_some(){
+        for (i,e) in events.iter().enumerate().filter(|(_,e)|e.kind=="note"){
+            let eligible=|owner:usize|candidate_to_recipient[owner].is_some()&&
+                supported_composition[owner];
+            let local=linked.iter().enumerate().filter_map(|(owner,edges)|
+                (eligible(owner)&&edges.iter().any(|&j|events[j].paragraph==e.paragraph||
+                    delivery_cycle_identity(&delivery_index.cycles,&events,i,j,shared_features.as_ref()).is_some()))
+                    .then_some(owner)).collect::<Vec<_>>();
+            let local_anchors=anchors.iter().enumerate().filter_map(|(owner,&a)|
+                (events[a].paragraph==e.paragraph).then_some(owner)).collect::<Vec<_>>();
+            let owner=match local.as_slice(){
+                [owner] if local_anchors.is_empty()||local_anchors.contains(owner)=>Some(*owner),
+                [] if local_anchors.is_empty()=>unique_candidate((0..graph_size).filter(|&o|eligible(o))),
+                _=>None,
+            };
+            // An isolated local name without a source-backed delivery
+            // relation does not acquire a note by being the only anchor.
+            owners[i]=owner;
+            if let Some(log)=trace.as_mut(){
+                log.push(json!({"kind":"noteOwner","startByte":e.start,"endByte":e.end,
+                    "localRelationships":local,"localAnchors":local_anchors,
+                    "selected":owner,"reason":"confirmed_composition_relationship"}));
+            }
+        }
+    }
+    drop(delivery_index);
     // Report final composition restrictions on the earlier local
     // comparisons as well. A recommendation is not a confirmed owner.
     if let Some(log)=trace.as_mut(){
@@ -3351,7 +3365,11 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         candidate_to_recipient[i].map(|_|a)).collect();
     let project=|owner:Option<usize>|owner.and_then(|i|
         candidate_to_recipient.get(i).copied().flatten());
-    for owner in &mut owners{*owner=project(*owner);}
+    for (i,owner) in owners.iter_mut().enumerate(){
+        // A selected delivery composition does not confirm its
+        // unresolved lexical name alternative.
+        *owner=if provisional.contains(&i){None}else{project(*owner)};
+    }
     for owner in &mut product_owners{*owner=project(*owner);}
     for owner in &mut detached_owners{*owner=project(*owner);}
     let conflict=conflict.into_iter().enumerate().filter_map(|(i,value)|
@@ -3359,7 +3377,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let mut recipients=anchors.iter().enumerate().map(|(i,&a)|{
         let e=&events[a];
         blank_recipient(&format!("recognition:recipient:{i}"),
-            if e.kind=="name"{&e.value}else{""},Some(e),&geometry)
+            if e.kind=="name"&&!provisional.contains(&a){&e.value}else{""},
+            (!provisional.contains(&a)).then_some(e),&geometry)
     }).collect::<Vec<_>>();
     // An unresolved record partition with no established composition
     // retains the existing empty editing row. It is not an accepted
