@@ -6,6 +6,16 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
+# APPDATA/LOCALAPPDATA are intentionally isolated by the Rust fixture.
+# Use framework cryptography directly; do not depend on PowerShell module discovery.
+function Get-EvidenceSha256([string]$Path) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return [System.BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
+}
 if (!(Test-Path -LiteralPath $OutputDirectory -PathType Container)) {
     New-Item -ItemType Directory -Path $OutputDirectory -ErrorAction Stop | Out-Null
 }
@@ -109,7 +119,7 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
     }
     return [ordered]@{ label=$label; status='CAPTURED_NOT_REVIEWED'; width=$bounds.Width; height=$bounds.Height;
         x=$bounds.X; y=$bounds.Y; dpi=[BandoEvidenceWin32]::GetDpiForWindow($handle);
-        png=(Split-Path -Leaf $path); sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        png=(Split-Path -Leaf $path); sha256=(Get-EvidenceSha256 $path) }
 }
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
@@ -124,7 +134,7 @@ if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
 $manifest = [ordered]@{
     status='CAPTURE_ONLY_NOT_VISUAL_PASS'; sourceSha=$env:GITHUB_SHA;
-    exeSha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash;
+    exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records;
     remaining=@('review actual PNG pixels','locate actual buttons and modal controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
