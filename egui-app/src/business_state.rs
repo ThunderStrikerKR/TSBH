@@ -19,6 +19,9 @@ mod developer_ui_samples;
 /// egui directory. This function is pure, so path precedence can be tested
 /// without touching the actual employee files.
 fn tauri_database_path(roaming:&std::path::Path)->Result<PathBuf,String>{
+    if !roaming.is_absolute(){
+        return Err("APPDATA 저장 경로가 올바르지 않습니다. 기존 업무 데이터 위치를 확인해 주세요.".into());
+    }
     let config:Value=serde_json::from_str(include_str!("../../src-tauri/tauri.conf.json"))
         .map_err(|_|"Tauri 프로그램 식별자 설정을 읽지 못했습니다.".to_owned())?;
     if config.pointer("/app/appDirectoriesOverride").is_some_and(|v|!v.is_null()){
@@ -256,6 +259,16 @@ pub(crate) fn production_write_warning()->Option<String>{
 #[cfg(test)]
 mod production_launch_defaults_tests{
     use super::{apply_production_write_defaults,clear_local_binding,same_existing_path,validate_existing_operating_db,PRODUCTION_WRITE_FLAGS};
+    #[test]
+    fn standard_operating_db_rejects_relative_appdata(){
+        assert!(super::tauri_database_path(std::path::Path::new("relative-appdata")).is_err());
+        let absolute=std::env::temp_dir();
+        assert!(absolute.is_absolute());
+        let path=super::tauri_database_path(&absolute).unwrap();
+        assert!(path.is_absolute());
+        assert!(path.starts_with(&absolute));
+        assert_eq!(path.file_name().and_then(|s|s.to_str()),Some("bando-hub-v001.sqlite"));
+    }
     use rusqlite::{Connection,ErrorCode};
     #[test]
     fn remote_mode_detaches_only_local_paths_and_write_flags(){
