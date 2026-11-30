@@ -274,31 +274,54 @@ impl PreviewStore {
     }
 
     pub fn initialize() -> Result<Self, String> {
-        let directory=Self::directory()?;
-        fs::create_dir_all(&directory)
+        Self::initialize_in(Self::directory()?)
+    }
+
+    fn initialize_in(directory:PathBuf) -> Result<Self,String>{
+        // Preserve the existing user-data location, including a new HOME/.config.
+        // Restrict only the dedicated preview directory, never its parent.
+        fs::create_dir_all(directory.parent().ok_or("egui 전용 DB 상위 폴더 누락")?)
             .map_err(|e| format!("egui 전용 DB 폴더를 만들지 못했습니다: {e}"))?;
-        let path = directory.join("egui-preview.sqlite3");
-        let store = Self { path };
-        let existed = store.path.exists();
-        let conn = store.open_connection()?;
-        if existed {
-            let signature: Option<String> = conn.query_row(
+        let directory=crate::private_storage::private_directory(&directory)?;
+        let store=Self{path:directory.join("egui-preview.sqlite3")};
+        let existed=match fs::symlink_metadata(&store.path){
+            Ok(_)=>true,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+            Err(_)=>return Err("기존 egui DB 경로를 확인하지 못했습니다.".into()),
+        };
+        if existed{
+            // Reject links/invalid sidecars, then identify the existing preview
+            // without opening it for writes or changing its permissions.
+            crate::private_storage::validate_sqlite_files(&store.path)?;
+            let read=Connection::open_with_flags(&store.path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_|"기존 egui DB를 읽기 전용으로 확인하지 못했습니다.")?;
+            read.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+            let signature:Option<String>=read.query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='preview_meta'",
-                [],
-                |r| r.get(0),
-            ).optional().map_err(|e| e.to_string())?;
-            if signature.is_none() {
+                [],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if signature.is_none(){
                 return Err("기존 egui DB 파일의 구조가 다릅니다. 자동 덮어쓰기를 중단했습니다.".into());
             }
-            let stored: Option<String> = conn.query_row(
+            let stored:Option<String>=read.query_row(
                 "SELECT value FROM preview_meta WHERE key='signature'",
-                [],
-                |r| r.get(0),
-            ).optional().map_err(|e| e.to_string())?;
-            if stored.as_deref() != Some(SIGNATURE) {
+                [],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if stored.as_deref()!=Some(SIGNATURE){
                 return Err("egui 전용 DB 식별자가 다릅니다. 자동 마이그레이션하지 않습니다.".into());
             }
-        } else {
+            drop(read);
+            crate::private_storage::protect_sqlite_files(&store.path)?;
+        }else{
+            // An orphan sidecar must not be attached to a newly created DB.
+            for suffix in ["-wal","-shm","-journal"]{
+                let mut name=store.path.as_os_str().to_os_string();name.push(suffix);
+                match fs::symlink_metadata(PathBuf::from(name)){
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    _=>return Err("기존 egui DB 보조 파일이 남아 있습니다. 자동 초기화하지 않습니다.".into()),
+                }
+            }
+        }
+        let conn=store.open_connection()?;
+        if !existed {
             let initialization = (|| {
                 conn.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -490,6 +513,9 @@ impl PreviewStore {
                 "ALTER TABLE working_source ADD COLUMN drafts_json TEXT NOT NULL DEFAULT '[]'"
             ).map_err(|e| format!("egui 접수 목록 마이그레이션 실패: {e}"))?;
         }
+        // Fresh files and any new sidecars are protected before returning
+        // the initialized store to reception/OCR callers.
+        crate::private_storage::protect_sqlite_files(&store.path)?;
         Ok(store)
     }
 
@@ -1464,8 +1490,33 @@ mod cached_reception_roundtrip_tests {
 
 #[cfg(test)]
 mod preview_data_root_tests{
-    use super::preview_data_root;
+    use super::{preview_data_root,PreviewStore};
     use std::{ffi::OsString,path::PathBuf};
+    #[test]
+    fn private_preview_initialization_preserves_existing_non_preview_db(){
+        let root=std::env::temp_dir().join(format!("bando-private-preview-{}",uuid::Uuid::new_v4()));
+        let dir=root.join("preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db=dir.join("egui-preview.sqlite3");
+        let conn=rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('preserve');").unwrap();
+        drop(conn);
+        let before=std::fs::read(&db).unwrap();
+        assert!(PreviewStore::initialize_in(dir.clone()).is_err());
+        assert_eq!(std::fs::read(&db).unwrap(),before);
+        std::fs::remove_file(&db).unwrap();
+        let store=PreviewStore::initialize_in(dir.clone()).unwrap();
+        let signature:String=store.open_connection().unwrap().query_row(
+            "SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0)).unwrap();
+        assert_eq!(signature,super::SIGNATURE);
+        let reopened=PreviewStore::initialize_in(dir).unwrap();
+        assert_eq!(store.path(),reopened.path());
+        #[cfg(unix)]{
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(store.path()).unwrap().permissions().mode()&0o777,0o600);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn invalid_root_cannot_redirect_existing_reception_data_to_current_directory(){
         let absolute=std::env::temp_dir();

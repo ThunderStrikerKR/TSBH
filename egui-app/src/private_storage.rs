@@ -98,17 +98,26 @@ pub(crate) fn protect_file(path:&Path)->Result<(),String>{
     check_entry(path,false)?;
     restrict(path,false)
 }
-pub(crate) fn protect_sqlite_files(path:&Path)->Result<(),String>{
-    protect_file(path)?;
+// Validate the entire set before changing permissions on any entry.
+fn sqlite_files(path:&Path)->Result<Vec<PathBuf>,String>{
+    check_entry(path,false)?;
+    let mut files=vec![path.to_path_buf()];
     for suffix in ["-wal","-shm","-journal"]{
         let mut name=path.as_os_str().to_os_string();name.push(suffix);
         let side=PathBuf::from(name);
         match fs::symlink_metadata(&side){
-            Ok(_)=>protect_file(&side)?,
+            Ok(_)=>{check_entry(&side,false)?;files.push(side);},
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
             Err(_)=>return Err("개인정보 DB 보조 파일 확인 실패".into()),
         }
     }
+    Ok(files)
+}
+pub(crate) fn validate_sqlite_files(path:&Path)->Result<(),String>{
+    sqlite_files(path).map(|_|())
+}
+pub(crate) fn protect_sqlite_files(path:&Path)->Result<(),String>{
+    for file in sqlite_files(path)?{protect_file(&file)?;}
     Ok(())
 }
 

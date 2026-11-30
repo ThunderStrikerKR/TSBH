@@ -13,7 +13,7 @@
   "verification": {
     "static": "Original contract and integrated source diff reviewed; follow-up CI pending.",
     "unit": "Previous flags policy acceptance passed on f59150b. Reconciled common DB policy pending.",
-    "ci": "4d637ac: 9/9 PASS before integration; combined CI pending",
+    "ci": "4fbd919: unused-code gate failed on both platforms, other checks not all finished; fix pending CI",
     "windows": "PARTIAL_PRIOR_HOSTED_RELEASE; ACTUAL_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
   "remaining": "Combined CI, actual EXE UI, actual Excel output/factory reply, exact distribution ZIP and store PC confirmation remain OPEN.",
@@ -103,8 +103,18 @@
       "common_policy": "SAFE-P01~P05 standard/isolated TEST write only, explicit alternate read only; obsolete flags never grant or deny",
       "preserved_192": "I09 guarded Connection lifetime, shared/exclusive restore gate, schema validation on opened handle, DB/sidecar checks, private storage, native workbook and dependency hardening, backup workspace isolation and automatic backup result delivery",
       "preserved_191": "absolute APPDATA and explicit precedence, hardlink TEST isolation, 250ms display-only probe, actual Release boot and independent persistence/deny test, no flags in launcher",
-      "status": "INTEGRATED_SOURCE_PENDING_CI",
+      "status": "FIRST_COMBINED_CI_FAILED_UNUSED_CODE_RETEST_PENDING",
       "scope": "Merge fixed 192 source snapshot into PR76; original 192 ref untouched. No main merge. Preserve 192 independent changes, including external read-only backup listing; external backup workspace creation only under authorized write boundary."
+    },
+    "combined_ci_unused": {
+      "commit": "4fbd919abfeeac4786cdc37d37f0fda2f8163e6b",
+      "run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46467663316",
+      "windows_job": 142020656163,
+      "ubuntu_job": 142020656786,
+      "diagnostics": "unused Connection/Duration imports; private_storage functions incomplete on production preview path",
+      "fix": "remove unused imports; connect I09 private-directory/file helpers to existing preview initialization, validate file/sidecar entry types and existing preview signature before writable open and permission change; protect only dedicated preview directory and its SQLite files; retain read-only audit path; test actual initialization and non-preview bytes preservation; no suppression or removal of security helpers",
+      "status": "RETEST_PENDING",
+      "scope": "192 source snapshot was incomplete; fixes limited to PR76. Separate 192 branch continues independently; future changes require reconciliation."
     }
   },
   "acceptance": {
