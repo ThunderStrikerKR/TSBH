@@ -3,9 +3,8 @@
 //! Client commands reuse the original native Rust rules and shared v2 writer;
 //! the separate egui preview DB remains exclusively for unconfirmed sources.
 
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::OpenFlags;
 use serde_json::{json,Value};
-use std::time::Duration;
 
 fn external_index()->bool{
     std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|v|!v.is_empty())
@@ -35,8 +34,6 @@ pub fn load()->Result<Value,String>{
             let mut conn=crate::business_state::open_business_connection(
                 &path,OpenFlags::SQLITE_OPEN_READ_WRITE
             ).map_err(|e|e.to_string())?;
-            conn.busy_timeout(Duration::from_secs(5))
-                .map_err(|e|e.to_string())?;
             bando_data_access::client_names::migrate_v2(&mut conn,base)?;
         }
         // Read directly from the same relational business DB as order pricing.
@@ -74,10 +71,7 @@ pub fn mutate(expected:Value,action:&str,client:Value)->Result<Value,String>{
     if !editable(){
         return Err("거래처 저장 권한이 없거나 운영 DB가 연결되지 않았습니다.".into());
     }
-    let path=crate::business_state::authorized_client_write_path()?;
-    let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e|e.to_string())?;
+    let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
         .map_err(|e|e.to_string())?;
 
@@ -137,7 +131,6 @@ pub fn apply_workbook(reviewed:Value)->Result<Value,String>{
     let base=path.parent().ok_or("백업 경로 누락")?;
     let mut conn=crate::business_state::open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     let committed=bando_data_access::commit_client_workbook_v2(&mut conn,base,&reviewed)?;
     let revision=committed["revision"].as_u64().ok_or("거래처 저장 리비전 누락")?;

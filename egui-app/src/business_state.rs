@@ -161,7 +161,9 @@ pub(crate) fn authorized_business_read_path()->Result<PathBuf,String>{
     let actual=checked_existing_db_path(&path)?;
     if test_launch(){
         if actual!=test_path()?{return Err("테스트 실행은 격리 테스트 DB만 조회할 수 있습니다.".into())}
-    }else{reject_retired_workspace(&path)?;}
+    }else if retired_workspace_path(&path)||retired_workspace_path(&actual){
+        return Err("폐기된 개발자 DB는 운영 DB로 사용할 수 없습니다.".into());
+    }
     Ok(actual)
 }
 
@@ -210,20 +212,25 @@ impl std::ops::DerefMut for BusinessConnection{
 /// Open an already authorized business DB without CREATE, then validate the
 /// schema on that same handle before any business mutation or query.
 pub(crate) fn open_business_connection(path:impl AsRef<std::path::Path>,flags:OpenFlags)->Result<BusinessConnection,String>{
-    open_business_connection_with_access(path.as_ref(),flags,false)
+    open_business_connection_with_access(Some(path.as_ref()),flags,false)
+}
+/// Open the configured DB directly when the caller does not need a prior
+/// path for filesystem work. Authorization is checked once, at open time.
+pub(crate) fn open_bound_business_connection(flags:OpenFlags)->Result<BusinessConnection,String>{
+    open_business_connection_with_access(None,flags,false)
 }
 pub(crate) fn open_restore_connection(path:impl AsRef<std::path::Path>)->Result<BusinessConnection,String>{
-    open_business_connection_with_access(path.as_ref(),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
+    open_business_connection_with_access(Some(path.as_ref()),OpenFlags::SQLITE_OPEN_READ_WRITE,true)
 }
-fn open_business_connection_with_access(supplied:&std::path::Path,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
-    let allowed=if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE){
-        authorized_business_write_path()?
-    }else{authorized_business_read_path()?};
-    if supplied!=allowed{return Err("업무 DB 연결 경로가 변경되었습니다.".into())}
+fn open_business_connection_with_access(supplied:Option<&std::path::Path>,flags:OpenFlags,restore:bool)->Result<BusinessConnection,String>{
     if flags!=OpenFlags::SQLITE_OPEN_READ_ONLY&&flags!=OpenFlags::SQLITE_OPEN_READ_WRITE{
         return Err("업무 DB 연결 모드가 올바르지 않습니다.".into())
     }
     let access=acquire_business_access(&BUSINESS_ACCESS,restore)?;
+    let allowed=if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{
+        authorized_business_write_path()?
+    }else{authorized_business_read_path()?};
+    if supplied.is_some_and(|path|path!=allowed){return Err("업무 DB 연결 경로가 변경되었습니다.".into())}
     let conn=Connection::open_with_flags(&allowed,flags)
         .map_err(|_|"기존 업무 DB를 열지 못했습니다.")?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -484,7 +491,6 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     }
     let root=path.parent().ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     bando_data_access::product_colors::migrate_v2(&mut conn,root)
 }
@@ -530,9 +536,8 @@ pub fn load_recommendation_state(client:&str)
 enum ReadScope{Full,Catalog,ReceptionCatalog,Settings,Exports}
 
 fn open_read_projection()->Result<BusinessConnection,String>{
-    let path=authorized_business_read_path()?;
-    let conn=open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
+    let conn=open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.execute_batch("PRAGMA busy_timeout=2000; BEGIN DEFERRED TRANSACTION;")
         .map_err(|_|"운영 DB 읽기 전용 트랜잭션을 열지 못했습니다.".to_owned())?;
     // Keep all table reads inside ONE consistent snapshot. Concurrent
     // production writes cannot mix old orders with new prices.

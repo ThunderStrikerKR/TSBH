@@ -3,7 +3,7 @@
 //! original Rust output module; the UI never calculates those rules.
 use crate::{business_state, gateway::output, settings_store};
 use chrono::{Datelike,Local};
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::OpenFlags;
 use rust_xlsxwriter::{Format,Workbook};
 use serde_json::{json,Value};
 use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
@@ -110,14 +110,8 @@ pub(crate) fn save_factory_test_export(root:&Path,preview:&Value)->Result<PathBu
     save(root,"FACTORY",&encode(preview)?)
 }
 fn conn()->Result<business_state::BusinessConnection,String>{
-    let path=business_state::authorized_business_write_path()?;
-    let db=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    db.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+    let db=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
-    let version:i64=db.query_row(
-        "SELECT version FROM core_schema WHERE key='business-core'",
-        [],|r|r.get(0)).map_err(|_|"업무 DB 스키마를 확인할 수 없습니다.")?;
-    if version!=2{return Err("지원하지 않는 업무 DB 버전입니다.".into())}
     Ok(db)
 }
 /// Same date-classified Product workbook archive as Tauri's

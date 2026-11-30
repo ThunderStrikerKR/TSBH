@@ -343,11 +343,9 @@ impl BandoGateway for LocalGateway {
         if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
         }
-        let path=crate::business_state::authorized_business_read_path()?;
-        let mut conn=crate::business_state::open_business_connection(path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
-        conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         let result=read_reception_metadata(&tx,known)?;
         tx.commit().map_err(|e|e.to_string())?;
@@ -417,10 +415,7 @@ impl BandoGateway for LocalGateway {
         // The shared service implements the original per-key CAS + native
         // Rust model-group validation inside one revision-checked writer.
         use rusqlite::{Connection,OpenFlags};
-        let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         let saved=bando_data_access::patch_model_groups_v2(
@@ -470,8 +465,6 @@ impl BandoGateway for LocalGateway {
             return Err("상품 변경 요청이 허용 크기를 초과했습니다.".into());
         }
         let mut conn=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         // All seven original catalog operations and price CAS now run
@@ -558,8 +551,6 @@ impl BandoGateway for LocalGateway {
         let conn=crate::business_state::open_business_connection(
             &path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         let base=path.parent().ok_or("운영 백업 폴더를 확인할 수 없습니다.")?;
@@ -593,8 +584,6 @@ impl BandoGateway for LocalGateway {
         let mut conn=crate::business_state::open_business_connection(
             &path,OpenFlags::SQLITE_OPEN_READ_WRITE
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         let version:i64=conn.query_row(
@@ -663,12 +652,7 @@ impl BandoGateway for LocalGateway {
         ){
             return Err("지원하지 않는 주문 묶음 작업입니다.".into());
         }
-        let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=crate::business_state::open_business_connection(
-            path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|error|error.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|error|error.to_string())?;
         let profile=std::env::var_os("BANDO_EGUI_PROFILE_WORKFLOW").is_some();
