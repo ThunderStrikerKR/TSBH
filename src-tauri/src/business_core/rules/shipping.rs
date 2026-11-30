@@ -743,6 +743,12 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let mut shipping=req(payload,"shipping")?.clone();
             let group_id=payload.get("groupId").and_then(Value::as_str);
             let now=required_str(payload,"now")?;
+            if let Some(id)=group_id {
+                if !rows(field(&shipping,"groups")).iter().any(|g|
+                    str_field(g,"id")==id && !has_value(field(g,"deletedAt"))) {
+                    return Err("현재 배송 그룹을 선택하세요.".into());
+                }
+            }
             if group_id.is_none() {
                 let epoch=field(&shipping,"epoch").as_i64().unwrap_or(1);
                 let next_epoch=epoch.checked_add(1).ok_or("운임 기준 번호 범위 초과")?;
@@ -755,7 +761,18 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 set(&mut shipping["basisStartedAtByEpoch"],&next_epoch.to_string(),json!(now))?;
                 let rules=field(&shipping,"productRules").as_object()
                     .cloned().unwrap_or_default();
+                // Archived, superseded and non-operational catalog entries
+                // retain their last tariff and its historical versions.
+                // Product membership is authoritative in the supplied state.
+                let products=if rules.is_empty(){&[][..]}else{
+                    req(req(payload,"state")?,"products")?.as_array()
+                        .ok_or("상품 목록 오류")?.as_slice()
+                };
+                let registered=products.iter()
+                    .filter(|p|super::catalog_membership::registered_product(p))
+                    .map(|p|str_field(p,"id")).collect::<std::collections::HashSet<_>>();
                 for (pid,old) in rules {
+                    if !registered.contains(pid.as_str()){continue;}
                     if !shipping["productHistory"].is_object() {
                         set(&mut shipping,"productHistory",json!({}))?;
                     }
@@ -779,7 +796,8 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             for group in shipping["groups"].as_array_mut()
                 .ok_or("운임 그룹 목록 누락")? {
                 let group_key=str_field(group,"id").to_string();
-                if group_id.is_some_and(|id|id!=group_key) {continue;}
+                if has_value(field(group,"deletedAt")) ||
+                    group_id.is_some_and(|id|id!=group_key) {continue;}
                 let new_version=field(field(payload,"groupVersions"),&group_key)
                     .as_str().filter(|v|!v.is_empty())
                     .ok_or_else(||format!("그룹 운임 버전 ID 누락: {group_key}"))?;
@@ -1115,4 +1133,36 @@ fn global_basis_records_immutable_start_and_group_change_keeps_it(){
     assert_eq!(next["shipping"]["epoch"],3);
     assert_eq!(next["shipping"]["basisStartedAtByEpoch"]["2"],"2026-12-27T15:00:00Z");
     assert_eq!(next["shipping"]["basisStartedAtByEpoch"]["3"],"2027-12-31T15:00:00Z");
+}
+
+#[cfg(test)]
+#[test]
+fn new_basis_preserves_nonregistered_product_and_deleted_group_tariffs(){
+    let rate=|version:&str|json!({"version":version,"at":"2026-01-01",
+        "fees":{"1":3000},"perItem":null,"maxBundle":1,"maxConfirmed":true});
+    let state=json!({"products":[
+        {"id":"live"},{"id":"archived","deletedAt":"2026-11-30"},
+        {"id":"replaced","supersededBy":"live"},{"id":"demo","catalog":"DEMO"}],
+        "shipping":{"epoch":1,"groups":[
+            {"id":"g","current":rate("g-old"),"history":[]},
+            {"id":"retired","deletedAt":"2026-11-30","current":rate("retired-old"),"history":[rate("retired-earlier")]}],
+            "productRules":{"live":rate("live-old"),"archived":rate("archived-old"),
+                "replaced":rate("replaced-old"),"demo":rate("demo-old"),"missing":rate("missing-old")},
+            "productHistory":{"archived":[rate("archived-earlier")]},"combinations":[]}});
+    let old=&state["shipping"];
+    let result=shipping_action(&json!({"action":"change_basis","state":state,"shipping":old,
+        "now":"2026-12-01","groupVersions":{"g":"g-new"},"productVersions":{"live":"live-new"}})).unwrap();
+    let next=&result["shipping"];
+    assert_eq!(next["epoch"],2);
+    assert_eq!(next["productRules"]["live"]["version"],"live-new");
+    assert_eq!(next["productHistory"]["live"][0],old["productRules"]["live"]);
+    assert_eq!(next["groups"][0]["current"]["version"],"g-new");
+    assert_eq!(next["groups"][0]["history"][0],old["groups"][0]["current"]);
+    for id in ["archived","replaced","demo","missing"]{
+        assert_eq!(next["productRules"][id],old["productRules"][id]);
+        assert_eq!(next["productHistory"][id],old["productHistory"][id]);
+    }
+    assert_eq!(next["groups"][1],old["groups"][1]);
+    assert!(shipping_action(&json!({"action":"change_basis","state":state,"shipping":old,
+        "groupId":"retired","now":"2026-12-01","groupVersions":{"retired":"not-allowed"}})).is_err());
 }
