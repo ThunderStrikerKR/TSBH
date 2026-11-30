@@ -17,9 +17,6 @@ fn external_business()->bool{
 /// An operating client master is writable only with explicit authorization.
 /// An exported JSON index and an unbound egui preview are never writable.
 pub fn editable()->bool{
-    external_business() && !external_index() &&
-    std::env::var("BANDO_EGUI_ENABLE_CLIENT_WRITE")
-        .ok().as_deref()==Some("1") &&
     crate::business_state::authorized_client_write_path().is_ok()
 }
 

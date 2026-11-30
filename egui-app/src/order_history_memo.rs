@@ -1,15 +1,14 @@
 //! Shipment-scoped management notes for the order history screen.
 //! Never write to a preview DB or bypass the native revision transaction.
-use crate::{business_state,excel_service,gateway};
+use crate::{business_state,gateway};
 use chrono::Utc;
 use rusqlite::{Connection,OpenFlags};
 use serde_json::{json,Value};
 use std::time::Duration;
 
 pub fn writable()->bool{
-    // This is shipment workflow metadata: use the existing authorized
-    // operational shipment writer permission, not Settings or a new DB.
-    excel_service::writable()
+    // Shipment notes share the order workflow's authorized DB boundary.
+    business_state::authorized_business_write_path().is_ok()
 }
 
 pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
