@@ -837,7 +837,8 @@ pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(
         if str_field(p,"sellingUnit")!="2개 구성"{continue;}
         for variant in variants(p){
             let option=str_field(variant,"option").trim();
-            if option.is_empty()||super::quantity::extract(option).is_empty(){continue;}
+            let counts=super::quantity::extract(option);
+            if counts.is_empty()||counts.iter().any(|q|q.start==0&&q.end==option.len()){continue;}
             configuration.extend_from_slice(all_terms(text,option,false,&mut cache));
         }
     }
