@@ -1,7 +1,7 @@
 name: Native reception and SQLite regression
 on:
   push:
-    branches: [main]
+    branches: [main, integration/v0.8.0-security-i09]
     paths:
       - 'src-tauri/src/**'
       - 'crates/bando-data-access/**'
@@ -45,7 +45,7 @@ jobs:
         with:
           workspaces: crates/bando-data-access -> target
       - name: Verify isolated native backup restore retention and transaction safety
-        run: cargo test --manifest-path crates/bando-data-access/Cargo.toml backup_service::operational_backup_tests -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml backup_service::operational_backup_tests -- --nocapture
 
   windows-native-sqlite:
     name: Windows SQLite persistence and Rust tests
