@@ -3609,10 +3609,20 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // Never infer a product from an address's five-digit postal code.
         if address.is_some()&&!row.model_before_address{continue;}
         let Some(slice)=row.product_slices.get(&name_span)else{continue;};
-        // Do not turn a competing source into a product by treating an
-        // unconfirmed name as if no name hypothesis had been discovered.
+        // An unresolved source role limits that source, not every
+        // independent identity in the record. Require actual positioned
+        // product evidence outside the conflict before entering the
+        // common source-scope comparison. A broad unknown envelope
+        // cannot turn the unresolved name into a fabricated item.
         if field_selection.unresolved.iter().any(|c|
-            c.span.0<slice.offset+slice.text.len()&&slice.offset<c.span.1){continue;}
+            c.span.0<slice.offset+slice.text.len()&&slice.offset<c.span.1){
+            let independent=search.probes.get(slice.matching).is_some_and(|p|{
+                let (spans,_)=model::quantity_role_spans(slice.matching,&p.hypotheses);
+                spans.into_iter().any(|(a,b)|
+                    field_selection.permits("product",(slice.offset+a,slice.offset+b)))
+            });
+            if !independent{continue;}
+        }
         let trimmed=slice.text;
         if document.incomplete&&(!search.probes.contains_key(trimmed)
             ||!search.probes.contains_key(slice.matching)){
@@ -3639,7 +3649,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         // the SKU and its source span. Reuse the exact same surviving
         // candidate pool for the quantity/configuration comparison.
         let Some(scope)=search.probes.get(skip_until).and_then(|p|
-            model::source_scope(&p.hypotheses,|(a,b)|
+            model::source_scope(skip_until,&p.hypotheses,state,|(a,b)|
                 field_selection.permits("product",(slice.offset+a,slice.offset+b))))else{
             add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"product",
                 trimmed.to_owned(),"상품과 다른 정보의 원문 구간 상충; 확인 필요");
@@ -5367,10 +5377,10 @@ mod tests {
         let mut search=ProductSearch::new(&state,"");
         search.prepare(raw);
         let mut fields=FieldTypeSelection::default();
-        fields.selected.push(FieldTypeCandidate{kind:"name",span:(0,4),
-            priority:3,score:0,structural:true});
+        fields.unresolved.push(FieldTypeCandidate{kind:"name",span:(0,4),
+            priority:3,score:0,structural:false});
         let original=&search.probes[raw].hypotheses;
-        let scoped=model::source_scope(original,|span|fields.permits("product",span))
+        let scoped=model::source_scope(raw,original,&state,|span|fields.permits("product",span))
             .unwrap().unwrap();
         for profile in weights::EXPERIMENTS{
             let result=evaluate_product_probe(raw,&scoped,false,profile);
