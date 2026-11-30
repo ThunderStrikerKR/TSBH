@@ -165,24 +165,11 @@ pub(super) fn relation(geometry:&SourceGeometry<'_>,from:usize,to:usize)->Relati
 // learned pattern. Cycle membership is source evidence, not ownership.
 pub(super) struct DeliveryCycles{
     event_cycles:Vec<Option<usize>>,
-    count:usize,
     pub(super) name_direction:Option<bool>,
 }
 impl DeliveryCycles{
     pub(super) fn cycle_of(&self,index:usize)->Option<usize>{
         self.event_cycles.get(index).copied().flatten()
-    }
-    pub(super) fn resolve_owners(&self,anchors:&[usize])->Vec<Option<usize>>{
-        let mut owners=vec![None;self.count];
-        let mut ambiguous=vec![false;self.count];
-        for (owner,&a) in anchors.iter().enumerate(){
-            if let Some(c)=self.cycle_of(a){
-                if owners[c].is_some(){ambiguous[c]=true;}
-                owners[c]=Some(owner);
-            }
-        }
-        self.event_cycles.iter().map(|c|c.and_then(|c|
-            (!ambiguous[c]).then_some(owners[c]).flatten())).collect()
     }
 }
 impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
@@ -281,7 +268,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             let name_direction=if omit_name{None}else{
                 observed_delivery_order(layout,PRODUCT).map(|name_first|!name_first)
             };
-            Some(DeliveryCycles{event_cycles,count,name_direction})
+            Some(DeliveryCycles{event_cycles,name_direction})
         };
         evaluate(false).or_else(||evaluate(true))
     }
