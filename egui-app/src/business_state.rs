@@ -200,6 +200,14 @@ pub(crate) struct BusinessConnection{
     // Field drop order closes SQLite before releasing the admission token.
     connection:Connection,
     _access:BusinessAccess<'static>,
+    bound_path:PathBuf,
+}
+impl BusinessConnection{
+    /// Resolve only this connection's approved DB backup workspace. Callers
+    /// cannot supply a second database path to the backup policy.
+    pub(crate) fn backup_base(&self,create:bool)->Result<Option<PathBuf>,String>{
+        business_backup_base(&self.bound_path,create)
+    }
 }
 impl std::ops::Deref for BusinessConnection{
     type Target=Connection;
@@ -238,7 +246,7 @@ fn open_business_connection_with_access(supplied:Option<&std::path::Path>,flags:
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
     }
     validate_business_schema(&conn)?;
-    Ok(BusinessConnection{connection:conn,_access:access})
+    Ok(BusinessConnection{connection:conn,_access:access,bound_path:allowed})
 }
 
 /// Existing DB read-only auto-binding happens once at the app entrypoint,
@@ -545,7 +553,7 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     }
     let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
-    let base=business_backup_base(&path,true)?.ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
+    let base=conn.backup_base(true)?.ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
     bando_data_access::product_colors::migrate_v2(&mut conn,&base)
 }
 
@@ -577,12 +585,14 @@ fn backup_workspace_base(path:&std::path::Path,legacy:bool,create:bool)->Result<
     Ok(Some(base))
 }
 
-// The caller supplies the canonical DB path already checked by the live
-// business authorization and connection boundary.
-pub(crate) fn business_backup_base(path:&std::path::Path,create:bool)->Result<Option<PathBuf>,String>{
+// Private path policy: production callers reach it only through the
+// authorized BusinessConnection, not an independent path argument.
+fn business_backup_base(path:&std::path::Path,create:bool)->Result<Option<PathBuf>,String>{
     let standard=std::env::var_os("APPDATA").filter(|p|!p.is_empty())
         .map(|root|tauri_database_path(std::path::Path::new(&root))).transpose()?;
-    let legacy=test_launch()||standard.as_ref().is_some_and(|p|same_existing_path(p,path));
+    // An authorized TEST connection has already been constrained to the exact
+    // reserved test path. Do not let a later launch flag reclassify an open DB.
+    let legacy=retired_workspace_path(path)||standard.as_ref().is_some_and(|p|same_existing_path(p,path));
     backup_workspace_base(path,legacy,create)
 }
 
@@ -602,7 +612,7 @@ pub(crate) fn start_automatic_backup(ctx:&eframe::egui::Context)->Option<Startup
         let result=(||{
             let path=authorized_business_write_path()?;
             let conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-            let base=business_backup_base(&path,true)?.ok_or("백업 폴더를 확인할 수 없습니다.")?;
+            let base=conn.backup_base(true)?.ok_or("백업 폴더를 확인할 수 없습니다.")?;
             bando_data_access::backup_service::automatic_backup_if_needed(
                 &conn,&base,chrono::Local::now().date_naive())?;
             Ok::<(),String>(())
@@ -872,15 +882,23 @@ mod auto_database_location_tests {
         let b=root.join("external-b.sqlite");
         test_workspace_init::initialize_new(&a).unwrap();
         test_workspace_init::initialize_new(&b).unwrap();
-        let a_conn=Connection::open_with_flags(&a,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
-        let mut b_conn=Connection::open_with_flags(&b,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        // Exercise the production connection-owned workspace method. A local
+        // admission gate isolates this fixture from parallel runtime tests.
+        static FIXTURE_ACCESS:std::sync::RwLock<()>=std::sync::RwLock::new(());
+        let fixture_connection=|path:&PathBuf|BusinessConnection{
+            connection:Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap(),
+            _access:acquire_business_access(&FIXTURE_ACCESS,false).unwrap(),
+            bound_path:path.clone(),
+        };
+        let a_conn=fixture_connection(&a);
+        let mut b_conn=fixture_connection(&b);
         let legacy=backup_workspace_base(&a,true,true).unwrap().unwrap();
         assert_eq!(legacy,root);
         let legacy_file=backups::manual_backup(&a_conn,&legacy).unwrap();
-        assert!(backup_workspace_base(&a,false,false).unwrap().is_none());
-        assert!(backup_workspace_base(&b,false,false).unwrap().is_none());
-        let a_base=backup_workspace_base(&a,false,true).unwrap().unwrap();
-        let b_base=backup_workspace_base(&b,false,true).unwrap().unwrap();
+        assert!(a_conn.backup_base(false).unwrap().is_none());
+        assert!(b_conn.backup_base(false).unwrap().is_none());
+        let a_base=a_conn.backup_base(true).unwrap().unwrap();
+        let b_base=b_conn.backup_base(true).unwrap().unwrap();
         assert_ne!(a_base,b_base);
         assert!(backups::list_backups(&a_base).unwrap().is_empty());
         assert!(backups::list_backups(&b_base).unwrap().is_empty());

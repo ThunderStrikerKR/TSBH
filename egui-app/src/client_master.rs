@@ -33,7 +33,7 @@ pub fn load()->Result<Value,String>{
             let mut conn=crate::business_state::open_business_connection(
                 &path,OpenFlags::SQLITE_OPEN_READ_WRITE
             ).map_err(|e|e.to_string())?;
-            let base=crate::business_state::business_backup_base(&path,true)?.ok_or("거래처 백업 폴더를 확인할 수 없습니다.")?;
+            let base=conn.backup_base(true)?.ok_or("거래처 백업 폴더를 확인할 수 없습니다.")?;
             bando_data_access::client_names::migrate_v2(&mut conn,&base)?;
         }
         // Read directly from the same relational business DB as order pricing.
@@ -131,7 +131,7 @@ pub fn apply_workbook(reviewed:Value)->Result<Value,String>{
     let mut conn=crate::business_state::open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
-    let base=crate::business_state::business_backup_base(&path,true)?.ok_or("백업 경로 누락")?;
+    let base=conn.backup_base(true)?.ok_or("백업 경로 누락")?;
     let committed=bando_data_access::commit_client_workbook_v2(&mut conn,&base,&reviewed)?;
     let revision=committed["revision"].as_u64().ok_or("거래처 저장 리비전 누락")?;
     drop(conn);

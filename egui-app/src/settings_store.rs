@@ -293,18 +293,18 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     }
     let result=match operation{
         "archive"=>bando_data_access::audit_service::receipt_archive_from_conn(&conn)?,
-        "backups"=>match business_state::business_backup_base(&path,false)?{
+        "backups"=>match conn.backup_base(false)?{
             Some(base)=>json!(bando_data_access::backup_service::list_backups(&base)?),
             None=>json!([]),
         },
         "backup"=>{
-            let base=business_state::business_backup_base(&path,true)?.ok_or("백업 폴더 누락")?;
+            let base=conn.backup_base(true)?.ok_or("백업 폴더 누락")?;
             json!(bando_data_access::backup_service::manual_backup(&conn,&base)?)
         },
         "restore"=>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
-            let base=business_state::business_backup_base(&path,false)?.ok_or("백업 폴더 누락")?;
+            let base=conn.backup_base(false)?.ok_or("백업 폴더 누락")?;
             bando_data_access::backup_service::restore_backup_preserving_image_jobs(&mut conn,&base,file)?;
             // The worker needs the same admission boundary. Release the
             // exclusive restore connection before sending its wake-up hint.

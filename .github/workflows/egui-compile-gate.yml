@@ -52,6 +52,36 @@ concurrency:
   group: egui-compile-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  integration-release-build:
+    # I10 changed-path build evidence only; never publishes or runs the application.
+    if: github.ref == 'refs/heads/integration/v0.8.0-security-i09'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: egui-app -> target
+          key: i10-release
+      - name: Build locked Windows Release without image migration
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path egui-app/Cargo.toml --target x86_64-pc-windows-msvc --target-dir egui-app/target --bin bando-hub-egui --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Ordinary Release EXE missing' }
+          Write-Host "Ordinary Release SHA256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
+      - name: Build locked Windows Release with explicit image migration
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path egui-app/Cargo.toml --target x86_64-pc-windows-msvc --target-dir egui-app/target --bin bando-hub-egui --no-default-features --features product-image-migration
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = 'egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Maintenance Release EXE missing' }
+          Write-Host "Maintenance Release SHA256: $((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
   category-assignment-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -259,7 +259,7 @@ pub fn migrate_bound_default_photos()->Result<usize,String>{
     let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;
     let changed=import_default_photos(&mut state,packaged_photo_data)?;
     if changed>0||plan.is_some(){
-        let base=crate::business_state::business_backup_base(&db,true)?.ok_or("상품 이미지 이전 백업 경로 오류")?;
+        let base=conn.backup_base(true)?.ok_or("상품 이미지 이전 백업 경로 오류")?;
         if changed>0{
             bando_data_access::backup_service::manual_backup(&conn,&base)?;
             // Canonical revision-CAS writer rejects concurrent changes atomically.

@@ -4348,5 +4348,13 @@
     "policy": "Reuse business_backup_base after authorized open; preserve standard and TEST legacy locations. Never migrate existing unidentified backups; no new feature or production data access. External client-master load may create its isolated workspace before no-op migration; startup backup already uses same location.",
     "status": "SOURCE_FIX_CI_PENDING",
     "remaining": "Review other paths and exact new CI, Release feature build and actual approval/operational acceptance. No redundant general reimplementation."
+  },
+  "i10BackupStructureAudit20261201": {
+    "baseline": "b3e8be3913d934368c852e3a574deadd9c729782",
+    "issue": "Previous three caller corrections left a separate path argument in the common backup policy; future callers could associate a backup directory with a different authorized connection.",
+    "fix": "BusinessConnection retains the canonical authorized path; all nine production backup workspace resolutions use conn.backup_base; former path helper private. Existing external DB isolation regression now invokes connection-owned method using isolated fixtures. Preview DB backup path unchanged.",
+    "build": "Existing Windows compile workflow includes I09-branch-only locked x64 Release build of ordinary and explicit product-image-migration variants; no OCR packaging, artifact publication, or runtime DB use.",
+    "status": "STRUCTURAL_FIX_COMMITTED_BUILD_PENDING",
+    "constraints": "No change to business calculations, backup policy/retention, production data or main. No additional recurring production job."
   }
 }
