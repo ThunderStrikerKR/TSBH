@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "Targeted P01-P04 adoption verified; actual distribution/store acceptance remains open.",
+    "static": "Targeted P01-P04 adoption verified; P05/P06 reviewed and closed without operating source changes. Actual distribution/store acceptance remains open.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "f360e2c: 13/13 PASS, including final six-case paired benchmark.",
+    "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
     "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
   },
-  "remaining": "P05 paired workbook performance decision; actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
+  "remaining": "Actual EXE UI, actual Excel output/factory reply end-to-end, exact distribution ZIP and store PC confirmation remain OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -628,7 +628,7 @@
         "limitations": "Synthetic hosted Windows microbenchmarks, not whole application or employee data; no significant memory change demonstrated; CPU tick granularity and run variation limit small effects. Semantic assertions/digests and existing regression suite are not universal return-value equivalence proof. Full initializer migration/backfill and fresh security checks remain intact; no caching or skipping protection."
       },
       "p05_p06": {
-        "status": "P05_MEASUREMENT_PENDING_P06_NO_CHANGE",
+        "status": "P05_P06_NO_CHANGE_CLOSED",
         "base": "f13da09c4d1be772b8ce65292eeace5679196f6c",
         "findings": {
           "P05": {
@@ -646,7 +646,292 @@
             "decision": "NO_CHANGE: separate scan avoids removing post-publication pruning or changing failure order and shared Tauri behavior. No evidence of user-visible delay; do not combine destructive traversal with stale cached paths, do not relax authority or retention. Reconsider only with measured large-directory or startup contention evidence."
           }
         },
-        "remaining": "P05 paired measurement and keep/reject decision. P06 targeted necessity audit complete; no change justified."
+        "remaining": "None for P05/P06 necessity review. Full Excel acceptance remains separately OPEN.",
+        "result": {
+          "commit": "2fd70e21bde1c2fa36a1b54323205a2c68c9813b",
+          "run": 46502057488,
+          "job": 142142389893,
+          "regression": "14/14 workflows success",
+          "release_run": 46502057063,
+          "pairs": 27,
+          "measured_reads": 162,
+          "summary": [
+            {
+              "baseline_ns_per_read": 2947900,
+              "candidate_ns_per_read": 2885040,
+              "faster_pairs": 6,
+              "paired_change_percent": -0.4527010240980456,
+              "pairs": 9,
+              "parity": true,
+              "rows": 100
+            },
+            {
+              "baseline_ns_per_read": 25183766.666666668,
+              "candidate_ns_per_read": 23712966.666666668,
+              "faster_pairs": 6,
+              "paired_change_percent": -6.293854852537073,
+              "pairs": 9,
+              "parity": true,
+              "rows": 1000
+            },
+            {
+              "baseline_ns_per_read": 258317300,
+              "candidate_ns_per_read": 256346900,
+              "faster_pairs": 5,
+              "paired_change_percent": -0.9473723804364509,
+              "pairs": 9,
+              "parity": true,
+              "rows": 10000
+            }
+          ],
+          "samples": [
+            {
+              "baseline_ns": 16361800,
+              "candidate_ns": 14144800,
+              "change_percent": -13.549853928051924,
+              "parity": true,
+              "repeat": 5,
+              "round": 0,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14490800,
+              "candidate_ns": 14425200,
+              "change_percent": -0.4527010240980456,
+              "parity": true,
+              "repeat": 5,
+              "round": 1,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14822100,
+              "candidate_ns": 21155500,
+              "change_percent": 42.729437798962365,
+              "parity": true,
+              "repeat": 5,
+              "round": 2,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14739500,
+              "candidate_ns": 20141500,
+              "change_percent": 36.64981851487499,
+              "parity": true,
+              "repeat": 5,
+              "round": 3,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 18668300,
+              "candidate_ns": 16615900,
+              "change_percent": -10.994038021673102,
+              "parity": true,
+              "repeat": 5,
+              "round": 4,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14031500,
+              "candidate_ns": 13975700,
+              "change_percent": -0.39767665609521385,
+              "parity": true,
+              "repeat": 5,
+              "round": 5,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 13907100,
+              "candidate_ns": 13703400,
+              "change_percent": -1.4647194598442548,
+              "parity": true,
+              "repeat": 5,
+              "round": 6,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14054500,
+              "candidate_ns": 14064500,
+              "change_percent": 0.07115158845920622,
+              "parity": true,
+              "repeat": 5,
+              "round": 7,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 17911900,
+              "candidate_ns": 15020800,
+              "change_percent": -16.140666260977344,
+              "parity": true,
+              "repeat": 5,
+              "round": 8,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 79552200,
+              "candidate_ns": 74545300,
+              "change_percent": -6.293854852537073,
+              "parity": true,
+              "repeat": 3,
+              "round": 0,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70697000,
+              "candidate_ns": 75105400,
+              "change_percent": 6.2356252740569,
+              "parity": true,
+              "repeat": 3,
+              "round": 1,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 76245900,
+              "candidate_ns": 70563200,
+              "change_percent": -7.453122069514562,
+              "parity": true,
+              "repeat": 3,
+              "round": 2,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 81085100,
+              "candidate_ns": 71138900,
+              "change_percent": -12.26637199682803,
+              "parity": true,
+              "repeat": 3,
+              "round": 3,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 79081100,
+              "candidate_ns": 69903200,
+              "change_percent": -11.605680750520664,
+              "parity": true,
+              "repeat": 3,
+              "round": 4,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 73738600,
+              "candidate_ns": 113230800,
+              "change_percent": 53.55702440784067,
+              "parity": true,
+              "repeat": 3,
+              "round": 5,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70792900,
+              "candidate_ns": 74919400,
+              "change_percent": 5.8289743745488565,
+              "parity": true,
+              "repeat": 3,
+              "round": 6,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70792700,
+              "candidate_ns": 70619500,
+              "change_percent": -0.2446579943977234,
+              "parity": true,
+              "repeat": 3,
+              "round": 7,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 75551300,
+              "candidate_ns": 70781900,
+              "change_percent": -6.312796735463189,
+              "parity": true,
+              "repeat": 3,
+              "round": 8,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 259472500,
+              "candidate_ns": 260406700,
+              "change_percent": 0.36003815433234276,
+              "parity": true,
+              "repeat": 1,
+              "round": 0,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 258317300,
+              "candidate_ns": 262994400,
+              "change_percent": 1.8106026967609212,
+              "parity": true,
+              "repeat": 1,
+              "round": 1,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 256948100,
+              "candidate_ns": 262298000,
+              "change_percent": 2.08209362124101,
+              "parity": true,
+              "repeat": 1,
+              "round": 2,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 260829700,
+              "candidate_ns": 251996200,
+              "change_percent": -3.3866925430654615,
+              "parity": true,
+              "repeat": 1,
+              "round": 3,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 257881700,
+              "candidate_ns": 255438600,
+              "change_percent": -0.9473723804364509,
+              "parity": true,
+              "repeat": 1,
+              "round": 4,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 259328900,
+              "candidate_ns": 253165400,
+              "change_percent": -2.3767115813162376,
+              "parity": true,
+              "repeat": 1,
+              "round": 5,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 256638200,
+              "candidate_ns": 253822100,
+              "change_percent": -1.0973035191175762,
+              "parity": true,
+              "repeat": 1,
+              "round": 6,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 267230700,
+              "candidate_ns": 256346900,
+              "change_percent": -4.072810496698176,
+              "parity": true,
+              "repeat": 1,
+              "round": 7,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 257568500,
+              "candidate_ns": 265774500,
+              "change_percent": 3.1859485923162234,
+              "parity": true,
+              "repeat": 1,
+              "round": 8,
+              "rows": 10000
+            }
+          ],
+          "decision": "NO_CHANGE: complete JSON parity for measured fixtures; paired median -0.45%, -6.29%, -0.95% for 100/1000/10000 rows. Only 6/9, 6/9, 5/9 faster pairs, substantial mixed variation including slower outliers. No consistent material full-read improvement across sizes; preserve original named field and aggregate conversions. Do not remove any workbook safety checks.",
+          "limitations": "Synthetic Windows hosted test, same Release binary, wall latency only; not real store Excel/factory reply end-to-end evidence, not universal parity or CPU/memory measurement. Test-only compiler warnings observed; no operating source change."
+        }
       }
     }
   },
@@ -691,6 +976,6 @@
     ],
     "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
-    "integration_risk": "C01-C08 integrated source and targeted P01-P04 optimization verified at f360e2c; 192 branch may advance independently; overall acceptance OPEN."
+    "integration_risk": "C01-C08 integrated source and P01-P04 optimization verified at f360e2c; P05/P06 no-change decision at 2fd70e21 (14/14 workflows). 192 branch may advance independently; overall acceptance OPEN; no main merge."
   }
 }
