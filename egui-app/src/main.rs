@@ -7359,10 +7359,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             if !self.folder_recovery_review{
                 if recovery_resume{
                     self.folder_watch.retry();
+                    self.folder_intake_requested=false;
+                    folder_image_inbox::start_archive_reconciliation(ui.ctx());
                 }else{
                     self.folder_watch.retry_once();
+                    self.folder_intake_requested=true;
                 }
-                self.folder_intake_requested=true;
                 ui.ctx().request_repaint();
             }
         }
@@ -11227,7 +11229,7 @@ fn confirm_folder_recovery_review()->Result<bool,String>{
     let choice=rfd::MessageDialog::new().set_title("발주 이미지 수신 재개")
         .set_level(rfd::MessageLevel::Warning)
         .set_buttons(rfd::MessageButtons::YesNo)
-        .set_description("백업 이후 이미 접수한 발주 이미지가 수신 폴더에 남아 있지 않도록 확인했나요? 확인 전에는 이미지 폴더 자동 수신만 중단됩니다.")
+        .set_description("백업 이후 이미 접수하거나 반환한 발주 이미지와 처리 중·공동 보관 기록을 확인했나요? 확인 전에는 이미지 수신과 보관 작업이 중단됩니다. 확인 후 새 발주서를 눌러 수신을 시작하세요.")
         .show();
     if choice!=rfd::MessageDialogResult::Yes{return Ok(false)}
     preview_store::PreviewStore::complete_folder_review()?;

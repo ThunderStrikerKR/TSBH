@@ -350,8 +350,14 @@ impl PreviewStore {
 
     #[cfg(windows)]
     pub(crate) fn complete_folder_review()->Result<(),String>{
-        let (conn,_)=Self::existing_backup_source()?;
-        complete_folder_review(&conn)
+        let (mut conn,_)=Self::existing_backup_source()?;
+        let path=crate::business_state::authorized_business_read_path()?;
+        let business=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_|"복구 후 이미지 기록 확인 실패")?;
+        reconcile_returned_receipts(&tx,&business)?;
+        complete_folder_review(&tx)?;
+        tx.commit().map_err(|_|"복구 후 이미지 확인 상태 저장 실패".into())
     }
 
     pub fn initialize() -> Result<Self, String> {
@@ -738,6 +744,8 @@ impl PreviewStore {
         }
         tx.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
             params![key,id]).map_err(|e|e.to_string())?;
+        tx.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+            params![image_returned_key(id),key]).map_err(|e|e.to_string())?;
         tx.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
             params![image_return_key(id),key]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())
@@ -1097,7 +1105,9 @@ impl PreviewStore {
     pub(crate) fn recover_records(filename:&str)->Result<Value,String>{
         let (mut current,base)=Self::existing_backup_source()?;
         let backup=Self::open_selected_backup(&base,filename)?;
-        recover_preview_records(&mut current,&backup)
+        let path=crate::business_state::authorized_business_read_path()?;
+        let business=crate::business_state::open_business_connection(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        recover_preview_records(&mut current,&backup,&business)
     }
 
     fn open_selected_backup(base:&std::path::Path,filename:&str)->Result<Connection,String>{
@@ -1341,7 +1351,8 @@ fn append_recoverable_drafts(source:&mut WorkingSource,saved:&WorkingSource,
         }
         if let Some(key)=old.folder_image_key.as_deref(){
             let current_owner=owner(current,key)?;
-            if owner(backup,key)?.as_deref()!=Some(old.id.as_str()) ||
+            if image_was_returned(current,business,key,&old.id)? ||
+                owner(backup,key)?.as_deref()!=Some(old.id.as_str()) ||
                 current_owner.as_deref().is_some_and(|id|id!=old.id.as_str()) ||
                 (old.raw.trim().is_empty() && current_owner.is_none()) ||
                 source.drafts.iter().any(|row|row.folder_image_key.as_deref()==Some(key)){
@@ -1403,7 +1414,7 @@ const AUDIT_RECOVERY_COLUMNS:&[&str]=&[
 ];
 const RECEIPT_RECOVERY_COLUMNS:&[&str]=&["image_key","order_id","accepted_at"];
 
-fn recover_preview_records(current:&mut Connection,backup:&Connection)->Result<Value,String>{
+fn recover_preview_records(current:&mut Connection,backup:&Connection,business:&Connection)->Result<Value,String>{
     use rusqlite::TransactionBehavior;
     use rusqlite::types::Value as SqlValue;
     let tx=current.transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1411,15 +1422,18 @@ fn recover_preview_records(current:&mut Connection,backup:&Connection)->Result<V
     PreviewStore::validate_backup(&tx)?;
     let source=PreviewStore::read_source(&tx)?;
     let counts=(||{
-        let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECOVERY_COLUMNS,8,|_|Ok(()))?;
-        let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECOVERY_COLUMNS,7,|_|Ok(()))?;
+        let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECOVERY_COLUMNS,8,|_|Ok(true))?;
+        let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECOVERY_COLUMNS,7,|_|Ok(true))?;
         let receipts=merge_missing_records(&tx,backup,"folder_image_receipts",RECEIPT_RECOVERY_COLUMNS,2,|values|{
             let (SqlValue::Text(key),SqlValue::Text(owner))=(&values[0],&values[1])
                 else{return Err("이미지 접수 기록 형식 오류".into())};
+            // A returned receipt is deliberately absent. Do not restore it
+            // from an older backup or interfere with a later acceptance.
+            if image_was_returned(&tx,business,key,owner)?{return Ok(false)}
             if source.drafts.iter().any(|draft|
                 draft.folder_image_key.as_deref()==Some(key.as_str()) && draft.id!=*owner
             ){return Err("현재 발주서와 백업의 이미지 접수 기록이 충돌합니다.".into())}
-            Ok(())
+            Ok(true)
         })?;
         Ok::<_,String>(json!({"ocr":ocr,"audit":audit,"receipts":receipts}))
     })()?;
@@ -1429,7 +1443,7 @@ fn recover_preview_records(current:&mut Connection,backup:&Connection)->Result<V
 
 fn merge_missing_records(
     current:&Connection,backup:&Connection,table:&str,columns:&[&str],stable:usize,
-    check:impl Fn(&[rusqlite::types::Value])->Result<(),String>
+    check:impl Fn(&[rusqlite::types::Value])->Result<bool,String>
 )->Result<usize,String>{
     use rusqlite::{params_from_iter,types::Value as SqlValue};
     let names=columns.join(",");
@@ -1453,7 +1467,7 @@ fn merge_missing_records(
             !matches!(&values[1],SqlValue::Text(id) if !id.trim().is_empty()){
             return Err(failure());
         }
-        check(&values)?;
+        if !check(&values)?{continue}
         let previous=existing.query_row([&values[0]],read_row).optional().map_err(|_|failure())?;
         if let Some(previous)=previous{
             if previous[..stable]!=values[..stable]{
@@ -1581,7 +1595,42 @@ fn valid_audit_classification(value:&Value)->bool{
         value["assignments"].is_object() && value["assignmentOrder"].is_array()
 }
 
+// A damaged DB restore may contain receipts that had subsequently been
+// explicitly returned. Reconcile only exact, independently recorded returns
+// and never discard the receipt of a currently active/confirmed order.
+#[cfg(any(windows,test))]
+fn reconcile_returned_receipts(current:&Connection,business:&Connection)->Result<(),String>{
+    let source=PreviewStore::read_source(current)?;
+    let mut stmt=current.prepare("SELECT image_key,order_id FROM folder_image_receipts")
+        .map_err(|_|"이미지 접수 기록 확인 실패")?;
+    let rows=stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))
+        .map_err(|_|"이미지 접수 기록 확인 실패")?;
+    let receipts=rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_|"이미지 접수 기록 확인 실패")?;
+    drop(stmt);
+    for (key,id) in receipts{
+        if !image_was_returned(current,business,&key,&id)? ||
+            source.drafts.iter().any(|row|row.id==id) ||
+            operational_reception_exists(business,&id)?{continue}
+        current.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+            params![image_returned_key(&id),key]).map_err(|e|e.to_string())?;
+        current.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
+            params![key,id]).map_err(|e|e.to_string())?;
+        current.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
+            params![image_return_key(&id),key]).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
 fn image_return_key(id:&str)->String{format!("image-return:{id}")}
+fn image_returned_key(id:&str)->String{format!("image-returned:{id}")}
+fn image_was_returned(current:&Connection,business:&Connection,key:&str,id:&str)->Result<bool,String>{
+    let local:bool=current.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+        params![image_returned_key(id),key],|row|row.get(0)).map_err(|_|"이미지 반환 이력 조회 실패")?;
+    if local{return Ok(true)}
+    let saved=bando_data_access::notification_store::find_image_archive_job(business,&image_return_key(id))?;
+    Ok(saved.is_some_and(|job|job["phase"]=="return"&&job["archivePending"]==false
+        &&job["orderId"].as_str()==Some(id)&&job["imageKey"].as_str()==Some(key)))
+}
 fn pending_image_return(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
     conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
         params![image_return_key(id),key],|row|row.get(0)).map_err(|e|e.to_string())
@@ -1938,27 +1987,32 @@ mod reception_edit_audit_tests {
             [json!([draft("current")]).to_string()]).unwrap();
         let key="a".repeat(64);
         let mut image=draft("image-conflict");image["folderImageKey"]=json!(key);
+        let returned_key="b".repeat(64);
+        let mut returned=draft("returned");returned["folderImageKey"]=json!(returned_key);
+        backup.execute("INSERT INTO folder_image_receipts VALUES(?1,'returned','date')",[&returned_key]).unwrap();
+        current.execute("INSERT INTO preview_meta VALUES('image-returned:returned',?1)",[&returned_key]).unwrap();
         current.execute("INSERT INTO folder_image_receipts VALUES(?1,'different-owner','date')",[&key]).unwrap();
         backup.execute("INSERT INTO folder_image_receipts VALUES(?1,'image-conflict','date')",[&key]).unwrap();
         backup.execute("UPDATE working_source SET raw='same order text',active_id='confirmed',drafts_json=?1",
             [json!([draft("confirmed"),draft("archived"),draft("native"),draft("edited"),
-                draft("current"),draft("deleted"),image,draft("new")]).to_string()]).unwrap();
+                draft("current"),draft("deleted"),image,returned,draft("new")]).to_string()]).unwrap();
         let mut source=PreviewStore::read_source(&current).unwrap();
         let saved=PreviewStore::read_source(&backup).unwrap();
         let deleted=HashSet::from(["deleted".to_owned()]);
-        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(1,7));
+        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(1,8));
         assert_eq!(source.active_id.as_deref(),Some("current"));
         assert_eq!(source.revision,41);
         assert_eq!(source.drafts[1].id,"new");
         assert!(source.drafts[1].client_id.is_none());
         assert!(source.drafts[1].pricing_preview.is_none());
-        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(0,8));
+        assert_eq!(append_recoverable_drafts(&mut source,&saved,&current,&backup,&business,&deleted).unwrap(),(0,9));
     }
 
     #[test]
     fn recovery_adds_only_missing_records_and_rolls_back_conflicts(){
         let mut current=recovery_fixture();
         let backup=recovery_fixture();
+        let business=Connection::open_in_memory().unwrap();
         current.execute("UPDATE ocr_feedback SET client_id='current-client' WHERE id='shared'",[]).unwrap();
         backup.execute_batch("UPDATE working_source SET revision=2;
             INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,learning_used)
@@ -1966,14 +2020,40 @@ mod reception_edit_audit_tests {
             INSERT INTO reception_edit_audit VALUES('audit','order-2','raw','{}','[]','[]','date',NULL);
             INSERT INTO folder_image_receipts VALUES('new-image','order-2','date');
             UPDATE folder_image_receipts SET order_id='conflict' WHERE image_key='shared-image';").unwrap();
-        assert!(recover_preview_records(&mut current,&backup).is_err());
+        assert!(recover_preview_records(&mut current,&backup,&business).is_err());
         assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
         assert_eq!(current.query_row("SELECT count(*) FROM reception_edit_audit",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         backup.execute("UPDATE folder_image_receipts SET order_id='order-1' WHERE image_key='shared-image'",[]).unwrap();
-        assert_eq!(recover_preview_records(&mut current,&backup).unwrap(),json!({"ocr":1,"audit":1,"receipts":1}));
-        assert_eq!(recover_preview_records(&mut current,&backup).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        assert_eq!(recover_preview_records(&mut current,&backup,&business).unwrap(),json!({"ocr":1,"audit":1,"receipts":1}));
+        assert_eq!(recover_preview_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
         assert_eq!(current.query_row("SELECT client_id FROM ocr_feedback WHERE id='shared'",[],|r|r.get::<_,String>(0)).unwrap(),"current-client");
         assert_eq!(PreviewStore::read_source(&current).unwrap().revision,41);
+        // The same old backup must not resurrect an explicitly returned
+        // receipt, even when a different order now owns the same key.
+        current.execute("UPDATE folder_image_receipts SET order_id='later-order' WHERE image_key='new-image'",[]).unwrap();
+        current.execute("INSERT INTO preview_meta VALUES('image-returned:order-2','new-image')",[]).unwrap();
+        assert_eq!(recover_preview_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        assert_eq!(current.query_row("SELECT order_id FROM folder_image_receipts WHERE image_key='new-image'",[],|r|r.get::<_,String>(0)).unwrap(),"later-order");
+        // Legacy completed returns have durable evidence in the business DB.
+        current.execute("DELETE FROM folder_image_receipts WHERE image_key='new-image'",[]).unwrap();
+        current.execute("DELETE FROM preview_meta WHERE key='image-returned:order-2'",[]).unwrap();
+        bando_data_access::notification_store::begin_image_archive(&business,&json!({
+            "id":"image-return:order-2","source":"발주 이미지","at":"date",
+            "phase":"return","orderId":"order-2","imageKey":"new-image","archivePending":false,"dismissed":true
+        })).unwrap();
+        assert_eq!(recover_preview_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        assert_eq!(current.query_row("SELECT count(*) FROM folder_image_receipts WHERE image_key='new-image'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        // Simulate a replacement DB from before the return, then reconcile.
+        business.execute_batch("CREATE TABLE core_orders(id TEXT);
+            CREATE TABLE order_index(id TEXT);CREATE TABLE receipt_archive(order_id TEXT);").unwrap();
+        let mut restored=recovery_fixture();
+        restored.execute("INSERT INTO folder_image_receipts VALUES('new-image','order-2','date')",[]).unwrap();
+        let tx=restored.transaction().unwrap();
+        reconcile_returned_receipts(&tx,&business).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(restored.query_row("SELECT count(*) FROM folder_image_receipts WHERE image_key='new-image'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(restored.query_row("SELECT count(*) FROM folder_image_receipts WHERE image_key='shared-image'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert!(image_was_returned(&restored,&business,"new-image","order-2").unwrap());
     }
 
     #[test]

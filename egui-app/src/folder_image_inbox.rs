@@ -246,6 +246,10 @@ fn lock_archive_file(db:&Path)->Result<fs::File,String>{
     Ok(file)
 }
 fn archive_access()->Result<(std::sync::MutexGuard<'static,()>,fs::File),String>{
+    #[cfg(windows)]
+    if crate::preview_store::PreviewStore::folder_review_pending()?{
+        return Err("백업 복구 후 발주 이미지 확인을 완료한 다음 보관을 재시도하세요.".into())
+    }
     let local=ARCHIVE_ACCESS.lock().map_err(|_|"발주 이미지 보관 작업 중단")?;
     let file=lock_archive_file(&crate::business_state::authorized_business_write_path()?)?;
     Ok((local,file))
@@ -385,6 +389,8 @@ fn create_library_job(conn:&rusqlite::Connection,state:&serde_json::Value,order_
 // No inbox scan, OCR, new receipt, or automatic file move.
 pub(crate) fn start_archive_reconciliation(ctx:&Context){
     if !cfg!(windows)||cfg!(test)||crate::business_state::authorized_business_write_path().is_err(){return}
+    #[cfg(windows)]
+    if crate::preview_store::PreviewStore::folder_review_pending().unwrap_or(true){return}
     if !std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local"){return}
     let ctx=ctx.clone();
     std::thread::spawn(move||{
