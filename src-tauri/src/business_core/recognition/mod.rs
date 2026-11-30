@@ -3361,7 +3361,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         blank_recipient(&format!("recognition:recipient:{i}"),
             if e.kind=="name"{&e.value}else{""},Some(e),&geometry)
     }).collect::<Vec<_>>();
-    if recipients.is_empty()&&!manual_document{
+    // An unresolved record partition with no established composition
+    // retains the existing empty editing row. It is not an accepted
+    // delivery: no owner is projected and its original candidates stay
+    // unassigned. A document rejected after evaluating named candidates
+    // continues to use the document-level manual classification route.
+    let unresolved_editor=manual_document&&candidate_anchors.is_empty()&&
+        rows.iter().any(|selection|selection.unresolved);
+    if recipients.is_empty()&&(!manual_document||unresolved_editor){
         recipients.push(blank_recipient("recognition:recipient:0","",None,&geometry));
     }
     let mut owner_trace=Vec::new();
@@ -3740,7 +3747,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         if e.recipient.is_none(){unassigned.push(e_json(&geometry,e)["id"].clone());}
     }
     for e in &events {
-        if !recipients.is_empty()&&(e.kind=="product" || e.kind=="quantity") && e.recipient.is_none() {
+        if !manual_document&&!recipients.is_empty()&&(e.kind=="product" || e.kind=="quantity") && e.recipient.is_none() {
             let idx=owner_index(&anchors,&events,e.start);
             // Indexing a missing JSON key creates null. Check the array
             // before indexing; otherwise the first unassigned evidence is
