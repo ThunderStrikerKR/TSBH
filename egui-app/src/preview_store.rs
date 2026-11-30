@@ -714,6 +714,13 @@ impl PreviewStore {
             .map_err(|e|e.to_string())
     }
 
+    pub(crate) fn owns_folder_image(key:&str,id:&str)->Result<bool,String>{
+        let store=Self::initialize()?;
+        let conn=store.open_connection()?;
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2)",
+            params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
     // Explicitly discarded, unconfirmed image orders may be accepted again.
     // Release only the deleted order's own receipt, after the file is back.
     pub(crate) fn release_returned_image(key:&str,id:&str)->Result<(),String>{

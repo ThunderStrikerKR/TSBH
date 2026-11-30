@@ -219,7 +219,6 @@ struct PendingClipboardClear {
     raw:String,
     order_type:String,
     sequence:Option<u32>,
-    folder_candidate:Option<folder_image_inbox::Candidate>,
 }
 
 /// A drag always measures displacement from the initial pane widths.
@@ -1502,7 +1501,7 @@ impl BandoEgui {
     // Run parsing outside the egui frame loop. Any changed source invalidates
     // the previous result and its request sequence, so stale replies are ignored.
     fn queue_source_save(&mut self) {
-        self.queue_source_save_with_feedback(None);
+        self.queue_source_save_with_feedback(None,None);
     }
 
     fn source_snapshot(&mut self)->Result<WorkingSource,String>{
@@ -1539,16 +1538,20 @@ impl BandoEgui {
         })
     }
 
-    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>) {
+    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>,
+        image:Option<folder_image_inbox::Candidate>) {
         self.source_save_error = None;
         let source=match self.source_snapshot(){
             Ok(source)=>source,
             Err(error)=>{self.source_save_error=Some(error);return;}
         };
         if let Some(worker) = &self.source_autosave {
-            if let Err(error) = worker.queue_with_feedback(
-                source, feedback.into_iter().collect()
-            ) {
+            let queued=if let Some(image)=image{
+                worker.queue_image_with_feedback(source,feedback.into_iter().collect(),image)
+            }else{
+                worker.queue_with_feedback(source,feedback.into_iter().collect())
+            };
+            if let Err(error) = queued {
                 self.source_save_error = Some(error);
             }
         } else {
@@ -4481,16 +4484,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if saved_import{
                         let pending=self.pending_clipboard_clear.take()
                             .expect("checked pending clipboard after save");
-                        if let Some(candidate)=pending.folder_candidate{
-                            let order_id=pending.order_id;
-                            let ctx=ctx.clone();
-                            std::thread::spawn(move||{
-                                if let Err(error)=folder_image_inbox::stage_received(&candidate,&order_id){
-                                    floating_notice::publish(&ctx,"reception.folder",floating_notice::Tone::Error,error);
-                                }
-                                ctx.request_repaint();
-                            });
-                        }
                         match clipboard_intake::clear_if_unchanged(pending.sequence){
                             Ok(true)=>{
                                 // The just-cleared clipboard must immediately
@@ -5209,7 +5202,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         // Pair the audit with the same worker batch as the approved source.
         // A failed source save must not produce an accepted OCR audit.
-        self.queue_source_save_with_feedback(feedback);
+        self.queue_source_save_with_feedback(feedback,folder_candidate);
         // A successful enqueue is not a durable reception. Only clear
         // after source_autosave explicitly acknowledges this exact snapshot.
         self.pending_clipboard_clear=if self.source_save_error.is_none(){
@@ -5218,7 +5211,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 raw:self.raw_source.clone(),
                 order_type:self.order_type.as_str().to_owned(),
                 sequence:clipboard_sequence,
-                folder_candidate,
             })
         }else{None};
     }
@@ -11403,6 +11395,7 @@ fn main() -> eframe::Result<()> {
                 }
             }
             business_state::start_automatic_backup(&cc.egui_ctx);
+            folder_image_inbox::start_archive_reconciliation(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );

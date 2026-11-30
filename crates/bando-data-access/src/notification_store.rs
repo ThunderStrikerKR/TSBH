@@ -61,6 +61,22 @@ pub fn find_image_archive_job(conn:&Connection,id:&str)->Result<Option<Value>,St
         AND json_extract(payload,'$.source')='발주 이미지'",[id],|r|r.get(0)).optional().map_err(err)?;
     raw.map(|value|serde_json::from_str(&value).map_err(err)).transpose()
 }
+pub fn unfinished_image_processing(conn:&Connection)->Result<Vec<Value>,String>{
+    let exists:bool=conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_notifications')",
+        [],|row|row.get(0)).map_err(err)?;
+    if !exists{return Ok(Vec::new())}
+    let mut stmt=conn.prepare("SELECT p.payload FROM hub_notifications p
+        WHERE json_extract(p.payload,'$.source')='발주 이미지'
+          AND json_extract(p.payload,'$.phase')='processing'
+          AND NOT EXISTS(SELECT 1 FROM hub_notifications x
+            WHERE x.id IN ('image-return:'||json_extract(p.payload,'$.orderId'),
+                           'image-archive:'||json_extract(p.payload,'$.orderId')))").map_err(err)?;
+    let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?;
+    let mut jobs=Vec::new();
+    for raw in rows{jobs.push(serde_json::from_str(&raw.map_err(err)?).map_err(err)?);}
+    Ok(jobs)
+}
 pub fn image_archive_job(conn:&Connection,id:&str)->Result<Value,String>{
     find_image_archive_job(conn,id)?.ok_or("발주 이미지 보관 기록을 찾지 못했습니다.".into())
 }
@@ -119,6 +135,19 @@ mod tests{
         update_image_archive(&conn,&job).unwrap();
         assert!(load(&conn).unwrap().is_empty());
         assert_eq!(image_archive_job(&conn,"image:one").unwrap(),job);
+    }
+    #[test]
+    fn unfinished_processing_includes_dormant_intent_until_successor_exists(){
+        let conn=Connection::open_in_memory().unwrap();
+        assert!(unfinished_image_processing(&conn).unwrap().is_empty());
+        let stage=json!({"id":"image-processing:one","at":"2026-11-30","source":"발주 이미지",
+            "orderId":"one","phase":"processing","awaitingReceipt":true,"dismissed":true,"archivePending":false});
+        begin_image_archive(&conn,&stage).unwrap();
+        assert_eq!(unfinished_image_processing(&conn).unwrap(),vec![stage.clone()]);
+        assert!(load(&conn).unwrap().is_empty());
+        begin_image_archive(&conn,&json!({"id":"image-archive:one","at":"2026-11-30","source":"발주 이미지",
+            "orderId":"one","phase":"library","archivePending":true})).unwrap();
+        assert!(unfinished_image_processing(&conn).unwrap().is_empty());
     }
     #[test]
     fn load_does_not_create_or_modify_notification_storage(){
