@@ -2840,12 +2840,13 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     }
 }
 fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->i64{
+    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->(i64,Option<bool>){
     let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
         |f|f.between(product.start,quantity.start));
-    profile.quantity_link(relation.line_delta.unsigned_abs() as usize,
-        relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,
-        features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start)))
+    let repeat=features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start));
+    let score=profile.quantity_link(relation.line_delta.unsigned_abs() as usize,
+        relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,repeat);
+    (score,repeat)
 }
 // Count distinct item hypotheses referring to each original quantity
 // before any item is projected. A shared source is not permission for
@@ -2882,7 +2883,8 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     claims:&[usize],standalone:&[usize],recipient:usize,
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
-    scores:&mut HashMap<(usize,usize),i64>)->Vec<Option<usize>>{
+    scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->Vec<Option<usize>>{
+    if planned.is_empty(){return Vec::new();}
     let mut edges=Vec::<QuantityEdge>::new();
     for (item,&hit_index) in planned.iter().enumerate(){
         let hit=&hits[hit_index];
@@ -2893,14 +2895,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         for (source,is_direct) in direct.into_iter().map(|i|(i,true))
             .chain(standalone.iter().copied().map(|i|(i,false))){
             let quantity=&events[source];
-            let supported=if is_direct{
-                (!hit.common||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)
-            }else{
-                planned.len()==1&&standalone.len()==1||
-                    product.paragraph==quantity.paragraph||
-                    features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start))==Some(true)
-            };
-            if is_direct&&!supported{
+            if is_direct&&!((!hit.common||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)){
                 if let Some(log)=trace.as_mut(){
                     log.push(json!({"kind":"quantityLink","productStartByte":product.start,
                         "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
@@ -2911,8 +2906,10 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
                 }
                 continue;
             }
-            let score=*scores.entry((hit.evidence,source)).or_insert_with(||
+            let (score,repeat)=*scores.entry((hit.evidence,source)).or_insert_with(||
                 quantity_score(product,quantity,geometry,features,profile));
+            let supported=is_direct||planned.len()==1&&standalone.len()==1||
+                product.paragraph==quantity.paragraph||repeat==Some(true);
             edges.push(QuantityEdge{source,item,direct:is_direct,supported,score});
         }
     }
