@@ -14,11 +14,11 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH}};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;16]=[
+const EDIT_FIELDS:[&str;18]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","accounts","defaultAccountId",
     "brandAccounts","excelDirectory","factoryReplyDirectory",
-    "orderImageInboxDirectory","colorGuidanceGroups",
+    "orderImageInboxDirectory","factoryReplyPausedDirectory","orderImageInboxPausedDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
 ];
 fn local_defaults()->Value {
@@ -29,7 +29,7 @@ fn local_defaults()->Value {
         "accounts":[],"defaultAccountId":"",
         "brandAccounts":{"BANDOSTAND":"","BANDOMALL":""},
         "excelDirectory":"","factoryReplyDirectory":"",
-        "orderImageInboxDirectory":"",
+        "orderImageInboxDirectory":"","factoryReplyPausedDirectory":"","orderImageInboxPausedDirectory":"",
     })
 }
 fn using_business()->bool {

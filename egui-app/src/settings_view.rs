@@ -58,6 +58,27 @@ fn settings(state:&Value)->&Value{
 fn field(value:&Value,key:&str)->String{
     value.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
 }
+// Keep the effective path empty when paused, but persist the last selected
+// directory in the same settings CAS. Existing inbox consumers need no change.
+fn paused_directory_key(key:&str)->Option<&'static str>{
+    match key{
+        "factoryReplyDirectory"=>Some("factoryReplyPausedDirectory"),
+        "orderImageInboxDirectory"=>Some("orderImageInboxPausedDirectory"),
+        _=>None,
+    }
+}
+fn toggle_auto_receive(settings:&mut Value,key:&str){
+    let Some(paused_key)=paused_directory_key(key) else{return;};
+    let active=field(settings,key);
+    let paused=field(settings,paused_key);
+    if !active.is_empty(){
+        settings[paused_key]=json!(active);
+        settings[key]=json!("");
+    }else if !paused.is_empty(){
+        settings[key]=json!(paused);
+        settings[paused_key]=json!("");
+    }
+}
 fn canonical(key:&str,value:Option<&Value>)->Value{
     match key{
         "uiScale"=>json!(value.and_then(Value::as_u64).unwrap_or(100)),
@@ -77,10 +98,11 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;13]=[
+const EDIT_KEYS:[&str;15]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","accounts","defaultAccountId","brandAccounts",
-    "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory"
+    "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
+    "factoryReplyPausedDirectory","orderImageInboxPausedDirectory"
 ];
 fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
     let mut changes=Map::new();
@@ -443,7 +465,12 @@ impl SettingsView{
         if let Some((key,rx))=self.folder_picker.as_ref(){
             match rx.try_recv(){
                 Ok(Ok(selected))=>{
-                    if let Some(path)=selected{self.draft[key]=json!(path);}
+                    if let Some(path)=selected{
+                        self.draft[key]=json!(path);
+                        if let Some(paused_key)=paused_directory_key(key){
+                            self.draft[paused_key]=json!("");
+                        }
+                    }
                     self.folder_picker=None;
                 }
                 Ok(Err(error))=>{
@@ -871,7 +898,11 @@ impl SettingsView{
             if index>0{ui.add_space(theme::SPACE_12);}
             card(ui,title,|area|{
                 let value=field(&self.draft,key);
-                let displayed=if value.is_empty(){*empty}else{value.as_str()};
+                let paused=paused_directory_key(key).map(|key|field(&self.draft,key)).unwrap_or_default();
+                let is_paused=value.is_empty()&&!paused.is_empty();
+                let paused_display=format!("수신 중지: {paused}");
+                let displayed=if is_paused{paused_display.as_str()}
+                    else if value.is_empty(){*empty}else{value.as_str()};
                 let mut draw_actions=|buttons:&mut Ui|{
                     if crate::button::action(
                         buttons,button,ButtonRole::Standard,
@@ -888,10 +919,11 @@ impl SettingsView{
                         ).clicked(){
                             self.open_folder(&saved_excel);
                         }
-                    }else if index>0 && !value.is_empty(){
-                        if crate::button::action(buttons,"자동 수신 중지",
-                            ButtonRole::Quiet,editable).clicked(){
-                            self.draft[*key]=json!("");
+                    }else if index>0 && (!value.is_empty()||is_paused){
+                        if crate::button::action(buttons,
+                            if is_paused{"자동 수신 재개"}else{"자동 수신 중지"},
+                            ButtonRole::Quiet,editable&&self.folder_picker.is_none()).clicked(){
+                            toggle_auto_receive(&mut self.draft,key);
                         }
                     }
                 };
@@ -1179,6 +1211,30 @@ impl SettingsView{
 #[cfg(test)]
 mod management_async_layout_tests{
     use super::*;
+
+    #[test]
+    fn automatic_receive_pause_survives_save_and_resumes_the_same_folder(){
+        for key in ["factoryReplyDirectory","orderImageInboxDirectory"]{
+            let paused_key=paused_directory_key(key).unwrap();
+            let mut saved=json!({});
+            saved[key]=json!("C:/inbox");
+            let mut draft=saved.clone();
+            toggle_auto_receive(&mut draft,key);
+            assert_eq!(draft[key],"");
+            assert_eq!(draft[paused_key],"C:/inbox");
+            let (changes,expected)=diff(&saved,&draft,false);
+            assert_eq!(changes.as_object().unwrap().len(),2);
+            let paused=bando_data_access::apply_settings_changes(
+                json!({"settings":saved}),false,&changes,&expected).unwrap();
+            let mut resumed=paused["settings"].clone();
+            toggle_auto_receive(&mut resumed,key);
+            let (changes,expected)=diff(&paused["settings"],&resumed,false);
+            let state=bando_data_access::apply_settings_changes(
+                paused,false,&changes,&expected).unwrap();
+            assert_eq!(state["settings"][key],"C:/inbox");
+            assert_eq!(state["settings"][paused_key],"");
+        }
+    }
 
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){

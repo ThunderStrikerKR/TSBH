@@ -14,13 +14,14 @@ pub fn apply_settings_changes(
     let changes=changes.as_object().ok_or("설정 변경 형식 오류")?;
     let expected=expected.as_object().ok_or("설정 기준값 형식 오류")?;
     if changes.is_empty(){return Ok(state);}
-    if is_test && ["excelDirectory","factoryReplyDirectory","orderImageInboxDirectory"]
+    if is_test && ["excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
+        "factoryReplyPausedDirectory","orderImageInboxPausedDirectory"]
         .iter().any(|key|changes.contains_key(*key)){
         return Err("격리 작업공간의 Excel 보관 경로는 변경할 수 없습니다.".into());
     }
     let allowed=[
         "senderPostcode","excelDirectory","factoryReplyDirectory",
-        "orderImageInboxDirectory","colorGuidanceGroups",
+        "orderImageInboxDirectory","factoryReplyPausedDirectory","orderImageInboxPausedDirectory","colorGuidanceGroups",
         "automaticMessageTemplates","provisionalProductNotices",
         "kakaoTitleMappings","kakaoTitleEnabled","panelRatios",
         "receptionVerticalRatio","operatorName","uiScale","accounts",
@@ -30,6 +31,10 @@ pub fn apply_settings_changes(
     for (field,updated) in changes{
         if !allowed.contains(&field.as_str()) || !expected.contains_key(field){
             return Err("허용되지 않은 설정 변경이거나 기준값이 누락되었습니다.".into());
+        }
+        if matches!(field.as_str(),"factoryReplyPausedDirectory"|"orderImageInboxPausedDirectory") &&
+            !updated.is_string()&&!updated.is_null(){
+            return Err("수신 중지 폴더 경로 형식 오류".into());
         }
         let before=state["settings"].get(field.as_str()).unwrap_or(&Value::Null);
         if before!=&expected[field] && before!=updated{
