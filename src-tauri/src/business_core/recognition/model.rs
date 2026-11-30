@@ -1155,6 +1155,29 @@ mod option_boundary_tests {
         assert_eq!(decide("GT-1",&state,"").product_id.as_deref(),Some("a"));
     }
     #[test]
+    fn prepared_catalog_indexes_preserve_scan_order_and_identity(){
+        let state=json!({"products":[
+            {"id":"a","name":"BD GT-1 / 블랙","variants":[{"id":"a-v","color":"Black"}]},
+            {"id":"b","name":"GT-1 / 화이트","variants":[{"id":"b-v","color":"White"}]},
+            {"id":"c","name":"GT-2","active":false},
+            {"id":"d","name":"GT-3","variants":[]}
+        ],"aliases":[{"id":"x","text":"가상별칭","productId":"d"},
+            {"id":"y","text":"삭제상품","productId":"c"}]});
+        let catalog=Catalog::new(&state);
+        for raw in ["GT-1 W","BD GT-1 BK","GT-1 화이트 가상별칭","삭제상품"]{
+            let pool=collect_prepared(raw,&state,"",&catalog);
+            let expected=pool.color_hints.iter().flat_map(|h|
+                catalog.ps.iter().copied().filter(move |p|model_names(p).iter()
+                    .any(|name|model_key(name)==model_key(&h.base)))
+                    .map(move |p|(str_field(p,"id"),h.span))).collect::<Vec<_>>();
+            assert_eq!(pool.color_codes.iter().map(|e|(str_field(e.p,"id"),e.span))
+                .collect::<Vec<_>>(),expected);
+            assert_eq!(pool.aliases.iter().map(|a|str_field(a.product,"id")).collect::<Vec<_>>(),
+                if raw.contains("가상별칭"){vec!["d"]}else{vec![]});
+            assert_eq!(decision_json(&evaluate(raw,&pool)),decision_json(&decide(raw,&state,"")));
+        }
+    }
+    #[test]
     fn product_rank_preserves_ties_and_explicit_constraints(){
         let state=json!({"products":[
             {"id":"a","name":"GT-1","variants":[{"id":"black","color":"Black"}]},
