@@ -399,7 +399,13 @@ mod production_launch_defaults_tests{
         let state=super::load().unwrap();
         let revision=state["revision"].as_u64().unwrap();
         let name=format!("ENV14-{}",&uuid::Uuid::new_v4().simple().to_string()[..8]);
-        gateway.mutate_shipping(revision,"create_group",serde_json::json!({"name":name})).unwrap();
+        let group_request=serde_json::json!({"name":name});
+        std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","0");
+        assert!(!gateway.shipping_write_enabled());
+        assert!(gateway.mutate_shipping(revision,"create_group",group_request.clone()).is_err());
+        assert_eq!(super::load().unwrap(),state);
+        std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","1");
+        gateway.mutate_shipping(revision,"create_group",group_request).unwrap();
         let saved=super::load().unwrap();
         assert!(saved["shipping"]["groups"].as_array().unwrap().iter().any(|g|g["name"].as_str()==Some(name.as_str())));
         println!("ENV14: actual SQLite group registration persisted");
