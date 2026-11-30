@@ -178,6 +178,21 @@
           "all 12 freight CI stages pass"
         ],
         "release": "All seven ENV14 runtime markers present; 1 passed, 0 failed, 6.62s. Hosted actual EXE startup plus separate Release fixture; not actual GUI click or distribution/store acceptance."
+      },
+      "paired_benchmark": {
+        "status": "HARNESS_COMMITTED_PENDING_RUN",
+        "baseline": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+        "candidate_parent": "5778f1f1b579c7b9ac15f02315cd8a495069652a",
+        "cases": [
+          "P01_acl",
+          "P01_preview",
+          "P02_path",
+          "P03_reply_open",
+          "P04_read",
+          "P04_shipping"
+        ],
+        "method": "Same hosted Windows runner and release profile, same injected test module, fresh isolated seed per process, seven alternating paired samples per case, warmup, wall time, user+kernel CPU, process peak working set and peak commit, semantic assertions and outcome digest. No employee DB; no changes to production code.",
+        "limits": "Microbenchmarks and synthetic seed; not store PC, no full EXE UI performance, memory includes fixture/process overhead; benchmark result not yet available. No automatic acceptance based only on speed."
       }
     }
   },
