@@ -78,10 +78,16 @@ jobs:
           if ($updates.Count -ne 1) { throw "Expected one lightweight update ZIP" }
           if (!(Test-Path -LiteralPath $env:BANDO_CI_PORTABLE_ZIP)) { throw "Full baseline was lost" }
           if ($updates[0].Length -ge (Get-Item -LiteralPath $env:BANDO_CI_PORTABLE_ZIP).Length) { throw "Update was not smaller" }
+          "BANDO_CI_UPDATE_ZIP=$($updates[0].FullName)" >> $env:GITHUB_ENV
+      - name: Verify actual OCR after overlaying lightweight update
+        shell: pwsh
+        run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_UPDATE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@v4
         with:
           name: BANDO-HUB-Windows-x64-verified-package
-          path: ${{ env.BANDO_CI_PORTABLE_ZIP }}
+          path: |
+            ${{ env.BANDO_CI_PORTABLE_ZIP }}
+            ${{ env.BANDO_CI_UPDATE_ZIP }}
           if-no-files-found: error
           retention-days: 7

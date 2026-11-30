@@ -30,8 +30,19 @@ function Find-BandoFullOcrBaseline([string]$Release, [string]$Fingerprint) {
         try {
             $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
             $entry = $archive.GetEntry('ocr/bando-runtime-id.txt')
-            if (!$entry -or $entry.Length -gt 128 -or !$archive.GetEntry('ocr/runtime/python.exe')) { continue }
-            $reader = New-Object IO.StreamReader($entry.Open())
+            if (!$entry -or $entry.Length -gt 128) { continue }
+            $required = @('ocr/runtime/python.exe','ocr/bundle-info.json','ocr-required-id.txt','build-info.json','BANDO-HUB.exe')
+            foreach ($model in @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec')) {
+                foreach ($name in @('inference.json','inference.pdiparams','inference.yml')) {
+                    $required += "ocr/models/$model/$name"
+                }
+            }
+            $missing = @($required | Where-Object {
+                $item = $archive.GetEntry($_)
+                !$item -or $item.Length -le 0
+            })
+            if ($missing.Count -gt 0) { continue }
+            $reader = [IO.StreamReader]::new($entry.Open())
             if ($reader.ReadToEnd().Trim() -ceq $Fingerprint) { return $file.FullName }
         } catch {
             Write-Warning "Ignoring unreadable OCR baseline: $($file.Name)"
