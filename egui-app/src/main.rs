@@ -1071,6 +1071,7 @@ struct BandoEgui {
     inbox_folder_open_error: Option<String>,
     folder_watch:folder_image_inbox::Watch,
     folder_recovery_review:bool,
+    folder_intake_requested:bool,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1216,6 +1217,7 @@ impl BandoEgui {
             inbox_folder_open_error: None,
             folder_watch:Default::default(),
             folder_recovery_review:false,
+            folder_intake_requested:false,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -2106,6 +2108,7 @@ impl BandoEgui {
         self.inline_editor=None;
         self.item_editor=None;
         self.product_picker=None;
+        self.folder_intake_requested=false;
         self.active_id = Some(item.id);
         self.requested_recipient_focus=None;
         self.raw_source = item.raw;
@@ -4390,24 +4393,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
-    fn new_reception(&mut self, ctx: &egui::Context) {
+    fn new_reception(&mut self, ctx: &egui::Context)->bool {
         if let JobAdmission::Conflict(blocker)=self.reception_job_admission(
             ReceptionJob::NavigateReception,false
         ){
             self.reception_job_conflict(ReceptionJob::NavigateReception,blocker);
-            return;
+            return false;
         }
         // Do not clear the visible order on a rejected new-order request.
         if self.workflow_read.required() && self.workflow_error.is_none(){
             floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Info,
                 "주문 상태를 갱신하고 있습니다. 갱신 후 새 주문을 열어 주세요.");
-            return;
+            return false;
         }
         if self.drafts.len()>=1000 && !self.active_id.as_deref().and_then(|id|
             self.drafts.iter().find(|item|item.id==id))
             .is_some_and(|item|item.raw.trim().is_empty() && item.manual_model.is_none()){
             self.source_save_error=Some("미확정 접수 1,000건을 초과할 수 없습니다.".into());
-            return;
+            return false;
         }
         self.pending_stage_display=None;
         self.workflow_ui.selection=None;
@@ -4424,7 +4427,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // returns to intake mode; it must not strand SourceEntry forever.
             self.direct_source_entry=false;
             self.source_editing = false;
-            return;
+            return true;
         }
         use std::sync::atomic::AtomicU64;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -4445,6 +4448,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             folder_image_key:None,edit_history: Vec::new(),
         });
         self.select_reception(&id, ctx);
+        self.active_id.as_deref()==Some(id.as_str())
+    }
+
+    fn new_reception_from_button(&mut self,ctx:&egui::Context){
+        if self.new_reception(ctx){
+            self.folder_watch.retry();
+            self.folder_intake_requested=true;
+            ctx.request_repaint();
+        }
     }
 
     fn poll_source_saves(&mut self,ctx:&egui::Context) {
@@ -4924,7 +4936,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn poll_folder_intake(&mut self,ctx:&egui::Context){
         // Remote gateways do not own this PC's isolated source transaction.
         let local=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local");
-        let enabled=cfg!(windows)&&!cfg!(test)&&local&&self.page==Page::Reception
+        let initial=self.page==Page::Reception&&self.active_id.is_some()
+            &&self.workflow_ui.selection.is_none()&&!self.source_editing
+            &&!self.direct_source_entry&&self.raw_source.trim().is_empty()
+            &&!self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+                .is_some_and(|row|row.manual_model.is_some());
+        if !initial||self.clipboard_busy||self.ocr_review.is_some(){
+            self.folder_intake_requested=false;
+        }
+        let enabled=cfg!(windows)&&!cfg!(test)&&local&&initial&&self.folder_intake_requested
             &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none()
             &&!self.folder_recovery_review;
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
@@ -4943,6 +4963,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let Some(candidate)=self.folder_watch.take() else{return;};
         let Some(configured)=self.inbox_folder_path.clone() else{return;};
+        // One OCR attempt at a time; no scan while reviewing. Explicit new
+        // order or retry starts the next scan, never application startup.
+        self.folder_intake_requested=false;
+        self.folder_watch.sync(None,ctx);
         let order_type=self.order_type;
         self.folder_inflight=Some(FolderIntake{candidate:candidate.clone(),configured,active_id:self.active_id.clone(),order_type});
         // Folder images have no verified Kakao sender or clipboard sequence.
@@ -6619,7 +6643,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 },ui.ctx());
             }
             if new_clicked{
-                self.new_reception(ui.ctx());
+                self.new_reception_from_button(ui.ctx());
             }
             return;
         }
@@ -6743,7 +6767,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
             }
             if new_clicked{
-                self.new_reception(ui.ctx());
+                self.new_reception_from_button(ui.ctx());
             }
             return;
         }
@@ -7245,7 +7269,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             floating_notice::Tone::Error,inbox_load_error.as_deref()
                         );
                         let folder_message=if inbox_path.is_some(){
-                            Some("새 발주서 이미지를 자동 인식하고 검토합니다.")
+                            Some("새 주문을 누르면 수신 폴더를 확인합니다. 초기 화면에서는 5초마다 확인합니다.")
                         }else if inbox_load_error.is_some(){
                             None
                         }else if !inbox_loaded{
@@ -7265,15 +7289,26 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // Keep the existing content-width buttons and spacing;
                         // only wrap when the pane cannot fit the three labels.
                         let (copy,open,retry)=intake.add_visible_ui(configured,|buttons|{
-                            buttons.horizontal_wrapped(|row|{
-                                (
-                                    crate::button::action(row,"경로 복사",ButtonRole::Standard,configured),
-                                    crate::button::action(row,"폴더 열기",ButtonRole::Standard,configured),
-                                    crate::button::action(row,
-                                        if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"},
-                                        ButtonRole::Standard,folder_retry_available),
-                                )
-                            }).inner
+                            let retry_label=if self.folder_recovery_review{"수신 재개"}else{"수신 재시도"};
+                            if buttons.available_width()>=330.0{
+                                buttons.horizontal_wrapped(|row|{
+                                    (
+                                        crate::button::action(row,"경로 복사",ButtonRole::Standard,configured),
+                                        crate::button::action(row,"폴더 열기",ButtonRole::Standard,configured),
+                                        crate::button::action(row,retry_label,ButtonRole::Standard,folder_retry_available),
+                                    )
+                                }).inner
+                            }else{
+                                // Retain the established narrow-pane width:
+                                // a third scoped widget can otherwise grow
+                                // the pane despite horizontal_wrapped.
+                                let (copy,open)=crate::button::paired_actions(buttons,
+                                    ("경로 복사",ButtonRole::Standard,configured),
+                                    ("폴더 열기",ButtonRole::Standard,configured));
+                                let retry=crate::button::action(buttons,retry_label,
+                                    ButtonRole::Standard,folder_retry_available);
+                                (copy,open,retry)
+                            }
                         }).inner;
                         if let Some(path)=inbox_path.as_deref(){
                             if copy.clicked(){inbox_copy_request=Some(path.to_owned());}
@@ -7295,7 +7330,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     Err(error)=>{floating_notice::publish(ui.ctx(),"reception.workflow",floating_notice::Tone::Error,error);}
                 }
             }
-            if !self.folder_recovery_review{self.folder_watch.retry();ui.ctx().request_repaint();}
+            if !self.folder_recovery_review{
+                self.folder_watch.retry();
+                self.folder_intake_requested=true;
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(path) = inbox_copy_request {
             ui.ctx().copy_text(path);
@@ -7320,7 +7359,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }
         if begin_new_order {
-            self.new_reception(ui.ctx());
+            self.new_reception_from_button(ui.ctx());
         }
         if open_client_chooser {
             self.open_client_chooser(ui.ctx());
@@ -9294,9 +9333,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     "groupId":worker_group_id,
                     "draft":order
                 });
-                gateway.mutate_workflow(
+                let mut saved=gateway.mutate_workflow(
                     expected_revision,"advance_group",args
-                )
+                )?;
+                if let Some(key)=source.folder_image_key.as_deref(){
+                    if let Err(error)=folder_image_inbox::archive_confirmed(&saved,key,&target_id){
+                        // A file archive failure cannot turn the already
+                        // committed operational order into a failed write.
+                        saved["_folderArchiveError"]=serde_json::Value::String(error);
+                    }
+                }
+                Ok(saved)
             })();
             let _=sender.send(result);
             context.request_repaint();
@@ -9472,6 +9519,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             Ok(Ok(mut saved))=>{
                 self.workflow_action=None;
                 if action=="edit_confirmed_recipient"{self.submitted_confirmed_cell=None;}
+                let folder_archive_error=saved.as_object_mut()
+                    .and_then(|root|root.remove("_folderArchiveError"))
+                    .and_then(|value|value.as_str().map(str::to_owned));
                 let scoped_refresh=saved.as_object_mut()
                     .and_then(|root|root.remove("_scopedShipmentRefresh"))
                     .and_then(|flag|flag.as_bool()).unwrap_or(false);
@@ -9556,6 +9606,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         _=>"주문 변경 내용을 저장했습니다."
                     },notice_origin.as_ref()
                 );
+                if let Some(error)=folder_archive_error{
+                    floating_notice::publish_from(ctx,"reception.workflow",floating_notice::Tone::Error,
+                        format!("주문 확정 완료 · 이미지 보관 실패: {error}"),notice_origin.as_ref());
+                }
                 ctx.request_repaint();
             }
             Ok(Err(error))=>{

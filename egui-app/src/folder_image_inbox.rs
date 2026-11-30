@@ -1,5 +1,5 @@
-//! Native event-driven folder intake. No orders, clipboard writes, or image
-//! deletion. Only stable local images are handed to the existing OCR review.
+//! Explicit new-order folder intake and confirmed-order image archival.
+//! Only stable local images reach OCR; cancellation never removes a file.
 use crate::clipboard_intake::ClipboardImage;
 use eframe::egui::Context;
 use sha2::{Digest,Sha256};
@@ -173,61 +173,97 @@ fn scan(root:&Path,seen:&mut HashMap<PathBuf,(Stamp,bool)>,mut accepted:impl FnM
 }
 
 #[cfg(windows)]
-mod native{
-    use std::{io,path::Path,os::windows::ffi::OsStrExt};
-    #[link(name="kernel32")]
-    unsafe extern "system"{
-        fn FindFirstChangeNotificationW(path:*const u16,subtree:i32,filter:u32)->isize;
-        fn FindNextChangeNotification(handle:isize)->i32;
-        fn FindCloseChangeNotification(handle:isize)->i32;
-        fn WaitForSingleObject(handle:isize,milliseconds:u32)->u32;
-    }
-    pub(super) struct Change(isize);
-    impl Change{
-        pub(super) fn open(path:&Path)->Result<Self,String>{
-            let path:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // File name, size, last-write and creation. No recursive watch.
-            let handle=unsafe{FindFirstChangeNotificationW(path.as_ptr(),0,0x01|0x08|0x10|0x40)};
-            if handle==-1||handle==0{return Err(io::Error::last_os_error().to_string());}
-            Ok(Self(handle))
-        }
-        pub(super) fn wait(&self,milliseconds:u32)->Result<bool,String>{
-            match unsafe{WaitForSingleObject(self.0,milliseconds)}{
-                0=>{if unsafe{FindNextChangeNotification(self.0)}==0{
-                    Err(io::Error::last_os_error().to_string())
-                }else{Ok(true)}},
-                258=>Ok(false),
-                _=>Err(io::Error::last_os_error().to_string())
-            }
-        }
-    }
-    impl Drop for Change{fn drop(&mut self){unsafe{FindCloseChangeNotification(self.0);}}}
-}
-#[cfg(windows)]
 fn run(folder:&str,stop:&AtomicBool,tx:&mpsc::Sender<Message>,ctx:&Context)->Result<(),String>{
     let path=Path::new(folder);
     if !path.is_absolute(){return Err("발주 이미지 수신 폴더는 절대 경로여야 합니다.".into());}
     let root=path.canonicalize().map_err(|_|"발주 이미지 수신 폴더를 찾을 수 없습니다.")?;
     if !root.is_dir(){return Err("발주 이미지 수신 폴더가 아닙니다.".into());}
-    let change=native::Change::open(&root)?;
     let store=crate::preview_store::PreviewStore::initialize()?;
     let mut seen=HashMap::new();
-    // Initial scan recovers unaccepted files from before restart. After that,
-    // no directory enumeration occurs unless Windows signals a change or a
-    // pending stability observation is due. The bounded wait only checks stop.
-    let mut due=Some(Instant::now());
+    let mut due=Instant::now();
+    let mut first=true;
     while !stop.load(Ordering::Acquire){
-        if due.is_some_and(|deadline|Instant::now()>=deadline){
-            due=if scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?{
-                Some(Instant::now()+Duration::from_millis(750))
-            }else{None};
+        if Instant::now()>=due{
+            let pending=scan(&root,&mut seen,|key|store.folder_image_accepted(key),stop,tx,ctx)?;
+            // The first explicit attempt can verify a file's stability
+            // promptly; subsequent idle checks occur every five seconds.
+            let interval=if first&&pending{Duration::from_millis(750)}else{Duration::from_secs(5)};
+            first=false;
+            due=Instant::now()+interval;
         }
-        let timeout=due.map(|deadline|deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1,250) as u32).unwrap_or(250);
-        if change.wait(timeout)?{
-            due=Some(Instant::now()+Duration::from_millis(750));
-        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(250)));
     }
     Ok(())
+}
+
+// After the operating order has committed, use its authoritative client
+// and the shared archive root. Never overwrite an image, never remove
+// the inbox copy before a verified and flushed destination exists.
+pub(crate) fn archive_confirmed(state:&serde_json::Value,key:&str,client_id:&str)->Result<(),String>{
+    let settings=&state["settings"];
+    let inbox=settings["orderImageInboxDirectory"].as_str().filter(|v|!v.trim().is_empty())
+        .or_else(||settings["orderImageInboxPausedDirectory"].as_str().filter(|v|!v.trim().is_empty()))
+        .ok_or("기존 발주 이미지 수신 폴더를 확인할 수 없습니다.")?;
+    let root=crate::excel_service::archive_root(state)?;
+    let client=state["clients"].as_array().into_iter().flatten()
+        .find(|v|v["id"].as_str()==Some(client_id))
+        .and_then(|v|v["name"].as_str()).filter(|v|!v.trim().is_empty())
+        .ok_or("확정 거래처명을 확인하지 못했습니다.")?;
+    archive_image_at(Path::new(inbox),&root,key,client,&chrono::Local::now().format("%Y-%m-%d").to_string())
+}
+
+fn archive_image_at(inbox:&Path,root:&Path,key:&str,client:&str,day:&str)->Result<(),String>{
+    use std::io::Write;
+    let inbox=inbox.canonicalize().map_err(|_|"발주 이미지 수신 폴더 확인 실패")?;
+    let root=root.canonicalize().map_err(|_|"공동 저장소 경로 확인 실패")?;
+    let dir=root.join("발주 이미지");
+    if dir.starts_with(&inbox){return Err("발주 이미지 보관 폴더는 수신 폴더 외부에 있어야 합니다.".into())}
+    let mut found=None;
+    for entry in fs::read_dir(&inbox).map_err(|_|"수신 폴더 조회 실패")?{
+        let path=entry.map_err(|_|"수신 파일 조회 실패")?.path();
+        if let Ok((actual,bytes))=read_image(&inbox,&path){
+            if fingerprint(&actual,&bytes)==key{found=Some((actual,bytes));break;}
+        }
+    }
+    let (source,bytes)=found.ok_or("확정된 발주 이미지 원본을 찾지 못했습니다.")?;
+    fs::create_dir_all(&dir).map_err(|_|"발주 이미지 보관 폴더 생성 실패")?;
+    let meta=fs::symlink_metadata(&dir).map_err(|_|"보관 폴더 확인 실패")?;
+    if !meta.file_type().is_dir()||dir.canonicalize().ok().as_ref()!=Some(&dir){
+        return Err("공동 저장소의 보관 폴더 경로가 변경되었습니다.".into())
+    }
+    let name:String=client.trim().chars().take(80).map(|c|
+        if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).collect();
+    let name=name.trim_matches(|c:char|c==' '||c=='.');
+    let name=if name.is_empty(){"거래처"}else{name};
+    let ext=source.extension().and_then(|v|v.to_str()).ok_or("이미지 확장자 오류")?;
+    #[cfg(windows)]
+    let _source_handle={
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(1|4).open(&source)
+            .map_err(|_|"원본 이미지가 사용 중입니다. 수신 폴더에 유지했습니다.")?
+    };
+    let (_,latest)=read_image(&inbox,&source)?;
+    if latest!=bytes{return Err("발주 이미지가 변경되어 이동하지 않았습니다.".into())}
+    for n in 1..=10000{
+        let suffix=if n==1{String::new()}else{format!("-{n}")};
+        let dest=dir.join(format!("{name}-{day}{suffix}.{ext}"));
+        let mut file=match fs::OpenOptions::new().write(true).create_new(true).open(&dest){
+            Ok(file)=>file,
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(_)=>return Err("공동 저장소에 이미지 파일을 생성하지 못했습니다.".into()),
+        };
+        let wrote=file.write_all(&bytes).and_then(|_|file.sync_all());
+        drop(file);
+        if wrote.is_err()||fs::read(&dest).ok().as_deref()!=Some(bytes.as_slice()){
+            let _=fs::remove_file(&dest);
+            return Err("이미지 보관 파일 검증 실패. 원본을 유지했습니다.".into())
+        }
+        let (_,latest)=read_image(&inbox,&source)?;
+        if latest!=bytes{return Err("이미지가 변경되었습니다. 수신 원본과 보관 사본을 유지했습니다.".into())}
+        fs::remove_file(&source).map_err(|_|"보관 사본은 저장됐지만 수신 원본을 이동하지 못했습니다.")?;
+        return Ok(())
+    }
+    Err("동일 이름의 이미지 보관 파일이 너무 많습니다.".into())
 }
 
 #[cfg(test)]
@@ -300,16 +336,27 @@ mod folder_image_inbox_tests{
         assert!(!watch.retry_available());
         assert!(watch.error().is_none());
     }
-    #[cfg(windows)]
     #[test]
-    fn native_change_event_wakes_waiter_for_new_file(){
-        let dir=std::env::temp_dir().join(format!("bando-watch-event-{}",uuid::Uuid::new_v4()));
+    fn confirmed_archive_renames_without_overwriting_and_preserves_failed_source(){
+        let dir=std::env::temp_dir().join(format!("bando-image-archive-{}",uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
-        let change=native::Change::open(&dir).unwrap();
-        assert!(!change.wait(20).unwrap());
-        fs::write(dir.join("new.png"),b"synthetic").unwrap();
-        assert!(change.wait(3000).unwrap());
-        drop(change);
+        let inbox=dir.join("inbox");
+        let shared=dir.join("shared");
+        fs::create_dir(&inbox).unwrap();
+        fs::create_dir(&shared).unwrap();
+        let inbox=inbox.canonicalize().unwrap();
+        let source=inbox.join("one.png");
+        fs::write(&source,b"original").unwrap();
+        let key=fingerprint(&source,b"original");
+        assert!(archive_image_at(&inbox,&shared.join("missing"),&key,"거래처","2026-11-30").is_err());
+        assert!(source.exists());
+        archive_image_at(&inbox,&shared,&key,"거래처","2026-11-30").unwrap();
+        assert!(!source.exists());
+        let target=shared.join("발주 이미지");
+        assert_eq!(fs::read(target.join("거래처-2026-11-30.png")).unwrap(),b"original");
+        fs::write(&source,b"second").unwrap();
+        archive_image_at(&inbox,&shared,&fingerprint(&source,b"second"),"거래처","2026-11-30").unwrap();
+        assert_eq!(fs::read(target.join("거래처-2026-11-30-2.png")).unwrap(),b"second");
         fs::remove_dir_all(dir).unwrap();
     }
 }

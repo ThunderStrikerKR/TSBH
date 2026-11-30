@@ -27,7 +27,7 @@ fn kind(origin:&str)->Result<(&'static str,&'static str,&'static str),String>{
         _=>Err("공장 또는 매장 발송만 선택할 수 있습니다.".into())
     }
 }
-fn archive_root(state:&Value)->Result<PathBuf,String>{
+pub(crate) fn archive_root(state:&Value)->Result<PathBuf,String>{
     if business_state::test_launch(){return business_state::test_directory("Excel");}
     let configured=state["settings"]["excelDirectory"].as_str()
         .map(str::trim).filter(|s|!s.is_empty())
