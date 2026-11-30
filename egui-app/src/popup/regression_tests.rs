@@ -1302,6 +1302,39 @@ fn change_confirmation_callers_use_shared_decision_and_keep_distinct_ids(){
 }
 
 #[test]
+fn unsaved_changes_prompt_keeps_all_choices_visible_and_escape_preserves_draft(){
+    for width in [440.0,720.0]{
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1100.0,700.0));
+        let area=Rect::from_center_size(screen.center(),Vec2::new(width,520.0));
+        let mut result=ChangeDecision::Pending;
+        let draw=|ctx:&egui::Context|{
+            modal_backdrop(ctx,"unsaved-choices-backdrop",false);
+            show_save_confirmation(ctx,area,"unsaved-choices-regression","저장하지 않은 변경사항",
+                "설정에서 수정한 내용이 있습니다. 변경사항을 저장할까요?",
+                "저장하고 이동",true,true)
+        };
+        for frame in 0..6{
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.1),..Default::default()},|ctx|{
+                result=draw(ctx);
+            });
+            assert_eq!(result,ChangeDecision::Pending);
+            if frame==5{
+                for label in ["취소","저장 안 함","저장하고 이동"]{
+                    crate::ui_test_support::assert_painted_caption(&output,label,area);
+                }
+            }
+        }
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(1.0),
+            events:vec![egui::Event::Key{key:egui::Key::Escape,physical_key:None,pressed:true,
+                repeat:false,modifiers:egui::Modifiers::NONE}],..Default::default()},|ctx|{
+            result=draw(ctx);
+        });
+        assert_eq!(result,ChangeDecision::Cancel);
+    }
+}
+
+#[test]
 fn shared_change_prompts_are_pending_without_user_action(){
     for with_save in [false,true]{
         let ctx=test_context();
