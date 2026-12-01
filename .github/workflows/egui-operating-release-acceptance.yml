@@ -196,6 +196,21 @@ jobs:
               }
             }
           }
+          if (@($manifest.scrollEvidence).Count -ne 2) { throw 'Native table scroll evidence incomplete' }
+          foreach ($page in @('products','freight')) {
+            $entries=@($manifest.scrollEvidence | Where-Object { $_.page -eq $page })
+            if ($entries.Count -ne 1 -or $entries[0].status -ne 'RAIL_ENDPOINTS_CAPTURED_NOT_REVIEWED') { throw "Scroll endpoints missing: $page" }
+            foreach ($kind in @('bottom','returned')) {
+              $capture=$entries[0].$kind
+              $suffix=if ($kind -eq 'bottom') {'bottom'} else {'return'}
+              $name="$page-scroll-$suffix.png"
+              if ($capture.png -ne $name -or $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or
+                  $capture.width -ne 1440 -or $capture.height -ne 900 -or $capture.dpi -ne 96 -or
+                  $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash) {
+                throw "Scroll screenshot mismatch: $name"
+              }
+            }
+          }
           foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
             foreach ($control in @('freight-rates-tab','product-add','freight-add')) {
               $suffix = if ($control -eq 'freight-rates-tab') {'freight-rates'} else {$control}

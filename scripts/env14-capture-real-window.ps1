@@ -148,6 +148,7 @@ $initialDesktop = $desktop
 $records = @()
 $navigation = @()
 $controls = @()
+$scrollEvidence = @()
 $displayMode = [ordered]@{status='UNCHANGED'; attempts=@(); supported=@()}
 # Only change display modes on a disposable GitHub-hosted runner, never on
 # a developer/store machine or self-hosted runner. No registry persistence.
@@ -303,6 +304,66 @@ function Invoke-GuardedClick([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) 
     if (![BandoEvidenceWin32]::SetCursorPos(($bounds.Right-24),($bounds.Bottom-24))) {
         throw 'Cannot clear pointer from toolbar'
     }
+}
+# Actual table rails reviewed at 1440x900 / 96 DPI in artifact 15503826444.
+# Keep drag input read-only and scoped to the live isolated HWND.
+function Move-ObservedPointer([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96 -or $bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+        $x -lt 0 -or $x -ge $bounds.Width -or $y -lt 0 -or $y -ge $bounds.Height) { throw 'Scroll pointer outside reviewed hosted viewport' }
+    Assert-Foreground $bounds
+    $point=New-Object BandoEvidenceWin32+POINT
+    $point.X=$bounds.X+$x; $point.Y=$bounds.Y+$y
+    if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) { throw 'Scroll target not owned by isolated EXE' }
+    if (![BandoEvidenceWin32]::SetCursorPos($point.X,$point.Y)) { throw 'Cannot move scroll pointer' }
+    $actual=New-Object BandoEvidenceWin32+POINT
+    if (![BandoEvidenceWin32]::GetCursorPos([ref]$actual) -or $actual.X -ne $point.X -or $actual.Y -ne $point.Y) { throw 'Scroll pointer did not reach target' }
+}
+function Invoke-ObservedRailDrag([System.Drawing.Rectangle]$bounds,[int]$x,[int]$from,[int]$to) {
+    Move-ObservedPointer $bounds $x $from
+    Start-Sleep -Milliseconds 250
+    Assert-Foreground $bounds
+    if (![BandoEvidenceWin32]::LeftButton($true)) { throw 'Scroll drag down failed' }
+    try {
+        Start-Sleep -Milliseconds 200
+        for ($i=1;$i -le 8;$i++) {
+            Move-ObservedPointer $bounds $x ([int]($from+($to-$from)*$i/8))
+            Start-Sleep -Milliseconds 100
+        }
+        Assert-Foreground $bounds
+    } finally {
+        if (![BandoEvidenceWin32]::LeftButton($false)) { throw 'Scroll drag up failed' }
+    }
+    Move-ObservedPointer $bounds 25 100
+    Start-Sleep -Milliseconds 750
+}
+function Capture-TableScroll([string]$page) {
+    $bounds=Get-ClientBounds
+    $x=1416
+    $top=if ($page -eq 'products') {430} else {386}
+    $end=if ($page -eq 'products') {870} else {879}
+    $navX=if ($page -eq 'products') {710} else {826}
+    if ((Read-Pixel $bounds $navX 15) -ne '41,72,92' -or
+        (Read-Pixel $bounds $x ($top+20)) -ne '60,60,60' -or
+        (Read-Pixel $bounds $x ($end-20)) -ne '255,255,255') { throw "Reviewed scroll rail start mismatch: $page" }
+    Invoke-ObservedRailDrag $bounds $x ($top+20) ($end-2)
+    $deadline=(Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 250
+        $atEnd=(Read-Pixel $bounds $x ($top+20)) -eq '255,255,255' -and
+            (Read-Pixel $bounds $x ($end-20)) -eq '60,60,60'
+    } until ($atEnd -or (Get-Date) -ge $deadline)
+    if (!$atEnd) { throw "Native scrollbar did not reach end: $page" }
+    $bottom=Save-CurrentCapture "$page-scroll-bottom" 1440 900
+    Invoke-ObservedRailDrag $bounds $x ($end-20) ($top+1)
+    $deadline=(Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 250
+        $atStart=(Read-Pixel $bounds $x ($top+20)) -eq '60,60,60' -and
+            (Read-Pixel $bounds $x ($end-20)) -eq '255,255,255'
+    } until ($atStart -or (Get-Date) -ge $deadline)
+    if (!$atStart) { throw "Native scrollbar did not return to start: $page" }
+    return [ordered]@{page=$page;status='RAIL_ENDPOINTS_CAPTURED_NOT_REVIEWED';x=$x;top=$top;end=$end;bottom=$bottom;returned=(Save-CurrentCapture "$page-scroll-return" 1440 900)}
 }
 # Only enter the synthetic test token and price digits in reviewed white fields.
 function Enter-ObservedField([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y,[int]$sampleX,[int]$sampleY,[string]$value) {
@@ -488,6 +549,7 @@ foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label=
                 $entry.capture=Save-CurrentCapture "$($case.label)-$($target.page)" $case.width $case.height
                 $entry.status='NATIVE_NAV_CAPTURED_NOT_REVIEWED'
                 $navigation += $entry
+                if ($case.width -eq 1440) { $scrollEvidence += Capture-TableScroll $target.page }
                 $null=Invoke-ObservedNavigation 'reception' 262 $target.x $case.width $case.height
             }
         } catch {
@@ -660,11 +722,11 @@ if ($Reopen) {
     exit 0
 }
 $manifest = [ordered]@{
-    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $intakeScroll.status -eq 'NATIVE_SCROLL_CHANGED_FIXED_CHROME_NOT_VISUAL_PASS' -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and @($scrollEvidence | Where-Object {$_.status -eq 'RAIL_ENDPOINTS_CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and $intakeScroll.status -eq 'NATIVE_SCROLL_CHANGED_FIXED_CHROME_NOT_VISUAL_PASS' -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
-    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; intakeScroll=$intakeScroll; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
+    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; scrollEvidence=$scrollEvidence; intakeScroll=$intakeScroll; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
     remaining=@('review actual control PNG pixels','restart evidence is in reopen/manifest.json; exact text requires review','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8

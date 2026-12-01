@@ -4,10 +4,11 @@
   "screen": "실제 Release 접수 및 상품/운임 관리",
   "files": [
     "egui-app/src/main.rs",
-    "egui-app/src/ui_layout/pixel_paint.rs"
+    "egui-app/src/ui_layout/pixel_paint.rs",
+    "egui-app/src/theme.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Known intake defect closed and DPI arithmetic correction verified by automated tests and 96 DPI scoped actual Release visual comparison. Physical high DPI, other user actions/screens, full visual gate remain NOT_VERIFIED.",
+  "reason": "Round 199 baseline/96 DPI evidence retained for f8167a3. Coordinated integration adds PR76's latest approved symmetric 6pt shell and native table-endpoint evidence collection; exact integrated Release/visual review pending. Physical DPI and broader action coverage remain open.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
@@ -289,5 +290,24 @@
       },
       "review": "All 25 PNGs viewed as contact sheets and compared at original pixel resolution. 96 DPI captured scope no additional defect identified; high-DPI physical evidence unavailable. One reopen-start PNG is not individually listed in the manifest, covered by verified ZIP digest; no claim of 25 independent manifest hashes."
     }
+  },
+  "parallelIntegration": {
+    "status": "PATCHED_EXACT_INTEGRATED_CI_PENDING",
+    "priorIntegration": "acf6f494d0f68ee63be575617425d5762480842b",
+    "upstreamPR": 76,
+    "upstreamHead": "fdb05c3c029e1f5ad490ea7a2f5b3fc4a589d0e0",
+    "priorReviewedHead": "b34c7d3b456974dcc0aa64e332c84d8b145189ac",
+    "sourceScope": "Exact PR76 workspace_shell_margin, kakao_safe_modal_work_area, shared manual content width and modal_work_area_geometry_tests only. Preserve I09 business state, I10 intake solid scrollbar, pixel paint fix, and existing logical minimum. Both independent native intake wheel and table rail endpoint contracts required.",
+    "upstreamEvidence": {
+      "symmetric96Dpi": {
+        "run": 46674603107,
+        "artifact": 15503826444
+      },
+      "tableEndpoints": {
+        "run": 46680470058,
+        "artifact": 15508100663
+      }
+    },
+    "limits": "PR76 screenshot evidence is not integrated binary evidence. Existing native test coordinates guarded and may need fresh review after combination; do not weaken. No physical DPI claim."
   }
 }

@@ -4362,7 +4362,7 @@
     "pr74": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
     "pr75": "64e42a902159d2d6af98d832d94e1aae478a8d35",
     "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
-    "status": "EXACT_DPI_SOURCE_CI_AND_96_DPI_SCOPED_VISUAL_RECHECK_PASS_FINAL_APPROVAL_OPEN",
+    "status": "PARALLEL_MERGE_PREPARATION_PATCHED_CI_PENDING_FINAL_APPROVAL_OPEN",
     "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
     "remaining": "Physical fractional DPI and mixed-monitor docking, remaining full visual/action coverage, independent OCR approval, actual Full/Update/optional image packages, isolated backup restore/SMB and representative store acceptance. No main merge or new operating source change; docs-only update preserves source evidence at f8167a3.",
     "verifiedOperatingHead": "072018f6a6becc790111403260eb85c9e1f10b45",
@@ -5244,6 +5244,87 @@
       },
       "auditFile": "docs/ui-visual-verification/audits/i10-release-visual-199.json",
       "defectId": "I10-DPI-01"
+    },
+    "parallelMergePreparation": {
+      "status": "INTEGRATION_SOURCE_PATCHED_CI_PENDING_DO_NOT_MERGE",
+      "base": "acf6f494d0f68ee63be575617425d5762480842b",
+      "main": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "openPRs": [
+        {
+          "pr": 78,
+          "shared": 0,
+          "total": 3,
+          "decision": "test-only keep separate"
+        },
+        {
+          "pr": 76,
+          "shared": 44,
+          "total": 53,
+          "head": "fdb05c3c029e1f5ad490ea7a2f5b3fc4a589d0e0",
+          "decision": "port approved 6pt shell + modal geometry + table endpoint tests only; preserve existing I09 security and I10 intake/pixel fixes; separate CMD/packaging acceptance adaptation required; do not merge whole branch"
+        },
+        {
+          "pr": 75,
+          "shared": 1,
+          "total": 1,
+          "head": "64e42a902159d2d6af98d832d94e1aae478a8d35",
+          "decision": "previously integrated, unchanged"
+        },
+        {
+          "pr": 74,
+          "shared": 14,
+          "total": 14,
+          "head": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+          "decision": "previously integrated, unchanged"
+        },
+        {
+          "pr": 70,
+          "shared": 68,
+          "total": 68,
+          "decision": "historical security overlap, do not merge whole branch"
+        },
+        {
+          "pr": 69,
+          "shared": 3,
+          "total": 11,
+          "decision": "independent recognition changes, manual rebase/scoped review"
+        },
+        {
+          "pr": 67,
+          "shared": 6,
+          "total": 23,
+          "decision": "independent learning changes, manual rebase/scoped review"
+        },
+        {
+          "pr": 57,
+          "shared": 38,
+          "total": 1138,
+          "decision": "stale large branch, do not merge whole branch"
+        },
+        {
+          "pr": 54,
+          "shared": 1,
+          "total": 3,
+          "decision": "older cell navigation, compare current functionality before rebase"
+        },
+        {
+          "pr": 52,
+          "shared": 2,
+          "total": 10,
+          "decision": "older cell navigation, compare current functionality before rebase"
+        }
+      ],
+      "priorExactDocsHeadCi": {
+        "passed": 14,
+        "total": 14,
+        "releaseRun": 46710816167
+      },
+      "remaining": [
+        "New combined CI and actual Windows screenshot comparison",
+        "PR76 packaged CMD/EXE acceptance needs adaptation to independently approved OCR workflow; do not copy unapproved cache/download path or bypass exact push/dispatch security checks",
+        "Independent recognition/learning/cell navigation work not overwritten or merged",
+        "Final approval conditions remain open"
+      ]
     }
   }
 }

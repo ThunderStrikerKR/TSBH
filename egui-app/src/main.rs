@@ -968,24 +968,31 @@ struct PendingWorkingSync {
     receiver: Receiver<Result<serde_json::Value,String>>,
 }
 
+/// Manual classification and reception modals use the same horizontal
+/// canvas budget as the rendered workspace shell.
+fn workspace_content_width(viewport_width:f32)->f32{
+    let margin=theme::workspace_shell_margin();
+    (viewport_width-f32::from(margin.left)-f32::from(margin.right))
+        .max(layout::LayoutState::minimum_width())
+}
+
 fn kakao_safe_modal_work_area(
     viewport:Rect,layout:&layout::LayoutState
 )->Rect{
-    // Match workspace_shell_frame exactly: the reception/management canvas
-    // has NO left inset and a single PANEL_GAP inset on the right.
-    let content_left=viewport.left();
-    let content_right=(viewport.right()-theme::PANEL_GAP)
+    let margin=theme::workspace_shell_margin();
+    let content_left=(viewport.left()+f32::from(margin.left))
+        .min(viewport.right()-1.0);
+    let content_right=(viewport.right()-f32::from(margin.right))
         .max(content_left+1.0);
-    let content_width=(content_right-content_left)
-        .max(layout::LayoutState::minimum_width());
+    let content_width=workspace_content_width(viewport.width());
     let kakao_edge=content_left+layout.widths(content_width)[0]
         +layout::SPLITTER;
     let gutter=theme::MODAL_VIEWPORT_GUTTER;
     let left=(kakao_edge+gutter).min(content_right-1.0);
     let right=(content_right-gutter).max(left+1.0).min(content_right);
-    let top=(viewport.top()+theme::HEADER_HEIGHT+theme::PANEL_GAP+gutter)
+    let top=(viewport.top()+theme::HEADER_HEIGHT+f32::from(margin.top)+gutter)
         .min(viewport.bottom()-1.0);
-    let bottom=(viewport.bottom()-theme::PANEL_GAP-gutter)
+    let bottom=(viewport.bottom()-f32::from(margin.bottom)-gutter)
         .max(top+1.0).min(viewport.bottom());
     Rect::from_min_max(egui::pos2(left,top),egui::pos2(right,bottom))
 }
@@ -3416,8 +3423,7 @@ impl BandoEgui {
         // any user-resized pane ratio. The manual worksheet must not invent a
         // second source width or percentage-based layout policy.
         let viewport=ctx.content_rect();
-        let content_width=(viewport.width()-2.0*theme::PANEL_GAP)
-            .max(layout::LayoutState::minimum_width());
+        let content_width=workspace_content_width(viewport.width());
         let reception_source_width=self.layout.widths(content_width)[1];
         // The manual worksheet and reception intake share one order-scoped
         // source hover state. Borrow disjoint fields so the overlay can update
@@ -12656,15 +12662,38 @@ mod modal_work_area_geometry_tests{
     use super::*;
 
     #[test]
-    fn kakao_safe_modal_area_matches_workspace_shell_asymmetric_insets(){
+    fn symmetric_shell_width_is_shared_at_fractional_dpi(){
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right,margin.top,margin.bottom),(6,6,6,6));
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            for physical in [1440.0_f32,1920.0,2560.0]{
+                let width=physical/scale;
+                let expected=(width-12.0).max(layout::LayoutState::minimum_width());
+                assert_eq!(workspace_content_width(width),expected);
+                for layout in [layout::LayoutState::default(),layout::LayoutState{ratios:[400.0,330.0,510.0,390.0],source_ratio:0.6}]{
+                    let viewport=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(width,900.0));
+                    let modal=kakao_safe_modal_work_area(viewport,&layout);
+                    let dock_right=6.0+layout.widths(expected)[0]+layout::SPLITTER;
+                    assert!(modal.left()>=dock_right);
+                    assert!(modal.right()<=width-6.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kakao_safe_modal_area_matches_workspace_shell_symmetric_insets(){
         let viewport=Rect::from_min_size(
             egui::pos2(0.0,0.0),Vec2::new(1920.0,1080.0)
         );
         let layout=layout::LayoutState::default();
         let work=kakao_safe_modal_work_area(viewport,&layout);
-        let content_left=viewport.left();
-        let content_right=viewport.right()-theme::PANEL_GAP;
-        let content_width=content_right-content_left;
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right),(6,6));
+        let content_left=viewport.left()+6.0;
+        let content_right=viewport.right()-6.0;
+        let content_width=workspace_content_width(viewport.width());
+        assert_eq!(content_width,content_right-content_left);
         let kakao_edge=content_left+layout.widths(content_width)[0]
             +layout::SPLITTER;
         let gutter=theme::MODAL_VIEWPORT_GUTTER;
