@@ -4148,12 +4148,22 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 // distinguish two equal names/products in different parts of an order.
 // An isolated labelled name is not an independent delivery relation.
 type BoundaryRelations=BTreeSet<(String,u64,u64,String,String)>;
+// An anchorless projection can contain actual delivery or item facts.
+// Its empty display name is not an identity shared by every such row.
+fn boundary_owner_key(row:&Value)->String{
+    let name=row["name"].as_str().unwrap_or("");
+    if let Some(a)=row["evidence"]["start"].as_u64(){return format!("{a}:{name}");}
+    let first=row["sources"].as_array().into_iter().flatten().chain(
+        row["items"].as_array().into_iter().flatten().flat_map(|item|
+            item["sources"].as_array().into_iter().flatten()))
+        .filter_map(|s|s["start"].as_u64()).min();
+    format!("unanchored:{}:{name}",first.map_or_else(||"empty".to_owned(),|a|a.to_string()))
+}
 fn boundary_relationships(out:&Value)->BoundaryRelations{
     let mut relations=BoundaryRelations::new();
     for row in out["recipients"].as_array().into_iter().flatten(){
-        let anchor=row["evidence"]["start"].as_u64();
         let name=row["name"].as_str().unwrap_or("");
-        let owner=anchor.map_or_else(||format!("unnamed:{name}"),|a|format!("{a}:{name}"));
+        let owner=boundary_owner_key(row);
         let mut supported=false;
         for source in row["sources"].as_array().into_iter().flatten(){
             let field=source["field"].as_str().unwrap_or("");
@@ -4165,7 +4175,10 @@ fn boundary_relationships(out:&Value)->BoundaryRelations{
             }
         }
         for item in row["items"].as_array().into_iter().flatten(){
-            let Some(id)=item["productId"].as_str().filter(|s|!s.is_empty())else{continue;};
+            // An unresolved SKU can still have a source-backed count.
+            // Retain that relationship without treating its identity as
+            // confirmed; an empty id remains distinct from a registered id.
+            let id=item["productId"].as_str().unwrap_or("");
             if item["quantityConfirmed"]!=true{continue;}
             let sources=item["sources"].as_array().into_iter().flatten().collect::<Vec<_>>();
             let product=sources.iter().find(|s|s["field"]=="product");
@@ -4204,7 +4217,40 @@ fn boundary_owner_corrections(base:&Value,next:&Value,geometry:&SourceGeometry<'
         geometry.lines.iter().find(|line|geometry.utf16(line.start) as u64<=offset&&
             offset<geometry.utf16(line.start+line.text.len()) as u64).map(|line|line.paragraph)
     };
+    let base_relations=boundary_relationships(base);
+    let next_relations=boundary_relationships(next);
     for row in rows{
+        let old_key=boundary_owner_key(row);
+        if row["evidence"]["start"].as_u64().is_none(){
+            // There is no independently confirmed representative to
+            // protect in this row. Reconsider its ownership only if the
+            // changed boundary actually touches one of its item sources,
+            // every existing relation survives at one distinct local
+            // named recipient, and that recipient gains a new item link.
+            // This cannot merge separately anchored unnamed recipients.
+            let old=base_relations.iter().filter(|r|r.3==old_key).collect::<Vec<_>>();
+            if old.is_empty()||next_rows.iter().any(|r|boundary_owner_key(r)==old_key){continue;}
+            let Some(item)=old.iter().find(|r|r.0=="item"&&in_affected(r.1,r.2))else{continue;};
+            let mut targets=BTreeSet::new();
+            for other in &next_rows{
+                let Some(owner)=other["evidence"]["start"].as_u64()else{continue;};
+                if other["name"].as_str().is_none_or(str::is_empty)||
+                    paragraph(item.1)!=paragraph(owner){continue;}
+                let key=boundary_owner_key(other);
+                let same_facts=old.iter().all(|r|{
+                    let mut moved=(**r).clone();
+                    moved.3=key.clone();
+                    next_relations.contains(&moved)
+                });
+                let distinct_new_item=next_relations.iter().any(|r|
+                    r.0=="item"&&r.3==key&&in_affected(r.1,r.2)&&
+                    !base_relations.iter().any(|prior|
+                        prior.0==r.0&&prior.1==r.1&&prior.2==r.2&&prior.4==r.4));
+                if same_facts&&distinct_new_item{targets.insert(key);}
+            }
+            if targets.len()==1{corrections.insert(old_key,targets.into_iter().next().unwrap());}
+            continue;
+        }
         let Some(a)=row["evidence"]["start"].as_u64()else{continue;};
         let Some(b)=row["evidence"]["end"].as_u64()else{continue;};
         let name=row["name"].as_str().unwrap_or("");
@@ -5656,6 +5702,34 @@ mod tests {
             assert_eq!(String::from_utf16(&units[geometry.utf16(c.span.start)..geometry.utf16(c.span.end)]).unwrap(),
                 c.span.text(&raw));
         }
+    }
+    #[test]
+    fn anchorless_boundary_owner_correction_preserves_every_source_relation(){
+        let raw="김가상\n010-1234-5678\n709 1개 미등록 2개";
+        let geometry=SourceGeometry::new(raw);
+        let source=|field:&str,text:&str|{
+            let a=raw.find(text).unwrap();
+            json!({"field":field,"start":geometry.utf16(a),"end":geometry.utf16(a+text.len()),"text":text})
+        };
+        let item=|id:Value,p:&str,q:&str,count:usize|json!({"productId":id,"quantity":count,
+            "quantityConfirmed":true,"sources":[source("product",p),source("quantity",q)]});
+        let base=json!({"recipients":[
+            {"name":"김가상","evidence":{"start":0,"end":3},"sources":[source("name","김가상")],"items":[]},
+            {"name":"","sources":[source("mobile","010-1234-5678")],"items":[item(json!("p709"),"709","1개",1)]}]});
+        let mut next=json!({"recipients":[{"name":"김가상","evidence":{"start":0,"end":3},
+            "sources":[source("name","김가상"),source("mobile","010-1234-5678")],
+            "items":[item(json!("p709"),"709","1개",1),item(Value::Null,"미등록","2개",2)]}]});
+        let start=raw.find("709").unwrap();
+        let affected=[(geometry.utf16(start) as u64,geometry.utf16(raw.len()) as u64)];
+        let corrections=boundary_owner_corrections(&base,&next,&geometry,&affected);
+        assert_eq!(corrections.len(),1);
+        assert!(corrected_boundary_relations(&boundary_relationships(&base),&corrections)
+            .is_subset(&boundary_relationships(&next)));
+        next["recipients"][0]["sources"]=json!([source("name","김가상")]);
+        assert!(boundary_owner_corrections(&base,&next,&geometry,&affected).is_empty());
+        let mut distinct=base.clone();
+        distinct["recipients"][1]["evidence"]=json!({"start":4,"end":17});
+        assert!(boundary_owner_corrections(&distinct,&next,&geometry,&affected).is_empty());
     }
     // Safe numeric diagnostics only from the two synthetic fixtures.
     fn boundary_test_diagnostics(out:&Value){
