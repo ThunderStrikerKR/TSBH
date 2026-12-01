@@ -5,7 +5,7 @@ use crate::{business_state,excel_service,native_workbooks};
 use crate::gateway::rules;
 use chrono::{FixedOffset,Utc};
 use eframe::egui::Context;
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::Connection;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{HashMap,HashSet},fs,io::{Read,Write},path::{Path,PathBuf},
@@ -19,14 +19,11 @@ fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn valid_name(n:&str)->bool{!n.is_empty()&&!n.starts_with("~$")&&
     !n.strip_suffix("(취합).xlsx").is_some_and(|stem|stem.len()==8&&stem.bytes().all(|c|c.is_ascii_digit()))&&
     !n.contains('/')&&!n.contains('\\')&&!n.contains('\0')&&n.to_ascii_lowercase().ends_with(".xlsx")}
-pub(crate) fn open_db()->Result<(Connection,PathBuf),String>{
-    if !excel_service::writable(){return Err(bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED.into())}
-    let path=business_state::authorized_business_write_path()?;
+pub(crate) fn open_db()->Result<(business_state::BusinessConnection,PathBuf),String>{
+    let (conn,path)=business_state::open_bound_business_write_connection(
+        bando_data_access::terminology::FACTORY_REPLY_WRITE_DENIED)?;
     let base=path.parent().ok_or("업무 DB 경로 오류")?.to_path_buf();
-    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;
-    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;").map_err(|e|e.to_string())?;
-    let v:i64=conn.query_row("SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if v!=2{return Err("지원하지 않는 업무 DB 버전".into())}
+    conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     Ok((conn,base))
 }
 fn directory(raw:&str)->Result<Option<PathBuf>,String>{
@@ -291,14 +288,15 @@ impl Inbox{
                 _=>{}
             }
         }
-        if self.receiver.is_none()&&self.last.is_none_or(|t|t.elapsed()>=INTERVAL)&&
-            !cfg!(test)&&std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1"){
+        // Scheduling hint only; scan/open_db always reauthorizes the write.
+        let enabled=!cfg!(test)&&business_state::ui_business_write_available();
+        if self.receiver.is_none()&&self.last.is_none_or(|t|t.elapsed()>=INTERVAL)&&enabled{
             self.last=Some(Instant::now());
             let mut cache=self.cache.take().unwrap_or_default();
             let (tx,rx)=mpsc::channel();self.receiver=Some(rx);let ctx=ctx.clone();
             std::thread::spawn(move||{let answer=scan(&mut cache);let _=tx.send((cache,answer));ctx.request_repaint();});
         }
-        if !cfg!(test)&&std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1"){
+        if enabled{
             ctx.request_repaint_after(INTERVAL);
         }
         result
@@ -562,6 +560,136 @@ mod tests{
         assert!(replay.error.is_none(),"{:?}",replay.error);
         assert_eq!((replay.files,replay.applied,replay.held),(0,0,0));
         assert_eq!(snapshot(&mut conn).unwrap(),stored);
+    }
+
+    // Run only as a single explicitly selected Release test process. All
+    // business and archive paths are beneath a fresh synthetic APPDATA root.
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
+    #[ignore = "isolated Windows Release acceptance; run alone"]
+    fn isolated_release_excel_service_roundtrip(){
+        use calamine::{Data,Reader,Xlsx};
+        assert!(std::env::var_os("BANDO_ENV14_RELEASE_EXE").is_some(),
+            "explicit Release acceptance context required");
+        let base=Temp::new();
+        let (conn,inbox)=synthetic_db_with_export(&base.0,true);
+        drop(conn);
+        let roaming=base.0.join("Roaming");
+        let local=base.0.join("Local");
+        let config:Value=serde_json::from_str(include_str!("../../src-tauri/tauri.conf.json")).unwrap();
+        let identifier=config["identifier"].as_str().unwrap();
+        assert!(!identifier.is_empty()&&!identifier.contains('/')&&!identifier.contains('\\'));
+        let db=roaming.join(identifier).join("bando-hub-v001.sqlite");
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        fs::rename(base.0.join("synthetic.sqlite"),&db).unwrap();
+        for (name,_) in std::env::vars_os(){
+            let key=name.to_string_lossy().to_ascii_uppercase();
+            if key.starts_with("BANDO_EGUI_")||key.starts_with("BANDO_HUB_")||key.starts_with("BANDO_OCR_"){
+                std::env::remove_var(name);
+            }
+        }
+        std::env::set_var("APPDATA",&roaming);
+        std::env::set_var("LOCALAPPDATA",&local);
+        assert_eq!(business_state::bind_existing_tauri_database().unwrap(),Some(db.canonicalize().unwrap()));
+        assert!(!business_state::test_launch());
+        let g=crate::gateway::from_environment().unwrap();
+        assert!(g.excel_write_enabled());
+        let initial=business_state::load().unwrap();
+        let ids=vec!["q1".to_owned()];
+        let saved=g.export_excel("FACTORY",&ids).unwrap();
+        assert_eq!(saved["count"],1);
+        assert_eq!(saved["origin"],"FACTORY");
+        let exported=PathBuf::from(saved["savedPath"].as_str().unwrap());
+        assert!(exported.canonicalize().unwrap().starts_with(base.0.join("excel").canonicalize().unwrap()));
+        let original=fs::read(&exported).unwrap();
+        let mut book=Xlsx::new(std::io::Cursor::new(&original)).unwrap();
+        let sheet=book.worksheet_range("로젠택배").unwrap();
+        assert_eq!((sheet.width(),sheet.height()),(16,2));
+        assert_eq!(sheet.get_value((1,0)),Some(&Data::String("합성 수취인".into())));
+        assert_eq!(sheet.get_value((1,3)),Some(&Data::String("010-0000-0000".into())));
+        assert_eq!(sheet.get_value((1,7)),Some(&Data::String("010".into())));
+        let persisted=business_state::load().unwrap();
+        assert_eq!(persisted,saved["state"]);
+        assert_eq!(persisted["revision"],8);
+        assert_eq!(persisted["workflow"]["queue"][0]["status"],"EXPORTED");
+        assert_eq!(persisted["exports"].as_array().unwrap().len(),1);
+        let backups=crate::settings_store::data("backups",None).unwrap();
+        let entries=backups.as_array().unwrap();
+        assert_eq!(entries.len(),1);
+        let backup_path=PathBuf::from(entries[0].as_str().unwrap());
+        assert!(backup_path.canonicalize().unwrap().starts_with(base.0.canonicalize().unwrap()));
+        let backup=bando_data_access::backup_service::read_backup(&backup_path).unwrap();
+        assert_eq!(bando_data_access::read_v2_snapshot(&backup).unwrap(),initial);
+        drop(backup);
+        println!("ENV14-EXCEL: gateway export, original XLSX, backup and history persisted");
+
+        // Drive the real guarded inbox scan using a returned copy of the
+        // actual export row. Scheduler is disabled in test builds only.
+        let mut reply=rust_xlsxwriter::Workbook::new();
+        let dest=reply.add_worksheet();
+        for r in 0..2_u32{for c in 0..16_u32{
+            match sheet.get_value((r,c)){
+                Some(Data::String(value))=>{dest.write_string(r,c as u16,value).unwrap();},
+                None|Some(Data::Empty)=>{},
+                value=>panic!("unexpected export cell {r}/{c}: {value:?}"),
+            }
+        }}
+        dest.write_string(0,16,"운송장번호").unwrap();
+        dest.write_number(1,6,4000.).unwrap();
+        dest.write_string(1,16,"001234567890").unwrap();
+        let bytes=reply.save_to_buffer().unwrap();
+        fs::write(inbox.join("returned-export.xlsx"),&bytes).unwrap();
+        let mut cache=Scan::default();
+        let first=scan(&mut cache).unwrap();
+        assert_eq!(first.files,0);
+        assert!(first.error.is_none(),"{:?}",first.error);
+        let applied=scan(&mut cache).unwrap();
+        assert!(applied.error.is_none(),"{:?}",applied.error);
+        assert_eq!((applied.files,applied.applied,applied.held),(1,1,0));
+        let stored=business_state::load().unwrap();
+        assert_eq!(stored["revision"],9);
+        let ship=&stored["workflow"]["shipments"][0];
+        assert_eq!(ship["tracking"]["FACTORY"],"001234567890");
+        assert_eq!(ship["charges"]["FACTORY"],3000);
+        assert_eq!(ship["actualFreight"]["FACTORY"],4000);
+        for field in ["orders","exports"]{assert_eq!(stored[field],persisted[field]);}
+        for field in ["payments","confirmations","queue"]{assert_eq!(stored["workflow"][field],persisted["workflow"][field]);}
+        assert_eq!(fs::read(stored["factoryReplies"][0]["archivedPath"].as_str().unwrap()).unwrap(),bytes);
+        let history=rules::execute("list_order_history",json!({"state":stored,"query":"","date":"2026-11-13"})).unwrap();
+        assert_eq!(history[0]["status"],"공장 회신 완료");
+        let settlement=crate::gateway::output::execute("prepare_settlement",json!({"state":stored,"date":"2026-11-13","historyRows":history})).unwrap();
+        assert_eq!(settlement["paidCash"],13000);
+        assert_eq!(settlement["shippingKnown"],3000);
+        assert_eq!(settlement["actualFreightKnown"],4000);
+        let (mut conn,db_base)=open_db().unwrap();
+        let jobs=bando_data_access::excel_aggregate_jobs::jobs(&conn,0,false).unwrap();
+        assert_eq!(jobs.len(),2);
+        for job in &jobs{
+            crate::excel_aggregate::publish(&mut conn,job,&db_base).unwrap();
+            let mut output=Xlsx::new(std::io::Cursor::new(fs::read(&job.path).unwrap())).unwrap();
+            let range=output.worksheet_range("로젠택배").unwrap();
+            if job.origin=="REPLY"{
+                assert_eq!(range.get_value((1,16)),Some(&Data::String("001234567890".into())));
+                assert_eq!(range.get_value((1,6)),Some(&Data::String("4000".into())));
+            }else{
+                assert_eq!(job.origin,"FACTORY");
+                for r in 0..2_u32{for c in 0..16_u32{
+                    assert_eq!(range.get_value((r,c)).unwrap_or(&Data::Empty),sheet.get_value((r,c)).unwrap_or(&Data::Empty));
+                }}
+            }
+        }
+        drop(conn);
+        fs::write(inbox.join("duplicate.xlsx"),&bytes).unwrap();
+        let mut replay=Scan::default();
+        let first=scan(&mut replay).unwrap();
+        assert_eq!(first.files,0);
+        let again=scan(&mut replay).unwrap();
+        assert!(again.error.is_none(),"{:?}",again.error);
+        assert_eq!((again.files,again.applied,again.held),(0,0,0));
+        assert_eq!(business_state::load().unwrap(),stored);
+        assert_eq!(fs::read(&exported).unwrap(),original);
+        println!("ENV14-EXCEL: guarded inbox, aggregate, history, settlement and duplicate replay verified");
     }
 
     #[test]

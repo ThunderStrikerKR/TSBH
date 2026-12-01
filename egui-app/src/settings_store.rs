@@ -36,10 +36,10 @@ fn using_business()->bool {
     std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|v|!v.is_empty())
 }
 pub fn writable_business()->bool{
-    using_business() &&
-    std::env::var("BANDO_EGUI_ENABLE_SETTINGS_WRITE")
-        .ok().as_deref()==Some("1") &&
     business_state::authorized_business_write_path().is_ok()
+}
+pub(crate) fn ui_writable_business()->bool{
+    business_state::ui_business_write_available()
 }
 /// Full SQLite backups and archive reads use the shared in-process Rust
 /// service. No separate Tauri executable is required for these operations.
@@ -225,12 +225,7 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
     if request.len()>SETTINGS_CAP{
         return Err("설정 변경 내용이 너무 큽니다.".into());
     }
-    let path=business_state::authorized_business_write_path()?;
-    let mut conn=Connection::open_with_flags(
-        path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-    ).map_err(|_|"운영 설정 DB를 열지 못했습니다.".to_owned())?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e|e.to_string())?;
+    let mut conn=crate::business_state::open_bound_business_connection(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
         .map_err(|e|e.to_string())?;
     // Only the authorized operating path reaches this shared CAS validator.
@@ -279,36 +274,32 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     let path=if write{
         business_state::authorized_business_write_path()?
     }else{
-        std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-            .filter(|path|!path.is_empty())
-            .map(PathBuf::from)
-            .ok_or("운영 DB 파일 경로가 설정되지 않았습니다.")?
+        business_state::authorized_business_read_path()?
     };
     if !path.is_file(){return Err("운영 DB 파일이 없습니다.".into());}
-    let base=path.parent().ok_or("운영 DB 보관 폴더가 없습니다.")?;
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}
         else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-    let mut conn=Connection::open_with_flags(&path,flags)
-        .map_err(|_|"데이터 관리 DB를 열지 못했습니다.".to_owned())?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
-    if !write {
-        conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
-    }else{
+    let mut conn=if operation=="restore"{
+        crate::business_state::open_restore_connection(&path)?
+    }else{crate::business_state::open_business_connection(&path,flags)?};
+    if write{
         conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     }
-    let version:i64=conn.query_row(
-        "SELECT version FROM core_schema WHERE key='business-core'",
-        [],|row|row.get(0),
-    ).map_err(|_|"DB 스키마 버전을 확인할 수 없습니다.".to_owned())?;
-    if version!=2{return Err("지원하지 않는 업무 DB 버전입니다.".into());}
     let result=match operation{
         "archive"=>bando_data_access::audit_service::receipt_archive_from_conn(&conn)?,
-        "backups"=>json!(bando_data_access::backup_service::list_backups(base)?),
-        "backup"=>json!(bando_data_access::backup_service::manual_backup(&conn,base)?),
+        "backups"=>match business_state::business_backup_base(&path,false)?{
+            Some(base)=>json!(bando_data_access::backup_service::list_backups(&base)?),
+            None=>json!([]),
+        },
+        "backup"=>{
+            let base=business_state::business_backup_base(&path,true)?.ok_or("백업 폴더 누락")?;
+            json!(bando_data_access::backup_service::manual_backup(&conn,&base)?)
+        },
         "restore"=>{
             let file=filename.filter(|name|!name.is_empty())
                 .ok_or("복원할 백업 파일을 선택하세요.")?;
-            bando_data_access::backup_service::restore_backup(&mut conn,base,file)?;
+            let base=business_state::business_backup_base(&path,false)?.ok_or("백업 폴더 누락")?;
+            bando_data_access::backup_service::restore_backup(&mut conn,&base,file)?;
             crate::excel_aggregate::notify(true);
             json!({"restored":true})
         },

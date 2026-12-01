@@ -1120,21 +1120,19 @@ pub const MANAGEMENT_TABLE_SCROLL_TRACK_BOTTOM_INSET:f32=0.0;
 #[cfg(test)]
 pub const MANAGEMENT_TABLE_SCROLL_RAIL_EXTENSION:f32=0.0;
 
-/// The same outer gutter for Reception and every management page:
-/// 6pt CANVAS above, right and below; the KakaoTalk reservation stays
-/// flush with the left edge. The content/splitter layout is measured
-/// INSIDE this inset, so existing saved column ratios and native HWND
-/// placement remain based on the actual available workspace.
+/// Approved common outer gutter: 6pt on both horizontal sides (and
+/// unchanged top/bottom). Shell and overlay geometry share this owner.
+pub(crate) fn workspace_shell_margin() -> egui::Margin {
+    egui::Margin::same(PANEL_GAP as i8)
+}
+
+/// Reception and management measure columns and the Kakao HWND inside
+/// the same outer gutter; persisted ratios still refer to content width.
 pub fn workspace_shell_frame() -> Frame {
     Frame::new()
         .fill(surface_palette(SurfaceRole::Workspace,VisualState::Normal).fill)
         .stroke(Stroke::NONE)
-        .inner_margin(egui::Margin {
-            left: 0,
-            right: PANEL_GAP as i8,
-            top: PANEL_GAP as i8,
-            bottom: PANEL_GAP as i8,
-        })
+        .inner_margin(workspace_shell_margin())
 }
 
 /// The reserved KakaoTalk area is also workspace, whether connected or

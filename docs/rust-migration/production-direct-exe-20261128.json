@@ -4,16 +4,1338 @@
   "baseline": "e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3",
   "scope": [
     "standard Windows Release DB binding",
-    "client/product/shipping/settings/excel flags",
-    "factory reply polling via Excel flag",
+    "single standard/isolated TEST DB write boundary",
+    "all five business write domains",
+    "factory reply, backup and export guards",
     "optional CMD"
   ],
-  "patch": "defaults only after standard existing v2 database validation; preserve explicit flags, explicit alternate paths, HTTP/index and debug isolation; no working commit activation; no operational DB edits in this task",
+  "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "source and diff review",
-    "unit": "tests added, not executed",
-    "ci": "NOT_VERIFIED",
-    "windows": "NOT_VERIFIED"
+    "static": "200: common shell 6pt left/right approved and implemented, logical scale regression added; current real screen and non-96 DPI remain OPEN.",
+    "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
+    "ci": "bb5da9f: 14/14 prior workflows PASS. New scoped package CI pending.",
+    "windows": "HOSTED_SYMMETRIC_MARGIN_NATIVE_SAVE_REOPEN_AND_TABLE_VERTICAL_SCROLL_PASS; GENERAL_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Rebuild package and test direct EXE with isolated copy of standard production v2 DB; missing DB and incompatible schema must not grant write flags."
+  "remaining": "Verify ordinary production package candidate (full/update OCR compatibility and direct EXE/CMD launch), then actual store PC. General visual/DPI acceptance remains independently OPEN; no unrelated UI expansion.",
+  "evidence": {
+    "prior_pr75": {
+      "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
+      "pr": 75,
+      "ci": "5/5 PASS",
+      "scope": "APPDATA validation, explicit DB precedence, standard identity, read-only schema validation; not merged at audit"
+    },
+    "prior_pr76": {
+      "commit": "dd0286a856a1f974c5149443493387bc2ff8fa22",
+      "pr": 76,
+      "ci": "6/6 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46431850303",
+      "scope": "Exact unmodified Release EXE launches from different CWD against isolated seed v2 DB with CI-only Mesa; separate Release egui interaction for product and shipping editor; actual SQLite shipping-group write. Not real EXE interaction, not packaged ZIP, not store PC."
+    },
+    "integrated_source": "7d0d83d6005577993287b71ec7ed1f073f587100",
+    "integrated_ci": {
+      "commit": "bd9f1abee3bae43602a37079721f1e7d40fb23de",
+      "status": "5/6 PASS; overall FAIL",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46440678444",
+      "confirmed": [
+        "exact Release startup",
+        "two separate egui editor fixture interactions",
+        "shipping SQLite write",
+        "product SQLite write and explicit deny"
+      ],
+      "failed": "client fixture omitted required tier (거래처 가격 등급을 선택하세요.)",
+      "not_executed": [
+        "client positive write",
+        "settings write",
+        "Excel flag dependency after settings"
+      ]
+    },
+    "followup": {
+      "commit": "b119498261d7acee68ccb41d7eedc2a0448e04b6",
+      "status": "PENDING_CI",
+      "scope": "Use complete actual client editor payload, assert missing tier rejection without DB change, verify persisted tier/payment, add shipping deny and DB invariance. Production validator unchanged."
+    },
+    "pr76_final": {
+      "commit": "f59150bc44bfbdfad2e90f8f03e8c5f64e28f5ff",
+      "ci": "6/6 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46444336761",
+      "scope": "Hosted actual EXE start, separate Release UI fixtures, real shipping/product/client/settings persistence and retired-policy explicit deny tests."
+    },
+    "pr74": {
+      "commit": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+      "ci": "8/8 PASS",
+      "scope": "Latest approved SAFE-P01~P05 common standard/isolated TEST DB write boundary."
+    },
+    "combined_compile_failure": {
+      "commit": "e0f4eecdf228ef5b3c7413097d5f28ab755b7746",
+      "observed": "2/9 workflows passed, 6/9 failed with shared compile error; freight workflow not final at initial observation",
+      "run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46447642873",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46447642645",
+      "cause": "business_state.rs:178 Result error type &str instead of String in APPDATA discovery",
+      "correction": "Construct owned String via ok_or_else; keep all authorization decisions, precedence, tests and failure messages unchanged."
+    },
+    "combined_success": {
+      "commit": "10dfe497b0652e7c45061d468448ffdf7c641690",
+      "ci": "9/9 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46448605727",
+      "scope": "Hosted exact EXE startup; separate Release egui action fixture; SQLite shipping/product/client/settings persistence; retired flags ignored; nonstandard DB denies five write domains and both snapshots unchanged; invalid APPDATA checks."
+    },
+    "ui_write_probe": {
+      "origin": "192차 integration/v0.8.0-security-i09 existing display-only TTL probe; adapted to common DB boundary without importing other security policy changes",
+      "scope": "250ms per-thread boolean hint keyed by binding/gateway/index/test/APPDATA; actual authorization never cached; relative bindings and tests uncached; gateway operation entry checks fresh; factory reply scheduling hint only, scan/open_db fresh",
+      "status": "CI_PASS_9_OF_9",
+      "commit": "cda9d95b9f3a525161ad2611facfd19c69617d95",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46452053561"
+    },
+    "write_path_audit": {
+      "base": "cda9d95b9f3a525161ad2611facfd19c69617d95",
+      "scope": "Local gateway catalog/product/alias/category, client, settings, order workflow, freight, memo, notification, export history, factory inbox, aggregate, backup/restore and startup migration connections; display hint not used for final permission; separate preview DB and file-only export distinguished",
+      "finding": "Developer TEST canonical path comparison did not detect two hard-linked names for the same physical operating file",
+      "fix": "Use existing locked same-file 1.0.6 to check file identity, fail closed on identity inspection errors, keep missing operating DB permitted for isolated developer workspace; add isolated hard-link rejection and independent/missing DB positive tests",
+      "status": "CI_PASS_9_OF_9",
+      "remaining": "Separate preview storage path/reparse-point checks and security-branch I09 connection lifecycle need integrated verification; no claim of full repository security audit.",
+      "commit": "4d637ac998943dcc57de210c81f19bddb375d708",
+      "native_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46455844940",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46455844539"
+    },
+    "cross_branch_integration": {
+      "base_191": "4d637ac998943dcc57de210c81f19bddb375d708",
+      "base_192": "5ffa3834d1af66be126d22780f5216fb4076208f",
+      "common_policy": "SAFE-P01~P05 standard/isolated TEST write only, explicit alternate read only; obsolete flags never grant or deny",
+      "preserved_192": "I09 guarded Connection lifetime, shared/exclusive restore gate, schema validation on opened handle, DB/sidecar checks, private storage, native workbook and dependency hardening, backup workspace isolation and automatic backup result delivery",
+      "preserved_191": "absolute APPDATA and explicit precedence, hardlink TEST isolation, 250ms display-only probe, actual Release boot and independent persistence/deny test, no flags in launcher",
+      "status": "CI_PASS_12_OF_12",
+      "scope": "Merge fixed 192 source snapshot into PR76; original 192 ref untouched. No main merge. Preserve 192 independent changes, including external read-only backup listing; external backup workspace creation only under authorized write boundary."
+    },
+    "combined_ci_unused": {
+      "commit": "4fbd919abfeeac4786cdc37d37f0fda2f8163e6b",
+      "run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46467663316",
+      "windows_job": 142020656163,
+      "ubuntu_job": 142020656786,
+      "diagnostics": "unused Connection/Duration imports; private_storage functions incomplete on production preview path",
+      "fix": "remove unused imports; connect I09 private-directory/file helpers to existing preview initialization, validate file/sidecar entry types and existing preview signature before writable open and permission change; protect only dedicated preview directory and its SQLite files; retain read-only audit path; test actual initialization and non-preview bytes preservation; no suppression or removal of security helpers",
+      "status": "RETEST_PASS",
+      "scope": "192 source snapshot was incomplete; fixes limited to PR76. Separate 192 branch continues independently; future changes require reconciliation."
+    },
+    "cross_branch_final_194": {
+      "commit": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+      "ci": "12/12 PASS",
+      "release_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295576",
+      "release_job": 142026539539,
+      "freight_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295658",
+      "compile_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295740",
+      "unused_run": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46469295550",
+      "release_test": "1 passed; 0 failed; 0 ignored; 6.52s",
+      "confirmed": [
+        "Exact Release EXE booted against isolated standard DB using CI-only software OpenGL",
+        "Separate Release egui fixture opened both originally reported native editor paths",
+        "Actual SQLite shipping group, product, client and settings persistence; retired flags ignored",
+        "Nonstandard DB readable; all five write domains denied; both DBs unchanged",
+        "All twelve workflow runs completed successfully"
+      ],
+      "limits": "Not actual EXE GUI interaction, real end-to-end Excel/factory reply acceptance, exact distribution ZIP or store PC. No main merge. No performance equivalence claim from CI success alone."
+    },
+    "performance_194": {
+      "base": "1b223bea473f44e23f19836b63e11c1db85ca6b5",
+      "status": "P01_P04_TARGETED_OPTIMIZATION_VERIFIED_CLOSED",
+      "scope": {
+        "P01": "Fresh exact permission comparison before rewriting; avoid unnecessary audit-schema writer reservation. Full preview initialization separation remains to be assessed; no authority cache.",
+        "P02": "Reuse freshly checked canonical standard path only for identical spelling/canonical binding; all other paths checked independently.",
+        "P03": "Factory reply uses one guarded authorization/open and returned canonical path; denial terminology preserved.",
+        "P04": "Read projection schema validation once inside consistent snapshot; remove redundant pre-transaction shipping schema read. Other independently invoked schema checks preserved."
+      },
+      "verification": "f360e2c: all 13 CI passed, 84 paired samples, 6/6 semantic parity, exact Release startup and isolated write acceptance, legacy source and stale revision regression passed.",
+      "remaining": "P05/P06 necessity audit separate; no further P01-P04 changes justified by current evidence; full EXE end-to-end performance not measured.",
+      "first_ci": {
+        "commit": "d93aa38750b58c2bcf6f75d1c3d9ac95055a3b9e",
+        "run": 46475566800,
+        "job": 142048659283,
+        "compile": "PASS",
+        "measurement": "40 fresh permission checks, 0 writes, 1312 us total (32.8 us/check); no pre-change baseline",
+        "failure": "Windows repair fixture assert failed after requesting DACL unprotection; fixture did not independently establish changed persisted ACL. New fixture modifies concrete SYSTEM ACE mask on disposable file, verifies persisted change, and retains repair/no-op assertions. Production guard unchanged. Cause not conclusively proven until retest."
+      },
+      "final_ci": {
+        "commit": "ead5b1ef602c426277b8ab629ea7d1093a6b3819",
+        "workflows": "12/12 PASS",
+        "security_run": 46476718101,
+        "security_job": 142052751008,
+        "release_run": 46476718016,
+        "release_job": 142052809241,
+        "freight_run": 46476717995,
+        "measurement": {
+          "checks": 40,
+          "acl_rewrites": 0,
+          "elapsed_us": 1159,
+          "mean_us": 28.975,
+          "limitations": "Single optimized Windows hosted measurement; no paired baseline or peak memory; not whole app latency."
+        },
+        "regressions": [
+          "changed ACL independently persisted and repaired",
+          "private DACL remains protected",
+          "existing bytes preserved",
+          "invalid sidecar rejected",
+          "initialized audit context does not acquire another writer reservation",
+          "canonical standard DB and invalid sidecar checks pass",
+          "all 12 freight CI stages pass"
+        ],
+        "release": "All seven ENV14 runtime markers present; 1 passed, 0 failed, 6.62s. Hosted actual EXE startup plus separate Release fixture; not actual GUI click or distribution/store acceptance."
+      },
+      "paired_benchmark": {
+        "status": "PASS_MEASURED",
+        "baseline": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+        "candidate_parent": "5778f1f1b579c7b9ac15f02315cd8a495069652a",
+        "cases": [
+          "P01_acl",
+          "P01_preview",
+          "P02_path",
+          "P03_reply_open",
+          "P04_read",
+          "P04_shipping"
+        ],
+        "method": "Same hosted Windows runner and release profile, same injected test module, fresh isolated seed per process, seven alternating paired samples per case, warmup, wall time, user+kernel CPU, process peak working set and peak commit, semantic assertions and outcome digest. No employee DB; no changes to production code.",
+        "limits": "Synthetic seed microbenchmarks, not store PC or full EXE UI; memory includes process/fixture overhead. CPU measurements have Windows accounting granularity. Joint candidate changes do not isolate P04 shipping or individual P01 changes; no causal attribution of minor changes.",
+        "first_run": {
+          "id": 46479946565,
+          "job": 142064232277,
+          "conclusion": "FAILURE",
+          "baseline_release_build": "PASS (10m19s)",
+          "candidate_release_build": "PASS (7m53s)",
+          "failure": "Missing benchmark marker: P01_acl baseline; no stdout captured. Release main.rs sets Windows GUI subsystem. No measured samples; no conclusion on performance.",
+          "correction": "Test-only console subsystem in disposable checkouts; explicit synchronous process execution with stdout/stderr redirection, exit-code check and exact test discovery/pass check. Production source unchanged."
+        },
+        "regression_ci": {
+          "commit": "3b73f742c9b3545c8d45a7a93a2c73f5d5a40ce5",
+          "passed": 12,
+          "failed": 0,
+          "release": 46479946367
+        },
+        "result": {
+          "commit": "74140a2f251bb87faa6890783dbe5d584b307480",
+          "run": 46483704241,
+          "job": 142077516057,
+          "regression": "13/13 PASS",
+          "release_run": 46483704505,
+          "samples": 84,
+          "operations": 30688,
+          "summary": [
+            {
+              "case": "P01_acl",
+              "iterations": 500,
+              "parity": true,
+              "baseline_wall_ns": 151786000,
+              "candidate_wall_ns": 150550800,
+              "paired_wall_change_percent": -0.8137772917133332,
+              "baseline_cpu_100ns": 1562500,
+              "candidate_cpu_100ns": 1562500,
+              "baseline_peak_ws_bytes": 19492864,
+              "candidate_peak_ws_bytes": 19464192,
+              "baseline_peak_commit_bytes": 11112448,
+              "candidate_peak_commit_bytes": 10993664,
+              "paired_wall_percent_by_round": [
+                -6.487045715461493,
+                -0.5799960364438528,
+                13.51063569948463,
+                1.9232872108901677,
+                -1.5507155435904751,
+                -0.8137772917133357,
+                -9.134392889319898
+              ]
+            },
+            {
+              "case": "P01_preview",
+              "iterations": 80,
+              "parity": true,
+              "baseline_wall_ns": 708710900,
+              "candidate_wall_ns": 718548800,
+              "paired_wall_change_percent": 0.844565235565401,
+              "baseline_cpu_100ns": 6406250,
+              "candidate_cpu_100ns": 6250000,
+              "baseline_peak_ws_bytes": 19415040,
+              "candidate_peak_ws_bytes": 19496960,
+              "baseline_peak_commit_bytes": 10960896,
+              "candidate_peak_commit_bytes": 11091968,
+              "paired_wall_percent_by_round": [
+                4.672701429520143,
+                -2.6262036569135505,
+                0.8445652355653976,
+                4.4358996412580565,
+                -0.20626525779910976,
+                4.837105758231552,
+                -0.898391713743929
+              ]
+            },
+            {
+              "case": "P02_path",
+              "iterations": 1000,
+              "parity": true,
+              "baseline_wall_ns": 426395300,
+              "candidate_wall_ns": 244313300,
+              "paired_wall_change_percent": -42.143426855019165,
+              "baseline_cpu_100ns": 4062500,
+              "candidate_cpu_100ns": 2343750,
+              "baseline_peak_ws_bytes": 19443712,
+              "candidate_peak_ws_bytes": 19431424,
+              "baseline_peak_commit_bytes": 11104256,
+              "candidate_peak_commit_bytes": 10932224,
+              "paired_wall_percent_by_round": [
+                -43.91885548356738,
+                -42.143426855019165,
+                -41.57335849727728,
+                -42.07144381420077,
+                -41.49093575843824,
+                -43.685467380544665,
+                -43.167856965638165
+              ]
+            },
+            {
+              "case": "P03_reply_open",
+              "iterations": 300,
+              "parity": true,
+              "baseline_wall_ns": 570658300,
+              "candidate_wall_ns": 206159100,
+              "paired_wall_change_percent": -63.69747009725435,
+              "baseline_cpu_100ns": 5625000,
+              "candidate_cpu_100ns": 2031250,
+              "baseline_peak_ws_bytes": 19578880,
+              "candidate_peak_ws_bytes": 19554304,
+              "baseline_peak_commit_bytes": 11251712,
+              "candidate_peak_commit_bytes": 11124736,
+              "paired_wall_percent_by_round": [
+                -63.31146770786433,
+                -64.43713996993006,
+                -63.69747009725435,
+                -64.4405217426591,
+                -62.694658241249726,
+                -64.3980716494035,
+                -63.48816292050125
+              ]
+            },
+            {
+              "case": "P04_read",
+              "iterations": 300,
+              "parity": true,
+              "baseline_wall_ns": 161847500,
+              "candidate_wall_ns": 155069200,
+              "paired_wall_change_percent": -4.106162848644599,
+              "baseline_cpu_100ns": 1562500,
+              "candidate_cpu_100ns": 1562500,
+              "baseline_peak_ws_bytes": 19550208,
+              "candidate_peak_ws_bytes": 19410944,
+              "baseline_peak_commit_bytes": 11022336,
+              "candidate_peak_commit_bytes": 11108352,
+              "paired_wall_percent_by_round": [
+                -4.2373655907338215,
+                -4.206951095042477,
+                -4.106162848644601,
+                1.0087273513647022,
+                -3.743897790293027,
+                -6.033789666391676,
+                -2.2826556470209813
+              ]
+            },
+            {
+              "case": "P04_shipping",
+              "iterations": 12,
+              "parity": true,
+              "baseline_wall_ns": 291479800,
+              "candidate_wall_ns": 302936900,
+              "paired_wall_change_percent": 1.8866830565960317,
+              "baseline_cpu_100ns": 2812500,
+              "candidate_cpu_100ns": 2812500,
+              "baseline_peak_ws_bytes": 19574784,
+              "candidate_peak_ws_bytes": 19488768,
+              "baseline_peak_commit_bytes": 11128832,
+              "candidate_peak_commit_bytes": 11046912,
+              "paired_wall_percent_by_round": [
+                4.380375158498273,
+                6.540526811774217,
+                0.6906617728448028,
+                3.756009344517719,
+                -0.7470933728576101,
+                0.6723856134432715,
+                1.886683056596028
+              ]
+            }
+          ],
+          "decision": {
+            "P01_acl": "No demonstrated material latency/CPU gain; keep provisionally for verified elimination of redundant ACL writes; review code complexity before final decision, do not relax protection.",
+            "P01_preview": "No demonstrated latency gain; keep provisionally for verified removal of writer reservation on initialized audit schema, assess full initialization path.",
+            "P02_path": "KEEP: consistent 7/7 latency and CPU reduction.",
+            "P03_reply_open": "KEEP: consistent 7/7 latency and CPU reduction.",
+            "P04_read": "KEEP provisionally: small consistent latency reduction, single schema validation inside snapshot; CPU unchanged.",
+            "P04_shipping": "REVIEW: no measured benefit, six of seven paired samples slower, median +1.89%; isolate removed redundant shipping query before deciding revert. No production change from joint comparison alone."
+          }
+        }
+      },
+      "selective_review": {
+        "status": "PRODUCTION_ADOPTION_VERIFIED",
+        "base": "85ab88d0181979e3aedd1148d3ab3cec0fe95d79",
+        "findings": {
+          "P01": "Every load/save performs private directory, existing signature/sidecar validation, ACL protection, RW/CREATE open, WAL, idempotent table/index DDL, schema migration, bounded 100-row OCR legacy backfill and final protection; then closes the initialized connection and immediately opens another connection. Reuse only that operation's initialized handle; no global cache or skipped migration. Existing ACL no-op and writer reservation removal retained for separately verified safety/concurrency effects, not claimed speed improvements.",
+          "P04_shipping": "Only local gateway delta was removal of duplicate core_schema version query; same handle already validates v2 and storage transaction independently loads schema. No shipping rules changed. Prior joint benchmark cannot attribute small slowdown to query removal."
+        },
+        "experiment": {
+          "mode": "One test binary from exact current head; baseline/candidate runtime variants applied only to disposable checkout; P01 same initialized handle vs original close/reopen, P04 exact old redundant schema query restored in baseline only vs current. 15 alternating pairs; P01 160 ops, P04 60 ops per sample; same assertions, CPU and memory. No production source edits.",
+          "decision": "Do not change production until isolated evidence; no ACL bypass, no persistent initialization cache, no arbitrary migration removal."
+        },
+        "first_run": {
+          "commit": "3436abea56a6e791c6147e3b6242ff3439f41008",
+          "run": 46491608520,
+          "job": 142105527962,
+          "result": "FAIL",
+          "error": "E0505: working_source PRAGMA table_info Statement still borrows conn when test-only initializer returns owned connection.",
+          "fix": "Explicitly drop consumed Statement after collecting columns in disposable benchmark source, before migrating/returning handle. No production code edits or weakened assertions.",
+          "samples": 0
+        },
+        "result": {
+          "commit": "a115e3e8becf73e02c20d4e2b706246f5366ec24",
+          "run": 46492799160,
+          "job": 142109594242,
+          "regression": "13/13 PASS",
+          "release_run": 46492802173,
+          "samples": 60,
+          "operations": 6600,
+          "summary": [
+            {
+              "case": "P01_preview",
+              "iterations": 160,
+              "parity": true,
+              "baseline_wall_ns": 1488347300,
+              "candidate_wall_ns": 1198561800,
+              "paired_wall_change_percent": -19.990370957367972,
+              "baseline_cpu_100ns": 13125000,
+              "candidate_cpu_100ns": 10625000,
+              "baseline_peak_ws_bytes": 19406848,
+              "candidate_peak_ws_bytes": 19542016,
+              "baseline_peak_commit_bytes": 10993664,
+              "candidate_peak_commit_bytes": 11124736,
+              "paired_wall_percent_by_round": [
+                -22.85146380954911,
+                -18.5707323095749,
+                -18.815363854206257,
+                -23.06428682320385,
+                -19.990370957367976,
+                -24.99837250353607,
+                -19.518380625459773,
+                -21.484892762641127,
+                -20.866467235645068,
+                -18.339487591095104,
+                -20.82546526399388,
+                -18.84691850247072,
+                -18.659240353377204,
+                -20.766014636872875,
+                -11.110774111916522
+              ]
+            },
+            {
+              "case": "P04_shipping",
+              "iterations": 60,
+              "parity": true,
+              "baseline_wall_ns": 1527297300,
+              "candidate_wall_ns": 1523932400,
+              "paired_wall_change_percent": -0.23779955610749526,
+              "baseline_cpu_100ns": 14687500,
+              "candidate_cpu_100ns": 14375000,
+              "baseline_peak_ws_bytes": 20242432,
+              "candidate_peak_ws_bytes": 20312064,
+              "baseline_peak_commit_bytes": 11812864,
+              "candidate_peak_commit_bytes": 11739136,
+              "paired_wall_percent_by_round": [
+                4.153016027077827,
+                0.13970623840562357,
+                -1.8941116937911118,
+                9.382223824432568,
+                3.597244571913616,
+                -2.910686021283604,
+                -0.22031728858552535,
+                -4.585677393615162,
+                -1.1906082906687598,
+                1.87458963517515,
+                -3.402780615088641,
+                -4.486300195353898,
+                -0.2377995561074986,
+                5.549820613965228,
+                -6.452852617242632
+              ]
+            }
+          ],
+          "decision": {
+            "P01_preview": "ADOPT same initialized handle for gateway load/save, all security/migration/CAS logic preserved. 15/15 improvements; median paired -19.99%, CPU -19.05%. No persistent cache or other caller changes.",
+            "P04_shipping": "RESTORE original duplicate schema query: isolated -0.24% median, mixed samples, no demonstrated material gain. Preserve prior error contract. P04 read optimization retained."
+          },
+          "limitations": "Synthetic empty working-source fixture, Windows hosted, CPU accounting granularity; not whole application or store workload."
+        },
+        "adoption": "PreviewStore initialize_open retains handle, explicitly drops working_source schema statement before returning; existing validation, legacy OCR backfill, DDL, CAS and existing audit rules unchanged. Targeted legacy source/stale revision regression; restore full six-case paired benchmark for final verification; isolated script archived in tested commit a115e3e."
+      },
+      "final_adoption": {
+        "commit": "f360e2cc4e8a3be4bfa0c46ffb268331b06b34cf",
+        "run": 46495447386,
+        "job": 142118994868,
+        "baseline": "04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd",
+        "regression": "13/13 PASS",
+        "samples": 84,
+        "operations": 30688,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 158771100,
+            "candidate_wall_ns": 143273500,
+            "paired_wall_change_percent": -6.872814012564277,
+            "baseline_cpu_100ns": 1562500,
+            "candidate_cpu_100ns": 1406250,
+            "baseline_peak_ws_bytes": 19431424,
+            "candidate_peak_ws_bytes": 19423232,
+            "baseline_peak_commit_bytes": 10948608,
+            "candidate_peak_commit_bytes": 11096064,
+            "paired_wall_percent_by_round": [
+              -4.500189266182575,
+              -9.665323179321161,
+              3.0293011952924553,
+              -6.872814012564277,
+              -5.032767803042382,
+              -31.207245653803295,
+              -14.939894789138508
+            ]
+          },
+          {
+            "case": "P01_preview",
+            "iterations": 80,
+            "parity": true,
+            "baseline_wall_ns": 665920800,
+            "candidate_wall_ns": 536438100,
+            "paired_wall_change_percent": -19.051866686849632,
+            "baseline_cpu_100ns": 6093750,
+            "candidate_cpu_100ns": 4687500,
+            "baseline_peak_ws_bytes": 19554304,
+            "candidate_peak_ws_bytes": 19546112,
+            "baseline_peak_commit_bytes": 11116544,
+            "candidate_peak_commit_bytes": 11083776,
+            "paired_wall_percent_by_round": [
+              -17.764975305291642,
+              -20.937152448106534,
+              -21.85821653926492,
+              -18.376857327157037,
+              -19.81774709545039,
+              -18.741268470874672,
+              -19.05186668684964
+            ]
+          },
+          {
+            "case": "P02_path",
+            "iterations": 1000,
+            "parity": true,
+            "baseline_wall_ns": 407286100,
+            "candidate_wall_ns": 238430700,
+            "paired_wall_change_percent": -41.47168292755388,
+            "baseline_cpu_100ns": 4062500,
+            "candidate_cpu_100ns": 2343750,
+            "baseline_peak_ws_bytes": 19480576,
+            "candidate_peak_ws_bytes": 19386368,
+            "baseline_peak_commit_bytes": 10981376,
+            "candidate_peak_commit_bytes": 11059200,
+            "paired_wall_percent_by_round": [
+              -43.51454201448972,
+              -40.721016284637976,
+              -40.37803404879371,
+              -42.32334704097943,
+              -41.96526932290659,
+              -41.47168292755388,
+              -39.72130654429442
+            ]
+          },
+          {
+            "case": "P03_reply_open",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 551680600,
+            "candidate_wall_ns": 199250200,
+            "paired_wall_change_percent": -63.94774713606986,
+            "baseline_cpu_100ns": 5625000,
+            "candidate_cpu_100ns": 2031250,
+            "baseline_peak_ws_bytes": 19451904,
+            "candidate_peak_ws_bytes": 19562496,
+            "baseline_peak_commit_bytes": 11067392,
+            "candidate_peak_commit_bytes": 10940416,
+            "paired_wall_percent_by_round": [
+              -64.52255814959098,
+              -63.85530453938825,
+              -64.03919954391893,
+              -63.344417390648374,
+              -63.94774713606986,
+              -64.10585288901426,
+              -63.6889533545316
+            ]
+          },
+          {
+            "case": "P04_read",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 157611600,
+            "candidate_wall_ns": 148892300,
+            "paired_wall_change_percent": -5.994419192495984,
+            "baseline_cpu_100ns": 1562500,
+            "candidate_cpu_100ns": 1562500,
+            "baseline_peak_ws_bytes": 19390464,
+            "candidate_peak_ws_bytes": 19619840,
+            "baseline_peak_commit_bytes": 10928128,
+            "candidate_peak_commit_bytes": 11202560,
+            "paired_wall_percent_by_round": [
+              -8.788825716387805,
+              -4.031270151387956,
+              -7.153792902289746,
+              -9.400114101269452,
+              -2.17595493552607,
+              -5.994419192495981,
+              -3.2132217966551746
+            ]
+          },
+          {
+            "case": "P04_shipping",
+            "iterations": 12,
+            "parity": true,
+            "baseline_wall_ns": 286230800,
+            "candidate_wall_ns": 283831800,
+            "paired_wall_change_percent": -0.38039232675169826,
+            "baseline_cpu_100ns": 2656250,
+            "candidate_cpu_100ns": 2812500,
+            "baseline_peak_ws_bytes": 19554304,
+            "candidate_peak_ws_bytes": 19456000,
+            "baseline_peak_commit_bytes": 11112448,
+            "candidate_peak_commit_bytes": 11091968,
+            "paired_wall_percent_by_round": [
+              7.679048175613334,
+              2.0494292163727,
+              -2.4904018526790472,
+              -1.0412153494575693,
+              -2.657437974754151,
+              -0.38039232675169954,
+              -0.3293538603299395
+            ]
+          }
+        ],
+        "release": {
+          "run": 46495447269,
+          "job": 142118994590,
+          "result": "7/7 ENV14 markers, 1 passed, 0 failed, 7.04s"
+        },
+        "preview_regression": {
+          "run": 46495447017,
+          "job": 142118994994,
+          "result": "4 preview_data_root_tests passed, including initialized_handle_preserves_legacy_source_and_rejects_stale_revision, audit writer reservation avoidance, non-preview DB preservation and invalid root rejection."
+        },
+        "decision": "Close targeted P01-P04 optimization. Keep P01 ACL no-op and writer reservation avoidance, adopted same-operation connection reuse, P02 canonical path reuse, P03 guarded connection and P04 read snapshot validation. P04 shipping original version query restored; isolated experiment did not demonstrate material benefit. No additional code changes justified.",
+        "limitations": "Synthetic hosted Windows microbenchmarks, not whole application or employee data; no significant memory change demonstrated; CPU tick granularity and run variation limit small effects. Semantic assertions/digests and existing regression suite are not universal return-value equivalence proof. Full initializer migration/backfill and fresh security checks remain intact; no caching or skipping protection."
+      },
+      "p05_p06": {
+        "status": "P05_P06_NO_CHANGE_CLOSED",
+        "base": "f13da09c4d1be772b8ce65292eeace5679196f6c",
+        "findings": {
+          "P05": {
+            "path": "egui-app/src/native_workbooks.rs",
+            "security": "Keep declared-size preflight, actual bounded decompression, XML coordinate probe, implicit/parser-position dense guard, formula and merge rules, numeric tracking format checks and workbook parse separate. Each covers a different validation boundary; no weakening or memory-heavy archive cache.",
+            "duplicate": "read_factory_reply converts 7 named fields (A,C,D,E,G,I,Q) to strings, then converts the same 7 cells again in the 17-column aggregateValues vector. Candidate computes aggregate once and serializes the named fields from it. Same trim/type/default conversion, tracking style logic and full result.",
+            "experiment": "Same Release integration test binary, test-only exact patched module; 100/1000/10000 synthetic rows, mixed numeric/text waybills, 9 alternating pairs per size, full Value equality after every read, timings include full archive and parser. No operational source changes. Wall latency only, no CPU/memory inference from single-process paired sample. Adopt only if consistent material end-to-end gain."
+          },
+          "P06": {
+            "paths": [
+              "egui-app/src/business_state.rs",
+              "crates/bando-data-access/src/backup_service.rs"
+            ],
+            "finding": "Once per normal startup on background worker, current authorization checked again in worker. Day presence short-circuit, separate monthly scan only if no daily file, retention scan after successful write or when today already exists. Typical retained auto snapshots <=30 days plus monthly/manual/safety files; no assumption about actual folder size. Full VACUUM INTO, integrity/schema verification, sync and atomic rename are necessary durability checks.",
+            "decision": "NO_CHANGE: separate scan avoids removing post-publication pruning or changing failure order and shared Tauri behavior. No evidence of user-visible delay; do not combine destructive traversal with stale cached paths, do not relax authority or retention. Reconsider only with measured large-directory or startup contention evidence."
+          }
+        },
+        "remaining": "None for P05/P06 necessity review. Full Excel acceptance remains separately OPEN.",
+        "result": {
+          "commit": "2fd70e21bde1c2fa36a1b54323205a2c68c9813b",
+          "run": 46502057488,
+          "job": 142142389893,
+          "regression": "14/14 workflows success",
+          "release_run": 46502057063,
+          "pairs": 27,
+          "measured_reads": 162,
+          "summary": [
+            {
+              "baseline_ns_per_read": 2947900,
+              "candidate_ns_per_read": 2885040,
+              "faster_pairs": 6,
+              "paired_change_percent": -0.4527010240980456,
+              "pairs": 9,
+              "parity": true,
+              "rows": 100
+            },
+            {
+              "baseline_ns_per_read": 25183766.666666668,
+              "candidate_ns_per_read": 23712966.666666668,
+              "faster_pairs": 6,
+              "paired_change_percent": -6.293854852537073,
+              "pairs": 9,
+              "parity": true,
+              "rows": 1000
+            },
+            {
+              "baseline_ns_per_read": 258317300,
+              "candidate_ns_per_read": 256346900,
+              "faster_pairs": 5,
+              "paired_change_percent": -0.9473723804364509,
+              "pairs": 9,
+              "parity": true,
+              "rows": 10000
+            }
+          ],
+          "samples": [
+            {
+              "baseline_ns": 16361800,
+              "candidate_ns": 14144800,
+              "change_percent": -13.549853928051924,
+              "parity": true,
+              "repeat": 5,
+              "round": 0,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14490800,
+              "candidate_ns": 14425200,
+              "change_percent": -0.4527010240980456,
+              "parity": true,
+              "repeat": 5,
+              "round": 1,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14822100,
+              "candidate_ns": 21155500,
+              "change_percent": 42.729437798962365,
+              "parity": true,
+              "repeat": 5,
+              "round": 2,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14739500,
+              "candidate_ns": 20141500,
+              "change_percent": 36.64981851487499,
+              "parity": true,
+              "repeat": 5,
+              "round": 3,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 18668300,
+              "candidate_ns": 16615900,
+              "change_percent": -10.994038021673102,
+              "parity": true,
+              "repeat": 5,
+              "round": 4,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14031500,
+              "candidate_ns": 13975700,
+              "change_percent": -0.39767665609521385,
+              "parity": true,
+              "repeat": 5,
+              "round": 5,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 13907100,
+              "candidate_ns": 13703400,
+              "change_percent": -1.4647194598442548,
+              "parity": true,
+              "repeat": 5,
+              "round": 6,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 14054500,
+              "candidate_ns": 14064500,
+              "change_percent": 0.07115158845920622,
+              "parity": true,
+              "repeat": 5,
+              "round": 7,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 17911900,
+              "candidate_ns": 15020800,
+              "change_percent": -16.140666260977344,
+              "parity": true,
+              "repeat": 5,
+              "round": 8,
+              "rows": 100
+            },
+            {
+              "baseline_ns": 79552200,
+              "candidate_ns": 74545300,
+              "change_percent": -6.293854852537073,
+              "parity": true,
+              "repeat": 3,
+              "round": 0,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70697000,
+              "candidate_ns": 75105400,
+              "change_percent": 6.2356252740569,
+              "parity": true,
+              "repeat": 3,
+              "round": 1,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 76245900,
+              "candidate_ns": 70563200,
+              "change_percent": -7.453122069514562,
+              "parity": true,
+              "repeat": 3,
+              "round": 2,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 81085100,
+              "candidate_ns": 71138900,
+              "change_percent": -12.26637199682803,
+              "parity": true,
+              "repeat": 3,
+              "round": 3,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 79081100,
+              "candidate_ns": 69903200,
+              "change_percent": -11.605680750520664,
+              "parity": true,
+              "repeat": 3,
+              "round": 4,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 73738600,
+              "candidate_ns": 113230800,
+              "change_percent": 53.55702440784067,
+              "parity": true,
+              "repeat": 3,
+              "round": 5,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70792900,
+              "candidate_ns": 74919400,
+              "change_percent": 5.8289743745488565,
+              "parity": true,
+              "repeat": 3,
+              "round": 6,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 70792700,
+              "candidate_ns": 70619500,
+              "change_percent": -0.2446579943977234,
+              "parity": true,
+              "repeat": 3,
+              "round": 7,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 75551300,
+              "candidate_ns": 70781900,
+              "change_percent": -6.312796735463189,
+              "parity": true,
+              "repeat": 3,
+              "round": 8,
+              "rows": 1000
+            },
+            {
+              "baseline_ns": 259472500,
+              "candidate_ns": 260406700,
+              "change_percent": 0.36003815433234276,
+              "parity": true,
+              "repeat": 1,
+              "round": 0,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 258317300,
+              "candidate_ns": 262994400,
+              "change_percent": 1.8106026967609212,
+              "parity": true,
+              "repeat": 1,
+              "round": 1,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 256948100,
+              "candidate_ns": 262298000,
+              "change_percent": 2.08209362124101,
+              "parity": true,
+              "repeat": 1,
+              "round": 2,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 260829700,
+              "candidate_ns": 251996200,
+              "change_percent": -3.3866925430654615,
+              "parity": true,
+              "repeat": 1,
+              "round": 3,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 257881700,
+              "candidate_ns": 255438600,
+              "change_percent": -0.9473723804364509,
+              "parity": true,
+              "repeat": 1,
+              "round": 4,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 259328900,
+              "candidate_ns": 253165400,
+              "change_percent": -2.3767115813162376,
+              "parity": true,
+              "repeat": 1,
+              "round": 5,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 256638200,
+              "candidate_ns": 253822100,
+              "change_percent": -1.0973035191175762,
+              "parity": true,
+              "repeat": 1,
+              "round": 6,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 267230700,
+              "candidate_ns": 256346900,
+              "change_percent": -4.072810496698176,
+              "parity": true,
+              "repeat": 1,
+              "round": 7,
+              "rows": 10000
+            },
+            {
+              "baseline_ns": 257568500,
+              "candidate_ns": 265774500,
+              "change_percent": 3.1859485923162234,
+              "parity": true,
+              "repeat": 1,
+              "round": 8,
+              "rows": 10000
+            }
+          ],
+          "decision": "NO_CHANGE: complete JSON parity for measured fixtures; paired median -0.45%, -6.29%, -0.95% for 100/1000/10000 rows. Only 6/9, 6/9, 5/9 faster pairs, substantial mixed variation including slower outliers. No consistent material full-read improvement across sizes; preserve original named field and aggregate conversions. Do not remove any workbook safety checks.",
+          "limitations": "Synthetic Windows hosted test, same Release binary, wall latency only; not real store Excel/factory reply end-to-end evidence, not universal parity or CPU/memory measurement. Test-only compiler warnings observed; no operating source change."
+        }
+      }
+    },
+    "excel_acceptance_196": {
+      "base": "41870c4eb23f6b2f0950b3f5be6f543ea7301778",
+      "test_commit": "c5a48575ae906a80dc7f57db5ebaa9e49a72ac99",
+      "workflow_commit": "de35eeb1ed40166f4cdbcf67e2d047bc77334c25",
+      "scope": "Factory export in synthetic standard APPDATA, not developer TEST or employee DB. Production LocalGateway/excel_service::create and factory_reply_inbox::scan authorization boundary, actual file/backup/readback, aggregate publisher and original Rust history/settlement.",
+      "prior_gap": "Existing exported_xlsx_to_factory_inbox_and_settlement_roundtrip manually calls prepare/save/finalize and scan_with_db; does not test service authorization, configured archive, mandatory manual backup, or guarded scanner together.",
+      "status": "ISOLATED_RELEASE_CI_PASS",
+      "limits": "Test-only separate Release process, explicit scan/publish calls; no actual EXE button, automatic polling timing, STORE origin export or real shared network/employee environment demonstrated. Existing CI evidence belongs to earlier SHA. Production changes: none.",
+      "verified_source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+      "run_id": 46508592454,
+      "job_id": 142165593694,
+      "exact_test": "factory_reply_inbox::tests::isolated_release_excel_service_roundtrip",
+      "test_result": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "filtered": 1217,
+        "seconds": 0.74
+      },
+      "emitted_markers": [
+        "ENV14-EXCEL: gateway export, original XLSX, backup and history persisted",
+        "ENV14-EXCEL: guarded inbox, aggregate, history, settlement and duplicate replay verified"
+      ],
+      "workflow_snapshot": {
+        "source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+        "total": 14,
+        "passed": 13,
+        "pending": [
+          46508592362
+        ],
+        "failed": [],
+        "runs": [
+          {
+            "id": 46508592444,
+            "name": "Windows egui compile gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592566,
+            "name": "194 factory workbook text reuse performance",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592086,
+            "name": "Client-name migration and searchable-tag safety",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592103,
+            "name": "Isolated freight SQLite verification",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592399,
+            "name": "egui conditional layout allocation gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592362,
+            "name": "194 paired Windows native boundary performance",
+            "status": "in_progress",
+            "conclusion": null
+          },
+          {
+            "id": 46508592302,
+            "name": "egui unused code gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592165,
+            "name": "Cell navigation contract",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592069,
+            "name": "Native reception and SQLite regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592209,
+            "name": "Native Rust output and dispatcher regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592177,
+            "name": "Native egui interaction, management and workflow regression",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592272,
+            "name": "Native client and factory XLSX boundary",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592124,
+            "name": "UI terminology gate",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "id": 46508592454,
+            "name": "Windows egui operating Release acceptance",
+            "status": "completed",
+            "conclusion": "success"
+          }
+        ]
+      }
+    },
+    "ui_acceptance_196": {
+      "status": "STRUCTURAL_REBUILD_STATIC_VERIFIED_CI_PENDING",
+      "base": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+      "staged_branch": "test/196-exe-ui-evidence",
+      "source_commit": "8c1618215ec03c2e903084bcbbb2ade8d523819e",
+      "scope": "Real non-test EXE, synthetic standard APPDATA and disposable LocalAppData, actual foreground desktop pixels at 1920x1080 and 1440x900; record client bounds, DPI, EXE and PNG SHA256; no accesskit feature in current eframe build. Never use egui geometry fixture as actual GUI evidence.",
+      "integration": "Manual capture_actual_ui workflow input; ordinary Release tests unchanged. Separate evidence invocation of the existing isolated test owns child lifetime and captures only. No production source or dependency changes; no UI PASS.",
+      "blockers": "No Windows desktop execution or workflow dispatch tool in current chat. Actual screenshot review, confirmed coordinates, pointer/keyboard actions, save/reopen checks and all seven visual criteria remain unverified. Desktop too small, occlusion or focus failure is a recorded blocker, not success.",
+      "performance_ci": {
+        "previous_source": "89ee4e82807d2c6de2565674b1788a93da8bab77",
+        "previous_run": 46508592362,
+        "conclusion": "cancelled",
+        "replacement_source": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+        "replacement_run": 46511346999,
+        "status": "completed_success",
+        "job_id": 142175258003,
+        "parity": "6/6 true",
+        "paired_wall_change_percent": {
+          "P01_acl": -2.08375675574783,
+          "P01_preview": -21.183103278467446,
+          "P02_path": -41.60173578121491,
+          "P03_reply_open": -62.40365264819895,
+          "P04_read": -7.681036839927711,
+          "P04_shipping": 0.39835717768528295
+        }
+      },
+      "branch_decision": "Stage separately while PR #76 current performance and Release workflows run, to avoid superseding/cancelling them again. Fast-forward only after verifying parent head, completed CI and branch diff.",
+      "parent_ci": {
+        "source": "b6a10936b8ac89ddac3fcbc58d42e729e3326947",
+        "total": 14,
+        "passed": 14,
+        "release_run": 46511347307,
+        "performance_run": 46511346999
+      },
+      "rebuild": {
+        "status": "STRUCTURAL_REBUILD_STATIC_VERIFIED_CI_PENDING",
+        "base": "45314976a2bc7c2bdb176629b171432342d7bc05",
+        "test_commit": "ebbfcab9067fd97c586bebd4e31365ecf2a4412a",
+        "workflow_commit": "8c883fdec00fb8f358d1dc56a49ef83630493b4e",
+        "defect": "Single management acceptance test had an environment-dependent early return for real UI capture; its test name could report success without reaching the management assertions. CI markers prevented a false full-workflow pass, but test contracts were coupled.",
+        "replacement": "Shared ReleaseFixture owns isolated setup and actual child lifetime; independent exact management and actual UI capture tests. Capture environment variable only read by dedicated capture test. No new dependency, production branch, or duplicated fixture setup. Management assertions from first ENV14 marker onward and production prefix byte-identical. Existing strict screenshot size/hash/foreground gates preserved.",
+        "environment": "Previous run 46524412991 observed 1024x768 and blocked both sizes, SHA256 issue resolved. Hosted-only supported-mode negotiation at 4531497 is still unverified; if no mode can be provided, use a genuinely suitable interactive Windows runner rather than weakening the gate.",
+        "validation": "Static diff and workflow exact names verified. Rebuild and runtime CI pending; real screen capture, user input, package and store still unverified.",
+        "prior_run": "46527388722 in progress at rebuild decision; integration supersedes old test contract once, not repeated partial edits."
+      }
+    },
+    "ui_acceptance_200": {
+      "status": "HOSTED_NATIVE_PRODUCT_SAVE_PASS_UI_OPEN",
+      "verified_pr_head": "9aa9dd671bb810c5c761c4ee220ae5c584f8b6e8",
+      "verified_merge_sha": "586bab688ce89edd9e10365309d5f69b5e2bfe0f",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46543607029,
+      "job_id": 142288420373,
+      "artifact_id": 15438053127,
+      "artifact_digest": "sha256:df20529525ada08180aa4351c724dfb5bd54331db57af294ec4ebf150dbd63fc",
+      "defect": "514586d regex repair removed native registration and freight modal script body; 1333d62 CI failed on independent product count 0 vs 1. 9aa9dd6 restored the existing reviewed input sequence and eight required control captures; no operating code changed.",
+      "confirmed": [
+        "Exact hosted Release build and isolated standard DB launch",
+        "Independent Release management test 1 passed / 0 failed (6.16s), all seven markers",
+        "Independent Release Excel roundtrip 1 passed / 0 failed (0.74s), both markers",
+        "Actual non-test EXE native product input and submit; exactly one unique product and wholesale 1000, semi 1500, retail 2000 independently verified after EXE close; native capture test 1 passed / 0 failed (48.80s)",
+        "Two physical viewports 1920x1080 and 1440x900 at 96 DPI; two initial, four navigation, eight control captures including freight-add; workflow verified manifest and hashes"
+      ],
+      "remaining": [
+        "Review actual PNGs and seven visual criteria; other DPI not verified",
+        "Actual freight form entry, group save and independent DB reopen; product UI reopen",
+        "Actual distribution ZIP and store PC acceptance"
+      ],
+      "limits": "CI-only Mesa, hosted synthetic isolated DB. Captures not visually reviewed in 200; no store data, package or operating source changes. Overall OPEN."
+    },
+    "freight_native_acceptance_200": {
+      "status": "HOSTED_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS_UI_OPEN",
+      "verified_pr_head": "0e120ee08487400e2eb6c9aaef01f3955b3d5017",
+      "verified_merge_sha": "592d01ead975ee210e3c71d6c6ca11bf209dc6ed",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46550833860,
+      "job_id": 142313448578,
+      "artifact_id": 15440504955,
+      "artifact_digest": "sha256:e726ccefa9b72209bb54d48f4559ede7766eed5bc09c286e4451c2715d47ecb1",
+      "confirmed": [
+        "Exact hosted Windows Release build, startup and management test passed (8.77s)",
+        "Release gateway Excel roundtrip passed (1.68s)",
+        "Actual EXE native product and freight save test passed (57.04s); independent SQLite readback after EXE close confirmed one new group, existing groups unchanged, nonempty group/version IDs, unconfirmed max bundle and empty history; product count and three prices also verified",
+        "Two initial captures, four navigation and eleven control captures; workflow verified capture hashes and synthetic tokens"
+      ],
+      "remaining": [
+        "Visual review of new capture PNGs and seven visual criteria",
+        "Actual EXE restart and product/group visible readback",
+        "Other DPI, distribution package and store PC acceptance"
+      ],
+      "limits": "Hosted Windows CI-only Mesa and synthetic isolated standard DB; no new operating source changes; not actual store or package PASS."
+    },
+    "native_reopen_acceptance_200": {
+      "status": "HOSTED_NATIVE_SAVE_AND_REOPEN_VISIBLE_PASS_VISUAL_OPEN",
+      "verified_pr_head": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
+      "verified_merge_sha": "911709235b164900d9e3c80a63808b9f78c02bae",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46560500168,
+      "job_id": 142346474959,
+      "artifact_id": 15446651182,
+      "artifact_digest": "sha256:c1b1b361253da570f60e3d696c841bf37fbf77ba2fa730ba152d48839ef293da",
+      "confirmed": [
+        "Exact Release startup management test 1 passed / 0 failed (6.21s); Excel roundtrip 1 passed / 0 failed (0.79s)",
+        "Actual EXE native product and freight registration plus restart search and independent SQLite readback 1 passed / 0 failed (78.68s)",
+        "Different process IDs 4032 and 6456, same executable hash, same isolated DB and synthetic tokens; products and shipping unchanged after restart",
+        "Product negative/positive row ink 0/1065; freight 0/997; actual PNGs extracted and all four hashes and ZIP digest independently checked",
+        "Four screenshots visually inspected: negative searches show no data row; product-positive shows exact ENV14UI1015e8a5844c4d96b6b93f466c31e8b2 and prices 1000/1500/2000; freight-positive shows exact ENV14GRaf57ce009e99470da8586c2bb3127675 and unconfirmed bundle limit / no members"
+      ],
+      "remaining": [
+        "Seven visual criteria across all relevant captures; other DPI",
+        "Actual distribution ZIP and store PC acceptance"
+      ],
+      "limits": "Hosted Windows CI-only Mesa, synthetic isolated standard DB, restart at 1440x900 96 DPI. Readback screenshot review only; not comprehensive visual, distribution or store PASS."
+    },
+    "visual_dpi_audit_200": {
+      "status": "USER_CONFIRMED_COMMON_SYMMETRIC_GUTTER_PATCH_PENDING_CI",
+      "prior_verified_head": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
+      "prior_14_ci_run": 46564582455,
+      "reviewed_artifact": 15446651182,
+      "reviewed_merge_sha": "911709235b164900d9e3c80a63808b9f78c02bae",
+      "reviewedPngCount": 22,
+      "manifestHashesChecked": 21,
+      "checks": {
+        "noClipping": "Observed initial reception, product/freight lists and registration dialogs; no unintended clipping in captured view; table horizontal scroll exists at small width, reachability untested.",
+        "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
+        "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
+        "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
+        "alignment": "Prior shell had left 0pt/right 6pt while manual width accounted for left/right 6pt. User explicitly confirmed common 6pt/6pt. Correct the shell, not manual classification.",
+        "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
+        "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
+      },
+      "defects": [
+        {
+          "id": "DPI-ALIGN-200-01",
+          "description": "Reception/management shared shell used left 0pt vs approved 6pt; manual classification already used the correct two-sided width.",
+          "status": "PATCHED_PENDING_RUNTIME",
+          "resolution": "Use one shared 6pt margin owner in shell frame, modal work area and manual width. Existing management shell callers inherit correction. Preserve internal layout, ratios, business engine and DPI policy."
+        }
+      ],
+      "dpi": {
+        "logicalMinInnerSize": [
+          1260,
+          720
+        ],
+        "workspaceMinContentWidth": 1260,
+        "existingHorizontalOverflow": true,
+        "paintTests": "Existing paint grid tests retained; mandatory new symmetric shell/modal width checks at five logical scales and three widths, not physical DPI.",
+        "limits": [
+          "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
+          "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
+        ]
+      },
+      "visual_audit_file": "docs/ui-visual-verification/audits/production-exe-visual-200.json",
+      "user_correction": "Both reception and manual classification must use shared 6pt left and 6pt right. Correct shell frame; preserve manual width behavior and synchronize modal and dock coordinates."
+    },
+    "symmetric_margin_verification_200": {
+      "status": "SYMMETRIC_MARGIN_HOSTED_PASS_SCROLL_TEST_PENDING",
+      "verified_pr_head": "0768956735eee413e54e1e3383fe6bb22331edb3",
+      "verified_merge_sha": "5f7ce13c6f271f6143fd87fa30774b8f74212ae7",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46674603107,
+      "job_id": 142738916482,
+      "artifact_id": 15503826444,
+      "artifact_digest": "sha256:fade0cdb7952ac47aa354ba3b5f8299e5748a546c93b36e03f0a94786e89e8c8",
+      "verified_png_hashes": 21,
+      "reviewed_png_count": 22,
+      "confirmed": [
+        "Native product/freight registration and restart, independent DB readback passed; actual process IDs 3492 and 8880",
+        "Reception left and right 6 physical pixels each at 1920x1080 and 1440x900 (96 DPI), verified from scanline y=110; shared management left margin 6px, no visible overflow from captured modal footer",
+        "Both symmetric modal geometry tests, pixel paint tests and fractional logical anchors test emitted ok in compile job 142738902029"
+      ],
+      "remaining": [
+        "Native product/freight last-row scroll endpoints: test added in next commit, visual review pending",
+        "Actual manual classification modal capture, full hover/cancel/failure/IME and multi-recipient checks",
+        "Physical DPI other than 96, package, store"
+      ],
+      "limits": "Hosted isolated Windows with CI-only Mesa; logical scale tests not physical DPI; no global VISUAL PASS."
+    },
+    "table_scroll_acceptance_200": {
+      "status": "HOSTED_NATIVE_TABLE_VERTICAL_SCROLL_ENDPOINTS_VISIBLE_PASS",
+      "verified_pr_head": "41f17ef3daf1425fb7d27387c434e1278c77f3dc",
+      "verified_merge_sha": "14c3ce2bedcd3e38feccde06f72225437393c787",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46680470058,
+      "job_id": 142760083968,
+      "artifact_id": 15508100663,
+      "artifact_digest": "sha256:d5a6fab6fc2620dadec92f03a5009a859518ab8ff7b4ca3e4a733ffecafb9aee",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      },
+      "confirmed": [
+        "Actual isolated Windows Release startup test 1 passed/0 failed (6.27s); Excel roundtrip 1 passed/0 failed (0.77s); native save/restart and scroll capture test 1 passed/0 failed (88.31s).",
+        "Artifact ZIP SHA256 and four scroll PNG SHA256 hashes independently verified against manifest. All four PNGs visually inspected.",
+        "Product list and freight group assignment each showed 358 registered products; native scrollbar handle reached bottom and returned to top, pinned headers and visible lower row remained inside table boundaries.",
+        "Product final visible row BD Gooseneck-4 / 자바라 길이 약 60cm / 크롬, retail 19,500원; freight final visible row Gooseneck-4 / 자바라 길이 약 60cm, checkbox and basic freight settings button fully vertically visible; first visible row after return 보면대용 바퀴 / 4개 1세트 in both.",
+        "Existing native product and freight save/independent SQLite readback/restart search regression passed; products and shipping unchanged after read-only reopen."
+      ],
+      "remaining": [
+        "Other tables and independent source/detail scrolls, horizontal end reachability, 1920x1080 native scroll operation",
+        "Manual classification actual screen, remaining hover/focus and cancel/failure/IME/multi-recipient interaction",
+        "Physical DPI above 96, distribution ZIP and store acceptance"
+      ],
+      "limits": "Last row visible at observed scrollbar endpoint; no independent ordered catalog last-ID assertion. Long cell text horizontally clipped within existing column, not a vertical last-row defect. No general visual PASS or store PASS. No operating source change or duplicate manual build required."
+    },
+    "scope_closure_200": {
+      "status": "ORIGINAL_GOAL_FOCUSED_PACKAGE_CANDIDATE_PENDING",
+      "verified_prior_head": "bb5da9fc8bf5cba9b3a6c2049e8afedb8e1f0d53",
+      "prior_ci": {
+        "passed": 14,
+        "failed": 0,
+        "release_run": 46684903619
+      },
+      "decision": "Original goal is developer/store Release operational parity. Keep targeted native button/save/reopen and current visual audit evidence. Defer unrelated all-screen scrolling, hover, IME and general high-DPI redesign to separate visual improvement backlog, not waive visual approval rules.",
+      "deferred": [
+        "General all-screen visual coverage and physical higher DPI",
+        "Unrelated UI design refinements"
+      ],
+      "package": "Existing main-only package workflow now also runs on same-repository ENV14 PR, using existing full/update packaging and offline OCR verification; candidate direct EXE and CMD launch test isolated from real business DB. Maintenance image migration omitted on this candidate only; main maintenance verification retained. No publish or merge.",
+      "remaining": [
+        "Run and verify actual package candidate, SHA and artifact",
+        "Actual store PC using approved safe data-copy/backup verification"
+      ]
+    }
+  },
+  "acceptance": {
+    "status": "OPEN",
+    "original_goal": "Resolve differences in executable behavior between developer and store Windows PCs; identical approved business policy and user operations when prerequisites are met.",
+    "provenance": "Original conversation 172 reported nonworking white buttons (product add, shipping-group add). Later D/E/ENV labels are not interchangeable; original full ledger is not conclusively recovered. Related historical records: production-deployment-audit-176.json; production-external-dependencies-179.json.",
+    "checks": [
+      {
+        "id": "LAUNCH",
+        "scope": "Absolute standard APPDATA v2 DB, existing-only validation, explicit alternate read-only, debug/TEST/HTTP/index isolation, direct EXE",
+        "status": "HOSTED_RELEASE_CI_PASS",
+        "evidence": "f360e2c; run 46495447269 exact EXE launch against isolated standard DB; all 13 CI pass. Distribution and store launch separate. Reverified at 89ee4e82807d2c6de2565674b1788a93da8bab77 run 46508592454 job 142165593694: exact EXE startup marker and test pass."
+      },
+      {
+        "id": "WRITES",
+        "scope": "Standard DB shipping/product/client/settings persistence despite obsolete flags; schema-valid alternate DB rejected by all five write domains with no DB changes.",
+        "status": "ISOLATED_RELEASE_CI_PASS",
+        "evidence": "f360e2c; run 46495447269 all seven ENV14 markers, 1 passed 0 failed, 7.04s; separate Release fixture persisted group/product/client/settings, denied all five alternate writes with both DBs unchanged. Not actual EXE GUI interaction or Excel end-to-end. Reverified at 89ee4e82807d2c6de2565674b1788a93da8bab77 run 46508592454 job 142165593694: all seven ENV14 markers, exact management test 1 passed / 0 failed / 1217 filtered, 6.45s."
+      },
+      {
+        "id": "EXCEL",
+        "scope": "Real pending shipment export, output file contents, history and factory-reply requery in configured isolated directory",
+        "status": "ISOLATED_RELEASE_CI_PASS",
+        "evidence": "Source 89ee4e82807d2c6de2565674b1788a93da8bab77, run 46508592454 job 142165593694. Exact isolated_release_excel_service_roundtrip executed; both actual emitted ENV14-EXCEL markers verified; 1 passed, 0 failed, 0 ignored, 1217 filtered, 0.74s. Actual production LocalGateway export, configured archive XLSX, manual backup readback, persisted export history, guarded factory inbox scan, shipment tracking/actual freight, aggregate files, order history/settlement and duplicate replay. Separate Release test process, explicit scan/publish; not actual EXE GUI, automatic polling, STORE origin or real store PC."
+      },
+      {
+        "id": "UI",
+        "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
+        "status": "HOSTED_ORIGINAL_ACTIONS_PASS_GENERAL_VISUAL_OPEN",
+        "evidence": "Original native product/group button registration, save, reopen verified in hosted Windows; symmetric margin and table vertical scrolling verified. General visual seven-criterion and higher physical DPI remain independently unapproved; not claim complete all-screen UI."
+      },
+      {
+        "id": "PACKAGE",
+        "scope": "Extract actual distribution ZIP; check manifest commit/hash, full/update OCR prerequisites and preservation, no CI graphics DLLs; start via EXE and optional CMD",
+        "status": "CANDIDATE_CI_PENDING",
+        "evidence": "Same-repository PR-scoped ordinary full/update packaging with existing OCR checks and extracted package EXE/CMD isolated launch test; actual CI and artifact not yet verified."
+      },
+      {
+        "id": "STORE",
+        "scope": "Store PC with existing operating v2 DB, real installed graphics/fonts, permissions and actual OCR/Excel/factory reply/image/KakaoTalk paths; use a safe approved data-copy procedure for mutating checks",
+        "status": "NOT_VERIFIED"
+      }
+    ],
+    "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check. Original incident closure is tracked separately from general visual approval: require current-source hosted original actions, actual package and store acceptance; do not waive independent visual gate or approve release with unresolved applicable defects.",
+    "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
+    "integration_risk": "C01-C08 integrated source and P01-P04 optimization verified at f360e2c; P05/P06 no-change decision at 2fd70e21 (14/14 workflows). 192 branch may advance independently; overall acceptance OPEN; no main merge."
+  }
 }

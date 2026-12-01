@@ -48,6 +48,7 @@ mod gateway;
 mod http_gateway;
 mod preview_store;
 mod source_autosave;
+mod private_storage;
 mod clipboard_intake;
 mod folder_image_inbox;
 mod ocr_learning;
@@ -966,24 +967,31 @@ struct PendingWorkingSync {
     receiver: Receiver<Result<serde_json::Value,String>>,
 }
 
+/// Manual classification and reception modals use the same horizontal
+/// canvas budget as the rendered workspace shell.
+fn workspace_content_width(viewport_width:f32)->f32{
+    let margin=theme::workspace_shell_margin();
+    (viewport_width-f32::from(margin.left)-f32::from(margin.right))
+        .max(layout::LayoutState::minimum_width())
+}
+
 fn kakao_safe_modal_work_area(
     viewport:Rect,layout:&layout::LayoutState
 )->Rect{
-    // Match workspace_shell_frame exactly: the reception/management canvas
-    // has NO left inset and a single PANEL_GAP inset on the right.
-    let content_left=viewport.left();
-    let content_right=(viewport.right()-theme::PANEL_GAP)
+    let margin=theme::workspace_shell_margin();
+    let content_left=(viewport.left()+f32::from(margin.left))
+        .min(viewport.right()-1.0);
+    let content_right=(viewport.right()-f32::from(margin.right))
         .max(content_left+1.0);
-    let content_width=(content_right-content_left)
-        .max(layout::LayoutState::minimum_width());
+    let content_width=workspace_content_width(viewport.width());
     let kakao_edge=content_left+layout.widths(content_width)[0]
         +layout::SPLITTER;
     let gutter=theme::MODAL_VIEWPORT_GUTTER;
     let left=(kakao_edge+gutter).min(content_right-1.0);
     let right=(content_right-gutter).max(left+1.0).min(content_right);
-    let top=(viewport.top()+theme::HEADER_HEIGHT+theme::PANEL_GAP+gutter)
+    let top=(viewport.top()+theme::HEADER_HEIGHT+f32::from(margin.top)+gutter)
         .min(viewport.bottom()-1.0);
-    let bottom=(viewport.bottom()-theme::PANEL_GAP-gutter)
+    let bottom=(viewport.bottom()-f32::from(margin.bottom)-gutter)
         .max(top+1.0).min(viewport.bottom());
     Rect::from_min_max(egui::pos2(left,top),egui::pos2(right,bottom))
 }
@@ -1161,6 +1169,7 @@ struct BandoEgui {
     analysis_due_at: Option<Instant>,
     analysis_running_key: Option<(String,String,String)>,
     analysis_receiver: Option<Receiver<(u64, Result<reception_service::ReceptionAnalysis, String>)>>,
+    startup_backup_receiver: Option<business_state::StartupBackupResult>,
 }
 
 impl Default for BandoEgui {
@@ -1292,6 +1301,7 @@ impl BandoEgui {
             analysis_due_at: None,
             analysis_running_key: None,
             analysis_receiver: None,
+            startup_backup_receiver: None,
         }
     }
 }
@@ -3386,8 +3396,7 @@ impl BandoEgui {
 
     /// The only coordinate owner for every reception modal. KakaoTalk is an
     /// externally owned Windows surface: keep modal bodies outside its area.
-    /// Use the exact asymmetric inner rect of workspace_shell_frame rather
-    /// than approximating it with equal left/right PANEL_GAP values.
+    /// Use the same approved symmetric outer gutter as workspace_shell_frame.
     fn modal_work_area(&self,ctx:&egui::Context)->Rect {
         kakao_safe_modal_work_area(ctx.content_rect(),&self.layout)
     }
@@ -3406,8 +3415,7 @@ impl BandoEgui {
         // any user-resized pane ratio. The manual worksheet must not invent a
         // second source width or percentage-based layout policy.
         let viewport=ctx.content_rect();
-        let content_width=(viewport.width()-2.0*theme::PANEL_GAP)
-            .max(layout::LayoutState::minimum_width());
+        let content_width=workspace_content_width(viewport.width());
         let reception_source_width=self.layout.widths(content_width)[1];
         // The manual worksheet and reception intake share one order-scoped
         // source hover state. Borrow disjoint fields so the overlay can update
@@ -10729,6 +10737,10 @@ impl eframe::App for BandoEgui {
             self.workflow_ui.stop_preview();
         }
         overlay::finish_frame(ctx);
+        if matches!(business_state::take_startup_backup_result(&mut self.startup_backup_receiver),Some(Err(()))){
+            floating_notice::publish(ctx,"settings.backup",floating_notice::Tone::Error,
+                "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
+        }
         floating_notice::show(ctx);
         // Developer console only; never expose performance diagnostics as
         // product notifications or include any order/customer data.
@@ -10999,7 +11011,8 @@ fn main() -> eframe::Result<()> {
     // Debug builds do not auto-discover it. No DB is created here.
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
-            if !cfg!(debug_assertions) || business_state::test_launch() {
+            // A valid read-only connection must not run startup migrations.
+            if business_state::authorized_business_write_path().is_ok() {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
                     startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
                 }
@@ -11098,6 +11111,7 @@ fn main() -> eframe::Result<()> {
                     cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
                 }
             }
+            app.startup_backup_receiver=business_state::start_automatic_backup(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );
@@ -12486,15 +12500,38 @@ mod modal_work_area_geometry_tests{
     use super::*;
 
     #[test]
-    fn kakao_safe_modal_area_matches_workspace_shell_asymmetric_insets(){
+    fn symmetric_shell_width_is_shared_at_fractional_dpi(){
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right,margin.top,margin.bottom),(6,6,6,6));
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            for physical in [1440.0_f32,1920.0,2560.0]{
+                let width=physical/scale;
+                let expected=(width-12.0).max(layout::LayoutState::minimum_width());
+                assert_eq!(workspace_content_width(width),expected);
+                for layout in [layout::LayoutState::default(),layout::LayoutState{ratios:[400.0,330.0,510.0,390.0],source_ratio:0.6}]{
+                    let viewport=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(width,900.0));
+                    let modal=kakao_safe_modal_work_area(viewport,&layout);
+                    let dock_right=6.0+layout.widths(expected)[0]+layout::SPLITTER;
+                    assert!(modal.left()>=dock_right);
+                    assert!(modal.right()<=width-6.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kakao_safe_modal_area_matches_workspace_shell_symmetric_insets(){
         let viewport=Rect::from_min_size(
             egui::pos2(0.0,0.0),Vec2::new(1920.0,1080.0)
         );
         let layout=layout::LayoutState::default();
         let work=kakao_safe_modal_work_area(viewport,&layout);
-        let content_left=viewport.left();
-        let content_right=viewport.right()-theme::PANEL_GAP;
-        let content_width=content_right-content_left;
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right),(6,6));
+        let content_left=viewport.left()+6.0;
+        let content_right=viewport.right()-6.0;
+        let content_width=workspace_content_width(viewport.width());
+        assert_eq!(content_width,content_right-content_left);
         let kakao_edge=content_left+layout.widths(content_width)[0]
             +layout::SPLITTER;
         let gutter=theme::MODAL_VIEWPORT_GUTTER;

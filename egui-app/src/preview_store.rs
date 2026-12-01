@@ -274,31 +274,60 @@ impl PreviewStore {
     }
 
     pub fn initialize() -> Result<Self, String> {
-        let directory=Self::directory()?;
-        fs::create_dir_all(&directory)
+        Self::initialize_in(Self::directory()?)
+    }
+
+    fn initialize_in(directory:PathBuf) -> Result<Self,String>{
+        Self::initialize_open(directory).map(|(store,_)|store)
+    }
+
+    // Preserve every fresh path, permission, schema and migration check;
+    // only keep this operation's initialized SQLite handle until it finishes.
+    fn initialize_open(directory:PathBuf) -> Result<(Self,Connection),String>{
+        // Preserve the existing user-data location, including a new HOME/.config.
+        // Restrict only the dedicated preview directory, never its parent.
+        fs::create_dir_all(directory.parent().ok_or("egui 전용 DB 상위 폴더 누락")?)
             .map_err(|e| format!("egui 전용 DB 폴더를 만들지 못했습니다: {e}"))?;
-        let path = directory.join("egui-preview.sqlite3");
-        let store = Self { path };
-        let existed = store.path.exists();
-        let conn = store.open_connection()?;
-        if existed {
-            let signature: Option<String> = conn.query_row(
+        let directory=crate::private_storage::private_directory(&directory)?;
+        let store=Self{path:directory.join("egui-preview.sqlite3")};
+        let existed=match fs::symlink_metadata(&store.path){
+            Ok(_)=>true,
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+            Err(_)=>return Err("기존 egui DB 경로를 확인하지 못했습니다.".into()),
+        };
+        if existed{
+            // Reject links/invalid sidecars, then identify the existing preview
+            // without opening it for writes or changing its permissions.
+            crate::private_storage::validate_sqlite_files(&store.path)?;
+            let read=Connection::open_with_flags(&store.path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|_|"기존 egui DB를 읽기 전용으로 확인하지 못했습니다.")?;
+            read.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+            let signature:Option<String>=read.query_row(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='preview_meta'",
-                [],
-                |r| r.get(0),
-            ).optional().map_err(|e| e.to_string())?;
-            if signature.is_none() {
+                [],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if signature.is_none(){
                 return Err("기존 egui DB 파일의 구조가 다릅니다. 자동 덮어쓰기를 중단했습니다.".into());
             }
-            let stored: Option<String> = conn.query_row(
+            let stored:Option<String>=read.query_row(
                 "SELECT value FROM preview_meta WHERE key='signature'",
-                [],
-                |r| r.get(0),
-            ).optional().map_err(|e| e.to_string())?;
-            if stored.as_deref() != Some(SIGNATURE) {
+                [],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+            if stored.as_deref()!=Some(SIGNATURE){
                 return Err("egui 전용 DB 식별자가 다릅니다. 자동 마이그레이션하지 않습니다.".into());
             }
-        } else {
+            drop(read);
+            crate::private_storage::protect_sqlite_files(&store.path)?;
+        }else{
+            // An orphan sidecar must not be attached to a newly created DB.
+            for suffix in ["-wal","-shm","-journal"]{
+                let mut name=store.path.as_os_str().to_os_string();name.push(suffix);
+                match fs::symlink_metadata(PathBuf::from(name)){
+                    Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                    _=>return Err("기존 egui DB 보조 파일이 남아 있습니다. 자동 초기화하지 않습니다.".into()),
+                }
+            }
+        }
+        let conn=store.open_connection()?;
+        if !existed {
             let initialization = (|| {
                 conn.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -473,6 +502,7 @@ impl PreviewStore {
         let columns = stmt.query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
         if !columns.iter().any(|name| name == "order_type") {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN order_type TEXT
@@ -490,7 +520,20 @@ impl PreviewStore {
                 "ALTER TABLE working_source ADD COLUMN drafts_json TEXT NOT NULL DEFAULT '[]'"
             ).map_err(|e| format!("egui 접수 목록 마이그레이션 실패: {e}"))?;
         }
-        Ok(store)
+        // Fresh files and any new sidecars are protected before returning
+        // the initialized store to reception/OCR callers.
+        crate::private_storage::protect_sqlite_files(&store.path)?;
+        Ok((store,conn))
+    }
+
+    pub(crate) fn load_initialized_source()->Result<WorkingSource,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::load_source_using(||Ok(conn))
+    }
+
+    pub(crate) fn save_initialized_source(source:&WorkingSource)->Result<u64,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::save_source_using(source,||Ok(conn))
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
@@ -519,8 +562,13 @@ impl PreviewStore {
         Ok(catalog)
     }
 
+    #[cfg(test)]
     pub fn load_source(&self) -> Result<WorkingSource, String> {
-        let conn = self.open_connection()?;
+        Self::load_source_using(||self.open_connection())
+    }
+
+    fn load_source_using(open:impl FnOnce()->Result<Connection,String>)->Result<WorkingSource,String>{
+        let conn = open()?;
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -610,7 +658,12 @@ impl PreviewStore {
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
+    #[cfg(test)]
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        Self::save_source_using(source,||self.open_connection())
+    }
+
+    fn save_source_using(source:&WorkingSource,open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
         validate_source(source)?;
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
@@ -637,7 +690,7 @@ impl PreviewStore {
             "folderImageKey": item.folder_image_key,
         })).collect());
         let encoded = payload.to_string();
-        let mut conn = self.open_connection()?;
+        let mut conn = open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let affected = tx.execute(
             "UPDATE working_source SET raw=?1,order_type=?2,revision=?3,
@@ -895,12 +948,18 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Strin
 
 // Legacy events have unknown context. Never synthesize historical evidence.
 fn ensure_reception_audit_context(conn:&Connection)->Result<(),String>{
-    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
-    let result=(||->Result<(),String>{
+    let has_context=||->Result<bool,String>{
         let exists:i64=conn.query_row(
             "SELECT count(*) FROM pragma_table_info('reception_edit_audit') WHERE name='context_json'",
             [],|row|row.get(0)).map_err(|e|e.to_string())?;
-        if exists==0{
+        Ok(exists!=0)
+    };
+    // The ordinary initialized path is read-only. A missing column still
+    // obtains the original writer reservation and rechecks under that lock.
+    if has_context()?{return Ok(())}
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{
+        if !has_context()?{
             conn.execute_batch("ALTER TABLE reception_edit_audit ADD COLUMN context_json TEXT
                 CHECK(context_json IS NULL OR json_valid(context_json));")
                 .map_err(|e|e.to_string())?;
@@ -1464,8 +1523,75 @@ mod cached_reception_roundtrip_tests {
 
 #[cfg(test)]
 mod preview_data_root_tests{
-    use super::preview_data_root;
+    use super::{preview_data_root,PreviewStore};
     use std::{ffi::OsString,path::PathBuf};
+    #[test]
+    fn private_preview_initialization_preserves_existing_non_preview_db(){
+        let root=std::env::temp_dir().join(format!("bando-private-preview-{}",uuid::Uuid::new_v4()));
+        let dir=root.join("preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db=dir.join("egui-preview.sqlite3");
+        let conn=rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('preserve');").unwrap();
+        drop(conn);
+        let before=std::fs::read(&db).unwrap();
+        assert!(PreviewStore::initialize_in(dir.clone()).is_err());
+        assert_eq!(std::fs::read(&db).unwrap(),before);
+        std::fs::remove_file(&db).unwrap();
+        let store=PreviewStore::initialize_in(dir.clone()).unwrap();
+        let signature:String=store.open_connection().unwrap().query_row(
+            "SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0)).unwrap();
+        assert_eq!(signature,super::SIGNATURE);
+        let reopened=PreviewStore::initialize_in(dir).unwrap();
+        assert_eq!(store.path(),reopened.path());
+        #[cfg(unix)]{
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(store.path()).unwrap().permissions().mode()&0o777,0o600);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn initialized_handle_preserves_legacy_source_and_rejects_stale_revision(){
+        let root=std::env::temp_dir().join(format!("bando-preview-same-handle-{}",uuid::Uuid::new_v4()));
+        let dir=root.join("preview");
+        let (store,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        conn.execute("UPDATE working_source SET raw='legacy source', revision=4 WHERE id=1",[]).unwrap();
+        drop(conn);
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        let source=PreviewStore::load_source_using(||Ok(conn)).unwrap();
+        assert_eq!(source.raw,"legacy source");
+        assert_eq!(source.revision,4);
+        assert_eq!(source.active_id.as_deref(),Some("legacy-working-source"));
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        assert_eq!(PreviewStore::save_source_using(&source,||Ok(conn)).unwrap(),5);
+        let (_,conn)=PreviewStore::initialize_open(dir.clone()).unwrap();
+        assert!(PreviewStore::save_source_using(&source,||Ok(conn)).is_err());
+        let (_,conn)=PreviewStore::initialize_open(dir).unwrap();
+        let current=PreviewStore::load_source_using(||Ok(conn)).unwrap();
+        assert_eq!(current.revision,5);
+        assert_eq!(current.raw,source.raw);
+        assert_eq!(current.active_id,source.active_id);
+        assert_eq!(current.drafts[0].raw,source.drafts[0].raw);
+        assert_eq!(store.load_source().unwrap().revision,5);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn initialized_audit_context_does_not_take_another_writer_reservation(){
+        let root=std::env::temp_dir().join(format!("bando-preview-audit-lock-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("fixture.sqlite");
+        let writer=rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE reception_edit_audit(id TEXT PRIMARY KEY);").unwrap();
+        super::ensure_reception_audit_context(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let reader=rusqlite::Connection::open(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        super::ensure_reception_audit_context(&reader).unwrap();
+        assert!(reader.execute_batch("BEGIN IMMEDIATE;").is_err());
+        writer.execute_batch("ROLLBACK;").unwrap();
+        drop(reader);drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn invalid_root_cannot_redirect_existing_reception_data_to_current_directory(){
         let absolute=std::env::temp_dir();

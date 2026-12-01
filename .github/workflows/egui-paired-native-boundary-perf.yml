@@ -1,0 +1,50 @@
+name: 194 paired Windows native boundary performance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/egui-paired-native-boundary-perf.yml'
+      - 'scripts/paired-native-boundary-perf.*'
+      - 'egui-app/src/private_storage.rs'
+      - 'egui-app/src/business_state.rs'
+      - 'egui-app/src/preview_store.rs'
+      - 'egui-app/src/factory_reply_inbox.rs'
+      - 'egui-app/src/gateway.rs'
+permissions:
+  contents: read
+concurrency:
+  group: paired-native-boundary-perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'test/191-env14-release-acceptance'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '04c9a8e61b1fc2ef64fcd63cb628a9b14a868dcd'
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: candidate/egui-app -> target
+          key: paired-native-boundary-release-194
+      - name: Compare isolated baseline and candidate in the same runner
+        shell: pwsh
+        env:
+          BANDO_PAIRED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./candidate/scripts/paired-native-boundary-perf.ps1
+      - name: Upload raw samples and median comparison
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: paired-native-boundary-perf
+          path: paired-native-boundary-perf.json
+          if-no-files-found: error
+          retention-days: 7

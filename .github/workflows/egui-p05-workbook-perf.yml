@@ -1,0 +1,28 @@
+name: 194 factory workbook text reuse performance
+on:
+  pull_request:
+    paths:
+      - 'egui-app/src/native_workbooks.rs'
+      - 'scripts/p05-workbook-perf.*'
+      - '.github/workflows/egui-p05-workbook-perf.yml'
+permissions:
+  contents: read
+jobs:
+  paired-workbook:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/191-env14-release-acceptance'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: egui-app -> target
+      - name: Compare complete XLSX return values and latency in one Release test binary
+        shell: pwsh
+        env:
+          BANDO_P05_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: ./scripts/p05-workbook-perf.ps1

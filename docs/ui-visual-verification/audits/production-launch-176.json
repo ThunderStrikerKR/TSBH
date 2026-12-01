@@ -7,6 +7,6 @@
     "egui-app/src/notification_center.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "운영 DB 미연결 안내 및 권한 제한 세션 안내 추가. Windows Release 실제 화면과 클릭 검증 미실시.",
+  "reason": "운영 DB 미연결 안내 및 권한 제한 세션 안내 추가. Windows Release 실제 화면과 클릭 검증 미실시. 자동 백업 실패 결과를 페이지 초기화 이후 프레임에서 일회 수신하도록 연결. 시작 즉시 실패 및 작업자 종료 시 실제 Windows 알림 표시 미검증. 191차 표준/TEST 쓰기 정책과 I09 시작·복원 연결 통합 후 재검증 필요. 실제 EXE 기동과 모의 UI 검사는 실제 화면 증거가 아님.",
   "releaseDecision": "NOT_APPROVED"
 }

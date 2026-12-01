@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "id": "production-exe-visual-200",
+  "screen": "실제 Release EXE 접수 / 상품 관리 / 운임 관리 및 수동 분류 공통 좌표",
+  "files": [
+    "egui-app/src/theme.rs",
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Current hosted native vertical table scroll endpoint and return PNGs reviewed. Prior symmetric margin and registration evidence retained; general visual acceptance incomplete including other scroll areas, manual modal, remaining interaction/hover and physical higher DPI.",
+  "releaseDecision": "NOT_APPROVED",
+  "baseline": {
+    "prHead": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
+    "mergeSha": "911709235b164900d9e3c80a63808b9f78c02bae",
+    "artifactId": 15446651182,
+    "artifactDigest": "sha256:c1b1b361253da570f60e3d696c841bf37fbf77ba2fa730ba152d48839ef293da",
+    "baselineMainBlob": "83f7d4153e10acaa1b63fb0b44e9927604bfefb5",
+    "reviewedPngCount": 22,
+    "manifestHashesChecked": 21,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "checks": {
+      "noClipping": "Observed initial reception, product/freight lists and registration dialogs; no unintended clipping in captured view; table horizontal scroll exists at small width, reachability untested.",
+      "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
+      "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
+      "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
+      "alignment": "Prior shell had left 0pt/right 6pt while manual width accounted for left/right 6pt. User explicitly confirmed common 6pt/6pt. Correct the shell, not manual classification.",
+      "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
+      "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
+    }
+  },
+  "defects": [
+    {
+      "id": "DPI-ALIGN-200-01",
+      "description": "Reception/management shared shell used left 0pt vs approved 6pt; manual classification already used the correct two-sided width.",
+      "status": "PATCHED_HOSTED_SHELL_AND_LOGICAL_GEOMETRY_PASS_MANUAL_VISUAL_OPEN",
+      "resolution": "Use one shared 6pt margin owner in shell frame, modal work area and manual width. Existing management shell callers inherit correction. Preserve internal layout, ratios, business engine and DPI policy."
+    }
+  ],
+  "dpi": {
+    "logicalMinInnerSize": [
+      1260,
+      720
+    ],
+    "workspaceMinContentWidth": 1260,
+    "existingHorizontalOverflow": true,
+    "paintTests": "Existing paint grid tests retained; mandatory new symmetric shell/modal width checks at five logical scales and three widths, not physical DPI.",
+    "limits": [
+      "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
+      "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
+    ]
+  },
+  "latestEvidence": {
+    "status": "SYMMETRIC_MARGIN_HOSTED_PASS_SCROLL_TEST_PENDING",
+    "verified_pr_head": "0768956735eee413e54e1e3383fe6bb22331edb3",
+    "verified_merge_sha": "5f7ce13c6f271f6143fd87fa30774b8f74212ae7",
+    "workflow_count": 14,
+    "passed": 14,
+    "failed": 0,
+    "release_run": 46674603107,
+    "job_id": 142738916482,
+    "artifact_id": 15503826444,
+    "artifact_digest": "sha256:fade0cdb7952ac47aa354ba3b5f8299e5748a546c93b36e03f0a94786e89e8c8",
+    "verified_png_hashes": 21,
+    "reviewed_png_count": 22,
+    "confirmed": [
+      "Native product/freight registration and restart, independent DB readback passed; actual process IDs 3492 and 8880",
+      "Reception left and right 6 physical pixels each at 1920x1080 and 1440x900 (96 DPI), verified from scanline y=110; shared management left margin 6px, no visible overflow from captured modal footer",
+      "Both symmetric modal geometry tests, pixel paint tests and fractional logical anchors test emitted ok in compile job 142738902029"
+    ],
+    "remaining": [
+      "Native product/freight last-row scroll endpoints: test added in next commit, visual review pending",
+      "Actual manual classification modal capture, full hover/cancel/failure/IME and multi-recipient checks",
+      "Physical DPI other than 96, package, store"
+    ],
+    "limits": "Hosted isolated Windows with CI-only Mesa; logical scale tests not physical DPI; no global VISUAL PASS."
+  },
+  "tableScrollEvidence": {
+    "status": "HOSTED_NATIVE_TABLE_VERTICAL_SCROLL_ENDPOINTS_VISIBLE_PASS",
+    "verified_pr_head": "41f17ef3daf1425fb7d27387c434e1278c77f3dc",
+    "verified_merge_sha": "14c3ce2bedcd3e38feccde06f72225437393c787",
+    "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+    "workflow_count": 14,
+    "passed": 14,
+    "failed": 0,
+    "release_run": 46680470058,
+    "job_id": 142760083968,
+    "artifact_id": 15508100663,
+    "artifact_digest": "sha256:d5a6fab6fc2620dadec92f03a5009a859518ab8ff7b4ca3e4a733ffecafb9aee",
+    "viewport": {
+      "width": 1440,
+      "height": 900,
+      "dpi": 96
+    },
+    "confirmed": [
+      "Actual isolated Windows Release startup test 1 passed/0 failed (6.27s); Excel roundtrip 1 passed/0 failed (0.77s); native save/restart and scroll capture test 1 passed/0 failed (88.31s).",
+      "Artifact ZIP SHA256 and four scroll PNG SHA256 hashes independently verified against manifest. All four PNGs visually inspected.",
+      "Product list and freight group assignment each showed 358 registered products; native scrollbar handle reached bottom and returned to top, pinned headers and visible lower row remained inside table boundaries.",
+      "Product final visible row BD Gooseneck-4 / 자바라 길이 약 60cm / 크롬, retail 19,500원; freight final visible row Gooseneck-4 / 자바라 길이 약 60cm, checkbox and basic freight settings button fully vertically visible; first visible row after return 보면대용 바퀴 / 4개 1세트 in both.",
+      "Existing native product and freight save/independent SQLite readback/restart search regression passed; products and shipping unchanged after read-only reopen."
+    ],
+    "remaining": [
+      "Other tables and independent source/detail scrolls, horizontal end reachability, 1920x1080 native scroll operation",
+      "Manual classification actual screen, remaining hover/focus and cancel/failure/IME/multi-recipient interaction",
+      "Physical DPI above 96, distribution ZIP and store acceptance"
+    ],
+    "limits": "Last row visible at observed scrollbar endpoint; no independent ordered catalog last-ID assertion. Long cell text horizontally clipped within existing column, not a vertical last-row defect. No general visual PASS or store PASS. No operating source change or duplicate manual build required."
+  }
+}
