@@ -272,7 +272,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             let layout=&grouped[..p];
             let roles=layout.iter().fold(0,|bits,t|bits|t.roles);
             // A repeated single field is not a distinct delivery pattern.
-            if roles.count_ones()<2||roles&(NAME|ADDRESS|CONTACT)==0{return None;}
+            if !delivery_repeat_layout(layout){return None;}
             if omit_name&&roles&(ADDRESS|CONTACT)==0{return None;}
             let mut event_cycles=vec![None;events.len()];
             let count=grouped.len().div_ceil(p);
@@ -364,6 +364,16 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let (id,r)=self.repeats.iter().enumerate().find(|(_,r)|
             r.start<=a&&a<r.end&&r.start<=b&&b<r.end)?;
         Some((id,(a-r.start)/r.period,(b-r.start)/r.period))
+    }
+    // A lexical repeat may describe several contacts or items inside
+    // one delivery. Only a repeat of a destination-bearing composition
+    // is evidence for a different delivery. Keep the original repeat
+    // index and learning projection intact for material-level relations.
+    pub(super) fn delivery_repeat_relation(&self,a:usize,b:usize)->Option<(usize,usize,usize)>{
+        let relation=self.repeat_relation(a,b)?;
+        let r=&self.repeats[relation.0];
+        let layout=&self.structural[r.start..r.start+r.period];
+        delivery_repeat_layout(layout).then_some(relation)
     }
     pub(super) fn same_repeat_cycle(&self,a:usize,b:usize)->Option<bool>{
         self.repeat_relation(a,b).map(|(_,a,b)|a==b)
@@ -596,6 +606,13 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
 /// Exact shortest period for a complete sequence (including a truncated
 /// final prefix), using the linear prefix-function. Require two cycles
 /// before claiming a repeated structure.
+fn delivery_repeat_layout(tokens:&[Token])->bool{
+    // Distinct core roles in actual source slots, not competing labels
+    // on a single span. No particular written ordering is required.
+    let roles=tokens.iter().filter(|t|t.roles.count_ones()==1)
+        .fold(0,|mask,t|mask|t.roles);
+    roles.count_ones()>=2&&roles&(NAME|ADDRESS|CONTACT)!=0
+}
 fn period(tokens:&[Token])->Option<usize>{
     let n=tokens.len();
     if n<2{return None;}
@@ -702,6 +719,17 @@ mod tests{
         assert_eq!(canonical(&tokens,&found),vec![PRODUCT,NAME,CONTACT,ADDRESS]);
         let irregular=token_sequence(&[OTHER,NAME,CONTACT,NAME,CONTACT,ADDRESS]);
         assert_eq!(find_repeats(&irregular)[0].span,DocumentSpan{start:1,end:5});
+    }
+    #[test]
+    fn delivery_repeat_requires_a_destination_bearing_composition(){
+        for roles in [vec![CONTACT],vec![PRODUCT],vec![PRODUCT,QUANTITY],
+            vec![NAME|PRODUCT],vec![CONTACT|ADDRESS]]{
+            assert!(!delivery_repeat_layout(&token_sequence(&roles)));
+        }
+        for roles in [vec![NAME,CONTACT],vec![ADDRESS,PRODUCT],vec![PRODUCT,CONTACT],
+            vec![CONTACT,ADDRESS],vec![NAME,ADDRESS,CONTACT,PRODUCT]]{
+            assert!(delivery_repeat_layout(&token_sequence(&roles)));
+        }
     }
     #[test]
     fn pattern_identity_is_independent_of_candidate_confidence(){

@@ -1882,7 +1882,7 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
         let distinct_destination=named_addresses.iter().any(|&b|
             !same_block(a,b)&&incompatible_destinations(&events[a],&events[b]));
         let separate_repeat=cycle_of(a).is_some()||confirmed_names.iter().any(|&n|
-            shared.and_then(|f|f.repeat_relation(events[a].start,events[n].start))
+            shared.and_then(|f|f.delivery_repeat_relation(events[a].start,events[n].start))
                 .is_some_and(|(_,a,n)|a!=n));
         let separate_item_blocks=product_supported.contains(&a)&&
             sources.iter().any(|&b|product_supported.contains(&b)&&!same_block(a,b));
@@ -2010,7 +2010,7 @@ fn delivery_repeat_relation(cycles:&[Option<usize>],events:&[Evidence],a:usize,b
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,usize,usize)>{
     match (cycles.get(a).copied().flatten(),cycles.get(b).copied().flatten()){
         (Some(a),Some(b))=>Some((usize::MAX,a,b)),
-        _=>shared.and_then(|f|f.repeat_relation(events[a].start,events[b].start))
+        _=>shared.and_then(|f|f.delivery_repeat_relation(events[a].start,events[b].start))
     }
 }
 fn delivery_cycle_identity(cycles:&[Option<usize>],events:&[Evidence],a:usize,b:usize,
@@ -7148,10 +7148,10 @@ mod tests {
         assert!(check(2,1,Some(2),false,false));
     }
     #[test]
-    fn composition_split_reconsiders_partition_dependent_quantity_pairs(){
-        // The first partition has only one item and one detached
-        // quantity, so the ordinary fallback links them. That is not
-        // independent proof that the source belongs to that item.
+    fn composition_split_preserves_independently_supported_quantity_pairs(){
+        // The written quantity belongs to the second product's block.
+        // A partition that leaves it with the first item cannot invent
+        // an independent pair just because only one candidate remains.
         let raw="가\n\n나\n3";
         let geometry=SourceGeometry::new(raw);
         let make=|kind:&'static str,value:&str|{
@@ -7169,21 +7169,24 @@ mod tests {
             let mut scores=HashMap::new();
             let base=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
                 &[None,None,Some(0)],&mut None,&geometry,None,profile,&mut scores);
-            assert_eq!(base.quantity_links,vec![vec![Some(2)],vec![None]]);
+            assert_eq!(base.quantity_links,vec![vec![None],vec![None]]);
             let split=plan_item_quantities(&hits,&events,3,&[Some(0),Some(1)],
                 &[None,None,None],&mut None,&geometry,None,profile,&mut scores);
             let independent=independent_quantity_pairs(&hits,&events,&geometry,None,profile,&mut scores);
             assert_eq!(independent,HashSet::from([(1,2)]));
             assert!(split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
                 &[0],&hits,|h,q|independent.contains(&(h,q))));
-            // An unrelated established pair cannot be silently removed.
-            assert!(!split_preserves_item_quantities(&base,&split,&[vec![0],vec![1,2]],
+            let established=plan_item_quantities(&hits,&events,2,&[Some(0),Some(1)],
+                &[None,None,Some(1)],&mut None,&geometry,None,profile,&mut scores);
+            assert_eq!(established.quantity_links,vec![vec![None],vec![Some(2)]]);
+            // A real independent relationship cannot be silently removed.
+            assert!(!split_preserves_item_quantities(&established,&split,&[vec![0],vec![1,2]],
                 &[1],&hits,|h,q|independent.contains(&(h,q))));
             // Direct non-common quantity links remain hard evidence.
             let mut direct=hits.clone();
-            direct[0].quantities.push(2);
-            assert!(!split_preserves_item_quantities(&base,&split,&[vec![0,2],vec![1]],
-                &[0],&direct,|_,_|false));
+            direct[1].quantities.push(2);
+            assert!(!split_preserves_item_quantities(&established,&split,&[vec![0],vec![1,2]],
+                &[1],&direct,|_,_|false));
         }
     }
     #[test]
