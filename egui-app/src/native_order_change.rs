@@ -377,7 +377,10 @@ pub fn prepare_cancellable(
             return Err("수동 수정 거래처 재계산 결과가 현재 발주서와 일치하지 않습니다.".into());
         }
         let recipients=required(order,"recipients")?;
-        let manual_model=rebind_manual_model(&source.id,saved,target_id,recipients)?;
+        let mut manual_model=rebind_manual_model(&source.id,saved,target_id,recipients)?;
+        if let Some(records)=order.get("documentReviewApprovals").filter(|v|v.is_object()){
+            manual_model["model"]["documentReviewApprovals"]=records.clone();
+        }
         let mut selected_recognition=evidence.clone();
         selected_recognition["recipients"]=recipients.clone();
         crate::reception_service::scope_display_recognition(&source.id,&mut selected_recognition)?;

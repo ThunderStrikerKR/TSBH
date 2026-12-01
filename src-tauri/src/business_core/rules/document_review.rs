@@ -48,14 +48,17 @@ pub(crate) fn install(order:&mut Value,evidence:&Value){
         field(evidence,"recognitionComplete")!=false{return;}
     let complete=field(field(evidence,"materialStates"),"complete")==true&&
         field(evidence,"recognitionComplete")!=false;
+    let residual_ids=rows(field(evidence,"unassigned")).iter().filter_map(Value::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    let original_spans=actual_sources(evidence).filter_map(span).collect::<Vec<_>>();
     let mut materials:Vec<Value>=Vec::new();
     for candidate in rows(field(evidence,"candidates")){
         let kind=str_field(candidate,"kind");
         if !["name","address","address_detail","phone","mobile","contact_lexical",
             "product","quantity","note"].contains(&kind)||
             !field(candidate,"recipientId").is_null()||
-            !rows(field(evidence,"unassigned")).iter().any(|id|id==field(candidate,"id"))||
-            actual_sources(evidence).any(|source|covers(source,candidate)){continue;}
+            !residual_ids.contains(str_field(candidate,"id"))||
+            span(candidate).is_some_and(|(x,y)|original_spans.iter().any(|&(a,b)|a<=x&&y<=b)){continue;}
         let Some((a,b))=span(candidate)else{continue;};
         let text=str_field(candidate,"text");
         if text.is_empty(){continue;}
@@ -72,6 +75,12 @@ pub(crate) fn install(order:&mut Value,evidence:&Value){
         if let Some(kinds)=m["kinds"].as_array_mut(){kinds.sort_by(|a,b|a.as_str().cmp(&b.as_str()));}
     }
     order["documentReview"]=json!({"schemaVersion":1,"complete":complete,"materials":materials});
+    // Do not carry presentation-only nearest-row ownership into new orders.
+    if let Some(recipients)=order.get_mut("recipients").and_then(Value::as_array_mut){
+        for row in recipients{
+            if let Some(fields)=row.as_object_mut(){fields.remove("unassignedEvidence");}
+        }
+    }
 }
 pub(super) fn active(order:&Value)->bool{
     field(field(order,"documentReview"),"schemaVersion").as_i64()==Some(1)
@@ -111,9 +120,17 @@ fn full_review_basis(order:&Value)->Value{
         json!([field(row,"id"),field(row,"name"),field(row,"address"),
             field(row,"phone"),field(row,"mobile"),field(row,"note"),items])
     }).collect::<Vec<_>>();
+    let manual=field(order,"manualClassification");
+    let blocks=rows(field(manual,"blocks")).iter().map(|b|json!([
+        field(b,"id"),field(b,"start"),field(b,"end"),field(b,"text")
+    ])).collect::<Vec<_>>();
+    let assignments=field(manual,"assignments").as_object().map(|map|
+        map.iter().map(|(id,cell)|(id.clone(),json!([
+            field(cell,"recipientId"),field(cell,"itemId"),field(cell,"field")
+        ]))).collect::<serde_json::Map<String,Value>>());
     json!({"kind":INCOMPLETE,"orderId":field(order,"id"),"raw":field(order,"raw"),
         "materials":field(field(order,"documentReview"),"materials"),
-        "recipients":recipients,"classification":field(order,"manualClassification")})
+        "recipients":recipients,"classification":{"blocks":blocks,"assignments":assignments}})
 }
 pub(super) fn issues(order:&Value)->Vec<Value>{
     if !active(order){return Vec::new();}
@@ -223,6 +240,22 @@ mod tests{
         assert_eq!(issues(&order).len(),2);
         order["recipients"].as_array_mut().unwrap().remove(0);
         assert_eq!(issues(&order).len(),2);
+    }
+    #[test]
+    fn document_review_is_an_actual_native_first_stage_blocker(){
+        let mut order=sample(false);
+        let all=super::super::issues::order_issues(&order);
+        assert!(all.iter().any(|i|i["kind"]==INCOMPLETE&&i["blockingStage"]==1&&i["severity"]=="ACTION"));
+        assert_eq!(all.iter().filter(|i|i["kind"]==UNASSIGNED&&i["recipientId"]=="").count(),2);
+        let candidate=issues(&order).remove(0);
+        let result=super::super::issues::issue_action(&json!({
+            "action":"approve_current_information","order":order,
+            "issueId":candidate["issueId"],"recipientId":"","approvalBasis":candidate["approvalBasis"],
+            "actor":"직원","now":"2026-12-02"
+        })).unwrap();
+        order=result["order"].clone();
+        assert!(super::super::issues::order_issues(&order).iter().any(|i|
+            i["issueId"]==candidate["issueId"]&&i["severity"]=="INFO"));
     }
     #[test]
     fn document_review_incomplete_blocks_until_explicit_review_and_reopens_after_edit(){

@@ -219,10 +219,12 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             "client":selected_client,"state":&state,"at":at
         }))?)?;
         if let Some(manual_model)=manual{
-            // Keep the source-backed editor's empty analysisEvidence contract,
-            // then restore native evidence for the operational snapshot.
+            // Legacy editors used row evidence only. A document-review
+            // worksheet must reconstruct ALL native residual source blocks.
             let mut baseline=merged.clone();
-            baseline["analysisEvidence"]=json!([]);
+            if !merged["documentReview"].is_object(){
+                baseline["analysisEvidence"]=json!([]);
+            }
             let mut applied=crate::reception_manual::verify_apply(
                 &baseline,&state,selected_client,manual_model
             )?;

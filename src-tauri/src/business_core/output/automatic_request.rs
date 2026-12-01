@@ -132,6 +132,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         lines.push(parts.join("\n"));
     }
     if list(order,"recipients").is_empty()&&!s(order,"raw").trim().is_empty()&&
+        !issues.iter().any(|issue|s(issue,"kind")=="ANALYSIS_INCOMPLETE"&&s(issue,"severity")=="ACTION")&&
         s(order,"analysisRaw")==s(order,"raw")&&issues.iter().any(|issue|
             s(issue,"kind")=="RECIPIENT"&&s(issue,"severity")=="ACTION"){
         lines.push(render(settings,"requestRecipient",&json!({
@@ -167,6 +168,16 @@ mod inquiry_tests{
         assert!(message.contains("GT-1 수량을 확인 부탁드립니다."));
         assert!(!message.contains("별칭"));
         assert_eq!(result["requiresCustomerResponse"],true);
+    }
+    #[test]
+    fn incomplete_recognition_is_not_automatically_a_customer_omission(){
+        let out=execute(&json!({"settings":{},"step":0,
+            "order":{"id":"o","raw":"가상 발주","analysisRaw":"가상 발주","recipients":[]},
+            "issues":[{"recipientId":"","kind":"RECIPIENT","severity":"ACTION","blockingStage":1},
+                {"recipientId":"","kind":"ANALYSIS_INCOMPLETE","severity":"ACTION","blockingStage":1,
+                 "internalReviewFirst":true}]})).unwrap();
+        assert_eq!(out["requiresCustomerResponse"],false);
+        assert_eq!(out["requestText"],"");
     }
     #[test]
     fn analyzed_document_without_recipient_can_request_customer_confirmation(){

@@ -324,7 +324,6 @@ fn apply(payload:&Value)->Result<Value,String>{
     if str_field(previous,"analysisRaw")!=raw{
         if let Some(object)=next.as_object_mut(){object.remove("documentReviewApprovals");}
     }
-    super::document_review::install(&mut next,evidence);
     let original_snapshot=field(previous,"analysisSnapshot");
     if str_field(original_snapshot,"raw")!=raw {
         set(&mut next,"analysisSnapshot",json!({
@@ -338,6 +337,8 @@ fn apply(payload:&Value)->Result<Value,String>{
         ("notified",json!(false)),("paid",json!(false)),("postpaidApproved",json!(false)),
         ("status",json!("REVIEW")),("shippingMode",json!("AUTO"))
     ]{set(&mut next,key,value)?;}
+    super::document_review::install(&mut next,evidence);
+    super::document_review::prune(&mut next);
     // Match the original TypeScript's atomic post-merge freight calculation.
     // No transient null/empty-version state may reach React.
     let freight=super::shipping::reception_recommend_for_client(&next,state,client)?;
