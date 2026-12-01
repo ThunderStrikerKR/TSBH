@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "production-exe-visual-200",
+  "screen": "실제 Release EXE 접수 / 상품 관리 / 운임 관리 및 수동 분류 공통 좌표",
+  "files": [
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Actual hosted 96 DPI screenshots inspected at 1920x1080 and 1440x900. Seven-criterion acceptance incomplete: final scroll reachability, failure/cancel/IME and hover coverage, physical non-96 DPI and actual Kakao docking not verified. Source alignment correction changes main.rs; old screenshots are baseline evidence only. No VISUAL PASS until current source captured and seven checks complete.",
+  "releaseDecision": "NOT_APPROVED",
+  "baseline": {
+    "prHead": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
+    "mergeSha": "911709235b164900d9e3c80a63808b9f78c02bae",
+    "artifactId": 15446651182,
+    "artifactDigest": "sha256:c1b1b361253da570f60e3d696c841bf37fbf77ba2fa730ba152d48839ef293da",
+    "baselineMainBlob": "83f7d4153e10acaa1b63fb0b44e9927604bfefb5",
+    "reviewedPngCount": 22,
+    "manifestHashesChecked": 21,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "checks": {
+      "noClipping": "Observed initial reception, product/freight lists and registration dialogs; no unintended clipping in captured view; table horizontal scroll exists at small width, reachability untested.",
+      "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
+      "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
+      "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
+      "alignment": "Observed main list/header and modal grid; static mismatch manual workspace double horizontal gutter vs shell right-only.",
+      "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
+      "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
+    }
+  },
+  "defects": [
+    {
+      "id": "DPI-ALIGN-200-01",
+      "description": "Manual workspace subtracted two 6pt gutters while workspace_shell_frame has only right 6pt. Source pane width could differ from Reception despite shared source-width contract.",
+      "status": "PATCHED_PENDING_RUNTIME",
+      "resolution": "Shared logical viewport width calculation for manual and Kakao-safe modal; regression checks 15 physical-width/scale combinations with default and custom pane ratios."
+    }
+  ],
+  "dpi": {
+    "logicalMinInnerSize": [
+      1260,
+      720
+    ],
+    "workspaceMinContentWidth": 1260,
+    "existingHorizontalOverflow": true,
+    "paintTests": "Current compile gate runs pixel grid and fractional modal logical geometry tests. New tests cover logical width 100,125,150,175,200%; not physical DPI.",
+    "limits": [
+      "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
+      "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
+    ]
+  }
+}

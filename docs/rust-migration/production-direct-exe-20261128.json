@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "Targeted P01-P04 adoption verified; P05/P06 reviewed and closed without operating source changes. Actual distribution/store acceptance remains open.",
+    "static": "200: actual baseline PNG review; shared shell horizontal inset mismatch fixed in overlay geometry; logical scale tests wired to mandatory compile gate; physical non-96 DPI and remaining actual interaction evidence OPEN.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
     "ci": "0c9c446 PR head / 9117092 tested merge: 14/14 workflows PASS; native save, independent DB readback and actual EXE restart search confirmed.",
-    "windows": "HOSTED_RELEASE_NATIVE_PRODUCT_AND_FREIGHT_SAVE_REOPEN_VISIBLE_PASS; GENERAL_VISUAL_DPI_PACKAGE_STORE_OPEN"
+    "windows": "PRIOR_HOSTED_NATIVE_SAVE_REOPEN_VISIBLE_PASS; CURRENT_ALIGNMENT_PATCH_PENDING_CI; VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Seven visual criteria review, other DPI, exact distribution ZIP and store PC. Overall OPEN.",
+  "remaining": "Verify alignment patch CI, exact new-source real EXE captures, final scroll/interaction/hover criteria and non-96 physical DPI, package and store acceptance. Below-minimum logical workspace policy remains open.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1175,6 +1175,46 @@
         "Actual distribution ZIP and store PC acceptance"
       ],
       "limits": "Hosted Windows CI-only Mesa, synthetic isolated standard DB, restart at 1440x900 96 DPI. Readback screenshot review only; not comprehensive visual, distribution or store PASS."
+    },
+    "visual_dpi_audit_200": {
+      "status": "BASELINE_REVIEWED_ALIGNMENT_PATCH_PENDING_CI",
+      "prior_verified_head": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
+      "prior_14_ci_run": 46564582455,
+      "reviewed_artifact": 15446651182,
+      "reviewed_merge_sha": "911709235b164900d9e3c80a63808b9f78c02bae",
+      "reviewedPngCount": 22,
+      "manifestHashesChecked": 21,
+      "checks": {
+        "noClipping": "Observed initial reception, product/freight lists and registration dialogs; no unintended clipping in captured view; table horizontal scroll exists at small width, reachability untested.",
+        "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
+        "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
+        "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
+        "alignment": "Observed main list/header and modal grid; static mismatch manual workspace double horizontal gutter vs shell right-only.",
+        "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
+        "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
+      },
+      "defects": [
+        {
+          "id": "DPI-ALIGN-200-01",
+          "description": "Manual workspace subtracted two 6pt gutters while workspace_shell_frame has only right 6pt. Source pane width could differ from Reception despite shared source-width contract.",
+          "status": "PATCHED_PENDING_RUNTIME",
+          "resolution": "Shared logical viewport width calculation for manual and Kakao-safe modal; regression checks 15 physical-width/scale combinations with default and custom pane ratios."
+        }
+      ],
+      "dpi": {
+        "logicalMinInnerSize": [
+          1260,
+          720
+        ],
+        "workspaceMinContentWidth": 1260,
+        "existingHorizontalOverflow": true,
+        "paintTests": "Current compile gate runs pixel grid and fractional modal logical geometry tests. New tests cover logical width 100,125,150,175,200%; not physical DPI.",
+        "limits": [
+          "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
+          "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
+        ]
+      },
+      "visual_audit_file": "docs/ui-visual-verification/audits/production-exe-visual-200.json"
     }
   },
   "acceptance": {
@@ -1203,8 +1243,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_HOSTED_NATIVE_SAVE_AND_REOPEN_VISIBLE_PASS",
-        "evidence": "0c9c446 PR head / 9117092 tested merge, run 46560500168 job 142346474959 artifact 15446651182. Both original native buttons, independent SQLite readback, distinct EXE process restart and read-only search verified. Four restart PNG hashes and ZIP digest checked; exact product/group names and prices/initial state visually matched, negative rows empty. Seven visual criteria and other DPI OPEN."
+        "status": "PARTIAL_BASELINE_REVIEWED_PATCH_PENDING_CI",
+        "evidence": "Prior native save/reopen evidence retained under native_reopen_acceptance_200; visual_dpi_audit_200 records actual baseline review and source alignment correction pending CI. No visual PASS."
       },
       {
         "id": "PACKAGE",
