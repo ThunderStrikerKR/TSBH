@@ -13,10 +13,10 @@
   "verification": {
     "static": "Targeted P01-P04 adoption verified; P05/P06 reviewed and closed without operating source changes. Actual distribution/store acceptance remains open.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "0e120ee PR head / 592d01e tested merge: 14/14 workflows PASS; 46550833860 actual product and freight save and independent SQLite readback PASS.",
-    "windows": "HOSTED_RELEASE_START_AND_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS; UI_REOPEN_VISUAL_DPI_PACKAGE_STORE_OPEN"
+    "ci": "0c9c446 PR head / 9117092 tested merge: 14/14 workflows PASS; native save, independent DB readback and actual EXE restart search confirmed.",
+    "windows": "HOSTED_RELEASE_NATIVE_PRODUCT_AND_FREIGHT_SAVE_REOPEN_VISIBLE_PASS; GENERAL_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Actual EXE restart and product/group UI readback, visual review of new PNGs and seven visual criteria, other DPI, exact distribution ZIP and store PC. Overall OPEN.",
+  "remaining": "Seven visual criteria review, other DPI, exact distribution ZIP and store PC. Overall OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1150,6 +1150,31 @@
         "Other DPI, distribution package and store PC acceptance"
       ],
       "limits": "Hosted Windows CI-only Mesa and synthetic isolated standard DB; no new operating source changes; not actual store or package PASS."
+    },
+    "native_reopen_acceptance_200": {
+      "status": "HOSTED_NATIVE_SAVE_AND_REOPEN_VISIBLE_PASS_VISUAL_OPEN",
+      "verified_pr_head": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
+      "verified_merge_sha": "911709235b164900d9e3c80a63808b9f78c02bae",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46560500168,
+      "job_id": 142346474959,
+      "artifact_id": 15446651182,
+      "artifact_digest": "sha256:c1b1b361253da570f60e3d696c841bf37fbf77ba2fa730ba152d48839ef293da",
+      "confirmed": [
+        "Exact Release startup management test 1 passed / 0 failed (6.21s); Excel roundtrip 1 passed / 0 failed (0.79s)",
+        "Actual EXE native product and freight registration plus restart search and independent SQLite readback 1 passed / 0 failed (78.68s)",
+        "Different process IDs 4032 and 6456, same executable hash, same isolated DB and synthetic tokens; products and shipping unchanged after restart",
+        "Product negative/positive row ink 0/1065; freight 0/997; actual PNGs extracted and all four hashes and ZIP digest independently checked",
+        "Four screenshots visually inspected: negative searches show no data row; product-positive shows exact ENV14UI1015e8a5844c4d96b6b93f466c31e8b2 and prices 1000/1500/2000; freight-positive shows exact ENV14GRaf57ce009e99470da8586c2bb3127675 and unconfirmed bundle limit / no members"
+      ],
+      "remaining": [
+        "Seven visual criteria across all relevant captures; other DPI",
+        "Actual distribution ZIP and store PC acceptance"
+      ],
+      "limits": "Hosted Windows CI-only Mesa, synthetic isolated standard DB, restart at 1440x900 96 DPI. Readback screenshot review only; not comprehensive visual, distribution or store PASS."
     }
   },
   "acceptance": {
@@ -1178,8 +1203,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_HOSTED_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS",
-        "evidence": "0e120ee PR head / 592d01e tested merge; run 46550833860 job 142313448578 artifact 15440504955. Both original buttons exercised in actual EXE, unique product and three prices, unique new freight group and unchanged existing groups plus unconfirmed tariff state independently verified after EXE close. Native save PASS in hosted isolated environment; EXE restart/display readback, visual review, other DPI OPEN."
+        "status": "PARTIAL_HOSTED_NATIVE_SAVE_AND_REOPEN_VISIBLE_PASS",
+        "evidence": "0c9c446 PR head / 9117092 tested merge, run 46560500168 job 142346474959 artifact 15446651182. Both original native buttons, independent SQLite readback, distinct EXE process restart and read-only search verified. Four restart PNG hashes and ZIP digest checked; exact product/group names and prices/initial state visually matched, negative rows empty. Seven visual criteria and other DPI OPEN."
       },
       {
         "id": "PACKAGE",
