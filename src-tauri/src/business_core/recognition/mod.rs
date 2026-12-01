@@ -987,6 +987,7 @@ struct RecordPartition{
 }
 // The selected record and its resolved zone. Inherited sender context is
 // resolved from preceding selected headings, not rejected hypotheses.
+#[derive(Clone,Copy)]
 struct SelectedRecord<'d,'a>{
     row:&'d LineCandidates<'a>,
     zone:SourceZone,
@@ -4126,10 +4127,10 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // state, not a reason to silently change the evaluation coefficients.
     let rows=document.evaluate_rows(&search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-        &geometry,&document,&shared_features,&person_label,&mut search,rows)?;
+        &geometry,&document,&shared_features,&person_label,&mut search,rows.clone())?;
     if document.incomplete||shared_features.is_none(){return Ok(base);}
     compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
-        &geometry,&document,&shared_features,&person_label,&mut search)
+        &geometry,&document,&shared_features,&person_label,&mut search,&rows)
 }
 // Compare complete, source-backed business relationships. Coordinates
 // distinguish two equal names/products in different parts of an order.
@@ -4180,9 +4181,11 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
-    let selected=document.evaluate_rows(search,shared_features.as_ref());
-    let base_relations=boundary_relationships(&base);
+    search:&mut ProductSearch<'a,'s>,selected:&[SelectedRecord<'_,'a>])->Result<Value,String>{
+    // The baseline row sequence has already been evaluated. The
+    // candidate pool and selected extents are immutable throughout
+    // comparison; avoid rescanning the initial partition.
+    let mut base_relations=None;
     let mut winner:Option<(Value,BoundaryRelations)>=None;
     let mut ambiguous=false;
     let mut comparisons=Vec::new();
@@ -4194,11 +4197,14 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                 matches!(document.rows[i].explicit_zone,Some(SourceZone::Sender|SourceZone::Common))){continue;}
         let original=selected.iter().filter(|s|s.row.line.number==whole.line.number)
             .map(|s|(s.row.line.start,s.row.line.text.len(),s.unresolved)).collect::<Vec<_>>();
+        let mut evaluated_extents=HashSet::new();
+        evaluated_extents.insert(original);
         for (p,partition) in group.iter().enumerate(){
             let extent=partition.rows.iter().map(|&i|{
                 let r=&document.rows[i].line;(r.start,r.text.len(),false)
             }).collect::<Vec<_>>();
-            if extent==original{continue;}
+            if !evaluated_extents.insert(extent){continue;}
+            let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base));
             let rows=document.evaluate_row_partition(search,shared_features.as_ref(),Some((g,p)));
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
@@ -4206,7 +4212,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             // Retain independent established relationships, not the
             // previous partition coordinates. A mere increase in row
             // count or isolated names cannot prove a better boundary.
-            let viable=base_relations.is_subset(&relations)&&relations!=base_relations;
+            let viable=base_relations.is_subset(&relations)&&&relations!=base_relations;
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
@@ -5498,6 +5504,36 @@ mod tests {
         }
     }
     #[test]
+    fn downstream_item_relations_can_change_the_initial_record_partition(){
+        let catalog=state();
+        // There is no explicit clause separator and the second product
+        // is not registered. The local boundary hypothesis cannot
+        // establish both identities before evaluating the actual items.
+        let raw="수취인: 김가상\n010-1234-5678\n709 1개 미등록 2개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&catalog,"");
+        let phone=phone_regex();
+        let label=recipient_label();
+        let doc=collect_document(&geometry,&phone,&label,&mut search);
+        let shared=features::DocumentFeatures::build(&geometry,&doc);
+        let rows=doc.evaluate_rows(&search,shared.as_ref());
+        assert_eq!(rows.iter().filter(|r|r.row.line.number==2).count(),1);
+        let before=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
+            &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
+        assert!(!before["recipients"][0]["items"].as_array().unwrap().iter().any(|i|
+            i["productId"]=="p709"&&i["quantity"]==1&&i["quantityConfirmed"]==true));
+        let out=compare_record_compositions(before,raw,&catalog,None,true,weights::BASELINE,false,
+            &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert_eq!(out["recipients"][0]["mobile"],"010-1234-5678");
+        let items=out["recipients"][0]["items"].as_array().unwrap();
+        assert!(items.iter().any(|i|i["productId"]=="p709"&&i["quantity"]==1&&
+            i["quantityConfirmed"]==true));
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recordCompositionDecision"&&e["alternativeSelected"]==true));
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
+    }
+    #[test]
     fn record_alternatives_reuse_discovered_candidates_in_downstream_composition(){
         let catalog=state();
         let raw="수취인: 김가상\n010-1234-5678\n709 1개 / GT-1 2개";
@@ -5511,9 +5547,9 @@ mod tests {
         let occurrence_count=doc.occurrences.len();
         let rows=doc.evaluate_rows(&search,shared.as_ref());
         let base=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search,rows).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
         let result=compare_record_compositions(base,raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
         assert_eq!(search.probes.len(),count);
         assert_eq!(doc.occurrences.len(),occurrence_count);
         let row=&result["recipients"][0];
