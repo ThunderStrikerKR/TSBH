@@ -13,10 +13,10 @@
   "verification": {
     "static": "Targeted P01-P04 adoption verified; P05/P06 reviewed and closed without operating source changes. Actual distribution/store acceptance remains open.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "2fd70e21: 14/14 workflows PASS including P05 paired benchmark and hosted Release acceptance; f360e2c remains last operating source change.",
-    "windows": "HOSTED_RELEASE_START_AND_SEPARATE_RELEASE_FIXTURE_PASS; ACTUAL_EXE_UI_DISTRIBUTION_AND_STORE_PC_NOT_VERIFIED"
+    "ci": "9aa9dd6 PR head / 586bab6 tested merge: 14/14 workflows PASS; run 46543607029 confirms real EXE product submit and independent isolated DB readback. Evidence is source-specific.",
+    "windows": "HOSTED_RELEASE_START_AND_NATIVE_PRODUCT_SAVE_PASS; FREIGHT_NATIVE_SAVE_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Rebuild independent Release acceptance tests; verify CI, hosted display capability, actual UI interaction and visual review, exact distribution ZIP and store PC. Overall OPEN.",
+  "remaining": "Review real EXE PNG evidence, verify actual freight group save/reopen and product UI reopen, other DPI and seven visual criteria, exact distribution ZIP and store PC. Overall OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1098,6 +1098,33 @@
         "validation": "Static diff and workflow exact names verified. Rebuild and runtime CI pending; real screen capture, user input, package and store still unverified.",
         "prior_run": "46527388722 in progress at rebuild decision; integration supersedes old test contract once, not repeated partial edits."
       }
+    },
+    "ui_acceptance_200": {
+      "status": "HOSTED_NATIVE_PRODUCT_SAVE_PASS_UI_OPEN",
+      "verified_pr_head": "9aa9dd671bb810c5c761c4ee220ae5c584f8b6e8",
+      "verified_merge_sha": "586bab688ce89edd9e10365309d5f69b5e2bfe0f",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46543607029,
+      "job_id": 142288420373,
+      "artifact_id": 15438053127,
+      "artifact_digest": "sha256:df20529525ada08180aa4351c724dfb5bd54331db57af294ec4ebf150dbd63fc",
+      "defect": "514586d regex repair removed native registration and freight modal script body; 1333d62 CI failed on independent product count 0 vs 1. 9aa9dd6 restored the existing reviewed input sequence and eight required control captures; no operating code changed.",
+      "confirmed": [
+        "Exact hosted Release build and isolated standard DB launch",
+        "Independent Release management test 1 passed / 0 failed (6.16s), all seven markers",
+        "Independent Release Excel roundtrip 1 passed / 0 failed (0.74s), both markers",
+        "Actual non-test EXE native product input and submit; exactly one unique product and wholesale 1000, semi 1500, retail 2000 independently verified after EXE close; native capture test 1 passed / 0 failed (48.80s)",
+        "Two physical viewports 1920x1080 and 1440x900 at 96 DPI; two initial, four navigation, eight control captures including freight-add; workflow verified manifest and hashes"
+      ],
+      "remaining": [
+        "Review actual PNGs and seven visual criteria; other DPI not verified",
+        "Actual freight form entry, group save and independent DB reopen; product UI reopen",
+        "Actual distribution ZIP and store PC acceptance"
+      ],
+      "limits": "CI-only Mesa, hosted synthetic isolated DB. Captures not visually reviewed in 200; no store data, package or operating source changes. Overall OPEN."
     }
   },
   "acceptance": {
@@ -1126,8 +1153,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "NOT_VERIFIED",
-        "evidence": "Independent actual UI capture test and shared isolated EXE fixture implemented at ebbfcab; workflow 8c883fd. Previous environment blocker 1024x768. Real UI capture/input/visual criteria NOT_VERIFIED."
+        "status": "PARTIAL_HOSTED_NATIVE_PRODUCT_SAVE_PASS",
+        "evidence": "9aa9dd6 PR head / 586bab6 tested merge, run 46543607029 job 142288420373 artifact 15438053127. Native product save exactly once and three prices independently verified after EXE close; both viewports and freight add modal captured, not visually reviewed. Native freight save, UI reopen, other DPI and seven visual criteria OPEN."
       },
       {
         "id": "PACKAGE",
