@@ -377,3 +377,10 @@
 ### 201차 후속 — 접수 업무 재료 상태 연동 (1차 통합)
 
 승인 설계: 최초 분석 전문 불변, 현재 주문 상태는 실제 필드와 원문 상태로 산출. 별도 SQLite 테이블 및 자동 보정/분석 재실행 추가 금지. 최종 분석 결과의 sourceMaterialStates를 해당 배송/품목에 부착(원문 사실, 별도 ID 없음); 기존 materialStates root는 최초 분석 기록용, egui 표시 projection은 기존 ID 변환 및 편집 후 실제 row/item ID와 값으로 갱신. Rust 병합/재분석/원문 정정에서 새 sourceMaterialStates 유지, 수동 상품 선택 시 기존 원문 유지할 때만 상태 보존. 기존 확인사항 종류 사용, 미확정 수량은 QUANTITY_LINK 및 잠정 1개 승인 금지, 실제 미기재 유지. 상태 근거 있는 이름/주소/연락처/상품 확인은 internalReviewFirst로 표시, 자동메시지에서 누락 템플릿 자동 사용 금지(명시 직원 문의 시 중립 확인항목). 기존 legacy/direct entry 데이터에 상태를 창작하지 않음. 기존 가격/부가세/운임/저장 권한/사용자 확정값 및 원문 유지. 신규 표시/수동 입력/재료 사실 보존 검사와 기존 필수 분석 검사 강화. 문서 단위 미귀속 확인/승인/해소 및 원문 연결 이동 후 잔여 적격성 정밀화, 전체 분석 불완전 차단/해소 정책, 최신 거래처별 수동 모델 상태 재연동, 실 DB 저장 복원 전수검증은 아직 미완료. 이번 변경 CI 미확인. VERIFYING.
+
+
+### 203차 — 접수 업무 연동 인수 및 수동 원문 연결 경계
+
+- 인수: 201차 검증 head b77f091, CI 46744843140의 recognition-core/manual-classification success 재조회. 브랜치 실제 인수 head 3876e6a(기준보다 2 commits ahead, 11 files 변경). 해당 1차 상태 연동 신규 CI 조회 결과 없음, 250/0/3 검증은 b77f091에 한정. 최초 분석/현 주문 상태 분리, sourceMaterialStates 및 internalReviewFirst 계약 유지.
+- 실제 결함 확인: manual_draft::initial은 확정 source spans, 미선택 row candidates, nearest-row unassignedEvidence, analysisEvidence를 같은 blocks로 변환하고 targetId+현재 셀 값만으로 초기 assignments를 생성했다. 따라서 미선택 이름/주소/연락처 재료가 기존 셀에 값이 있다는 이유로 자동 연결될 수 있고 더 긴 미선택 후보가 실제 확정 원문 블록을 가릴 수 있었다. 이는 미귀속 표시를 소유권으로 전환하지 않는 201차 계약과 불일치. 수정 [66c718c](https://github.com/ThunderStrikerKR/TSBH/commit/66c718cac2cedb7138b3a9cc6d47763159437d65): 실제 row/item sources의 start/end/targetId/field가 일치하는 블록만 초기 assignment 생성; 기존 source links 우선 겹침 처리 후 원문 순서 복원; 겹치지 않는 미선택/미귀속 블록은 직원 선택 대상으로 유지. 저장된 기존 manualClassification 명시 연결과 수동 연결/해제 동작 유지. 신규 합성 검사 initial_manual_never_promotes_candidate_or_display_owner_to_source_link: 긴 미선택 후보와 별도 미귀속 이름이 실제 연결을 대체/추가하지 못함, row 원본 보존. 기존 검사 기대값/분석 가중치/가격/운임/부가세/DB 스키마/main 변경 없음. 신규 CI 결과 미확인, VERIFYING.
+- 잔여: 문서 단위 미귀속 확인·해소·승인(수동 적용 시 unassignedEvidence 보존/필터 및 후보 projection 포함), 원문 연결 변경 후 잔여 상태 정밀화, 분석 불완전 차단·해소, 거래처 변경 수동 모델 재연동, SQLite 저장/복원 및 실제 egui 확인사항/자동메시지/승인 통합검증. 본 수정은 전수 감사 종료나 배포 승인 아님.
