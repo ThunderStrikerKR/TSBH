@@ -4364,7 +4364,7 @@
     "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
     "status": "NATIVE_RELEASE_PERFORMANCE_DESIGN_AND_SCOPED_VISUAL_RECHECK_VERIFIED_FULL_APPROVAL_OPEN",
     "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
-    "remaining": "Full visual/action coverage and physical DPI remain open, as do independently approved OCR and Full/Update/optional image package, isolated restore/SMB and representative Windows/store acceptance. No main merge. No additional operating source modification justified by this recheck.",
+    "remaining": "DPI paint correction exact CI and visual evidence; remaining full visual/action coverage, physical DPI, OCR/package/restore/SMB/store acceptance. No main merge.",
     "verifiedOperatingHead": "072018f6a6becc790111403260eb85c9e1f10b45",
     "policyCommit": "23a514cd1dc3f676e83cd778eb95948e12344159",
     "releaseAcceptanceCommit": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
@@ -4918,6 +4918,52 @@
         "No comprehensive VISUAL PASS, package approval or actual store acceptance."
       ],
       "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect."
+    },
+    "dpiAudit": {
+      "status": "CONFIRMED_SOURCE_ARITHMETIC_DEFECT_PATCHED_CI_AND_PHYSICAL_VISUAL_OPEN",
+      "baseline": "11670b0006fdb396e5cb151f2534c634b0962d6d",
+      "baselinePaintBlob": "e8716c758c46dd29588cd235756016a0c11dcffc",
+      "sourceEvidence": "toolbar_rule builds a slice of logical_width before edge_rule computes rounded device thickness; at 150%/175%, 1pt becomes 2px then is truncated to 1.5/1.75px. Inset endpoints were not independently snapped. This is a source arithmetic defect, not a claimed observed high-DPI screenshot.",
+      "priorCi": {
+        "runId": 46675840682,
+        "jobId": 142743390068,
+        "passed": [
+          "logical_alignment_tests",
+          "paint_grid_preserves_half_pixel_bound_and_center_parity",
+          "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+        ]
+      },
+      "scope": "Only common paint-only modal rules, no logical allocation, hit/clip bounds, native docking, pane minima, margin or business state changes. Existing CI group automatically includes focused new regression.",
+      "windowMinimum": {
+        "logical": [
+          1260,
+          720
+        ],
+        "physicalAt100": [
+          1260,
+          720
+        ],
+        "physicalAt125": [
+          1575,
+          900
+        ],
+        "physicalAt150": [
+          1890,
+          1080
+        ],
+        "physicalAt175": [
+          2205,
+          1260
+        ],
+        "physicalAt200": [
+          2520,
+          1440
+        ],
+        "decision": "Below-minimum monitor work area is a separate existing support boundary, not arbitrarily reduced. No forced scaling or global redesign. Actual OS behavior not verified."
+      },
+      "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested.",
+      "auditFile": "docs/ui-visual-verification/audits/i10-release-visual-199.json",
+      "defectId": "I10-DPI-01"
     }
   }
 }

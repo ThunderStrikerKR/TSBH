@@ -3,10 +3,11 @@
   "id": "i10-release-visual-199",
   "screen": "실제 Release 접수 및 상품/운임 관리",
   "files": [
-    "egui-app/src/main.rs"
+    "egui-app/src/main.rs",
+    "egui-app/src/ui_layout/pixel_paint.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Known narrow reception scroll-visibility defect I10-VIS-01 closed on exact 638bbc6 hosted Release at 96 DPI after pixel review and native wheel down/up. Other criteria remain partially verified; actual all-screen last-row, configured-folder buttons, error/cancel, address/IME, linked highlight, physical DPI and Kakao docking not established.",
+  "reason": "Previously verified reception overflow defect remains closed for 638bbc6. DPI paint-only correction changes modal rule pixels; exact new source visual evidence pending, physical non-96 DPI remains open.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
@@ -45,6 +46,12 @@
       "status": "CLOSED",
       "correction": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review.",
       "resolution": "New artifact visually confirms solid rail visible with pointer away, complete folder setup text at scroll end, fixed header and separator, identical full before/reset PNG bytes. No further UI modification justified by observed captures."
+    },
+    {
+      "id": "I10-DPI-01",
+      "description": "Shared modal toolbar rule truncates device-rounded stroke thickness at fractional scale; inset ends may remain fractional.",
+      "status": "OPEN",
+      "correction": "Snap paint-only rule anchors and endpoints; constrain against full remaining surface instead of logical-width slice. Add test for 100/125/150/175/200% and bounded empty rule; closure requires exact new CI and physical visual evidence."
     }
   ],
   "limits": [
@@ -97,5 +104,49 @@
       "fullImageResetEqual": true
     },
     "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect."
+  },
+  "dpiAudit": {
+    "status": "CONFIRMED_SOURCE_ARITHMETIC_DEFECT_PATCHED_CI_AND_PHYSICAL_VISUAL_OPEN",
+    "baseline": "11670b0006fdb396e5cb151f2534c634b0962d6d",
+    "baselinePaintBlob": "e8716c758c46dd29588cd235756016a0c11dcffc",
+    "sourceEvidence": "toolbar_rule builds a slice of logical_width before edge_rule computes rounded device thickness; at 150%/175%, 1pt becomes 2px then is truncated to 1.5/1.75px. Inset endpoints were not independently snapped. This is a source arithmetic defect, not a claimed observed high-DPI screenshot.",
+    "priorCi": {
+      "runId": 46675840682,
+      "jobId": 142743390068,
+      "passed": [
+        "logical_alignment_tests",
+        "paint_grid_preserves_half_pixel_bound_and_center_parity",
+        "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+      ]
+    },
+    "scope": "Only common paint-only modal rules, no logical allocation, hit/clip bounds, native docking, pane minima, margin or business state changes. Existing CI group automatically includes focused new regression.",
+    "windowMinimum": {
+      "logical": [
+        1260,
+        720
+      ],
+      "physicalAt100": [
+        1260,
+        720
+      ],
+      "physicalAt125": [
+        1575,
+        900
+      ],
+      "physicalAt150": [
+        1890,
+        1080
+      ],
+      "physicalAt175": [
+        2205,
+        1260
+      ],
+      "physicalAt200": [
+        2520,
+        1440
+      ],
+      "decision": "Below-minimum monitor work area is a separate existing support boundary, not arbitrarily reduced. No forced scaling or global redesign. Actual OS behavior not verified."
+    },
+    "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested."
   }
 }
