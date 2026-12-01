@@ -5555,6 +5555,230 @@ mod tests {
              "origin":"FACTORY","active":true,"variants":[{"id":"vgt","color":"Black"}]}
         ],"aliases":[],"clients":[]})
     }
+
+    // 201차: business expectations independent of the old decision order.
+    // Use only synthetic sources and the actual production analysis entry.
+    fn blind_spot_analysis(raw:&str,catalog:&Value)->Value{
+        let out=analyze_with_trace(raw,catalog,None,true).expect("synthetic analysis");
+        let plain=analyze(raw,catalog,None).expect("synthetic analysis without trace");
+        for field in ["recipients","candidates","unassigned"]{
+            assert_eq!(out[field],plain[field],"trace must not change {field}");
+        }
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let check=|s:&Value|{
+            let a=s["start"].as_u64().expect("source start") as usize;
+            let b=s["end"].as_u64().expect("source end") as usize;
+            assert!(a<b&&b<=units.len(),"valid original UTF-16 extent");
+            assert_eq!(String::from_utf16(&units[a..b]).unwrap(),s["text"].as_str().unwrap());
+        };
+        let rows=out["recipients"].as_array().unwrap();
+        let unassigned=out["unassigned"].as_array().unwrap();
+        for source in out["candidates"].as_array().unwrap(){
+            check(source);
+            if source["recipientId"].is_null(){
+                assert!(unassigned.contains(&source["id"]));
+            }else{
+                assert!(rows.iter().any(|r|r["id"]==source["recipientId"]));
+                assert!(!unassigned.contains(&source["id"]));
+            }
+        }
+        let mut used_counts=HashSet::new();
+        for row in rows{
+            for source in row["sources"].as_array().unwrap(){
+                check(source);
+                assert_eq!(source["recipientId"],row["id"]);
+                assert_eq!(source["targetId"],row["id"]);
+            }
+            for item in row["items"].as_array().unwrap(){
+                let sources=item["sources"].as_array().unwrap();
+                for source in sources{
+                    check(source);
+                    assert_eq!(source["recipientId"],row["id"]);
+                    assert_eq!(source["targetId"],item["id"]);
+                    if source["field"]=="quantity"{
+                        // These fixtures have no common/each instruction.
+                        assert!(used_counts.insert((source["start"].as_u64().unwrap(),
+                            source["end"].as_u64().unwrap())),"count source reused");
+                    }
+                }
+                let count=sources.iter().filter(|s|s["field"]=="quantity").count();
+                assert_eq!(count,usize::from(item["quantityConfirmed"]==true));
+                if count==0{assert!(item["quantity"].is_null());}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn blind_spot_single_delivery_omission_matrix(){
+        let catalog=state();
+        // Each field missing individually, and multiple optional fields.
+        // A detached count cannot create an item where none was written.
+        for mask in [0u8,1,2,4,8,16,2|4,1|4,2|4|16]{
+            let raw=[
+                (1,"수취인: 김가상"),(2,"주소: 서울특별시 마포구 월드컵로 20"),
+                (4,"010-1234-5678"),(8,"GT-1 블랙"),(16,"3개")
+            ].into_iter().filter_map(|(bit,s)|(mask&bit==0).then_some(s))
+                .collect::<Vec<_>>().join("\n");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1,"omission mask {mask}");
+            let row=&rows[0];
+            assert_eq!(row["name"],if mask&1==0{"김가상"}else{""},"mask {mask}");
+            assert_eq!(row["address"],if mask&2==0{"서울특별시 마포구 월드컵로 20"}else{""},"mask {mask}");
+            assert_eq!(row["mobile"],if mask&4==0{"010-1234-5678"}else{""},"mask {mask}");
+            let items=row["items"].as_array().unwrap();
+            if mask&8!=0{
+                assert!(items.is_empty(),"missing product cannot be invented");
+                assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+                    c["kind"]=="quantity"&&c["text"]=="3개"&&c["recipientId"].is_null()));
+            }else{
+                assert_eq!(items.len(),1,"mask {mask}");
+                assert_eq!(items[0]["productId"],"pgt","mask {mask}");
+                if mask&16==0{
+                    assert_eq!(items[0]["quantity"],3,"mask {mask}");
+                    assert_eq!(items[0]["quantityConfirmed"],true,"mask {mask}");
+                }else{
+                    assert!(items[0]["quantity"].is_null());
+                    assert_eq!(items[0]["quantityConfirmed"],false);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blind_spot_nameless_irregular_partial_deliveries(){
+        let raw=concat!(
+            "주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 2개\n\n",
+            "GT-1 3개\n주소: 부산광역시 해운대구 센텀로 10\n\n",
+            "010-3456-7890\n주소: 경기도 의정부시 시민로 100\n709-1 4개");
+        let out=blind_spot_analysis(raw,&state());
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        for (address,mobile,id,q) in [
+            ("서울특별시 마포구 월드컵로 20","010-1234-5678","p709",2),
+            ("부산광역시 해운대구 센텀로 10","","pgt",3),
+            ("경기도 의정부시 시민로 100","010-3456-7890","p709-1",4)
+        ]{
+            let row=rows.iter().find(|r|r["address"]==address).expect("independent destination");
+            assert_eq!(row["name"],"");
+            assert_eq!(row["mobile"],mobile);
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["productId"],id);
+            assert_eq!(items[0]["quantity"],q);
+            assert_eq!(items[0]["quantityConfirmed"],true);
+        }
+    }
+
+    #[test]
+    fn blind_spot_equal_field_values_do_not_merge_independent_deliveries(){
+        for same_name in [true,false]{
+            let second_name=if same_name{"김가상"}else{"박가상"};
+            let second_address=if same_name{"부산광역시 해운대구 센텀로 10"}
+                else{"서울특별시 마포구 월드컵로 20"};
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 2개\n\n수취인: {second_name}\n주소: {second_address}\n010-2345-6789\nGT-1 3개");
+            let out=blind_spot_analysis(&raw,&state());
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),2);
+            for (name,address,mobile,id,q) in [
+                ("김가상","서울특별시 마포구 월드컵로 20","010-1234-5678","p709",2),
+                (second_name,second_address,"010-2345-6789","pgt",3)
+            ]{
+                let r=rows.iter().find(|r|r["mobile"]==mobile).expect("distinct contact");
+                assert_eq!(r["name"],name);
+                assert_eq!(r["address"],address);
+                assert_eq!(r["items"].as_array().unwrap().len(),1);
+                assert_eq!(r["items"][0]["productId"],id);
+                assert_eq!(r["items"][0]["quantity"],q);
+                assert_eq!(r["items"][0]["quantityConfirmed"],true);
+            }
+        }
+    }
+
+    #[test]
+    fn blind_spot_unresolved_identity_retains_actual_item_quantity_relation(){
+        let mut catalog=state();
+        catalog["aliases"]=json!([{"id":"conflicting-role","text":"GT-1 블랙","productId":"p709"}]);
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\nGT-1 블랙\n010-1234-5678\n2개";
+        let out=blind_spot_analysis(raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        let row=&rows[0];
+        assert_eq!(row["name"],"김가상");
+        assert_eq!(row["mobile"],"010-1234-5678");
+        assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
+        let items=row["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        let item=&items[0];
+        assert!(item["productId"].is_null());
+        assert!(item["variantId"].is_null());
+        assert!(item["productCandidates"].as_array().unwrap().len()>=2);
+        assert_eq!(item["quantity"],2);
+        assert_eq!(item["quantityConfirmed"],true);
+    }
+
+    #[test]
+    fn blind_spot_missing_middle_quantity_preserves_independent_pairs(){
+        let raw=concat!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n",
+            "709 2개\nGT-1\n709-1 4개\n010-1234-5678");
+        let out=blind_spot_analysis(raw,&state());
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        let items=rows[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),3);
+        for (id,q) in [("p709",Some(2)),("pgt",None),("p709-1",Some(4))]{
+            let item=items.iter().find(|i|i["productId"]==id).expect("written item");
+            assert_eq!(item["quantity"].as_i64(),q);
+            assert_eq!(item["quantityConfirmed"],q.is_some());
+        }
+    }
+
+    #[test]
+    fn blind_spot_conflicting_roles_and_missing_fields_coexist(){
+        let mut catalog=state();
+        catalog["aliases"]=json!([{"id":"name-overlap","text":"가상상사","productId":"pgt"}]);
+        let raw=concat!(
+            "수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\nGT-1 블랙\n010-1234-5678\n2개\n\n",
+            "가상상사\n주소: 부산광역시 해운대구 센텀로 10\n709 3개\n\n",
+            "수취인: 박가상\n주소: 경기도 의정부시 시민로 100\n010-3456-7890\n709-1 4개");
+        let out=blind_spot_analysis(raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),3);
+        for (name,mobile,id,q) in [("김가상","010-1234-5678","pgt",2),
+            ("가상상사","","p709",3),("박가상","010-3456-7890","p709-1",4)]{
+            let row=rows.iter().find(|r|r["name"]==name).expect("source recipient");
+            assert_eq!(row["mobile"],mobile);
+            assert_eq!(row["items"].as_array().unwrap().len(),1);
+            assert_eq!(row["items"][0]["productId"],id);
+            assert_eq!(row["items"][0]["quantity"],q);
+            assert_eq!(row["items"][0]["quantityConfirmed"],true);
+        }
+    }
+
+    #[test]
+    fn blind_spot_multiple_deliveries_and_catalog_order_invariance(){
+        let catalog=state();
+        let raw=(0..8).map(|i|format!(
+            "수취인: 가상기관{}\n주소: 서울특별시 마포구 월드컵로 {}\n010-5555-{:04}\n{} {}개",
+            i+1,20+i,i+100,if i%2==0{"709"}else{"GT-1"},i+1))
+            .collect::<Vec<_>>().join("\n\n");
+        let out=blind_spot_analysis(&raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),8);
+        for (i,r) in rows.iter().enumerate(){
+            assert_eq!(r["name"],format!("가상기관{}",i+1));
+            assert_eq!(r["items"].as_array().unwrap().len(),1);
+            assert_eq!(r["items"][0]["productId"],if i%2==0{"p709"}else{"pgt"});
+            assert_eq!(r["items"][0]["quantity"].as_u64(),Some((i+1) as u64));
+            assert_eq!(r["items"][0]["quantityConfirmed"],true);
+        }
+        let mut reversed=catalog.clone();
+        reversed["products"].as_array_mut().unwrap().reverse();
+        let other=analyze(&raw,&reversed,None).unwrap();
+        assert_eq!(out["recipients"],other["recipients"]);
+    }
+
     #[test]
     fn common_candidates_preserve_competing_types_before_selection(){
         let state=state();

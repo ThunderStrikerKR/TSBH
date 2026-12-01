@@ -97,6 +97,13 @@ def verify_discovery(listed, ignored, final, phase02=False, phase03=False, phase
         "physical_line_contexts_are_partition_invariant",
         "ordered_model_and_memo_occurrences_preserve_distinct_roles",
         "competing_address_ranges_survive_legacy_projection",
+        "blind_spot_single_delivery_omission_matrix",
+        "blind_spot_nameless_irregular_partial_deliveries",
+        "blind_spot_equal_field_values_do_not_merge_independent_deliveries",
+        "blind_spot_unresolved_identity_retains_actual_item_quantity_relation",
+        "blind_spot_missing_middle_quantity_preserves_independent_pairs",
+        "blind_spot_conflicting_roles_and_missing_fields_coexist",
+        "blind_spot_multiple_deliveries_and_catalog_order_invariance",
     ]
     if phase02 or final:
         required.extend(name for names in PHASE02_TESTS.values() for name in names)
