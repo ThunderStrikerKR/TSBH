@@ -1302,9 +1302,14 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
     }
     fn evaluate_rows(&self,search:&ProductSearch<'a,'s>,
         shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Vec<SelectedRecord<'_,'a>>{
+        self.evaluate_row_partition(search,shared,None)
+    }
+    fn evaluate_row_partition(&self,search:&ProductSearch<'a,'s>,
+        shared:Option<&features::DocumentFeatures<'_,'_,'_>>,alternative:Option<(usize,usize)>)
+        ->Vec<SelectedRecord<'_,'a>>{
         let mut selected=Vec::new();
         let mut sender_active=Some(false);
-        for group in &self.partitions{
+        for (group_index,group) in self.partitions.iter().enumerate(){
             // A boundary alternative is not a priority tier. Verify each
             // record against the same collected source evidence, without
             // requiring optional delivery fields or a unique SKU identity.
@@ -1396,6 +1401,22 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     .any(|&i|missing_probe(&self.rows[i]))&&
                     !(best.rows.len()>1&&best.rows.iter().all(|&i|self.rows[i].explicit_zone.is_some())){
                     ambiguous=true;
+                }
+            }
+            // The local partition is a hypothesis. A complete candidate
+            // from the immutable record pool may enter the same downstream
+            // evaluator. Sender/common/memo boundaries and incomplete
+            // discovery are not overridden by a recipient hypothesis.
+            if let Some((g,p))=alternative.filter(|(g,_)|*g==group_index){
+                debug_assert_eq!(g,group_index);
+                if let Some(candidate)=group.get(p){
+                    if !self.incomplete&&!whole.ignored&&whole.note.is_none()&&!whole.dispatch&&
+                        group.iter().flat_map(|p|&p.rows).all(|&i|
+                            !matches!(self.rows[i].explicit_zone,Some(SourceZone::Sender|SourceZone::Common)))&&
+                        candidate.rows.iter().all(|&i|!missing_probe(&self.rows[i])){
+                        best=candidate;
+                        ambiguous=false;
+                    }
                 }
             }
             if ambiguous{
@@ -4092,7 +4113,6 @@ fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:
 }
 fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool)->Result<Value,String>{
-    let mut trace=include_trace.then(Vec::<Value>::new);
     let client_id = client_id(client);
     let phone=phone_regex();
     let person_label=recipient_label();
@@ -4105,6 +4125,120 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Keep the requested profile. Incomplete discovery is a validation
     // state, not a reason to silently change the evaluation coefficients.
     let rows=document.evaluate_rows(&search,shared_features.as_ref());
+    let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+        &geometry,&document,&shared_features,&person_label,&mut search,rows)?;
+    if document.incomplete||shared_features.is_none(){return Ok(base);}
+    compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
+        &geometry,&document,&shared_features,&person_label,&mut search)
+}
+// Compare complete, source-backed business relationships. Coordinates
+// distinguish two equal names/products in different parts of an order.
+// An isolated labelled name is not an independent delivery relation.
+type BoundaryRelations=BTreeSet<(String,u64,u64,String,String)>;
+fn boundary_relationships(out:&Value)->BoundaryRelations{
+    let mut relations=BoundaryRelations::new();
+    for row in out["recipients"].as_array().into_iter().flatten(){
+        let anchor=row["evidence"]["start"].as_u64();
+        let name=row["name"].as_str().unwrap_or("");
+        let owner=anchor.map_or_else(||format!("unnamed:{name}"),|a|format!("{a}:{name}"));
+        let mut supported=false;
+        for source in row["sources"].as_array().into_iter().flatten(){
+            let field=source["field"].as_str().unwrap_or("");
+            if !matches!(field,"address"|"phone"|"mobile"|"note"){continue;}
+            if let Some((a,b))=source["start"].as_u64().zip(source["end"].as_u64()){
+                supported=true;
+                relations.insert((field.to_owned(),a,b,owner.clone(),
+                    source["text"].as_str().unwrap_or("").to_owned()));
+            }
+        }
+        for item in row["items"].as_array().into_iter().flatten(){
+            let Some(id)=item["productId"].as_str().filter(|s|!s.is_empty())else{continue;};
+            if item["quantityConfirmed"]!=true{continue;}
+            let sources=item["sources"].as_array().into_iter().flatten().collect::<Vec<_>>();
+            let product=sources.iter().find(|s|s["field"]=="product");
+            let quantity=sources.iter().find(|s|s["field"]=="quantity");
+            if let (Some(p),Some(q))=(product,quantity){
+                if let (Some(a),Some(b),Some(c),Some(d))=(p["start"].as_u64(),p["end"].as_u64(),
+                    q["start"].as_u64(),q["end"].as_u64()){
+                    supported=true;
+                    relations.insert(("item".to_owned(),a,b,owner.clone(),
+                        format!("{id}:{}:{c}:{d}:{}",item["variantId"],item["quantity"])));
+                }
+            }
+        }
+        if supported{
+            for source in row["sources"].as_array().into_iter().flatten().filter(|s|s["field"]=="name"){
+                if let Some((a,b))=source["start"].as_u64().zip(source["end"].as_u64()){
+                    relations.insert(("name".to_owned(),a,b,owner.clone(),name.to_owned()));
+                }
+            }
+        }
+    }
+    relations
+}
+fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value,client:Option<&Value>,
+    include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
+    document:&DocumentCandidates<'a,'s>,
+    shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
+    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    let selected=document.evaluate_rows(search,shared_features.as_ref());
+    let base_relations=boundary_relationships(&base);
+    let mut winner:Option<(Value,BoundaryRelations)>=None;
+    let mut ambiguous=false;
+    let mut comparisons=Vec::new();
+    for (g,group) in document.partitions.iter().enumerate(){
+        if group.len()<2{continue;}
+        let whole=&document.rows[group[0].rows[0]];
+        if whole.ignored||whole.note.is_some()||whole.dispatch||
+            group.iter().flat_map(|p|&p.rows).any(|&i|
+                matches!(document.rows[i].explicit_zone,Some(SourceZone::Sender|SourceZone::Common))){continue;}
+        let original=selected.iter().filter(|s|s.row.line.number==whole.line.number)
+            .map(|s|(s.row.line.start,s.row.line.text.len(),s.unresolved)).collect::<Vec<_>>();
+        for (p,partition) in group.iter().enumerate(){
+            let extent=partition.rows.iter().map(|&i|{
+                let r=&document.rows[i].line;(r.start,r.text.len(),false)
+            }).collect::<Vec<_>>();
+            if extent==original{continue;}
+            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),Some((g,p)));
+            let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                geometry,document,shared_features,person_label,search,rows)?;
+            let relations=boundary_relationships(&next);
+            // Retain independent established relationships, not the
+            // previous partition coordinates. A mere increase in row
+            // count or isolated names cannot prove a better boundary.
+            let viable=base_relations.is_subset(&relations)&&relations!=base_relations;
+            if include_trace{
+                comparisons.push(json!({"kind":"recordCompositionAlternative",
+                    "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
+                    "preservesRelationships":base_relations.is_subset(&relations),
+                    "newRelationships":relations.difference(&base_relations).count(),"viable":viable}));
+            }
+            if viable{
+                if let Some((_,previous))=&winner{
+                    if previous!=&relations{ambiguous=true;}
+                }else{winner=Some((next,relations));}
+            }
+        }
+    }
+    let accepted=winner.is_some()&&!ambiguous;
+    if !ambiguous{
+        if let Some((next,_))=winner{base=next;}
+    }
+    if include_trace&&!comparisons.is_empty(){
+        if let Some(log)=base["decisionTrace"]["entries"].as_array_mut(){
+            log.extend(comparisons);
+            log.push(json!({"kind":"recordCompositionDecision","alternativeSelected":accepted,
+                "multipleSupportedAlternatives":ambiguous}));
+        }
+    }
+    Ok(base)
+}
+fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
+    include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
+    document:&DocumentCandidates<'a,'s>,shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,
+    person_label:&Regex,mut search:&mut ProductSearch<'a,'s>,
+    rows:Vec<SelectedRecord<'_,'a>>)->Result<Value,String>{
+    let mut trace=include_trace.then(Vec::<Value>::new);
     // This is only the cache-completeness signal, not certification that
     // all competing record/zone/type hypotheses have been discovered.
     debug_assert_eq!(document.incomplete,search.truncated);
@@ -5362,6 +5496,32 @@ mod tests {
             assert_eq!(String::from_utf16(&units[geometry.utf16(c.span.start)..geometry.utf16(c.span.end)]).unwrap(),
                 c.span.text(&raw));
         }
+    }
+    #[test]
+    fn record_alternatives_reuse_discovered_candidates_in_downstream_composition(){
+        let catalog=state();
+        let raw="수취인: 김가상\n010-1234-5678\n709 1개 / GT-1 2개";
+        let geometry=SourceGeometry::new(raw);
+        let phone=phone_regex();
+        let label=recipient_label();
+        let mut search=ProductSearch::new(&catalog,"");
+        let doc=collect_document(&geometry,&phone,&label,&mut search);
+        let shared=features::DocumentFeatures::build(&geometry,&doc);
+        let count=search.probes.len();
+        let occurrence_count=doc.occurrences.len();
+        let rows=doc.evaluate_rows(&search,shared.as_ref());
+        let base=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
+            &geometry,&doc,&shared,&label,&mut search,rows).unwrap();
+        let result=compare_record_compositions(base,raw,&catalog,None,true,weights::BASELINE,false,
+            &geometry,&doc,&shared,&label,&mut search).unwrap();
+        assert_eq!(search.probes.len(),count);
+        assert_eq!(doc.occurrences.len(),occurrence_count);
+        let row=&result["recipients"][0];
+        assert_eq!(row["name"],"김가상");
+        assert_eq!(row["items"].as_array().unwrap().len(),2);
+        assert!(result["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recordCompositionAlternative"));
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],result["recipients"]);
     }
     #[test]
     fn incompatible_record_boundaries_do_not_confirm_the_whole_row(){
