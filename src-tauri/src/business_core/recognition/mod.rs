@@ -3241,18 +3241,19 @@ fn merge_recipient_role_compositions(base:&CompositionEvaluation,anchors:&[usize
         evaluation:next,trace:next_trace,events:Some(next_events)})
 }
 // Evaluate a connected set of product-role hypotheses in the same
-// unprojected graph. Each changed source must have its own actual item
-// and independent quantity. Unrelated established links and explicit
-// membership remain constraints; a quantity cannot be used twice.
+// unprojected graph. A written item may have a missing quantity.
+// Positive independent item/delivery evidence and actual item/count
+// evidence are different relations. Unrelated established links and
+// explicit membership remain constraints; a quantity cannot be used twice.
 fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],hits:&[ProductHit],
     provisional:&HashSet<usize>,reconsidered:&HashSet<usize>,
     roles:&[(usize,Evidence,ProductHit)],base_links:&HashMap<usize,usize>,
     base_pairs:&HashSet<(usize,usize)>,base_plan:&ItemQuantityPlan,
     geometry:&SourceGeometry<'_>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    trace:bool,profile:weights::Profile)->(Option<RoleComposition>,bool,bool,bool){
+    trace:bool,profile:weights::Profile)->(Option<RoleComposition>,bool,bool,bool,bool){
     let changed=roles.iter().map(|(source,_,_)|*source).collect::<HashSet<_>>();
-    if changed.len()!=roles.len(){return (None,false,false,false);}
+    if changed.len()!=roles.len(){return (None,false,false,false,false);}
     let mut next_events=events.to_vec();
     let mut next_hits=hits.to_vec();
     let mut next_provisional=provisional.clone();
@@ -3279,15 +3280,36 @@ fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
     let next_pairs=independent_quantity_pairs(&next_hits,&next_events,geometry,
         shared,profile,&mut next_scores);
     let mut targets=HashMap::new();
-    let actual_pairs=roles.iter().all(|(source,_,_)|{
+    let mut actual_pairs=true;
+    let mut role_supported=true;
+    for (source,_,hit) in roles{
         let j=next_hits.iter().position(|h|h.evidence==*source).expect("role item");
         let actual=next_plan.attachments[j].iter().any(|&(owner,item)|
             next_plan.quantity_links[owner][item].is_some_and(|q|next_pairs.contains(&(j,q))));
         let target=next.product_owners[j].filter(|&i|next.candidate_to_recipient[i].is_some()&&
             !next.conflict[i]&&next.contact_conflict_sources[i].is_empty());
+        actual_pairs&=actual&&target.is_some();
+        // An absent or unresolved quantity is not negative type evidence.
+        // A literal registered identity can instead be supported by an
+        // independent local delivery relation. Do not infer a count, or
+        // overwrite an already established name merely from a catalog match.
+        // Alias-only/name conflicts still need independent corroboration.
+        let local_item=target.is_some_and(|i|{
+            let anchor=next_anchors[i];
+            let established_name=anchors.iter().position(|&a|a==*source)
+                .is_some_and(|old|base.candidate_to_recipient[old].is_some());
+            let independent_destination=next.explicit[i]||next.independent[i].iter().any(|&e|
+                e!=*source&&matches!(next_events[e].kind,"address"|"phone"|"mobile")&&
+                same_delivery_block(&next.delivery_index.cycles,&next_events,anchor,e,shared))
+                ||matches!(next_events[anchor].kind,"address"|"phone"|"mobile");
+            !established_name&&hit.decision["match"]["kind"]=="NAME"&&
+                hit.decision["productId"].as_str().is_some_and(|id|!id.is_empty())&&
+                independent_destination&&next.independent[i].contains(source)&&
+                same_delivery_block(&next.delivery_index.cycles,&next_events,*source,anchor,shared)
+        });
         if let Some(i)=target{targets.insert(*source,next_anchors[i]);}
-        actual&&target.is_some()
-    });
+        role_supported&=target.is_some()&&(actual||local_item);
+    }
     let next_links=next.confirmed_links();
     let next_independent=independent_composition_links(&next,&next_anchors,&next_events,shared);
     let preserves=base_links.iter().all(|(&e,&old)|{
@@ -3311,11 +3333,11 @@ fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
             let Some(j)=next_hits.iter().position(|other|other.evidence==h.evidence)else{return false;};
             next_plan.attachments[j].iter().any(|&(o,k)|next_plan.quantity_links[o][k]==Some(q))
         }));
-    let result=(actual_pairs&&preserves&&quantity_preserved).then(||RoleComposition{
+    let result=(role_supported&&preserves&&quantity_preserved).then(||RoleComposition{
         source:roles[0].0,anchors:next_anchors,representatives:next_reps,
         provisional:next_provisional,hits:next_hits,evaluation:next,trace:next_trace,
         events:Some(next_events)});
-    (result,actual_pairs,preserves,quantity_preserved)
+    (result,actual_pairs,role_supported,preserves,quantity_preserved)
 }
 fn related_product_role_groups(roles:&[(usize,Evidence,ProductHit)],events:&[Evidence],
     cycles:&[Option<usize>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)
@@ -3549,12 +3571,13 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             &base,hits,events,geometry,shared,profile,&mut quantity_scores));
         for role in &reverse_roles{
             let source=role.0;
-            let (result,actual_pair,preserves,quantity_preserved)=evaluate_product_role_group(
+            let (result,actual_pair,role_supported,preserves,quantity_preserved)=evaluate_product_role_group(
                 &base,anchors,events,rows,hits,provisional,reconsidered,std::slice::from_ref(role),
                 &base_links,base_pairs,base_plan,geometry,shared,trace.is_some(),profile);
             if let Some(log)=comparisons.as_mut(){
                 log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
                     "sourceKind":"product","evaluated":true,"independentQuantity":actual_pair,
+                    "independentItemRole":role_supported,
                     "preservesIndependentRelations":preserves,"preservesItemQuantity":quantity_preserved,
                     "viable":result.is_some()}));
             }
@@ -3575,14 +3598,15 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         if group.len()<2||group.iter().all(|r|supported_reverse.contains(&r.0)){continue;}
         if group.iter().any(|r|ambiguous_sources.contains(&r.0)){continue;}
         dependent_groups+=1;
-        let (result,actual_pair,preserves,quantity_preserved)=evaluate_product_role_group(
+        let (result,actual_pair,role_supported,preserves,quantity_preserved)=evaluate_product_role_group(
             &base,anchors,events,rows,hits,provisional,reconsidered,&group,&base_links,
             independent_pairs.as_ref().expect("base pairs"),base_quantity_plan.as_ref().expect("base plan"),
             geometry,shared,trace.is_some(),profile);
         if let Some(log)=comparisons.as_mut(){
             log.push(json!({"kind":"dependentProductRoleComposition",
                 "sources":group.iter().map(|r|events[r.0].start).collect::<Vec<_>>(),
-                "independentQuantities":actual_pair,"preservesIndependentRelations":preserves,
+                "independentQuantities":actual_pair,"independentItemRoles":role_supported,
+                "preservesIndependentRelations":preserves,
                 "preservesItemQuantity":quantity_preserved,"viable":result.is_some()}));
         }
         if let Some(result)=result{
