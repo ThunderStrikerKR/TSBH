@@ -1990,7 +1990,6 @@ fn address_chain_support(profile:weights::Profile,direct:DeliveryRelationEvidenc
 // Do not rescan the entire event list for each competing anchor.
 struct DeliveryOwnerIndex{
     explicit:Vec<Option<usize>>,
-    local:Vec<Vec<usize>>,
     addresses:Vec<(usize,Vec<AddressAffinity>)>,
     contact_order:(bool,Option<bool>),
     address_order:(bool,Option<bool>),
@@ -2103,12 +2102,9 @@ impl DeliveryOwnerIndex{
         // A representative is a proposed composition coordinate, not
         // an explicit source assignment. Its own address/contact must
         // compete with the other delivery hypotheses as well.
-        let mut local=vec![Vec::new();anchors.len()];
         for (index,e) in events.iter().enumerate(){
             if !matches!(e.kind,"address"|"phone"|"mobile"){continue;}
             explicit[index]=explicit_recipient_anchor(anchors,events,index,rows);
-            let position=anchors.partition_point(|&i|events[i].start<e.start).checked_sub(1);
-            if let Some(owner)=explicit[index].or(position){local[owner].push(index);}
         }
         let affinity_score=|a:usize,b:usize|{
             let (a_start,b_start)=(events[a].start,events[b].start);
@@ -2155,7 +2151,7 @@ impl DeliveryOwnerIndex{
             paragraph_core.entry(events[i].paragraph).or_default().push(i);
             previous=Some(i);
         }
-        Self{explicit,local,addresses,contact_order:order("mobile"),address_order:order("address"),
+        Self{explicit,addresses,contact_order:order("mobile"),address_order:order("address"),
             preceding_core,following_core,paragraph_core,cycles:cycle_ids,representatives}
     }
     // Two consecutive contacts across a blank boundary may be one
@@ -2279,10 +2275,7 @@ fn assess_recipient_owner(
     if anchors.is_empty(){return OwnerAssessment::default();}
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
-    let unit=weights::SCALE;
     let contact=matches!(candidate.kind,"phone"|"mobile");
-    let same_field=|e:&Evidence|if contact{matches!(e.kind,"phone"|"mobile")}
-        else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"};
     let boundary=anchors.partition_point(|&i|events[i].start<candidate.start);
     // Compute direct evidence once; reuse it for the indirect chain
     // and the final score, rather than counting a shared structural fact
@@ -2310,29 +2303,10 @@ fn assess_recipient_owner(
             }
         }
     }
-    let context=anchors.iter().enumerate().map(|(i,&a)|{
-        let anchor=&events[a];
-        let before=anchor.start<candidate.start;
-        let mut has_delivery=false;
-        let mut has_address=false;
-        let mut has_same_field=false;
-        for &j in &index.local[i]{
-            if j==evidence_index{continue;}
-            let e=&events[j];
-            if before&&e.end<=candidate.start{
-                has_delivery|=e.paragraph==anchor.paragraph;
-                has_address|=!contact&&candidate.reason!="들여쓰기된 상세주소 연속 행"&&same_field(e);
-            }else if !before{
-                has_same_field|=same_field(e);
-            }
-        }
-        // Missing delivery information is not positive evidence.
-        // Retain only the existing competing same-field contribution.
-        let score=if before{
-            -unit/2*i64::from(has_address)
-        }else{-unit*i64::from(has_same_field)};
-        (has_delivery,has_address,has_same_field,score)
-    }).collect::<Vec<_>>();
+    // Score only observed relationships. A field's absence, or the
+    // apparent availability of a destination slot, is not a vote.
+    // Actual incompatible address/contact assignments are checked in
+    // the common composition evaluator, not by a positional penalty.
     let (initial_order,observed_order)=if contact{index.contact_order}else{index.address_order};
     let pattern_support=anchors.iter().map(|&a|{
         // Observed role order and membership in a repeated cycle are
@@ -2343,7 +2317,7 @@ fn assess_recipient_owner(
         profile.observed_direction(events[a].kind=="name"&&observed_order==Some(before))
     }).collect::<Vec<_>>();
     let scores=direct.iter().enumerate().map(|(i,&evidence)|
-        evidence.score(profile)+context[i].3+address_votes[i]+pattern_support[i]
+        evidence.score(profile)+address_votes[i]+pattern_support[i]
     ).collect::<Vec<_>>();
     let best=scores.iter().copied().max();
     let recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
@@ -2375,15 +2349,40 @@ fn assess_recipient_owner(
             ||index.representatives[i].contains(&evidence_index))
     };
     if let Some(log)=trace.as_mut(){
+        // These are raw positional observations for existing diagnostics,
+        // not source ownership, eligibility, or a numerical contribution.
+        let context=anchors.iter().enumerate().map(|(i,&a)|{
+            let anchor=&events[a];
+            let before=anchor.start<candidate.start;
+            let mut delivery=false;
+            let mut address=false;
+            let mut following=false;
+            for (j,e) in events.iter().enumerate(){
+                if j==evidence_index||!matches!(e.kind,"address"|"phone"|"mobile"){continue;}
+                let in_interval=anchor.start<e.start&&anchors.get(i+1)
+                    .is_none_or(|&next|e.start<=events[next].start);
+                if !in_interval{continue;}
+                if before&&e.end<=candidate.start{
+                    delivery|=e.paragraph==anchor.paragraph;
+                    address|=!contact&&candidate.reason!="들여쓰기된 상세주소 연속 행"&&
+                        e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행";
+                }else if !before{
+                    following|=if contact{matches!(e.kind,"phone"|"mobile")}
+                        else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"};
+                }
+            }
+            (delivery,address,following)
+        }).collect::<Vec<_>>();
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
             "candidateScores":&scores,"candidateAddressSupport":address_votes,
             "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
             "candidatePatternOrderSupport":pattern_support,
-            "candidateContext":context.iter().map(|&(delivery,address,same_field,score)|
+            "candidateContext":context.iter().map(|&(delivery,address,same_field)|
                 json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
-                    "hasFollowingField":same_field,"score":score})).collect::<Vec<_>>(),
+                    "hasFollowingField":same_field,"score":0,
+                    "observationOnly":true})).collect::<Vec<_>>(),
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
             "confirmationBlocker":if !confirm_document{Some("insufficient_document_structure")}
                 else if competing_records{Some("competing_contact_record_explanations")}
@@ -4267,9 +4266,70 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let rows=document.evaluate_rows(&search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         &geometry,&document,&shared_features,&person_label,&mut search,rows.clone())?;
-    if document.incomplete||shared_features.is_none(){return Ok(base);}
-    compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
-        &geometry,&document,&shared_features,&person_label,&mut search,&rows)
+    let mut result=if document.incomplete||shared_features.is_none(){base}else{
+        compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
+            &geometry,&document,&shared_features,&person_label,&mut search,&rows)?
+    };
+    // Absence is a conclusion of the winning graph, not a candidate
+    // or a score. No automatic assignment runs after this projection.
+    result["materialStates"]=final_material_states(&result,&geometry,&document);
+    Ok(result)
+}
+
+// A blank value alone is insufficient to prove absence. Preserve every
+// unresolved source role, including lexical candidates that did not
+// reach projection. A conservative document-wide pending role remains
+// unresolved rather than falsely marking an ambiguous slot as missing.
+fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
+    document:&DocumentCandidates<'_,'_>)->Value{
+    let role=|kind:&str|match kind{
+        "name"=>Some("name"),"address"|"address_detail"=>Some("address"),
+        "phone"|"mobile"|"contact_lexical"=>Some("contact"),
+        "product"|"registered"|"alias"|"semantic"|"color"=>Some("product"),
+        "quantity"=>Some("quantity"),_=>None
+    };
+    let rows=result["recipients"].as_array().into_iter().flatten();
+    let sources=rows.clone().flat_map(|row|row["sources"].as_array().into_iter().flatten()
+        .chain(row["items"].as_array().into_iter().flatten().flat_map(|item|
+            item["sources"].as_array().into_iter().flatten()))).collect::<Vec<_>>();
+    let covered=|a:u64,b:u64|sources.iter().any(|s|
+        s["start"].as_u64().zip(s["end"].as_u64()).is_some_and(|(x,y)|x<=a&&b<=y));
+    let mut pending=HashSet::new();
+    let mut unresolved=HashSet::new();
+    for c in result["candidates"].as_array().into_iter().flatten(){
+        if c["recipientId"].is_null(){
+            if let Some(r)=c["kind"].as_str().and_then(role){pending.insert(r);}
+        }
+    }
+    for c in &document.occurrences{
+        if let Some(r)=role(c.kind){
+            let a=geometry.utf16(c.span.start) as u64;
+            let b=geometry.utf16(c.span.end) as u64;
+            if !covered(a,b){unresolved.insert(r);}
+        }
+    }
+    let absent=|r:&str|if document.incomplete{"INCOMPLETE"}
+        else if pending.contains(r){"UNASSIGNED"}
+        else if unresolved.contains(r){"UNRESOLVED"}
+        else{"MISSING"};
+    let written=|v:&Value|v.as_str().is_some_and(|s|!s.is_empty());
+    let records=rows.map(|row|{
+        let items=row["items"].as_array().into_iter().flatten().collect::<Vec<_>>();
+        let states=items.iter().map(|item|json!({
+            "itemId":item["id"],
+            "product":if written(&item["productId"]){"CONFIRMED"}else{"UNRESOLVED"},
+            "quantity":if item["quantityConfirmed"]==true{"CONFIRMED"}
+                else if item["quantity"].is_number(){"UNRESOLVED"}else{absent("quantity")}
+        })).collect::<Vec<_>>();
+        json!({"recipientId":row["id"],
+            "name":if written(&row["name"]){"CONFIRMED"}else{absent("name")},
+            "address":if written(&row["address"]){"CONFIRMED"}else{absent("address")},
+            "contact":if written(&row["phone"])||written(&row["mobile"]){"CONFIRMED"}else{absent("contact")},
+            "product":if items.is_empty(){absent("product")}
+                else if items.iter().all(|item|written(&item["productId"])){"CONFIRMED"}else{"UNRESOLVED"},
+            "items":states})
+    }).collect::<Vec<_>>();
+    json!({"schemaVersion":1,"complete":!document.incomplete,"recipients":records})
 }
 // Compare complete, source-backed business relationships. Coordinates
 // distinguish two equal names/products in different parts of an order.
@@ -5887,6 +5947,32 @@ mod tests {
                 end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}];
         let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
         assert_eq!(sole_delivery_relation(0,1,&events,&index,None),Some("compatible_document_continuation"));
+    }
+    #[test]
+    fn final_material_states_distinguish_absence_from_unassigned_sources(){
+        let catalog=state();
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\nGT-1";
+        let out=blind_spot_analysis(raw,&catalog);
+        let r=&out["materialStates"]["recipients"][0];
+        assert_eq!(r["name"],"CONFIRMED");
+        assert_eq!(r["address"],"CONFIRMED");
+        assert_eq!(r["contact"],"CONFIRMED");
+        assert_eq!(r["product"],"CONFIRMED");
+        assert_eq!(r["items"][0]["quantity"],"MISSING");
+        assert!(out["recipients"][0]["items"][0]["quantity"].is_null());
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n3개";
+        let out=blind_spot_analysis(raw,&catalog);
+        assert!(out["recipients"][0]["items"].as_array().unwrap().is_empty());
+        assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+            c["kind"]=="quantity"&&c["recipientId"].is_null()));
+        assert_ne!(out["materialStates"]["recipients"][0]["product"],"CONFIRMED");
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\nGT-1 2개 3개";
+        let out=blind_spot_analysis(raw,&catalog);
+        assert_eq!(out["materialStates"]["recipients"][0]["contact"],"MISSING");
+        assert_ne!(out["materialStates"]["recipients"][0]["items"][0]["quantity"],"MISSING");
+        assert_eq!(out["recipients"][0]["items"][0]["quantityConfirmed"],false);
+        let plain=analyze(raw,&catalog,None).unwrap();
+        assert_eq!(plain["materialStates"],out["materialStates"]);
     }
     #[test]
     fn blind_spot_single_delivery_omission_matrix(){
@@ -7693,10 +7779,19 @@ mod tests {
         assert_eq!(c[1]["hasPriorAddress"],false);
         assert_eq!(c[2]["hasFollowingField"],false);
         assert_eq!(c[3]["hasFollowingField"],true);
-        assert_eq!(c[0]["score"],-weights::SCALE/2);
-        assert_eq!(c[1]["score"],0);
-        assert_eq!(c[2]["score"],0);
-        assert_eq!(c[3]["score"],-weights::SCALE);
+        // Positional observations are not a vote for empty slots.
+        for context in c{
+            assert_eq!(context["score"],0);
+            assert_eq!(context["observationOnly"],true);
+        }
+        // Keep physical coordinates fixed, remove only the other address
+        // candidates. A missing unrelated role must not change scores.
+        let reduced=vec![events[0].clone(),events[2].clone(),events[3].clone(),
+            events[4].clone(),events[5].clone()];
+        let mut reduced_trace=Some(Vec::new());
+        recipient_owner_index(&[0,1,3,4],&reduced,2,&geometry,None,&[],
+            &mut reduced_trace,weights::BASELINE);
+        assert_eq!(entries[0]["candidateScores"],reduced_trace.unwrap()[0]["candidateScores"]);
     }
     #[test]
     fn repeated_detached_item_counts_use_observed_order_not_candidate_order(){
