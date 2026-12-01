@@ -568,6 +568,58 @@ mod production_launch_defaults_tests{
 
     #[cfg(all(windows,not(debug_assertions)))]
     #[test]
+    #[ignore = "requires an actual packaged Windows CMD and Release EXE; isolated CI process only"]
+    fn isolated_packaged_cmd_launch(){
+        use std::{path::PathBuf,process::Command};
+        assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(),Ok("true"));
+        assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
+        let cmd=PathBuf::from(std::env::var_os("BANDO_CI_PACKAGED_CMD").expect("CI must provide exact packaged CMD"));
+        let exe=PathBuf::from(std::env::var_os("BANDO_ENV14_RELEASE_EXE").expect("CI must provide exact packaged EXE"));
+        assert!(cmd.is_absolute()&&cmd.is_file()&&exe.is_absolute()&&exe.is_file());
+        assert_eq!(cmd.parent(),exe.parent());
+        let fixture=ReleaseFixture::new();
+        let launcher=fixture.root.join("RUN_BANDO_HUB.cmd");
+        std::fs::copy(&cmd,&launcher).unwrap();
+        assert_eq!(std::fs::read(&launcher).unwrap(),std::fs::read(&cmd).unwrap());
+        assert_eq!(std::fs::read(&fixture.packaged).unwrap(),std::fs::read(&exe).unwrap());
+        // The launcher must inherit only the fixture's disposable APPDATA and
+        // LOCALAPPDATA, not select a developer or alternative business path.
+        let script=r#"
+$ErrorActionPreference='Stop'
+$exe=$env:BANDO_CI_FIXTURE_EXE
+function MatchingApp { @(Get-Process -Name 'BANDO-HUB' -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe}) }
+if (@(MatchingApp).Count -ne 0) { throw 'Unexpected prior fixture process' }
+try {
+    & $env:BANDO_CI_FIXTURE_CMD
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged CMD launch failed' }
+    $deadline=(Get-Date).AddSeconds(45)
+    do {
+        $apps=@(MatchingApp)
+        if ($apps.Count -eq 1 -and $apps[0].MainWindowHandle -ne 0 -and $apps[0].MainWindowTitle -eq 'BANDO HUB' -and $apps[0].Responding) {
+            Start-Sleep -Seconds 2
+            $apps[0].Refresh()
+            if (!$apps[0].HasExited -and $apps[0].Responding) { exit 0 }
+        }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    throw 'Packaged CMD did not open a responsive matching EXE'
+} finally {
+    MatchingApp | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction Stop; $_.WaitForExit() }
+}
+"#;
+        let status=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script])
+            .current_dir(&fixture.work).env("BANDO_CI_FIXTURE_CMD",&launcher)
+            .env("BANDO_CI_FIXTURE_EXE",&fixture.packaged).status().unwrap();
+        assert!(status.success(),"actual packaged CMD launch failed");
+        assert!(fixture.local.join("BANDO-HUB-egui-preview").join("egui-preview.sqlite3").is_file());
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(fixture.db.canonicalize().unwrap()));
+        let gateway=crate::gateway::from_environment().unwrap();
+        assert!(gateway.product_write_enabled()&&gateway.shipping_write_enabled());
+        println!("ENV14-PACKAGE: exact packaged CMD launched the matching EXE against isolated standard DB");
+    }
+
+    #[cfg(all(windows,not(debug_assertions)))]
+    #[test]
     #[ignore = "requires exact Windows Release executable; run in a separate process"]
     fn isolated_release_first_reported_buttons(){
         use std::{sync::Arc,time::Duration};

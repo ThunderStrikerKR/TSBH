@@ -13,10 +13,10 @@
   "verification": {
     "static": "200: common shell 6pt left/right approved and implemented, logical scale regression added; current real screen and non-96 DPI remain OPEN.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "41f17ef / 14c3ce2: 14/14 PASS; actual native table vertical scroll endpoint and return, previous native save/reopen regressions passed.",
+    "ci": "bb5da9f: 14/14 prior workflows PASS. New scoped package CI pending.",
     "windows": "HOSTED_SYMMETRIC_MARGIN_NATIVE_SAVE_REOPEN_AND_TABLE_VERTICAL_SCROLL_PASS; GENERAL_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Other scroll areas/horizontal end, manual classification and remaining hover/focus/cancel/failure/IME actual interactions, physical non-96 DPI, package and store acceptance.",
+  "remaining": "Verify ordinary production package candidate (full/update OCR compatibility and direct EXE/CMD launch), then actual store PC. General visual/DPI acceptance remains independently OPEN; no unrelated UI expansion.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1272,6 +1272,25 @@
         "Physical DPI above 96, distribution ZIP and store acceptance"
       ],
       "limits": "Last row visible at observed scrollbar endpoint; no independent ordered catalog last-ID assertion. Long cell text horizontally clipped within existing column, not a vertical last-row defect. No general visual PASS or store PASS. No operating source change or duplicate manual build required."
+    },
+    "scope_closure_200": {
+      "status": "ORIGINAL_GOAL_FOCUSED_PACKAGE_CANDIDATE_PENDING",
+      "verified_prior_head": "bb5da9fc8bf5cba9b3a6c2049e8afedb8e1f0d53",
+      "prior_ci": {
+        "passed": 14,
+        "failed": 0,
+        "release_run": 46684903619
+      },
+      "decision": "Original goal is developer/store Release operational parity. Keep targeted native button/save/reopen and current visual audit evidence. Defer unrelated all-screen scrolling, hover, IME and general high-DPI redesign to separate visual improvement backlog, not waive visual approval rules.",
+      "deferred": [
+        "General all-screen visual coverage and physical higher DPI",
+        "Unrelated UI design refinements"
+      ],
+      "package": "Existing main-only package workflow now also runs on same-repository ENV14 PR, using existing full/update packaging and offline OCR verification; candidate direct EXE and CMD launch test isolated from real business DB. Maintenance image migration omitted on this candidate only; main maintenance verification retained. No publish or merge.",
+      "remaining": [
+        "Run and verify actual package candidate, SHA and artifact",
+        "Actual store PC using approved safe data-copy/backup verification"
+      ]
     }
   },
   "acceptance": {
@@ -1300,13 +1319,14 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_HOSTED_SYMMETRIC_MARGIN_NATIVE_REOPEN_TABLE_SCROLL_PASS",
-        "evidence": "table_scroll_acceptance_200: current source CI 14/14 and actual product/freight table vertical endpoints plus visible last rows and return verified at 1440x900 96 DPI; general visual criteria and higher DPI open."
+        "status": "HOSTED_ORIGINAL_ACTIONS_PASS_GENERAL_VISUAL_OPEN",
+        "evidence": "Original native product/group button registration, save, reopen verified in hosted Windows; symmetric margin and table vertical scrolling verified. General visual seven-criterion and higher physical DPI remain independently unapproved; not claim complete all-screen UI."
       },
       {
         "id": "PACKAGE",
         "scope": "Extract actual distribution ZIP; check manifest commit/hash, full/update OCR prerequisites and preservation, no CI graphics DLLs; start via EXE and optional CMD",
-        "status": "NOT_VERIFIED"
+        "status": "CANDIDATE_CI_PENDING",
+        "evidence": "Same-repository PR-scoped ordinary full/update packaging with existing OCR checks and extracted package EXE/CMD isolated launch test; actual CI and artifact not yet verified."
       },
       {
         "id": "STORE",
@@ -1314,7 +1334,7 @@
         "status": "NOT_VERIFIED"
       }
     ],
-    "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check.",
+    "completion_rule": "Record each check's exact source/build SHA and independent CI/actual Windows evidence. Do not transfer PASS from previous source commits or count hosted Mesa as store GPU evidence. Mark overall PASS only when all applicable acceptance checks are satisfied; do not invent original IDs. Never weaken production authorization or create a replacement operating database to pass the check. Original incident closure is tracked separately from general visual approval: require current-source hosted original actions, actual package and store acceptance; do not waive independent visual gate or approve release with unresolved applicable defects.",
     "recurrence": "Run scoped Release acceptance on launch/authorization and relevant dependency changes; require all test evidence markers, not just exit code. Preserve existing visual-verification policy and avoid duplicating unrelated business-engine tests.",
     "integration_risk": "C01-C08 integrated source and P01-P04 optimization verified at f360e2c; P05/P06 no-change decision at 2fd70e21 (14/14 workflows). 192 branch may advance independently; overall acceptance OPEN; no main merge."
   }

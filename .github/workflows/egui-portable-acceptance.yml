@@ -3,6 +3,16 @@ name: Windows egui production package acceptance
 # Never publish to GitHub Releases, install or open a business DB.
 on:
   workflow_dispatch:
+  # Scope this additional acceptance to the same-repository ENV14 candidate.
+  # No fork execution, deployment, or Release publication.
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/egui-portable-acceptance.yml'
+      - 'scripts/package-windows-egui.ps1'
+      - 'scripts/verify-egui-portable-ocr.ps1'
+      - 'scripts/RUN_BANDO_HUB.cmd'
+      - 'egui-app/src/business_state.rs'
   push:
     branches: [main]
     paths:
@@ -31,13 +41,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows-egui-portable:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/191-env14-release-acceptance')
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: egui-app -> target
       - name: Build independent native OCR acceptance harness
@@ -85,7 +97,66 @@ jobs:
       - name: Verify actual OCR after overlaying lightweight update
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_UPDATE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
+      # Only the disposable test EXE receives Mesa; production build/artifacts stay untouched.
+      - name: Prepare CI-only x64 software OpenGL
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $tag = '26.3.1'
+          $name = "mesa-llvmpipe-x64-$tag.7z"
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/mmozeiko/build-mesa/releases/tags/$tag"
+          $assets = @($release.assets | Where-Object { $_.name -eq $name })
+          if ($release.tag_name -ne $tag -or $assets.Count -ne 1) { throw 'Expected pinned Mesa asset missing' }
+          $asset = $assets[0]
+          $url = "https://github.com/mmozeiko/build-mesa/releases/download/$tag/$name"
+          $expected = '08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12'
+          if ($asset.browser_download_url -ne $url -or $asset.digest -ne "sha256:$expected") { throw 'Mesa asset identity or pinned digest mismatch' }
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          $dest = Join-Path $env:RUNNER_TEMP 'env14-mesa'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Mesa SHA256 mismatch' }
+          Write-Host "CI-only Mesa $tag SHA256: $actual"
+          New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
+          & 7z.exe x $archive "-o$dest" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $drivers = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter 'opengl32.dll')
+          if ($drivers.Count -ne 1) { throw 'Expected one x64 software OpenGL driver' }
+          "BANDO_ENV14_MESA_DIR=$($drivers[0].Directory.FullName)" >> $env:GITHUB_ENV
+      - name: Verify ordinary packaged EXE and CMD startup against isolated standard DB
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $root=Join-Path $env:RUNNER_TEMP ('env14-package-' + [guid]::NewGuid().ToString('N'))
+          try {
+            Expand-Archive -LiteralPath $env:BANDO_CI_UPDATE_ZIP -DestinationPath $root
+            $info=Get-Content -LiteralPath (Join-Path $root 'build-info.json') -Raw | ConvertFrom-Json
+            if ($info.commit -ne $env:GITHUB_SHA -or $info.packageType -ne 'update' -or $info.productImageMigration) { throw 'Package identity mismatch' }
+            $env:BANDO_ENV14_RELEASE_EXE=Join-Path $root 'BANDO-HUB.exe'
+            $env:BANDO_CI_PACKAGED_CMD=Join-Path $root 'RUN_BANDO_HUB.cmd'
+            if ((Get-FileHash -LiteralPath $env:BANDO_ENV14_RELEASE_EXE -Algorithm SHA256).Hash -ne $info.executableSha256) { throw 'Packaged EXE hash mismatch' }
+            $allowed=@('BANDO-HUB.exe','RUN_BANDO_HUB.cmd','README.txt','build-info.json','ocr-required-id.txt')
+            $actual=@(Get-ChildItem -LiteralPath $root -Force | ForEach-Object {$_.Name})
+            if (@(Compare-Object -ReferenceObject $allowed -DifferenceObject $actual).Count -ne 0) { throw 'Unexpected ordinary update contents' }
+            foreach ($test in @(
+              'business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons',
+              'business_state::production_launch_defaults_tests::isolated_packaged_cmd_launch'
+            )) {
+              $result=& cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features $test -- --exact --ignored --nocapture --test-threads=1 2>&1
+              $code=$LASTEXITCODE
+              $result | ForEach-Object { Write-Host $_ }
+              if ($code -ne 0) { exit $code }
+              $log=$result | Out-String
+              $marker=if ($test.EndsWith('isolated_packaged_cmd_launch')) {'ENV14-PACKAGE: exact packaged CMD launched the matching EXE against isolated standard DB'} else {'ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged'}
+              if (!$log.Contains($marker) -or !$log.Contains('1 passed; 0 failed')) { throw "Packaged startup evidence missing: $test" }
+            }
+            Write-Host 'ENV14-PACKAGE: ordinary ZIP EXE and CMD startup/authorization verified; CI-only graphics staged only in disposable fixture'
+          } finally {
+            Remove-Item Env:BANDO_CI_PACKAGED_CMD,Env:BANDO_ENV14_RELEASE_EXE -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
       - name: Verify explicitly enabled image migration maintenance package
+        if: github.event_name != 'pull_request'
         shell: powershell
         run: |
           ./scripts/package-windows-egui.ps1 -ImportProductImages
@@ -94,10 +165,11 @@ jobs:
           if ($maintenance.Count -ne 1) { throw "Expected one maintenance update ZIP" }
           "BANDO_CI_MAINTENANCE_ZIP=$($maintenance[0].FullName)" >> $env:GITHUB_ENV
       - name: Verify maintenance image inventory and OCR compatibility
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_MAINTENANCE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS -ExpectImageMigration
       - name: Upload verified portable test distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: BANDO-HUB-Windows-x64-verified-package
           path: |
