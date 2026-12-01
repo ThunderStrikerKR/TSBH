@@ -2036,6 +2036,46 @@ fn local_delivery_owner(anchors:&[usize],events:&[Evidence],source:usize,
     unique_candidate(anchors.iter().enumerate().filter_map(|(i,&a)|
         same_delivery_block(cycles,events,source,a,shared).then_some(i)))
 }
+// A unique candidate is not evidence of membership. Distinguish a
+// written local relationship from a possible continuation across blank
+// lines. A competing destination or observed distinct cycle blocks the
+// continuation; physical whitespace alone is not a delivery boundary.
+fn sole_delivery_relation(anchor:usize,source:usize,events:&[Evidence],
+    index:&DeliveryOwnerIndex,shared:Option<&features::DocumentFeatures<'_,'_,'_>>)
+    ->Option<&'static str>{
+    if anchor==source{return Some("representative_coordinate");}
+    let a=&events[anchor];
+    let e=&events[source];
+    if delivery_repeat_relation(&index.cycles,events,anchor,source,shared)
+        .is_some_and(|(_,a,b)|a!=b){return None;}
+    if incompatible_destinations(a,e){return None;}
+    if same_delivery_block(&index.cycles,events,anchor,source,shared){
+        return Some("observed_local_relationship");
+    }
+    // Consider the actual source graph before treating distinct blocks
+    // as a continuation of one delivery. An independent destination
+    // relationship is a rival even if its name was not selected.
+    let anchor_fields=index.paragraph_core.get(&a.paragraph);
+    let source_fields=index.paragraph_core.get(&e.paragraph);
+    let addresses=|fields:Option<&Vec<usize>>|fields.into_iter().flatten()
+        .copied().filter(|&i|events[i].kind=="address").collect::<Vec<_>>();
+    let aa=addresses(anchor_fields);
+    let ba=addresses(source_fields);
+    if aa.iter().any(|&i|ba.iter().any(|&j|incompatible_destinations(&events[i],&events[j]))){
+        return None;
+    }
+    // Adjacent source blocks may simply split a name, address, contacts
+    // and items. Require actual core evidence on both sides, and hold
+    // a competing separate cycle even if no candidate represents it.
+    let observed_anchor=anchor_fields.is_some_and(|fs|fs.contains(&anchor));
+    let observed_source=source_fields.is_some_and(|fs|fs.contains(&source));
+    if !observed_anchor||!observed_source{return None;}
+    if source_fields.is_some_and(|fs|fs.iter().any(|&i|
+        i!=source&&events[i].kind=="name"&&i!=anchor)){
+        return None;
+    }
+    Some("compatible_document_continuation")
+}
 fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
     rows:&[SelectedRecord<'_,'_>])->Option<usize>{
     let e=&events[index];
@@ -2225,12 +2265,18 @@ fn assess_recipient_owner(
             "reason":"incomplete_common_evidence"}));}
         return OwnerAssessment::default();
     }
-    if anchors.len()<2{
+    if let [anchor]=anchors{
+        let relation=sole_delivery_relation(*anchor,evidence_index,events,index,shared);
+        let selected=confirm_document&&relation.is_some();
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"recipientOwner",
-            "startByte":candidate.start,"endByte":candidate.end,"selected":confirm_document.then_some(previous),
-            "constraint":"single_recipient_candidate"}));}
-        return OwnerAssessment::fixed(previous).with_confirmation(confirm_document);
+            "startByte":candidate.start,"endByte":candidate.end,"selected":selected.then_some(0),
+            "recommended":0,"ambiguous":!selected,"sourceRelationship":relation,
+            "reason":"sole_candidate_source_relation"}));}
+        return if selected{OwnerAssessment{selected:Some(0),recommended:Some(0),
+            separating:if relation==Some("representative_coordinate"){vec![]}else{vec![0]},
+            ..OwnerAssessment::default()}}else{OwnerAssessment::default()};
     }
+    if anchors.is_empty(){return OwnerAssessment::default();}
     let relation=|a:&Evidence,b:&Evidence|shared.map_or_else(
         ||features::relation(geometry,a.start,b.start),|f|f.between(a.start,b.start));
     let unit=weights::SCALE;
@@ -2403,7 +2449,7 @@ fn recipient_owner_index(
 fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     rows:&[SelectedRecord<'_,'_>],owners:&[Option<usize>],conflict:&[bool],
     cycles:&[Option<usize>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,&'static str)>{
-    if hit.common||anchors.len()<2{return None;}
+    if hit.common||anchors.is_empty(){return None;}
     let product=&events[hit.evidence];
     let explicit=unique_candidate(rows.iter().filter_map(|selection|{
         if selection.unresolved||selection.zone==SourceZone::Sender||selection.zone==SourceZone::Common{return None;}
@@ -2467,17 +2513,29 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     evidence_index:usize,delivery_index:&DeliveryOwnerIndex,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     trace:&mut Option<Vec<Value>>,profile:weights::Profile)->OwnerAssessment{
-    if anchors.len()<2{
+    if let [anchor]=anchors{
+        let relation=if local_owner.is_some_and(|(_,r)|r=="explicit_selected_recipient_record"){
+            Some("explicit_selected_recipient_record")
+        }else if features.is_some(){
+            sole_delivery_relation(*anchor,evidence_index,events,delivery_index,features)
+        }else{None};
+        let selected=relation.is_some();
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":"productOwner","startByte":offset,
-                "candidateRecipient":0,"selected":true,"recommended":true,
-                "directionEvidence":direction_evidence,
-                "scoreRole":"single_recipient_candidate",
-                "constraint":"single_recipient_candidate",
+                "candidateRecipient":0,"selected":selected,"recommended":true,
+                "directionEvidence":direction_evidence,"sourceRelationship":relation,
+                "scoreRole":"sole_candidate_source_relation",
                 "weightProfile":profile.id,"weightVersion":profile.version}));
         }
-        return OwnerAssessment::fixed(0);
+        return if selected{OwnerAssessment{selected:Some(0),recommended:Some(0),
+            separating:vec![0],constrained:relation==Some("explicit_selected_recipient_record"),
+            ..OwnerAssessment::default()}}else{OwnerAssessment::default()};
     }
+    // Keep an anchorless editable order hypothesis distinct from a
+    // confirmed recipient. The existing projection validates it later.
+    if anchors.is_empty(){return if features.is_some()&&events[evidence_index].kind=="product"{
+        OwnerAssessment{selected:Some(0),recommended:Some(0),..OwnerAssessment::default()}
+    }else{OwnerAssessment::default()};}
     if features.is_none()&&local_owner.is_none_or(|(_,r)|r!="explicit_selected_recipient_record"){
         return OwnerAssessment::default();
     }
@@ -5789,6 +5847,47 @@ mod tests {
         assert!(failures.is_empty(),"cross-delivery omission changed surviving material relations");
     }
 
+    #[test]
+    fn sole_candidate_does_not_override_independent_source_boundaries(){
+        let raw="김가상\n서울특별시 마포구 월드컵로 20\n709\n\n경기도 의정부시 시민로 100\n010-3456-7890\nGT-1\n3개";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind,value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("name","김가상"),make("address","서울특별시 마포구 월드컵로 20"),
+            make("product","709"),make("address","경기도 의정부시 시민로 100"),
+            make("mobile","010-3456-7890"),make("product","GT-1"),make("quantity","3개")];
+        let anchors=[0];
+        let profile=weights::BASELINE;
+        let mut index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
+        assert_eq!(sole_delivery_relation(0,1,&events,&index,None),Some("observed_local_relationship"));
+        assert_eq!(sole_delivery_relation(0,2,&events,&index,None),Some("observed_local_relationship"));
+        for source in 3..events.len(){
+            assert_eq!(sole_delivery_relation(0,source,&events,&index,None),None);
+            if source==3||source==4{
+                assert_eq!(assess_recipient_owner(&anchors,&events,source,&geometry,None,
+                    &index,true,true,&mut None,profile).selected,None);
+            }
+        }
+        index.cycles=vec![Some(0),Some(0),Some(0),Some(1),Some(1),Some(1),Some(1)];
+        for source in 3..events.len(){
+            assert_eq!(sole_delivery_relation(0,source,&events,&index,None),None);
+        }
+        // A real single shipment may span blank lines. No requirement
+        // for a complete address/contact pair or a rigid field order.
+        let raw="김가상\n\n010-1234-5678";
+        let geometry=SourceGeometry::new(raw);
+        let events=vec![
+            Evidence{kind:"name",value:"김가상".into(),start:0,end:"김가상".len(),
+                line:0,paragraph:0,reason:"test",recipient:None,item_id:None},
+            Evidence{kind:"mobile",value:"010-1234-5678".into(),start:raw.find("010").unwrap(),
+                end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}];
+        let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
+        assert_eq!(sole_delivery_relation(0,1,&events,&index,None),Some("compatible_document_continuation"));
+    }
     #[test]
     fn blind_spot_single_delivery_omission_matrix(){
         let catalog=state();
