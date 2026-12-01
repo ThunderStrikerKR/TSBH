@@ -2063,15 +2063,30 @@ fn sole_delivery_relation(anchor:usize,source:usize,events:&[Evidence],
     if aa.iter().any(|&i|ba.iter().any(|&j|incompatible_destinations(&events[i],&events[j]))){
         return None;
     }
-    // Adjacent source blocks may simply split a name, address, contacts
-    // and items. Require actual core evidence on both sides, and hold
-    // a competing separate cycle even if no candidate represents it.
-    let observed_anchor=anchor_fields.is_some_and(|fs|fs.contains(&anchor));
-    let observed_source=source_fields.is_some_and(|fs|fs.contains(&source));
-    if !observed_anchor||!observed_source{return None;}
-    if source_fields.is_some_and(|fs|fs.iter().any(|&i|
-        i!=source&&events[i].kind=="name"&&i!=anchor)){
-        return None;
+    // A continuation is a connected sequence of actually written core
+    // fields, not merely a document without another selected name.
+    // Every intervening core coordinate must remain compatible with
+    // both endpoints. Preserve multi-paragraph single orders, including
+    // adjacent name/contact and a separated item list, without borrowing
+    // from a distinct destination. Do not require any optional role.
+    let (first,last)=if a.start<=e.start{(anchor,source)}else{(source,anchor)};
+    let mut at=first;
+    let mut chain_addresses=aa;
+    loop{
+        if at==last{break;}
+        let Some(next)=index.following_core[at]else{return None;};
+        if events[next].start>events[last].start||next==at{return None;}
+        if events[next].kind=="name"&&next!=anchor{return None;}
+        if [anchor,source].into_iter().any(|endpoint|
+            delivery_repeat_relation(&index.cycles,events,endpoint,next,shared)
+                .is_some_and(|(_,a,b)|a!=b)){return None;}
+        if events[next].kind=="address"{
+            if chain_addresses.iter().any(|&j|incompatible_destinations(&events[j],&events[next])){
+                return None;
+            }
+            chain_addresses.push(next);
+        }
+        at=next;
     }
     Some("compatible_document_continuation")
 }
@@ -3859,8 +3874,11 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             }
             let (score,repeat)=*scores.entry((hit.evidence,source)).or_insert_with(||
                 quantity_score(product,quantity,geometry,features,profile));
-            let supported=is_direct||planned.len()==1&&standalone.len()==1||
-                product.paragraph==quantity.paragraph||repeat==Some(true);
+            // A unique remaining pair is not source relationship evidence.
+            // The original pair must have a direct, local or repeated
+            // relation regardless of how many other candidates survive.
+            let supported=is_direct||repeat!=Some(false)&&
+                (product.paragraph==quantity.paragraph||repeat==Some(true));
             edges.push(QuantityEdge{source,item,direct:is_direct,supported,score});
         }
     }
@@ -3939,9 +3957,17 @@ fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:us
     let claims=direct_quantity_claims(hits,events.len());
     let mut item_hits=vec![Vec::<usize>::new();recipient_count];
     let mut attachments=vec![Vec::<(usize,usize)>::new();hits.len()];
+    // Explicit common-order defaults use the final independent item
+    // relations, never a temporarily empty output vector. Keep the
+    // established individual-order override; evaluate every declared
+    // common item against the same immutable recipient scope.
+    let independent_items=hits.iter().enumerate().filter_map(|(i,h)|
+        if h.common{None}else{product_owners[i]}).collect::<HashSet<_>>();
+    let common_scope=(0..recipient_count).filter(|idx|
+        !independent_items.contains(idx)).collect::<Vec<_>>();
     for (hit_index,hit) in hits.iter().enumerate(){
         let attach_to=if hit.common{
-            (0..recipient_count).filter(|&idx|item_hits[idx].is_empty()).collect::<Vec<_>>()
+            common_scope.clone()
         }else{product_owners[hit_index].into_iter().collect()};
         for idx in attach_to{
             attachments[hit_index].push((idx,item_hits[idx].len()));
@@ -4278,8 +4304,8 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 
 // A blank value alone is insufficient to prove absence. Preserve every
 // unresolved source role, including lexical candidates that did not
-// reach projection. A conservative document-wide pending role remains
-// unresolved rather than falsely marking an ambiguous slot as missing.
+// reach projection. Scope residual roles to proven disjoint blocks;
+// otherwise preserve ambiguity instead of manufacturing absence.
 fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
     document:&DocumentCandidates<'_,'_>)->Value{
     let role=|kind:&str|match kind{
@@ -4288,44 +4314,70 @@ fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
         "product"|"registered"|"alias"|"semantic"|"color"=>Some("product"),
         "quantity"=>Some("quantity"),_=>None
     };
-    let rows=result["recipients"].as_array().into_iter().flatten();
-    let sources=rows.clone().flat_map(|row|row["sources"].as_array().into_iter().flatten()
+    let rows=result["recipients"].as_array().into_iter().flatten().collect::<Vec<_>>();
+    let row_sources=rows.iter().map(|row|
+        row["sources"].as_array().into_iter().flatten()
         .chain(row["items"].as_array().into_iter().flatten().flat_map(|item|
-            item["sources"].as_array().into_iter().flatten()))).collect::<Vec<_>>();
+            item["sources"].as_array().into_iter().flatten())).collect::<Vec<_>>()
+    ).collect::<Vec<_>>();
+    let sources=row_sources.iter().flatten().copied().collect::<Vec<_>>();
     let covered=|a:u64,b:u64|sources.iter().any(|s|
         s["start"].as_u64().zip(s["end"].as_u64()).is_some_and(|(x,y)|x<=a&&b<=y));
+    let paragraph=|at:u64|->Option<usize>{
+        let i=geometry.utf16_boundaries.binary_search_by_key(&(at as usize),|&(_,u)|u).ok()?;
+        let byte=geometry.utf16_boundaries[i].0;
+        let line=geometry.lines.partition_point(|line|line.start<=byte).checked_sub(1)?;
+        Some(geometry.lines[line].paragraph)
+    };
+    let row_paragraphs=row_sources.iter().map(|sources|
+        sources.iter().filter_map(|s|s["start"].as_u64().and_then(paragraph))
+            .collect::<HashSet<_>>()).collect::<Vec<_>>();
+    // Only the final, independently separated written blocks can
+    // exclude a residual source from another delivery. Mixed or
+    // unrepresented paragraphs still compete as unresolved globally.
+    // Do not guess a source owner from a nearest anchor or a blank slot.
+    let exclusive=rows.len()>1&&row_paragraphs.iter().all(|ps|ps.len()==1)&&
+        row_paragraphs.iter().flatten().copied().collect::<HashSet<_>>().len()==rows.len()&&
+        row_sources.iter().all(|sources|sources.len()>1);
+    let scope=|at:u64|->Option<usize>{
+        if !exclusive{return None;}
+        let p=paragraph(at)?;
+        row_paragraphs.iter().position(|ps|ps.contains(&p))
+    };
     let mut pending=HashSet::new();
     let mut unresolved=HashSet::new();
     for c in result["candidates"].as_array().into_iter().flatten(){
         if c["recipientId"].is_null(){
-            if let Some(r)=c["kind"].as_str().and_then(role){pending.insert(r);}
+            if let Some(r)=c["kind"].as_str().and_then(role){
+                pending.insert((c["start"].as_u64().and_then(scope),r));
+            }
         }
     }
     for c in &document.occurrences{
         if let Some(r)=role(c.kind){
             let a=geometry.utf16(c.span.start) as u64;
             let b=geometry.utf16(c.span.end) as u64;
-            if !covered(a,b){unresolved.insert(r);}
+            if !covered(a,b){unresolved.insert((scope(a),r));}
         }
     }
-    let absent=|r:&str|if document.incomplete{"INCOMPLETE"}
-        else if pending.contains(r){"UNASSIGNED"}
-        else if unresolved.contains(r){"UNRESOLVED"}
+    let absent=|owner:usize,r:&str|if document.incomplete{"INCOMPLETE"}
+        else if pending.contains(&(None,r))||pending.contains(&(Some(owner),r)){"UNASSIGNED"}
+        else if unresolved.contains(&(None,r))||unresolved.contains(&(Some(owner),r)){"UNRESOLVED"}
         else{"MISSING"};
     let written=|v:&Value|v.as_str().is_some_and(|s|!s.is_empty());
-    let records=rows.map(|row|{
+    let records=rows.into_iter().enumerate().map(|(owner,row)|{
         let items=row["items"].as_array().into_iter().flatten().collect::<Vec<_>>();
         let states=items.iter().map(|item|json!({
             "itemId":item["id"],
             "product":if written(&item["productId"]){"CONFIRMED"}else{"UNRESOLVED"},
             "quantity":if item["quantityConfirmed"]==true{"CONFIRMED"}
-                else if item["quantity"].is_number(){"UNRESOLVED"}else{absent("quantity")}
+                else if item["quantity"].is_number(){"UNRESOLVED"}else{absent(owner,"quantity")}
         })).collect::<Vec<_>>();
         json!({"recipientId":row["id"],
-            "name":if written(&row["name"]){"CONFIRMED"}else{absent("name")},
-            "address":if written(&row["address"]){"CONFIRMED"}else{absent("address")},
-            "contact":if written(&row["phone"])||written(&row["mobile"]){"CONFIRMED"}else{absent("contact")},
-            "product":if items.is_empty(){absent("product")}
+            "name":if written(&row["name"]){"CONFIRMED"}else{absent(owner,"name")},
+            "address":if written(&row["address"]){"CONFIRMED"}else{absent(owner,"address")},
+            "contact":if written(&row["phone"])||written(&row["mobile"]){"CONFIRMED"}else{absent(owner,"contact")},
+            "product":if items.is_empty(){absent(owner,"product")}
                 else if items.iter().all(|item|written(&item["productId"])){"CONFIRMED"}else{"UNRESOLVED"},
             "items":states})
     }).collect::<Vec<_>>();
@@ -5947,6 +5999,63 @@ mod tests {
                 end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}];
         let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
         assert_eq!(sole_delivery_relation(0,1,&events,&index,None),Some("compatible_document_continuation"));
+    }
+    #[test]
+    fn omission_relations_are_independent_of_other_delivery_slots(){
+        let catalog=state();
+        let raw=concat!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n709\n\n",
+            "수취인: 박가상\n주소: 경기도 의정부시 시민로 100\nGT-1 2개 3개");
+        let out=blind_spot_analysis(raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        let a=rows.iter().find(|r|r["name"]=="김가상").unwrap();
+        let b=rows.iter().find(|r|r["name"]=="박가상").unwrap();
+        let states=out["materialStates"]["recipients"].as_array().unwrap();
+        let state_a=states.iter().find(|r|r["recipientId"]==a["id"]).unwrap();
+        let state_b=states.iter().find(|r|r["recipientId"]==b["id"]).unwrap();
+        assert_eq!(state_a["items"][0]["quantity"],"MISSING");
+        assert_ne!(state_b["items"][0]["quantity"],"MISSING");
+        assert!(a["items"][0]["quantity"].is_null());
+        assert!(b["items"][0]["quantity"].is_null());
+        // A detached count must not acquire an unrelated item merely
+        // because an intermediate owner filter removed other candidates.
+        let raw="709\n\n3개";
+        let geometry=SourceGeometry::new(raw);
+        let events=vec![
+            Evidence{kind:"product",value:"709".into(),start:0,end:3,line:0,paragraph:0,
+                reason:"test",recipient:None,item_id:None},
+            Evidence{kind:"quantity",value:"3".into(),start:raw.find("3개").unwrap(),
+                end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}
+        ];
+        let hit=ProductHit{evidence:0,source_start:0,line:0,raw:"709".into(),
+            decision:Value::Null,quantities:vec![],common:false,each:false};
+        for profile in weights::EXPERIMENTS{
+            assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&[1],0,
+                &mut None,&geometry,None,profile,&mut HashMap::new()),vec![None]);
+        }
+    }
+    #[test]
+    fn common_item_scope_uses_final_individual_relations_not_emission_order(){
+        let raw="709 공통\nGT-1";
+        let geometry=SourceGeometry::new(raw);
+        let events=vec![
+            Evidence{kind:"product",value:"709".into(),start:0,end:3,line:0,paragraph:0,
+                reason:"test",recipient:None,item_id:None},
+            Evidence{kind:"product",value:"GT-1".into(),start:raw.find("GT-1").unwrap(),
+                end:raw.len(),line:1,paragraph:0,reason:"test",recipient:None,item_id:None}
+        ];
+        let hit=|evidence,common|ProductHit{evidence,source_start:events[evidence].start,
+            line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,
+            quantities:vec![],common,each:false};
+        for order in [false,true]{
+            let (hits,owners,common)=if order{
+                (vec![hit(1,false),hit(0,true)],vec![Some(0),None],1)
+            }else{(vec![hit(0,true),hit(1,false)],vec![None,Some(0)],0)};
+            let plan=plan_item_quantities(&hits,&events,2,&owners,&[None,None],
+                &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new());
+            assert_eq!(plan.attachments[common],vec![(1,0)]);
+            assert_eq!(plan.attachments[1-common],vec![(0,0)]);
+        }
     }
     #[test]
     fn final_material_states_distinguish_absence_from_unassigned_sources(){

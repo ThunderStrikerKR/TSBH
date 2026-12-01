@@ -99,6 +99,8 @@ def verify_discovery(listed, ignored, final, phase02=False, phase03=False, phase
         "competing_address_ranges_survive_legacy_projection",
         "blind_spot_cross_delivery_omission_does_not_move_materials",
         "sole_candidate_does_not_override_independent_source_boundaries",
+        "omission_relations_are_independent_of_other_delivery_slots",
+        "common_item_scope_uses_final_individual_relations_not_emission_order",
         "final_material_states_distinguish_absence_from_unassigned_sources",
         "delivery_context_is_specific_to_each_recipient_anchor",
         "blind_spot_single_delivery_omission_matrix",

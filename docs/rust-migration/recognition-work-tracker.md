@@ -354,3 +354,10 @@
 
 
 - 201차 M02-01 및 누락 상태 구현 검증 [46686955562](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46686955562) head da1f7e9: success. recognition-core job142783434460 실제 로그 246 passed / 0 failed / 3 ignored (118.50s), Windows manual-classification job142783435269 success. final_material_states_distinguish_absence_from_unassigned_sources 및 delivery_context_is_specific_to_each_recipient_anchor 통과, 단일 누락 9/9, 복수 배송 누락 32/32, 단일 후보 관계 검사 유지. 독립 필드 178/179, type 78/78, ownershipAndSku 56/57, quantityLink 44/44, synthetic 54/54, unseen 39/39, 4 profiles regressionFree=true. 운영 baseline-v1 유지, 가중치 승인 false(실사용 독립 미관측 패턴/전체 주소 정답 부족). M02-01 위치 기반 local 및 감점 제거는 해당 검사 범위에서 검증 완료. materialStates 최종 출력의 기본 누락/미확정 구분 통과. 이는 배송별 후보 적격성 및 모든 귀속 경쟁에서 누락 배제의 완전 구현을 의미하지 않음: 문서 전역 미귀속 후보가 다른 배송의 상태 확정을 막을 수 있는 보수적 상태 투영, 재분석/egui/저장 연동, 복합 누락·문단 없는 발주서 및 M02-02/03 후속 감사 필요. 이번에는 CI 성공으로 운영 코드 추가 재구현하지 않고 검증 기록만 갱신. main 미병합.
+
+
+### 201차 통합 재구현 — 사용자 승인: C01~C18은 개발 업무가 아닌 검수 항목
+
+개발 단위는 원문 관계/누락·미귀속/공통 적용/업무 연동의 공통 실행 경로이며 C 번호별 순차 재구현 금지. 이전 C01/02 삭제 확인, C14/15/17 정상 소스 보존, C11/12/13 실제 경쟁 관계 및 C16 사용자 확정 정보 보호 유지. 해당 기능이 실제 누락 보정에 사용되는 경우만 부분 교체한다.
+
+이번 통합 변경: (1) singleton detached count 허용 제거, 실제 직접/문단/반복 관계만 적격, 관측된 다른 repeat는 detached 관계의 반대 근거. (2) sole_delivery_relation의 무경쟁 전역 연속 추정을 실제 core 연결 구간과 목적지/주기 상충 평가로 교체, 정상 단일 배송의 여러 문단 유지. (3) 공통 품목 범위는 모든 독립 품목 관계를 먼저 확인한 뒤 결정, 기존 개별 발주 우선 공통 default 계약 유지; 출력 순서에 따른 공통 적용 제거. (4) materialStates는 최종 독립 배송들이 각각 독점 문단과 복수 실제 소스 관계를 가지는 경우만 잔여 후보의 범위를 분리하고, 나머지는 전역 불명확 상태 보존; 별도 재귀속 금지. 기존 테스트/정답/가중치 유지, 필수 2종 신규 검사(누락 타 배송 상태 간섭+단일 수량 적격성, 공통 범위 순서 불변). C07 기존 per-row review 경로와 주문 저장/확인사항 C16/18는 실제 소비 계약 및 기존 회귀검사가 확인되어 경고 누락 방지 목적 이번에 삭제하지 않음. C06, C09/10, 문단 혼합/품목별 잔여 후보의 정확한 적격성, reanalysis/egui/저장 연동은 통합 경로 추가 감사 대상. 최종 검수 항목 18개 전체 완료 아님. VERIFYING.
