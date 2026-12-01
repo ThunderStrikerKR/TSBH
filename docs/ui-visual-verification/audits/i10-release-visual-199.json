@@ -5,8 +5,8 @@
   "files": [
     "egui-app/src/main.rs"
   ],
-  "visualStatus": "FAIL",
-  "reason": "Baseline 22 actual PNGs reviewed, 21 manifest hashes verified. Narrow reception instruction overflow has no visible rail; correction pending new visual evidence. Other required criteria not fully exercised.",
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Known narrow reception scroll-visibility defect I10-VIS-01 closed on exact 638bbc6 hosted Release at 96 DPI after pixel review and native wheel down/up. Other criteria remain partially verified; actual all-screen last-row, configured-folder buttons, error/cancel, address/IME, linked highlight, physical DPI and Kakao docking not established.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
@@ -42,12 +42,60 @@
     {
       "id": "I10-VIS-01",
       "description": "1440x900 empty reception source instruction area displays only the first line of folder setup guidance and no visible scrollbar; scrolling reachability not established.",
-      "status": "OPEN",
-      "correction": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review."
+      "status": "CLOSED",
+      "correction": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review.",
+      "resolution": "New artifact visually confirms solid rail visible with pointer away, complete folder setup text at scroll end, fixed header and separator, identical full before/reset PNG bytes. No further UI modification justified by observed captures."
     }
   ],
   "limits": [
     "Hosted 96 DPI only; other DPI and actual Kakao dock untested.",
-    "Other screens/long order states not captured; no comprehensive VISUAL PASS."
-  ]
+    "Management last row, configured intake folder buttons, other screens/long orders, save failure/cancel, IME, hover/linked selection not completely exercised.",
+    "No comprehensive VISUAL PASS, package approval or actual store acceptance."
+  ],
+  "recheck": {
+    "sourceHead": "638bbc6e9e5beffc7fea06a66c443b422aef616b",
+    "mergeSha": "454134fe2688018e39329954f1bf81e9123d5d64",
+    "mainBlob": "4e33bc15233e524025fcf36a60fd37a66f7c7483",
+    "artifactId": 15504981896,
+    "artifactDigest": "sha256:705d52d6050507e3cf0f45ff11cde231118a4a911fded0d829796e66b012e4f0",
+    "exeSha256": "ca741ce3556950a947c5904faebfad227b20b3e52fc414cb3f4722aba882474f",
+    "pngCount": 25,
+    "manifestHashesChecked": 24,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "ci": {
+      "total": 14,
+      "passed": 14,
+      "releaseRun": 46675841347,
+      "jobId": 142743387848
+    },
+    "checks": {
+      "noClipping": "Scoped PASS: narrow reception guidance fully reachable after scrolling, body remains within card, default reception, captured product/freight forms remain within work area. Horizontal table overflow intentionally scrolls. Other screens/long states not reviewed.",
+      "footerVisible": "Scoped PASS: product and freight add/cancel/submit controls visible at both sizes; actual small-size saves executed. Other modal footers not reviewed.",
+      "scrollReachable": "Scoped PASS intake: solid rail visible without hovering; actual native wheel down/up, full guidance visible at end, header and divider unchanged, entire before/reset PNG identical. Management last-row and configured-folder controls not exercised.",
+      "inputReadable": "Scoped PASS: visible native product name and prices (1000/1500/2000), group name; negative searches empty, positive rows display exact synthetic tokens and prices. Address and IME/read-edit parity open.",
+      "alignment": "Scoped review: two viewports, captured lists/forms and fixed chrome; no new proven alignment defect. Manual workspace symmetric 6pt is approved and untouched. Other DPI and exact pixel master alignment across all screens not verified.",
+      "interaction": "Scoped PASS navigation, native product/group save and restart searches, independent DB readback; failure/cancel, IME and multi-recipient open.",
+      "hoverAndFocus": "Partial: selected navigation, input focus and enabled/disabled action observed. Hover/linked highlights and Kakao docking open."
+    },
+    "scrollEvidence": {
+      "before": "47b01414870ad939d0d7b203c1f66c0066d58b10709f5aa054c8759c0e81f084",
+      "end": "476b960676c58cc76b38e4165f62d6d2950c7a3f95afcf563d37f23fe7baca1a",
+      "reset": "47b01414870ad939d0d7b203c1f66c0066d58b10709f5aa054c8759c0e81f084",
+      "headerStable": true,
+      "bodyChangedAndRestored": true,
+      "fullImageResetEqual": true
+    },
+    "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect."
+  }
 }
