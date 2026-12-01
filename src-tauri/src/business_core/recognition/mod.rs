@@ -1303,10 +1303,10 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
     }
     fn evaluate_rows(&self,search:&ProductSearch<'a,'s>,
         shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Vec<SelectedRecord<'_,'a>>{
-        self.evaluate_row_partition(search,shared,None)
+        self.evaluate_row_partition(search,shared,&[])
     }
     fn evaluate_row_partition(&self,search:&ProductSearch<'a,'s>,
-        shared:Option<&features::DocumentFeatures<'_,'_,'_>>,alternative:Option<(usize,usize)>)
+        shared:Option<&features::DocumentFeatures<'_,'_,'_>>,alternatives_requested:&[(usize,usize)])
         ->Vec<SelectedRecord<'_,'a>>{
         let mut selected=Vec::new();
         let mut sender_active=Some(false);
@@ -1354,13 +1354,18 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         ||r.product_slices.values().any(|s|
                             !search.probes.contains_key(s.text)||!search.probes.contains_key(s.matching)))
             };
-            let explicit_product_partition=|partition:&RecordPartition|{
+            let product_partition_hypothesis=|partition:&RecordPartition|{
                 partition.rows.len()>1&&partition.rows.iter().any(|&i|supported(&self.rows[i]))&&
                     partition.rows.iter().all(|&i|{
                         let row=&self.rows[i];
                         row.explicit_zone.is_none()&&!row.ignored&&row.note.is_none()&&!row.dispatch&&
-                            row.raw_address.is_none()&&row.contacts.is_empty()&&row.quantities.len()==1
-                    })&&partition.rows.windows(2).all(|pair|{
+                            row.raw_address.is_none()&&row.contacts.is_empty()&&row.quantities.len()==1&&
+                            row.quantities[0].start>0&&
+                            matches!(row.line.text[row.quantities[0].end..].trim(),""|"구성")
+                    })
+            };
+            let explicit_product_partition=|partition:&RecordPartition|{
+                product_partition_hypothesis(partition)&&partition.rows.windows(2).all(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         a.end<=b.start&&search.source.and_then(|raw|raw.get(a.end..b.start))
                             .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
@@ -1408,8 +1413,8 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             // from the immutable record pool may enter the same downstream
             // evaluator. Sender/common/memo boundaries and incomplete
             // discovery are not overridden by a recipient hypothesis.
-            if let Some((g,p))=alternative.filter(|(g,_)|*g==group_index){
-                debug_assert_eq!(g,group_index);
+            let mut forced_hypothesis=false;
+            if let Some(&(_,p))=alternatives_requested.iter().find(|(g,_)|*g==group_index){
                 if let Some(candidate)=group.get(p){
                     if !self.incomplete&&!whole.ignored&&whole.note.is_none()&&!whole.dispatch&&
                         group.iter().flat_map(|p|&p.rows).all(|&i|
@@ -1417,6 +1422,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         candidate.rows.iter().all(|&i|!missing_probe(&self.rows[i])){
                         best=candidate;
                         ambiguous=false;
+                        forced_hypothesis=true;
                     }
                 }
             }
@@ -1433,7 +1439,13 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                     }){sender_active=None;}
                 continue;
             }
-            let product_clause=explicit_product_partition(best);
+            // A quantity-ending partition is a candidate item layout,
+            // even without punctuation. Do not let a missing catalog
+            // identity suppress its sibling's downstream evaluation.
+            // This is only the alternative view; it must still win on
+            // actual delivery/item relations against the original view.
+            let product_clause=explicit_product_partition(best)||
+                forced_hypothesis&&product_partition_hypothesis(best);
             for &i in &best.rows{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=Some(true);}
@@ -4186,7 +4198,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     // candidate pool and selected extents are immutable throughout
     // comparison; avoid rescanning the initial partition.
     let mut base_relations=None;
-    let mut winner:Option<(Value,BoundaryRelations)>=None;
+    let mut winners=Vec::<(usize,usize,Value,BoundaryRelations)>::new();
     let mut ambiguous=false;
     let mut comparisons=Vec::new();
     for (g,group) in document.partitions.iter().enumerate(){
@@ -4205,7 +4217,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
             let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base));
-            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),Some((g,p)));
+            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             let relations=boundary_relationships(&next);
@@ -4220,21 +4232,44 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                     "newRelationships":relations.difference(&base_relations).count(),"viable":viable}));
             }
             if viable{
-                if let Some((_,previous))=&winner{
-                    if previous!=&relations{ambiguous=true;}
-                }else{winner=Some((next,relations));}
+                if let Some((_,_,previous,previous_relations))=winners.iter().find(|(group,_,_,_)|*group==g){
+                    if previous_relations!=&relations||previous["recipients"]!=next["recipients"]{
+                        ambiguous=true;
+                    }
+                }else{winners.push((g,p,next,relations));}
             }
         }
     }
-    let accepted=winner.is_some()&&!ambiguous;
+    let count=winners.len();
+    let mut accepted=false;
+    let mut joint_evaluated=false;
     if !ambiguous{
-        if let Some((next,_))=winner{base=next;}
+        if count==1{
+            base=winners.pop().unwrap().2;
+            accepted=true;
+        }else if count>1{
+            let choices=winners.iter().map(|(g,p,_,_)|(*g,*p)).collect::<Vec<_>>();
+            let expected=winners.iter().flat_map(|(_,_,_,r)|r.iter().cloned()).collect::<BoundaryRelations>();
+            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
+            let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                geometry,document,shared_features,person_label,search,rows)?;
+            joint_evaluated=true;
+            // Re-evaluate the combined partitions. Every independent
+            // relationship from the winning single hypotheses must
+            // survive, rather than accumulating their scores.
+            if expected.is_subset(&boundary_relationships(&next)){
+                base=next;
+                accepted=true;
+            }else{ambiguous=true;}
+        }
     }
     if include_trace&&!comparisons.is_empty(){
         if let Some(log)=base["decisionTrace"]["entries"].as_array_mut(){
             log.extend(comparisons);
             log.push(json!({"kind":"recordCompositionDecision","alternativeSelected":accepted,
-                "multipleSupportedAlternatives":ambiguous}));
+                "multipleSupportedAlternatives":ambiguous,"viableBoundaryCount":count,
+                "jointCompositionEvaluated":joint_evaluated,
+                "jointCompositionSelected":joint_evaluated&&accepted}));
         }
     }
     Ok(base)
@@ -5502,6 +5537,26 @@ mod tests {
             assert_eq!(String::from_utf16(&units[geometry.utf16(c.span.start)..geometry.utf16(c.span.end)]).unwrap(),
                 c.span.text(&raw));
         }
+    }
+    #[test]
+    fn distinct_record_boundaries_can_change_in_one_composition(){
+        let catalog=state();
+        let raw=concat!(
+            "수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 1개 미등록 2개\n\n",
+            "수취인: 박가상\n부산광역시 해운대구 센텀로 10\n010-2345-6789\nGT-1 3개 미등록 4개");
+        let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        for (i,(name,mobile,id,quantity)) in [
+            ("김가상","010-1234-5678","p709",1),("박가상","010-2345-6789","pgt",3)].into_iter().enumerate(){
+            assert_eq!(rows[i]["name"],name);
+            assert_eq!(rows[i]["mobile"],mobile);
+            assert!(rows[i]["items"].as_array().unwrap().iter().any(|item|
+                item["productId"]==id&&item["quantity"]==quantity&&item["quantityConfirmed"]==true));
+        }
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="recordCompositionDecision"&&e["jointCompositionSelected"]==true));
+        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
     }
     #[test]
     fn downstream_item_relations_can_change_the_initial_record_partition(){
