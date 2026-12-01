@@ -3,10 +3,11 @@
   "id": "production-exe-visual-200",
   "screen": "실제 Release EXE 접수 / 상품 관리 / 운임 관리 및 수동 분류 공통 좌표",
   "files": [
+    "egui-app/src/theme.rs",
     "egui-app/src/main.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Hosted 96 DPI baseline reviewed at 1920x1080 and 1440x900. Seven-criterion acceptance incomplete: final scroll reachability, failure/cancel/IME and hover coverage, physical non-96 DPI and actual Kakao docking not verified. User explicitly confirmed manual workspace left and right 6pt each; previous alignment defect classification was incorrect. Original source and compile gate restored. No VISUAL PASS.",
+  "reason": "User clarified both Reception and manual classification share symmetric 6pt left/right outer gutter. Shared shell and modal/manual width calculations updated. Previous captures are baseline only; current source needs new Windows captures and remaining interaction/DPI criteria.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "prHead": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
@@ -33,7 +34,7 @@
       "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
       "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
       "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
-      "alignment": "Observed list/header/modal grid. Manual workspace left 6pt and right 6pt is the user's confirmed design, not an error. Main shell has its separate existing asymmetric inset; no global shell redesign authorized.",
+      "alignment": "Prior shell had left 0pt/right 6pt while manual width accounted for left/right 6pt. User explicitly confirmed common 6pt/6pt. Correct the shell, not manual classification.",
       "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
       "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
     }
@@ -41,9 +42,9 @@
   "defects": [
     {
       "id": "DPI-ALIGN-200-01",
-      "description": "Incorrect audit finding: treated approved manual workspace symmetric 6pt margins as defect.",
-      "status": "WITHDRAWN",
-      "resolution": "Restore exact pre-patch main.rs and compile gate; preserve left and right 6pt in manual width calculation. No confirmed operating alignment defect."
+      "description": "Reception/management shared shell used left 0pt vs approved 6pt; manual classification already used the correct two-sided width.",
+      "status": "PATCHED_PENDING_RUNTIME",
+      "resolution": "Use one shared 6pt margin owner in shell frame, modal work area and manual width. Existing management shell callers inherit correction. Preserve internal layout, ratios, business engine and DPI policy."
     }
   ],
   "dpi": {
@@ -53,7 +54,7 @@
     ],
     "workspaceMinContentWidth": 1260,
     "existingHorizontalOverflow": true,
-    "paintTests": "Existing compile gate runs pixel grid and fractional modal logical geometry tests; new alignment-specific test withdrawn with incorrect patch. Physical DPI remains unverified.",
+    "paintTests": "Existing paint grid tests retained; mandatory new symmetric shell/modal width checks at five logical scales and three widths, not physical DPI.",
     "limits": [
       "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
       "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."

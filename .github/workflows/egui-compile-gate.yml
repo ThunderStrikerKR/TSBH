@@ -209,6 +209,7 @@ jobs:
             'ui_test_support::unaligned_detector_tests::',
             'ui_layout::logical_alignment_tests::',
             'ui_layout::pixel_paint::tests::',
+            'modal_work_area_geometry_tests::',
             'popup::regression_tests::modal_editor_workspace_geometry_tests::fractional_modal_geometry_uses_logical_anchors_not_device_pixels',
             # Run the entire screen suite, including newly added tests, not a brittle subset.
             'ui_regressions::general_screen_geometry_tests::',

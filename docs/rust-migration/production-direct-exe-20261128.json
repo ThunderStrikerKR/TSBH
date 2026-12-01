@@ -11,12 +11,12 @@
   ],
   "patch": "Latest approved SAFE-P01~P05 supersedes earlier per-feature flags: remove flags, retain standard operating v2 DB and verified isolated TEST writes only; alternate DB read-only; absolute APPDATA, explicit read-only selection, HTTP/index/debug isolation; no operational DB edits.",
   "verification": {
-    "static": "200: baseline PNG review recorded; mistaken alignment finding withdrawn after user's explicit 6pt+6pt confirmation. Exact previous main.rs and compile workflow restored. Physical non-96 DPI and remaining actual interaction evidence OPEN.",
+    "static": "200: common shell 6pt left/right approved and implemented, logical scale regression added; current real screen and non-96 DPI remain OPEN.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
     "ci": "0c9c446 PR head / 9117092 tested merge: 14/14 workflows PASS; native save, independent DB readback and actual EXE restart search confirmed.",
-    "windows": "PRIOR_HOSTED_NATIVE_SAVE_REOPEN_VISIBLE_PASS; RESTORED_SOURCE_NEW_CI_PENDING; VISUAL_DPI_PACKAGE_STORE_OPEN"
+    "windows": "PRIOR_HOSTED_NATIVE_SAVE_REOPEN_VISIBLE_PASS; CURRENT_SYMMETRIC_MARGIN_PATCH_PENDING_CI; VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Verify restored-source CI, remaining scroll/interaction/hover criteria and non-96 physical DPI, package and store acceptance. Below-minimum logical workspace policy remains open.",
+  "remaining": "Verify new CI and current-source actual EXE captures, remaining scroll/interaction/hover criteria and non-96 physical DPI, package and store acceptance.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1177,7 +1177,7 @@
       "limits": "Hosted Windows CI-only Mesa, synthetic isolated standard DB, restart at 1440x900 96 DPI. Readback screenshot review only; not comprehensive visual, distribution or store PASS."
     },
     "visual_dpi_audit_200": {
-      "status": "BASELINE_REVIEWED_INCORRECT_ALIGNMENT_FINDING_WITHDRAWN",
+      "status": "USER_CONFIRMED_COMMON_SYMMETRIC_GUTTER_PATCH_PENDING_CI",
       "prior_verified_head": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
       "prior_14_ci_run": 46564582455,
       "reviewed_artifact": 15446651182,
@@ -1189,16 +1189,16 @@
         "footerVisible": "Observed registration dialogs at both sizes, action fully visible; actual product/freight saves at 1440x900.",
         "scrollReachable": "PARTIAL: independent scrollbars visible, actual last row/end not exercised.",
         "inputReadable": "Observed product name, price fields, group name; long search token scrolls within edit field; no comprehensive Korean IME or address sample.",
-        "alignment": "Observed list/header/modal grid. Manual workspace left 6pt and right 6pt is the user's confirmed design, not an error. Main shell has its separate existing asymmetric inset; no global shell redesign authorized.",
+        "alignment": "Prior shell had left 0pt/right 6pt while manual width accounted for left/right 6pt. User explicitly confirmed common 6pt/6pt. Correct the shell, not manual classification.",
         "interaction": "PARTIAL: actual navigation, entry, save, close/restart and negative/positive search passed; failure/cancel, IME, multi-recipient not all exercised.",
         "hoverAndFocus": "PARTIAL: selected nav, focus outline, disabled/enabled group action observed; full hover/pointer boundaries and highlight not all exercised."
       },
       "defects": [
         {
           "id": "DPI-ALIGN-200-01",
-          "description": "Incorrect audit finding: treated approved manual workspace symmetric 6pt margins as defect.",
-          "status": "WITHDRAWN",
-          "resolution": "Restore exact pre-patch main.rs and compile gate; preserve left and right 6pt in manual width calculation. No confirmed operating alignment defect."
+          "description": "Reception/management shared shell used left 0pt vs approved 6pt; manual classification already used the correct two-sided width.",
+          "status": "PATCHED_PENDING_RUNTIME",
+          "resolution": "Use one shared 6pt margin owner in shell frame, modal work area and manual width. Existing management shell callers inherit correction. Preserve internal layout, ratios, business engine and DPI policy."
         }
       ],
       "dpi": {
@@ -1208,14 +1208,14 @@
         ],
         "workspaceMinContentWidth": 1260,
         "existingHorizontalOverflow": true,
-        "paintTests": "Existing compile gate runs pixel grid and fractional modal logical geometry tests; new alignment-specific test withdrawn with incorrect patch. Physical DPI remains unverified.",
+        "paintTests": "Existing paint grid tests retained; mandatory new symmetric shell/modal width checks at five logical scales and three widths, not physical DPI.",
         "limits": [
           "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
           "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
         ]
       },
       "visual_audit_file": "docs/ui-visual-verification/audits/production-exe-visual-200.json",
-      "user_correction": "Manual workspace left 6pt and right 6pt are correct. Restore exact source blobs from 26bc4f9; no change to independent main shell inset."
+      "user_correction": "Both reception and manual classification must use shared 6pt left and 6pt right. Correct shell frame; preserve manual width behavior and synchronize modal and dock coordinates."
     }
   },
   "acceptance": {
@@ -1244,8 +1244,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_BASELINE_REVIEWED_RESTORATION_CI_PENDING",
-        "evidence": "Prior native save/reopen evidence retained; visual_dpi_audit_200 records baseline review and withdrawn incorrect alignment finding. User confirmed symmetric manual 6pt margins. Restored source exact blob; no visual PASS."
+        "status": "PARTIAL_BASELINE_REVIEWED_SYMMETRIC_MARGIN_PATCH_PENDING_CI",
+        "evidence": "User confirmed common 6pt left/right. Shared shell and overlay geometry patched; old captures baseline only; actual current-source review and CI pending."
       },
       {
         "id": "PACKAGE",
