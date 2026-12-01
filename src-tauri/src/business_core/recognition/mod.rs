@@ -2660,6 +2660,15 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
         f.delivery_order("quantity",profile.direction).1).map(|name_first|!name_first);
     let detached_assessments=events.iter().enumerate().map(|(i,e)|{
         if e.kind!="quantity"||product_lines.contains(&e.line){return OwnerAssessment::default();}
+        // A count in an established source cycle must compete for an
+        // item inside that cycle, even when the local item is missing.
+        // Do not move it to a different delivery merely because another
+        // item can consume it. Unresolved cycle membership stays pending.
+        if let Some(cycle)=delivery_index.cycles[i]{
+            return unique_candidate(anchors.iter().enumerate().filter_map(|(owner,&a)|
+                (delivery_index.cycles[a]==Some(cycle)).then_some(owner)))
+                .map(OwnerAssessment::fixed).unwrap_or_default();
+        }
         let local=local_delivery_owner(anchors,events,i,&delivery_index.cycles,shared_features)
             .map(|i|(i,"unambiguous_named_product_block"));
         assess_product_owner(anchors,events,e.start,quantity_leading,local,
@@ -5760,8 +5769,21 @@ mod tests {
                 // a failure. Log synthetic case ordinals and flags only.
                 println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=20107,{},{},{},{}",
                     layout,variant,rows.len(),flags);
-                if flags!=0{failures.push((layout,variant,flags));}
-                else{blind_spot_analysis(&raw,&catalog);}
+                if flags!=0{
+                    failures.push((layout,variant,flags));
+                    // Coordinates and field role only, no names/addresses/
+                    // phone or product text in CI diagnostics.
+                    for c in out["candidates"].as_array().unwrap(){
+                        let kind=match c["kind"].as_str(){
+                            Some("name")=>1,Some("address")=>2,Some("phone"|"mobile")=>3,
+                            Some("product")=>4,Some("quantity")=>5,_=>0};
+                        let owner=rows.iter().position(|r|!c["recipientId"].is_null()&&
+                            r["id"]==c["recipientId"]).map_or(0,|i|i+1);
+                        println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=20108,{},{},{},{},{}",
+                            layout,variant,kind,c["start"].as_u64().unwrap_or(0),owner);
+                    }
+                    blind_spot_role_diagnostic(&out,20107);
+                }else{blind_spot_analysis(&raw,&catalog);}
             }
         }
         assert!(failures.is_empty(),"cross-delivery omission changed surviving material relations");

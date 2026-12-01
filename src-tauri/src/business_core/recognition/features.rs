@@ -230,6 +230,40 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
                 paragraph:e.paragraph}))
         }).collect::<Vec<_>>();
         selected.sort_by_key(|(_,t)|(t.span.start,t.span.end));
+        // Independent paragraph compositions are an observed relation,
+        // not an exact periodic template. A missing role cannot shift
+        // the phase of another separately supported block.
+        // Blank lines alone are insufficient: require independent
+        // written destination evidence and another core role in every
+        // block. Multiple names within a paragraph and standalone
+        // continuation paragraphs remain for the general evaluator.
+        // Use only established source roles; no missing role is filled.
+        let mut blocks=Vec::<(usize,std::ops::Range<usize>)>::new();
+        let mut begin=0;
+        while begin<selected.len(){
+            let paragraph=selected[begin].1.paragraph;
+            let end=begin+selected[begin..].partition_point(|(_,t)|t.paragraph==paragraph);
+            blocks.push((paragraph,begin..end));begin=end;
+        }
+        let independently_bounded=blocks.len()>1&&blocks.iter().all(|(_,range)|{
+            let block=&selected[range.clone()];
+            let roles=block.iter().fold(0,|mask,(_,t)|mask|t.roles);
+            let names=block.iter().filter(|(_,t)|t.roles==NAME).count();
+            let explicit=block.iter().any(|(i,t)|t.roles==NAME&&
+                events[*i].reason=="명시적 수취인 이름");
+            let destination=roles&(ADDRESS|CONTACT)==(ADDRESS|CONTACT);
+            names<=1&&roles.count_ones()>=2&&(explicit||destination)
+                &&roles&(PRODUCT|QUANTITY)!=0
+        });
+        if independently_bounded{
+            let mut event_cycles=vec![None;events.len()];
+            for (cycle,(_,range)) in blocks.iter().enumerate(){
+                for &(i,_) in &selected[range.clone()]{event_cycles[i]=Some(cycle);}
+            }
+            // No global direction is imposed on independently supported
+            // blocks. Local written order may vary between deliveries.
+            return Some(DeliveryCycles{event_cycles,name_direction:None});
+        }
         let evaluate=|omit_name:bool|->Option<DeliveryCycles>{
             let tokens=selected.iter().filter(|(_,t)|!omit_name||t.roles!=NAME)
                 .map(|(_,t)|*t).collect::<Vec<_>>();
