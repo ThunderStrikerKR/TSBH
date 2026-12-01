@@ -39,6 +39,7 @@ fn remote_notice(analysis:&ReceptionAnalysis,selected_recipient:usize)->Option<&
 struct ReviewKey {
     id:String,raw:String,order_type:String,client_id:Option<String>,
     recipients:Value,client_match:Value,price:Option<Value>,client_selection:Option<String>,
+    document_review:Option<(Value,Value,Value)>,
 }
 impl ReviewKey {
     // Compare the actual borrowed inputs before allocating any owned key.
@@ -48,7 +49,13 @@ impl ReviewKey {
         self.order_type==source.order_type && self.client_id==source.client_id &&
         &self.recipients==analysis.recognition.get("recipients").unwrap_or(&Value::Null) &&
         &self.client_match==source.client_match.as_ref().unwrap_or(&analysis.client_match) &&
-        self.price.as_ref()==source.pricing_preview.as_ref() && self.client_selection==source.client_selection
+        self.price.as_ref()==source.pricing_preview.as_ref() && self.client_selection==source.client_selection &&
+        match (&self.document_review,source.manual_model.as_ref().and_then(|v|v.get("model"))){
+            (None,None)=>true,
+            (Some((blocks,assignments,approvals)),Some(model))=>blocks==&model["blocks"]&&
+                assignments==&model["assignments"]&&approvals==&model["documentReviewApprovals"],
+            _=>false
+        }
     }
 }
 #[derive(Default)]
@@ -121,6 +128,8 @@ impl ReviewPanel {
             recipients:analysis.recognition.get("recipients").cloned().unwrap_or(Value::Null),
             client_match:source.client_match.clone().unwrap_or_else(||analysis.client_match.clone()),
             price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),
+            document_review:source.manual_model.as_ref().and_then(|v|v.get("model")).map(|v|
+                (v["blocks"].clone(),v["assignments"].clone(),v["documentReviewApprovals"].clone())),
         };
             let same_source=self.key.as_ref().is_some_and(|last|
                 last.id==key.id && last.raw==key.raw);
@@ -930,7 +939,7 @@ mod tests {
             id:"a".into(),raw:"원문".into(),order_type:"AGENCY".into(),
             client_id:Some("c1".into()),
             recipients:json!([{"id":"r1","name":"원본"}]),
-            client_match:Value::Null,price:None,client_selection:None
+            client_match:Value::Null,price:None,client_selection:None,document_review:None
         };
         let mut changed=first.clone();
         changed.recipients[0]["name"]=json!("수정");

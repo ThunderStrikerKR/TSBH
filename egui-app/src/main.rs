@@ -3252,7 +3252,7 @@ impl BandoEgui {
                 if recipient_id.is_empty(){
                     if kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_"){
                         self.open_client_chooser(ctx);
-                    }else if kind=="RECIPIENT"{
+                    }else if matches!(kind.as_str(),"RECIPIENT"|"DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"){
                         let direct=self.active_id.as_deref()
                             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
                             .is_some_and(|row|row.raw.trim().is_empty() &&
@@ -3427,7 +3427,7 @@ impl BandoEgui {
         // that stale error for a failure of this newly committed edit.
         self.source_save_error=None;
         let manual_workspace::Event::Applied{
-            order_id,raw,order_type,client_id,direct_input,model,assignment_order,
+            order_id,raw,order_type,client_id,direct_input,mut model,assignment_order,
             order,audit_before,quote,quote_error
         }=event else{return;};
                 if self.active_id.as_deref()!=Some(order_id.as_str()) ||
@@ -3496,6 +3496,9 @@ impl BandoEgui {
                     return;
                 }
                 if let Some(recips)=order.get("recipients").filter(|v|v.is_array()) {
+                    if let Some(records)=order.get("documentReviewApprovals").filter(|v|v.is_object()){
+                        model["documentReviewApprovals"]=records.clone();
+                    }
                     if let Some(row)=self.drafts.iter_mut()
                         .find(|row|row.id==order_id) {
                         // Capture exact native before/after evidence, including a

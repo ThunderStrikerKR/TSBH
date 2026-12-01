@@ -73,6 +73,10 @@ pub fn native_order(
     scope_recognition_rows_for_order(&row.id,recipient_rows,&mut candidates)?;
     order["analysisEvidence"]=candidates;
     order["recipients"]=recipients;
+    crate::gateway::rules::install_document_review(&mut order,recognition);
+    if let Some(records)=row.manual_model.as_ref().and_then(|saved|saved.pointer("/model/documentReviewApprovals")).filter(|v|v.is_object()){
+        order["documentReviewApprovals"]=records.clone();
+    }
     Ok(order)
 }
 
@@ -928,6 +932,10 @@ pub fn apply_inline(
             approval_request["state"]=gateway.load_catalog()?;
         }
         let approved=gateway.execute(ReadOperation::ApplyIssueAction,approval_request)?;
+        if change.recipient_id.is_empty(){
+            model["documentReviewApprovals"]=approved["order"]["documentReviewApprovals"].clone();
+            json!({"model":model})
+        }else{
         let row=approved["order"]["recipients"].as_array().into_iter().flatten()
             .find(|r|text(r,"id")==change.recipient_id.as_str())
             .ok_or("승인한 배송 정보를 확인할 수 없습니다.")?;
@@ -941,6 +949,7 @@ pub fn apply_inline(
             target["unassignedEvidence"]=row["unassignedEvidence"].clone();
         }
         json!({"model":model})
+        }
     }else if action=="native_approve_one" || action=="native_cancel_approval"{
         let rid=change.recipient_id.as_str();
         let iid=change.item_id.as_deref()
