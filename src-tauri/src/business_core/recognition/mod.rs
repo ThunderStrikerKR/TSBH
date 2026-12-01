@@ -4189,6 +4189,65 @@ fn boundary_relationships(out:&Value)->BoundaryRelations{
     }
     relations
 }
+// A boundary hypothesis must preserve source-backed facts, not a
+// tentative recipient manufactured by the old record extent. Only a
+// non-explicit name whose *entire* source becomes an actual item/count
+// can be displaced here. Its other facts must survive at the item's
+// independently supported local owner. Never discard a delivery field.
+fn boundary_owner_corrections(base:&Value,next:&Value,geometry:&SourceGeometry<'_>,
+    affected:&[(u64,u64)])->HashMap<String,String>{
+    let mut corrections=HashMap::new();
+    let rows=base["recipients"].as_array().into_iter().flatten();
+    let next_rows=next["recipients"].as_array().into_iter().flatten().collect::<Vec<_>>();
+    let in_affected=|a:u64,b:u64|affected.iter().any(|&(start,end)|start<=a&&b<=end);
+    let paragraph=|offset:u64|{
+        geometry.lines.iter().find(|line|geometry.utf16(line.start) as u64<=offset&&
+            offset<geometry.utf16(line.start+line.text.len()) as u64).map(|line|line.paragraph)
+    };
+    for row in rows{
+        let Some(a)=row["evidence"]["start"].as_u64()else{continue;};
+        let Some(b)=row["evidence"]["end"].as_u64()else{continue;};
+        let name=row["name"].as_str().unwrap_or("");
+        if name.is_empty()||!in_affected(a,b){continue;}
+        let explicit=base["candidates"].as_array().into_iter().flatten().any(|c|
+            c["kind"]=="name"&&c["start"]==a&&c["end"]==b&&
+            c["reason"].as_str().is_some_and(|reason|reason.starts_with("명시적 수취인 이름")));
+        if explicit||next_rows.iter().any(|r|r["evidence"]["start"]==a&&r["name"]==name){continue;}
+        let mut targets=BTreeSet::new();
+        for other in &next_rows{
+            let Some(owner)=other["evidence"]["start"].as_u64()else{continue;};
+            if paragraph(a)!=paragraph(owner){continue;}
+            let independently_supported=other["sources"].as_array().into_iter().flatten().any(|source|
+                matches!(source["field"].as_str(),Some("address"|"phone"|"mobile")));
+            if !independently_supported{continue;}
+            for item in other["items"].as_array().into_iter().flatten(){
+                if item["quantityConfirmed"]!=true{continue;}
+                let Some(sources)=item["sources"].as_array()else{continue;};
+                let product=sources.iter().find(|source|source["field"]=="product");
+                let quantity=sources.iter().find(|source|source["field"]=="quantity");
+                if let (Some(p),Some(q))=(product,quantity){
+                    if let (Some(ps),Some(pe),Some(qs),Some(qe))=(p["start"].as_u64(),p["end"].as_u64(),
+                        q["start"].as_u64(),q["end"].as_u64()){
+                        if in_affected(ps.min(qs),pe.max(qe))&&ps.min(qs)<=a&&b<=pe.max(qe){
+                            targets.insert(format!("{owner}:{}",other["name"].as_str().unwrap_or("")));
+                        }
+                    }
+                }
+            }
+        }
+        if targets.len()==1{corrections.insert(format!("{a}:{name}"),targets.into_iter().next().unwrap());}
+    }
+    corrections
+}
+fn corrected_boundary_relations(relations:&BoundaryRelations,corrections:&HashMap<String,String>)->BoundaryRelations{
+    relations.iter().filter_map(|r|{
+        let Some(owner)=corrections.get(&r.3)else{return Some(r.clone());};
+        if r.0=="name"{return None;}
+        let mut corrected=r.clone();
+        corrected.3=owner.clone();
+        Some(corrected)
+    }).collect()
+}
 fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
@@ -4224,12 +4283,23 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             // Retain independent established relationships, not the
             // previous partition coordinates. A mere increase in row
             // count or isolated names cannot prove a better boundary.
-            let viable=base_relations.is_subset(&relations)&&&relations!=base_relations;
+            let affected=[(geometry.utf16(whole.line.start) as u64,
+                geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
+            let corrections=boundary_owner_corrections(&base,&next,geometry,&affected);
+            let corrected=corrected_boundary_relations(base_relations,&corrections);
+            let preserves=corrected.is_subset(&relations);
+            let new_item=relations.difference(&corrected).any(|r|r.0=="item"&&
+                affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
+            let viable=preserves&&((corrections.is_empty()&&relations!=corrected)||new_item);
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
-                    "preservesRelationships":base_relations.is_subset(&relations),
-                    "newRelationships":relations.difference(&base_relations).count(),"viable":viable}));
+                    "preservesRelationships":preserves,"correctedOwners":corrections.len(),
+                    "baseRecipients":base["recipients"].as_array().map_or(0,Vec::len),
+                    "nextRecipients":next["recipients"].as_array().map_or(0,Vec::len),
+                    "baseRelationships":base_relations.len(),"nextRelationships":relations.len(),
+                    "lostRelationships":corrected.difference(&relations).count(),
+                    "newRelationships":relations.difference(&corrected).count(),"newItem":new_item,"viable":viable}));
             }
             if viable{
                 if let Some((_,_,previous,previous_relations))=winners.iter().find(|(group,_,_,_)|*group==g){
@@ -4249,7 +4319,10 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             accepted=true;
         }else if count>1{
             let choices=winners.iter().map(|(g,p,_,_)|(*g,*p)).collect::<Vec<_>>();
-            let expected=winners.iter().flat_map(|(_,_,_,r)|r.iter().cloned()).collect::<BoundaryRelations>();
+            let affected=choices.iter().map(|&(g,_)|{
+                let line=&document.rows[document.partitions[g][0].rows[0]].line;
+                (geometry.utf16(line.start) as u64,geometry.utf16(line.start+line.text.len()) as u64)
+            }).collect::<Vec<_>>();
             let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
@@ -4257,6 +4330,9 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             // Re-evaluate the combined partitions. Every independent
             // relationship from the winning single hypotheses must
             // survive, rather than accumulating their scores.
+            let corrections=boundary_owner_corrections(&base,&next,geometry,&affected);
+            let expected=winners.iter().flat_map(|(_,_,_,r)|
+                corrected_boundary_relations(r,&corrections)).collect::<BoundaryRelations>();
             if expected.is_subset(&boundary_relationships(&next)){
                 base=next;
                 accepted=true;
@@ -5538,6 +5614,23 @@ mod tests {
                 c.span.text(&raw));
         }
     }
+    // Safe numeric diagnostics only from the two synthetic fixtures.
+    fn boundary_test_diagnostics(out:&Value){
+        let Some(entries)=out["decisionTrace"]["entries"].as_array()else{return;};
+        for e in entries.iter().filter(|e|e["kind"]=="recordCompositionAlternative"){
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={},{},{},{},{},{},{},{},{},{}",
+                e["startByte"].as_u64().unwrap_or(0),e["partition"].as_u64().unwrap_or(0),
+                e["baseRecipients"].as_u64().unwrap_or(0),e["nextRecipients"].as_u64().unwrap_or(0),
+                e["baseRelationships"].as_u64().unwrap_or(0),e["nextRelationships"].as_u64().unwrap_or(0),
+                e["correctedOwners"].as_u64().unwrap_or(0),e["lostRelationships"].as_u64().unwrap_or(0),
+                e["newRelationships"].as_u64().unwrap_or(0),u8::from(e["viable"]==true));
+        }
+        for e in entries.iter().filter(|e|e["kind"]=="recordCompositionDecision"){
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice={},{},{}",
+                e["viableBoundaryCount"].as_u64().unwrap_or(0),u8::from(e["alternativeSelected"]==true),
+                u8::from(e["jointCompositionSelected"]==true));
+        }
+    }
     #[test]
     fn distinct_record_boundaries_can_change_in_one_composition(){
         let catalog=state();
@@ -5545,6 +5638,7 @@ mod tests {
             "수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 1개 미등록 2개\n\n",
             "수취인: 박가상\n부산광역시 해운대구 센텀로 10\n010-2345-6789\nGT-1 3개 미등록 4개");
         let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        boundary_test_diagnostics(&out);
         let rows=out["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),2);
         for (i,(name,mobile,id,quantity)) in [
@@ -5579,6 +5673,7 @@ mod tests {
             i["productId"]=="p709"&&i["quantity"]==1&&i["quantityConfirmed"]==true));
         let out=compare_record_compositions(before,raw,&catalog,None,true,weights::BASELINE,false,
             &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
+        boundary_test_diagnostics(&out);
         assert_eq!(out["recipients"][0]["name"],"김가상");
         assert_eq!(out["recipients"][0]["mobile"],"010-1234-5678");
         let items=out["recipients"][0]["items"].as_array().unwrap();
