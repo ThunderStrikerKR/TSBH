@@ -2256,9 +2256,13 @@ fn assess_recipient_owner(
     complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
 )->OwnerAssessment{
     let candidate=&events[evidence_index];
-    let previous=owner_index(anchors,events,candidate.start);
     if candidate.kind=="name"{
-        return OwnerAssessment::fixed(previous).with_confirmation(confirm_document);
+        // A written name is a source coordinate of its own hypothesis,
+        // not a field of whichever previous recipient remains selected.
+        // Keep non-represented name alternatives unassigned.
+        return anchors.iter().position(|&a|a==evidence_index)
+            .map(OwnerAssessment::fixed)
+            .unwrap_or_default().with_confirmation(confirm_document);
     }
     // Notes are resolved after the independent delivery links, not by
     // the position of the previous name.
@@ -2364,40 +2368,12 @@ fn assess_recipient_owner(
             ||index.representatives[i].contains(&evidence_index))
     };
     if let Some(log)=trace.as_mut(){
-        // These are raw positional observations for existing diagnostics,
-        // not source ownership, eligibility, or a numerical contribution.
-        let context=anchors.iter().enumerate().map(|(i,&a)|{
-            let anchor=&events[a];
-            let before=anchor.start<candidate.start;
-            let mut delivery=false;
-            let mut address=false;
-            let mut following=false;
-            for (j,e) in events.iter().enumerate(){
-                if j==evidence_index||!matches!(e.kind,"address"|"phone"|"mobile"){continue;}
-                let in_interval=anchor.start<e.start&&anchors.get(i+1)
-                    .is_none_or(|&next|e.start<=events[next].start);
-                if !in_interval{continue;}
-                if before&&e.end<=candidate.start{
-                    delivery|=e.paragraph==anchor.paragraph;
-                    address|=!contact&&candidate.reason!="들여쓰기된 상세주소 연속 행"&&
-                        e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행";
-                }else if !before{
-                    following|=if contact{matches!(e.kind,"phone"|"mobile")}
-                        else{e.kind=="address"&&e.reason!="들여쓰기된 상세주소 연속 행"};
-                }
-            }
-            (delivery,address,following)
-        }).collect::<Vec<_>>();
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
             "candidateScores":&scores,"candidateAddressSupport":address_votes,
             "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
             "candidatePatternOrderSupport":pattern_support,
-            "candidateContext":context.iter().map(|&(delivery,address,same_field)|
-                json!({"hasPriorDelivery":delivery,"hasPriorAddress":address,
-                    "hasFollowingField":same_field,"score":0,
-                    "observationOnly":true})).collect::<Vec<_>>(),
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
             "confirmationBlocker":if !confirm_document{Some("insufficient_document_structure")}
                 else if competing_records{Some("competing_contact_record_explanations")}
@@ -2414,9 +2390,6 @@ fn assess_recipient_owner(
             entry["previousProximity"]=json!(direct[p].distance);
             entry["followingProximity"]=json!(direct[n].distance);
             entry["followingBlock"]=json!(!direct[p].paragraph&&direct[n].paragraph);
-            entry["previousHasDelivery"]=json!(context[p].0);
-            entry["previousHasAddress"]=json!(context[p].1);
-            entry["followingHasField"]=json!(context[n].2);
             entry["previousRepeatCycle"]=json!(direct[p].cycle.is_some());
             entry["followingRepeatCycle"]=json!(direct[n].cycle.is_some());
             entry["previousAddressSupport"]=json!(address_votes[p]);
@@ -7816,7 +7789,7 @@ mod tests {
         assert_eq!(rows[1]["address"],"경기도 성남시 분당구 불정로 6");
         let trace=out["decisionTrace"]["entries"].as_array().unwrap();
         assert!(trace.iter().any(|e|e["kind"]=="recipientOwner"&&e["selected"]==1
-            &&e["followingBlock"]==false&&e["previousHasAddress"]==true
+            &&e["followingBlock"]==false
             &&e["followingScore"].as_i64()>e["previousScore"].as_i64()));
     }
     #[test]
@@ -7866,7 +7839,30 @@ mod tests {
         assert_eq!(address_chain_support(p,direct,another,AddressAffinity::Explicit),1800);
     }
     #[test]
-    fn delivery_context_is_specific_to_each_recipient_anchor(){
+    fn unrepresented_name_source_does_not_acquire_previous_recipient(){
+        let raw="김가상\n박가상";
+        let geometry=SourceGeometry::new(raw);
+        let events=["김가상","박가상"].into_iter().map(|value|{
+            let start=raw.find(value).unwrap();
+            let p=features::position(&geometry,start);
+            Evidence{kind:"name",value:value.to_owned(),start,end:start+value.len(),
+                line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+        }).collect::<Vec<_>>();
+        let profile=weights::BASELINE;
+        for anchor in [0,1]{
+            let anchors=[anchor];
+            let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
+            assert_eq!(assess_recipient_owner(&anchors,&events,anchor,&geometry,None,&index,
+                true,true,&mut None,profile).selected,Some(0));
+            assert_eq!(assess_recipient_owner(&anchors,&events,1-anchor,&geometry,None,&index,
+                true,true,&mut None,profile).selected,None);
+        }
+        let index=DeliveryOwnerIndex::build(&[],&events,&[],&geometry,None,None,None,profile);
+        assert_eq!(assess_recipient_owner(&[],&events,0,&geometry,None,&index,
+            true,true,&mut None,profile).selected,None);
+    }
+    #[test]
+    fn unrelated_omitted_address_does_not_change_direct_address_scores(){
         let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n수취인: 박가상\n수취인: 최가상\n부산광역시 해운대구 센텀로 10";
         let geometry=SourceGeometry::new(raw);
         let make=|kind:&'static str,value:&str|{
@@ -7883,19 +7879,10 @@ mod tests {
         let mut trace=Some(Vec::new());
         recipient_owner_index(&[0,2,4,5],&events,3,&geometry,None,&[],&mut trace,weights::BASELINE);
         let entries=trace.unwrap();
-        let c=entries[0]["candidateContext"].as_array().unwrap();
-        assert_eq!(c.len(),4);
-        assert_eq!(c[0]["hasPriorDelivery"],true);
-        assert_eq!(c[0]["hasPriorAddress"],true);
-        assert_eq!(c[1]["hasPriorDelivery"],false);
-        assert_eq!(c[1]["hasPriorAddress"],false);
-        assert_eq!(c[2]["hasFollowingField"],false);
-        assert_eq!(c[3]["hasFollowingField"],true);
-        // Positional observations are not a vote for empty slots.
-        for context in c{
-            assert_eq!(context["score"],0);
-            assert_eq!(context["observationOnly"],true);
-        }
+        // The retired positional fill heuristic is not evaluated even
+        // for diagnostics. Every real anchor still enters comparison.
+        assert_eq!(entries[0]["candidateScores"].as_array().unwrap().len(),4);
+        assert!(entries[0].get("candidateContext").is_none());
         // Keep physical coordinates fixed, remove only the other address
         // candidates. A missing unrelated role must not change scores.
         let reduced=vec![events[0].clone(),events[2].clone(),events[3].clone(),
@@ -8220,7 +8207,6 @@ mod tests {
         let mut trace=Some(Vec::new());
         assert_eq!(recipient_owner_index(&[0,2],&events,1,&geometry,None,&[],&mut trace,weights::BASELINE),Some(1));
         let entry=&trace.unwrap()[0];
-        assert_eq!(entry["previousHasDelivery"],false);
         assert!(entry["followingScore"].as_i64()>entry["previousScore"].as_i64());
     }
     #[test]
