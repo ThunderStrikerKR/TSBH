@@ -13,10 +13,10 @@
   "verification": {
     "static": "Targeted P01-P04 adoption verified; P05/P06 reviewed and closed without operating source changes. Actual distribution/store acceptance remains open.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "9aa9dd6 PR head / 586bab6 tested merge: 14/14 workflows PASS; run 46543607029 confirms real EXE product submit and independent isolated DB readback. Evidence is source-specific.",
-    "windows": "HOSTED_RELEASE_START_AND_NATIVE_PRODUCT_SAVE_PASS; FREIGHT_NATIVE_SAVE_VISUAL_DPI_PACKAGE_STORE_OPEN"
+    "ci": "0e120ee PR head / 592d01e tested merge: 14/14 workflows PASS; 46550833860 actual product and freight save and independent SQLite readback PASS.",
+    "windows": "HOSTED_RELEASE_START_AND_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS; UI_REOPEN_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Review real EXE PNG evidence, verify actual freight group save/reopen and product UI reopen, other DPI and seven visual criteria, exact distribution ZIP and store PC. Overall OPEN.",
+  "remaining": "Actual EXE restart and product/group UI readback, visual review of new PNGs and seven visual criteria, other DPI, exact distribution ZIP and store PC. Overall OPEN.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1125,6 +1125,31 @@
         "Actual distribution ZIP and store PC acceptance"
       ],
       "limits": "CI-only Mesa, hosted synthetic isolated DB. Captures not visually reviewed in 200; no store data, package or operating source changes. Overall OPEN."
+    },
+    "freight_native_acceptance_200": {
+      "status": "HOSTED_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS_UI_OPEN",
+      "verified_pr_head": "0e120ee08487400e2eb6c9aaef01f3955b3d5017",
+      "verified_merge_sha": "592d01ead975ee210e3c71d6c6ca11bf209dc6ed",
+      "base_sha": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46550833860,
+      "job_id": 142313448578,
+      "artifact_id": 15440504955,
+      "artifact_digest": "sha256:e726ccefa9b72209bb54d48f4559ede7766eed5bc09c286e4451c2715d47ecb1",
+      "confirmed": [
+        "Exact hosted Windows Release build, startup and management test passed (8.77s)",
+        "Release gateway Excel roundtrip passed (1.68s)",
+        "Actual EXE native product and freight save test passed (57.04s); independent SQLite readback after EXE close confirmed one new group, existing groups unchanged, nonempty group/version IDs, unconfirmed max bundle and empty history; product count and three prices also verified",
+        "Two initial captures, four navigation and eleven control captures; workflow verified capture hashes and synthetic tokens"
+      ],
+      "remaining": [
+        "Visual review of new capture PNGs and seven visual criteria",
+        "Actual EXE restart and product/group visible readback",
+        "Other DPI, distribution package and store PC acceptance"
+      ],
+      "limits": "Hosted Windows CI-only Mesa and synthetic isolated standard DB; no new operating source changes; not actual store or package PASS."
     }
   },
   "acceptance": {
@@ -1153,8 +1178,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_HOSTED_NATIVE_PRODUCT_SAVE_PASS",
-        "evidence": "9aa9dd6 PR head / 586bab6 tested merge, run 46543607029 job 142288420373 artifact 15438053127. Native product save exactly once and three prices independently verified after EXE close; both viewports and freight add modal captured, not visually reviewed. Native freight save, UI reopen, other DPI and seven visual criteria OPEN."
+        "status": "PARTIAL_HOSTED_NATIVE_PRODUCT_AND_FREIGHT_SAVE_PASS",
+        "evidence": "0e120ee PR head / 592d01e tested merge; run 46550833860 job 142313448578 artifact 15440504955. Both original buttons exercised in actual EXE, unique product and three prices, unique new freight group and unchanged existing groups plus unconfirmed tariff state independently verified after EXE close. Native save PASS in hosted isolated environment; EXE restart/display readback, visual review, other DPI OPEN."
       },
       {
         "id": "PACKAGE",
