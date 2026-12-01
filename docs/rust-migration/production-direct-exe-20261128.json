@@ -13,10 +13,10 @@
   "verification": {
     "static": "200: common shell 6pt left/right approved and implemented, logical scale regression added; current real screen and non-96 DPI remain OPEN.",
     "unit": "f360e2c: all regression gates passed; new same-handle legacy source/stale revision test passed; isolated Release acceptance 1 passed 0 failed (7.04s).",
-    "ci": "0c9c446 PR head / 9117092 tested merge: 14/14 workflows PASS; native save, independent DB readback and actual EXE restart search confirmed.",
-    "windows": "PRIOR_HOSTED_NATIVE_SAVE_REOPEN_VISIBLE_PASS; CURRENT_SYMMETRIC_MARGIN_PATCH_PENDING_CI; VISUAL_DPI_PACKAGE_STORE_OPEN"
+    "ci": "0768956 / 5f7ce13: 14/14 PASS including symmetric 6pt logical geometry and actual Release registration/restart.",
+    "windows": "HOSTED_SYMMETRIC_MARGIN_AND_NATIVE_SAVE_REOPEN_PASS; SCROLL_EVIDENCE_EXTENSION_PENDING_CI; GENERAL_VISUAL_DPI_PACKAGE_STORE_OPEN"
   },
-  "remaining": "Verify new CI and current-source actual EXE captures, remaining scroll/interaction/hover criteria and non-96 physical DPI, package and store acceptance.",
+  "remaining": "Verify actual table scroll endpoint test and review PNGs, manual classification, remaining actual interaction/hover and non-96 physical DPI, package and store.",
   "evidence": {
     "prior_pr75": {
       "commit": "64e42a902159d2d6af98d832d94e1aae478a8d35",
@@ -1216,6 +1216,31 @@
       },
       "visual_audit_file": "docs/ui-visual-verification/audits/production-exe-visual-200.json",
       "user_correction": "Both reception and manual classification must use shared 6pt left and 6pt right. Correct shell frame; preserve manual width behavior and synchronize modal and dock coordinates."
+    },
+    "symmetric_margin_verification_200": {
+      "status": "SYMMETRIC_MARGIN_HOSTED_PASS_SCROLL_TEST_PENDING",
+      "verified_pr_head": "0768956735eee413e54e1e3383fe6bb22331edb3",
+      "verified_merge_sha": "5f7ce13c6f271f6143fd87fa30774b8f74212ae7",
+      "workflow_count": 14,
+      "passed": 14,
+      "failed": 0,
+      "release_run": 46674603107,
+      "job_id": 142738916482,
+      "artifact_id": 15503826444,
+      "artifact_digest": "sha256:fade0cdb7952ac47aa354ba3b5f8299e5748a546c93b36e03f0a94786e89e8c8",
+      "verified_png_hashes": 21,
+      "reviewed_png_count": 22,
+      "confirmed": [
+        "Native product/freight registration and restart, independent DB readback passed; actual process IDs 3492 and 8880",
+        "Reception left and right 6 physical pixels each at 1920x1080 and 1440x900 (96 DPI), verified from scanline y=110; shared management left margin 6px, no visible overflow from captured modal footer",
+        "Both symmetric modal geometry tests, pixel paint tests and fractional logical anchors test emitted ok in compile job 142738902029"
+      ],
+      "remaining": [
+        "Native product/freight last-row scroll endpoints: test added in next commit, visual review pending",
+        "Actual manual classification modal capture, full hover/cancel/failure/IME and multi-recipient checks",
+        "Physical DPI other than 96, package, store"
+      ],
+      "limits": "Hosted isolated Windows with CI-only Mesa; logical scale tests not physical DPI; no global VISUAL PASS."
     }
   },
   "acceptance": {
@@ -1244,8 +1269,8 @@
       {
         "id": "UI",
         "scope": "Actual non-test Release EXE user input through original buttons and affected management panels; default 1920x1080 and smaller workspace/DPI; modal, focus, click and save",
-        "status": "PARTIAL_BASELINE_REVIEWED_SYMMETRIC_MARGIN_PATCH_PENDING_CI",
-        "evidence": "User confirmed common 6pt left/right. Shared shell and overlay geometry patched; old captures baseline only; actual current-source review and CI pending."
+        "status": "PARTIAL_HOSTED_SYMMETRIC_MARGIN_NATIVE_REOPEN_PASS",
+        "evidence": "symmetric_margin_verification_200 records source-bound CI and actual pixels. Scroll evidence extension pending CI; general visual criteria and actual higher DPI open."
       },
       {
         "id": "PACKAGE",

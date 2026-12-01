@@ -7,7 +7,7 @@
     "egui-app/src/main.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "User clarified both Reception and manual classification share symmetric 6pt left/right outer gutter. Shared shell and modal/manual width calculations updated. Previous captures are baseline only; current source needs new Windows captures and remaining interaction/DPI criteria.",
+  "reason": "Approved symmetric 6pt shell verified on actual hosted screenshots and logical geometry tests at 0768956. General visual acceptance incomplete, including actual manual modal and physical higher DPI; new scroll endpoint capture pending CI.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "prHead": "0c9c4463a7c06af17ff40819d4c502a941c40d6a",
@@ -43,7 +43,7 @@
     {
       "id": "DPI-ALIGN-200-01",
       "description": "Reception/management shared shell used left 0pt vs approved 6pt; manual classification already used the correct two-sided width.",
-      "status": "PATCHED_PENDING_RUNTIME",
+      "status": "PATCHED_HOSTED_SHELL_AND_LOGICAL_GEOMETRY_PASS_MANUAL_VISUAL_OPEN",
       "resolution": "Use one shared 6pt margin owner in shell frame, modal work area and manual width. Existing management shell callers inherit correction. Preserve internal layout, ratios, business engine and DPI policy."
     }
   ],
@@ -59,5 +59,30 @@
       "At 1440x900 / 125%, logical screen 1152x720 is below 1260pt min window width; at 1920x1080 / 150%, height equals 720pt before taskbar. Actual OS behavior and monitor work area unverified. Do not reduce approved pane minima or override user DPI; support of below-minimum workspaces needs a separate design decision and real hardware evidence.",
       "Actual captured DPI 96 only; current hosted native coordinate checks intentionally reject other DPI. No physical DPI substitution by resizing or simulated scale."
     ]
+  },
+  "latestEvidence": {
+    "status": "SYMMETRIC_MARGIN_HOSTED_PASS_SCROLL_TEST_PENDING",
+    "verified_pr_head": "0768956735eee413e54e1e3383fe6bb22331edb3",
+    "verified_merge_sha": "5f7ce13c6f271f6143fd87fa30774b8f74212ae7",
+    "workflow_count": 14,
+    "passed": 14,
+    "failed": 0,
+    "release_run": 46674603107,
+    "job_id": 142738916482,
+    "artifact_id": 15503826444,
+    "artifact_digest": "sha256:fade0cdb7952ac47aa354ba3b5f8299e5748a546c93b36e03f0a94786e89e8c8",
+    "verified_png_hashes": 21,
+    "reviewed_png_count": 22,
+    "confirmed": [
+      "Native product/freight registration and restart, independent DB readback passed; actual process IDs 3492 and 8880",
+      "Reception left and right 6 physical pixels each at 1920x1080 and 1440x900 (96 DPI), verified from scanline y=110; shared management left margin 6px, no visible overflow from captured modal footer",
+      "Both symmetric modal geometry tests, pixel paint tests and fractional logical anchors test emitted ok in compile job 142738902029"
+    ],
+    "remaining": [
+      "Native product/freight last-row scroll endpoints: test added in next commit, visual review pending",
+      "Actual manual classification modal capture, full hover/cancel/failure/IME and multi-recipient checks",
+      "Physical DPI other than 96, package, store"
+    ],
+    "limits": "Hosted isolated Windows with CI-only Mesa; logical scale tests not physical DPI; no global VISUAL PASS."
   }
 }
