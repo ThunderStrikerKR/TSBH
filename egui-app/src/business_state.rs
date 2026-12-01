@@ -493,8 +493,12 @@ mod production_launch_defaults_tests{
         assert!(output.is_absolute(),"capture output must be absolute");
         let fixture=ReleaseFixture::new();
         let product_name=format!("ENV14UI{}",uuid::Uuid::new_v4().simple());
+        let group_name=format!("ENV14GR{}",uuid::Uuid::new_v4().simple());
         assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(fixture.db.canonicalize().unwrap()));
         let before=super::load_catalog().unwrap();
+        let before_state=super::load().unwrap();
+        let before_groups=before_state["shipping"]["groups"].as_array().unwrap();
+        assert!(!before_groups.iter().any(|g|g["name"].as_str()==Some(group_name.as_str())));
         assert!(!before["products"].as_array().unwrap().iter().any(|p|p["name"].as_str()==Some(product_name.as_str())));
         let app=fixture.launch();
         let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -504,7 +508,8 @@ mod production_launch_defaults_tests{
             .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
             .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
             .arg("-OutputDirectory").arg(&output)
-            .arg("-ProductName").arg(&product_name).status().unwrap();
+            .arg("-ProductName").arg(&product_name)
+            .arg("-GroupName").arg(&group_name).status().unwrap();
         assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
         assert!(output.join("manifest.json").is_file());
         for name in ["default-1920x1080.png","small-1440x900.png"]{
@@ -526,6 +531,19 @@ mod production_launch_defaults_tests{
         assert_eq!(variants[0]["retail"],2000);
         assert!(after["revision"].as_u64().unwrap()>before["revision"].as_u64().unwrap());
         println!("ENV14-UI: native product registration persisted exactly once; all three prices verified after EXE close");
+        let after_state=super::load().unwrap();
+        let after_groups=after_state["shipping"]["groups"].as_array().unwrap();
+        let matches=after_groups.iter().filter(|g|g["name"].as_str()==Some(group_name.as_str())).collect::<Vec<_>>();
+        assert_eq!(matches.len(),1,"native freight registration must persist exactly one unique group");
+        assert_eq!(after_groups.len(),before_groups.len()+1,"only the new group should be added");
+        assert!(before_groups.iter().all(|g|after_groups.contains(g)),"existing freight groups must remain unchanged");
+        let group=matches[0];
+        assert!(group["id"].as_str().is_some_and(|id|!id.is_empty()));
+        assert!(group["current"]["version"].as_str().is_some_and(|id|!id.is_empty()));
+        assert_eq!(group["current"]["maxConfirmed"],false);
+        assert!(group["current"]["maxBundle"].is_null());
+        assert!(group["history"].as_array().is_some_and(|v|v.is_empty()));
+        println!("ENV14-UI: native freight registration persisted exactly once; existing groups and unconfirmed tariff state verified after EXE close");
         println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
     }
 
