@@ -4362,9 +4362,9 @@
     "pr74": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
     "pr75": "64e42a902159d2d6af98d832d94e1aae478a8d35",
     "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
-    "status": "COMMON_POLICY_AND_PERFORMANCE_VERIFIED_HOSTED_NATIVE_UI_RETEST_PENDING",
+    "status": "NATIVE_RELEASE_AND_PERFORMANCE_VERIFIED_SCOPED_DESIGN_AUDIT_VISUAL_PACKAGE_OPEN",
     "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
-    "remaining": "Port newer PR76 native registration and restart evidence harness only (latest source pinned 26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623); verify new exact integration CI; inspect actual screenshots/seven criteria, other DPI, package/OCR approval and actual store PC remain separate unverified gates; final design scope audit. No main merge or actual operating data access.",
+    "remaining": "Review exact integration visual artifact; complete applicable release/restore/OCR/package gates and final approval. Documentation-only correction does not imply latest commit CI pass; previous source evidence tied to fd9e4c2. No main merge.",
     "verifiedOperatingHead": "072018f6a6becc790111403260eb85c9e1f10b45",
     "policyCommit": "23a514cd1dc3f676e83cd778eb95948e12344159",
     "releaseAcceptanceCommit": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
@@ -4774,8 +4774,118 @@
     },
     "followupNativeEvidence": {
       "source": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
-      "status": "HARNESS_PORTED_CI_PENDING",
-      "scope": "only exact capture fixture function plus two CI-only files; no runtime changes; PR76 proof is not proof of integration revision"
+      "status": "HOSTED_NATIVE_SAVE_REOPEN_PASS_VISUAL_OPEN",
+      "scope": "only exact capture fixture function plus two CI-only files; no runtime changes; PR76 proof is not proof of integration revision",
+      "verifiedHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+      "ci": {
+        "total": 14,
+        "passed": 14,
+        "runs": [
+          {
+            "name": "UI terminology gate",
+            "id": 46670965541,
+            "conclusion": "success"
+          },
+          {
+            "name": "Cell navigation contract",
+            "id": 46670965637,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui conditional layout allocation gate",
+            "id": 46670965625,
+            "conclusion": "success"
+          },
+          {
+            "name": "Git full-history secret audit",
+            "id": 46670965814,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui unused code gate",
+            "id": 46670965546,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui compile gate",
+            "id": 46670965811,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native reception and SQLite regression",
+            "id": 46670965617,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native dependency security audit",
+            "id": 46670965542,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native egui interaction, management and workflow regression",
+            "id": 46670965656,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust output and dispatcher regression",
+            "id": 46670965992,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native client and factory XLSX boundary",
+            "id": 46670966121,
+            "conclusion": "success"
+          },
+          {
+            "name": "Isolated freight SQLite verification",
+            "id": 46670965648,
+            "conclusion": "success"
+          },
+          {
+            "name": "Client-name migration and searchable-tag safety",
+            "id": 46670965578,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui operating Release acceptance",
+            "id": 46670965680,
+            "conclusion": "success"
+          }
+        ],
+        "releaseRun": 46670965680,
+        "jobId": 142725753596,
+        "artifactId": 15500464183,
+        "artifactDigest": "sha256:10b819bbfcfb7c555705b02badd42490207b3525d74b5a02f7ec6b0005332d7c"
+      },
+      "confirmed": [
+        "Exact hosted Release startup and independent management fixture pass 9.32s",
+        "Excel guarded roundtrip pass 0.89s",
+        "Native non-test EXE product (three prices) and freight group save; independent SQLite readback after close; restarted searches and unchanged product/shipping state; pass 82.05s",
+        "Negative/positive row paint evidence 0/984 and 0/1039; capture hashes verified by workflow"
+      ],
+      "limits": "Exact displayed text and seven visual criteria still unreviewed on integration artifact. Hosted synthetic isolated DB, not production or package acceptance."
+    },
+    "designAudit": {
+      "status": "SCOPED_SOURCE_AUDIT_NO_PROVEN_RUNTIME_DEVIATION_DOCUMENT_CONFLICT_CORRECTED",
+      "reviewedHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+      "latestMain": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "businessBaseline": "7cab7e7123f7bc24c0e416a108ea6976fedcce44",
+      "changedPathCount": 85,
+      "postI09AuditChangedPathCount": 57,
+      "agents": "Exact content equal to latest main",
+      "scope": "Change inventory, targeted access/backup/preview/gateway and packaging policy review; prior CI and performance evidence reused by exact SHA. Not exhaustive line-by-line audit or full differential parity.",
+      "findings": [
+        "No direct changes in src-tauri/src/business_core; no restored settings UI or paused-directory settings_commands; Rust/egui retained.",
+        "Common production connection accepts only read-only/read-write, verifies configured target and schema, preserves restore admission and owned bound_path; TEST exact path and Release standard-only writes retained; nonstandard reads and no Release HTTP fallback.",
+        "OCR approval and Full/Update distinction retained in packaging source; actual approved runtime/package/isolated restore remain unverified.",
+        "PR74/75 pinned unchanged; PR76 later head b34c7d3b456974dcc0aa64e332c84d8b145189ac adds only documentation and visual audit on separate revision, not transferable visual PASS.",
+        "README and API-CONTRACT previously described obsolete helper, opt-in flags and read-only status as current; add authoritative current section and mark historical content, no production code edit."
+      ],
+      "open": [
+        "Actual integration screenshots and all applicable UI criteria",
+        "Approved OCR, actual Full/Update and optional image packages, isolated restore/SMB and representative Windows/store acceptance",
+        "Final integration approval blocked; no main merge or operational data access"
+      ]
     }
   }
 }
