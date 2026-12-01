@@ -4886,6 +4886,17 @@
         "Approved OCR, actual Full/Update and optional image packages, isolated restore/SMB and representative Windows/store acceptance",
         "Final integration approval blocked; no main merge or operational data access"
       ]
+    },
+    "visualAudit": {
+      "status": "BASELINE_REVIEW_FAIL_ONE_VISIBLE_DEFECT_PATCH_PENDING",
+      "artifactId": 15500464183,
+      "reviewedHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+      "auditFile": "docs/ui-visual-verification/audits/i10-release-visual-199.json",
+      "decision": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review.",
+      "remaining": [
+        "Hosted 96 DPI only; other DPI and actual Kakao dock untested.",
+        "Other screens/long order states not captured; no comprehensive VISUAL PASS."
+      ]
     }
   }
 }

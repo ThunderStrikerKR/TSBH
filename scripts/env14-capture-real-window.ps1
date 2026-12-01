@@ -100,6 +100,12 @@ public static class BandoEvidenceWin32 {
         events[0].data.mouse.flags = down ? 0x0002u : 0x0004u;
         return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
     }
+    public static bool Wheel(int delta) {
+        INPUT[] events = new INPUT[1];
+        events[0].data.mouse.flags = 0x0800u;
+        events[0].data.mouse.mouseData = unchecked((uint)delta);
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
     // DEVMODEW display union: 16 bytes (position, orientation, fixed output).
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     public struct DEVMODE {
@@ -348,6 +354,60 @@ function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width
     $toColor=Read-Pixel $bounds $x 15
     throw "Native click did not produce selected navigation state: $page (from=$fromColor; target=$toColor)"
 }
+# Native wheel evidence for the small reception instruction viewport.
+# Coordinates are from reviewed integrated artifact 15500464183 at 96 DPI.
+# Compare actual regions, not overall screenshot changes or fabricated text.
+function Get-RegionHash([string]$png,[int]$x,[int]$y,[int]$w,[int]$h) {
+    $img=[System.Drawing.Bitmap]::new((Join-Path $OutputDirectory $png))
+    $crop=$null; $stream=$null; $sha=$null
+    try {
+        $rect=[System.Drawing.Rectangle]::new($x,$y,$w,$h)
+        $crop=$img.Clone($rect,[System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $stream=[System.IO.MemoryStream]::new()
+        $crop.Save($stream,[System.Drawing.Imaging.ImageFormat]::Png)
+        $sha=[System.Security.Cryptography.SHA256]::Create()
+        return [System.BitConverter]::ToString($sha.ComputeHash($stream.ToArray())).Replace('-','')
+    } finally {
+        if ($sha) {$sha.Dispose()}; if ($stream) {$stream.Dispose()}
+        if ($crop) {$crop.Dispose()}; $img.Dispose()
+    }
+}
+function Invoke-ReceptionWheel([int]$delta) {
+    $bounds=Get-ClientBounds
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+        $bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+        [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96 -or
+        (Read-Pixel $bounds 262 15) -ne '41,72,92') { throw 'Reception wheel precondition mismatch' }
+    $point=New-Object BandoEvidenceWin32+POINT
+    $point.X=$bounds.X+650; $point.Y=$bounds.Y+420
+    Assert-Foreground $bounds
+    if (![BandoEvidenceWin32]::SetCursorPos($point.X,$point.Y)) { throw 'Cannot move pointer to intake' }
+    Start-Sleep -Milliseconds 200
+    for ($n=0;$n -lt 6;$n++) {
+        Assert-Foreground $bounds
+        if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) { throw 'Intake target not owned by isolated EXE' }
+        $actual=New-Object BandoEvidenceWin32+POINT
+        if (![BandoEvidenceWin32]::GetCursorPos([ref]$actual) -or $actual.X -ne $point.X -or $actual.Y -ne $point.Y) { throw 'Intake pointer mismatch' }
+        if (![BandoEvidenceWin32]::Wheel($delta)) { throw 'Native wheel failed' }
+        Start-Sleep -Milliseconds 150
+    }
+    [void][BandoEvidenceWin32]::SetCursorPos(($bounds.Right-24),($bounds.Bottom-24))
+    Start-Sleep -Milliseconds 900
+}
+function Capture-ReceptionScroll {
+    $before=Save-CurrentCapture 'small-1440x900-intake-before' 1440 900
+    Invoke-ReceptionWheel -120
+    $after=Save-CurrentCapture 'small-1440x900-intake-end' 1440 900
+    Invoke-ReceptionWheel 120
+    $reset=Save-CurrentCapture 'small-1440x900-intake-reset' 1440 900
+    # Header and adjacent divider must not move. Body must actually change.
+    $header=@($before,$after,$reset | ForEach-Object { Get-RegionHash $_.png 400 70 282 49 })
+    $divider=@($before,$after,$reset | ForEach-Object { Get-RegionHash $_.png 400 479 282 12 })
+    $body=@($before,$after,$reset | ForEach-Object { Get-RegionHash $_.png 410 130 245 334 })
+    $stable=($header[0] -eq $header[1] -and $header[0] -eq $header[2] -and $divider[0] -eq $divider[1] -and $divider[0] -eq $divider[2])
+    $changed=($body[0] -ne $body[1] -and $body[0] -eq $body[2])
+    return [ordered]@{status=$(if ($stable -and $changed) {'NATIVE_SCROLL_CHANGED_FIXED_CHROME_NOT_VISUAL_PASS'} else {'BLOCKED_SCROLL'});before=$before;end=$after;reset=$reset;headerStable=$stable;bodyChangedAndRestored=$changed}
+}
 # Read-only restart evidence: use the real search fields measured in artifact 15440504955.
 # A longer nonexistent token is a negative control. Removing its last character
 # must restore the persisted row. Pixel counts prove a row was painted, not OCR
@@ -414,12 +474,14 @@ if ($Reopen) {
     if ((Read-Pixel $bounds 620 120) -ne '41,41,41') { throw 'Reopen freight rates tab not selected' }
     $controls += Capture-ReopenedSearch 'freight' $GroupName 391
 } else {
+$intakeScroll=$null
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
         $records += [ordered]@{ label=$case.label; status='BLOCKED_DESKTOP_SIZE'; requestedWidth=$case.width; requestedHeight=$case.height }
     } else {
         try {
             $records += Save-Capture $case.label $case.width $case.height
+            if ($case.width -eq 1440) { $intakeScroll=Capture-ReceptionScroll }
             foreach ($target in @(@{page='products';x=710},@{page='freight';x=826})) {
                 $entry = Invoke-ObservedNavigation $target.page $target.x 262 $case.width $case.height
                 $entry.viewport=$case.label
@@ -598,11 +660,11 @@ if ($Reopen) {
     exit 0
 }
 $manifest = [ordered]@{
-    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $intakeScroll.status -eq 'NATIVE_SCROLL_CHANGED_FIXED_CHROME_NOT_VISUAL_PASS' -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
-    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
+    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; intakeScroll=$intakeScroll; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
     remaining=@('review actual control PNG pixels','restart evidence is in reopen/manifest.json; exact text requires review','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8

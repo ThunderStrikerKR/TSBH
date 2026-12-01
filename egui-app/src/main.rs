@@ -7241,8 +7241,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 // intake instructions, never the source/message divider.
                 let intake_height = crate::card::docked_section_body_height(height)
                     .min(ui.available_height().max(0.0));
+                // The overflowing instructions must expose the same solid
+                // reserved rail as the adjacent order list, not a hidden
+                // floating thumb. Keep the fixed header and divider intact.
+                crate::scrollbar::apply_management_scroll_role(
+                    ui,crate::scrollbar::ManagementScrollRole::Standard
+                );
                 crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
                     .id_salt("source-intake-instructions")
+                    .scroll_bar_visibility(
+                        egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                    )
                     .max_height(intake_height)
                     .auto_shrink([false, false])
                     .show(ui, |intake| {

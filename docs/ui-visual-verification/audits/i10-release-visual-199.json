@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "i10-release-visual-199",
+  "screen": "실제 Release 접수 및 상품/운임 관리",
+  "files": [
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "FAIL",
+  "reason": "Baseline 22 actual PNGs reviewed, 21 manifest hashes verified. Narrow reception instruction overflow has no visible rail; correction pending new visual evidence. Other required criteria not fully exercised.",
+  "releaseDecision": "NOT_APPROVED",
+  "baseline": {
+    "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+    "mergeSha": "4a66fc9aaefc66dc2baa6932a61c8ec2146219ad",
+    "artifactId": 15500464183,
+    "artifactDigest": "sha256:10b819bbfcfb7c555705b02badd42490207b3525d74b5a02f7ec6b0005332d7c",
+    "mainBlob": "da7f54176cdc56575662e8b240ed75484e7fb747",
+    "pngCount": 22,
+    "manifestHashesChecked": 21,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "checks": {
+      "noClipping": "FAIL for narrow reception folder guidance visibly incomplete at y=477 with no visible rail; ordinary captured product/freight dialogs have no unintended clipping observed.",
+      "footerVisible": "Observed product/freight registration action fully visible, actual small-view saves passed; other dialogs not exercised.",
+      "scrollReachable": "PARTIAL: table rails visible, last row not exercised; narrow reception rail absent. Native wheel evidence added, results pending.",
+      "inputReadable": "Product name and prices, freight name, exact restart tokens and price values observed; address/IME and read/edit parity open.",
+      "alignment": "Observed two sizes and management dialogs; 6pt per-side manual workspace is user-approved and not modified; no full pixel/DPI comparison.",
+      "interaction": "Native navigation, product/freight save, restart search and DB parity passed; error/cancel, IME and multi-recipient open.",
+      "hoverAndFocus": "Selected nav, input focus, enabled/disabled action observed; linked highlight, hover and real Kakao dock unverified."
+    }
+  },
+  "defects": [
+    {
+      "id": "I10-VIS-01",
+      "description": "1440x900 empty reception source instruction area displays only the first line of folder setup guidance and no visible scrollbar; scrolling reachability not established.",
+      "status": "OPEN",
+      "correction": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review."
+    }
+  ],
+  "limits": [
+    "Hosted 96 DPI only; other DPI and actual Kakao dock untested.",
+    "Other screens/long order states not captured; no comprehensive VISUAL PASS."
+  ]
+}

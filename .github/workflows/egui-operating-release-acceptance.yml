@@ -221,6 +221,15 @@ jobs:
               throw "Native registration evidence mismatch: $($spec.png)"
             }
           }
+          $scroll=$manifest.intakeScroll
+          if ($scroll.status -ne 'NATIVE_SCROLL_CHANGED_FIXED_CHROME_NOT_VISUAL_PASS' -or !$scroll.headerStable -or !$scroll.bodyChangedAndRestored) { throw 'Reception native scroll or fixed chrome evidence missing' }
+          foreach ($kind in @('before','end','reset')) {
+            $capture=$scroll.$kind
+            $name="small-1440x900-intake-$kind.png"
+            if ($capture.status -ne 'CAPTURED_NOT_REVIEWED' -or $capture.width -ne 1440 -or $capture.height -ne 900 -or
+                $capture.dpi -ne 96 -or $capture.png -ne $name -or
+                $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash) { throw "Reception scroll capture mismatch: $name" }
+          }
           if ($manifest.syntheticProductName -notmatch '^ENV14UI[0-9a-f]{32}$') { throw 'Synthetic product token missing' }
           if ($manifest.syntheticGroupName -notmatch '^ENV14GR[0-9a-f]{32}$') { throw 'Synthetic freight group token missing' }
           $reopenDir=Join-Path $dir 'reopen'
