@@ -1,4 +1,4 @@
-name: 199 integrated Windows native boundary performance
+name: 199 isolated ACL and shipping optimization comparison
 on:
   pull_request:
     branches: [integration/v0.8.0-security-i09]
@@ -23,13 +23,18 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: '5945257b39f4de191602778d8f9fc16d9fcfee5e'
+          ref: '072018f6a6becc790111403260eb85c9e1f10b45'
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: '072018f6a6becc790111403260eb85c9e1f10b45'
           path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: '072018f6a6becc790111403260eb85c9e1f10b45'
+          path: shipping
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -44,7 +49,7 @@ jobs:
       - name: Upload raw samples and median comparison
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: integrated-native-boundary-perf-199
+          name: selective-acl-shipping-perf-199
           path: paired-native-boundary-perf.json
           if-no-files-found: error
           retention-days: 7
