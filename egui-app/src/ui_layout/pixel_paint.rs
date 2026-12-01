@@ -13,20 +13,29 @@ impl PaintRect {
     }
     pub(crate) fn edge_rule(self,logical_width:f32,inset:f32,ppp:f32,at_bottom:bool)->Self{
         let rect=self.0;
-        let height=paint_stroke_width(logical_width,ppp);
-        let inset=inset.min(rect.width().max(0.0)*0.5);
+        // All endpoints remain on the device grid, even when an inset
+        // or a constrained surface has a fractional logical extent.
+        let snap=|v|snap_paint_coordinate(v,ppp);
+        let height=paint_stroke_width(logical_width,ppp).min(rect.height().max(0.0));
+        let inset=inset.clamp(0.0,rect.width().max(0.0)*0.5);
+        let left=snap(rect.left()+inset).clamp(rect.left(),rect.right());
+        let right=snap(rect.right()-inset).clamp(left,rect.right());
         let top=if at_bottom {rect.bottom()-height}else{rect.top()};
         Self(Rect::from_min_max(
-            egui::pos2(rect.left()+inset,top),
-            egui::pos2(rect.right()-inset,(top+height).min(rect.bottom()))
+            egui::pos2(left,snap(top).clamp(rect.top(),rect.bottom())),
+            egui::pos2(right,snap(top+height).clamp(rect.top(),rect.bottom()))
         ))
     }
     pub(crate) fn toolbar_rule(self,title_height:f32,logical_width:f32,inset:f32,ppp:f32)->Self{
         let rect=self.0;
-        let top=(rect.top()+title_height).min(rect.bottom());
+        let top=snap_paint_coordinate(rect.top()+title_height,ppp)
+            .clamp(rect.top(),rect.bottom());
+        // Give edge_rule the remaining paint bounds, not a logical-width
+        // slice. At 150% a 1pt rule rounds to 2px; a 1pt slice incorrectly
+        // truncates that to 1.5px and reintroduces anti-aliasing.
         Self(Rect::from_min_max(
             egui::pos2(rect.left(),top),
-            egui::pos2(rect.right(),(top+logical_width).min(rect.bottom()))
+            egui::pos2(rect.right(),rect.bottom())
         )).edge_rule(logical_width,inset,ppp,false)
     }
     pub(crate) fn finish_frame(self,painter:&Painter,ppp:f32,toolbar_bottom:f32,divider_x:Option<f32>,
@@ -146,6 +155,36 @@ mod tests {
             impl<T> NoAsRef<()> for T {}
             impl<T:AsRef<Rect>> NoAsRef<u8> for T {}
             let _=<PaintRect as NoAsRef<_>>::check;
+        }
+    }
+    #[test]
+    fn modal_rules_keep_full_integer_pixel_thickness_and_bounds(){
+        // Real modal tokens, plus fractional insets and constrained bounds.
+        let logical=Rect::from_min_max(egui::pos2(19.25,17.25),egui::pos2(901.75,220.25));
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0] {
+            let surface=snap_paint_rect(logical,scale);
+            let bounds=surface.test_rect();
+            let on_grid=|v:f32| (v*scale-(v*scale).round()).abs()<0.001;
+            let expected_px=scale.round().max(1.0);
+            for inset in [12.0,12.3] {
+                for rule in [
+                    surface.edge_rule(1.0,inset,scale,false),
+                    surface.edge_rule(1.0,inset,scale,true),
+                    surface.toolbar_rule(56.0,1.0,inset,scale),
+                ] {
+                    let rect=rule.test_rect();
+                    assert!((rect.height()*scale-expected_px).abs()<0.001,
+                        "truncated rule at {scale}: {:?}",rect);
+                    for edge in [rect.left(),rect.right(),rect.top(),rect.bottom()] {
+                        assert!(on_grid(edge),"fractional rule edge at {scale}: {edge}");
+                    }
+                    assert!(bounds.contains_rect(rect));
+                }
+            }
+            // A toolbar at the end of a constrained surface must not spill.
+            let tiny=surface.toolbar_rule(bounds.height(),1.0,12.0,scale).test_rect();
+            assert_eq!(tiny.top(),bounds.bottom());
+            assert_eq!(tiny.bottom(),bounds.bottom());
         }
     }
     #[test]

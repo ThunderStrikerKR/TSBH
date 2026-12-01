@@ -1728,7 +1728,19 @@
         "inputOutputEvidence": null,
         "responseOrders": []
       },
-      "discrepancies": [],
+      "discrepancies": [
+        {
+          "description": "I09 보안 통합: 내부 공장 회신 원본 접근권한 및 SHA-256 검증, 기존 접수와 동일한 50MB 제한, 원본 읽기 공통화, 복원 중 자동 작업 유예 및 로그 내 업무정보 노출 방지.",
+          "status": "PATCHED_SCOPED",
+          "introducedAt": "5670a399ccc0b10ca2bca2ef618558c3b08370de",
+          "resolution": {
+            "patchCommit": "5670a399ccc0b10ca2bca2ef618558c3b08370de",
+            "tests": "CI 46477606134 및 46477606290 최종 success, 4/4 jobs. 실제 XLSX, 거래처 CAS, 승인 UI, factory_reply_inbox 18개(신규 protected_original_read_uses_existing_inbox_size_boundary 포함), 일별 집계·파일 손상 복구·SQLite 복원, Windows 컴파일·보안·필수 설계/업무 검증 통과. 기존 전체 조회 대비 범위 조회 중앙값(ms): STORE 10k 176.273→47.741, 100k 1749.955→442.745; REPLY 10k 205.702→118.103, 100k 2046.939→1133.158. XLSX 전체 생성·검증·저장 중앙값 STORE 139.373/557.530, REPLY 172.868/968.084 (10k/100k, 당일 100건). 기존 최적화 비교이며 보안 패치 단독 전후 성능 또는 메모리 비교는 아님.",
+            "ciEvidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46477606134/job/142055890141",
+            "remaining": "Windows CI https://github.com/ThunderStrikerKR/TSBH/actions/runs/46477606290 success. F16 전체 baseline, ACTION/WINDOWS/PACKAGE 및 실제 매장 운영 ACL·공유폴더 성능 검증은 OPEN. 배포 승인 아님. 다른 기능의 기존 판정 유지. S08-08 정적 성능/설계 감사: scan의 완료 stamp 캐시로 동일 회신 재처리 차단, DB 중복 ID 선검사 후 신규 정상 후보만 preserve, 일별 legacy row resolver의 원본 ID별 캐시로 동일 XLSX ACL/읽기/파싱 1회(투영 작업 내), 최신 aggregateValues 보유 건은 원본 재읽기 불필요. private_storage는 원본별 디렉터리/파일 ACL을 다시 설정하며 보안 목적상 임의 제거하지 않음. 기존 10k/100k XLSX 성능 fixture의 REPLY 행 모두 aggregateValues 포함하므로 신규 ACL/legacy 원본 읽기 비용을 측정하지 않음. 별도 실제 Windows 원본 보호 전후 측정 없이는 S08-08 성능 완료 판정 금지. 외부 공유폴더·업무 알고리즘 변경 없음(검토 범위). S08-08 후속 측정: 8eed1b401428717319e8d9710ef99a623e4e8a7b, CI 46479823468/46479823575 모두 success, 4/4 jobs. Windows Debug, 격리 합성 파일, 교차 순서, 워밍업 1회 + 각각 9회, 전체 바이트 동일. 기존→보호 중앙값(ms), 신규/중복/검증조회 순: 실제 100행 XLSX 7065B 11.5814→9.5863 / 0.5490→0.8792 / 0.3171→0.7687; 1MiB 35.4005→36.8398 / 22.7892→22.7449 / 22.1549→22.2191; 10MiB 244.4400→254.9021 / 219.8387→217.5239 / 217.2586→214.6064. 실제 XLSX 추가 조회 비용 0.4516ms, 중복 저장 0.3302ms; 큰 파일 신규 저장 변동폭 중첩 및 fsync 포함, ACL 단독 원인으로 단정 불가. 실질 병목 근거 없음, 운영 코드 최적화 불필요; 보안 유지. S08-08 격리 Windows Debug 비교 감사 완료, Release/실매장 성능 및 운영 ACL은 별도 OPEN. 측정 증거 https://github.com/ThunderStrikerKR/TSBH/actions/runs/46479823468/job/142063782609. 앞서 기록한 성능 미측정 상태는 이 후속 결과로 대체하되 전체 배포 승인 아님."
+          }
+        }
+      ],
       "legacyLedgerStatus": "ORACLE_REVIEW_OPEN",
       "gate": {
         "patch": {
@@ -2523,7 +2535,19 @@
         "inputOutputEvidence": null,
         "responseOrders": []
       },
-      "discrepancies": [],
+      "discrepancies": [
+        {
+          "description": "I09-03-04/S07: 운영 DB 백업·복원 경로 보호, SQLite 무결성·안전 백업, native 공통 연결/프로세스 내부 복원 독점권, 자동 백업 및 외부 DB 경로 분리, 최신 이미지 이동 기록 보존과 병합 비용 개선.",
+          "status": "PATCHED_SCOPED",
+          "introducedAt": "5ffa3834d1af66be126d22780f5216fb4076208f",
+          "resolution": {
+            "patchCommit": "07cef7949f15328209e22cf9cb5859c9c581a18a",
+            "tests": "최신 검증 SHA 9249f9e300d06b0ea496ddc0ff81b34fd2b93a85, 기존 백업·복원 13개 회귀검사 단계 성공; Windows Release 합성 파일 기반 이미지 journal 병합 10,000/100,000행, 전후 각각 3회, 총 12회. ac0795af3118963c1b508e81d5aa069432c77802 이전 함수와 현행 실제 함수 결과의 전체 행 검증 및 SHA-256 일치. 10,000행 중앙값 312.1384→229.8767ms (-26.3542%), 100,000행 2334.5614→1872.0039ms (-19.8135%). SQLite peak 4,364,272→4,364,272 / 4,374,848→4,374,848 bytes. 프로세스 peak working set 중앙값 10.21094→10.06641 / 10.25781→10.22656 MiB; 프로세스 수명 전체 고수위로 병합 전용 메모리가 아니며 미세 차이는 실질 절감으로 단정하지 않음.",
+            "ciEvidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46472119447/job/142036484015",
+            "remaining": "S07 소스 및 해당 범위 CI 7/7 성공(46472119425, 46472119447, 46472119495). F26 전체 승인 기준/실사용 ACTION/WINDOWS/PACKAGE는 OPEN. 운영 ACL, 다른 프로세스 종료 전제 및 실제 격리 복원, 이미지 파일 이동/복원 통합, 미식별 외부 과거 백업 및 실제 매장 공유폴더 성능 미검증. S07-07 삭제된 데이터관리 탭 재도입 제외. 기존 표준 운영/개발자 백업 위치와 보관 기간 유지. 전체 배포 BLOCKED."
+          }
+        }
+      ],
       "legacyLedgerStatus": "OPEN",
       "gate": {
         "patch": {
@@ -3719,5 +3743,1588 @@
       "WINDOWS": "NOT_EXECUTED: live device/desktop not available"
     },
     "verdict": "CODE_COMMITTED__REGRESSION_VERIFICATION_OPEN"
+  },
+  "orderImageLifecycleAudit20261201": {
+    "task": "IMG-08 / 설계수집 197차 발주 이미지 생명주기 종합 감사",
+    "reviewedHead": "0a066a5590c62e872259e67e120d3687b2a7d10d",
+    "scope": [
+      "egui-app/src/main.rs",
+      "egui-app/src/folder_image_inbox.rs",
+      "egui-app/src/source_autosave.rs",
+      "egui-app/src/preview_store.rs",
+      "crates/bando-data-access/src/notification_store.rs",
+      ".github/workflows/egui-compile-gate.yml"
+    ],
+    "approvedContract": "새 주문 명시 요청 후 초기 접수 화면에서 5초 감시; 취소 후 자동 감지 중단, 재인식 단일 시도; 저장 승인 및 소유권 확인 후 처리 중 이동; 모든 활성 배송 입금 완료 후 연도/월/거래처 공동 보관; 미확정 삭제 시 기록된 원본 위치 반환; 재시작 시 기록만 정합화하고 파일 이동/OCR 자동 실행 금지.",
+    "staticReview": {
+      "intake": "Watch.sync/scan/run, main::poll_folder_intake/cancel_image_analysis: 최초 안정성 750ms 재관찰, 이후 5초, 동일 stamp 재해시 억제, 명시 재인식 단일 시도. 실제 Windows UI 타이밍 미측정.",
+      "stage": "source_autosave의 저장 성공 후 stage_received 호출; preview 소유권 및 업무 기록 검증, durable journal, 원본/대상 검증 후 삭제.",
+      "return": "return_deleted/return_image: 미확정 삭제 및 소유권 검증, 원래 수신 경로 기록 사용, 무관한 원본 보호.",
+      "library": "archive_paid/paid_orders/with_paid_removal: 대상 주문 투영, 전 배송 입금 조건, 최종 삭제 직전 SQLite write reservation으로 상태 재검증.",
+      "recovery": "reconcile_image_jobs는 기존 메타데이터만 재정합; explicit retry, 완료 반환 재생성 방지."
+    },
+    "ci": {
+      "runId": 46510724270,
+      "jobId": 142172989385,
+      "conclusion": "success",
+      "jobs": "3/3",
+      "evidence": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46510724270/job/142172989385",
+      "observedRelevantTests": 13,
+      "coverage": "실제 로그에서 이미지 이동/반환/재시작/입금 취소/경로/대상 잠금/재인식/알림 journal/대상 투영 관련 13개 성공 확인. 전체 Rust suite 또는 통합 Release 검증을 의미하지 않음."
+    },
+    "performance": {
+      "status": "STATIC_REVIEW_ONLY_MEASUREMENT_OPEN",
+      "findings": [
+        "idle scan은 메타데이터·정렬 중심이며 변하지 않은 stamp는 읽기/해시/DB 조회 생략.",
+        "신규 안정 후보는 파일 전체 읽기 및 해시, OCR 직전 다시 동일성 검증. folder_image_accepted는 후보별 DB 연결.",
+        "텍스트 입금은 대상 ID 기반 read-only preview 조회; 이미지 입금은 대상 주문/배송 투영. 파일 이동은 worker에서 수행하며 최종 삭제만 SQLite write reservation.",
+        "최대 15MB/6MP 제한. 실제 공유폴더 복사·fsync·SHA 검증 및 다수 후보 DB 연결 비용, 전후 지연/메모리 실측 미완료."
+      ]
+    },
+    "verdict": "SCOPED_CI_PASS_STATIC_REVIEW_PERFORMANCE_AND_RUNTIME_OPEN",
+    "runtime": "NOT_EXECUTED: 실 Windows GUI, 실제 공유폴더 및 패키지 Release 미검증.",
+    "changes": "이번 감사에서 확인된 신규 확정 결함 없음; 업무 소스 변경 없음. 이 기록만 추가. 기존 feature/activeUnresolved 판정과 배포 차단 유지."
+  },
+  "orderImageLifecyclePerformance20261201": {
+    "task": "IMG-08 정량 성능 측정",
+    "benchmarkCommit": "3d3f1993576e8dc3baf47889f7fe7557b8e1b61e",
+    "ci": {
+      "id": 46513394352,
+      "jobId": 142182401315,
+      "url": "https://github.com/ThunderStrikerKR/TSBH/actions/runs/46513394352/job/142182401315",
+      "observedStatus": "completed",
+      "conclusion": "success",
+      "completedAt": "2026-11-30T21:12:55Z"
+    },
+    "method": "Windows Debug / isolated local synthetic files and disk SQLite / warmup 1, samples 7 per series, 17 series, 119 measured samples planned. Actual production scan, receipt lookup, archive_job_at/archive_job_with_removal and paid removal guard; synthetic notification DB with WAL/FULL. Does not measure network share, OCR inference, Release, full UI path, or memory. No timing threshold, no ordinary test execution.",
+    "status": "LOCAL_SYNTHETIC_DEBUG_MEASURED_NO_PROVEN_OPERATIONAL_BOTTLENECK",
+    "productionChanges": "NONE: cfg(test,windows) fixture and ignored test only; separate workflow; no security checks removed.",
+    "decision": "17/17 series, 119 samples, actual ignored benchmark passed. No proven operational bottleneck in this bounded local synthetic workload. 100 unchanged files median 3.9418ms per scan; 100 stable new candidates 379.6851ms; isolated receipt hit/miss approximately 2ms including connection overhead. Do not change connection lifetime or weaken integrity checks without evidence. 10MiB stage/library 514.329/546.145ms; worker-side durations, not measured UI responsiveness. Production unchanged. Release, actual network shared folder, OCR inference, memory, full live GUI, and before/after optimization comparison remain unmeasured. Synthetic paid guard uses fixed paid fixture; not full archive_paid orchestration or production DB. No timing threshold or deployment approval.",
+    "metrics": [
+      {
+        "series": "receipt_lookup_hit rows=10000",
+        "n": 7,
+        "medianMs": 1.9787,
+        "minMs": 1.885,
+        "maxMs": 2.0707,
+        "samplesMs": [
+          1.885,
+          1.9564000000000001,
+          1.9615000000000002,
+          1.9787,
+          1.9829999999999999,
+          1.9940000000000002,
+          2.0707
+        ]
+      },
+      {
+        "series": "receipt_lookup_miss rows=10000",
+        "n": 7,
+        "medianMs": 1.937,
+        "minMs": 1.8862,
+        "maxMs": 2.0424,
+        "samplesMs": [
+          1.8861999999999999,
+          1.9133,
+          1.9289,
+          1.9369999999999998,
+          1.9415,
+          1.9498,
+          2.0424
+        ]
+      },
+      {
+        "series": "scan_first files=1",
+        "n": 7,
+        "medianMs": 0.1338,
+        "minMs": 0.1314,
+        "maxMs": 0.1434,
+        "samplesMs": [
+          0.1314,
+          0.1332,
+          0.13369999999999999,
+          0.1338,
+          0.1417,
+          0.1422,
+          0.1434
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=1",
+        "n": 7,
+        "medianMs": 3.9475,
+        "minMs": 3.9024,
+        "maxMs": 4.0242,
+        "samplesMs": [
+          3.9024,
+          3.9238,
+          3.9263,
+          3.9475,
+          3.9531,
+          4.0232,
+          4.0242
+        ]
+      },
+      {
+        "series": "scan_unchanged files=1",
+        "n": 7,
+        "medianMs": 0.1615,
+        "minMs": 0.1399,
+        "maxMs": 0.1812,
+        "samplesMs": [
+          0.13990000000000002,
+          0.1416,
+          0.1575,
+          0.1615,
+          0.16469999999999999,
+          0.1805,
+          0.1812
+        ]
+      },
+      {
+        "series": "scan_first files=20",
+        "n": 7,
+        "medianMs": 0.9483,
+        "minMs": 0.9071,
+        "maxMs": 0.9693,
+        "samplesMs": [
+          0.9071,
+          0.9165,
+          0.9273,
+          0.9483,
+          0.9600000000000001,
+          0.9682999999999999,
+          0.9692999999999999
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=20",
+        "n": 7,
+        "medianMs": 75.8305,
+        "minMs": 75.1163,
+        "maxMs": 83.5174,
+        "samplesMs": [
+          75.1163,
+          75.277,
+          75.34100000000001,
+          75.8305,
+          78.5078,
+          78.54700000000001,
+          83.51740000000001
+        ]
+      },
+      {
+        "series": "scan_unchanged files=20",
+        "n": 7,
+        "medianMs": 0.9124,
+        "minMs": 0.8653,
+        "maxMs": 0.9905,
+        "samplesMs": [
+          0.8653000000000001,
+          0.8922,
+          0.8976999999999999,
+          0.9124,
+          0.9132,
+          0.9398,
+          0.9905
+        ]
+      },
+      {
+        "series": "scan_first files=100",
+        "n": 7,
+        "medianMs": 4.1103,
+        "minMs": 4.0221,
+        "maxMs": 4.4207,
+        "samplesMs": [
+          4.0221,
+          4.0334,
+          4.0996,
+          4.1103,
+          4.1802,
+          4.2201,
+          4.4207
+        ]
+      },
+      {
+        "series": "scan_stable_hash_and_lookup files=100",
+        "n": 7,
+        "medianMs": 379.6851,
+        "minMs": 371.1121,
+        "maxMs": 416.4967,
+        "samplesMs": [
+          371.1121,
+          377.4625,
+          378.98470000000003,
+          379.6851,
+          387.3306,
+          395.6384,
+          416.4967
+        ]
+      },
+      {
+        "series": "scan_unchanged files=100",
+        "n": 7,
+        "medianMs": 3.9418,
+        "minMs": 3.8529,
+        "maxMs": 4.0986,
+        "samplesMs": [
+          3.8529,
+          3.9031000000000002,
+          3.9160000000000004,
+          3.9417999999999997,
+          3.9861000000000004,
+          4.053,
+          4.0986
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=65536",
+        "n": 7,
+        "medianMs": 27.3953,
+        "minMs": 24.5949,
+        "maxMs": 37.4252,
+        "samplesMs": [
+          24.5949,
+          25.3167,
+          26.1973,
+          27.395300000000002,
+          27.4919,
+          30.486900000000002,
+          37.4252
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=65536",
+        "n": 7,
+        "medianMs": 28.4855,
+        "minMs": 26.8533,
+        "maxMs": 33.4284,
+        "samplesMs": [
+          26.8533,
+          28.1368,
+          28.1925,
+          28.485500000000002,
+          28.8427,
+          29.493100000000002,
+          33.428399999999996
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=1048576",
+        "n": 7,
+        "medianMs": 74.0387,
+        "minMs": 72.2669,
+        "maxMs": 76.9943,
+        "samplesMs": [
+          72.26689999999999,
+          72.8804,
+          73.7705,
+          74.0387,
+          75.1935,
+          75.5895,
+          76.9943
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=1048576",
+        "n": 7,
+        "medianMs": 78.6934,
+        "minMs": 76.0805,
+        "maxMs": 80.151,
+        "samplesMs": [
+          76.0805,
+          78.1101,
+          78.4831,
+          78.6934,
+          79.0402,
+          79.1601,
+          80.151
+        ]
+      },
+      {
+        "series": "stage_copy_journal bytes=10485760",
+        "n": 7,
+        "medianMs": 514.329,
+        "minMs": 503.7245,
+        "maxMs": 576.9105,
+        "samplesMs": [
+          503.72450000000003,
+          508.1297,
+          510.26660000000004,
+          514.3290000000001,
+          550.7678000000001,
+          561.4981,
+          576.9105
+        ]
+      },
+      {
+        "series": "library_copy_journal_paid_guard bytes=10485760",
+        "n": 7,
+        "medianMs": 546.145,
+        "minMs": 543.3535,
+        "maxMs": 554.0676,
+        "samplesMs": [
+          543.3535,
+          545.2549,
+          545.9789000000001,
+          546.145,
+          548.8856,
+          552.7391,
+          554.0676
+        ]
+      }
+    ],
+    "sampleCount": 119
+  },
+  "i09IntegrationScopeAudit20261201": {
+    "task": "I09 통합 설계이탈 및 업무 기능 보존 종합 범위 감사",
+    "reviewedHead": "f413c3963727c1d18c822765803f422125dabe18",
+    "baseline": {
+      "ancestor": "fa10569",
+      "business": "7cab7e7",
+      "security": "1f71f98",
+      "currentMain": "e1a49ab"
+    },
+    "inventory": {
+      "securityChanged": 77,
+      "integrationChanged": 47,
+      "commonBusinessSecurity": 26,
+      "integrationCommits": 52,
+      "securityAndIntegrationChanged": 40,
+      "unchangedFromBusiness": [
+        ".github/workflows/egui-portable-acceptance.yml",
+        ".github/workflows/egui-state-layout.yml",
+        ".github/workflows/egui-unused-code.yml",
+        ".github/workflows/migration-output.yml",
+        ".github/workflows/ui-terminology.yml",
+        ".github/workflows/ui-visual-evidence.yml",
+        ".github/workflows/workflow-performance.yml",
+        ".gitignore",
+        "PACKAGE_WINDOWS_EGUI.cmd",
+        "crates/bando-data-access/src/settings_commands.rs",
+        "docs/windows-egui-release.md",
+        "egui-app/API-CONTRACT.md",
+        "egui-app/src/settings_view.rs",
+        "scripts/ensure-ocr-package.ps1",
+        "scripts/ocr-package-identity.ps1",
+        "scripts/package-ocr-runtime.ps1",
+        "scripts/package-windows-egui.ps1",
+        "scripts/verify-egui-portable-ocr.ps1"
+      ],
+      "missingPaths": [
+        ".github/dependabot.yml",
+        ".github/workflows/security-auditor-lock.yml",
+        ".github/workflows/security-dependency-audit.yml",
+        ".github/workflows/security-gitleaks.yml",
+        ".github/workflows/security-ocr-lock.yml",
+        "docs/security-v0.8.0-release-gate.md",
+        "scripts/check-release-security.ps1",
+        "scripts/ocr-release-trust.ps1",
+        "scripts/resolve-auditor-lock.py",
+        "scripts/resolve-ocr-lock.py",
+        "scripts/run-locked-auditor.py",
+        "scripts/test-ocr-release-trust.ps1",
+        "scripts/test-resolve-ocr-lock.py",
+        "scripts/validate-ocr-audit-lock.py",
+        "security/auditor/linux-requirements.lock",
+        "security/auditor/win32-requirements.lock",
+        "security/ocr/README.md",
+        "security/ocr/requirements.in",
+        "security/ocr/requirements.lock"
+      ]
+    },
+    "findings": [
+      "기준 업무 소스 대비 src-tauri/src/business_core 및 주요 가격/추천/운임/설정 UI 파일 직접 변경 없음. 전체 변경 경로 인벤토리 및 주요 패치 검토이며 모든 행 또는 실제 업무 동일성 입증 아님.",
+      "현재 main 추가 변경은 AGENTS.md. 통합 브랜치에서도 공통 지침 변경 존재; 내용 동일성은 별도 확인.",
+      "기존 main Full/Update 및 선택적 상품 이미지 이전 패키징 스크립트는 동일 blob. 기존 보안 브랜치의 OCR 승인/잠금/CI 릴리즈 게이트 미이식. 파일 단순 덮어쓰기 금지.",
+      "37개 보안 변경 경로가 I09에서 미변경(18개 기준 파일 존재, 19개 경로 부재). 각 경로별 이식 필요 여부 판단 전이며 37개 결함으로 세지 않음."
+    ],
+    "ci": {
+      "compile": {
+        "run": 46513393840,
+        "head": "3d3f199",
+        "result": "success 3/3 jobs"
+      },
+      "performance": {
+        "run": 46513394352,
+        "head": "3d3f199",
+        "result": "success 17 series"
+      },
+      "priorIntegration": {
+        "head": "4c6cf46",
+        "runs": [
+          46501899258,
+          46501899259,
+          46501899244
+        ],
+        "result": "success historical; not current combined gate"
+      }
+    },
+    "status": "OPEN_INTEGRATION_PACKAGING_AND_SECURITY_GATE",
+    "next": "I09-03-05/06 및 I09-04: 미통합 경로별 보안 변경 필요성, latest main Full/Update/maintenance 계약, settings UI 복원 금지, exact SHA 보안/업무 CI. I10 actual locked Release, isolated restore/SMB/GUI remain open.",
+    "decision": "No source edits in this audit; no merge/release. Do not count unchanged files as lost functionality or imply complete behavioral audit. Preserve previous ledger entries."
+  },
+  "i09RemainingSecurityPort20261201": {
+    "task": "I09 remaining 37-path selective security integration round 197",
+    "sourceSecurityHead": "d403db382baf8a5e156d6d757efdfd1648142665",
+    "priorIntegrationHead": "3e6ba1ad5c0cef2dfaf94df7140c7a0cce9eaf5b",
+    "inventoryCount": 37,
+    "portedPaths": [
+      ".github/workflows/egui-portable-acceptance.yml",
+      ".github/workflows/egui-state-layout.yml",
+      ".github/workflows/egui-unused-code.yml",
+      ".github/workflows/migration-output.yml",
+      ".github/workflows/ui-terminology.yml",
+      ".github/workflows/ui-visual-evidence.yml",
+      ".github/workflows/workflow-performance.yml",
+      ".gitignore",
+      "docs/windows-egui-release.md",
+      "egui-app/API-CONTRACT.md",
+      "scripts/ensure-ocr-package.ps1",
+      "scripts/ocr-package-identity.ps1",
+      "scripts/package-ocr-runtime.ps1",
+      "scripts/package-windows-egui.ps1",
+      "scripts/verify-egui-portable-ocr.ps1",
+      ".github/dependabot.yml",
+      ".github/workflows/security-auditor-lock.yml",
+      ".github/workflows/security-dependency-audit.yml",
+      ".github/workflows/security-gitleaks.yml",
+      ".github/workflows/security-ocr-lock.yml",
+      "docs/security-v0.8.0-release-gate.md",
+      "scripts/check-release-security.ps1",
+      "scripts/ocr-release-trust.ps1",
+      "scripts/resolve-auditor-lock.py",
+      "scripts/resolve-ocr-lock.py",
+      "scripts/run-locked-auditor.py",
+      "scripts/test-ocr-release-trust.ps1",
+      "scripts/test-resolve-ocr-lock.py",
+      "scripts/validate-ocr-audit-lock.py",
+      "security/auditor/linux-requirements.lock",
+      "security/auditor/win32-requirements.lock",
+      "security/ocr/README.md",
+      "security/ocr/requirements.in",
+      "security/ocr/requirements.lock"
+    ],
+    "preservedPaths": [
+      {
+        "path": "PACKAGE_WINDOWS_EGUI.cmd",
+        "reason": "already identical, retains %* forwarding"
+      },
+      {
+        "path": "crates/bando-data-access/src/settings_commands.rs",
+        "reason": "paused-directory keys belong to older pause UI; not necessary for security gate"
+      },
+      {
+        "path": "egui-app/src/settings_view.rs",
+        "reason": "avoid reintroducing removed data-management tab and unapproved pause/recovery controls"
+      }
+    ],
+    "supplemental": [
+      "gateway.rs: debug-only HTTP admission",
+      "main.rs: exclude HTTP adapter in Release",
+      "http_gateway.rs: update comment"
+    ],
+    "verification": "Source changes pending CI. No approved OCR inputs, real Release package or live DB accessed; no main merge or branch protection changes. Exact-commit security evidence required. Existing settings UI and business rules unchanged.",
+    "status": "SOURCE_PORT_PENDING_CI"
+  },
+  "i09IntegratedCiFix20261201": {
+    "task": "I09 integrated CI findings and minimal corrections",
+    "testedHead": "4c72573c280a1df1ac909ac35b8f020dad8fe01e",
+    "observedRuns": {
+      "success": [
+        46517779779,
+        46517779761,
+        46517779654
+      ],
+      "failed": [
+        46517779807,
+        46517779163
+      ],
+      "supersededCancelled": [
+        46517779241,
+        46517779692
+      ],
+      "inProgress": [
+        46517779888,
+        46517779452
+      ]
+    },
+    "findings": [
+      {
+        "run": 46517779807,
+        "job": 142197960033,
+        "issue": "test-only folder_image_performance.rs wildcard import rejected by shared UI static checker; layout candidates added=0, existing advisory=2",
+        "fix": "0380ab4e9e482bac08780dc8c5d6ac3eeaa73495 explicit imports only"
+      },
+      {
+        "run": 46517779163,
+        "jobs": [
+          142197958906,
+          142197959650
+        ],
+        "issue": "Linux E0433: paid_orders calls Windows-scoped HashMap; seven unused imports in both OS builds",
+        "fix": "f48f692842eec7e010b04810758a0b9c482adc50 fully qualified HashMap constructor and removal of seven reported imports in gateway, notification_center, order_history_memo, excel_service"
+      }
+    ],
+    "correctedCodeHead": "f48f692842eec7e010b04810758a0b9c482adc50",
+    "newRuns": [
+      46518309043,
+      46518309259,
+      46518309042,
+      46518309127,
+      46518309099,
+      46518309175,
+      46518309140,
+      46518309321
+    ],
+    "status": "CORRECTIONS_COMMITTED_CI_PENDING",
+    "decision": "No business calculation, security boundary, UI geometry or test suppression changed. Existing advisory not changed. Prior successful scans not valid for exact new release SHA. All new CI results, actual Release/OCR approval, live DB recovery and operational verification remain open."
+  },
+  "i09CiFollowup20261201": {
+    "testedCodeHead": "f48f692842eec7e010b04810758a0b9c482adc50",
+    "passedRuns": [
+      46518309321,
+      46518309140,
+      46518309043,
+      46518309099,
+      46518309042
+    ],
+    "failedRun": 46518309127,
+    "windowsUnused": "PASS",
+    "linuxUnused": "one dead code diagnostic for Windows-only preview process lock",
+    "securityEvidenceHead": "824a33a73a754d102aa031dcfbbd787ef3c4dabf",
+    "secretRun": {
+      "id": 46518378533,
+      "result": "success"
+    },
+    "dependencyRun": {
+      "id": 46518378455,
+      "result": "failure",
+      "passedJobs": [
+        "python",
+        "rust (crates/bando-data-access)",
+        "rust (egui-app)"
+      ],
+      "failedJob": 142200255068,
+      "reason": "5 DB-path tests passed but original gate requires >=7; 11 XLSX tests passed. Later steps not executed."
+    },
+    "corrections": [
+      "Restrict preview_process_access to Windows, matching actual callers and lock test.",
+      "Restore 3 cross-platform schema validation cases and 1 Unix symlink path case on existing validator. Explicit external DB permitted per latest main; existing non-file sidecar test retained. No gate count reduction."
+    ],
+    "status": "FIXES_PENDING_CI",
+    "note": "Ledger included in same source commit to avoid superseding exact-SHA security runs with separate documentation commit. No business algorithm, security behavior, or threshold changed."
+  },
+  "i10ChangedAccessAudit20261201": {
+    "baseline": "a066f55d2f09e496c75791dae39a5af2a0b48df1",
+    "main": "e1a49abfbe044538c669e539a570128ea1269fde",
+    "priorCi": {
+      "allSevenPassed": [
+        46521155750,
+        46521155847,
+        46521155719,
+        46521155998,
+        46521156071,
+        46521155763,
+        46521155800
+      ]
+    },
+    "releaseGate": {
+      "exactShaJobs": [
+        142209974943,
+        142209973872,
+        142209974368,
+        142209974489,
+        142209975024
+      ],
+      "result": "CI predicates verified against raw API, OCR synthetic integrity passed; real approval/Windows package not observed"
+    },
+    "finding": "Three existing maintenance paths used DB parent for backups, bypassing I09 per-external-DB backup workspace; backups could be omitted from intended list or mixed with another database.",
+    "fix": [
+      "client_master load legacy name migration",
+      "business_state bound product color normalization",
+      "product_images opt-in migration before/after backup"
+    ],
+    "policy": "Reuse business_backup_base after authorized open; preserve standard and TEST legacy locations. Never migrate existing unidentified backups; no new feature or production data access. External client-master load may create its isolated workspace before no-op migration; startup backup already uses same location.",
+    "status": "SOURCE_FIX_CI_PENDING",
+    "remaining": "Review other paths and exact new CI, Release feature build and actual approval/operational acceptance. No redundant general reimplementation."
+  },
+  "i10BackupStructureAudit20261201": {
+    "baseline": "b3e8be3913d934368c852e3a574deadd9c729782",
+    "issue": "Previous three caller corrections left a separate path argument in the common backup policy; future callers could associate a backup directory with a different authorized connection.",
+    "fix": "BusinessConnection retains the canonical authorized path; all nine production backup workspace resolutions use conn.backup_base; former path helper private. Existing external DB isolation regression now invokes connection-owned method using isolated fixtures. Preview DB backup path unchanged.",
+    "build": "Existing Windows compile workflow includes I09-branch-only locked x64 Release build of ordinary and explicit product-image-migration variants; no OCR packaging, artifact publication, or runtime DB use.",
+    "status": "STRUCTURAL_FIX_COMMITTED_BUILD_PENDING",
+    "constraints": "No change to business calculations, backup policy/retention, production data or main. No additional recurring production job."
+  },
+  "i10ParallelPolicyIntegration20261201": {
+    "baseline": "9617de99f09f3aa3e154aebd70079aea2f3c45c8",
+    "pr74": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+    "pr75": "64e42a902159d2d6af98d832d94e1aae478a8d35",
+    "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
+    "status": "PARALLEL_MERGE_PREPARATION_PATCHED_CI_PENDING_FINAL_APPROVAL_OPEN",
+    "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
+    "remaining": "Physical fractional DPI and mixed-monitor docking, remaining full visual/action coverage, independent OCR approval, actual Full/Update/optional image packages, isolated backup restore/SMB and representative store acceptance. No main merge or new operating source change; docs-only update preserves source evidence at f8167a3.",
+    "verifiedOperatingHead": "072018f6a6becc790111403260eb85c9e1f10b45",
+    "policyCommit": "23a514cd1dc3f676e83cd778eb95948e12344159",
+    "releaseAcceptanceCommit": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
+    "performanceCommits": [
+      "5727676164f3dc0b48165e2299c0483842aef82c",
+      "072018f6a6becc790111403260eb85c9e1f10b45"
+    ],
+    "ci": {
+      "passed": 14,
+      "total": 14,
+      "runs": [
+        {
+          "name": "Windows egui operating Release acceptance",
+          "id": 46539978070,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native dependency security audit",
+          "id": 46539978506,
+          "conclusion": "success"
+        },
+        {
+          "name": "Client-name migration and searchable-tag safety",
+          "id": 46539978129,
+          "conclusion": "success"
+        },
+        {
+          "name": "Isolated freight SQLite verification",
+          "id": 46539978276,
+          "conclusion": "success"
+        },
+        {
+          "name": "Windows egui compile gate",
+          "id": 46539978023,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native client and factory XLSX boundary",
+          "id": 46539978096,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native egui interaction, management and workflow regression",
+          "id": 46539978219,
+          "conclusion": "success"
+        },
+        {
+          "name": "Cell navigation contract",
+          "id": 46539978269,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native reception and SQLite regression",
+          "id": 46539978205,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native Rust output and dispatcher regression",
+          "id": 46539978162,
+          "conclusion": "success"
+        },
+        {
+          "name": "UI terminology gate",
+          "id": 46539978189,
+          "conclusion": "success"
+        },
+        {
+          "name": "egui conditional layout allocation gate",
+          "id": 46539978204,
+          "conclusion": "success"
+        },
+        {
+          "name": "Git full-history secret audit",
+          "id": 46539978095,
+          "conclusion": "success"
+        },
+        {
+          "name": "egui unused code gate",
+          "id": 46539978435,
+          "conclusion": "success"
+        }
+      ],
+      "release": {
+        "runId": 46539978070,
+        "jobId": 142275850392,
+        "artifactId": 15437420734,
+        "status": "CAPTURE_ONLY_NOT_VISUAL_PASS",
+        "confirmed": [
+          "exact Release startup on isolated standard DB",
+          "separate Release fixture opened both editor paths and persisted group/product/client/settings; nonstandard read only",
+          "Excel gateway export, backup, history, inbox, settlement and duplicate replay"
+        ]
+      }
+    },
+    "performance": {
+      "status": "SCOPED_SYNTHETIC_RELEASE_VERIFIED_RETAIN_ALL",
+      "baseline": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
+      "candidate": "072018f6a6becc790111403260eb85c9e1f10b45",
+      "full": {
+        "runId": 46551467846,
+        "jobId": 142315641460,
+        "artifactId": 15442541781,
+        "sampleCount": 180,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 95418400,
+            "candidate_wall_ns": 99359500,
+            "paired_wall_change_percent": 4.175601848306145,
+            "paired_wall_percent_by_round": [
+              10.106368326817744,
+              -2.4534034960263504,
+              5.8299160351457,
+              6.04015665437162,
+              1.2599056546177547,
+              4.175601848306145,
+              8.460434170350407,
+              1.4841179581984782,
+              4.149199735061582,
+              6.5320253894979805,
+              3.4205250268205942,
+              1.1988617327967375,
+              5.059898536958906,
+              8.497277570244567,
+              -0.6668094878824478
+            ],
+            "faster_pairs": 2,
+            "baseline_cpu_100ns": 937500,
+            "candidate_cpu_100ns": 937500,
+            "baseline_peak_ws_bytes": 19353600,
+            "candidate_peak_ws_bytes": 19300352,
+            "baseline_peak_commit_bytes": 10985472,
+            "candidate_peak_commit_bytes": 10985472
+          },
+          {
+            "case": "P01_preview",
+            "iterations": 160,
+            "parity": true,
+            "baseline_wall_ns": 935575200,
+            "candidate_wall_ns": 818799300,
+            "paired_wall_change_percent": -13.085082524239672,
+            "paired_wall_percent_by_round": [
+              -13.737546086019488,
+              -18.18027837986002,
+              -13.384232457861902,
+              -11.063664363912169,
+              -13.746745105603239,
+              -13.085082524239672,
+              -10.97051321121601,
+              -13.73771742631598,
+              -15.158560786228403,
+              -14.888250191685131,
+              -9.415866114232898,
+              -9.923914958127146,
+              -10.328025033003598,
+              -10.785515219480626,
+              -12.644454791053688
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 8906250,
+            "candidate_cpu_100ns": 7656250,
+            "baseline_peak_ws_bytes": 19386368,
+            "candidate_peak_ws_bytes": 19292160,
+            "baseline_peak_commit_bytes": 11104256,
+            "candidate_peak_commit_bytes": 11108352
+          },
+          {
+            "case": "P02_path",
+            "iterations": 1000,
+            "parity": true,
+            "baseline_wall_ns": 246127700,
+            "candidate_wall_ns": 129694800,
+            "paired_wall_change_percent": -47.36109579923681,
+            "paired_wall_percent_by_round": [
+              -46.77506330204824,
+              -47.78746136872451,
+              -47.493018808908836,
+              -47.36109579923681,
+              -48.69691548145666,
+              -47.08620828545171,
+              -48.4955675306837,
+              -47.57649538884128,
+              -44.903635662641975,
+              -49.65367458524078,
+              -47.0893361454237,
+              -48.201120471534445,
+              -46.92366116143471,
+              -32.308176966649086,
+              -43.36107950218177
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 2500000,
+            "candidate_cpu_100ns": 1250000,
+            "baseline_peak_ws_bytes": 19218432,
+            "candidate_peak_ws_bytes": 19288064,
+            "baseline_peak_commit_bytes": 11071488,
+            "candidate_peak_commit_bytes": 10911744
+          },
+          {
+            "case": "P03_reply_open",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 309711400,
+            "candidate_wall_ns": 117922700,
+            "paired_wall_change_percent": -61.902868106885336,
+            "paired_wall_percent_by_round": [
+              -62.67754763745328,
+              -61.464116680214886,
+              -61.08141295921126,
+              -62.031362306191596,
+              -61.699472476634696,
+              -61.60465050199829,
+              -62.60889008561301,
+              -63.86076002223297,
+              -61.7765886554384,
+              -61.604176694107096,
+              -61.902868106885336,
+              -62.66126451348618,
+              -62.233278696605545,
+              -60.818398016561915,
+              -62.31752390927448
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 3125000,
+            "candidate_cpu_100ns": 1250000,
+            "baseline_peak_ws_bytes": 19361792,
+            "candidate_peak_ws_bytes": 19300352,
+            "baseline_peak_commit_bytes": 11116544,
+            "candidate_peak_commit_bytes": 11051008
+          },
+          {
+            "case": "P04_read",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 116708000,
+            "candidate_wall_ns": 111704700,
+            "paired_wall_change_percent": -4.721256889918831,
+            "paired_wall_percent_by_round": [
+              -8.034419763932119,
+              -1.0021812737434013,
+              -13.58505931639325,
+              -7.129241326725124,
+              -3.0948162862722324,
+              -8.267466128342228,
+              -3.3327621071391853,
+              -3.784620872356807,
+              -4.0090229440577465,
+              3.847811981894886,
+              -7.879443722833539,
+              -5.071108023678525,
+              -7.307178737203536,
+              -4.721256889918831,
+              -1.6551491218954588
+            ],
+            "faster_pairs": 14,
+            "baseline_cpu_100ns": 1250000,
+            "candidate_cpu_100ns": 1093750,
+            "baseline_peak_ws_bytes": 19308544,
+            "candidate_peak_ws_bytes": 19275776,
+            "baseline_peak_commit_bytes": 11010048,
+            "candidate_peak_commit_bytes": 11075584
+          },
+          {
+            "case": "P04_shipping",
+            "iterations": 60,
+            "parity": true,
+            "baseline_wall_ns": 1602097300,
+            "candidate_wall_ns": 1606421100,
+            "paired_wall_change_percent": 1.3946990448234453,
+            "paired_wall_percent_by_round": [
+              -6.062161209380385,
+              1.3946990448234453,
+              0.07880556578748528,
+              2.949061625887593,
+              -7.432157463577756,
+              4.816070088199834,
+              -6.050185642605307,
+              3.082908884497839,
+              1.3549350555637876,
+              1.1222690532047965,
+              5.24895694649655,
+              10.356215357897716,
+              3.8137636970093594,
+              9.503405650969027,
+              -4.3064860647933525
+            ],
+            "faster_pairs": 4,
+            "baseline_cpu_100ns": 15625000,
+            "candidate_cpu_100ns": 15781250,
+            "baseline_peak_ws_bytes": 20238336,
+            "candidate_peak_ws_bytes": 19898368,
+            "baseline_peak_commit_bytes": 11681792,
+            "candidate_peak_commit_bytes": 11714560
+          }
+        ]
+      },
+      "selective": {
+        "runId": 46560686629,
+        "jobId": 142347075559,
+        "artifactId": 15447675727,
+        "sampleCount": 90,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "variant": "candidate",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 95600100,
+            "candidate_wall_ns": 97278100,
+            "paired_wall_change_percent": 1.7552282895101574,
+            "paired_wall_percent_by_round": [
+              3.600978216371119,
+              -18.51126903825049,
+              3.91059970240938,
+              1.7746534624434656,
+              1.366983109511716,
+              -7.536114284289268,
+              -3.80944707863481,
+              1.7660116730073105,
+              1.4240506329113924,
+              -3.4364247573703723,
+              1.7552282895101574,
+              3.750320898388188,
+              -2.10472357732691,
+              2.377890678272875,
+              2.760595366554358
+            ],
+            "faster_pairs": 5,
+            "baseline_cpu_100ns": 937500,
+            "candidate_cpu_100ns": 937500,
+            "baseline_peak_ws_bytes": 19402752,
+            "candidate_peak_ws_bytes": 19226624,
+            "baseline_peak_commit_bytes": 11038720,
+            "candidate_peak_commit_bytes": 11083776
+          },
+          {
+            "case": "P01_preview",
+            "variant": "candidate",
+            "iterations": 160,
+            "parity": true,
+            "baseline_wall_ns": 754014200,
+            "candidate_wall_ns": 748642500,
+            "paired_wall_change_percent": -1.0860599010690029,
+            "paired_wall_percent_by_round": [
+              -0.30703178289021416,
+              0.6713666665694095,
+              -1.7770186753455552,
+              0.7031199087812876,
+              3.649520741909336,
+              -2.8317638803142033,
+              -1.7076127434307493,
+              -1.333802456075133,
+              -4.164920978216896,
+              -3.112360656389939,
+              -3.214673858213948,
+              -1.0860599010690029,
+              4.485772903163413,
+              0.8482079888494037,
+              0.9905527586412648
+            ],
+            "faster_pairs": 9,
+            "baseline_cpu_100ns": 7031250,
+            "candidate_cpu_100ns": 7031250,
+            "baseline_peak_ws_bytes": 19329024,
+            "candidate_peak_ws_bytes": 19304448,
+            "baseline_peak_commit_bytes": 11059200,
+            "candidate_peak_commit_bytes": 11055104
+          },
+          {
+            "case": "P04_shipping",
+            "variant": "shipping",
+            "iterations": 60,
+            "parity": true,
+            "baseline_wall_ns": 1220199600,
+            "candidate_wall_ns": 1201537600,
+            "paired_wall_change_percent": -1.101879631283862,
+            "paired_wall_percent_by_round": [
+              3.2097884077005956,
+              -4.616493000849712,
+              -3.611624327791685,
+              -3.7008699232486224,
+              -3.2533475991597998,
+              -6.872780059292786,
+              -2.984739920932432,
+              -0.6959821478483793,
+              0.25530851746056965,
+              -1.101879631283862,
+              2.055676621506689,
+              -3.393965290640956,
+              3.036185373087148,
+              -0.25812756125919,
+              -0.3503196097738521
+            ],
+            "faster_pairs": 11,
+            "baseline_cpu_100ns": 11875000,
+            "candidate_cpu_100ns": 11718750,
+            "baseline_peak_ws_bytes": 20062208,
+            "candidate_peak_ws_bytes": 20029440,
+            "baseline_peak_commit_bytes": 11628544,
+            "candidate_peak_commit_bytes": 11489280
+          }
+        ]
+      },
+      "decision": "Retain P01-A exact fresh DACL check (always-set variant +1.76% ACL, -1.09% preview; no consistent gain from removal; avoids unnecessary writes); retain P04-B no redundant schema query (restored query -1.10%, small mixed effect; transactional and guarded validation retained). All other P01-P04 retained; P01-C not independently timed. P05 workbook candidate rejected by prior PR76; no port. No full application or store PC speed claims."
+    },
+    "followupNativeEvidence": {
+      "source": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
+      "status": "HOSTED_NATIVE_SAVE_REOPEN_PASS_VISUAL_OPEN",
+      "scope": "only exact capture fixture function plus two CI-only files; no runtime changes; PR76 proof is not proof of integration revision",
+      "verifiedHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+      "ci": {
+        "total": 14,
+        "passed": 14,
+        "runs": [
+          {
+            "name": "UI terminology gate",
+            "id": 46670965541,
+            "conclusion": "success"
+          },
+          {
+            "name": "Cell navigation contract",
+            "id": 46670965637,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui conditional layout allocation gate",
+            "id": 46670965625,
+            "conclusion": "success"
+          },
+          {
+            "name": "Git full-history secret audit",
+            "id": 46670965814,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui unused code gate",
+            "id": 46670965546,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui compile gate",
+            "id": 46670965811,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native reception and SQLite regression",
+            "id": 46670965617,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native dependency security audit",
+            "id": 46670965542,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native egui interaction, management and workflow regression",
+            "id": 46670965656,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust output and dispatcher regression",
+            "id": 46670965992,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native client and factory XLSX boundary",
+            "id": 46670966121,
+            "conclusion": "success"
+          },
+          {
+            "name": "Isolated freight SQLite verification",
+            "id": 46670965648,
+            "conclusion": "success"
+          },
+          {
+            "name": "Client-name migration and searchable-tag safety",
+            "id": 46670965578,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui operating Release acceptance",
+            "id": 46670965680,
+            "conclusion": "success"
+          }
+        ],
+        "releaseRun": 46670965680,
+        "jobId": 142725753596,
+        "artifactId": 15500464183,
+        "artifactDigest": "sha256:10b819bbfcfb7c555705b02badd42490207b3525d74b5a02f7ec6b0005332d7c"
+      },
+      "confirmed": [
+        "Exact hosted Release startup and independent management fixture pass 9.32s",
+        "Excel guarded roundtrip pass 0.89s",
+        "Native non-test EXE product (three prices) and freight group save; independent SQLite readback after close; restarted searches and unchanged product/shipping state; pass 82.05s",
+        "Negative/positive row paint evidence 0/984 and 0/1039; capture hashes verified by workflow"
+      ],
+      "limits": "Exact displayed text and seven visual criteria still unreviewed on integration artifact. Hosted synthetic isolated DB, not production or package acceptance."
+    },
+    "designAudit": {
+      "status": "SCOPED_SOURCE_AUDIT_NO_PROVEN_RUNTIME_DEVIATION_DOCUMENT_CONFLICT_CORRECTED",
+      "reviewedHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+      "latestMain": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "businessBaseline": "7cab7e7123f7bc24c0e416a108ea6976fedcce44",
+      "changedPathCount": 85,
+      "postI09AuditChangedPathCount": 57,
+      "agents": "Exact content equal to latest main",
+      "scope": "Change inventory, targeted access/backup/preview/gateway and packaging policy review; prior CI and performance evidence reused by exact SHA. Not exhaustive line-by-line audit or full differential parity.",
+      "findings": [
+        "No direct changes in src-tauri/src/business_core; no restored settings UI or paused-directory settings_commands; Rust/egui retained.",
+        "Common production connection accepts only read-only/read-write, verifies configured target and schema, preserves restore admission and owned bound_path; TEST exact path and Release standard-only writes retained; nonstandard reads and no Release HTTP fallback.",
+        "OCR approval and Full/Update distinction retained in packaging source; actual approved runtime/package/isolated restore remain unverified.",
+        "PR74/75 pinned unchanged; PR76 later head b34c7d3b456974dcc0aa64e332c84d8b145189ac adds only documentation and visual audit on separate revision, not transferable visual PASS.",
+        "README and API-CONTRACT previously described obsolete helper, opt-in flags and read-only status as current; add authoritative current section and mark historical content, no production code edit."
+      ],
+      "open": [
+        "Actual integration screenshots and all applicable UI criteria",
+        "Approved OCR, actual Full/Update and optional image packages, isolated restore/SMB and representative Windows/store acceptance",
+        "Final integration approval blocked; no main merge or operational data access"
+      ]
+    },
+    "visualAudit": {
+      "status": "KNOWN_VISUAL_DEFECT_CLOSED_SCOPED_RECHECK_PASS_FULL_VISUAL_OPEN",
+      "auditFile": "docs/ui-visual-verification/audits/i10-release-visual-199.json",
+      "reviewedHead": "638bbc6e9e5beffc7fea06a66c443b422aef616b",
+      "mergeSha": "454134fe2688018e39329954f1bf81e9123d5d64",
+      "artifactId": 15504981896,
+      "artifactDigest": "sha256:705d52d6050507e3cf0f45ff11cde231118a4a911fded0d829796e66b012e4f0",
+      "ci": {
+        "total": 14,
+        "passed": 14,
+        "releaseRun": 46675841347,
+        "jobId": 142743387848
+      },
+      "knownDefect": "I10-VIS-01 CLOSED",
+      "pngCount": 25,
+      "manifestHashesChecked": 24,
+      "checks": {
+        "noClipping": "Scoped PASS: narrow reception guidance fully reachable after scrolling, body remains within card, default reception, captured product/freight forms remain within work area. Horizontal table overflow intentionally scrolls. Other screens/long states not reviewed.",
+        "footerVisible": "Scoped PASS: product and freight add/cancel/submit controls visible at both sizes; actual small-size saves executed. Other modal footers not reviewed.",
+        "scrollReachable": "Scoped PASS intake: solid rail visible without hovering; actual native wheel down/up, full guidance visible at end, header and divider unchanged, entire before/reset PNG identical. Management last-row and configured-folder controls not exercised.",
+        "inputReadable": "Scoped PASS: visible native product name and prices (1000/1500/2000), group name; negative searches empty, positive rows display exact synthetic tokens and prices. Address and IME/read-edit parity open.",
+        "alignment": "Scoped review: two viewports, captured lists/forms and fixed chrome; no new proven alignment defect. Manual workspace symmetric 6pt is approved and untouched. Other DPI and exact pixel master alignment across all screens not verified.",
+        "interaction": "Scoped PASS navigation, native product/group save and restart searches, independent DB readback; failure/cancel, IME and multi-recipient open.",
+        "hoverAndFocus": "Partial: selected navigation, input focus and enabled/disabled action observed. Hover/linked highlights and Kakao docking open."
+      },
+      "remaining": [
+        "Hosted 96 DPI only; other DPI and actual Kakao dock untested.",
+        "Management last row, configured intake folder buttons, other screens/long orders, save failure/cancel, IME, hover/linked selection not completely exercised.",
+        "No comprehensive VISUAL PASS, package approval or actual store acceptance."
+      ],
+      "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect.",
+      "latestDpiRecheck": {
+        "verifiedHead": "f8167a3e1377c3da362bf51812d51edbe9a359f2",
+        "mergeSha": "615e5c9c2def488c25c83d513c1cdb7170ee576b",
+        "paintBlob": "6e2ddae25849fc6fe4afb3a805a57bd44b636822",
+        "artifactId": 15511354928,
+        "artifactDigest": "sha256:2d7cf7b61933e331d0563302d69328191363de5bfbea2143bcf7728f3b35f7fe",
+        "exeSha256": "d1219aa81c0b80d3ea2570c19708d767a082bb15aebf4bd31cbb36562d2c7562",
+        "pngCount": 25,
+        "manifestHashesChecked": 24,
+        "viewports": [
+          {
+            "width": 1920,
+            "height": 1080,
+            "dpi": 96
+          },
+          {
+            "width": 1440,
+            "height": 900,
+            "dpi": 96
+          }
+        ],
+        "comparisonArtifactId": 15504981896,
+        "identicalPixelImages": 18,
+        "changedImages": 7,
+        "changedScope": "Seven changed PNGs differ only in synthetic token text regions (search fields, filled product/group names, persisted group/product row); all six default viewport captures, three intake scroll captures, empty registration dialogs and other stable screens are pixel-identical.",
+        "scrollFullImageResetEqual": true,
+        "ci": {
+          "total": 14,
+          "passed": 14,
+          "runs": [
+            {
+              "name": "Native dependency security audit",
+              "id": 46693893907,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native client and factory XLSX boundary",
+              "id": 46693893752,
+              "conclusion": "success"
+            },
+            {
+              "name": "Windows egui compile gate",
+              "id": 46693894030,
+              "conclusion": "success"
+            },
+            {
+              "name": "Isolated freight SQLite verification",
+              "id": 46693893383,
+              "conclusion": "success"
+            },
+            {
+              "name": "Client-name migration and searchable-tag safety",
+              "id": 46693893257,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native egui interaction, management and workflow regression",
+              "id": 46693893535,
+              "conclusion": "success"
+            },
+            {
+              "name": "Windows egui operating Release acceptance",
+              "id": 46693893335,
+              "conclusion": "success"
+            },
+            {
+              "name": "egui conditional layout allocation gate",
+              "id": 46693893166,
+              "conclusion": "success"
+            },
+            {
+              "name": "Git full-history secret audit",
+              "id": 46693893088,
+              "conclusion": "success"
+            },
+            {
+              "name": "egui unused code gate",
+              "id": 46693893095,
+              "conclusion": "success"
+            },
+            {
+              "name": "UI terminology gate",
+              "id": 46693893332,
+              "conclusion": "success"
+            },
+            {
+              "name": "Cell navigation contract",
+              "id": 46693893657,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native reception and SQLite regression",
+              "id": 46693893559,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust output and dispatcher regression",
+              "id": 46693893281,
+              "conclusion": "success"
+            }
+          ],
+          "compileRun": 46693894030,
+          "compileJob": 142808460508,
+          "releaseRun": 46693893335,
+          "releaseJob": 142808459023
+        },
+        "automatedDpi": {
+          "scales": [
+            1,
+            1.25,
+            1.5,
+            1.75,
+            2
+          ],
+          "passed": [
+            "modal_rules_keep_full_integer_pixel_thickness_and_bounds",
+            "paint_grid_preserves_half_pixel_bound_and_center_parity",
+            "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+          ]
+        },
+        "nativeEvidence": {
+          "headerStable": true,
+          "bodyChangedAndRestored": true,
+          "productRowInk": [
+            0,
+            991
+          ],
+          "freightRowInk": [
+            0,
+            1014
+          ],
+          "productPrices": [
+            1000,
+            1500,
+            2000
+          ],
+          "saveRestartAndDatabaseParity": "PASS"
+        },
+        "review": "All 25 PNGs viewed as contact sheets and compared at original pixel resolution. 96 DPI captured scope no additional defect identified; high-DPI physical evidence unavailable. One reopen-start PNG is not individually listed in the manifest, covered by verified ZIP digest; no claim of 25 independent manifest hashes."
+      }
+    },
+    "dpiAudit": {
+      "status": "SOURCE_FIX_AUTOMATED_CI_PASS_96_DPI_SCOPED_VISUAL_NO_REGRESSION_PHYSICAL_DPI_OPEN",
+      "baseline": "11670b0006fdb396e5cb151f2534c634b0962d6d",
+      "baselinePaintBlob": "e8716c758c46dd29588cd235756016a0c11dcffc",
+      "sourceEvidence": "toolbar_rule builds a slice of logical_width before edge_rule computes rounded device thickness; at 150%/175%, 1pt becomes 2px then is truncated to 1.5/1.75px. Inset endpoints were not independently snapped. This is a source arithmetic defect, not a claimed observed high-DPI screenshot.",
+      "priorCi": {
+        "runId": 46675840682,
+        "jobId": 142743390068,
+        "passed": [
+          "logical_alignment_tests",
+          "paint_grid_preserves_half_pixel_bound_and_center_parity",
+          "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+        ]
+      },
+      "scope": "Only common paint-only modal rules, no logical allocation, hit/clip bounds, native docking, pane minima, margin or business state changes. Existing CI group automatically includes focused new regression.",
+      "windowMinimum": {
+        "logical": [
+          1260,
+          720
+        ],
+        "physicalAt100": [
+          1260,
+          720
+        ],
+        "physicalAt125": [
+          1575,
+          900
+        ],
+        "physicalAt150": [
+          1890,
+          1080
+        ],
+        "physicalAt175": [
+          2205,
+          1260
+        ],
+        "physicalAt200": [
+          2520,
+          1440
+        ],
+        "decision": "Below-minimum monitor work area is a separate existing support boundary, not arbitrarily reduced. No forced scaling or global redesign. Actual OS behavior not verified."
+      },
+      "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested.",
+      "latestEvidence": {
+        "verifiedHead": "f8167a3e1377c3da362bf51812d51edbe9a359f2",
+        "mergeSha": "615e5c9c2def488c25c83d513c1cdb7170ee576b",
+        "paintBlob": "6e2ddae25849fc6fe4afb3a805a57bd44b636822",
+        "artifactId": 15511354928,
+        "artifactDigest": "sha256:2d7cf7b61933e331d0563302d69328191363de5bfbea2143bcf7728f3b35f7fe",
+        "exeSha256": "d1219aa81c0b80d3ea2570c19708d767a082bb15aebf4bd31cbb36562d2c7562",
+        "pngCount": 25,
+        "manifestHashesChecked": 24,
+        "viewports": [
+          {
+            "width": 1920,
+            "height": 1080,
+            "dpi": 96
+          },
+          {
+            "width": 1440,
+            "height": 900,
+            "dpi": 96
+          }
+        ],
+        "comparisonArtifactId": 15504981896,
+        "identicalPixelImages": 18,
+        "changedImages": 7,
+        "changedScope": "Seven changed PNGs differ only in synthetic token text regions (search fields, filled product/group names, persisted group/product row); all six default viewport captures, three intake scroll captures, empty registration dialogs and other stable screens are pixel-identical.",
+        "scrollFullImageResetEqual": true,
+        "ci": {
+          "total": 14,
+          "passed": 14,
+          "runs": [
+            {
+              "name": "Native dependency security audit",
+              "id": 46693893907,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native client and factory XLSX boundary",
+              "id": 46693893752,
+              "conclusion": "success"
+            },
+            {
+              "name": "Windows egui compile gate",
+              "id": 46693894030,
+              "conclusion": "success"
+            },
+            {
+              "name": "Isolated freight SQLite verification",
+              "id": 46693893383,
+              "conclusion": "success"
+            },
+            {
+              "name": "Client-name migration and searchable-tag safety",
+              "id": 46693893257,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native egui interaction, management and workflow regression",
+              "id": 46693893535,
+              "conclusion": "success"
+            },
+            {
+              "name": "Windows egui operating Release acceptance",
+              "id": 46693893335,
+              "conclusion": "success"
+            },
+            {
+              "name": "egui conditional layout allocation gate",
+              "id": 46693893166,
+              "conclusion": "success"
+            },
+            {
+              "name": "Git full-history secret audit",
+              "id": 46693893088,
+              "conclusion": "success"
+            },
+            {
+              "name": "egui unused code gate",
+              "id": 46693893095,
+              "conclusion": "success"
+            },
+            {
+              "name": "UI terminology gate",
+              "id": 46693893332,
+              "conclusion": "success"
+            },
+            {
+              "name": "Cell navigation contract",
+              "id": 46693893657,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native reception and SQLite regression",
+              "id": 46693893559,
+              "conclusion": "success"
+            },
+            {
+              "name": "Native Rust output and dispatcher regression",
+              "id": 46693893281,
+              "conclusion": "success"
+            }
+          ],
+          "compileRun": 46693894030,
+          "compileJob": 142808460508,
+          "releaseRun": 46693893335,
+          "releaseJob": 142808459023
+        },
+        "automatedDpi": {
+          "scales": [
+            1,
+            1.25,
+            1.5,
+            1.75,
+            2
+          ],
+          "passed": [
+            "modal_rules_keep_full_integer_pixel_thickness_and_bounds",
+            "paint_grid_preserves_half_pixel_bound_and_center_parity",
+            "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+          ]
+        },
+        "nativeEvidence": {
+          "headerStable": true,
+          "bodyChangedAndRestored": true,
+          "productRowInk": [
+            0,
+            991
+          ],
+          "freightRowInk": [
+            0,
+            1014
+          ],
+          "productPrices": [
+            1000,
+            1500,
+            2000
+          ],
+          "saveRestartAndDatabaseParity": "PASS"
+        },
+        "review": "All 25 PNGs viewed as contact sheets and compared at original pixel resolution. 96 DPI captured scope no additional defect identified; high-DPI physical evidence unavailable. One reopen-start PNG is not individually listed in the manifest, covered by verified ZIP digest; no claim of 25 independent manifest hashes."
+      },
+      "auditFile": "docs/ui-visual-verification/audits/i10-release-visual-199.json",
+      "defectId": "I10-DPI-01"
+    },
+    "parallelMergePreparation": {
+      "status": "INTEGRATION_SOURCE_PATCHED_CI_PENDING_DO_NOT_MERGE",
+      "base": "acf6f494d0f68ee63be575617425d5762480842b",
+      "main": "e1a49abfbe044538c669e539a570128ea1269fde",
+      "openPRs": [
+        {
+          "pr": 78,
+          "shared": 0,
+          "total": 3,
+          "decision": "test-only keep separate"
+        },
+        {
+          "pr": 76,
+          "shared": 44,
+          "total": 53,
+          "head": "fdb05c3c029e1f5ad490ea7a2f5b3fc4a589d0e0",
+          "decision": "port approved 6pt shell + modal geometry + table endpoint tests only; preserve existing I09 security and I10 intake/pixel fixes; separate CMD/packaging acceptance adaptation required; do not merge whole branch"
+        },
+        {
+          "pr": 75,
+          "shared": 1,
+          "total": 1,
+          "head": "64e42a902159d2d6af98d832d94e1aae478a8d35",
+          "decision": "previously integrated, unchanged"
+        },
+        {
+          "pr": 74,
+          "shared": 14,
+          "total": 14,
+          "head": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
+          "decision": "previously integrated, unchanged"
+        },
+        {
+          "pr": 70,
+          "shared": 68,
+          "total": 68,
+          "decision": "historical security overlap, do not merge whole branch"
+        },
+        {
+          "pr": 69,
+          "shared": 3,
+          "total": 11,
+          "decision": "independent recognition changes, manual rebase/scoped review"
+        },
+        {
+          "pr": 67,
+          "shared": 6,
+          "total": 23,
+          "decision": "independent learning changes, manual rebase/scoped review"
+        },
+        {
+          "pr": 57,
+          "shared": 38,
+          "total": 1138,
+          "decision": "stale large branch, do not merge whole branch"
+        },
+        {
+          "pr": 54,
+          "shared": 1,
+          "total": 3,
+          "decision": "older cell navigation, compare current functionality before rebase"
+        },
+        {
+          "pr": 52,
+          "shared": 2,
+          "total": 10,
+          "decision": "older cell navigation, compare current functionality before rebase"
+        }
+      ],
+      "priorExactDocsHeadCi": {
+        "passed": 14,
+        "total": 14,
+        "releaseRun": 46710816167
+      },
+      "remaining": [
+        "New combined CI and actual Windows screenshot comparison",
+        "PR76 packaged CMD/EXE acceptance needs adaptation to independently approved OCR workflow; do not copy unapproved cache/download path or bypass exact push/dispatch security checks",
+        "Independent recognition/learning/cell navigation work not overwritten or merged",
+        "Final approval conditions remain open"
+      ]
+    }
   }
 }

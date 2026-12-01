@@ -45,9 +45,11 @@ mod user_error;
 mod reception_service;
 mod review_panel;
 mod gateway;
+#[cfg(debug_assertions)]
 mod http_gateway;
 mod preview_store;
 mod source_autosave;
+mod private_storage;
 mod clipboard_intake;
 mod folder_image_inbox;
 mod ocr_learning;
@@ -966,24 +968,31 @@ struct PendingWorkingSync {
     receiver: Receiver<Result<serde_json::Value,String>>,
 }
 
+/// Manual classification and reception modals use the same horizontal
+/// canvas budget as the rendered workspace shell.
+fn workspace_content_width(viewport_width:f32)->f32{
+    let margin=theme::workspace_shell_margin();
+    (viewport_width-f32::from(margin.left)-f32::from(margin.right))
+        .max(layout::LayoutState::minimum_width())
+}
+
 fn kakao_safe_modal_work_area(
     viewport:Rect,layout:&layout::LayoutState
 )->Rect{
-    // Match workspace_shell_frame exactly: the reception/management canvas
-    // has NO left inset and a single PANEL_GAP inset on the right.
-    let content_left=viewport.left();
-    let content_right=(viewport.right()-theme::PANEL_GAP)
+    let margin=theme::workspace_shell_margin();
+    let content_left=(viewport.left()+f32::from(margin.left))
+        .min(viewport.right()-1.0);
+    let content_right=(viewport.right()-f32::from(margin.right))
         .max(content_left+1.0);
-    let content_width=(content_right-content_left)
-        .max(layout::LayoutState::minimum_width());
+    let content_width=workspace_content_width(viewport.width());
     let kakao_edge=content_left+layout.widths(content_width)[0]
         +layout::SPLITTER;
     let gutter=theme::MODAL_VIEWPORT_GUTTER;
     let left=(kakao_edge+gutter).min(content_right-1.0);
     let right=(content_right-gutter).max(left+1.0).min(content_right);
-    let top=(viewport.top()+theme::HEADER_HEIGHT+theme::PANEL_GAP+gutter)
+    let top=(viewport.top()+theme::HEADER_HEIGHT+f32::from(margin.top)+gutter)
         .min(viewport.bottom()-1.0);
-    let bottom=(viewport.bottom()-theme::PANEL_GAP-gutter)
+    let bottom=(viewport.bottom()-f32::from(margin.bottom)-gutter)
         .max(top+1.0).min(viewport.bottom());
     Rect::from_min_max(egui::pos2(left,top),egui::pos2(right,bottom))
 }
@@ -1070,6 +1079,7 @@ struct BandoEgui {
     inbox_folder_error: Option<String>,
     inbox_folder_open_error: Option<String>,
     folder_watch:folder_image_inbox::Watch,
+    folder_intake_requested:bool,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1161,6 +1171,7 @@ struct BandoEgui {
     analysis_due_at: Option<Instant>,
     analysis_running_key: Option<(String,String,String)>,
     analysis_receiver: Option<Receiver<(u64, Result<reception_service::ReceptionAnalysis, String>)>>,
+    startup_backup_receiver: Option<business_state::StartupBackupResult>,
 }
 
 impl Default for BandoEgui {
@@ -1214,6 +1225,7 @@ impl BandoEgui {
             inbox_folder_error: None,
             inbox_folder_open_error: None,
             folder_watch:Default::default(),
+            folder_intake_requested:false,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -1292,6 +1304,7 @@ impl BandoEgui {
             analysis_due_at: None,
             analysis_running_key: None,
             analysis_receiver: None,
+            startup_backup_receiver: None,
         }
     }
 }
@@ -1497,7 +1510,7 @@ impl BandoEgui {
     // Run parsing outside the egui frame loop. Any changed source invalidates
     // the previous result and its request sequence, so stale replies are ignored.
     fn queue_source_save(&mut self) {
-        self.queue_source_save_with_feedback(None);
+        self.queue_source_save_with_feedback(None,None);
     }
 
     fn source_snapshot(&mut self)->Result<WorkingSource,String>{
@@ -1534,16 +1547,19 @@ impl BandoEgui {
         })
     }
 
-    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>) {
+    fn queue_source_save_with_feedback(&mut self, feedback:Option<OcrFeedback>,image:Option<folder_image_inbox::Candidate>) {
         self.source_save_error = None;
         let source=match self.source_snapshot(){
             Ok(source)=>source,
             Err(error)=>{self.source_save_error=Some(error);return;}
         };
         if let Some(worker) = &self.source_autosave {
-            if let Err(error) = worker.queue_with_feedback(
-                source, feedback.into_iter().collect()
-            ) {
+            let feedback=feedback.into_iter().collect();
+            let result=match image{
+                Some(image)=>worker.queue_image_with_feedback(source,feedback,image),
+                None=>worker.queue_with_feedback(source,feedback),
+            };
+            if let Err(error)=result{
                 self.source_save_error = Some(error);
             }
         } else {
@@ -2104,6 +2120,7 @@ impl BandoEgui {
         self.inline_editor=None;
         self.item_editor=None;
         self.product_picker=None;
+        self.folder_intake_requested=false;
         self.active_id = Some(item.id);
         self.requested_recipient_focus=None;
         self.raw_source = item.raw;
@@ -3406,8 +3423,7 @@ impl BandoEgui {
         // any user-resized pane ratio. The manual worksheet must not invent a
         // second source width or percentage-based layout policy.
         let viewport=ctx.content_rect();
-        let content_width=(viewport.width()-2.0*theme::PANEL_GAP)
-            .max(layout::LayoutState::minimum_width());
+        let content_width=workspace_content_width(viewport.width());
         let reception_source_width=self.layout.widths(content_width)[1];
         // The manual worksheet and reception intake share one order-scoped
         // source hover state. Borrow disjoint fields so the overlay can update
@@ -4396,24 +4412,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
-    fn new_reception(&mut self, ctx: &egui::Context) {
+    fn new_reception(&mut self, ctx: &egui::Context)->bool {
         if let JobAdmission::Conflict(blocker)=self.reception_job_admission(
             ReceptionJob::NavigateReception,false
         ){
             self.reception_job_conflict(ReceptionJob::NavigateReception,blocker);
-            return;
+            return false;
         }
         // Do not clear the visible order on a rejected new-order request.
         if self.workflow_read.required() && self.workflow_error.is_none(){
             floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Info,
                 "주문 상태를 갱신하고 있습니다. 갱신 후 새 주문을 열어 주세요.");
-            return;
+            return false;
         }
         if self.drafts.len()>=1000 && !self.active_id.as_deref().and_then(|id|
             self.drafts.iter().find(|item|item.id==id))
             .is_some_and(|item|item.raw.trim().is_empty() && item.manual_model.is_none()){
             self.source_save_error=Some("미확정 접수 1,000건을 초과할 수 없습니다.".into());
-            return;
+            return false;
         }
         self.pending_stage_display=None;
         self.workflow_ui.selection=None;
@@ -4430,7 +4446,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // returns to intake mode; it must not strand SourceEntry forever.
             self.direct_source_entry=false;
             self.source_editing = false;
-            return;
+            return true;
         }
         use std::sync::atomic::AtomicU64;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -4451,6 +4467,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             folder_image_key:None,edit_history: Vec::new(),
         });
         self.select_reception(&id, ctx);
+        self.active_id.as_deref()==Some(id.as_str())
+    }
+
+    fn new_reception_from_button(&mut self,ctx:&egui::Context){
+        if self.new_reception(ctx){
+            self.folder_watch.retry();
+            self.folder_intake_requested=true;
+            ctx.request_repaint();
+        }
     }
 
     fn poll_source_saves(&mut self,ctx:&egui::Context) {
@@ -4920,8 +4945,20 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             && self.reception_metadata_ready && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
             && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type)
     }
+    fn cancel_image_analysis(&mut self,ctx:&egui::Context){
+        // Cancellation wins even if OCR completes concurrently. Reuse the
+        // existing explicit intake request and watcher retry state.
+        self.clipboard_cancel.store(true,Ordering::Release);
+        self.folder_intake_requested=false;
+        self.folder_watch.sync(None,ctx);
+        if self.inbox_folder_path.is_some(){
+            self.folder_watch.defer(None);
+        }
+        ctx.request_repaint();
+    }
     fn finish_folder_intake(&mut self,error:Option<String>){
         if let Some(item)=self.folder_inflight.take(){
+            self.folder_intake_requested=false;
             if self.inbox_folder_path.as_deref()==Some(item.configured.as_str()){
                 self.folder_watch.defer(error);
             }
@@ -4930,10 +4967,25 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn poll_folder_intake(&mut self,ctx:&egui::Context){
         // Remote gateways do not own this PC's isolated source transaction.
         let local=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local");
-        let enabled=cfg!(windows)&&!cfg!(test)&&local&&self.page==Page::Reception
+        let initial=self.page==Page::Reception&&self.active_id.is_some()
+            &&self.workflow_ui.selection.is_none()&&!self.source_editing
+            &&!self.direct_source_entry&&self.raw_source.trim().is_empty()
+            &&!self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+                .is_some_and(|row|row.manual_model.is_some());
+        if !initial||self.clipboard_busy||self.ocr_review.is_some(){
+            self.folder_intake_requested=false;
+        }
+        let enabled=cfg!(windows)&&!cfg!(test)&&local&&initial&&self.folder_intake_requested
             &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none();
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
         self.folder_watch.poll();
+        if self.folder_watch.single_attempt_finished(){
+            let error=self.folder_watch.error().map(str::to_owned);
+            self.folder_intake_requested=false;
+            self.folder_watch.sync(None,ctx);
+            self.folder_watch.defer(error);
+            return;
+        }
         if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
             self.clipboard_cancel.store(true,Ordering::Release);
             self.ocr_review=None;self.discard_ocr_confirm=false;
@@ -4948,6 +5000,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let Some(candidate)=self.folder_watch.take() else{return;};
         let Some(configured)=self.inbox_folder_path.clone() else{return;};
+        // One OCR attempt at a time; no scan while reviewing. Explicit new
+        // order or retry starts the next scan, never application startup.
+        self.folder_intake_requested=false;
+        self.folder_watch.sync(None,ctx);
         let order_type=self.order_type;
         self.folder_inflight=Some(FolderIntake{candidate:candidate.clone(),configured,active_id:self.active_id.clone(),order_type});
         // Folder images have no verified Kakao sender or clipboard sequence.
@@ -5152,14 +5208,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.analysis_due_at = Some(Instant::now() + Duration::from_millis(250));
             ctx.request_repaint_after(Duration::from_millis(260));
         }
-        if let Some(item)=self.folder_inflight.take(){
+        let folder_candidate=self.folder_inflight.take().map(|item|item.candidate);
+        if let Some(item)=folder_candidate.as_ref(){
             if let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id)){
-                row.folder_image_key=Some(item.candidate.key);
+                row.folder_image_key=Some(item.key.clone());
             }
         }
         // Pair the audit with the same worker batch as the approved source.
         // A failed source save must not produce an accepted OCR audit.
-        self.queue_source_save_with_feedback(feedback);
+        self.queue_source_save_with_feedback(feedback,folder_candidate);
         // A successful enqueue is not a durable reception. Only clear
         // after source_autosave explicitly acknowledges this exact snapshot.
         self.pending_clipboard_clear=if self.source_save_error.is_none(){
@@ -6622,7 +6679,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 },ui.ctx());
             }
             if new_clicked{
-                self.new_reception(ui.ctx());
+                self.new_reception_from_button(ui.ctx());
             }
             return;
         }
@@ -6746,7 +6803,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
             }
             if new_clicked{
-                self.new_reception(ui.ctx());
+                self.new_reception_from_button(ui.ctx());
             }
             return;
         }
@@ -6760,7 +6817,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.clipboard_monitor.kind().has_intake() && !self.clipboard_busy;
         let ocr_processing = self.ocr_processing;
         let processing_preview=self.ocr_processing_preview.clone();
-        let cancel_ocr = Arc::clone(&self.clipboard_cancel);
+        let mut cancel_ocr_requested=false;
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
         let inbox_load_error = self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned));
@@ -6859,7 +6916,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         if crate::button::action(
                             progress,"취소",ButtonRole::Standard,true
                         ).clicked(){
-                            cancel_ocr.store(true,Ordering::Release);
+                            cancel_ocr_requested=true;
                         }
                     },
                 );
@@ -7190,8 +7247,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 // intake instructions, never the source/message divider.
                 let intake_height = crate::card::docked_section_body_height(height)
                     .min(ui.available_height().max(0.0));
+                // The overflowing instructions must expose the same solid
+                // reserved rail as the adjacent order list, not a hidden
+                // floating thumb. Keep the fixed header and divider intact.
+                crate::scrollbar::apply_management_scroll_role(
+                    ui,crate::scrollbar::ManagementScrollRole::Standard
+                );
                 crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
                     .id_salt("source-intake-instructions")
+                    .scroll_bar_visibility(
+                        egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                    )
                     .max_height(intake_height)
                     .auto_shrink([false, false])
                     .show(ui, |intake| {
@@ -7273,7 +7339,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             if open.clicked(){inbox_open_request=Some(path.to_owned());}
                         }
                         intake.add_visible_ui(configured,|buttons|{
-                            if crate::button::action(buttons,"수신 재시도",ButtonRole::Standard,folder_retry_available).clicked(){
+                            if crate::button::action(buttons,"재인식",ButtonRole::Standard,folder_retry_available).clicked(){
                                 folder_retry_requested=true;
                             }
                         });
@@ -7284,7 +7350,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
-        if folder_retry_requested{self.folder_watch.retry();ui.ctx().request_repaint();}
+        if cancel_ocr_requested{self.cancel_image_analysis(ui.ctx());}
+        if folder_retry_requested{
+            // Reuse the existing empty draft, or explicitly create one
+            // when retry is requested before any draft is active.
+            if self.active_id.is_some()||self.new_reception(ui.ctx()){
+                self.folder_watch.retry_once();
+                self.folder_intake_requested=true;
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(path) = inbox_copy_request {
             ui.ctx().copy_text(path);
             self.inbox_folder_open_error = None;
@@ -7308,7 +7383,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }
         if begin_new_order {
-            self.new_reception(ui.ctx());
+            self.new_reception_from_button(ui.ctx());
         }
         if open_client_chooser {
             self.open_client_chooser(ui.ctx());
@@ -9380,8 +9455,23 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }),receiver
         });
         std::thread::spawn(move||{
-            let result=gateway.mutate_workflow(revision,&operation,args);
-            let _=sender.send(result);
+            let group_id=args["groupId"].as_str().unwrap_or("").to_owned();
+            match gateway.mutate_workflow(revision,&operation,args){
+                Ok(saved)=>{
+                    let ids=if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
+                        folder_image_inbox::paid_order_ids(&saved,&group_id)
+                    }else{Vec::new()};
+                    let _=sender.send(Ok(saved));
+                    context.request_repaint();
+                    if !ids.is_empty(){
+                        if let Err(error)=folder_image_inbox::archive_paid(&ids){
+                            floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                                format!("업무 처리 완료 · 이미지 보관 실패: {error}"));
+                        }
+                    }
+                }
+                Err(error)=>{let _=sender.send(Err(error));}
+            }
             context.request_repaint();
         });
     }
@@ -9651,8 +9741,20 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 format!("발주서 삭제 저장 실패: {error}"));
             return;
         }
+        let image_key=self.drafts.iter().find(|row|row.id==id).and_then(|row|row.folder_image_key.clone());
         let was_active=self.active_id.as_deref()==Some(id);
         self.drafts.retain(|row|row.id!=id);
+        if let Some(key)=image_key{
+            let order_id=id.to_owned();
+            let context=ctx.clone();
+            std::thread::spawn(move||{
+                if let Err(error)=folder_image_inbox::return_deleted(&order_id,&key){
+                    floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
+                        format!("발주서 삭제 완료 · 이미지 반환 실패: {error}"));
+                }
+                context.request_repaint();
+            });
+        }
         self.pending_display=None;
         self.pending_review_panel.clear();
         if was_active{
@@ -10729,6 +10831,10 @@ impl eframe::App for BandoEgui {
             self.workflow_ui.stop_preview();
         }
         overlay::finish_frame(ctx);
+        if matches!(business_state::take_startup_backup_result(&mut self.startup_backup_receiver),Some(Err(()))){
+            floating_notice::publish(ctx,"settings.backup",floating_notice::Tone::Error,
+                "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
+        }
         floating_notice::show(ctx);
         // Developer console only; never expose performance diagnostics as
         // product notifications or include any order/customer data.
@@ -10995,11 +11101,39 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recover-preview-records"){
+        let args:Vec<_>=std::env::args_os().skip(2).collect();
+        if args.len()!=1{
+            startup_failure("접수·학습 백업 파일 이름을 하나 지정하세요.","invalid recovery arguments");
+        }
+        if cfg!(debug_assertions)&&!business_state::test_launch(){
+            startup_failure("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.","debug recovery rejected");
+        }
+        // Bind the existing operating authority without invoking normal
+        // startup migrations or workers.
+        if !matches!(business_state::bind_existing_tauri_database(),Ok(Some(_))){
+            startup_failure("기존 운영 DB를 연결한 뒤 복구하세요.","recovery business binding rejected");
+        }
+        match preview_store::PreviewStore::recover_learning_records(&args[0]){
+            Ok(counts)=>{
+                let message=format!("OCR 학습 {}건, 접수 정정 {}건, 이미지 접수 기록 {}건을 복구했습니다. 기존 발주서와 이미지 파일은 변경하지 않았습니다.",counts["ocr"],counts["audit"],counts["receipts"]);
+                rfd::MessageDialog::new().set_title("접수·학습 기록 복구 완료").set_description(message).show();
+            },
+            Err(_)=>startup_failure("접수·학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),
+        }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    let _preview_process_access=match preview_store::PreviewStore::process_access(){
+        Ok(lock)=>lock,
+        Err(_)=>startup_failure("접수·학습 DB 복구 작업 또는 저장 폴더 상태를 확인하세요.","preview admission rejected"),
+    };
     // Connect to an existing operating v2 DB before starting workers.
     // Debug builds do not auto-discover it. No DB is created here.
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
-            if !cfg!(debug_assertions) || business_state::test_launch() {
+            if business_state::authorized_business_write_path().is_ok() {
                 if let Err(error)=business_state::migrate_bound_product_colors() {
                     startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
                 }
@@ -11098,6 +11232,8 @@ fn main() -> eframe::Result<()> {
                     cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
                 }
             }
+            app.startup_backup_receiver=business_state::start_automatic_backup(&cc.egui_ctx);
+            folder_image_inbox::start_archive_reconciliation(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     );
@@ -11890,6 +12026,46 @@ mod reception_workflow_admission_integration_tests {
     }
 
     #[test]
+    fn cancelled_image_analysis_disarms_polling_until_explicit_new_order(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source.clear();
+        app.drafts[0].raw.clear();
+        app.source_editing=false;
+        app.direct_source_entry=false;
+        app.inbox_folder_path=Some("synthetic-inbox".into());
+        app.folder_intake_requested=true;
+        app.clipboard_busy=true;
+        app.cancel_image_analysis(&ctx);
+        assert!(app.clipboard_cancel.load(Ordering::Acquire));
+        assert!(!app.folder_intake_requested);
+        assert!(app.folder_watch.retry_available());
+        app.clipboard_busy=false;
+        app.clipboard_cancel.store(false,Ordering::Release);
+        for _ in 0..3{app.poll_folder_intake(&ctx);}
+        assert!(!app.folder_intake_requested);
+        assert!(app.folder_watch.retry_available());
+        app.new_reception_from_button(&ctx);
+        assert!(app.folder_intake_requested);
+        assert!(!app.folder_watch.retry_available());
+    }
+
+    #[test]
+    fn implicit_empty_reception_never_arms_folder_intake(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source.clear();app.drafts[0].raw.clear();
+        app.source_editing=false;app.direct_source_entry=false;
+        assert!(!app.folder_intake_requested);
+        assert!(app.new_reception(&ctx));
+        assert!(!app.folder_intake_requested);
+        app.new_reception_from_button(&ctx);
+        assert!(app.folder_intake_requested);
+        app.source_editing=true;
+        app.poll_folder_intake(&ctx);
+        assert!(!app.folder_intake_requested);
+    }
+    #[test]
     fn saved_direct_entry_is_not_reused_as_the_next_new_reception(){
         let ctx=egui::Context::default();
         let mut app=app();
@@ -12486,15 +12662,38 @@ mod modal_work_area_geometry_tests{
     use super::*;
 
     #[test]
-    fn kakao_safe_modal_area_matches_workspace_shell_asymmetric_insets(){
+    fn symmetric_shell_width_is_shared_at_fractional_dpi(){
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right,margin.top,margin.bottom),(6,6,6,6));
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            for physical in [1440.0_f32,1920.0,2560.0]{
+                let width=physical/scale;
+                let expected=(width-12.0).max(layout::LayoutState::minimum_width());
+                assert_eq!(workspace_content_width(width),expected);
+                for layout in [layout::LayoutState::default(),layout::LayoutState{ratios:[400.0,330.0,510.0,390.0],source_ratio:0.6}]{
+                    let viewport=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(width,900.0));
+                    let modal=kakao_safe_modal_work_area(viewport,&layout);
+                    let dock_right=6.0+layout.widths(expected)[0]+layout::SPLITTER;
+                    assert!(modal.left()>=dock_right);
+                    assert!(modal.right()<=width-6.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kakao_safe_modal_area_matches_workspace_shell_symmetric_insets(){
         let viewport=Rect::from_min_size(
             egui::pos2(0.0,0.0),Vec2::new(1920.0,1080.0)
         );
         let layout=layout::LayoutState::default();
         let work=kakao_safe_modal_work_area(viewport,&layout);
-        let content_left=viewport.left();
-        let content_right=viewport.right()-theme::PANEL_GAP;
-        let content_width=content_right-content_left;
+        let margin=theme::workspace_shell_frame().inner_margin;
+        assert_eq!((margin.left,margin.right),(6,6));
+        let content_left=viewport.left()+6.0;
+        let content_right=viewport.right()-6.0;
+        let content_width=workspace_content_width(viewport.width());
+        assert_eq!(content_width,content_right-content_left);
         let kakao_edge=content_left+layout.widths(content_width)[0]
             +layout::SPLITTER;
         let gutter=theme::MODAL_VIEWPORT_GUTTER;

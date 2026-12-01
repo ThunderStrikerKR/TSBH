@@ -3,10 +3,10 @@
 //! original Rust output module; the UI never calculates those rules.
 use crate::{business_state, gateway::output, settings_store};
 use chrono::{Datelike,Local};
-use rusqlite::{Connection,OpenFlags};
+use rusqlite::OpenFlags;
 use rust_xlsxwriter::{Format,Workbook};
 use serde_json::{json,Value};
-use std::{fs,io::Write,path::{Path,PathBuf},time::Duration};
+use std::{fs,io::Write,path::{Path,PathBuf}};
 use uuid::Uuid;
 
 #[path = "../../src-tauri/src/export_file.rs"]
@@ -27,7 +27,7 @@ fn kind(origin:&str)->Result<(&'static str,&'static str,&'static str),String>{
         _=>Err("공장 또는 매장 발송만 선택할 수 있습니다.".into())
     }
 }
-fn archive_root(state:&Value)->Result<PathBuf,String>{
+pub(crate) fn archive_root(state:&Value)->Result<PathBuf,String>{
     if business_state::test_launch(){return business_state::test_directory("Excel");}
     let configured=state["settings"]["excelDirectory"].as_str()
         .map(str::trim).filter(|s|!s.is_empty())
@@ -109,16 +109,9 @@ pub(crate) fn save_factory_test_export(root:&Path,preview:&Value)->Result<PathBu
     // Use the exact production serializer and exclusive archive writer.
     save(root,"FACTORY",&encode(preview)?)
 }
-fn conn()->Result<Connection,String>{
-    let path=business_state::authorized_business_write_path()?;
-    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-        .map_err(|_|"운영 Excel 이력 DB를 열지 못했습니다.")?;
-    db.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+fn conn()->Result<business_state::BusinessConnection,String>{
+    let db=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
-    let version:i64=db.query_row(
-        "SELECT version FROM core_schema WHERE key='business-core'",
-        [],|r|r.get(0)).map_err(|_|"업무 DB 스키마를 확인할 수 없습니다.")?;
-    if version!=2{return Err("지원하지 않는 업무 DB 버전입니다.".into())}
     Ok(db)
 }
 /// Same date-classified Product workbook archive as Tauri's
@@ -142,9 +135,10 @@ pub(crate) fn archive_reply_workbook(state:&Value,bytes:&[u8])->Result<PathBuf,S
 }
 
 pub fn writable()->bool{
-    std::env::var("BANDO_EGUI_ENABLE_EXCEL_WRITE").ok().as_deref()==Some("1") &&
-    settings_store::writable_business() &&
     business_state::authorized_business_write_path().is_ok()
+}
+pub(crate) fn ui_writable()->bool{
+    business_state::ui_business_write_available()
 }
 pub fn create(origin:&str,ids:&[String])->Result<Value,String>{
     // The PRODUCT archive uses only the shared file-naming helper; product

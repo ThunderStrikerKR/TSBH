@@ -4,13 +4,12 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+. (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
 $release = Join-Path $repo "release"
 $manifest = Join-Path $repo "egui-app\Cargo.toml"
 $nonce = [guid]::NewGuid().ToString("N")
 $stage = Join-Path $release ("egui-stage-" + $nonce)
 $zipStage = Join-Path $release ("egui-stage-" + $nonce + ".zip")
-$ocrStageRelative = "release/ocr-stage-" + $nonce
-$ocrStage = Join-Path $repo $ocrStageRelative
 $extracted = Join-Path ([IO.Path]::GetTempPath()) ("BANDO-HUB-" + [char]0xBC30 + [char]0xD3EC + "-" + $nonce)
 
 function Test-OcrBundle([string]$Root) {
@@ -45,14 +44,10 @@ try {
     if ($baseline) { Write-Host "[OCR] Reusing compatible installed OCR. Full baseline: $baseline" }
     $cache = Join-Path $release ("ocr-cache-" + $ocrFingerprint)
     $targetDir = Join-Path $repo "egui-app\target"
-    Write-Host "[BUILD] BANDO HUB v$version (native egui, x64 Release)"
-    $buildArgs = @("build", "--locked", "--release", "--manifest-path", $manifest, "--bin", "bando-hub-egui", "--target", "x86_64-pc-windows-msvc", "--target-dir", $targetDir, "--no-default-features")
-    if ($ImportProductImages) { $buildArgs += @("--features", "product-image-migration") }
-    & cargo.exe @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Rust release build failed (code=$LASTEXITCODE)." }
-    $exe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\bando-hub-egui.exe"
-    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Release EXE missing." }
-
+    if (!$env:BANDO_OCR_APPROVAL_MANIFEST -or !$env:BANDO_OCR_APPROVAL_SHA256) {
+        throw "Reuse the independently approved OCR inventory and SHA256."
+    }
+    $approval = (Resolve-Path -LiteralPath $env:BANDO_OCR_APPROVAL_MANIFEST).Path
     $ocrSource = $null
     if ($includeOcr) {
         # A legacy or different-version cache must never be labeled current.
@@ -63,19 +58,35 @@ try {
             }
         } elseif ((Test-OcrBundle $cache) -and (Test-BandoOcrIdentity $cache $ocrFingerprint)) {
             $ocrSource = $cache
+        } elseif ((Test-OcrBundle (Join-Path $release "ocr")) -and (Test-BandoOcrIdentity (Join-Path $release "ocr") $ocrFingerprint)) {
+            $ocrSource = Join-Path $release "ocr"
         } else {
-            Write-Host "[OCR] Preparing current offline OCR package..."
-            & (Join-Path $PSScriptRoot "package-ocr-runtime.ps1") -TargetDir $ocrStageRelative
-            if ($LASTEXITCODE -ne 0 -or !(Test-OcrBundle $ocrStage) -or !(Test-BandoOcrIdentity $ocrStage $ocrFingerprint)) {
-                throw "OCR bundle preparation failed."
-            }
-            $ocrSource = $ocrStage
+            throw "Prepare a compatible approved OCR bundle separately with package-ocr-runtime.ps1, then reuse it. No automatic download or approval."
         }
+        Assert-ApprovedOcr $ocrSource $approval $env:BANDO_OCR_APPROVAL_SHA256
     }
 
     New-Item -ItemType Directory -Path $stage | Out-Null
+    if ($includeOcr) {
+        Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $stage "ocr") -Recurse
+        if (!(Test-BandoOcrIdentity (Join-Path $stage "ocr") $ocrFingerprint)) { throw "Staged OCR identity mismatch." }
+        & (Join-Path $PSScriptRoot "check-release-security.ps1") -OcrRoot (Join-Path $stage "ocr") -ApprovalManifest $approval -ApprovalSha256 $env:BANDO_OCR_APPROVAL_SHA256
+    } else {
+        & (Join-Path $PSScriptRoot "check-release-security.ps1") -BaselineZip $baseline -Fingerprint $ocrFingerprint -ApprovalManifest $approval -ApprovalSha256 $env:BANDO_OCR_APPROVAL_SHA256
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Release security checks failed." }
+    Write-Host "[BUILD] BANDO HUB v$version (native egui, x64 Release)"
+    $buildArgs = @("build", "--locked", "--release", "--manifest-path", $manifest, "--bin", "bando-hub-egui", "--target", "x86_64-pc-windows-msvc", "--target-dir", $targetDir, "--no-default-features")
+    if ($ImportProductImages) { $buildArgs += @("--features", "product-image-migration") }
+    & cargo.exe @buildArgs
+    if ($LASTEXITCODE -ne 0) { throw "Rust release build failed (code=$LASTEXITCODE)." }
+    $exe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\bando-hub-egui.exe"
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Release EXE missing." }
+
+    # Capture the build identity once; verify the independently extracted
+    # output against these exact bytes, not a later mutable source file.
+    $exeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage "BANDO-HUB.exe")
-    if ($includeOcr) { Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $stage "ocr") -Recurse }
     $ocrFingerprint | Set-Content -LiteralPath (Join-Path $stage "ocr-required-id.txt") -Encoding Ascii
     if ($ImportProductImages) {
         $imageSource = Join-Path $repo "public\product-images"
@@ -89,8 +100,8 @@ try {
             if ($name -notmatch '^[a-zA-Z0-9_.-]+$' -or $name -eq "." -or $name -eq "..") { throw "Invalid mapped product image name." }
             $source = Join-Path $imageSource $name
             if (!(Test-Path -LiteralPath $source -PathType Leaf) -or (Get-Item -LiteralPath $source).Length -eq 0) { throw "Missing mapped product image: $name" }
-            Copy-Item -LiteralPath $source -Destination (Join-Path $imageStage $name)
             $imageHashes[$name] = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+            Copy-Item -LiteralPath $source -Destination (Join-Path $imageStage $name)
         }
         $imageHashes | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Encoding UTF8
     }
@@ -111,7 +122,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw "Cannot verify source checkout." }
     [ordered]@{
         commit = $commit
-        executableSha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+        executableSha256 = $exeHash
         architecture = "Windows x64"
         version = $version
         packageType = $packageType
@@ -126,12 +137,12 @@ try {
     $unpackedExe = Join-Path $extracted "BANDO-HUB.exe"
     if (!(Test-Path -LiteralPath (Join-Path $extracted "RUN_BANDO_HUB.cmd") -PathType Leaf)) { throw "Packaged launcher missing." }
     if (!(Test-Path -LiteralPath $unpackedExe -PathType Leaf)) { throw "Packaged EXE missing." }
-    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash) { throw "Extracted EXE hash mismatch." }
+    if ($exeHash -ne (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash) { throw "Extracted EXE hash mismatch." }
     if ($ImportProductImages) {
         foreach ($name in $imageNames) {
             $unpacked = Join-Path (Join-Path $extracted "product-images") $name
             if (!(Test-Path -LiteralPath $unpacked -PathType Leaf)) { throw "Extracted product image missing: $name" }
-            if ((Get-FileHash -LiteralPath (Join-Path $imageSource $name) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
+            if ($imageHashes[$name] -ne (Get-FileHash -LiteralPath $unpacked -Algorithm SHA256).Hash) { throw "Extracted product image hash mismatch: $name" }
         }
         $packedImageManifest = Join-Path $extracted "product-images\bando-image-pack.json"
         if ((Get-FileHash -LiteralPath (Join-Path $imageStage "bando-image-pack.json") -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $packedImageManifest -Algorithm SHA256).Hash) { throw "Extracted image manifest hash mismatch." }
@@ -141,11 +152,9 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $extracted "ocr-required-id.txt") -Raw).Trim() -cne $ocrFingerprint) { throw "Extracted OCR requirement mismatch." }
     if ($includeOcr) {
         if (!(Test-BandoOcrIdentity (Join-Path $extracted "ocr") $ocrFingerprint)) { throw "Extracted OCR identity mismatch." }
+        Assert-ApprovedOcr (Join-Path $extracted "ocr") $approval $env:BANDO_OCR_APPROVAL_SHA256
         & (Join-Path $PSScriptRoot "verify-packaged-ocr.ps1") -OcrRoot (Join-Path $extracted "ocr")
         if ($LASTEXITCODE -ne 0) { throw "Extracted OCR verification failed." }
-        if (($ocrSource -eq $ocrStage) -and !(Test-Path -LiteralPath $cache)) {
-            Move-Item -LiteralPath $ocrStage -Destination $cache
-        }
     } elseif (Test-Path -LiteralPath (Join-Path $extracted "ocr")) {
         throw "Update package unexpectedly includes OCR."
     }
@@ -165,7 +174,7 @@ try {
     exit 1
 } finally {
     Pop-Location
-    foreach ($temp in @($stage, $zipStage, $ocrStage, $extracted)) {
+    foreach ($temp in @($stage, $zipStage, $extracted)) {
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }

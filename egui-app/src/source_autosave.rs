@@ -72,7 +72,7 @@ impl SourceTextEdit{
 }
 
 enum Command {
-    Save { source: WorkingSource, feedback: Vec<OcrFeedback> },
+    Save { source: WorkingSource, feedback: Vec<OcrFeedback>, image:Option<crate::folder_image_inbox::Candidate> },
     Edit(SourceTextEdit),
     Delete { source: WorkingSource, id:String },
     Shutdown,
@@ -89,7 +89,7 @@ fn merge_command(
     command:Command
 )->Result<bool,String>{
     match command{
-        Command::Save{source,feedback:additional}=>{
+        Command::Save{source,feedback:additional,..}=>{
             *snapshot=source;
             feedback.extend(additional);
             Ok(true)
@@ -115,6 +115,11 @@ fn remove_draft(source:&mut WorkingSource,id:&str){
     }
 }
 
+fn remember_image(command:&Command,pending:&mut std::collections::HashMap<String,crate::folder_image_inbox::Candidate>){
+    if let Command::Save{source,image:Some(image),..}=command{
+        if let Some(id)=source.active_id.as_ref(){pending.insert(id.clone(),image.clone());}
+    }
+}
 fn merge_worker_command(
     source:&mut WorkingSource,feedback:&mut Vec<OcrFeedback>,command:Command,
     deletion:&mut Option<String>,committed:&std::collections::HashSet<String>
@@ -163,6 +168,7 @@ impl SourceAutosave {
             let mut revision = initial_source.revision;
             let mut source=initial_source;
             let mut committed_deletes=std::collections::HashSet::new();
+            let mut pending_images=std::collections::HashMap::new();
             loop {
                 let Ok(command)=rx.recv() else{break};
                 let mut feedback=Vec::new();
@@ -170,6 +176,7 @@ impl SourceAutosave {
                 let mut shutdown=false;
                 let mut deletion=None;
                 let mut bind_ocr_clients=command.needs_ocr_client_bind();
+                remember_image(&command,&mut pending_images);
                 match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
                     Ok(true)=>dirty=true,
                     Ok(false)=>shutdown=true,
@@ -182,6 +189,7 @@ impl SourceAutosave {
                     match rx.recv_timeout(Duration::from_millis(180)){
                         Ok(command)=>{
                             bind_ocr_clients|=command.needs_ocr_client_bind();
+                            remember_image(&command,&mut pending_images);
                             match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
                                 Ok(true)=>dirty=true,
                                 Ok(false)=>shutdown=true,
@@ -210,9 +218,30 @@ impl SourceAutosave {
                     remove_draft(&mut next,id);
                     next
                 });
-                let status = match gateway.save_working_source(candidate.as_ref().unwrap_or(&source)) {
+                let next_source=candidate.as_ref().unwrap_or(&source);
+                let images:Vec<_>=pending_images.iter().filter(|(id,image)|
+                    next_source.drafts.iter().any(|row|row.id.as_str()==id.as_str()&&
+                        row.folder_image_key.as_deref()==Some(image.key.as_str())))
+                    .map(|(id,image)|(id.clone(),image.clone())).collect();
+                let status = match gateway.save_working_source_with_images(next_source,deletion.as_deref(),&images) {
                     Ok(next) if next > revision => {
                         revision = next;
+                        let accepted:Vec<_>=images.iter().filter(|(id,_)|
+                            next_source.drafts.iter().any(|row|row.id==*id&&!row.raw.trim().is_empty()))
+                            .map(|(id,image)|(id.clone(),image.key.clone())).collect();
+                        pending_images.retain(|id,_|images.iter().any(|(known,_)|known==id)
+                            &&!accepted.iter().any(|(known,_)|known==id));
+                        if !accepted.is_empty(){
+                            let context=ctx.clone();
+                            std::thread::spawn(move||{
+                                for (id,key) in accepted{
+                                    if let Err(error)=crate::folder_image_inbox::stage_received(&id,&key){
+                                        crate::floating_notice::publish(&context,"reception.folder",crate::floating_notice::Tone::Error,error);
+                                    }
+                                }
+                                context.request_repaint();
+                            });
+                        }
                         if let Some(candidate)=candidate{
                             source=candidate;
                             if let Some(id)=deletion.as_ref(){committed_deletes.insert(id.clone());}
@@ -325,8 +354,14 @@ impl SourceAutosave {
     pub fn queue_with_feedback(
         &self,source: WorkingSource,feedback:Vec<OcrFeedback>
     ) -> Result<(),String> {
-        self.sender.send(Command::Save { source, feedback })
+        self.sender.send(Command::Save { source, feedback, image:None })
             .map_err(|_| "egui 원문 자동저장 작업이 중단되었습니다.".to_owned())
+    }
+
+    pub(crate) fn queue_image_with_feedback(&self,source:WorkingSource,feedback:Vec<OcrFeedback>,
+        image:crate::folder_image_inbox::Candidate)->Result<(),String>{
+        self.sender.send(Command::Save{source,feedback,image:Some(image)})
+            .map_err(|_|"egui 원문 자동저장 작업이 중단되었습니다.".into())
     }
 
     pub fn queue_delete(&self,source:WorkingSource,id:String)->Result<(),String>{
@@ -430,11 +465,11 @@ mod source_delta_tests{
         full.drafts[0].client_selection=Some("MANUAL".into());
         full.drafts[0].client_id=Some("staff".into());
         assert!(Command::Save{
-            source:full.clone(),feedback:Vec::new()
+            source:full.clone(),feedback:Vec::new(),image:None
         }.needs_ocr_client_bind());
         assert!(merge_command(
             &mut state,&mut feedback,Command::Save{
-                source:full,feedback:vec![correction]
+                source:full,feedback:vec![correction],image:None
             }
         ).unwrap());
         assert!(merge_command(
@@ -448,7 +483,7 @@ mod source_delta_tests{
         assert_eq!(state.drafts[0].client_selection.as_deref(),Some("MANUAL"));
         assert!(merge_command(
             &mut state,&mut feedback,Command::Save{
-                source:snapshot(),feedback:Vec::new()
+                source:snapshot(),feedback:Vec::new(),image:None
             }
         ).unwrap());
         assert_eq!(state.raw,"old","later full snapshot supersedes edits");
@@ -605,7 +640,7 @@ mod source_delta_tests{
         let mut stale=snapshot();
         stale.drafts[1].raw="unrelated edit".into();
         merge_worker_command(&mut source,&mut feedback,Command::Save{
-            source:stale,feedback:Vec::new()
+            source:stale,feedback:Vec::new(),image:None
         },&mut deletion,&committed).unwrap();
         assert_eq!(source.drafts.len(),1);
         assert_eq!(source.active_id.as_deref(),Some("second"));

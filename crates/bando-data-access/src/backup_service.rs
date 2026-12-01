@@ -20,6 +20,42 @@ const BACKUP_KEEP_DAYS: i64 = 30;
 
 pub fn backup_dir(base: &Path) -> PathBuf { base.join("backups") }
 
+fn plain_entry(path: &Path, directory: bool) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("백업 경로의 연결 지점은 허용되지 않습니다.".into());
+        }
+    }
+    if meta.file_type().is_symlink() || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+        return Err("백업 경로의 파일 형식 오류".into());
+    }
+    Ok(())
+}
+
+fn checked_backup_dir(base: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let expected = backup_dir(&base.canonicalize().map_err(err)?);
+    match fs::symlink_metadata(&expected) {
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
+            match fs::create_dir(&expected) {
+                Ok(()) => {},
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+                Err(e) => return Err(err(e)),
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    }
+    plain_entry(&expected, true)?;
+    if expected.canonicalize().map_err(err)? != expected {
+        return Err("백업 폴더 경로가 변경되었습니다.".into());
+    }
+    Ok(Some(expected))
+}
+
 fn filename(kind: &str, date: NaiveDate) -> Result<String, String> {
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?;
     Ok(format!("{kind}-{}-{}-{}.sqlite",
@@ -41,6 +77,7 @@ fn validate_database(conn: &Connection) -> Result<(), String> {
 }
 
 pub fn read_backup(path: &Path) -> Result<Connection, String> {
+    plain_entry(path, false)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(err)?;
     validate_database(&conn)?;
@@ -49,19 +86,47 @@ pub fn read_backup(path: &Path) -> Result<Connection, String> {
 
 fn write_backup(conn: &Connection, base: &Path, kind: &str, date: NaiveDate)
     -> Result<PathBuf, String> {
-    let dir = backup_dir(base);
-    fs::create_dir_all(&dir).map_err(err)?;
+    write_backup_with(conn,base,kind,date,validate_database,|_|Ok(()))
+}
+
+// Keep the same staged publication and retention for private, separate schemas.
+fn write_backup_with(conn:&Connection,base:&Path,kind:&str,date:NaiveDate,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<PathBuf,String>{
+    let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     let path = dir.join(filename(kind, date)?);
-    if path.exists() { return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()); }
-    // VACUUM INTO is consistent with active WAL and never copies a partial
-    // database. Incomplete files are removed if creation/verification fails.
+    // Publish only verified snapshots. A crash during VACUUM or verification
+    // leaves a non-.sqlite staging name, never an apparent daily backup.
+    let pending = path.with_extension("sqlite.pending");
+    for candidate in [&path,&pending] {
+        match fs::symlink_metadata(candidate) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_)=>return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()),
+            Err(e)=>return Err(err(e)),
+        }
+    }
+    // Reserve the staging name exclusively. SQLite VACUUM INTO accepts an
+    // empty existing file; never overwrite a pre-existing staging entry.
+    fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(err)?;
     let outcome = (|| {
-        conn.execute("VACUUM INTO ?1", [path.to_string_lossy().to_string()]).map_err(err)?;
-        let snapshot = read_backup(&path)?;
+        protect(&pending)?;
+        conn.execute("VACUUM INTO ?1", [pending.to_string_lossy().to_string()]).map_err(err)?;
+        plain_entry(&pending,false)?;
+        let snapshot=Connection::open_with_flags(&pending,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        validate(&snapshot)?;
         drop(snapshot);
+        fs::OpenOptions::new().write(true).open(&pending).and_then(|file|file.sync_all()).map_err(err)?;
+        plain_entry(&pending,false)?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Ok(_)=>return Err("같은 이름의 백업 파일이 이미 존재합니다.".into()),
+            Err(e)=>return Err(err(e)),
+        }
+        // Both names are in the same checked directory.
+        fs::rename(&pending,&path).map_err(err)?;
         Ok::<_, String>(())
     })();
-    if outcome.is_err() { let _ = fs::remove_file(&path); }
+    if outcome.is_err() { let _ = fs::remove_file(&pending); }
     outcome?;
     Ok(path)
 }
@@ -72,10 +137,9 @@ pub fn manual_backup(conn: &Connection, base: &Path) -> Result<String, String> {
 }
 
 pub fn list_backups(base: &Path) -> Result<Vec<String>, String> {
-    let dir = backup_dir(base);
-    if !dir.exists() { return Ok(vec![]); }
+    let Some(dir) = checked_backup_dir(base, false)? else { return Ok(vec![]); };
     let mut names = fs::read_dir(dir).map_err(err)?.filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite") && e.path().is_file())
+        .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite") && plain_entry(&e.path(), false).is_ok())
         .map(|entry| entry.path().to_string_lossy().into_owned()).collect::<Vec<_>>();
     names.sort();
     names.reverse();
@@ -92,9 +156,10 @@ fn month_has_permanent(dir: &Path, date: NaiveDate) -> Result<bool, String> {
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if entry.path().is_file() && name.ends_with(".sqlite")
+        if name.ends_with(".sqlite")
             && name_date(&name, "monthly-").is_some_and(|saved|
-                saved.year() == date.year() && saved.month() == date.month()) {
+                saved.year() == date.year() && saved.month() == date.month())
+            && plain_entry(&entry.path(), false).is_ok() {
             return Ok(true);
         }
     }
@@ -105,11 +170,11 @@ fn day_has_automatic(dir: &Path, date: NaiveDate) -> Result<bool, String> {
     if !dir.exists() { return Ok(false); }
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
-        if !entry.path().is_file() { continue; }
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name.ends_with(".sqlite") { continue; }
-        if name_date(&name, "auto-") == Some(date) ||
-            name_date(&name, "monthly-") == Some(date) { return Ok(true); }
+        if (name_date(&name, "auto-") == Some(date) ||
+            name_date(&name, "monthly-") == Some(date))
+            && plain_entry(&entry.path(), false).is_ok() { return Ok(true); }
     }
     Ok(false)
 }
@@ -117,14 +182,19 @@ fn day_has_automatic(dir: &Path, date: NaiveDate) -> Result<bool, String> {
 /// Never delete unknown, manual, monthly, pre-restore, or legacy backup names.
 /// A missing/invalid date also means preservation, not deletion.
 pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
-    if !dir.exists() { return Ok(()); }
+    match fs::symlink_metadata(dir) {
+        Ok(_) => plain_entry(dir, true)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(e)),
+    }
     let oldest = date - CalendarDuration::days(BACKUP_KEEP_DAYS - 1);
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
         let path = entry.path();
-        if !path.is_file() || path.extension().is_none_or(|v| v != "sqlite") { continue; }
+        if path.extension().is_none_or(|v| v != "sqlite") { continue; }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name_date(&name, "auto-").is_some_and(|saved| saved < oldest) {
+        if name_date(&name, "auto-").is_some_and(|saved| saved < oldest)
+            && plain_entry(&path, false).is_ok() {
             fs::remove_file(path).map_err(err)?;
         }
     }
@@ -138,14 +208,19 @@ pub fn prune_automatic(dir: &Path, date: NaiveDate) -> Result<(), String> {
 pub fn automatic_backup_if_needed(
     conn: &Connection, base: &Path, today: NaiveDate
 ) -> Result<Option<String>, String> {
-    let dir = backup_dir(base);
-    fs::create_dir_all(&dir).map_err(err)?;
+    automatic_backup_if_needed_with(conn,base,today,validate_database,|_|Ok(()))
+}
+
+pub fn automatic_backup_if_needed_with(conn:&Connection,base:&Path,today:NaiveDate,
+    validate:impl Fn(&Connection)->Result<(),String>,
+    protect:impl Fn(&Path)->Result<(),String>)->Result<Option<String>,String>{
+    let dir = checked_backup_dir(base, true)?.ok_or("백업 폴더 누락")?;
     if day_has_automatic(&dir, today)? {
         prune_automatic(&dir, today)?;
         return Ok(None);
     }
     let kind = if month_has_permanent(&dir, today)? { "auto" } else { "monthly" };
-    let path = write_backup(conn, base, kind, today)?;
+    let path = write_backup_with(conn,base,kind,today,validate,protect)?;
     prune_automatic(&dir, today)?;
     Ok(Some(path.to_string_lossy().into_owned()))
 }
@@ -158,9 +233,10 @@ fn copy_entire_db(source: &Connection, target: &mut Connection) -> Result<(), St
     validate_database(target)
 }
 
-fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
-    -> Result<String, String> {
-    let allowed = fs::canonicalize(backup_dir(base)).map_err(err)?;
+fn restore_selected(conn: &mut Connection, base: &Path, filename: &str,
+    preserve_image_jobs: bool) -> Result<String, String> {
+    let allowed = checked_backup_dir(base, false)?.ok_or("백업 폴더 누락")?;
+    plain_entry(Path::new(filename), false)?;
     let selected = fs::canonicalize(filename).map_err(err)?;
     if selected.parent() != Some(allowed.as_path()) ||
         selected.extension().is_none_or(|ext| ext != "sqlite") ||
@@ -203,6 +279,10 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
         crate::product_colors::migrate_v2_with_verified_restore_backup(conn)?;
         let restored_revision=get_snapshot(conn)?["revision"].as_u64().ok_or("복원 DB 리비전 오류")?;
         crate::excel_aggregate_jobs::invalidate_after_restore(conn,restored_revision)?;
+        if preserve_image_jobs{
+            let previous=read_backup(&safety)?;
+            crate::notification_store::preserve_image_archive_jobs(conn,&previous)?;
+        }
         validate_database(conn)
     })();
     if let Err(primary_error) = result {
@@ -222,7 +302,15 @@ fn restore_selected(conn: &mut Connection, base: &Path, filename: &str)
 
 pub fn restore_backup(conn: &mut Connection, base: &Path, filename: &str)
     -> Result<String, String> {
-    restore_selected(conn, base, filename)
+    restore_selected(conn, base, filename,false)
+}
+
+/// Native egui retains image movement evidence at the current filesystem
+/// generation while restoring business history. Merge failure rolls back
+/// through the ordinary verified pre-restore safety snapshot.
+pub fn restore_backup_preserving_image_jobs(conn:&mut Connection,base:&Path,filename:&str)
+    ->Result<String,String>{
+    restore_selected(conn,base,filename,true)
 }
 
 
@@ -336,6 +424,117 @@ mod operational_backup_tests {
         assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
         assert_eq!(jobs::jobs(&conn,0,false).unwrap().len(),1);
     }
+    // Use the existing notification table directly for synthetic journal
+    // fixtures until the native image movement writer is integrated.
+    fn journal_row(conn:&Connection,id:&str)->Value{
+        let raw:String=conn.query_row("SELECT payload FROM hub_notifications WHERE id=?1",
+            [id],|r|r.get(0)).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn image_file_journal_keeps_latest_location_when_business_history_is_restored(){
+        let temp=Temp::new();let mut conn=fixture(&temp.0);
+        crate::notification_store::record_file_error(&conn,"old","old.xlsx","date","old").unwrap();
+        let mut stage=json!({"id":"image-processing:one","at":"old","source":"발주 이미지",
+            "phase":"processing","orderId":"one","imageKey":"key","archivePending":true});
+        conn.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'old',0,?2)",
+            ["image-processing:one",&stage.to_string()]).unwrap();
+        let saved=manual_backup(&conn,&temp.0).unwrap();
+        stage["archivePending"]=json!(false);stage["dismissed"]=json!(true);
+        stage["destination"]=json!("staged.png");
+        conn.execute("UPDATE hub_notifications SET payload=?1,read=1 WHERE id='image-processing:one'",
+            [stage.to_string()]).unwrap();
+        let final_job=json!({"id":"image-archive:one","at":"new","source":"발주 이미지",
+            "phase":"library","orderId":"one","imageKey":"key","destination":"library.png",
+            "archivePending":false,"dismissed":true});
+        conn.execute("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'new',1,?2)",
+            ["image-archive:one",&final_job.to_string()]).unwrap();
+        crate::notification_store::record_file_error(&conn,"new","new.xlsx","date","new").unwrap();
+        crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();next["settings"]["operatorName"]=json!("later");Ok(next)
+        }).unwrap();
+        let safety=restore_backup_preserving_image_jobs(&mut conn,&temp.0,&saved).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap()["revision"],9);
+        assert_ne!(get_snapshot(&conn).unwrap()["settings"]["operatorName"],"later");
+        assert_eq!(journal_row(&conn,"image-processing:one"),stage);
+        assert_eq!(journal_row(&conn,"image-archive:one"),final_job);
+        let read:i64=conn.query_row("SELECT read FROM hub_notifications WHERE id='image-processing:one'",[],|r|r.get(0)).unwrap();
+        assert_eq!(read,1);
+        let notices=crate::notification_store::load(&conn).unwrap();
+        assert!(notices.iter().any(|n|n["id"]=="old:error"));
+        assert!(!notices.iter().any(|n|n["id"]=="new:error"));
+        let old=read_backup(Path::new(&saved)).unwrap();
+        assert_eq!(journal_row(&old,"image-processing:one")["archivePending"],true);
+        let prior=read_backup(Path::new(&safety)).unwrap();
+        assert_eq!(journal_row(&prior,"image-archive:one"),final_job);
+        drop(old);drop(prior);drop(conn);
+        let reopened=Connection::open(temp.0.join("synthetic.sqlite")).unwrap();
+        assert_eq!(journal_row(&reopened,"image-archive:one"),final_job);
+    }
+
+    #[test]
+    fn image_journal_merge_skips_empty_history_and_streams_multiple_records(){
+        use crate::notification_store as store;
+        let prior=Connection::open_in_memory().unwrap();
+        let mut restored=Connection::open_in_memory().unwrap();
+        store::record_file_error(&prior,"old","old.xlsx","date","old").unwrap();
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        let tables:i64=restored.query_row("SELECT count(*) FROM sqlite_master WHERE name='hub_notifications'",
+            [],|r|r.get(0)).unwrap();
+        assert_eq!(tables,0);
+        store::record_file_error(&restored,"kept","kept.xlsx","date","kept").unwrap();
+        {
+            let mut insert=prior.prepare("INSERT INTO hub_notifications(id,at,read,payload) VALUES(?1,'date',?2,?3)").unwrap();
+            for i in 0..128{
+                let id=format!("image-archive:{i}");
+                let job=json!({"id":id,"source":"발주 이미지","destination":format!("{i}.png"),"archivePending":false});
+                insert.execute(rusqlite::params![id,i%2,job.to_string()]).unwrap();
+            }
+        }
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        store::preserve_image_archive_jobs(&mut restored,&prior).unwrap();
+        let count:i64=restored.query_row("SELECT count(*) FROM hub_notifications",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,129);
+        for i in 0..128{
+            let id=format!("image-archive:{i}");
+            assert_eq!(journal_row(&restored,&id),journal_row(&prior,&id));
+            let read:i64=restored.query_row("SELECT read FROM hub_notifications WHERE id=?1",[&id],|r|r.get(0)).unwrap();
+            assert_eq!(read,i%2);
+        }
+        // Image retry notices now share the existing inbox. Verify every
+        // visible record, while preserving the exact journal/read assertions.
+        let notices=store::load(&restored).unwrap();
+        assert_eq!(notices.len(),129);
+        assert_eq!(notices.iter().filter(|n|n["id"]=="kept:error").count(),1);
+        for i in 0..128{
+            let id=format!("image-archive:{i}");
+            let notice=notices.iter().find(|n|n["id"].as_str()==Some(id.as_str())).unwrap();
+            assert_eq!(notice["destination"],format!("{i}.png"));
+            assert_eq!(notice["read"],i%2!=0);
+        }
+    }
+
+    #[test]
+    fn image_journal_conflict_rolls_back_the_entire_restore(){
+        let temp=Temp::new();let mut conn=fixture(&temp.0);
+        crate::notification_store::record_file_error(&conn,"collision","old.xlsx","date","old").unwrap();
+        let saved=manual_backup(&conn,&temp.0).unwrap();
+        let job=json!({"id":"collision:error","at":"new","source":"발주 이미지",
+            "phase":"library","orderId":"one","imageKey":"key","destination":"library.png",
+            "archivePending":false});
+        conn.execute("UPDATE hub_notifications SET at='new',payload=?1 WHERE id='collision:error'",
+            [job.to_string()]).unwrap();
+        crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();next["settings"]["operatorName"]=json!("later");Ok(next)
+        }).unwrap();
+        let before=get_snapshot(&conn).unwrap();
+        assert!(restore_backup_preserving_image_jobs(&mut conn,&temp.0,&saved).is_err());
+        assert_eq!(get_snapshot(&conn).unwrap(),before);
+        assert_eq!(journal_row(&conn,"collision:error"),job);
+        assert!(list_backups(&temp.0).unwrap().iter().any(|p|Path::new(p).file_name().unwrap().to_string_lossy().starts_with("pre-restore-")));
+    }
+
     #[test]
     fn full_wal_backup_restore_preserves_core_auxiliary_and_pre_restore_snapshot(){
         let temp=Temp::new();
@@ -437,7 +636,16 @@ mod operational_backup_tests {
         let temp=Temp::new();
         let conn=fixture(&temp.0);
         let day=|y,m,d|NaiveDate::from_ymd_opt(y,m,d).unwrap();
+        // Simulated interruption before a snapshot can be published.
+        let dir=backup_dir(&temp.0);
+        fs::create_dir_all(&dir).unwrap();
+        let incomplete=dir.join("monthly-20261001-interrupted.sqlite.pending");
+        fs::write(&incomplete,b"partial snapshot").unwrap();
+        assert!(list_backups(&temp.0).unwrap().is_empty());
         let monthly=automatic_backup_if_needed(&conn,&temp.0,day(2026,10,1)).unwrap().unwrap();
+        assert_eq!(fs::read(&incomplete).unwrap(),b"partial snapshot");
+        assert_eq!(list_backups(&temp.0).unwrap(),vec![monthly.clone()]);
+        assert!(!Path::new(&monthly).with_extension("sqlite.pending").exists());
         assert!(Path::new(&monthly).file_name().unwrap().to_string_lossy().starts_with("monthly-20261001-"));
         assert!(automatic_backup_if_needed(&conn,&temp.0,day(2026,10,1)).unwrap().is_none());
         let expired=automatic_backup_if_needed(&conn,&temp.0,day(2026,10,2)).unwrap().unwrap();
@@ -554,5 +762,28 @@ mod operational_backup_tests {
         assert!(crate::commit_client_workbook_v2(&mut conn,&temp.0,&preview).is_err());
         assert_eq!(list_backups(&temp.0).unwrap().len(),1);
         assert_eq!(get_snapshot(&conn).unwrap(),after);
+    }
+}
+
+#[cfg(test)]
+mod backup_path_security_tests {
+    use super::*;
+    #[test]
+    fn rejects_redirected_or_invalid_backup_entries_without_touching_target(){
+        let base=std::env::temp_dir().join(format!("bando-backup-path-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&base).unwrap();
+        let dir=backup_dir(&base);
+        fs::write(&dir,b"unchanged").unwrap();
+        assert!(list_backups(&base).is_err());
+        assert_eq!(fs::read(&dir).unwrap(),b"unchanged");
+        fs::remove_file(&dir).unwrap();
+        #[cfg(unix)]{
+            let other=base.join("other");fs::create_dir(&other).unwrap();
+            std::os::unix::fs::symlink(&other,&dir).unwrap();
+            assert!(list_backups(&base).is_err());
+            assert!(prune_automatic(&dir,Local::now().date_naive()).is_err());
+            fs::remove_file(&dir).unwrap();
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 }

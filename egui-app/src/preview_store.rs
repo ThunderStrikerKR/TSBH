@@ -264,6 +264,142 @@ fn preview_data_root(local:Option<std::ffi::OsString>,home:Option<std::ffi::OsSt
     Err("egui 전용 DB 저장 폴더를 찾지 못했습니다.".into())
 }
 
+// Reject orphan SQLite sidecars instead of silently creating a new primary.
+fn prepare_preview_primary(path:&std::path::Path)->Result<bool,String>{
+    let existed=match fs::symlink_metadata(path){
+        Ok(_)=>true,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>false,
+        Err(_)=>return Err("egui 전용 DB 경로 확인 실패".into()),
+    };
+    if !existed{
+        for suffix in ["-wal","-shm","-journal"]{
+            let mut name=path.as_os_str().to_os_string();name.push(suffix);
+            match fs::symlink_metadata(PathBuf::from(name)){
+                Ok(_)=>return Err("접수·학습 DB가 누락되었습니다. 기존 보조 파일을 보존하고 복구하세요.".into()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return Err("기존 접수·학습 DB 보조 파일 확인 실패".into()),
+            }
+        }
+        let base=path.parent().ok_or("접수·학습 DB 저장 폴더 오류")?;
+        if !bando_data_access::backup_service::list_backups(base)?.is_empty(){
+            return Err("접수·학습 DB가 누락되었습니다. 기존 백업을 보존하고 복구하세요.".into())
+        }
+        fs::OpenOptions::new().write(true).create_new(true).open(path)
+            .map_err(|_|"egui 전용 DB 생성 실패")?;
+    }
+    if let Err(error)=crate::private_storage::protect_sqlite_files(path){
+        // Only the new, still empty primary belongs to this attempt.
+        if !existed{let _=fs::remove_file(path);}
+        return Err(error)
+    }
+    Ok(existed)
+}
+
+fn verify_preview_identity(path:&std::path::Path)->Result<(),String>{
+    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_|"기존 egui 전용 DB 조회 실패")?;
+    let signature:Option<String>=conn.query_row(
+        "SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0)
+    ).optional().map_err(|_|"기존 egui 전용 DB 식별자 확인 실패")?;
+    if signature.as_deref()!=Some(SIGNATURE){return Err("egui 전용 DB 식별자가 다릅니다.".into())}
+    Ok(())
+}
+
+#[cfg(windows)]
+fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File,String>{
+    let path=base.join("preview-access.lock");
+    match fs::symlink_metadata(&path){
+        Ok(_)=>crate::private_storage::protect_file(&path)?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err("접수·학습 DB 접근 상태 확인 실패".into()),
+    }
+    let file=fs::OpenOptions::new().read(true).write(true).create(true)
+        .truncate(false).open(&path).map_err(|_|"접수·학습 DB 접근 파일 열기 실패")?;
+    crate::private_storage::protect_file(&path)?;
+    let locked=if exclusive{file.try_lock()}else{file.try_lock_shared()};
+    locked.map_err(|_|"다른 반도허브 실행 또는 DB 복구 작업을 종료한 뒤 다시 시도하세요.")?;
+    Ok(file)
+}
+
+// Fixed immutable fields precede later enrichment fields.
+#[cfg(any(windows,test))]
+const OCR_RECORD_COLUMNS:&[&str]=&["id","order_id","original_text","corrected_text","changes_json","recorded_at","learning_used","model_suggestion","layout_trace_json","client_id","initial_analysis_json","corrected_analysis_json","analysis_comparison_json","analysis_status","analysis_error","analyzer_label","catalog_revision","analyzed_at"];
+#[cfg(any(windows,test))]
+const AUDIT_RECORD_COLUMNS:&[&str]=&["id","order_id","source_raw","initial_analysis_json","before_rows_json","after_rows_json","recorded_at","context_json"];
+
+#[cfg(any(windows,test))]
+fn recover_learning_records(current:&mut Connection,backup:&Connection,business:&Connection)->Result<Value,String>{
+    let tx=current.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_|"접수·학습 기록 복구를 시작하지 못했습니다.")?;
+    PreviewStore::validate_backup(&tx)?;
+    let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECORD_COLUMNS,8,|_|Ok(true))?;
+    let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECORD_COLUMNS,7,|_|Ok(true))?;
+    let source=PreviewStore::read_source(&tx)?;
+    let receipts=merge_missing_records(&tx,backup,"folder_image_receipts",
+        &["image_key","order_id","accepted_at"],2,|values|{
+        use rusqlite::types::Value as SqlValue;
+        let (SqlValue::Text(key),SqlValue::Text(owner))=(&values[0],&values[1])
+            else{return Err("이미지 접수 기록 형식 오류".into())};
+        // A returned receipt is deliberately absent. An older backup
+        // cannot resurrect it or overwrite a newer acceptance.
+        if PreviewStore::folder_image_returned(&tx,key,owner)?{return Ok(false)}
+        let saved=bando_data_access::notification_store::find_image_archive_job(business,&format!("image-return:{owner}"))?;
+        if saved.is_some_and(|job|job["phase"]=="return"&&job["archivePending"]==false
+            &&job["orderId"].as_str()==Some(owner.as_str())&&job["imageKey"].as_str()==Some(key.as_str())){
+            return Ok(false)
+        }
+        if source.drafts.iter().any(|draft|draft.folder_image_key.as_deref()==Some(key.as_str())&&draft.id!=*owner){
+            return Err("현재 발주서와 백업의 이미지 접수 기록이 충돌합니다.".into())
+        }
+        Ok(true)
+    })?;
+    tx.commit().map_err(|_|"접수·학습 기록 복구를 확정하지 못했습니다.")?;
+    Ok(json!({"ocr":ocr,"audit":audit,"receipts":receipts}))
+}
+
+#[cfg(any(windows,test))]
+fn merge_missing_records(
+    current:&Connection,backup:&Connection,table:&str,columns:&[&str],stable:usize,
+    check:impl Fn(&[rusqlite::types::Value])->Result<bool,String>
+)->Result<usize,String>{
+    use rusqlite::{params_from_iter,types::Value as SqlValue};
+    let names=columns.join(",");
+    let key=columns[0];
+    let placeholders=vec!["?";columns.len()].join(",");
+    let select=format!("SELECT {names} FROM {table}");
+    let lookup=format!("{select} WHERE {key}=?1");
+    let insert=format!("INSERT INTO {table} ({names}) VALUES ({placeholders})");
+    let failure=||format!("{table} 기록 복구 실패");
+    let mut scan=backup.prepare(&select).map_err(|_|failure())?;
+    let mut rows=scan.query([]).map_err(|_|failure())?;
+    let mut existing=current.prepare(&lookup).map_err(|_|failure())?;
+    let mut write=current.prepare(&insert).map_err(|_|failure())?;
+    let read_row=|row:&rusqlite::Row<'_>|{
+        (0..columns.len()).map(|i|row.get::<_,SqlValue>(i)).collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let mut added=0;
+    while let Some(row)=rows.next().map_err(|_|failure())?{
+        let values=read_row(row).map_err(|_|failure())?;
+        if !matches!(&values[0],SqlValue::Text(id) if !id.trim().is_empty()) ||
+            !matches!(&values[1],SqlValue::Text(id) if !id.trim().is_empty()){
+            return Err(failure());
+        }
+        if !check(&values)?{continue}
+        let previous=existing.query_row([&values[0]],read_row).optional().map_err(|_|failure())?;
+        if let Some(previous)=previous{
+            if previous[..stable]!=values[..stable]{
+                return Err(format!("{table} 동일 기록의 내용이 충돌합니다. 변경하지 않았습니다."));
+            }
+            // Later analysis, client bindings and optional audit enrichment
+            // in the current database must not be rolled back.
+            continue;
+        }
+        write.execute(params_from_iter(values.iter())).map_err(|_|failure())?;
+        added+=1;
+    }
+    Ok(added)
+}
+
 impl PreviewStore {
     fn directory() -> Result<PathBuf,String>{
         if crate::business_state::test_launch(){
@@ -273,13 +409,78 @@ impl PreviewStore {
         Ok(root.join("BANDO-HUB-egui-preview"))
     }
 
-    pub fn initialize() -> Result<Self, String> {
+    #[cfg(windows)]
+    pub(crate) fn process_access()->Result<fs::File,String>{
+        let base=crate::private_storage::private_directory(&Self::directory()?)?;
+        preview_process_access(&base,false)
+    }
+
+    // Explicit offline maintenance. Restore missing historical records,
+    // never the current draft list, operating DB or image files.
+    #[cfg(windows)]
+    pub(crate) fn recover_learning_records(filename:&std::ffi::OsStr)->Result<Value,String>{
+        if cfg!(debug_assertions)&&!crate::business_state::test_launch(){
+            return Err("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.".into())
+        }
         let directory=Self::directory()?;
-        fs::create_dir_all(&directory)
-            .map_err(|e| format!("egui 전용 DB 폴더를 만들지 못했습니다: {e}"))?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let _exclusive=preview_process_access(&base,true)?;
+        let selected=bando_data_access::backup_service::list_backups(&base)?
+            .into_iter().map(PathBuf::from).find(|p|p.file_name()==Some(filename))
+            .ok_or("현재 접수·학습 백업 폴더의 파일 이름을 지정하세요.")?;
+        crate::private_storage::protect_sqlite_files(&selected)?;
+        let backup=Connection::open_with_flags(&selected,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"접수·학습 백업 조회 실패")?;
+        backup.execute_batch("PRAGMA query_only=ON; BEGIN;").map_err(|_|"백업 읽기 시작 실패")?;
+        Self::validate_backup(&backup)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        verify_preview_identity(&path)?;
+        let mut current=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+        current.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        let business=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        business.execute_batch("PRAGMA query_only=ON; BEGIN;")
+            .map_err(|_|"운영 이미지 반환 이력 조회 실패")?;
+        recover_learning_records(&mut current,&backup,&business)
+    }
+
+    pub fn initialize() -> Result<Self, String> {
+        Self::initialize_at(Self::directory()?)
+    }
+
+    // Isolated fixture for the opt-in image performance audit only.
+    #[cfg(all(test,windows))]
+    pub(crate) fn image_benchmark_store(directory:PathBuf,count:usize)->Result<Self,String>{
+        let store=Self::initialize_at(directory)?;
+        let mut conn=store.open_connection()?;
+        let tx=conn.transaction().map_err(|e|e.to_string())?;
+        {
+            let mut stmt=tx.prepare("INSERT INTO folder_image_receipts(image_key,order_id) VALUES(?1,?2)")
+                .map_err(|e|e.to_string())?;
+            for i in 0..count{
+                stmt.execute(rusqlite::params![format!("{i:064x}"),format!("synthetic-{i}")])
+                    .map_err(|e|e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(store)
+    }
+
+    fn initialize_at(directory:PathBuf)->Result<Self,String>{
+        Self::initialize_open(directory).map(|(store,_)|store)
+    }
+
+    // Keep the freshly initialized handle only for this operation.
+    fn initialize_open(directory:PathBuf)->Result<(Self,Connection),String>{
+        #[cfg(unix)]
+        if let Some(parent)=directory.parent(){fs::create_dir_all(parent).map_err(|_|"egui 전용 상위 폴더 생성 실패")?;}
+        let directory=crate::private_storage::private_directory(&directory)?;
         let path = directory.join("egui-preview.sqlite3");
         let store = Self { path };
-        let existed = store.path.exists();
+        let existed = prepare_preview_primary(&store.path)?;
+        if existed{verify_preview_identity(&store.path)?;}
         let conn = store.open_connection()?;
         if existed {
             let signature: Option<String> = conn.query_row(
@@ -473,6 +674,7 @@ impl PreviewStore {
         let columns = stmt.query_map([], |row| row.get::<_, String>(1))
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        drop(stmt);
         if !columns.iter().any(|name| name == "order_type") {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN order_type TEXT
@@ -490,11 +692,14 @@ impl PreviewStore {
                 "ALTER TABLE working_source ADD COLUMN drafts_json TEXT NOT NULL DEFAULT '[]'"
             ).map_err(|e| format!("egui 접수 목록 마이그레이션 실패: {e}"))?;
         }
-        Ok(store)
+        // Preserve the fresh permission check formerly performed by reopening.
+        crate::private_storage::protect_sqlite_files(&store.path)?;
+        Ok((store,conn))
     }
 
     fn open_connection(&self) -> Result<Connection, String> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        crate::private_storage::protect_sqlite_files(&self.path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let conn = Connection::open_with_flags(&self.path, flags)
             .map_err(|e| format!("egui 전용 SQLite 접근 오류: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
@@ -519,8 +724,18 @@ impl PreviewStore {
         Ok(catalog)
     }
 
+    pub(crate) fn load_initialized_source()->Result<WorkingSource,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::read_source(&conn)
+    }
+
+    #[cfg(test)]
     pub fn load_source(&self) -> Result<WorkingSource, String> {
         let conn = self.open_connection()?;
+        Self::read_source(&conn)
+    }
+
+    pub(crate) fn read_source(conn:&Connection)->Result<WorkingSource,String>{
         let (raw, order_type, rev, active, encoded): (String, String, i64, String, String) =
             conn.query_row(
                 "SELECT raw,order_type,revision,active_id,drafts_json
@@ -601,6 +816,102 @@ impl PreviewStore {
     }
 
     /// This receipt is independent of the inbox file and survives draft removal.
+    pub(crate) fn existing_image_connection()->Result<Connection,String>{
+        Self::open_existing_image_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    pub(crate) fn existing_image_read_connection()->Result<Connection,String>{
+        Self::open_existing_image_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    fn open_existing_image_connection(flags:OpenFlags)->Result<Connection,String>{
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{verify_preview_identity(&path)?;}
+        let conn=Connection::open_with_flags(&path,flags)
+            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
+            conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+            let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+                .map_err(|_|"기존 egui 전용 DB 식별자 확인 실패")?;
+            if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into())}
+        }
+        Ok(conn)
+    }
+
+    pub(crate) fn owns_folder_image(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2)",
+            params![key,id],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn pending_image_stages(conn:&Connection)->Result<Vec<Value>,String>{
+        let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key LIKE 'image-stage:%'").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_returns(conn:&Connection)->Result<Vec<(String,String)>,String>{
+        let mut stmt=conn.prepare("SELECT substr(key,14),value FROM preview_meta WHERE key LIKE 'image-return:%'").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e|e.to_string())?;
+        rows.map(|row|row.map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_stages_for(conn:&Connection,ids:&[&str])->Result<Vec<Value>,String>{
+        if ids.is_empty(){return Ok(Vec::new())}
+        let ids=serde_json::to_string(ids).map_err(|e|e.to_string())?;
+        let mut stmt=conn.prepare("SELECT value FROM preview_meta WHERE key IN
+            (SELECT 'image-stage:'||value FROM json_each(?1))").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([ids],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+        rows.map(|row|serde_json::from_str(&row.map_err(|e|e.to_string())?).map_err(|e|e.to_string())).collect()
+    }
+
+    pub(crate) fn pending_image_stage(conn:&Connection,id:&str)->Result<Option<Value>,String>{
+        let raw:Option<String>=conn.query_row("SELECT value FROM preview_meta WHERE key=?1",
+            [format!("image-stage:{id}")],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        raw.map(|s|serde_json::from_str(&s).map_err(|e|e.to_string())).transpose()
+    }
+
+    pub(crate) fn pending_image_return(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+            params![format!("image-return:{id}"),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn folder_image_returned(conn:&Connection,key:&str,id:&str)->Result<bool,String>{
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM preview_meta WHERE key=?1 AND value=?2)",
+            params![format!("image-returned:{id}"),key],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn release_returned_image(conn:&mut Connection,key:&str,id:&str)->Result<(),String>{
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e|e.to_string())?;
+        if Self::read_source(&tx)?.drafts.iter().any(|row|row.id==id){
+            return Err("발주서가 아직 접수 목록에 있습니다.".into())
+        }
+        if Self::folder_image_returned(&tx,key,id)?{return Ok(())}
+        if !Self::pending_image_return(&tx,key,id)? || !Self::owns_folder_image(&tx,key,id)?{
+            return Err("이미지 반환 소유권을 확인하지 못했습니다.".into())
+        }
+        let changed=tx.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+            params![format!("image-returned:{id}"),key]).map_err(|e|e.to_string())?;
+        if changed!=1{return Err("기존 이미지 반환 기록 충돌".into())}
+        tx.execute("DELETE FROM folder_image_receipts WHERE image_key=?1 AND order_id=?2",
+            params![key,id]).map_err(|e|e.to_string())?;
+        tx.execute("DELETE FROM preview_meta WHERE key=?1 AND value=?2",
+            params![format!("image-return:{id}"),key]).map_err(|e|e.to_string())?;
+        Self::complete_image_stage(&tx,id,key)?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+
+    pub(crate) fn complete_image_stage(conn:&Connection,id:&str,key:&str)->Result<(),String>{
+        conn.execute("DELETE FROM preview_meta WHERE key=?1 AND json_extract(value,'$.imageKey')=?2",
+            params![format!("image-stage:{id}"),key]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+
     #[cfg(any(windows,test))]
     pub(crate) fn folder_image_accepted(&self,key:&str)->Result<bool,String>{
         let conn=self.open_connection()?;
@@ -610,8 +921,30 @@ impl PreviewStore {
 
     /// Atomically persist the complete unconfirmed reception workspace.
     /// This never changes the Tauri ledger or marks a receipt confirmed.
+    pub(crate) fn save_initialized_source(source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        let (_,conn)=Self::initialize_open(Self::directory()?)?;
+        Self::save_source_using(source,deleted,images,||Ok(conn))
+    }
+
+    #[cfg(test)]
     pub fn save_source(&self, source: &WorkingSource) -> Result<u64, String> {
+        self.save_source_with_images(source,None,&[])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        Self::save_source_using(source,deleted,images,||self.open_connection())
+    }
+
+    fn save_source_using(source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)],
+        open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
         validate_source(source)?;
+        if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
+            return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
+        }
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
         let next = expected.checked_add(1).ok_or("egui 접수 revision 한도 초과")?;
@@ -637,7 +970,7 @@ impl PreviewStore {
             "folderImageKey": item.folder_image_key,
         })).collect());
         let encoded = payload.to_string();
-        let mut conn = self.open_connection()?;
+        let mut conn = open()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let affected = tx.execute(
             "UPDATE working_source SET raw=?1,order_type=?2,revision=?3,
@@ -650,6 +983,29 @@ impl PreviewStore {
         ).map_err(|e| format!("egui 접수 목록 저장 실패: {e}"))?;
         if affected != 1 {
             return Err("다른 egui 창에서 원문이 변경됐습니다. 저장을 덮어쓰지 않았습니다.".into());
+        }
+        // Commit local image intentions with the exact source CAS. No file
+        // movement, operating DB access or archive lock in this transaction.
+        if let Some(id)=deleted{
+            tx.execute("INSERT OR IGNORE INTO preview_meta(key,value)
+                SELECT ?1,image_key FROM folder_image_receipts WHERE order_id=?2",
+                params![format!("image-return:{id}"),id]).map_err(|e|e.to_string())?;
+        }
+        for (id,image) in images{
+            if !source.drafts.iter().any(|row|row.id==*id&&row.folder_image_key.as_deref()==Some(image.key.as_str())){
+                return Err("발주 이미지와 저장 대상이 일치하지 않습니다.".into())
+            }
+            let key=format!("image-stage:{id}");
+            let intent=json!({"orderId":id,"imageKey":image.key,"inbox":image.inbox(),
+                "sourcePath":image.source_path(),"day":chrono::Local::now().format("%Y-%m-%d").to_string()});
+            tx.execute("INSERT OR IGNORE INTO preview_meta(key,value) VALUES(?1,?2)",
+                params![key,intent.to_string()]).map_err(|e|e.to_string())?;
+            let saved:String=tx.query_row("SELECT value FROM preview_meta WHERE key=?1",[&key],|r|r.get(0))
+                .map_err(|e|e.to_string())?;
+            let saved:Value=serde_json::from_str(&saved).map_err(|_|"기존 이미지 작업 기록 형식 오류")?;
+            if ["orderId","imageKey","inbox","sourcePath"].iter().any(|field|saved[*field]!=intent[*field]){
+                return Err("기존 이미지 작업 기록과 충돌합니다.".into())
+            }
         }
         // Only audit snapshots submitted with a successful source CAS may
         // become durable. INSERT OR IGNORE makes retry/coalescing idempotent.
@@ -833,7 +1189,11 @@ impl PreviewStore {
 
     // Read the existing isolated audit DB without initializing or migrating it.
     pub(crate) fn read_reception_audit_page(query:&Value)->Result<Value,String>{
-        let path=Self::directory()?.join("egui-preview.sqlite3");
+        let directory=Self::directory()?;
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let directory=crate::private_storage::private_directory(&directory)?;
+        let path=directory.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|format!("정정 이력 읽기 실패: {e}"))?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -842,6 +1202,79 @@ impl PreviewStore {
             .map_err(|e|e.to_string())?;
         if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into());}
         query_reception_audit_page(&conn,query)
+    }
+
+    fn validate_backup(conn:&Connection)->Result<(),String>{
+        let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 무결성 확인 실패".to_owned())?;
+        if integrity!="ok"{return Err("접수·학습 백업 무결성 오류".into())}
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 식별자 확인 실패".to_owned())?;
+        if signature!=SIGNATURE{return Err("접수·학습 백업 식별자가 다릅니다.".into())}
+        Self::read_source(conn)?;
+        let payload:String=conn.query_row("SELECT payload FROM catalog_snapshot WHERE id=1",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 백업 상품 자료 확인 실패".to_owned())?;
+        let catalog:Value=serde_json::from_str(&payload).map_err(|_|"접수·학습 백업 상품 자료 오류".to_owned())?;
+        if !["products","aliases","brands"].iter().all(|key|catalog[*key].is_array()){
+            return Err("접수·학습 백업 상품 자료 형식 오류".into())
+        }
+        // Use the same fixed columns as record restoration, including the
+        // enrichment fields queried by the live OCR/audit readers.
+        for (table,columns) in [("ocr_feedback","id,order_id,original_text,corrected_text,changes_json,layout_trace_json,client_id,recorded_at,learning_used,model_suggestion,initial_analysis_json,corrected_analysis_json,analysis_comparison_json,analysis_status,analysis_error,analyzer_label,catalog_revision,analyzed_at"),
+            ("reception_edit_audit","id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at,context_json"),
+            ("folder_image_receipts","image_key,order_id,accepted_at")]{
+            conn.prepare(&format!("SELECT {} FROM {table} LIMIT 0",columns))
+                .map_err(|_|"접수·학습 백업 필수 기록 구조 오류".to_owned())?;
+        }
+        conn.prepare("SELECT updated_at FROM working_source LIMIT 0")
+            .map_err(|_|"접수·학습 백업 저장 구조 오류".to_owned())?;
+        // Check the actual row formats read by existing learning and audit
+        // paths. integrity_check alone is not an application schema check.
+        for sql in [
+            "SELECT EXISTS(SELECT 1 FROM ocr_feedback WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(original_text)<>'text' OR typeof(corrected_text)<>'text'
+             OR typeof(recorded_at)<>'text' OR typeof(learning_used)<>'integer'
+             OR learning_used NOT IN (0,1) OR NOT json_valid(changes_json)
+             OR (client_id IS NOT NULL AND typeof(client_id)<>'text')
+             OR (layout_trace_json IS NOT NULL AND NOT json_valid(layout_trace_json))
+             OR (initial_analysis_json IS NOT NULL AND NOT json_valid(initial_analysis_json))
+             OR (corrected_analysis_json IS NOT NULL AND NOT json_valid(corrected_analysis_json))
+             OR (analysis_comparison_json IS NOT NULL AND NOT json_valid(analysis_comparison_json)))",
+            "SELECT EXISTS(SELECT 1 FROM reception_edit_audit WHERE
+             typeof(id)<>'text' OR id='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(source_raw)<>'text' OR typeof(recorded_at)<>'text'
+             OR NOT json_valid(initial_analysis_json) OR NOT json_valid(before_rows_json)
+             OR NOT json_valid(after_rows_json) OR (context_json IS NOT NULL AND NOT json_valid(context_json)))",
+            "SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE
+             typeof(image_key)<>'text' OR image_key='' OR typeof(order_id)<>'text' OR order_id=''
+             OR typeof(accepted_at)<>'text')",
+        ]{
+            let invalid:bool=conn.query_row(sql,[],|row|row.get(0))
+                .map_err(|_|"접수·학습 백업 기록 확인 실패".to_owned())?;
+            if invalid{return Err("접수·학습 백업 기록 형식 오류".into())}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn automatic_backup(today:chrono::NaiveDate)->Result<(),String>{
+        Self::automatic_backup_at(Self::directory()?,today).map(|_|())
+    }
+
+    fn automatic_backup_at(directory:PathBuf,today:chrono::NaiveDate)->Result<Option<String>,String>{
+        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        let base=crate::private_storage::private_directory(&directory)?;
+        let path=base.join("egui-preview.sqlite3");
+        crate::private_storage::protect_sqlite_files(&path)?;
+        let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_|"기존 접수·학습 DB 조회 실패")?;
+        conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
+        let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
+            .map_err(|_|"접수·학습 DB 식별자 확인 실패")?;
+        if signature!=SIGNATURE{return Err("접수·학습 DB 식별자가 다릅니다.".into())}
+        crate::private_storage::private_directory(&base.join("backups"))?;
+        bando_data_access::backup_service::automatic_backup_if_needed_with(
+            &conn,&base,today,Self::validate_backup,crate::private_storage::protect_file)
     }
 
     pub fn path(&self) -> &std::path::Path { &self.path }
@@ -895,12 +1328,18 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Strin
 
 // Legacy events have unknown context. Never synthesize historical evidence.
 fn ensure_reception_audit_context(conn:&Connection)->Result<(),String>{
-    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
-    let result=(||->Result<(),String>{
+    let has_context=||->Result<bool,String>{
         let exists:i64=conn.query_row(
             "SELECT count(*) FROM pragma_table_info('reception_edit_audit') WHERE name='context_json'",
             [],|row|row.get(0)).map_err(|e|e.to_string())?;
-        if exists==0{
+        Ok(exists!=0)
+    };
+    // The ordinary initialized path is read-only. A missing column still
+    // obtains the original writer reservation and rechecks under that lock.
+    if has_context()?{return Ok(())}
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
+    let result=(||->Result<(),String>{
+        if !has_context()?{
             conn.execute_batch("ALTER TABLE reception_edit_audit ADD COLUMN context_json TEXT
                 CHECK(context_json IS NULL OR json_valid(context_json));")
                 .map_err(|e|e.to_string())?;
@@ -1478,5 +1917,231 @@ mod preview_data_root_tests{
         assert_eq!(preview_data_root(Some(absolute.clone().into_os_string()),None).unwrap(),absolute);
         assert_eq!(preview_data_root(None,Some(absolute.clone().into_os_string())).unwrap(),absolute.join(".config"));
         assert!(preview_data_root(Some(PathBuf::from("relative").into_os_string()),None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preview_security_tests{
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("bando-preview-security-{}",uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();Self(root)
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    #[test]
+    fn missing_primary_with_sidecar_is_not_recreated(){
+        let f=Fixture::new();
+        let path=f.0.join("egui-preview.sqlite3");
+        let side=f.0.join("egui-preview.sqlite3-wal");
+        fs::write(&side,b"synthetic recovery bytes").unwrap();
+        assert!(prepare_preview_primary(&path).is_err());
+        assert!(!path.exists());
+        assert_eq!(fs::read(&side).unwrap(),b"synthetic recovery bytes");
+        assert!(PreviewStore{path}.open_connection().is_err());
+    }
+    #[test]
+    fn image_intent_and_receipt_follow_source_cas_and_explicit_deletion(){
+        let f=Fixture::new();
+        let store=PreviewStore::initialize_at(f.0.join("preview")).unwrap();
+        let key="a".repeat(64);
+        let image=crate::folder_image_inbox::Candidate::synthetic(f.0.clone(),key.clone());
+        let mut source=store.load_source().unwrap();
+        source.raw="synthetic".into();source.active_id=Some("order".into());
+        source.drafts.push(WorkingReception{
+            id:"order".into(),raw:"synthetic".into(),order_type:"AGENCY".into(),
+            source_input_method:None,last_input_method:None,analysis_raw:None,analysis_evidence:None,
+            analysis_view:None,client_match:None,chat_handle:None,chat_title:None,client_id:None,
+            client_selection:None,pricing_preview:None,working_version:None,working_synced:false,
+            manual_model:None,folder_image_key:Some(key.clone()),edit_history:vec![]
+        });
+        let images=vec![("order".into(),image)];
+        assert_eq!(store.save_source_with_images(&source,None,&images).unwrap(),1);
+        assert!(store.save_source_with_images(&source,None,&images).is_err());
+        source.revision=1;
+        let wrong=crate::folder_image_inbox::Candidate::synthetic(f.0.clone(),"b".repeat(64));
+        assert!(store.save_source_with_images(&source,None,&[("order".into(),wrong)]).is_err());
+        assert_eq!(store.load_source().unwrap().revision,1);
+        let conn=store.open_connection().unwrap();
+        let raw:String=conn.query_row("SELECT value FROM preview_meta WHERE key='image-stage:order'",[],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["imageKey"],key);
+        assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(conn);
+        source.drafts.clear();source.active_id=None;source.raw.clear();
+        assert_eq!(store.save_source_with_images(&source,Some("order"),&[]).unwrap(),2);
+        let conn=store.open_connection().unwrap();
+        assert_eq!(conn.query_row("SELECT value FROM preview_meta WHERE key='image-return:order'",[],|r|r.get::<_,String>(0)).unwrap(),key);
+        assert_eq!(PreviewStore::pending_image_returns(&conn).unwrap(),vec![("order".to_owned(),key.clone())]);
+        assert_eq!(PreviewStore::pending_image_stages(&conn).unwrap().len(),1);
+        assert_eq!(conn.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        drop(conn);
+        let mut conn=store.open_connection().unwrap();
+        assert!(PreviewStore::release_returned_image(&mut conn,&key,"other").is_err());
+        PreviewStore::release_returned_image(&mut conn,&key,"order").unwrap();
+        assert!(PreviewStore::folder_image_returned(&conn,&key,"order").unwrap());
+        assert!(!PreviewStore::pending_image_return(&conn,&key,"order").unwrap());
+        assert!(!PreviewStore::owns_folder_image(&conn,&key,"order").unwrap());
+        conn.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES(?1,'later')",[&key]).unwrap();
+        PreviewStore::release_returned_image(&mut conn,&key,"order").unwrap();
+        assert!(PreviewStore::owns_folder_image(&conn,&key,"later").unwrap());
+    }
+    #[test]
+    fn learning_recovery_is_atomic_idempotent_and_preserves_current_source(){
+        let f=Fixture::new();
+        let live=PreviewStore::initialize_at(f.0.join("current")).unwrap();
+        let saved=PreviewStore::initialize_at(f.0.join("saved")).unwrap();
+        let mut current=live.open_connection().unwrap();
+        let backup=saved.open_connection().unwrap();
+        current.execute_batch("UPDATE working_source SET raw='current',revision=41;
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,client_id)
+            VALUES('shared','o','raw','corrected','[]','date','current-client');
+            INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at)
+            VALUES('shared-audit','o','current','{}','[]','[]','date');").unwrap();
+        backup.execute_batch("UPDATE working_source SET raw='old',revision=2;
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json,recorded_at,client_id)
+            VALUES('shared','o','raw','corrected','[]','date','old-client'),('missing','o','raw','corrected','[]','date','old-client');
+            INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at)
+            VALUES('shared-audit','o','conflict','{}','[]','[]','date'),('missing-audit','o','raw','{}','[]','[]','date');
+            INSERT INTO folder_image_receipts(image_key,order_id) VALUES('returned-image','o');").unwrap();
+        let business=Connection::open_in_memory().unwrap();
+        let returned=json!({"id":"image-return:o","at":"date","source":"발주 이미지","phase":"return",
+            "orderId":"o","imageKey":"returned-image","archivePending":false,"dismissed":true});
+        bando_data_access::notification_store::begin_image_archive(&business,&returned).unwrap();
+        assert!(recover_learning_records(&mut current,&backup,&business).is_err());
+        assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        backup.execute("UPDATE reception_edit_audit SET source_raw='current' WHERE id='shared-audit'",[]).unwrap();
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":1,"audit":1,"receipts":0}));
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        let source=PreviewStore::read_source(&current).unwrap();
+        assert_eq!((source.raw.as_str(),source.revision),("current",41));
+        assert_eq!(current.query_row("SELECT client_id FROM ocr_feedback WHERE id='shared'",[],|r|r.get::<_,String>(0)).unwrap(),"current-client");
+        assert_eq!(current.query_row("SELECT count(*) FROM folder_image_receipts",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]
+    fn receipt_recovery_preserves_new_ownership_and_skips_exact_completed_returns(){
+        let f=Fixture::new();
+        let live=PreviewStore::initialize_at(f.0.join("current")).unwrap();
+        let saved=PreviewStore::initialize_at(f.0.join("saved")).unwrap();
+        let mut current=live.open_connection().unwrap();
+        let backup=saved.open_connection().unwrap();
+        let business=Connection::open_in_memory().unwrap();
+        current.execute_batch("INSERT INTO preview_meta VALUES('image-returned:local','local-key');
+            INSERT INTO folder_image_receipts(image_key,order_id) VALUES('local-key','later'),('business-key','later');").unwrap();
+        backup.execute_batch("INSERT INTO folder_image_receipts(image_key,order_id) VALUES
+            ('local-key','local'),('business-key','old'),('safe-key','safe'),('pending-key','pending');
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('new','safe','raw','corrected','[]');").unwrap();
+        for (id,key,pending) in [("old","business-key",false),("pending","pending-key",true)]{
+            let job=json!({"id":format!("image-return:{id}"),"at":"date","source":"발주 이미지","phase":"return",
+                "orderId":id,"imageKey":key,"archivePending":pending});
+            bando_data_access::notification_store::begin_image_archive(&business,&job).unwrap();
+        }
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":1,"audit":0,"receipts":2}));
+        assert!(PreviewStore::owns_folder_image(&current,"local-key","later").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"business-key","later").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"safe-key","safe").unwrap());
+        assert!(PreviewStore::owns_folder_image(&current,"pending-key","pending").unwrap());
+        assert_eq!(recover_learning_records(&mut current,&backup,&business).unwrap(),json!({"ocr":0,"audit":0,"receipts":0}));
+        backup.execute_batch("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('conflict','old');
+            INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('rollback','old','raw','corrected','[]');").unwrap();
+        current.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('conflict','new')",[]).unwrap();
+        assert!(recover_learning_records(&mut current,&backup,&business).is_err());
+        assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback WHERE id='rollback'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert!(PreviewStore::owns_folder_image(&current,"conflict","new").unwrap());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn preview_recovery_lock_excludes_active_processes(){
+        let f=Fixture::new();
+        let base=crate::private_storage::private_directory(&f.0.join("preview")).unwrap();
+        let a=preview_process_access(&base,false).unwrap();
+        let b=preview_process_access(&base,false).unwrap();
+        assert!(preview_process_access(&base,true).is_err());
+        drop(a);drop(b);
+        let exclusive=preview_process_access(&base,true).unwrap();
+        assert!(preview_process_access(&base,false).is_err());
+        drop(exclusive);
+        assert!(preview_process_access(&base,false).is_ok());
+    }
+    #[test]
+    fn initialized_source_handle_preserves_cas(){
+        let f=Fixture::new();
+        let directory=f.0.join("preview");
+        let (_,conn)=PreviewStore::initialize_open(directory.clone()).unwrap();
+        let source=PreviewStore::read_source(&conn).unwrap();
+        assert_eq!(PreviewStore::save_source_using(&source,None,&[],||Ok(conn)).unwrap(),source.revision+1);
+        let (_,conn)=PreviewStore::initialize_open(directory.clone()).unwrap();
+        assert!(PreviewStore::save_source_using(&source,None,&[],||Ok(conn)).is_err());
+        let (_,conn)=PreviewStore::initialize_open(directory).unwrap();
+        assert_eq!(PreviewStore::read_source(&conn).unwrap().revision,source.revision+1);
+    }
+
+    #[test]
+    fn initialized_audit_context_does_not_take_another_writer_reservation(){
+        let root=std::env::temp_dir().join(format!("bando-preview-audit-lock-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("fixture.sqlite");
+        let writer=rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE reception_edit_audit(id TEXT PRIMARY KEY);").unwrap();
+        super::ensure_reception_audit_context(&writer).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let reader=rusqlite::Connection::open(&path).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+        super::ensure_reception_audit_context(&reader).unwrap();
+        assert!(reader.execute_batch("BEGIN IMMEDIATE;").is_err());
+        writer.execute_batch("ROLLBACK;").unwrap();
+        drop(reader);drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn automatic_backup_preserves_preview_records_and_never_recreates_missing_primary(){
+        let f=Fixture::new();
+        let root=f.0.join("preview");
+        let store=PreviewStore::initialize_at(root.clone()).unwrap();
+        let conn=store.open_connection().unwrap();
+        conn.execute("UPDATE working_source SET raw='합성 발주 원문' WHERE id=1",[]).unwrap();
+        conn.execute("INSERT INTO ocr_feedback(id,order_id,original_text,corrected_text,changes_json) VALUES('a','order','원문','수정문','[]')",[]).unwrap();
+        conn.execute("INSERT INTO reception_edit_audit(id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at) VALUES('b','order','원문','{}','[]','[]','2026-11-30')",[]).unwrap();
+        conn.execute("INSERT INTO folder_image_receipts(image_key,order_id) VALUES('image','order')",[]).unwrap();
+        let day=chrono::NaiveDate::from_ymd_opt(2026,11,30).unwrap();
+        let saved=PreviewStore::automatic_backup_at(root.clone(),day).unwrap().unwrap();
+        assert!(PreviewStore::automatic_backup_at(root.clone(),day).unwrap().is_none());
+        let backup=Connection::open_with_flags(&saved,OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        PreviewStore::validate_backup(&backup).unwrap();
+        assert_eq!(PreviewStore::read_source(&backup).unwrap().raw,"합성 발주 원문");
+        for table in ["ocr_feedback","reception_edit_audit","folder_image_receipts"]{
+            assert_eq!(backup.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        }
+        drop(backup);drop(conn);
+        fs::remove_file(store.path()).unwrap();
+        assert!(PreviewStore::initialize_at(root.clone()).is_err());
+        assert!(PreviewStore::automatic_backup_at(root.clone(),day).is_err());
+        assert!(!store.path().exists());
+        assert_eq!(bando_data_access::backup_service::list_backups(&root).unwrap().len(),1);
+    }
+    #[test]
+    fn existing_identity_is_checked_before_wal_and_bytes_are_preserved(){
+        let f=Fixture::new();
+        let base=crate::private_storage::private_directory(&f.0.join("preview")).unwrap();
+        let path=base.join("egui-preview.sqlite3");
+        assert!(!prepare_preview_primary(&path).unwrap());
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated(value TEXT); INSERT INTO unrelated VALUES('synthetic');").unwrap();
+        drop(conn);
+        let bytes=fs::read(&path).unwrap();
+        assert!(prepare_preview_primary(&path).unwrap());
+        assert!(verify_preview_identity(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+        assert!(!base.join("egui-preview.sqlite3-wal").exists());
+        let conn=Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+        conn.execute("INSERT INTO preview_meta VALUES('signature',?1)",[SIGNATURE]).unwrap();
+        drop(conn);
+        verify_preview_identity(&path).unwrap();
+        let conn=PreviewStore{path}.open_connection().unwrap();
+        let value:String=conn.query_row("SELECT value FROM unrelated",[],|r|r.get(0)).unwrap();
+        assert_eq!(value,"synthetic");
     }
 }

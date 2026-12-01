@@ -1,28 +1,50 @@
 # BANDO HUB v0.8.0 Windows 배포
 
+> [필수 보안 게이트](security-v0.8.0-release-gate.md)를 적용한다. 승인된 OCR 런타임과 승인 목록·SHA256은 구성 파일이 변경되지 않는 동안 재사용한다. 매 배포마다 새 OCR 런타임이나 새 승인 목록을 생성하지 않는다. 자동 OCR 다운로드 및 미승인 캐시 사용은 금지한다.
+
 ## 빌드 컴퓨터
-Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하다. 저장소 최신 main을 받은 뒤 루트의 PACKAGE_WINDOWS_EGUI.cmd를 실행한다. 최초 OCR 패키지 준비나 Cargo 의존성 다운로드에는 인터넷이 필요할 수 있다. 기존 OCR 번들을 재사용할 수 있으며 압축 해제본의 OCR 실추론 검증이 실패하면 새 ZIP을 공개하지 않는다.
+Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하다. 저장소 최신 main을 받은 뒤 루트의 PACKAGE_WINDOWS_EGUI.cmd를 실행한다. Cargo 의존성 및 보안 검사에는 인터넷이 필요하다. 패키징은 깨끗한 체크아웃의 정확한 커밋에 대한 GitHub Actions 비밀정보 검사 및 의존성/회귀검사 성공 기록을 조회하여 재사용한다. 미실행·실패·조회 불가이면 차단한다. 기존 main의 전체/업데이트 선택 및 상품 이미지 이전 옵션을 유지한다. 전체 ZIP에 포함되는 OCR은 승인 목록, 설치 의존성 감사, 압축 해제 후 실추론을 검증한다. 업데이트 ZIP은 호환되는 이전 승인 전체 ZIP의 OCR 목록·해시와 현재 커밋 CI를 검증하고 OCR 복사, 재압축, 설치 및 실추론을 수행하지 않는다. OCR 최초 준비 또는 변경 시에만 승인된 오프라인 입력으로 후보를 별도로 준비한다.
+
+## 기존 OCR 패키지 재사용 (최초 설정 1회)
+
+기존에 사용하던 `ocr/`의 출처 및 실제 구성 파일을 확인한다. 검증 가능한 원본 배포 자료와 해시를 대조해 독립적으로 승인한 파일 목록(schemaVersion 1, files의 각 항목은 path와 sha256)과 해당 목록 자체의 SHA256을 확보한다. 현재 폴더에서 해시를 계산했다는 사실만으로 출처 검증이나 승인이 완료되는 것은 아니다. 출처를 확인할 수 없는 구성요소만 신뢰 가능한 원본으로 교체한다. 승인 목록은 OCR 폴더 밖에 둔다.
+
+- 기존 승인 런타임을 `release/ocr`에 그대로 두면 기본 경로로 사용된다. 다른 경로에 이미 있다면 이동하거나 복제할 필요 없이 `BANDO_OCR_RUNTIME_DIR`로 지정한다.
+- 승인 파일의 절대 경로와 별도로 검증한 SHA256은 Windows 사용자 환경변수에 한 번 등록한다. 아래 값은 예시 자리표시자이며 그대로 실행하지 않는다.
+
+```powershell
+[Environment]::SetEnvironmentVariable('BANDO_OCR_APPROVAL_MANIFEST', '<승인 목록 절대 경로>', 'User')
+[Environment]::SetEnvironmentVariable('BANDO_OCR_APPROVAL_SHA256', '<독립 검증한 64자리 SHA256>', 'User')
+# release/ocr 이외의 기존 경로를 사용하는 경우에만:
+[Environment]::SetEnvironmentVariable('BANDO_OCR_RUNTIME_DIR', '<기존 승인 OCR 폴더 절대 경로>', 'User')
+```
+
+새로 시작한 Windows 세션/프로세스에 해당 환경변수가 전달된 상태에서 기존 `PACKAGE_WINDOWS_EGUI.cmd`를 실행한다. 같은 패키지와 승인 자료라면 다시 설정하거나 설치하지 않는다. 기존 환경변수가 다른 폴더를 가리키면 먼저 올바른 승인 경로인지 확인한다. 전체 패키지는 승인 목록·파일 해시, 설치된 의존성 감사, 압축 해제 후 OCR 실추론을 검증한다. 업데이트는 이미 전체 배포 검증을 통과한 동일 OCR을 재사용하는 경우에만 허용한다. 승인 목록은 변경하지 않고 이전 전체 ZIP의 OCR 항목을 스트리밍 SHA256 검사한다. 최신 커밋의 의존성 CI는 계속 필수이며, 신뢰된 CPython 3.11 표준 라이브러리로 ZIP 내부 wheel METADATA의 패키지명·버전과 CI 고정 목록을 대조한다. 업데이트 시 OCR 실행이나 별도 pip-audit 환경 설치는 하지 않는다. 전체 패키지는 설치된 wheel 목록의 동일성도 확인한다. 오프라인 후보 준비 시 외부 requirements.lock은 저장소의 고정 목록과 정확히 같은 파일이어야 한다. 기존 승인 런타임이나 전체 ZIP이 변경된 경우 재검토한다. 승인되지 않은 런타임은 실행하지 않는다. 호환 식별자는 OCR 런타임/모델 인터페이스 계약, 인식 코드, 고정 의존성 목록을 기준으로 하며 패키징·검사 스크립트 변경 자체는 포함하지 않는다. 실제 모델 파일은 독립 승인 목록의 해시로 확인한다. 이번 식별자 규칙 변경으로 이전 기준 ZIP과 호환되지 않을 수 있다. 필요한 경우에만 새로운 전체 기준 ZIP을 준비한다.
+
+## 별도 수동 CI
+
+로컬 배포 과정에 OCR 패키지를 GitHub에 업로드할 필요는 없다. 기존 수동 GitHub Actions portable acceptance는 별도 승인 자료가 준비된 경우에만 실행한다. 로컬 패키징의 실추론 검사와 별개로, 네이티브 egui 어댑터의 한글 경로 및 외부 네트워크 차단 검증을 수행한다. 같은 저장소의 기존 `approved-ocr-runtime` 아티팩트에는 `ocr/`와 `approval.json`을 포함하며, 승인 목록 SHA256은 별도로 확보하여 실행 입력에 제공한다. 공개 저장소에 올려도 되는 구성 요소만 허용한다. 아티팩트가 없으면 실제 OCR 검증은 미완료로 남으며 임의 캐시나 다운로드로 대체하지 않는다. 이 문서 변경은 승인 아티팩트가 이미 존재한다는 뜻이 아니다.
 
 ## 결과
-release/BANDO-HUB-v0.8.0-windows-x64.zip
+- 전체: `release/BANDO-HUB-v0.8.0-windows-x64.zip` (`PACKAGE_WINDOWS_EGUI.cmd -Full`로 강제 가능)
+- OCR 미변경 업데이트: `release/BANDO-HUB-v0.8.0-update-x64.zip`
+- 별도 이미지 이전: `PACKAGE_WINDOWS_EGUI.cmd -ImportProductImages`로 명시한 유지보수 패키지만 사용한다. 해당 옵션의 실제 Release 빌드 및 실행 검증은 별도 수행한다.
 
 - BANDO-HUB.exe: native egui Release
-- RUN_BANDO_HUB.cmd: 선택적 운영 실행 진입점
-- ocr/: CPython, PaddleOCR, 한국어 모델
-- product-images/: 등록 상품 이미지 매핑에 포함된 이미지
-- build-info.json: 빌드 커밋, EXE SHA256, 버전, 아키텍처
+- RUN_BANDO_HUB.cmd: 선택 실행 진입점
+- ocr/: 전체 패키지에만 포함되는 CPython, PaddleOCR, 한국어 모델
+- ocr-required-id.txt: 설치 OCR 호환 식별자
+- build-info.json: 소스 커밋·실행 파일 SHA256·패키지 유형
+- product-images/: 명시한 이미지 이전 유지보수 패키지에만 포함
 - README.txt: 실행 안내
 
 버전의 원본은 egui-app/Cargo.toml이다. 배포 ZIP에는 운영/개발 DB, 사용자 설정, 발주 원문, 고객 자료를 넣지 않는다. 패키징은 앱을 실행하거나 업무 DB를 직접 열지 않는다.
 
 ## 배포 컴퓨터
 1. 기존 프로그램 종료 후 운영 DB와 기존 실행 파일을 백업한다.
-2. ZIP 전체를 별도 폴더에 압축 해제한다.
-3. BANDO-HUB.exe를 직접 실행하거나 선택적으로 RUN_BANDO_HUB.cmd를 실행한다. CMD는 실행 환경이나 DB 경로를 변경하지 않고 EXE만 시작한다. 두 진입점 모두 동일한 실행 환경에서는 EXE의 Gateway 선택, DB 검증 및 권한 초기화 규칙을 사용한다. 표준 운영 DB 연결에서는 미설정 쓰기 권한을 초기화하며 명시적으로 차단된 권한은 유지한다. 명시적인 외부 DB 또는 HTTP 설정이 있는 경우에도 CMD가 이를 표준 운영 DB로 덮어쓰지 않는다. ocr 및 product-images 폴더를 EXE 옆에 유지한다.
+2. 전체 ZIP은 별도 폴더에 압축 해제한다. 업데이트 ZIP은 종료한 기존 호환 설치 폴더에 적용하며 기존 ocr 폴더를 삭제하거나 교체하지 않는다.
+3. BANDO-HUB.exe를 직접 실행하거나 선택적으로 RUN_BANDO_HUB.cmd를 실행한다. CMD는 실행 환경이나 DB 경로를 변경하지 않고 EXE만 시작한다. 두 진입점 모두 동일한 실행 환경에서는 EXE의 Gateway 선택, DB 검증 및 권한 초기화 규칙을 사용한다. 표준 운영 DB와 검증된 격리 개발자 TEST DB에서만 저장을 허용한다. 업무별 쓰기 활성화 환경변수는 폐지하며, 명시적으로 연결한 비표준 DB는 읽기 전용이다. 명시적인 외부 DB 설정을 CMD가 표준 운영 DB로 덮어쓰지 않으며 Release의 HTTP 연결 요청은 거부한다. ocr 폴더를 EXE 옆에 유지하며 product-images는 명시적 유지보수 패키지에만 포함한다.
 4. 기존 %APPDATA%\com.bandostand.bandohub.tauri\bando-hub-v001.sqlite의 호환 스키마가 필요하다. 신규 운영 DB 초기화는 이 패키지 범위가 아니다.
 5. 설정 버전, 접수, 상품/거래처 수정, 엑셀 송장 출력 및 회신, OCR, 주문 내역 및 일일 결산을 점검한다. 기존 DB에 자동 색상 정리 경로가 있으므로 업그레이드 전 백업은 필수다.
 
 빌드와 OCR 검증 성공 여부는 Windows에서 실제 패키징 실행 후 판정한다. 운영 배포 승인 및 UI 실화면 검증은 별도이며 이 문서는 합격 증거가 아니다.
-
-## CI 배포 후보 검증
-Windows egui production package acceptance는 실제 package-windows-egui.ps1로 생성한 ZIP을 한글 경로에 다시 풀어 빌드 정보, x64 PE, 이미지 및 실행 스크립트 무결성, 번들 OCR 실추론을 검사한다. OCR Python의 외부 통신을 차단한 상태에서 네이티브 OCR 시험을 수행한다. 합격한 ZIP만 CI artifact에 보관하며 자동 설치·운영 배포·실제 업무 DB 사용은 하지 않는다. 실제 Windows 실화면과 운영 DB 호환성 확인은 별도로 필요하다.

@@ -1,0 +1,313 @@
+{
+  "schemaVersion": 1,
+  "id": "i10-release-visual-199",
+  "screen": "실제 Release 접수 및 상품/운임 관리",
+  "files": [
+    "egui-app/src/main.rs",
+    "egui-app/src/ui_layout/pixel_paint.rs",
+    "egui-app/src/theme.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Round 199 baseline/96 DPI evidence retained for f8167a3. Coordinated integration adds PR76's latest approved symmetric 6pt shell and native table-endpoint evidence collection; exact integrated Release/visual review pending. Physical DPI and broader action coverage remain open.",
+  "releaseDecision": "NOT_APPROVED",
+  "baseline": {
+    "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
+    "mergeSha": "4a66fc9aaefc66dc2baa6932a61c8ec2146219ad",
+    "artifactId": 15500464183,
+    "artifactDigest": "sha256:10b819bbfcfb7c555705b02badd42490207b3525d74b5a02f7ec6b0005332d7c",
+    "mainBlob": "da7f54176cdc56575662e8b240ed75484e7fb747",
+    "pngCount": 22,
+    "manifestHashesChecked": 21,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "checks": {
+      "noClipping": "FAIL for narrow reception folder guidance visibly incomplete at y=477 with no visible rail; ordinary captured product/freight dialogs have no unintended clipping observed.",
+      "footerVisible": "Observed product/freight registration action fully visible, actual small-view saves passed; other dialogs not exercised.",
+      "scrollReachable": "PARTIAL: table rails visible, last row not exercised; narrow reception rail absent. Native wheel evidence added, results pending.",
+      "inputReadable": "Product name and prices, freight name, exact restart tokens and price values observed; address/IME and read/edit parity open.",
+      "alignment": "Observed two sizes and management dialogs; 6pt per-side manual workspace is user-approved and not modified; no full pixel/DPI comparison.",
+      "interaction": "Native navigation, product/freight save, restart search and DB parity passed; error/cancel, IME and multi-recipient open.",
+      "hoverAndFocus": "Selected nav, input focus, enabled/disabled action observed; linked highlight, hover and real Kakao dock unverified."
+    }
+  },
+  "defects": [
+    {
+      "id": "I10-VIS-01",
+      "description": "1440x900 empty reception source instruction area displays only the first line of folder setup guidance and no visible scrollbar; scrolling reachability not established.",
+      "status": "CLOSED",
+      "correction": "Apply shared solid reserved Standard scroll style and explicit VisibleWhenNeeded only to empty source instruction body; keep card dimensions, 6pt margins, button roles, business actions and workflow unchanged. Add guarded native wheel down/up captures and fixed chrome region verification. Closure requires new actual screenshot review.",
+      "resolution": "New artifact visually confirms solid rail visible with pointer away, complete folder setup text at scroll end, fixed header and separator, identical full before/reset PNG bytes. No further UI modification justified by observed captures."
+    },
+    {
+      "id": "I10-DPI-01",
+      "description": "Shared modal toolbar rule truncates device-rounded stroke thickness at fractional scale; inset ends may remain fractional.",
+      "status": "OPEN",
+      "correction": "Snap paint-only rule anchors and endpoints; constrain against full remaining surface instead of logical-width slice. Add test for 100/125/150/175/200% and bounded empty rule; closure requires exact new CI and physical visual evidence.",
+      "resolution": "Source fix and exact-commit regression tests passed. No 96 DPI visual regression; physical fractional DPI confirmation still required under original closure criteria."
+    }
+  ],
+  "limits": [
+    "Hosted 96 DPI only; other DPI and actual Kakao dock untested.",
+    "Management last row, configured intake folder buttons, other screens/long orders, save failure/cancel, IME, hover/linked selection not completely exercised.",
+    "No comprehensive VISUAL PASS, package approval or actual store acceptance."
+  ],
+  "recheck": {
+    "sourceHead": "638bbc6e9e5beffc7fea06a66c443b422aef616b",
+    "mergeSha": "454134fe2688018e39329954f1bf81e9123d5d64",
+    "mainBlob": "4e33bc15233e524025fcf36a60fd37a66f7c7483",
+    "artifactId": 15504981896,
+    "artifactDigest": "sha256:705d52d6050507e3cf0f45ff11cde231118a4a911fded0d829796e66b012e4f0",
+    "exeSha256": "ca741ce3556950a947c5904faebfad227b20b3e52fc414cb3f4722aba882474f",
+    "pngCount": 25,
+    "manifestHashesChecked": 24,
+    "viewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "dpi": 96
+      },
+      {
+        "width": 1440,
+        "height": 900,
+        "dpi": 96
+      }
+    ],
+    "ci": {
+      "total": 14,
+      "passed": 14,
+      "releaseRun": 46675841347,
+      "jobId": 142743387848
+    },
+    "checks": {
+      "noClipping": "Scoped PASS: narrow reception guidance fully reachable after scrolling, body remains within card, default reception, captured product/freight forms remain within work area. Horizontal table overflow intentionally scrolls. Other screens/long states not reviewed.",
+      "footerVisible": "Scoped PASS: product and freight add/cancel/submit controls visible at both sizes; actual small-size saves executed. Other modal footers not reviewed.",
+      "scrollReachable": "Scoped PASS intake: solid rail visible without hovering; actual native wheel down/up, full guidance visible at end, header and divider unchanged, entire before/reset PNG identical. Management last-row and configured-folder controls not exercised.",
+      "inputReadable": "Scoped PASS: visible native product name and prices (1000/1500/2000), group name; negative searches empty, positive rows display exact synthetic tokens and prices. Address and IME/read-edit parity open.",
+      "alignment": "Scoped review: two viewports, captured lists/forms and fixed chrome; no new proven alignment defect. Manual workspace symmetric 6pt is approved and untouched. Other DPI and exact pixel master alignment across all screens not verified.",
+      "interaction": "Scoped PASS navigation, native product/group save and restart searches, independent DB readback; failure/cancel, IME and multi-recipient open.",
+      "hoverAndFocus": "Partial: selected navigation, input focus and enabled/disabled action observed. Hover/linked highlights and Kakao docking open."
+    },
+    "scrollEvidence": {
+      "before": "47b01414870ad939d0d7b203c1f66c0066d58b10709f5aa054c8759c0e81f084",
+      "end": "476b960676c58cc76b38e4165f62d6d2950c7a3f95afcf563d37f23fe7baca1a",
+      "reset": "47b01414870ad939d0d7b203c1f66c0066d58b10709f5aa054c8759c0e81f084",
+      "headerStable": true,
+      "bodyChangedAndRestored": true,
+      "fullImageResetEqual": true
+    },
+    "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect."
+  },
+  "dpiAudit": {
+    "status": "SOURCE_FIX_AUTOMATED_CI_PASS_96_DPI_SCOPED_VISUAL_NO_REGRESSION_PHYSICAL_DPI_OPEN",
+    "baseline": "11670b0006fdb396e5cb151f2534c634b0962d6d",
+    "baselinePaintBlob": "e8716c758c46dd29588cd235756016a0c11dcffc",
+    "sourceEvidence": "toolbar_rule builds a slice of logical_width before edge_rule computes rounded device thickness; at 150%/175%, 1pt becomes 2px then is truncated to 1.5/1.75px. Inset endpoints were not independently snapped. This is a source arithmetic defect, not a claimed observed high-DPI screenshot.",
+    "priorCi": {
+      "runId": 46675840682,
+      "jobId": 142743390068,
+      "passed": [
+        "logical_alignment_tests",
+        "paint_grid_preserves_half_pixel_bound_and_center_parity",
+        "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+      ]
+    },
+    "scope": "Only common paint-only modal rules, no logical allocation, hit/clip bounds, native docking, pane minima, margin or business state changes. Existing CI group automatically includes focused new regression.",
+    "windowMinimum": {
+      "logical": [
+        1260,
+        720
+      ],
+      "physicalAt100": [
+        1260,
+        720
+      ],
+      "physicalAt125": [
+        1575,
+        900
+      ],
+      "physicalAt150": [
+        1890,
+        1080
+      ],
+      "physicalAt175": [
+        2205,
+        1260
+      ],
+      "physicalAt200": [
+        2520,
+        1440
+      ],
+      "decision": "Below-minimum monitor work area is a separate existing support boundary, not arbitrarily reduced. No forced scaling or global redesign. Actual OS behavior not verified."
+    },
+    "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested.",
+    "latestEvidence": {
+      "verifiedHead": "f8167a3e1377c3da362bf51812d51edbe9a359f2",
+      "mergeSha": "615e5c9c2def488c25c83d513c1cdb7170ee576b",
+      "paintBlob": "6e2ddae25849fc6fe4afb3a805a57bd44b636822",
+      "artifactId": 15511354928,
+      "artifactDigest": "sha256:2d7cf7b61933e331d0563302d69328191363de5bfbea2143bcf7728f3b35f7fe",
+      "exeSha256": "d1219aa81c0b80d3ea2570c19708d767a082bb15aebf4bd31cbb36562d2c7562",
+      "pngCount": 25,
+      "manifestHashesChecked": 24,
+      "viewports": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "dpi": 96
+        },
+        {
+          "width": 1440,
+          "height": 900,
+          "dpi": 96
+        }
+      ],
+      "comparisonArtifactId": 15504981896,
+      "identicalPixelImages": 18,
+      "changedImages": 7,
+      "changedScope": "Seven changed PNGs differ only in synthetic token text regions (search fields, filled product/group names, persisted group/product row); all six default viewport captures, three intake scroll captures, empty registration dialogs and other stable screens are pixel-identical.",
+      "scrollFullImageResetEqual": true,
+      "ci": {
+        "total": 14,
+        "passed": 14,
+        "runs": [
+          {
+            "name": "Native dependency security audit",
+            "id": 46693893907,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native client and factory XLSX boundary",
+            "id": 46693893752,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui compile gate",
+            "id": 46693894030,
+            "conclusion": "success"
+          },
+          {
+            "name": "Isolated freight SQLite verification",
+            "id": 46693893383,
+            "conclusion": "success"
+          },
+          {
+            "name": "Client-name migration and searchable-tag safety",
+            "id": 46693893257,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native egui interaction, management and workflow regression",
+            "id": 46693893535,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui operating Release acceptance",
+            "id": 46693893335,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui conditional layout allocation gate",
+            "id": 46693893166,
+            "conclusion": "success"
+          },
+          {
+            "name": "Git full-history secret audit",
+            "id": 46693893088,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui unused code gate",
+            "id": 46693893095,
+            "conclusion": "success"
+          },
+          {
+            "name": "UI terminology gate",
+            "id": 46693893332,
+            "conclusion": "success"
+          },
+          {
+            "name": "Cell navigation contract",
+            "id": 46693893657,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native reception and SQLite regression",
+            "id": 46693893559,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust output and dispatcher regression",
+            "id": 46693893281,
+            "conclusion": "success"
+          }
+        ],
+        "compileRun": 46693894030,
+        "compileJob": 142808460508,
+        "releaseRun": 46693893335,
+        "releaseJob": 142808459023
+      },
+      "automatedDpi": {
+        "scales": [
+          1,
+          1.25,
+          1.5,
+          1.75,
+          2
+        ],
+        "passed": [
+          "modal_rules_keep_full_integer_pixel_thickness_and_bounds",
+          "paint_grid_preserves_half_pixel_bound_and_center_parity",
+          "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+        ]
+      },
+      "nativeEvidence": {
+        "headerStable": true,
+        "bodyChangedAndRestored": true,
+        "productRowInk": [
+          0,
+          991
+        ],
+        "freightRowInk": [
+          0,
+          1014
+        ],
+        "productPrices": [
+          1000,
+          1500,
+          2000
+        ],
+        "saveRestartAndDatabaseParity": "PASS"
+      },
+      "review": "All 25 PNGs viewed as contact sheets and compared at original pixel resolution. 96 DPI captured scope no additional defect identified; high-DPI physical evidence unavailable. One reopen-start PNG is not individually listed in the manifest, covered by verified ZIP digest; no claim of 25 independent manifest hashes."
+    }
+  },
+  "parallelIntegration": {
+    "status": "PATCHED_EXACT_INTEGRATED_CI_PENDING",
+    "priorIntegration": "acf6f494d0f68ee63be575617425d5762480842b",
+    "upstreamPR": 76,
+    "upstreamHead": "fdb05c3c029e1f5ad490ea7a2f5b3fc4a589d0e0",
+    "priorReviewedHead": "b34c7d3b456974dcc0aa64e332c84d8b145189ac",
+    "sourceScope": "Exact PR76 workspace_shell_margin, kakao_safe_modal_work_area, shared manual content width and modal_work_area_geometry_tests only. Preserve I09 business state, I10 intake solid scrollbar, pixel paint fix, and existing logical minimum. Both independent native intake wheel and table rail endpoint contracts required.",
+    "upstreamEvidence": {
+      "symmetric96Dpi": {
+        "run": 46674603107,
+        "artifact": 15503826444
+      },
+      "tableEndpoints": {
+        "run": 46680470058,
+        "artifact": 15508100663
+      }
+    },
+    "limits": "PR76 screenshot evidence is not integrated binary evidence. Existing native test coordinates guarded and may need fresh review after combination; do not weaken. No physical DPI claim."
+  }
+}

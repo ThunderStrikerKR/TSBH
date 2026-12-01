@@ -36,23 +36,25 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
       - name: Verify borrowed envelope, scoped hydration and validation parity
         run: |
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib snapshot_cost_tests -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib snapshot_cost_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib unchanged_client_validation_matches_full -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib unchanged_client_validation_matches_full -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib scoped_order_identity_and_lazy_audit_preserve_global_rules -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib scoped_order_identity_and_lazy_audit_preserve_global_rules -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify immutable history index parity
-        run: cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib immutable_history_index_matches_original_first_match_rule -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib immutable_history_index_matches_original_first_match_rule -- --nocapture
       - name: Verify scoped working reception authority and confirmed ID guards
-        run: cargo test --manifest-path crates/bando-data-access/Cargo.toml --lib working_authority_scope_tests -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib working_authority_scope_tests -- --nocapture
       - name: Verify scoped freight reconciliation and transactional snapshot reuse
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib scoped_freight_reconciliation_matches_full_for_target_and_preserves_other_order -- --nocapture
@@ -82,5 +84,4 @@ jobs:
       - name: Verify egui Gateway direct shared Rust service to SQLite roundtrip
         env:
           BANDO_EGUI_BUSINESS_DB: ${{ runner.temp }}\bando-freight-gateway-e2e.sqlite
-          BANDO_EGUI_ENABLE_SHIPPING_WRITE: '1'
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shipping_gateway_direct_roundtrip -- --nocapture

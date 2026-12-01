@@ -232,6 +232,32 @@ pub fn read_v2_snapshot(conn: &Connection) -> Result<Value, String> {
     Ok(state)
 }
 
+/// Minimal v2 archive-recovery projection. The native operating gateway
+/// currently admits schema v2 only. No orders' recipients, items, products,
+/// event history or unrelated shipments are materialized in Rust.
+pub fn read_v2_image_archive_projection(conn:&Connection,ids:&[&str])->Result<Value,String>{
+    if recovery::schema_version(conn)?!=2{return Err("지원되지 않는 이미지 보관 DB 구조".into())}
+    if workflow_state::active(conn)?{return Err("지원되지 않는 관계형 배송 상태입니다.".into())}
+    let shipment_array:bool=conn.query_row(
+        "SELECT json_type(payload,'$.workflow.shipments') IS 'array'
+         AND json_type(payload,'$._workflowStateRelational') IS NULL FROM app_state WHERE id=1",
+        [],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !shipment_array{return Err("운영 배송 상태를 확인하지 못했습니다.".into())}
+    let ids=serde_json::to_string(ids).map_err(|e|e.to_string())?;
+    let orders=read_entities_with(conn,"SELECT payload FROM core_orders
+        WHERE id IN (SELECT value FROM json_each(?1))",[&ids])?;
+    let clients=read_entities_with(conn,"SELECT payload FROM core_clients WHERE id IN (
+        SELECT client_id FROM core_orders WHERE id IN (SELECT value FROM json_each(?1)))",[&ids])?;
+    let ships=read_entities_with(conn,"SELECT s.value FROM app_state a,
+        json_each(a.payload,'$.workflow.shipments') s WHERE a.id=1
+        AND json_extract(s.value,'$.orderId') IN (SELECT value FROM json_each(?1))",[&ids])?;
+    let directory:Option<String>=conn.query_row(
+        "SELECT json_extract(payload,'$.settings.excelDirectory') FROM app_state WHERE id=1",
+        [],|r|r.get(0)).map_err(|e|e.to_string())?;
+    Ok(serde_json::json!({"orders":orders,"clients":clients,"workflow":{"shipments":ships},
+        "settings":{"excelDirectory":directory}}))
+}
+
 /// Read only product, price, client and envelope metadata for catalog screens.
 /// Excludes order, recipient and item tables: those are never returned by the
 /// egui load_catalog contract. The caller maintains one read transaction and
@@ -376,6 +402,33 @@ mod metadata_snapshot_cost_tests{
         assert_eq!(read_v2_export_metadata(&conn).unwrap(),
             json!({"revision":7,"settings":root["settings"],"exports":root["exports"]}));
         assert!(read_v2_settings_snapshot(&conn).is_err());
+    }
+
+    #[test]
+    fn image_archive_projection_reads_only_requested_orders_and_shipments(){
+        let conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,client_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,payload TEXT);").unwrap();
+        let paid=json!({"id":"s1","orderId":"o1","step":4});
+        let root=json!({"revision":7,"settings":{"excelDirectory":"synthetic-archive"},"workflow":{"shipments":[paid,
+            {"id":"s2","orderId":"o2","step":1}],"events":[{"id":"unrelated"}]}});
+        conn.execute("INSERT INTO app_state VALUES(1,?1)",[root.to_string()]).unwrap();
+        let order=json!({"id":"o1","clientId":"c1"});
+        let client=json!({"id":"c1","name":"합성 거래처"});
+        conn.execute("INSERT INTO core_orders VALUES('o1','c1',?1)",[order.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_orders VALUES('o2','c2','{}')",[]).unwrap();
+        conn.execute("INSERT INTO core_clients VALUES('c1',?1)",[client.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_clients VALUES('c2','{}')",[]).unwrap();
+        assert_eq!(read_v2_image_archive_projection(&conn,&["o1"]).unwrap(),
+            json!({"orders":[order],"clients":[client],"workflow":{"shipments":[root["workflow"]["shipments"][0]]},
+                "settings":{"excelDirectory":"synthetic-archive"}}));
+        assert_eq!(read_v2_image_archive_projection(&conn,&[]).unwrap(),
+            json!({"orders":[],"clients":[],"workflow":{"shipments":[]},"settings":{"excelDirectory":"synthetic-archive"}}));
+        conn.execute("UPDATE app_state SET payload=json_remove(payload,'$.workflow.shipments') WHERE id=1",[]).unwrap();
+        assert!(read_v2_image_archive_projection(&conn,&["o1"]).is_err());
     }
 
     #[test]

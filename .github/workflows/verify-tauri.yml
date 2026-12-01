@@ -1,7 +1,7 @@
 name: Native reception and SQLite regression
 on:
   push:
-    branches: [main]
+    branches: [main, integration/v0.8.0-security-i09]
     paths:
       - 'src-tauri/src/**'
       - 'crates/bando-data-access/**'
@@ -25,8 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Rust receipt boundary unit tests (no Tauri GUI libraries)
         run: cargo test --manifest-path tests/reception-rust/Cargo.toml
 
@@ -35,22 +37,61 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: crates/bando-data-access -> target
       - name: Verify isolated native backup restore retention and transaction safety
-        run: cargo test --manifest-path crates/bando-data-access/Cargo.toml backup_service::operational_backup_tests -- --nocapture
+        shell: pwsh
+        run: |
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib backup_service:: -- --nocapture
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($output | Where-Object { $_ -match 'backup_service::backup_path_security_tests::rejects_redirected_or_invalid_backup_entries_without_touching_target \.\.\. ok' })) { throw "Backup path regression not passed" }
+          if (-not ($output | Where-Object { $_ -match 'test result: ok\. (?:1[0-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' })) { throw "Expected at least ten actual backup regressions" }
+
+      - name: Measure image journal merge on identical synthetic snapshots
+        if: github.event_name == 'push' && github.ref == 'refs/heads/integration/v0.8.0-security-i09' && contains(github.event.head_commit.message, '[image-journal-bench]')
+        shell: pwsh
+        run: |
+          $records = @()
+          foreach ($count in @(10000, 100000)) {
+            for ($trial = 0; $trial -lt 3; $trial++) {
+              $modes = if ($trial % 2 -eq 0) { @('before','after') } else { @('after','before') }
+              foreach ($mode in $modes) {
+                $env:BANDO_JOURNAL_BENCH_MODE = $mode
+                $env:BANDO_JOURNAL_BENCH_COUNT = "$count"
+                $output = cargo test --release --locked --manifest-path crates/bando-data-access/Cargo.toml --lib notification_store::tests::benchmark_image_journal_merge -- --ignored --exact --nocapture --test-threads=1
+                $code = $LASTEXITCODE
+                $output | Write-Output
+                if ($code -ne 0) { exit $code }
+                $lines = @($output | Where-Object { $_ -match 'JOURNAL_BENCH \{' })
+                if ($lines.Count -ne 1 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Missing executed benchmark sample" }
+                $record = ($lines[0] -replace '^.*JOURNAL_BENCH ','') | ConvertFrom-Json
+                if ($record.mode -ne $mode -or $record.rows -ne $count -or $record.elapsed_ns -le 0 -or $record.sqlite_peak_bytes -le 0 -or $record.process_peak_bytes -le 0) { throw "Invalid benchmark result" }
+                $record | Add-Member -NotePropertyName trial -NotePropertyValue $trial
+                $records += $record
+              }
+            }
+            $group = @($records | Where-Object { $_.rows -eq $count })
+            if ($group.Count -ne 6 -or @($group.digest | Sort-Object -Unique).Count -ne 1) { throw "Before/after image journal output mismatch" }
+          }
+          Write-Output ("JOURNAL_BENCH_SUMMARY " + (ConvertTo-Json -InputObject $records -Compress -Depth 5))
 
   windows-native-sqlite:
     name: Windows SQLite persistence and Rust tests
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
           cache-targets: true

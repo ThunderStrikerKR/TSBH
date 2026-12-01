@@ -272,6 +272,11 @@ pub trait BandoGateway: Send + Sync {
     fn load_working_source(&self) -> Result<WorkingSource, String>;
     /// Conditional write: another process may not overwrite a newer source.
     fn save_working_source(&self, source: &WorkingSource) -> Result<u64, String>;
+    fn save_working_source_with_images(&self,source:&WorkingSource,_deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        if !images.is_empty(){return Err("이 연결에서는 발주 이미지 작업 기록을 저장할 수 없습니다.".into())}
+        self.save_working_source(source)
+    }
     /// Edit-only native preview. HTTP and test adapters retain the full quote.
     fn calculate_reception_edit_quote(&self,payload:Value)->Result<Value,String>{
         self.execute(ReadOperation::CalculateReceptionQuote,payload)
@@ -343,11 +348,9 @@ impl BandoGateway for LocalGateway {
         if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
         }
-        let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").ok_or("업무 DB 연결 없음")?;
-        let mut conn=rusqlite::Connection::open_with_flags(std::path::PathBuf::from(path),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
-        conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         let result=read_reception_metadata(&tx,known)?;
         tx.commit().map_err(|e|e.to_string())?;
@@ -395,16 +398,10 @@ impl BandoGateway for LocalGateway {
         crate::settings_store::patch(changes,expected)
     }
     fn model_group_write_enabled(&self)->bool{
-        // Retain the required manual backup permission until backup itself
-        // is migrated. The model-family SAVE no longer uses settings CLI.
-        self.product_write_enabled() &&
-        crate::settings_store::writable_business() &&
-        crate::settings_store::data_service_available()
+        crate::business_state::ui_business_write_available()
     }
     fn patch_model_groups(&self,groups:Value,expected:Value)->Result<Value,String>{
-        if !self.model_group_write_enabled(){
-            return Err("모델군 설정 변경 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()?;
         if !groups.is_object() {
             return Err("모델군 목록은 객체여야 합니다.".into());
         }
@@ -416,12 +413,8 @@ impl BandoGateway for LocalGateway {
         // The settings CLI is no longer involved in saving model families.
         // The shared service implements the original per-key CAS + native
         // Rust model-group validation inside one revision-checked writer.
-        use rusqlite::{Connection,OpenFlags};
-        let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
+        use rusqlite::OpenFlags;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         let saved=bando_data_access::patch_model_groups_v2(
@@ -450,19 +443,13 @@ impl BandoGateway for LocalGateway {
             .is_none_or(|value|value.is_empty())
     }
     fn product_write_enabled(&self)->bool{
-        std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE")
-            .ok().as_deref()==Some("1") &&
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_product(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String>{
-        use rusqlite::{Connection,OpenFlags};
-        if !self.product_write_enabled(){
-            return Err("운영 상품을 수정할 수 있는 연결이 아닙니다.".into());
-        }
+        use rusqlite::OpenFlags;
         // The explicit path is validated against the Tauri test DB in
         // debug/developer mode; never fall back to egui's preview SQLite.
-        let path=crate::business_state::authorized_business_write_path()?;
         let request=serde_json::json!({
             "expectedRevision":revision,"action":action,"data":data,
         });
@@ -470,10 +457,7 @@ impl BandoGateway for LocalGateway {
         if request.to_string().len()>limit{
             return Err("상품 변경 요청이 허용 크기를 초과했습니다.".into());
         }
-        let mut conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
         // All seven original catalog operations and price CAS now run
@@ -490,9 +474,9 @@ impl BandoGateway for LocalGateway {
             revision,action,shipment_id,queue_id,origin,value
         )
     }
-    fn excel_write_enabled(&self)->bool{crate::excel_service::writable()}
+    fn excel_write_enabled(&self)->bool{crate::excel_service::ui_writable()}
     fn shipment_memo_write_enabled(&self)->bool{
-        crate::order_history_memo::writable()
+        crate::business_state::ui_business_write_available()
     }
     fn save_shipment_management_memo(
         &self,revision:u64,shipment_id:&str,memo:&str
@@ -532,9 +516,7 @@ impl BandoGateway for LocalGateway {
         bando_data_access::preview_unified_product_workbook(&snapshot,&source)
     }
     fn apply_product_workbook(&self,preview:Value)->Result<Value,String>{
-        if !self.product_write_enabled(){
-            return Err("운영 상품 변경 저장 권한이 없습니다.".into());
-        }
+        crate::business_state::authorized_business_write_path()?;
         let revision=preview["revision"].as_u64()
             .ok_or("상품 Excel 검토 리비전을 확인할 수 없습니다.")?;
         let now=self.load_business_state()?;
@@ -557,33 +539,23 @@ impl BandoGateway for LocalGateway {
         // Use the native backup service, the same authorized business DB
         // path, and then the existing revision-checked product writer.
         let path=crate::business_state::authorized_business_write_path()?;
-        let conn=rusqlite::Connection::open_with_flags(
+        let conn=crate::business_state::open_business_connection(
             &path,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
+        )?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
-        let base=path.parent().ok_or("운영 백업 폴더를 확인할 수 없습니다.")?;
-        bando_data_access::backup_service::manual_backup(&conn,base)?;
+        let base=conn.backup_base(true)?
+            .ok_or("운영 백업 폴더를 확인할 수 없습니다.")?;
+        bando_data_access::backup_service::manual_backup(&conn,&base)?;
         drop(conn);
         self.mutate_product(revision,"apply_product_workbook",serde_json::json!({"preview":preview}))
     }
     fn shipping_write_enabled(&self) -> bool {
-        std::env::var("BANDO_EGUI_ENABLE_SHIPPING_WRITE")
-            .ok().as_deref()==Some("1") &&
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_shipping(&self,revision:u64,action:&str,data:Value)
         -> Result<Value,String> {
-        use rusqlite::{Connection,OpenFlags};
-        if !self.shipping_write_enabled() {
-            return Err("운영 운임을 변경할 수 있는 연결이 아닙니다.".into());
-        }
-        let path=crate::business_state::authorized_business_write_path()?;
-        if !path.is_file(){
-            return Err("운영 DB 파일이 없습니다.".into());
-        }
+        use rusqlite::OpenFlags;
         // Preserve the existing helper's request-size contract.
         let request=serde_json::json!({
             "expectedRevision":revision,"action":action,"data":&data,
@@ -592,18 +564,9 @@ impl BandoGateway for LocalGateway {
             return Err("운임 변경 요청 크기가 허용 범위를 초과했습니다.".into());
         }
         // Direct native Rust call. No Tauri EXE or process IPC is involved.
-        let mut conn=Connection::open_with_flags(
-            &path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"운영 DB를 열 수 없습니다.".to_owned())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|e|e.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|e|e.to_string())?;
-        let version:i64=conn.query_row(
-            "SELECT version FROM core_schema WHERE key='business-core'",
-            [],|row|row.get(0),
-        ).map_err(|_|"운영 DB 스키마를 확인할 수 없습니다.".to_owned())?;
-        if !bando_data_access::supported_relational_version(version){return Err("지원하지 않는 운영 DB 버전입니다.".into());}
         let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{
         let current=before["revision"].as_u64().ok_or("운영 DB 리비전 오류")?;
         if let Some(token)=data["expectedScope"].as_str(){
@@ -648,12 +611,12 @@ impl BandoGateway for LocalGateway {
     fn workflow_write_enabled(&self)->bool{
         // A named, pre-existing v2 database is the user's explicit binding.
         // The writer guard restricts debug Windows to the developer TEST DB.
-        crate::business_state::authorized_business_write_path().is_ok()
+        crate::business_state::ui_business_write_available()
     }
     fn mutate_workflow(
         &self,expected_revision:u64,action:&str,args:Value
     )->Result<Value,String>{
-        use rusqlite::{Connection,OpenFlags};
+        use rusqlite::OpenFlags;
         // These are the existing React/Rust actions, not UI-invented stages.
         let group_delete=matches!(action,"delete_group"|"restore_group");
         if !group_delete && !matches!(
@@ -665,12 +628,7 @@ impl BandoGateway for LocalGateway {
         ){
             return Err("지원하지 않는 주문 묶음 작업입니다.".into());
         }
-        let path=crate::business_state::authorized_business_write_path()?;
-        let mut conn=Connection::open_with_flags(
-            path,OpenFlags::SQLITE_OPEN_READ_WRITE
-        ).map_err(|_|"업무 DB를 쓰기 모드로 열 수 없습니다.".to_owned())?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|error|error.to_string())?;
+        let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(|error|error.to_string())?;
         let profile=std::env::var_os("BANDO_EGUI_PROFILE_WORKFLOW").is_some();
@@ -948,11 +906,15 @@ impl BandoGateway for LocalGateway {
     }
 
     fn load_working_source(&self) -> Result<WorkingSource, String> {
-        PreviewStore::initialize()?.load_source()
+        PreviewStore::load_initialized_source()
     }
 
     fn save_working_source(&self, source: &WorkingSource) -> Result<u64, String> {
-        PreviewStore::initialize()?.save_source(source)
+        PreviewStore::save_initialized_source(source,None,&[])
+    }
+    fn save_working_source_with_images(&self,source:&WorkingSource,deleted:Option<&str>,
+        images:&[(String,crate::folder_image_inbox::Candidate)])->Result<u64,String>{
+        PreviewStore::save_initialized_source(source,deleted,images)
     }
 
     fn render_automatic_preview(&self,payload:Value)->Result<Value,String>{
@@ -1069,7 +1031,10 @@ pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
             PreviewStore::initialize()?;
             Ok(Arc::new(LocalGateway))
         },
+        #[cfg(debug_assertions)]
         "http" => Ok(Arc::new(crate::http_gateway::HttpGateway::from_environment()?)),
+        #[cfg(not(debug_assertions))]
+        "http" => Err("운영 배포본에서는 HTTP 연결을 지원하지 않습니다. 로컬 실행을 사용하세요.".into()),
         _ => Err("BANDO_HUB_GATEWAY는 local 또는 http여야 합니다.".into()),
     }
 }
@@ -1144,10 +1109,14 @@ mod shipping_gateway_direct_roundtrip_tests {
         assert!(invalid.contains("허용되지 않은 운임 변경 명령"),"{invalid}");
         assert_eq!(api.load_business_state().unwrap(),after);
         std::env::set_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE","0");
+        assert!(api.shipping_write_enabled());
+        std::env::remove_var("BANDO_EGUI_ENABLE_SHIPPING_WRITE");
+        std::env::set_var("BANDO_EGUI_CLIENT_INDEX","isolated-invalid-index.json");
         assert!(!api.shipping_write_enabled());
         let disabled=api.mutate_shipping(revision+1,"save_group_rule",update)
-            .expect_err("disabled gateway must not write");
-        assert!(disabled.contains("운영 운임을 변경할 수 있는 연결이 아닙니다."));
+            .expect_err("unauthorized connection must not write");
+        std::env::remove_var("BANDO_EGUI_CLIENT_INDEX");
+        assert!(disabled.contains("JSON 인덱스"),"{disabled}");
         assert_eq!(api.load_business_state().unwrap(),after);
         // The CI runner owns and disposes of this dedicated test DB. Do not
         // delete any operational file or write to a non-isolated path.

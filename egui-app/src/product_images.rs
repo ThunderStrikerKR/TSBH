@@ -237,8 +237,7 @@ fn remove_verified_pack(root:&Path,files:Vec<PathBuf>)->Result<(),String>{
 /// Never mutate a debug or TEST DB.
 #[cfg(feature="product-image-migration")]
 pub fn migrate_bound_default_photos()->Result<usize,String>{
-    if cfg!(debug_assertions)||crate::business_state::test_launch()
-        || std::env::var("BANDO_EGUI_ENABLE_PRODUCT_WRITE").ok().as_deref()!=Some("1"){
+    if cfg!(debug_assertions)||crate::business_state::test_launch(){
         return Ok(0);
     }
     let db=crate::business_state::authorized_business_write_path()?;
@@ -252,28 +251,29 @@ pub fn migrate_bound_default_photos()->Result<usize,String>{
         .any(|p|default_import_filename(p).is_some());
     if !needed && plan.is_none(){return Ok(0);}
     drop(catalog);
-    let root=db.parent().ok_or("상품 이미지 이전 백업 경로 오류")?;
-    let mut conn=rusqlite::Connection::open_with_flags(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let mut conn=crate::business_state::open_business_connection(&db,rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .map_err(|e|e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     let mut state=bando_data_access::read_v2_snapshot(&conn)?;
     let revision=state["revision"].as_u64().ok_or("상품 이미지 이전 DB revision 오류")?;
     let changed=import_default_photos(&mut state,packaged_photo_data)?;
-    if changed>0{
-        bando_data_access::backup_service::manual_backup(&conn,root)?;
-        // Canonical revision-CAS writer rejects concurrent changes atomically.
-        bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
-    }
-    if plan.is_some(){
-        // Read the committed SQLite data, not a display fallback or draft.
-        let stored=bando_data_access::read_v2_snapshot(&conn)?;
-        all_live_mapped_photos_stored(&stored)?;
-        // Preserve a verified post-import recovery point before any deletion.
-        bando_data_access::backup_service::manual_backup(&conn,root)?;
-        // Recheck source identity immediately before cleanup.
-        if let Some(files)=pack_cleanup_plan(&pack)?{
-            remove_verified_pack(&pack,files)?;
+    if changed>0||plan.is_some(){
+        let base=conn.backup_base(true)?.ok_or("상품 이미지 이전 백업 경로 오류")?;
+        if changed>0{
+            bando_data_access::backup_service::manual_backup(&conn,&base)?;
+            // Canonical revision-CAS writer rejects concurrent changes atomically.
+            bando_data_access::write_v2_snapshot(&mut conn,state,revision,false)?;
+        }
+        if plan.is_some(){
+            // Read the committed SQLite data, not a display fallback or draft.
+            let stored=bando_data_access::read_v2_snapshot(&conn)?;
+            all_live_mapped_photos_stored(&stored)?;
+            // Preserve a verified post-import recovery point before any deletion.
+            bando_data_access::backup_service::manual_backup(&conn,&base)?;
+            // Recheck source identity immediately before cleanup.
+            if let Some(files)=pack_cleanup_plan(&pack)?{
+                remove_verified_pack(&pack,files)?;
+            }
         }
     }
     Ok(changed)

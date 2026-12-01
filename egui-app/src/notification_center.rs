@@ -1,4 +1,4 @@
-//! Global explicit-open factory-reply notification center.
+//! Global explicit-open factory-reply and image notification center.
 use crate::ui_layout::geometry::UiWidthPolicyExt as _;
 use eframe::egui::{self,Context,Rect,Ui};
 use serde_json::Value;
@@ -11,23 +11,14 @@ pub(crate) struct Center{
     launch_warning:Option<Option<String>>,
     folder_warnings:Option<Vec<String>>,
 }
-enum Action{Load,Read(Option<String>),Dismiss(Option<String>)}
-fn open_notification_db(write:bool)->Result<rusqlite::Connection,String>{
-    use rusqlite::{Connection,OpenFlags};
-    let path=if write{
-        crate::business_state::authorized_business_write_path()?
-    }else{
-        if !crate::settings_store::data_service_available(){
-            return Err("업무 데이터가 연결되지 않았습니다.".into());
-        }
-        std::env::var_os("BANDO_EGUI_BUSINESS_DB").map(std::path::PathBuf::from)
-            .ok_or("업무 데이터가 연결되지 않았습니다.")?
-    };
+enum Action{Load,Read(Option<String>),Dismiss(Option<String>),RetryImage(String)}
+pub(crate) fn open_notification_db(write:bool)->Result<crate::business_state::BusinessConnection,String>{
+    use rusqlite::OpenFlags;
+    if !write&&!crate::settings_store::data_service_available(){
+        return Err("업무 데이터가 연결되지 않았습니다.".into());
+    }
     let flags=if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-    let conn=Connection::open_with_flags(path,flags).map_err(|e|e.to_string())?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
-    let version:i64=conn.query_row("SELECT version FROM core_schema WHERE key='business-core'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if version!=2{return Err("지원하지 않는 업무 데이터 버전".into());}
+    let conn=crate::business_state::open_bound_business_connection(flags)?;
     Ok(conn)
 }
 fn folder_warning(label:&str,raw:&str)->Option<String>{
@@ -59,12 +50,22 @@ impl Center{
         let check_folders=cfg!(windows)&&!cfg!(debug_assertions)&&self.folder_warnings.is_none();
         std::thread::spawn(move||{
             let result=(||{
+                // Retry opens its own bound connections; do not hold an
+                // outer connection across the file-worker lock.
+                let action=match action{
+                    Action::RetryImage(id)=>{
+                        crate::folder_image_inbox::retry_archive(&id)?;
+                        Action::Load
+                    }
+                    other=>other,
+                };
                 let conn=open_notification_db(!matches!(&action,Action::Load))?;
                 use bando_data_access::notification_store as store;
                 match action{
                     Action::Load=>{},
                     Action::Read(id)=>store::mark_read(&conn,id.as_deref())?,
                     Action::Dismiss(id)=>store::dismiss(&conn,id.as_deref())?,
+                    Action::RetryImage(_)=>unreachable!("retry handled before connection"),
                 }
                 let items=store::load(&conn)?;
                 let warnings=if check_folders{Some(configured_folder_warnings(&conn)?)}else{None};
@@ -104,14 +105,14 @@ impl Center{
     pub fn show(&mut self,ctx:&Context,area:Rect){
         if !self.open{return;}
         let busy=self.pending.is_some();let mut close=false;let mut action=None;
-        let writable=crate::business_state::authorized_business_write_path().is_ok();
+        let writable=crate::business_state::ui_business_write_available();
         crate::popup::modal_backdrop(ctx,"notification-center-backdrop",false);
         crate::popup::modal_window(ctx,"알림","notification-center",area)
             .default_width(area.width().min(theme::MODAL_DECISION_MAX_WIDTH)).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     let (closed,())=workspace.header_with_toolbar("알림","닫기",true,|toolbar|{
                         toolbar.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{
-                            if crate::button::action(bar,"전체 삭제",theme::ButtonRole::Standard,!busy&&writable&&!self.items.is_empty()).clicked(){action=Some(Action::Dismiss(None));}
+                            if crate::button::action(bar,"전체 삭제",theme::ButtonRole::Standard,!busy&&writable&&self.items.iter().any(|n|n["archivePending"]!=true)).clicked(){action=Some(Action::Dismiss(None));}
                             if crate::button::action(bar,"모두 읽음",theme::ButtonRole::Standard,!busy&&writable&&!self.items.is_empty()).clicked(){action=Some(Action::Read(None));}
                             // One stable status slot; native elision is the only tooltip owner.
                             let error=self.error.as_deref().unwrap_or("");
@@ -144,7 +145,9 @@ impl Center{
                                     // The action column has a stable width for both read states.
                                     card.horizontal(|row|{
                                         row.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{
-                                            if crate::button::action(bar,"삭제",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::Dismiss(Some(text("id").to_owned())));}
+                                            if n["archivePending"]==true{
+                                                if crate::button::action(bar,"보관 재시도",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::RetryImage(text("id").to_owned()));}
+                                            }else if crate::button::action(bar,"삭제",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::Dismiss(Some(text("id").to_owned())));}
                                             if crate::button::action_with_min_width(bar,if n["read"]==true{"읽음 완료"}else{"읽음"},theme::ButtonRole::Standard,!busy&&writable&&n["read"]!=true,theme::NOTIFICATION_READ_ACTION_WIDTH).clicked(){action=Some(Action::Read(Some(text("id").to_owned())));}
                                             bar.add(crate::ui_primitives::truncated_label(typography::field_label(text("title"))));
                                         });
