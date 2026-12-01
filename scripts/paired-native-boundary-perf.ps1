@@ -13,11 +13,11 @@ Write-Host "PAIRED_SOURCE current=$baselineSha acl_variant=$candidateSha shippin
 # Only disposable checkouts are modified. Each variant changes exactly one
 # production decision; no alternate authority or skipped security setter.
 function Replace-Exact($text,$old,$new) {
-    if ([regex]::Matches($text,[regex]::Escape($old)).Count -ne 1) { throw 'Unexpected selective comparison anchor' }
+    if ([regex]::Matches($text,[regex]::Escape($old)).Count -ne 1) { throw "Unexpected selective comparison anchor: $($old.Substring(0,[Math]::Min(120,$old.Length)))" }
     return $text.Replace($old,$new)
 }
 $aclPath = Join-Path $candidate 'egui-app/src/private_storage.rs'
-$aclText = [IO.File]::ReadAllText($aclPath)
+$aclText = [IO.File]::ReadAllText($aclPath).Replace("`r`n","`n")
 $start = $aclText.IndexOf('        // No cached authorization: read the current descriptor every time.')
 $end = $aclText.IndexOf('        if SetFileSecurityW(name.as_ptr()', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'ACL comparison block missing' }
@@ -29,7 +29,7 @@ $aclText = Replace-Exact $aclText "            GetFileSecurityW,GetSecurityDescr
 # Shipping variant restores the exact former redundant version query, without
 # changing the guarded connection or transaction and without ACL changes.
 $shippingPath = Join-Path $shipping 'egui-app/src/gateway.rs'
-$shippingText = [IO.File]::ReadAllText($shippingPath)
+$shippingText = [IO.File]::ReadAllText($shippingPath).Replace("`r`n","`n")
 $anchor = '        let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{'
 $methodStart = $shippingText.IndexOf('    fn mutate_shipping(&self,revision:u64,action:&str,data:Value)')
 $methodEnd = $shippingText.IndexOf($anchor,$methodStart)
