@@ -3071,10 +3071,24 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
             registered|=matches!(kind,"registered"|"alias"));
         if !registered{continue;}
         let decision=evaluate_product_probe(term,&probe.hypotheses,trace,profile);
-        if decision["productId"].as_str().is_none_or(str::is_empty){continue;}
-        let Some((a,b))=decision["evidence"]["start"].as_u64()
-            .zip(decision["evidence"]["end"].as_u64()).map(|(a,b)|(a as usize,b as usize))
-            else{continue;};
+        // Product identity and source role are separate decisions. A
+        // registered occurrence with unresolved SKU candidates must
+        // still compete for its independent quantity/delivery relation.
+        // Do not select one candidate's span when identities disagree.
+        let identity_confirmed=decision["productId"].as_str().is_some_and(|id|!id.is_empty());
+        let span=decision["evidence"]["start"].as_u64()
+            .zip(decision["evidence"]["end"].as_u64()).map(|(a,b)|(a as usize,b as usize));
+        let (a,b)=if identity_confirmed{
+            let Some(span)=span else{continue;};
+            span
+        }else{
+            if !decision["productCandidates"].as_array().is_some_and(|c|!c.is_empty()){
+                continue;
+            }
+            // The unresolved interpretation owns only the original
+            // candidate extent, not a manufactured winning SKU span.
+            (0,term.len())
+        };
         if a>=b||term.get(a..b).is_none(){continue;}
         let mut evidence=name.clone();
         evidence.kind="product";
@@ -7253,6 +7267,33 @@ mod tests {
         let mut next=base;
         apply_role_delta(&mut next,changes);
         assert_eq!(next,HashMap::from([(1,11),(2,22),(3,30)]));
+    }
+    #[test]
+    fn unresolved_product_identity_can_enter_delivery_role_competition(){
+        let mut catalog=state();
+        catalog["aliases"]=json!([
+            {"id":"conflicting-role","text":"GT-1 블랙","productId":"p709"}
+        ]);
+        let raw="GT-1 블랙";
+        let mut search=ProductSearch::new(&catalog,"");
+        let geometry=SourceGeometry::new(raw);
+        let _document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let name=Evidence{kind:"name",value:raw.to_owned(),start:0,end:raw.len(),
+            line:0,paragraph:0,reason:"수취인 여부 미확정; 확인 필요",recipient:None,item_id:None};
+        let alternatives=competing_product_roles(raw,std::slice::from_ref(&name),&[],
+            &search,false,weights::BASELINE);
+        assert_eq!(alternatives.len(),1);
+        let (_,evidence,hit)=&alternatives[0];
+        assert_eq!(evidence.kind,"product");
+        assert_eq!((evidence.start,evidence.end),(0,raw.len()));
+        assert!(hit.decision["productId"].is_null());
+        assert!(hit.decision["variantId"].is_null());
+        assert!(hit.decision["productCandidates"].as_array().unwrap().len()>=2);
+        assert!(hit.quantities.is_empty());
+        let mut explicit=name.clone();
+        explicit.reason="명시적 수취인 이름";
+        assert!(competing_product_roles(raw,&[explicit],&[],&search,false,
+            weights::BASELINE).is_empty());
     }
     #[test]
     fn independent_quantity_reconsiders_competing_recipient_as_product(){
