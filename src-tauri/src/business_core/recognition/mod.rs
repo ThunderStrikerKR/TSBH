@@ -4272,7 +4272,31 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
     result["materialStates"]=final_material_states(&result,&geometry,&document);
+    attach_source_material_states(&mut result);
     Ok(result)
+}
+
+// Source facts travel with their actual row/item through ID changes.
+// They are analysis-time evidence, not independently editable status.
+fn attach_source_material_states(result:&mut Value){
+    let states=result["materialStates"]["recipients"].as_array().cloned().unwrap_or_default();
+    if let Some(recipients)=result["recipients"].as_array_mut(){
+        for row in recipients{
+            let Some(state)=states.iter().find(|s|s["recipientId"]==row["id"])else{continue;};
+            row["sourceMaterialStates"]=json!({
+                "name":state["name"],"address":state["address"],"contact":state["contact"],
+                "product":state["product"]
+            });
+            if let Some(items)=row["items"].as_array_mut(){
+                for item in items{
+                    if let Some(s)=state["items"].as_array().into_iter().flatten()
+                        .find(|s|s["itemId"]==item["id"]){
+                        item["sourceMaterialStates"]=json!({"product":s["product"],"quantity":s["quantity"]});
+                    }
+                }
+            }
+        }
+    }
 }
 
 // A blank value alone is insufficient to prove absence. Preserve every
@@ -5677,6 +5701,7 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
                 let detected_confirmation=item["quantityConfirmed"].clone();
                 let detected_issues=item["issues"].clone();
                 let new_sources=item["sources"].clone();
+                let source_material_states=item.get("sourceMaterialStates").cloned();
                 let new_id=previous["id"].clone();
                 if let (Some(from),Some(to))=(item["id"].as_str(),new_id.as_str()) {
                     item_rewrites.insert(from.to_owned(),to.to_owned());
@@ -5686,6 +5711,8 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
                 }
                 item["id"]=new_id.clone();
                 item["sources"]=new_sources;
+                if let Some(states)=source_material_states{item["sourceMaterialStates"]=states;}
+                else if let Some(object)=item.as_object_mut(){object.remove("sourceMaterialStates");}
                 if changed {
                     item["quantity"]=detected_quantity;
                     item["quantityConfirmed"]=detected_confirmation;
@@ -6041,6 +6068,8 @@ mod tests {
         assert_eq!(r["contact"],"CONFIRMED");
         assert_eq!(r["product"],"CONFIRMED");
         assert_eq!(r["items"][0]["quantity"],"MISSING");
+        assert_eq!(out["recipients"][0]["sourceMaterialStates"]["name"],"CONFIRMED");
+        assert_eq!(out["recipients"][0]["items"][0]["sourceMaterialStates"]["quantity"],"MISSING");
         assert!(out["recipients"][0]["items"][0]["quantity"].is_null());
         let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n3개";
         let out=blind_spot_analysis(raw,&catalog);

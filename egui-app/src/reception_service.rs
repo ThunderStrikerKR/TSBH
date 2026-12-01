@@ -51,6 +51,7 @@ pub fn scope_display_recognition(order_id:&str,recognition:&mut Value)->Result<(
         .ok_or("발주 인식 배송 목록이 없습니다.")?;
     crate::gateway::rules::scope_recognition_rows_for_order(order_id,rows,&mut candidates)?;
     if recognition.get("candidates").is_some(){recognition["candidates"]=candidates;}
+    crate::gateway::rules::refresh_material_states_display(recognition);
     Ok(())
 }
 
@@ -156,6 +157,7 @@ impl ReceptionAnalysis {
                 reference
             }).collect();
         self.recognition["recipients"]=rows.clone();
+        crate::gateway::rules::refresh_material_states_display(&mut self.recognition);
         self.linked_spans=source_highlight::collect(raw,&self.recognition);
     }
 

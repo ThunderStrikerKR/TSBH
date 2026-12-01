@@ -185,6 +185,7 @@ fn merge_item(incoming:&Value,prior:&Value)->Result<Value,String>{
         saved
     }else{ incoming.clone() };
     clone_field(&mut item,prior,"id")?;
+    clone_field(&mut item,incoming,"sourceMaterialStates")?;
     super::pricing::retain_manual_unit_price(&mut item,prior)?;
     if qty_changed {
         clone_field(&mut item,incoming,"quantity")?;

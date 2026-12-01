@@ -301,6 +301,9 @@ pub(crate) fn inherited_message_groups(issues:&[Value],indices:&[usize],recognit
 pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borrow::Cow<'a,str>{
     let kind=text(issue,"kind");
     let original=text(issue,"title");
+    if issue["internalReviewFirst"]==true{
+        return std::borrow::Cow::Borrowed(original);
+    }
     if kind=="APPLIED" && matches!(original,"거래처 별칭 적용"|"공통 별칭 적용"){
         if let Some((_,item))=review_item_context(issue,recognition){
             let term=text(&item["match"],"term").trim();

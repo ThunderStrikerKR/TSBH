@@ -213,6 +213,11 @@ fn set_item(payload:&Value,value:&str)->Result<Value,String>{
     set(&mut item,"sources",if preserve{
         field(&previous,"sources").clone()
     }else{json!([])})?;
+    if preserve{
+        if let Some(states)=previous.get("sourceMaterialStates"){
+            set(&mut item,"sourceMaterialStates",states.clone())?;
+        }
+    }
     if preserve && field(&previous,"origin").is_string(){
         set(&mut item,"origin",field(&previous,"origin").clone())?;
     }

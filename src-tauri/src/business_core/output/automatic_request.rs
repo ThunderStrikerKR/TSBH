@@ -68,6 +68,15 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         let mut row_issues=Vec::new();
         for issue in issues.iter().filter(|issue|matches_issue(issue,row)){
             row_issues.push(issue);
+            // A failed source relationship is not a missing customer field.
+            // Explicit employee inquiries use a neutral confirmation label.
+            if issue["internalReviewFirst"]==true{
+                if issue["inquiryRequested"]==true{
+                    if let Some(label)=unconfigured_label(row,issue){labels.push(label);}
+                    else{labels.push(s(issue,"title").to_owned());}
+                }
+                continue;
+            }
             let key=custom_key(s(issue,"kind"),!s(row,"address").trim().is_empty());
             let configured=key.and_then(|k|settings.get("automaticMessageTemplates")
                 .and_then(|v|v.get(k)).and_then(Value::as_str))

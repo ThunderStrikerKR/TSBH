@@ -152,6 +152,7 @@ fn merge_parsed_item(incoming:&Value,previous:&Value)->Result<Value,String>{
     let id=str_field(previous,"id");
     let mut item=if manual{previous.clone()}else{incoming.clone()};
     if manual{set_if_present(&mut item,"sources",incoming)?;}
+    set_if_present(&mut item,"sourceMaterialStates",incoming)?;
     set(&mut item,"id",json!(id))?;
     super::pricing::retain_manual_unit_price(&mut item,previous)?;
     if changed {

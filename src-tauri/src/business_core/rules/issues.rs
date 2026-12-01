@@ -67,6 +67,7 @@ fn internal_model(name:&str)->String {
 // One Rust eligibility predicate is used both to enable the staff button
 // and to authorize the final action. The React view must not duplicate it.
 fn can_approve_missing_quantity(item:&Value)->bool {
+    !super::material_states::quantity_pending(item).is_some_and(|state|state!="MISSING") &&
     !str_field(item,"productId").is_empty() &&
     !str_field(item,"variantId").is_empty() &&
     field(item,"quantityConfirmed").as_bool()==Some(false) &&
@@ -355,6 +356,27 @@ fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)
 }
 fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
     let Info{row,item,kind,title,evidence,field:field_name,stage,customer,resolution}=info;
+    let material_state=match kind{
+        "NAME"=>row.and_then(|r|super::material_states::pending(r,"name")),
+        "ADDRESS" if row.is_some_and(|r|str_field(r,"address").trim().is_empty())=>
+            row.and_then(|r|super::material_states::pending(r,"address")),
+        "CONTACT" if row.is_some_and(|r|str_field(r,"phone").trim().is_empty()&&
+            str_field(r,"mobile").trim().is_empty())=>
+            row.and_then(|r|super::material_states::pending(r,"contact")),
+        "ITEM"=>row.and_then(|r|super::material_states::pending(r,"product")),
+        "QUANTITY_MISSING"|"QUANTITY_LINK"=>item.and_then(super::material_states::quantity_pending),
+        _=>None
+    };
+    let internal_review=material_state.is_some_and(|s|s!="MISSING");
+    let title=if internal_review{
+        match kind{
+            "NAME"=>"수취인명 원문 연결 확인 필요".into(),
+            "ADDRESS"=>"배송주소 원문 연결 확인 필요".into(),
+            "CONTACT"=>"연락처 원문 연결 확인 필요".into(),
+            "ITEM"=>"상품 원문 연결 확인 필요".into(),
+            _=>title
+        }
+    }else{title};
     let id=issue_id(order,row,item,kind);
     let evidence=js_evidence(evidence);
     let decision=field(order,"issueResolutions").get(&id)
@@ -452,7 +474,11 @@ fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
     if let Some(span)=sources.and_then(|s|rows(s).iter().find(|v|str_field(v,"field")==field_name)){
         let _=set(&mut issue,"sourceSpan",span.clone());
     }
-    if let Some(customer)=customer{let _=set(&mut issue,"customer",json!(customer));}
+    if let Some(state)=material_state{issue["materialState"]=json!(state);}
+    if internal_review{issue["internalReviewFirst"]=json!(true);}
+    if let Some(customer)=customer.filter(|_|!internal_review){
+        let _=set(&mut issue,"customer",json!(customer));
+    }
     result.push(issue);
 }
 fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
@@ -617,8 +643,12 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
             }
             if field(item,"quantityConfirmed").as_bool()==Some(false)&&root!="QUANTITY_LINK"{
                 let evidence=json!([field(item,"quantity"),field(item,"quantityConfirmed")]);
-                add(&mut issues,o,Some(row),Some(item),"QUANTITY_MISSING",
-                    "상품에 귀속된 수량을 확정하세요.","quantity",Some(&evidence),1,None,None);
+                let pending=super::material_states::quantity_pending(item)
+                    .is_some_and(|state|state!="MISSING");
+                let (kind,title)=if pending{("QUANTITY_LINK","원문의 수량 연결을 확인하세요.")}
+                    else{("QUANTITY_MISSING","상품에 귀속된 수량을 확정하세요.")};
+                add(&mut issues,o,Some(row),Some(item),kind,
+                    title,"quantity",Some(&evidence),1,None,None);
             }
             let qty=field(item,"quantity").as_i64();
             if field(item,"quantityConfirmed").as_bool()!=Some(false)&&
