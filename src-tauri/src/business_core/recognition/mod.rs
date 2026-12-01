@@ -3622,6 +3622,54 @@ fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidat
         _=>*best=Some((score,Some(candidate))),
     }
 }
+// Compare a repeated written product/quantity relation with the broad
+// paragraph hypothesis. A paragraph alone supports every detached
+// edge; a complete alternating sequence supplies a more specific
+// source relationship. Both written directions are possible. A
+// missing, repeated or competing slot remains ambiguous rather than
+// being assigned merely because a count is still unused.
+fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
+    standalone:&[usize],claims:&[usize])->HashMap<usize,usize>{
+    let mut blocks=std::collections::BTreeMap::<usize,Vec<(usize,bool,usize)>>::new();
+    let mut quantities=standalone.iter().copied().collect::<BTreeSet<_>>();
+    for (item,&index) in planned.iter().enumerate(){
+        let h=&hits[index];
+        let e=&events[h.evidence];
+        blocks.entry(e.paragraph).or_default().push((e.start,true,item));
+        quantities.extend(h.quantities.iter().copied());
+    }
+    for q in quantities{
+        let e=&events[q];
+        blocks.entry(e.paragraph).or_default().push((e.start,false,q));
+    }
+    let mut pairs=HashMap::new();
+    for (_,mut block) in blocks{
+        if block.len()<4||block.len()%2!=0{continue;}
+        block.sort_unstable();
+        let product_first=block[0].1;
+        let mut local=Vec::new();
+        let valid=block.chunks_exact(2).all(|pair|{
+            if pair[0].1!=product_first||pair[1].1==product_first||pair[0].0>=pair[1].0{
+                return false;
+            }
+            let (item,source)=if product_first{(pair[0].2,pair[1].2)}else{(pair[1].2,pair[0].2)};
+            let hit=&hits[planned[item]];
+            let p=&events[hit.evidence];
+            let q=&events[source];
+            if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
+                FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
+                (!hit.quantities.is_empty()&&
+                    (hit.quantities.iter().any(|&i|i!=source)||claims[source]!=1))||
+                (hit.quantities.is_empty()&&(claims[source]!=0||!standalone.contains(&source))){
+                return false;
+            }
+            local.push((item,source));
+            true
+        });
+        if valid{pairs.extend(local);}
+    }
+    pairs
+}
 fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
     claims:&[usize],standalone:&[usize],recipient:usize,
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
@@ -3679,6 +3727,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             }
         }
     }
+    let repeated_pairs=repeated_item_quantity_relations(hits,planned,events,standalone,claims);
     let mut selected=vec![None;planned.len()];
     for edge in edges{
         let hit=&hits[planned[edge.item]];
@@ -3688,12 +3737,16 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             detached_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)&&
                 source_best.get(&edge.source).copied().flatten().and_then(|(_,i)|i)==Some(edge.item)
         };
+        let repeated=repeated_pairs.get(&edge.item)==Some(&edge.source);
         let confirmed=if edge.direct{
             recommended&&direct_count[edge.item]==1&&claims[edge.source]==1
         }else{
             (hit.quantities.is_empty()||(hit.common&&!hit.each))&&
-                direct_count[edge.item]==0&&edge.supported&&recommended&&
-                detached_count[edge.item]==1&&source_count.get(&edge.source)==Some(&1)
+                direct_count[edge.item]==0&&edge.supported&&
+                (repeated||
+                    (!repeated_pairs.contains_key(&edge.item)&&
+                        !repeated_pairs.values().any(|&q|q==edge.source)&&
+                        recommended&&detached_count[edge.item]==1&&source_count.get(&edge.source)==Some(&1)))
         };
         if confirmed{selected[edge.item]=Some(edge.source);}
         if let Some(log)=trace.as_mut(){
@@ -3703,10 +3756,11 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
                 "recipient":recipient,"candidateItem":edge.item,"normalizedScore":edge.score,
                 "weightVersion":profile.version,"weightProfile":profile.id,
                 "scoreRole":"competitive","eligible":edge.supported,
-                "relationshipSupported":edge.supported,"recommended":recommended,"selected":confirmed,
+                "relationshipSupported":edge.supported,"recommended":recommended||repeated,"selected":confirmed,
+                "repeatedItemQuantityRelation":repeated,
                 "explicitEach":hit.each,"common":hit.common,"competingItemClaims":claims[edge.source],
                 "ambiguous":if edge.direct{direct_count[edge.item]>1||claims[edge.source]>1}
-                    else{detached_count[edge.item]>1||source_count.get(&edge.source).copied().unwrap_or(0)>1}}));
+                    else{!repeated&&(detached_count[edge.item]>1||source_count.get(&edge.source).copied().unwrap_or(0)>1)}}));
         }
     }
     selected
@@ -6626,6 +6680,34 @@ mod tests {
         assert_eq!(c[1]["score"],0);
         assert_eq!(c[2]["score"],0);
         assert_eq!(c[3]["score"],-weights::SCALE);
+    }
+    #[test]
+    fn repeated_detached_item_counts_use_observed_order_not_candidate_order(){
+        for (raw,expected) in [("가\n2\n나\n3",vec![Some(2),Some(3)]),
+            ("2\n가\n3\n나",vec![Some(2),Some(3)]),
+            ("가\n나\n2\n3",vec![None,None]),
+            ("가\n2\n3\n나",vec![None,None])]{
+            let geometry=SourceGeometry::new(raw);
+            let make=|kind:&'static str,value:&str|{
+                let start=raw.find(value).unwrap();
+                let p=features::position(&geometry,start);
+                Evidence{kind,value:value.to_owned(),start,end:start+value.len(),line:p.line,
+                    paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
+            };
+            let events=vec![make("product","가"),make("product","나"),
+                make("quantity","2"),make("quantity","3")];
+            let hits=(0..2).map(|evidence|ProductHit{evidence,source_start:events[evidence].start,
+                line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,
+                quantities:vec![],common:false,each:false}).collect::<Vec<_>>();
+            let claims=direct_quantity_claims(&hits,events.len());
+            for profile in weights::EXPERIMENTS{
+                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[2,3],0,
+                    &mut None,&geometry,None,profile,&mut HashMap::new()),expected);
+                let reversed=expected.iter().copied().rev().collect::<Vec<_>>();
+                assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&[3,2],0,
+                    &mut None,&geometry,None,profile,&mut HashMap::new()),reversed);
+            }
+        }
     }
     #[test]
     fn dependent_product_roles_are_compared_in_the_same_delivery(){
