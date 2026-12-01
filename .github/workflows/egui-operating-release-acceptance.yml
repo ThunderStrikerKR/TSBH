@@ -36,6 +36,7 @@ on:
       - 'src-tauri/Cargo.lock'
       - 'egui-app/src/excel_service.rs'
       - 'egui-app/src/button/**'
+      - 'egui-app/src/ui_layout/pixel_paint.rs'
       - 'crates/bando-data-access/**'
       - 'src-tauri/src/business_core/catalog_clients.rs'
       - 'src-tauri/src/business_core/catalog_clients/**'
