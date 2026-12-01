@@ -7,7 +7,7 @@
     "egui-app/src/ui_layout/pixel_paint.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Previously verified reception overflow defect remains closed for 638bbc6. DPI paint-only correction changes modal rule pixels; exact new source visual evidence pending, physical non-96 DPI remains open.",
+  "reason": "Known intake defect closed and DPI arithmetic correction verified by automated tests and 96 DPI scoped actual Release visual comparison. Physical high DPI, other user actions/screens, full visual gate remain NOT_VERIFIED.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "sourceHead": "fd9e4c29211610d8e2a9f28f07d78b6c45da9482",
@@ -51,7 +51,8 @@
       "id": "I10-DPI-01",
       "description": "Shared modal toolbar rule truncates device-rounded stroke thickness at fractional scale; inset ends may remain fractional.",
       "status": "OPEN",
-      "correction": "Snap paint-only rule anchors and endpoints; constrain against full remaining surface instead of logical-width slice. Add test for 100/125/150/175/200% and bounded empty rule; closure requires exact new CI and physical visual evidence."
+      "correction": "Snap paint-only rule anchors and endpoints; constrain against full remaining surface instead of logical-width slice. Add test for 100/125/150/175/200% and bounded empty rule; closure requires exact new CI and physical visual evidence.",
+      "resolution": "Source fix and exact-commit regression tests passed. No 96 DPI visual regression; physical fractional DPI confirmation still required under original closure criteria."
     }
   ],
   "limits": [
@@ -106,7 +107,7 @@
     "decision": "No additional confirmed operating UI defect in captured scope; do not rewrite working common layout or treat missing evidence as a defect."
   },
   "dpiAudit": {
-    "status": "CONFIRMED_SOURCE_ARITHMETIC_DEFECT_PATCHED_CI_AND_PHYSICAL_VISUAL_OPEN",
+    "status": "SOURCE_FIX_AUTOMATED_CI_PASS_96_DPI_SCOPED_VISUAL_NO_REGRESSION_PHYSICAL_DPI_OPEN",
     "baseline": "11670b0006fdb396e5cb151f2534c634b0962d6d",
     "baselinePaintBlob": "e8716c758c46dd29588cd235756016a0c11dcffc",
     "sourceEvidence": "toolbar_rule builds a slice of logical_width before edge_rule computes rounded device thickness; at 150%/175%, 1pt becomes 2px then is truncated to 1.5/1.75px. Inset endpoints were not independently snapped. This is a source arithmetic defect, not a claimed observed high-DPI screenshot.",
@@ -147,6 +148,146 @@
       ],
       "decision": "Below-minimum monitor work area is a separate existing support boundary, not arbitrarily reduced. No forced scaling or global redesign. Actual OS behavior not verified."
     },
-    "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested."
+    "physicalEvidence": "96 DPI prior captures only; physical 120/144/168/192 DPI and mixed-monitor dock not tested.",
+    "latestEvidence": {
+      "verifiedHead": "f8167a3e1377c3da362bf51812d51edbe9a359f2",
+      "mergeSha": "615e5c9c2def488c25c83d513c1cdb7170ee576b",
+      "paintBlob": "6e2ddae25849fc6fe4afb3a805a57bd44b636822",
+      "artifactId": 15511354928,
+      "artifactDigest": "sha256:2d7cf7b61933e331d0563302d69328191363de5bfbea2143bcf7728f3b35f7fe",
+      "exeSha256": "d1219aa81c0b80d3ea2570c19708d767a082bb15aebf4bd31cbb36562d2c7562",
+      "pngCount": 25,
+      "manifestHashesChecked": 24,
+      "viewports": [
+        {
+          "width": 1920,
+          "height": 1080,
+          "dpi": 96
+        },
+        {
+          "width": 1440,
+          "height": 900,
+          "dpi": 96
+        }
+      ],
+      "comparisonArtifactId": 15504981896,
+      "identicalPixelImages": 18,
+      "changedImages": 7,
+      "changedScope": "Seven changed PNGs differ only in synthetic token text regions (search fields, filled product/group names, persisted group/product row); all six default viewport captures, three intake scroll captures, empty registration dialogs and other stable screens are pixel-identical.",
+      "scrollFullImageResetEqual": true,
+      "ci": {
+        "total": 14,
+        "passed": 14,
+        "runs": [
+          {
+            "name": "Native dependency security audit",
+            "id": 46693893907,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native client and factory XLSX boundary",
+            "id": 46693893752,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui compile gate",
+            "id": 46693894030,
+            "conclusion": "success"
+          },
+          {
+            "name": "Isolated freight SQLite verification",
+            "id": 46693893383,
+            "conclusion": "success"
+          },
+          {
+            "name": "Client-name migration and searchable-tag safety",
+            "id": 46693893257,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native egui interaction, management and workflow regression",
+            "id": 46693893535,
+            "conclusion": "success"
+          },
+          {
+            "name": "Windows egui operating Release acceptance",
+            "id": 46693893335,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui conditional layout allocation gate",
+            "id": 46693893166,
+            "conclusion": "success"
+          },
+          {
+            "name": "Git full-history secret audit",
+            "id": 46693893088,
+            "conclusion": "success"
+          },
+          {
+            "name": "egui unused code gate",
+            "id": 46693893095,
+            "conclusion": "success"
+          },
+          {
+            "name": "UI terminology gate",
+            "id": 46693893332,
+            "conclusion": "success"
+          },
+          {
+            "name": "Cell navigation contract",
+            "id": 46693893657,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native reception and SQLite regression",
+            "id": 46693893559,
+            "conclusion": "success"
+          },
+          {
+            "name": "Native Rust output and dispatcher regression",
+            "id": 46693893281,
+            "conclusion": "success"
+          }
+        ],
+        "compileRun": 46693894030,
+        "compileJob": 142808460508,
+        "releaseRun": 46693893335,
+        "releaseJob": 142808459023
+      },
+      "automatedDpi": {
+        "scales": [
+          1,
+          1.25,
+          1.5,
+          1.75,
+          2
+        ],
+        "passed": [
+          "modal_rules_keep_full_integer_pixel_thickness_and_bounds",
+          "paint_grid_preserves_half_pixel_bound_and_center_parity",
+          "fractional_modal_geometry_uses_logical_anchors_not_device_pixels"
+        ]
+      },
+      "nativeEvidence": {
+        "headerStable": true,
+        "bodyChangedAndRestored": true,
+        "productRowInk": [
+          0,
+          991
+        ],
+        "freightRowInk": [
+          0,
+          1014
+        ],
+        "productPrices": [
+          1000,
+          1500,
+          2000
+        ],
+        "saveRestartAndDatabaseParity": "PASS"
+      },
+      "review": "All 25 PNGs viewed as contact sheets and compared at original pixel resolution. 96 DPI captured scope no additional defect identified; high-DPI physical evidence unavailable. One reopen-start PNG is not individually listed in the manifest, covered by verified ZIP digest; no claim of 25 independent manifest hashes."
+    }
   }
 }
