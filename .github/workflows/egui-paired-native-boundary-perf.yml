@@ -2,9 +2,6 @@ name: 199 integrated Windows native boundary performance
 on:
   push:
     branches: [test/199-integrated-native-perf]
-    paths:
-      - 'scripts/paired-native-boundary-perf.*'
-      - '.github/workflows/egui-paired-native-boundary-perf.yml'
 permissions:
   contents: read
 concurrency:
