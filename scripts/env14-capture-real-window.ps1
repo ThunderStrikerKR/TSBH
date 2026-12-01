@@ -405,7 +405,61 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         Start-Sleep -Milliseconds 750
         $controls += [ordered]@{control='product-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1853;clientY=307;capture=(Save-CurrentCapture 'default-1920x1080-product-add' 1920 1080)}
         $controls += [ordered]@{control='product-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'small-1440x900-product-add' 1440 900)}
-        # No guessed form clicks or writes. Fixture closes the isolated child.
+        # Product editor and rates coordinates are from artifact 15435587631.
+        # Use the reviewed small viewport for write validation; both sizes
+        # already have registration dialog geometry evidence.
+        $bounds=Get-ClientBounds
+        if ($bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+            (Read-Pixel $bounds 710 15) -ne '18,31,40' -or
+            (Read-Pixel $bounds 1000 180) -ne '24,24,24') {
+            throw 'Reviewed product modal precondition mismatch'
+        }
+        Enter-ObservedField $bounds 1100 319 960 307 $ProductName
+        Enter-ObservedField $bounds 1040 556 960 545 '1000'
+        Enter-ObservedField $bounds 1040 600 960 589 '1500'
+        Enter-ObservedField $bounds 1040 644 960 633 '2000'
+        $controls += [ordered]@{control='product-filled';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-CurrentCapture 'small-1440x900-product-filled' 1440 900)}
+        if ((Read-Pixel $bounds 1296 756) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1260 768) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1330 768) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1296 780) -ne '255,255,255') {
+            throw 'Reviewed product registration button precondition mismatch'
+        }
+        Invoke-GuardedClick $bounds 1296 768
+        $deadline=(Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 250
+            $productClosed=(Read-Pixel $bounds 710 15) -eq '41,72,92'
+        } until ($productClosed -or (Get-Date) -ge $deadline)
+        if (!$productClosed) { throw 'Product registration did not close its editor' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='product-submit';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1296;clientY=768;capture=(Save-CurrentCapture 'small-1440x900-product-submitted' 1440 900)}
+        # Rust verifies the persisted unique product and all three prices
+        # from the isolated DB after the EXE is closed; no test writes it.
+        $null=Invoke-ObservedNavigation 'freight' 826 710 1440 900
+        $bounds=Get-ClientBounds
+        if ((Read-Pixel $bounds 620 120) -eq '16,16,16' -and (Read-Pixel $bounds 480 120) -eq '41,41,41') {
+            Invoke-GuardedClick $bounds 620 132
+            $deadline=(Get-Date).AddSeconds(10)
+            do { Start-Sleep -Milliseconds 250 } until ((Read-Pixel $bounds 620 120) -eq '41,41,41' -or (Get-Date) -ge $deadline)
+            Start-Sleep -Milliseconds 750
+        }
+        if ((Read-Pixel $bounds 620 120) -ne '41,41,41' -or
+            (Read-Pixel $bounds 1356 294) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1304 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1408 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1356 320) -ne '255,255,255') { throw 'Reviewed freight add target precondition mismatch' }
+        Invoke-GuardedClick $bounds 1356 307
+        $deadline=(Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $groupModal=(Read-Pixel $bounds 826 15) -ne '41,72,92' -and (Read-Pixel $bounds 1356 294) -ne '255,255,255'
+        } until ($groupModal -or (Get-Date) -ge $deadline)
+        if (!$groupModal) { throw 'Freight add click did not produce expected modal backdrop' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='freight-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1356;clientY=307;capture=(Save-CurrentCapture 'small-1440x900-freight-add' 1440 900)}
+        $controls += [ordered]@{control='freight-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'default-1920x1080-freight-add' 1920 1080)}
+        # Freight form controls are not guessed; capture for review first.
     } catch {
         $blocked=[ordered]@{status='BLOCKED_CONTROL';reason=$_.Exception.Message}
         try {
@@ -426,12 +480,12 @@ $process.Refresh()
 if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
 $manifest = [ordered]@{
-    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 8 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
-    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls;
-    remaining=@('review actual control PNG pixels','locate actual freight add button and form controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
+    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; syntheticProductName=$ProductName;
+    remaining=@('review actual control PNG pixels','locate actual freight form controls','freight save/reopen and product UI reopen checks','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
 $manifest | ConvertTo-Json -Depth 8 | Write-Host
