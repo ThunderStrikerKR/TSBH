@@ -97,6 +97,7 @@ def verify_discovery(listed, ignored, final, phase02=False, phase03=False, phase
         "physical_line_contexts_are_partition_invariant",
         "ordered_model_and_memo_occurrences_preserve_distinct_roles",
         "competing_address_ranges_survive_legacy_projection",
+        "blind_spot_cross_delivery_omission_does_not_move_materials",
         "blind_spot_single_delivery_omission_matrix",
         "blind_spot_nameless_irregular_partial_deliveries",
         "blind_spot_equal_field_values_do_not_merge_independent_deliveries",

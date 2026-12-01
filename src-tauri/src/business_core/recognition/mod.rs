@@ -2509,8 +2509,17 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     let patterned=leading.and_then(|l|if l{
         (boundary..anchors.len()).find(|&i|events[anchors[i]].kind=="name")
     }else{(0..boundary).rev().find(|&i|events[anchors[i]].kind=="name")});
+    // Address/contact completeness is not an item-owner constraint.
+    // local_product_owner has already checked unique local membership
+    // and every actually present delivery field for conflicts. Preserve
+    // that relation irrespective of which optional fields were written.
+    // An independently observed incompatible cycle remains a rival;
+    // an inferred document-wide direction alone cannot veto local facts.
+    // Detached counts still require their own item relationship.
     let selected=match local_owner{
-        Some((owner,"explicit_selected_recipient_record"|"corroborated_shipping_block"))=>Some(owner),
+        Some((owner,"explicit_selected_recipient_record"))=>Some(owner),
+        Some((owner,_)) if events[evidence_index].kind=="product"=>
+            repeated.is_none_or(|other|other==owner).then_some(owner),
         Some((owner,_)) if recommended==Some(owner)||patterned==Some(owner)=>Some(owner),
         Some(_)=>None,
         None=>recommended.filter(|&i|repeated==Some(i)||patterned==Some(i)),
@@ -5681,6 +5690,81 @@ mod tests {
                 _=>{}
             }
         }
+    }
+
+
+    #[test]
+    fn blind_spot_cross_delivery_omission_does_not_move_materials(){
+        let catalog=state();
+        let fields=[
+            ["수취인: 김가상","주소: 서울특별시 마포구 월드컵로 20","010-1234-5678","709","2개"],
+            ["수취인: 박가상","주소: 부산광역시 해운대구 센텀로 10","010-2345-6789","GT-1","3개"],
+            ["수취인: 이가상","주소: 경기도 의정부시 시민로 100","010-3456-7890","709-1","4개"],
+        ];
+        let names=["김가상","박가상","이가상"];
+        let addresses=["서울특별시 마포구 월드컵로 20","부산광역시 해운대구 센텀로 10",
+            "경기도 의정부시 시민로 100"];
+        let ids=["p709","pgt","p709-1"];
+        let mut failures=Vec::new();
+        // Same three independent shipments, regular and mixed item order.
+        // Preserve paragraph boundaries while deleting just one material.
+        // No expected value is derived from the old implementation.
+        for layout in 0..2{
+            for variant in 0..16{
+                let omitted=(variant>0).then(||((variant-1)/5,(variant-1)%5));
+                let raw=(0..3).map(|i|{
+                    let order=if layout==1&&i!=1{[3,4,0,2,1]}else{[0,1,2,3,4]};
+                    order.into_iter().filter_map(|f|
+                        (omitted!=Some((i,f))).then_some(fields[i][f]))
+                        .collect::<Vec<_>>().join("\n")
+                }).collect::<Vec<_>>().join("\n\n");
+                let out=analyze_with_trace(&raw,&catalog,None,true).unwrap();
+                let rows=out["recipients"].as_array().unwrap();
+                let mut flags=0u32;
+                if rows.len()!=3{flags|=1;}
+                let mut seen=HashSet::new();
+                for i in 0..3{
+                    let missing=|f|omitted==Some((i,f));
+                    // Use two surviving unique literal fields as alternatives
+                    // for finding the expected shipment, never output row order.
+                    let matches=rows.iter().filter(|r|
+                        (!missing(0)&&r["name"]==names[i])||
+                        (!missing(1)&&r["address"]==addresses[i])||
+                        (!missing(2)&&r["mobile"]==fields[i][2])).collect::<Vec<_>>();
+                    if matches.len()!=1{flags|=2<<(i*8);continue;}
+                    let r=matches[0];
+                    if !seen.insert(r["id"].as_str().unwrap()){flags|=2<<(i*8);}
+                    if r["name"]!=if missing(0){""}else{names[i]}{flags|=4<<(i*8);}
+                    if r["address"]!=if missing(1){""}else{addresses[i]}{flags|=8<<(i*8);}
+                    if r["mobile"]!=if missing(2){""}else{fields[i][2]}||r["phone"]!=""{
+                        flags|=16<<(i*8);
+                    }
+                    let items=r["items"].as_array().unwrap();
+                    if missing(3){
+                        if !items.is_empty(){flags|=32<<(i*8);}
+                        if !out["candidates"].as_array().unwrap().iter().any(|c|
+                            c["kind"]=="quantity"&&c["text"]==fields[i][4]&&c["recipientId"].is_null()){
+                            flags|=64<<(i*8);
+                        }
+                    }else if items.len()!=1||items[0]["productId"]!=ids[i]{
+                        flags|=32<<(i*8);
+                    }else{
+                        let expected=if missing(4){None}else{Some(i as u64+2)};
+                        if items[0]["quantity"].as_u64()!=expected||
+                            items[0]["quantityConfirmed"]!=expected.is_some(){
+                            flags|=64<<(i*8);
+                        }
+                    }
+                }
+                // All variants are evaluated, including later cases after
+                // a failure. Log synthetic case ordinals and flags only.
+                println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=20107,{},{},{},{}",
+                    layout,variant,rows.len(),flags);
+                if flags!=0{failures.push((layout,variant,flags));}
+                else{blind_spot_analysis(&raw,&catalog);}
+            }
+        }
+        assert!(failures.is_empty(),"cross-delivery omission changed surviving material relations");
     }
 
     #[test]
