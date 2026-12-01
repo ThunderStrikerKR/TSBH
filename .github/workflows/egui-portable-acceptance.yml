@@ -74,8 +74,8 @@ jobs:
           $updates = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64.zip' -File)
           if ($updates.Count -ne 1 -or $updates[0].Length -ge $full[0].Length) { throw 'Expected one smaller ordinary update' }
           if ((Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash -ne $fullHash) { throw 'Full baseline changed' }
-          "BANDO_CI_PORTABLE_ZIP=$($full[0].FullName)" >> $env:GITHUB_ENV
-          "BANDO_CI_UPDATE_ZIP=$($updates[0].FullName)" >> $env:GITHUB_ENV
+          "BANDO_CI_PORTABLE_ZIP=$($full[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BANDO_CI_UPDATE_ZIP=$($updates[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build independent native OCR acceptance harness
         shell: pwsh
         run: |
