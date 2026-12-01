@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][int]$AppProcessId,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [Parameter(Mandatory=$true)][ValidatePattern("^ENV14UI[0-9a-f]{32}$")][string]$ProductName,
-    [Parameter(Mandatory=$true)][ValidatePattern("^ENV14GR[0-9a-f]{32}$")][string]$GroupName
+    [Parameter(Mandatory=$true)][ValidatePattern("^ENV14GR[0-9a-f]{32}$")][string]$GroupName,
+    [switch]$Reopen
 )
 $ErrorActionPreference = 'Stop'
 # APPDATA/LOCALAPPDATA are intentionally isolated by the Rust fixture.
@@ -85,6 +86,13 @@ public static class BandoEvidenceWin32 {
         events[0].type = 1;
         events[0].data.keyboard.scan = (ushort)ch;
         events[0].data.keyboard.flags = down ? 0x0004u : 0x0006u;
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
+    public static bool Backspace(bool down) {
+        INPUT[] events = new INPUT[1];
+        events[0].type = 1;
+        events[0].data.keyboard.vk = 0x08;
+        events[0].data.keyboard.flags = down ? 0u : 2u;
         return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
     }
     public static bool LeftButton(bool down) {
@@ -292,7 +300,7 @@ function Invoke-GuardedClick([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) 
 }
 # Only enter the synthetic test token and price digits in reviewed white fields.
 function Enter-ObservedField([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y,[int]$sampleX,[int]$sampleY,[string]$value) {
-    if ($value -notmatch '^(ENV14(?:UI|GR)[0-9a-f]{32}|[0-9]+)$') { throw 'Unexpected synthetic input' }
+    if ($value -notmatch '^(ENV14(?:UI|GR)[0-9a-f]{32,33}|[0-9]+)$') { throw 'Unexpected synthetic input' }
     if ((Read-Pixel $bounds $sampleX $sampleY) -ne '255,255,255') { throw 'Reviewed editable field precondition mismatch' }
     Invoke-GuardedClick $bounds $x $y
     Assert-Foreground $bounds
@@ -340,6 +348,72 @@ function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width
     $toColor=Read-Pixel $bounds $x 15
     throw "Native click did not produce selected navigation state: $page (from=$fromColor; target=$toColor)"
 }
+# Read-only restart evidence: use the real search fields measured in artifact 15440504955.
+# A longer nonexistent token is a negative control. Removing its last character
+# must restore the persisted row. Pixel counts prove a row was painted, not OCR
+# or exact text recognition; retain the full PNGs for independent visual review.
+function Count-RowInk([System.Drawing.Rectangle]$bounds,[int]$top) {
+    Assert-Foreground $bounds
+    $bmp=[System.Drawing.Bitmap]::new(329,29)
+    $g=[System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.CopyFromScreen(($bounds.X+416),($bounds.Y+$top),0,0,$bmp.Size,[System.Drawing.CopyPixelOperation]::SourceCopy)
+        $n=0
+        for ($y=0;$y -lt $bmp.Height;$y++) {
+            for ($x=0;$x -lt $bmp.Width;$x++) {
+                $px=$bmp.GetPixel($x,$y)
+                if ($px.R -gt 110 -and $px.G -gt 110 -and $px.B -gt 110) { $n++ }
+            }
+        }
+        return $n
+    } finally { $g.Dispose(); $bmp.Dispose() }
+}
+function Capture-ReopenedSearch([string]$page,[string]$token,[int]$rowTop) {
+    $bounds=Get-ClientBounds
+    if ($bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+        (Read-Pixel $bounds 420 295) -ne '255,255,255') { throw "Reopen search field precondition mismatch: $page" }
+    Enter-ObservedField $bounds 530 307 420 295 ($token+'0')
+    $deadline=(Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 300
+        $negativeInk=Count-RowInk $bounds $rowTop
+    } until ($negativeInk -lt 30 -or (Get-Date) -ge $deadline)
+    if ($negativeInk -ge 30) { throw "Reopen negative search did not clear row: $page" }
+    Start-Sleep -Milliseconds 750
+    $negativeInk=Count-RowInk $bounds $rowTop
+    if ($negativeInk -ge 30) { throw "Reopen negative row was not stable: $page" }
+    $negative=Save-CurrentCapture "$page-negative" 1440 900
+    Assert-Foreground $bounds
+    if (![BandoEvidenceWin32]::Backspace($true)) { throw 'Search backspace down failed' }
+    try { Start-Sleep -Milliseconds 150 }
+    finally { if (![BandoEvidenceWin32]::Backspace($false)) { throw 'Search backspace up failed' } }
+    $deadline=(Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 300
+        $positiveInk=Count-RowInk $bounds $rowTop
+    } until ($positiveInk -gt 180 -or (Get-Date) -ge $deadline)
+    if ($positiveInk -le 180) { throw "Persisted search row not painted: $page" }
+    Start-Sleep -Milliseconds 750
+    $positiveInk=Count-RowInk $bounds $rowTop
+    if ($positiveInk -le 180) { throw "Persisted search row not stable: $page" }
+    $positive=Save-CurrentCapture "$page-positive" 1440 900
+    return [ordered]@{page=$page;token=$token;negativeInk=$negativeInk;positiveInk=$positiveInk;negative=$negative;positive=$positive;status='ROW_PAINTED_TEXT_REVIEW_PENDING'}
+}
+if ($Reopen) {
+    $null=Save-Capture 'reopen-start' 1440 900
+    $null=Invoke-ObservedNavigation 'products' 710 262 1440 900
+    $controls += Capture-ReopenedSearch 'product' $ProductName 435
+    $null=Invoke-ObservedNavigation 'freight' 826 710 1440 900
+    $bounds=Get-ClientBounds
+    if ((Read-Pixel $bounds 620 120) -eq '16,16,16' -and (Read-Pixel $bounds 480 120) -eq '41,41,41') {
+        Invoke-GuardedClick $bounds 620 132
+        $deadline=(Get-Date).AddSeconds(10)
+        do { Start-Sleep -Milliseconds 250 } until ((Read-Pixel $bounds 620 120) -eq '41,41,41' -or (Get-Date) -ge $deadline)
+        Start-Sleep -Milliseconds 750
+    }
+    if ((Read-Pixel $bounds 620 120) -ne '41,41,41') { throw 'Reopen freight rates tab not selected' }
+    $controls += Capture-ReopenedSearch 'freight' $GroupName 391
+} else {
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
         $records += [ordered]@{ label=$case.label; status='BLOCKED_DESKTOP_SIZE'; requestedWidth=$case.width; requestedHeight=$case.height }
@@ -505,6 +579,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $controls += $blocked
     }
 }
+}
 } finally {
     if ($changedDisplay) {
         $restore = [BandoEvidenceWin32]::ChangeDisplaySettingsEx($screen.DeviceName,[ref]$originalMode,[IntPtr]::Zero,0,[IntPtr]::Zero)
@@ -515,13 +590,20 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
 $process.Refresh()
 if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
+if ($Reopen) {
+    $manifest=[ordered]@{status=$(if ($controls.Count -eq 2 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'REOPEN_ROWS_PAINTED_TEXT_REVIEW_PENDING'} else {'BLOCKED_CAPTURE'});sourceSha=$env:GITHUB_SHA;exeSha256=(Get-EvidenceSha256 $exe);processId=$AppProcessId;syntheticProductName=$ProductName;syntheticGroupName=$GroupName;displayMode=$displayMode;searches=$controls}
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
+    $manifest | ConvertTo-Json -Depth 8 | Write-Host
+    if ($manifest.status -ne 'REOPEN_ROWS_PAINTED_TEXT_REVIEW_PENDING') { throw 'Reopen row evidence incomplete' }
+    exit 0
+}
 $manifest = [ordered]@{
     status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
     capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
-    remaining=@('review actual control PNG pixels','product and group UI reopen checks','seven visual criteria and DPI review')
+    remaining=@('review actual control PNG pixels','restart evidence is in reopen/manifest.json; exact text requires review','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
 $manifest | ConvertTo-Json -Depth 8 | Write-Host

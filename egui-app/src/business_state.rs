@@ -544,6 +544,25 @@ mod production_launch_defaults_tests{
         assert!(group["current"]["maxBundle"].is_null());
         assert!(group["history"].as_array().is_some_and(|v|v.is_empty()));
         println!("ENV14-UI: native freight registration persisted exactly once; existing groups and unconfirmed tariff state verified after EXE close");
+        let first_manifest:serde_json::Value=serde_json::from_str(
+            std::fs::read_to_string(output.join("manifest.json")).unwrap().trim_start_matches('\u{feff}')
+        ).unwrap();
+        let restarted=fixture.launch();
+        assert_ne!(first_manifest["processId"].as_u64().unwrap(),u64::from(restarted.0.id()),
+            "reopen must use a different EXE process");
+        let reopen=output.join("reopen");
+        let status=Command::new("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
+            .arg(&script).arg("-AppProcessId").arg(restarted.0.id().to_string())
+            .arg("-OutputDirectory").arg(&reopen)
+            .arg("-ProductName").arg(&product_name).arg("-GroupName").arg(&group_name)
+            .arg("-Reopen").status().unwrap();
+        assert!(status.success(),"actual EXE restart search capture blocked");
+        drop(restarted);
+        let reopened=super::load().unwrap();
+        assert_eq!(reopened["products"],after_state["products"],"read-only UI reopen changed products");
+        assert_eq!(reopened["shipping"],after_state["shipping"],"read-only UI reopen changed shipping");
+        println!("ENV14-UI: restarted exact EXE; native negative and positive search rows captured; products and shipping unchanged");
         println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
     }
 
