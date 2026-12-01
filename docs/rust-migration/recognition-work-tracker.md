@@ -345,3 +345,6 @@
 
 
 - 201차 M01 착수: 단일 anchor 수량에 따른 OwnerAssessment::fixed 자동 귀속 분기 제거(주소/연락처/품목 및 detached quantity 공통). sole_delivery_relation은 실제 동일 문단/주기, 독립 상충 목적지, 별도 cycle, 관측 core 관계를 평가. 단일 후보의 이름/주소 대표 자체는 별도 독립 관계로 세지 않음. 빈 줄만으로 새 배송 생성 금지, 양립 가능한 문서 연속구간 허용. anchorless 품목 편집용 가설은 기존 호환 목적 유지하되 독립 귀속 확정으로 표시하지 않음, anchorless 연락처/분리 수량 자동 귀속 제거. 명시 레코드, 기존 불완전 발주 처리 계약, 정답/가중치/main 유지. mandatory CI test sole_candidate_does_not_override_independent_source_boundaries: 일부 후보가 제외된 그래프에서 동일 블록·독립 상충 주소·다른 cycle·정상 문단 연속 구간의 관계 검증. 새 CI 검증 전 완료 아님. 주의: 양립 가능한 문서 연속 판단과 anchorless 편집 가설은 여전히 전체 공동 관계 설계의 감사 대상; M01 전체 근본 해결로 주장하지 않음. VERIFYING.
+
+
+- 201차 M01 검증 [46681815335](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46681815335) head 5434950: success, recognition-core job142764957456 245 passed / 0 failed / 3 ignored (88.90s), Windows job142764956903 success. sole_candidate_does_not_override_independent_source_boundaries 통과, 단일 누락 9/9 및 복수 배송 누락 32/32 유지. 독립 필드 178/179, type 78/78, ownershipAndSku 56/57, quantityLink 44/44, synthetic 54/54, unseen 39/39. 네 프로파일 regressionFree=true, baseline-v1 유지. M01 해당 범위 수정 및 검증 완료. 양립 가능한 문서 연속 가설/anchorless 편집 가설 및 문단 없는 복합 누락은 추가 감사 대상. 사용자 지시: 필요한 부분만 부분 재구현, 실제 오류 또는 설계 불일치 확인된 경로에 한정, 전체 엔진의 불필요한 재작성이나 기존 정답 보호를 위한 예외 누적 금지. 이번 CI 성공에 따라 추가 운영 코드 변경 불필요; 검증 기록만 갱신. main 미병합.
