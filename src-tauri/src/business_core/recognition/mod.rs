@@ -3036,10 +3036,23 @@ fn recipient_name_pattern_improves(base:&CompositionEvaluation,anchors:&[usize],
         _=>None
     });
     let Some(owner)=next_anchors.iter().position(|&a|a==source)else{return false;};
+    // A former address/contact coordinate is still written material.
+    // Its order can support a name role, not a new shipment. Require
+    // a retained, independently established non-conflicting relation.
+    let retained_coordinate=replaced.filter(|&old|{
+        if !matches!(events[old].kind,"address"|"phone"|"mobile")||
+            !next.linked[owner].contains(&old){return false;}
+        let Some(previous)=anchors.iter().position(|&a|a==old)else{return false;};
+        base.candidate_to_recipient[previous].is_some()&&
+            base.independent[previous].iter().any(|&e|
+                e!=old&&e!=source&&!conflicting_sources.contains(&e)&&
+                base.linked[previous].contains(&e)&&next.linked[owner].contains(&e))
+    });
     let mut stronger=false;
-    for &e in &next.independent[owner]{
-        if e==source||replaced==Some(e)||conflicting_sources.contains(&e)||
-            !next.linked[owner].contains(&e){continue;}
+    for e in next.independent[owner].iter().copied()
+        .chain(retained_coordinate.filter(|old|!next.independent[owner].contains(old))){
+        if e==source||(replaced==Some(e)&&retained_coordinate!=Some(e))||
+            conflicting_sources.contains(&e)||!next.linked[owner].contains(&e){continue;}
         let Some(expected)=role(events[e].kind).and_then(|r|directions[r])else{continue;};
         let actual=events[source].start<events[e].start;
         if actual!=expected{return false;}
