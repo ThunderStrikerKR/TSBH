@@ -5609,6 +5609,43 @@ mod tests {
         out
     }
 
+    fn blind_spot_role_diagnostic(out:&Value,case:usize){
+        let entries=out["decisionTrace"]["entries"].as_array().unwrap();
+        let num=|e:&Value,key:&str|e[key].as_u64().unwrap_or(0);
+        let bit=|e:&Value,key:&str|usize::from(e[key]==true);
+        // Only synthetic case identifiers, source coordinates, counts and flags.
+        for e in entries{
+            match e["kind"].as_str(){
+                Some("recipientRoleAlternative")=>{
+                    println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={case},{},{},{},{},{},{},{},{},{}",
+                        num(e,"sourceByte"),e["replacedByte"].as_u64().map_or(0,|v|v+1),
+                        bit(e,"evaluated"),bit(e,"preservesIndependentRelations"),
+                        bit(e,"newIndependentRelation"),bit(e,"independentNamePatternImproves"),
+                        bit(e,"protectedItemQuantity"),bit(e,"independentQuantity"),bit(e,"viable"));
+                    if let Some(lost)=e["lostRelations"].as_array(){
+                        for link in lost{
+                            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC alternative={case},99,{},{},{}",
+                                link[0].as_u64().unwrap_or(0),link[1].as_u64().unwrap_or(0),
+                                link[2].as_u64().map_or(0,|v|v+1));
+                        }
+                    }
+                },
+                Some("recipientRoleDecision")=>println!(
+                    "SYNTHETIC_RECIPIENT_DIAGNOSTIC choice={case},98,{},{},{},{}",
+                    bit(e,"alternativeSelected"),bit(e,"multipleSupportedAlternatives"),
+                    num(e,"viableSourceCount"),bit(e,"jointCompositionSelected")),
+                Some("recipientCompositionAlternative")=>println!(
+                    "SYNTHETIC_RECIPIENT_DIAGNOSTIC representative={case},{},{},{},{},{}",
+                    num(e,"startByte"),bit(e,"distinctDestination"),bit(e,"separateRepeat"),
+                    bit(e,"separateItemBlocks"),bit(e,"entersOwnershipCompetition")),
+                Some("recipientAnchor")=>println!(
+                    "SYNTHETIC_RECIPIENT_DIAGNOSTIC anchors={case},{},{},{}",
+                    num(e,"startByte"),bit(e,"selected"),bit(e,"independentRelationship")),
+                _=>{}
+            }
+        }
+    }
+
     #[test]
     fn blind_spot_single_delivery_omission_matrix(){
         let catalog=state();
@@ -5622,6 +5659,12 @@ mod tests {
                 .collect::<Vec<_>>().join("\n");
             let out=blind_spot_analysis(&raw,&catalog);
             let rows=out["recipients"].as_array().unwrap();
+            // Synthetic-only diagnostics through the existing redacted CI log.
+            // Code 20101: mask, row count, candidate count, unassigned count.
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=20101,{},{},{},{}",
+                mask,rows.len(),out["candidates"].as_array().unwrap().len(),
+                out["unassigned"].as_array().unwrap().len());
+            if rows.len()!=1{blind_spot_role_diagnostic(&out,20101);}
             assert_eq!(rows.len(),1,"omission mask {mask}");
             let row=&rows[0];
             assert_eq!(row["name"],if mask&1==0{"김가상"}else{""},"mask {mask}");
@@ -5745,6 +5788,13 @@ mod tests {
         let out=blind_spot_analysis(raw,&catalog);
         let rows=out["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),3);
+        // Code 20106: missing expected synthetic role is represented by
+        // its fixture ordinal, not a written name or contact value.
+        for (i,name) in ["김가상","가상상사","박가상"].iter().enumerate(){
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=20106,{},{}",
+                i,usize::from(rows.iter().any(|r|r["name"].as_str()==Some(*name))));
+        }
+        blind_spot_role_diagnostic(&out,20106);
         for (name,mobile,id,q) in [("김가상","010-1234-5678","pgt",2),
             ("가상상사","","p709",3),("박가상","010-3456-7890","p709-1",4)]{
             let row=rows.iter().find(|r|r["name"]==name).expect("source recipient");
