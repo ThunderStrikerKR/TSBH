@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows-egui-portable:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release' || github.ref == 'refs/heads/integration/v0.8.0-security' || github.ref == 'refs/heads/integration/v0.8.0-security-i09'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release' || github.ref == 'refs/heads/integration/v0.8.0-security' || github.ref == 'refs/heads/integration/v0.8.0-security-i09' || github.ref == 'refs/heads/integration/200-env14-residual'
     permissions:
       contents: read
       actions: read
@@ -54,45 +54,103 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
-      - name: Build the actual native egui Windows executable
-        shell: pwsh
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+      # The real packaging script independently requires successful exact-SHA
+      # push/dispatch security CI and approved OCR inventory. No PR or cache bypass.
+      - name: Generate actual approved full and ordinary update ZIPs
+        shell: powershell
         run: |
-          cargo build --locked --release --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui
+          $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
+          ./scripts/package-windows-egui.ps1 -Full
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (!(Test-Path "egui-app/target/release/bando-hub-egui.exe" -PathType Leaf)) { throw "Native egui executable missing" }
+          $full = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-windows-x64.zip' -File)
+          if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
+          $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
+          ./scripts/package-windows-egui.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $updates = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64.zip' -File)
+          if ($updates.Count -ne 1 -or $updates[0].Length -ge $full[0].Length) { throw 'Expected one smaller ordinary update' }
+          if ((Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash -ne $fullHash) { throw 'Full baseline changed' }
+          "BANDO_CI_PORTABLE_ZIP=$($full[0].FullName)" >> $env:GITHUB_ENV
+          "BANDO_CI_UPDATE_ZIP=$($updates[0].FullName)" >> $env:GITHUB_ENV
       - name: Build independent native OCR acceptance harness
         shell: pwsh
         run: |
-          $records = cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --test portable_ocr --release --no-run --message-format=json
+          $records = cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --target x86_64-pc-windows-msvc --no-default-features --test portable_ocr --release --no-run --message-format=json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $harness = @($records | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
             $_.reason -eq "compiler-artifact" -and $_.target.name -eq "portable_ocr" -and $_.executable
           })
           if ($harness.Count -ne 1) { throw "Expected exactly one OCR test executable" }
           "BANDO_CI_OCR_HARNESS=$($harness[0].executable)" >> $env:GITHUB_ENV
-      - name: Package the actual egui executable and OCR folder
+      - name: Verify approved OCR after ordinary update with outbound network blocked
+        shell: pwsh
+        run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -UpdateZipPath $env:BANDO_CI_UPDATE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
+      # Only the disposable test EXE receives Mesa; production build/artifacts stay untouched.
+      - name: Prepare CI-only x64 software OpenGL
         shell: pwsh
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "bando-egui-portable-stage"
-          $zip = Join-Path $env:RUNNER_TEMP "BANDO-HUB-egui-Windows-x64-portable.zip"
-          if ((Test-Path $root) -or (Test-Path $zip)) { throw "Unexpected existing package stage" }
-          New-Item -ItemType Directory -Path $root | Out-Null
-          Copy-Item "egui-app/target/release/bando-hub-egui.exe" (Join-Path $root "bando-hub-egui.exe")
-          . ./scripts/ocr-release-trust.ps1
-          Copy-Item -LiteralPath $env:BANDO_APPROVED_OCR_ROOT -Destination (Join-Path $root "ocr") -Recurse
-          Assert-ApprovedOcr (Join-Path $root "ocr") $env:BANDO_OCR_APPROVAL_MANIFEST $env:BANDO_OCR_APPROVAL_SHA256
-          $info = [ordered]@{ commit = $env:GITHUB_SHA; executableSha256 = (Get-FileHash (Join-Path $root "bando-hub-egui.exe")).Hash; architecture = "Windows x64" }
-          $info | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $root "build-info.json")
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [IO.Compression.ZipFile]::CreateFromDirectory($root, $zip)
-          "BANDO_CI_PORTABLE_ZIP=$zip" >> $env:GITHUB_ENV
-      - name: Verify relocated native OCR with outbound network blocked
+          $tag = '26.3.1'
+          $name = "mesa-llvmpipe-x64-$tag.7z"
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/mmozeiko/build-mesa/releases/tags/$tag"
+          $assets = @($release.assets | Where-Object { $_.name -eq $name })
+          if ($release.tag_name -ne $tag -or $assets.Count -ne 1) { throw 'Expected pinned Mesa asset missing' }
+          $asset = $assets[0]
+          $url = "https://github.com/mmozeiko/build-mesa/releases/download/$tag/$name"
+          $expected = '08145a3717e0c1be0d97b74b53070f14eb39cb2f7de22f84fe20d1a581299c12'
+          if ($asset.browser_download_url -ne $url -or $asset.digest -ne "sha256:$expected") { throw 'Mesa asset identity or pinned digest mismatch' }
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          $dest = Join-Path $env:RUNNER_TEMP 'env14-mesa'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw 'Mesa SHA256 mismatch' }
+          Write-Host "CI-only Mesa $tag SHA256: $actual"
+          New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
+          & 7z.exe x $archive "-o$dest" -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $drivers = @(Get-ChildItem -LiteralPath $dest -Recurse -File -Filter 'opengl32.dll')
+          if ($drivers.Count -ne 1) { throw 'Expected one x64 software OpenGL driver' }
+          "BANDO_ENV14_MESA_DIR=$($drivers[0].Directory.FullName)" >> $env:GITHUB_ENV
+      - name: Verify ordinary packaged EXE and CMD startup against isolated standard DB
         shell: pwsh
-        run: ./scripts/verify-egui-portable-ocr.ps1 -ZipPath $env:BANDO_CI_PORTABLE_ZIP -HarnessPath $env:BANDO_CI_OCR_HARNESS
+        run: |
+          $root=Join-Path $env:RUNNER_TEMP ('env14-package-' + [guid]::NewGuid().ToString('N'))
+          try {
+            Expand-Archive -LiteralPath $env:BANDO_CI_UPDATE_ZIP -DestinationPath $root
+            $info=Get-Content -LiteralPath (Join-Path $root 'build-info.json') -Raw | ConvertFrom-Json
+            if ($info.commit -ne $env:GITHUB_SHA -or $info.packageType -ne 'update' -or $info.productImageMigration) { throw 'Package identity mismatch' }
+            $env:BANDO_ENV14_RELEASE_EXE=Join-Path $root 'BANDO-HUB.exe'
+            $env:BANDO_CI_PACKAGED_CMD=Join-Path $root 'RUN_BANDO_HUB.cmd'
+            if ((Get-FileHash -LiteralPath $env:BANDO_ENV14_RELEASE_EXE -Algorithm SHA256).Hash -ne $info.executableSha256) { throw 'Packaged EXE hash mismatch' }
+            $allowed=@('BANDO-HUB.exe','RUN_BANDO_HUB.cmd','README.txt','build-info.json','ocr-required-id.txt')
+            $actual=@(Get-ChildItem -LiteralPath $root -Force | ForEach-Object {$_.Name})
+            if (@(Compare-Object -ReferenceObject $allowed -DifferenceObject $actual).Count -ne 0) { throw 'Unexpected ordinary update contents' }
+            foreach ($test in @(
+              'business_state::production_launch_defaults_tests::isolated_release_first_reported_buttons',
+              'business_state::production_launch_defaults_tests::isolated_packaged_cmd_launch'
+            )) {
+              $result=& cargo test --locked --release --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --target x86_64-pc-windows-msvc --target-dir egui-app/target --no-default-features $test -- --exact --ignored --nocapture --test-threads=1 2>&1
+              $code=$LASTEXITCODE
+              $result | ForEach-Object { Write-Host $_ }
+              if ($code -ne 0) { exit $code }
+              $log=$result | Out-String
+              $marker=if ($test.EndsWith('isolated_packaged_cmd_launch')) {'ENV14-PACKAGE: exact packaged CMD launched the matching EXE against isolated standard DB'} else {'ENV14: nonstandard DB readable; all five write domains denied; both DBs unchanged'}
+              if (!$log.Contains($marker) -or !$log.Contains('1 passed; 0 failed')) { throw "Packaged startup evidence missing: $test" }
+            }
+            Write-Host 'ENV14-PACKAGE: ordinary ZIP EXE and CMD startup/authorization verified; CI-only graphics staged only in disposable fixture'
+          } finally {
+            Remove-Item Env:BANDO_CI_PACKAGED_CMD,Env:BANDO_ENV14_RELEASE_EXE -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BANDO-HUB-egui-Windows-x64-portable-OCR
-          path: ${{ runner.temp }}/BANDO-HUB-egui-Windows-x64-portable.zip
+          name: BANDO-HUB-Windows-x64-verified-package
+          path: |
+            ${{ env.BANDO_CI_PORTABLE_ZIP }}
+            ${{ env.BANDO_CI_UPDATE_ZIP }}
           if-no-files-found: error
           retention-days: 7
