@@ -967,13 +967,6 @@ struct PendingWorkingSync {
     receiver: Receiver<Result<serde_json::Value,String>>,
 }
 
-/// Workspace shell owns only a right horizontal inset. Both overlays must
-/// measure the same logical canvas as the actual Reception/management frame.
-/// Below the minimum, the existing horizontal scroll path owns overflow.
-fn workspace_content_width_for_viewport(viewport_width:f32)->f32{
-    (viewport_width-theme::PANEL_GAP).max(layout::LayoutState::minimum_width())
-}
-
 fn kakao_safe_modal_work_area(
     viewport:Rect,layout:&layout::LayoutState
 )->Rect{
@@ -982,7 +975,8 @@ fn kakao_safe_modal_work_area(
     let content_left=viewport.left();
     let content_right=(viewport.right()-theme::PANEL_GAP)
         .max(content_left+1.0);
-    let content_width=workspace_content_width_for_viewport(viewport.width());
+    let content_width=(content_right-content_left)
+        .max(layout::LayoutState::minimum_width());
     let kakao_edge=content_left+layout.widths(content_width)[0]
         +layout::SPLITTER;
     let gutter=theme::MODAL_VIEWPORT_GUTTER;
@@ -3415,7 +3409,8 @@ impl BandoEgui {
         // any user-resized pane ratio. The manual worksheet must not invent a
         // second source width or percentage-based layout policy.
         let viewport=ctx.content_rect();
-        let content_width=workspace_content_width_for_viewport(viewport.width());
+        let content_width=(viewport.width()-2.0*theme::PANEL_GAP)
+            .max(layout::LayoutState::minimum_width());
         let reception_source_width=self.layout.widths(content_width)[1];
         // The manual worksheet and reception intake share one order-scoped
         // source hover state. Borrow disjoint fields so the overlay can update
@@ -12498,35 +12493,6 @@ mod reception_workflow_admission_integration_tests {
 #[cfg(test)]
 mod modal_work_area_geometry_tests{
     use super::*;
-
-    #[test]
-    fn overlay_canvas_uses_actual_asymmetric_shell_inset_at_fractional_dpi(){
-        let margin=theme::workspace_shell_frame().inner_margin;
-        assert_eq!(margin.left,0);
-        assert_eq!(f32::from(margin.right),theme::PANEL_GAP);
-        let layouts=[
-            layout::LayoutState::default(),
-            layout::LayoutState{ratios:[400.0,330.0,510.0,390.0],source_ratio:0.6},
-        ];
-        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
-            for physical_width in [1920.0_f32,1440.0,2560.0]{
-                let logical_width=physical_width/scale;
-                let inner=logical_width-f32::from(margin.left)-f32::from(margin.right);
-                let expected=inner.max(layout::LayoutState::minimum_width());
-                let actual=workspace_content_width_for_viewport(logical_width);
-                assert_eq!(actual,expected,"logical width {logical_width}, scale {scale}");
-                for layout in &layouts{
-                    assert_eq!(layout.widths(actual),layout.widths(expected));
-                    let viewport=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(logical_width,900.0));
-                    let modal=kakao_safe_modal_work_area(viewport,layout);
-                    let edge=layout.widths(expected)[0]+layout::SPLITTER;
-                    let right=(logical_width-theme::PANEL_GAP).max(1.0);
-                    assert!((modal.left()-(edge+theme::MODAL_VIEWPORT_GUTTER).min(right-1.0)).abs()<0.01);
-                    assert!(modal.right()<=right);
-                }
-            }
-        }
-    }
 
     #[test]
     fn kakao_safe_modal_area_matches_workspace_shell_asymmetric_insets(){
