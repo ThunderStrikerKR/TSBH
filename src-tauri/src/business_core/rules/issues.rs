@@ -487,7 +487,7 @@ fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
     emit(result,o,Info{row,item,kind,title:title.into(),evidence,field,stage,customer,resolution});
 }
 pub(super) fn order_issues(o:&Value)->Vec<Value>{
-    let mut issues=Vec::new();
+    let mut issues=super::document_review::issues(o);
     // The review is action-oriented: neither manual selection nor a missing
     // auto-match ("NONE") warrants an extra provenance card. A missing dealer
     // already has the single actionable CLIENT issue below. Keep the evidence
@@ -559,7 +559,7 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
     }
     for row in rows(field(o,"recipients")){
         let who=format!("{}님",if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")});
-        if !rows(field(row,"unassignedEvidence")).is_empty(){
+        if !super::document_review::active(o)&&!rows(field(row,"unassignedEvidence")).is_empty(){
             add(&mut issues,o,Some(row),None,"UNASSIGNED_EVIDENCE",
                 "상품 또는 수량 정보가 연결되지 않았습니다","product",
                 row.get("unassignedEvidence"),1,None,None);
@@ -766,6 +766,10 @@ pub(super) fn synchronize(order:&mut Value)->Result<(),String>{
 pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
     let action=required_str(payload,"action")?;
     let mut order=req(payload,"order")?.clone();
+    if super::document_review::apply_approval(&mut order,payload)?{
+        synchronize(&mut order)?;
+        return Ok(json!({"order":order}));
+    }
     match action {
         "request_customer_inquiry"|"cancel_customer_inquiry"=>{
             let id=required_str(payload,"issueId")?;

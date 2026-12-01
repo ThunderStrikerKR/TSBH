@@ -321,6 +321,10 @@ fn apply(payload:&Value)->Result<Value,String>{
     }
     let mut next=previous.clone();
     set(&mut next,"analysisEvidence",candidates)?;
+    if str_field(previous,"analysisRaw")!=raw{
+        if let Some(object)=next.as_object_mut(){object.remove("documentReviewApprovals");}
+    }
+    super::document_review::install(&mut next,evidence);
     let original_snapshot=field(previous,"analysisSnapshot");
     if str_field(original_snapshot,"raw")!=raw {
         set(&mut next,"analysisSnapshot",json!({

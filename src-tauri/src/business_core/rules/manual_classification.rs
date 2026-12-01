@@ -125,6 +125,8 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
         }
     }
     let mut next=order.clone();
+    super::document_review::copy_approvals(&mut next,model);
+    let document_review=super::document_review::active(&next);
     set(&mut next,"recipients",json!(model_rows))?;
     set(&mut next,"manualClassification",json!({
         "blocks":field(model,"blocks"),"assignments":field(model,"assignments")
@@ -150,7 +152,9 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
                 }
             }
         }
-        if field(recipient,"unassignedReviewRetained")!=&Value::Bool(true){
+        if document_review{
+            recipient.as_object_mut().ok_or("배송 행 정보 오류")?.remove("unassignedEvidence");
+        }else if field(recipient,"unassignedReviewRetained")!=&Value::Bool(true){
             recipient.as_object_mut().ok_or("배송 행 정보 오류")?
                 .remove("unassignedEvidence");
         }else{
@@ -213,6 +217,7 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
                 .ok_or("수취인 출처 정보 오류")?.push(span);
         }
     }
+    super::document_review::prune(&mut next);
     super::issues::synchronize(&mut next)?;
     Ok(json!({"order":next}))
 }

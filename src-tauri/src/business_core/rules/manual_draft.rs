@@ -115,11 +115,13 @@ fn initial(payload:&Value)->Result<Value,String>{
     }
     if let Some(saved)=order.get("manualClassification").filter(|v|!v.is_null()){
         let old=field(saved,"assignments");
-        return Ok(json!({"model":{"rows":recipients,"blocks":field(saved,"blocks"),
-            "assignments":old},"assignmentOrder":assignment_order(payload,&json!({"assignments":old}))}));
+        let mut model=json!({"rows":recipients,"blocks":field(saved,"blocks"),"assignments":old});
+        super::document_review::copy_approvals(&mut model,order);
+        return Ok(json!({"model":model,"assignmentOrder":assignment_order(payload,&json!({"assignments":old}))}));
     }
-    Ok(json!({"model":{"rows":recipients,"blocks":blocks,"assignments":assignments},
-        "assignmentOrder":keys}))
+    let mut model=json!({"rows":recipients,"blocks":blocks,"assignments":assignments});
+    super::document_review::copy_approvals(&mut model,order);
+    Ok(json!({"model":model,"assignmentOrder":keys}))
 }
 fn set_item(payload:&Value,value:&str)->Result<Value,String>{
     let cell=req(payload,"cell")?;
@@ -287,6 +289,7 @@ fn assign(payload:&Value)->Result<Value,String>{
             "model":model,"cell":cell,"value":field(block,"text")}))?
     };
     let mut updated=next["model"].clone();
+    super::document_review::clear_linked_exclusions(&mut updated,block);
     let target=format!("{}:{}:{}",str_field(cell,"recipientId"),
         str_field(cell,"itemId"),str_field(cell,"field"));
     let removed=updated["assignments"].as_object().ok_or("배정 정보 오류")?

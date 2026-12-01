@@ -154,6 +154,8 @@ mod correction_rules;
 mod reception_operations;
 mod reception_merge;
 mod material_states;
+mod document_review;
+pub(crate) use document_review::install as install_document_review;
 pub(crate) use material_states::refresh_display as refresh_material_states_display;
 mod kakao_title;
 mod manual_classification;
