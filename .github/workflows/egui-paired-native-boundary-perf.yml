@@ -1,7 +1,10 @@
 name: 199 integrated Windows native boundary performance
 on:
-  push:
-    branches: [test/199-integrated-native-perf]
+  pull_request:
+    branches: [integration/v0.8.0-security-i09]
+    paths:
+      - 'scripts/paired-native-boundary-perf.*'
+      - '.github/workflows/egui-paired-native-boundary-perf.yml'
 permissions:
   contents: read
 concurrency:
@@ -9,12 +12,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paired:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/199-integrated-native-perf'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           path: harness
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
