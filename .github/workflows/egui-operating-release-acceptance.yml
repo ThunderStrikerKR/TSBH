@@ -161,7 +161,7 @@ jobs:
             exit $code
           }
           $log = $result | Out-String
-          if (!$log.Contains('ENV14-UI: actual EXE desktop captures saved; visual review pending') -or !$log.Contains('1 passed; 0 failed')) {
+          if (!$log.Contains('ENV14-UI: actual EXE desktop captures saved; visual review pending') -or !$log.Contains('ENV14-UI: native product registration persisted exactly once; all three prices verified after EXE close') -or !$log.Contains('ENV14-UI: native freight registration persisted exactly once; existing groups and unconfirmed tariff state verified after EXE close') -or !$log.Contains('ENV14-UI: restarted exact EXE; native negative and positive search rows captured; products and shipping unchanged') -or !$log.Contains('1 passed; 0 failed')) {
             throw 'Actual EXE desktop capture evidence missing'
           }
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
@@ -180,7 +180,73 @@ jobs:
               throw "Capture manifest mismatch: $name"
             }
           }
-          Write-Host 'ENV14-UI: capture files and build identity verified; visual and interaction checks remain OPEN'
+          foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
+            foreach ($page in @('products','freight')) {
+              $entries = @($manifest.navigation | Where-Object { $_.viewport -eq $case.label -and $_.page -eq $page })
+              if ($entries.Count -ne 1) { throw "Missing or ambiguous navigation evidence: $($case.label) / $page" }
+              $entry = $entries[0]
+              $capture = $entry.capture
+              $name = "$($case.label)-$page.png"
+              if ($entry.status -ne 'NATIVE_NAV_CAPTURED_NOT_REVIEWED' -or $entry.input -ne 'Win32 SendInput' -or
+                  $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or $capture.width -ne $case.width -or
+                  $capture.height -ne $case.height -or $capture.dpi -ne 96 -or $capture.png -ne $name -or
+                  $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash) {
+                throw "Native navigation evidence mismatch: $name"
+              }
+            }
+          }
+          foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
+            foreach ($control in @('freight-rates-tab','product-add','freight-add')) {
+              $suffix = if ($control -eq 'freight-rates-tab') {'freight-rates'} else {$control}
+              $name = "$($case.label)-$suffix.png"
+              $entries = @($manifest.controls | Where-Object { $_.control -eq $control -and $_.capture.png -eq $name })
+              if ($entries.Count -ne 1) { throw "Missing observed control capture: $name" }
+              $entry = $entries[0]
+              $capture = $entry.capture
+              if ($entry.status -ne 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED' -or $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or
+                  $capture.width -ne $case.width -or $capture.height -ne $case.height -or $capture.dpi -ne 96 -or
+                  $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash) {
+                throw "Observed control evidence mismatch: $name"
+              }
+            }
+          }
+          foreach ($spec in @(@{control='product-filled';png='small-1440x900-product-filled.png'},@{control='product-submit';png='small-1440x900-product-submitted.png'},@{control='freight-add-return';png='small-1440x900-freight-add-return.png'},@{control='freight-filled';png='small-1440x900-freight-filled.png'},@{control='freight-submit';png='small-1440x900-freight-submitted.png'})) {
+            $entries = @($manifest.controls | Where-Object { $_.control -eq $spec.control -and $_.capture.png -eq $spec.png })
+            if ($entries.Count -ne 1) { throw "Missing native registration evidence: $($spec.png)" }
+            $entry = $entries[0]
+            $capture = $entry.capture
+            if ($entry.status -ne 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED' -or $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or
+                $capture.width -ne 1440 -or $capture.height -ne 900 -or $capture.dpi -ne 96 -or
+                $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $dir $spec.png) -Algorithm SHA256).Hash) {
+              throw "Native registration evidence mismatch: $($spec.png)"
+            }
+          }
+          if ($manifest.syntheticProductName -notmatch '^ENV14UI[0-9a-f]{32}$') { throw 'Synthetic product token missing' }
+          if ($manifest.syntheticGroupName -notmatch '^ENV14GR[0-9a-f]{32}$') { throw 'Synthetic freight group token missing' }
+          $reopenDir=Join-Path $dir 'reopen'
+          $reopen=Get-Content -LiteralPath (Join-Path $reopenDir 'manifest.json') -Raw | ConvertFrom-Json
+          if ($reopen.status -ne 'REOPEN_ROWS_PAINTED_TEXT_REVIEW_PENDING' -or $reopen.sourceSha -ne $manifest.sourceSha -or
+              $reopen.exeSha256 -ne $manifest.exeSha256 -or $reopen.processId -eq $manifest.processId -or
+              $reopen.syntheticProductName -ne $manifest.syntheticProductName -or $reopen.syntheticGroupName -ne $manifest.syntheticGroupName -or
+              @($reopen.searches).Count -ne 2) { throw 'Reopen process/build/token identity mismatch' }
+          foreach ($page in @('product','freight')) {
+            $entries=@($reopen.searches | Where-Object { $_.page -eq $page })
+            if ($entries.Count -ne 1) { throw "Reopen search missing: $page" }
+            $entry=$entries[0]
+            $expected=if ($page -eq 'product') {$manifest.syntheticProductName} else {$manifest.syntheticGroupName}
+            if ($entry.token -ne $expected -or $entry.status -ne 'ROW_PAINTED_TEXT_REVIEW_PENDING' -or
+                $entry.negativeInk -ge 30 -or $entry.positiveInk -le 180) { throw "Reopen row contract mismatch: $page" }
+            foreach ($kind in @('negative','positive')) {
+              $capture=$entry.$kind
+              $name="$page-$kind.png"
+              if ($capture.png -ne $name -or $capture.status -ne 'CAPTURED_NOT_REVIEWED' -or
+                  $capture.width -ne 1440 -or $capture.height -ne 900 -or $capture.dpi -ne 96 -or
+                  $capture.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $reopenDir $name) -Algorithm SHA256).Hash) {
+                throw "Reopen screenshot mismatch: $name"
+              }
+            }
+          }
+          Write-Host 'ENV14-UI: native saves, SQLite readback and restarted search row evidence verified; exact displayed text and visual criteria require review'
       - name: Upload actual EXE evidence including any blocker manifest
         if: always() && steps.capture.outcome != 'skipped' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.capture_actual_ui))
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

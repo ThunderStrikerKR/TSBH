@@ -4362,8 +4362,420 @@
     "pr74": "36f8055e98f955a325ac7440798ab23aea7f6f9c",
     "pr75": "64e42a902159d2d6af98d832d94e1aae478a8d35",
     "pr76": "2f202433fc28c9cb77c932e3b96382b13920d197",
-    "status": "COMMON_POLICY_SOURCE_PENDING_CI",
+    "status": "COMMON_POLICY_AND_PERFORMANCE_VERIFIED_HOSTED_NATIVE_UI_RETEST_PENDING",
     "decision": "Adopt PR74/76 standard-only Release writer and exact isolated TEST; explicit nonstandard read-only, reject relative APPDATA for automatic discovery while explicit valid DB remains readable. Remove five operation toggles and cross-permission dependencies. Keep I09 guarded connection, schema/sidecar checks, restore lock, owned backup workspace, separate preview, OCR approval and optional image feature.",
-    "remaining": "Port PR76 actual Release acceptance evidence contract and reconcile independently approved performance and other overlapping changes; no main merge or actual operating data access."
+    "remaining": "Port newer PR76 native registration and restart evidence harness only (latest source pinned 26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623); verify new exact integration CI; inspect actual screenshots/seven criteria, other DPI, package/OCR approval and actual store PC remain separate unverified gates; final design scope audit. No main merge or actual operating data access.",
+    "verifiedOperatingHead": "072018f6a6becc790111403260eb85c9e1f10b45",
+    "policyCommit": "23a514cd1dc3f676e83cd778eb95948e12344159",
+    "releaseAcceptanceCommit": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
+    "performanceCommits": [
+      "5727676164f3dc0b48165e2299c0483842aef82c",
+      "072018f6a6becc790111403260eb85c9e1f10b45"
+    ],
+    "ci": {
+      "passed": 14,
+      "total": 14,
+      "runs": [
+        {
+          "name": "Windows egui operating Release acceptance",
+          "id": 46539978070,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native dependency security audit",
+          "id": 46539978506,
+          "conclusion": "success"
+        },
+        {
+          "name": "Client-name migration and searchable-tag safety",
+          "id": 46539978129,
+          "conclusion": "success"
+        },
+        {
+          "name": "Isolated freight SQLite verification",
+          "id": 46539978276,
+          "conclusion": "success"
+        },
+        {
+          "name": "Windows egui compile gate",
+          "id": 46539978023,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native client and factory XLSX boundary",
+          "id": 46539978096,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native egui interaction, management and workflow regression",
+          "id": 46539978219,
+          "conclusion": "success"
+        },
+        {
+          "name": "Cell navigation contract",
+          "id": 46539978269,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native reception and SQLite regression",
+          "id": 46539978205,
+          "conclusion": "success"
+        },
+        {
+          "name": "Native Rust output and dispatcher regression",
+          "id": 46539978162,
+          "conclusion": "success"
+        },
+        {
+          "name": "UI terminology gate",
+          "id": 46539978189,
+          "conclusion": "success"
+        },
+        {
+          "name": "egui conditional layout allocation gate",
+          "id": 46539978204,
+          "conclusion": "success"
+        },
+        {
+          "name": "Git full-history secret audit",
+          "id": 46539978095,
+          "conclusion": "success"
+        },
+        {
+          "name": "egui unused code gate",
+          "id": 46539978435,
+          "conclusion": "success"
+        }
+      ],
+      "release": {
+        "runId": 46539978070,
+        "jobId": 142275850392,
+        "artifactId": 15437420734,
+        "status": "CAPTURE_ONLY_NOT_VISUAL_PASS",
+        "confirmed": [
+          "exact Release startup on isolated standard DB",
+          "separate Release fixture opened both editor paths and persisted group/product/client/settings; nonstandard read only",
+          "Excel gateway export, backup, history, inbox, settlement and duplicate replay"
+        ]
+      }
+    },
+    "performance": {
+      "status": "SCOPED_SYNTHETIC_RELEASE_VERIFIED_RETAIN_ALL",
+      "baseline": "5945257b39f4de191602778d8f9fc16d9fcfee5e",
+      "candidate": "072018f6a6becc790111403260eb85c9e1f10b45",
+      "full": {
+        "runId": 46551467846,
+        "jobId": 142315641460,
+        "artifactId": 15442541781,
+        "sampleCount": 180,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 95418400,
+            "candidate_wall_ns": 99359500,
+            "paired_wall_change_percent": 4.175601848306145,
+            "paired_wall_percent_by_round": [
+              10.106368326817744,
+              -2.4534034960263504,
+              5.8299160351457,
+              6.04015665437162,
+              1.2599056546177547,
+              4.175601848306145,
+              8.460434170350407,
+              1.4841179581984782,
+              4.149199735061582,
+              6.5320253894979805,
+              3.4205250268205942,
+              1.1988617327967375,
+              5.059898536958906,
+              8.497277570244567,
+              -0.6668094878824478
+            ],
+            "faster_pairs": 2,
+            "baseline_cpu_100ns": 937500,
+            "candidate_cpu_100ns": 937500,
+            "baseline_peak_ws_bytes": 19353600,
+            "candidate_peak_ws_bytes": 19300352,
+            "baseline_peak_commit_bytes": 10985472,
+            "candidate_peak_commit_bytes": 10985472
+          },
+          {
+            "case": "P01_preview",
+            "iterations": 160,
+            "parity": true,
+            "baseline_wall_ns": 935575200,
+            "candidate_wall_ns": 818799300,
+            "paired_wall_change_percent": -13.085082524239672,
+            "paired_wall_percent_by_round": [
+              -13.737546086019488,
+              -18.18027837986002,
+              -13.384232457861902,
+              -11.063664363912169,
+              -13.746745105603239,
+              -13.085082524239672,
+              -10.97051321121601,
+              -13.73771742631598,
+              -15.158560786228403,
+              -14.888250191685131,
+              -9.415866114232898,
+              -9.923914958127146,
+              -10.328025033003598,
+              -10.785515219480626,
+              -12.644454791053688
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 8906250,
+            "candidate_cpu_100ns": 7656250,
+            "baseline_peak_ws_bytes": 19386368,
+            "candidate_peak_ws_bytes": 19292160,
+            "baseline_peak_commit_bytes": 11104256,
+            "candidate_peak_commit_bytes": 11108352
+          },
+          {
+            "case": "P02_path",
+            "iterations": 1000,
+            "parity": true,
+            "baseline_wall_ns": 246127700,
+            "candidate_wall_ns": 129694800,
+            "paired_wall_change_percent": -47.36109579923681,
+            "paired_wall_percent_by_round": [
+              -46.77506330204824,
+              -47.78746136872451,
+              -47.493018808908836,
+              -47.36109579923681,
+              -48.69691548145666,
+              -47.08620828545171,
+              -48.4955675306837,
+              -47.57649538884128,
+              -44.903635662641975,
+              -49.65367458524078,
+              -47.0893361454237,
+              -48.201120471534445,
+              -46.92366116143471,
+              -32.308176966649086,
+              -43.36107950218177
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 2500000,
+            "candidate_cpu_100ns": 1250000,
+            "baseline_peak_ws_bytes": 19218432,
+            "candidate_peak_ws_bytes": 19288064,
+            "baseline_peak_commit_bytes": 11071488,
+            "candidate_peak_commit_bytes": 10911744
+          },
+          {
+            "case": "P03_reply_open",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 309711400,
+            "candidate_wall_ns": 117922700,
+            "paired_wall_change_percent": -61.902868106885336,
+            "paired_wall_percent_by_round": [
+              -62.67754763745328,
+              -61.464116680214886,
+              -61.08141295921126,
+              -62.031362306191596,
+              -61.699472476634696,
+              -61.60465050199829,
+              -62.60889008561301,
+              -63.86076002223297,
+              -61.7765886554384,
+              -61.604176694107096,
+              -61.902868106885336,
+              -62.66126451348618,
+              -62.233278696605545,
+              -60.818398016561915,
+              -62.31752390927448
+            ],
+            "faster_pairs": 15,
+            "baseline_cpu_100ns": 3125000,
+            "candidate_cpu_100ns": 1250000,
+            "baseline_peak_ws_bytes": 19361792,
+            "candidate_peak_ws_bytes": 19300352,
+            "baseline_peak_commit_bytes": 11116544,
+            "candidate_peak_commit_bytes": 11051008
+          },
+          {
+            "case": "P04_read",
+            "iterations": 300,
+            "parity": true,
+            "baseline_wall_ns": 116708000,
+            "candidate_wall_ns": 111704700,
+            "paired_wall_change_percent": -4.721256889918831,
+            "paired_wall_percent_by_round": [
+              -8.034419763932119,
+              -1.0021812737434013,
+              -13.58505931639325,
+              -7.129241326725124,
+              -3.0948162862722324,
+              -8.267466128342228,
+              -3.3327621071391853,
+              -3.784620872356807,
+              -4.0090229440577465,
+              3.847811981894886,
+              -7.879443722833539,
+              -5.071108023678525,
+              -7.307178737203536,
+              -4.721256889918831,
+              -1.6551491218954588
+            ],
+            "faster_pairs": 14,
+            "baseline_cpu_100ns": 1250000,
+            "candidate_cpu_100ns": 1093750,
+            "baseline_peak_ws_bytes": 19308544,
+            "candidate_peak_ws_bytes": 19275776,
+            "baseline_peak_commit_bytes": 11010048,
+            "candidate_peak_commit_bytes": 11075584
+          },
+          {
+            "case": "P04_shipping",
+            "iterations": 60,
+            "parity": true,
+            "baseline_wall_ns": 1602097300,
+            "candidate_wall_ns": 1606421100,
+            "paired_wall_change_percent": 1.3946990448234453,
+            "paired_wall_percent_by_round": [
+              -6.062161209380385,
+              1.3946990448234453,
+              0.07880556578748528,
+              2.949061625887593,
+              -7.432157463577756,
+              4.816070088199834,
+              -6.050185642605307,
+              3.082908884497839,
+              1.3549350555637876,
+              1.1222690532047965,
+              5.24895694649655,
+              10.356215357897716,
+              3.8137636970093594,
+              9.503405650969027,
+              -4.3064860647933525
+            ],
+            "faster_pairs": 4,
+            "baseline_cpu_100ns": 15625000,
+            "candidate_cpu_100ns": 15781250,
+            "baseline_peak_ws_bytes": 20238336,
+            "candidate_peak_ws_bytes": 19898368,
+            "baseline_peak_commit_bytes": 11681792,
+            "candidate_peak_commit_bytes": 11714560
+          }
+        ]
+      },
+      "selective": {
+        "runId": 46560686629,
+        "jobId": 142347075559,
+        "artifactId": 15447675727,
+        "sampleCount": 90,
+        "summary": [
+          {
+            "case": "P01_acl",
+            "variant": "candidate",
+            "iterations": 500,
+            "parity": true,
+            "baseline_wall_ns": 95600100,
+            "candidate_wall_ns": 97278100,
+            "paired_wall_change_percent": 1.7552282895101574,
+            "paired_wall_percent_by_round": [
+              3.600978216371119,
+              -18.51126903825049,
+              3.91059970240938,
+              1.7746534624434656,
+              1.366983109511716,
+              -7.536114284289268,
+              -3.80944707863481,
+              1.7660116730073105,
+              1.4240506329113924,
+              -3.4364247573703723,
+              1.7552282895101574,
+              3.750320898388188,
+              -2.10472357732691,
+              2.377890678272875,
+              2.760595366554358
+            ],
+            "faster_pairs": 5,
+            "baseline_cpu_100ns": 937500,
+            "candidate_cpu_100ns": 937500,
+            "baseline_peak_ws_bytes": 19402752,
+            "candidate_peak_ws_bytes": 19226624,
+            "baseline_peak_commit_bytes": 11038720,
+            "candidate_peak_commit_bytes": 11083776
+          },
+          {
+            "case": "P01_preview",
+            "variant": "candidate",
+            "iterations": 160,
+            "parity": true,
+            "baseline_wall_ns": 754014200,
+            "candidate_wall_ns": 748642500,
+            "paired_wall_change_percent": -1.0860599010690029,
+            "paired_wall_percent_by_round": [
+              -0.30703178289021416,
+              0.6713666665694095,
+              -1.7770186753455552,
+              0.7031199087812876,
+              3.649520741909336,
+              -2.8317638803142033,
+              -1.7076127434307493,
+              -1.333802456075133,
+              -4.164920978216896,
+              -3.112360656389939,
+              -3.214673858213948,
+              -1.0860599010690029,
+              4.485772903163413,
+              0.8482079888494037,
+              0.9905527586412648
+            ],
+            "faster_pairs": 9,
+            "baseline_cpu_100ns": 7031250,
+            "candidate_cpu_100ns": 7031250,
+            "baseline_peak_ws_bytes": 19329024,
+            "candidate_peak_ws_bytes": 19304448,
+            "baseline_peak_commit_bytes": 11059200,
+            "candidate_peak_commit_bytes": 11055104
+          },
+          {
+            "case": "P04_shipping",
+            "variant": "shipping",
+            "iterations": 60,
+            "parity": true,
+            "baseline_wall_ns": 1220199600,
+            "candidate_wall_ns": 1201537600,
+            "paired_wall_change_percent": -1.101879631283862,
+            "paired_wall_percent_by_round": [
+              3.2097884077005956,
+              -4.616493000849712,
+              -3.611624327791685,
+              -3.7008699232486224,
+              -3.2533475991597998,
+              -6.872780059292786,
+              -2.984739920932432,
+              -0.6959821478483793,
+              0.25530851746056965,
+              -1.101879631283862,
+              2.055676621506689,
+              -3.393965290640956,
+              3.036185373087148,
+              -0.25812756125919,
+              -0.3503196097738521
+            ],
+            "faster_pairs": 11,
+            "baseline_cpu_100ns": 11875000,
+            "candidate_cpu_100ns": 11718750,
+            "baseline_peak_ws_bytes": 20062208,
+            "candidate_peak_ws_bytes": 20029440,
+            "baseline_peak_commit_bytes": 11628544,
+            "candidate_peak_commit_bytes": 11489280
+          }
+        ]
+      },
+      "decision": "Retain P01-A exact fresh DACL check (always-set variant +1.76% ACL, -1.09% preview; no consistent gain from removal; avoids unnecessary writes); retain P04-B no redundant schema query (restored query -1.10%, small mixed effect; transactional and guarded validation retained). All other P01-P04 retained; P01-C not independently timed. P05 workbook candidate rejected by prior PR76; no port. No full application or store PC speed claims."
+    },
+    "followupNativeEvidence": {
+      "source": "26bc4f9fb6555fbd6d59ad6ad7d3bb35683d3623",
+      "status": "HARNESS_PORTED_CI_PENDING",
+      "scope": "only exact capture fixture function plus two CI-only files; no runtime changes; PR76 proof is not proof of integration revision"
+    }
   }
 }

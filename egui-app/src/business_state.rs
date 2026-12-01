@@ -472,6 +472,14 @@ mod production_launch_defaults_tests{
             .expect("CI must provide actual UI evidence output directory"));
         assert!(output.is_absolute(),"capture output must be absolute");
         let fixture=ReleaseFixture::new();
+        let product_name=format!("ENV14UI{}",uuid::Uuid::new_v4().simple());
+        let group_name=format!("ENV14GR{}",uuid::Uuid::new_v4().simple());
+        assert_eq!(super::bind_existing_tauri_database().unwrap(),Some(fixture.db.canonicalize().unwrap()));
+        let before=super::load_catalog().unwrap();
+        let before_state=super::load().unwrap();
+        let before_groups=before_state["shipping"]["groups"].as_array().unwrap();
+        assert!(!before_groups.iter().any(|g|g["name"].as_str()==Some(group_name.as_str())));
+        assert!(!before["products"].as_array().unwrap().iter().any(|p|p["name"].as_str()==Some(product_name.as_str())));
         let app=fixture.launch();
         let script=PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../scripts/env14-capture-real-window.ps1");
@@ -479,12 +487,62 @@ mod production_launch_defaults_tests{
         let status=Command::new("powershell.exe")
             .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
             .arg(&script).arg("-AppProcessId").arg(app.0.id().to_string())
-            .arg("-OutputDirectory").arg(&output).status().unwrap();
+            .arg("-OutputDirectory").arg(&output)
+            .arg("-ProductName").arg(&product_name)
+            .arg("-GroupName").arg(&group_name).status().unwrap();
         assert!(status.success(),"actual EXE capture blocked; inspect evidence manifest");
         assert!(output.join("manifest.json").is_file());
         for name in ["default-1920x1080.png","small-1440x900.png"]{
             assert!(output.join(name).is_file());
         }
+        // The app is the sole writer. Close it, then open the exact isolated
+        // business DB again and independently verify the native form result.
+        drop(app);
+        let after=super::load_catalog().unwrap();
+        let rows=after["products"].as_array().unwrap().iter()
+            .filter(|p|p["name"].as_str()==Some(product_name.as_str())).collect::<Vec<_>>();
+        assert_eq!(rows.len(),1,"native registration must persist exactly one unique product");
+        let product=rows[0];
+        assert!(product["id"].as_str().is_some_and(|id|!id.is_empty()));
+        let variants=product["variants"].as_array().unwrap();
+        assert_eq!(variants.len(),1);
+        assert_eq!(variants[0]["wholesale"],1000);
+        assert_eq!(variants[0]["semi"],1500);
+        assert_eq!(variants[0]["retail"],2000);
+        assert!(after["revision"].as_u64().unwrap()>before["revision"].as_u64().unwrap());
+        println!("ENV14-UI: native product registration persisted exactly once; all three prices verified after EXE close");
+        let after_state=super::load().unwrap();
+        let after_groups=after_state["shipping"]["groups"].as_array().unwrap();
+        let matches=after_groups.iter().filter(|g|g["name"].as_str()==Some(group_name.as_str())).collect::<Vec<_>>();
+        assert_eq!(matches.len(),1,"native freight registration must persist exactly one unique group");
+        assert_eq!(after_groups.len(),before_groups.len()+1,"only the new group should be added");
+        assert!(before_groups.iter().all(|g|after_groups.contains(g)),"existing freight groups must remain unchanged");
+        let group=matches[0];
+        assert!(group["id"].as_str().is_some_and(|id|!id.is_empty()));
+        assert!(group["current"]["version"].as_str().is_some_and(|id|!id.is_empty()));
+        assert_eq!(group["current"]["maxConfirmed"],false);
+        assert!(group["current"]["maxBundle"].is_null());
+        assert!(group["history"].as_array().is_some_and(|v|v.is_empty()));
+        println!("ENV14-UI: native freight registration persisted exactly once; existing groups and unconfirmed tariff state verified after EXE close");
+        let first_manifest:serde_json::Value=serde_json::from_str(
+            std::fs::read_to_string(output.join("manifest.json")).unwrap().trim_start_matches('\u{feff}')
+        ).unwrap();
+        let restarted=fixture.launch();
+        assert_ne!(first_manifest["processId"].as_u64().unwrap(),u64::from(restarted.0.id()),
+            "reopen must use a different EXE process");
+        let reopen=output.join("reopen");
+        let status=Command::new("powershell.exe")
+            .args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
+            .arg(&script).arg("-AppProcessId").arg(restarted.0.id().to_string())
+            .arg("-OutputDirectory").arg(&reopen)
+            .arg("-ProductName").arg(&product_name).arg("-GroupName").arg(&group_name)
+            .arg("-Reopen").status().unwrap();
+        assert!(status.success(),"actual EXE restart search capture blocked");
+        drop(restarted);
+        let reopened=super::load().unwrap();
+        assert_eq!(reopened["products"],after_state["products"],"read-only UI reopen changed products");
+        assert_eq!(reopened["shipping"],after_state["shipping"],"read-only UI reopen changed shipping");
+        println!("ENV14-UI: restarted exact EXE; native negative and positive search rows captured; products and shipping unchanged");
         println!("ENV14-UI: actual EXE desktop captures saved; visual review pending");
     }
 

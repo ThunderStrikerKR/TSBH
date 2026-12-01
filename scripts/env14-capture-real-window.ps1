@@ -3,7 +3,10 @@
 # Unsupported desktop sizes, focus or occlusion checks must not become PASS.
 param(
     [Parameter(Mandatory=$true)][int]$AppProcessId,
-    [Parameter(Mandatory=$true)][string]$OutputDirectory
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [Parameter(Mandatory=$true)][ValidatePattern("^ENV14UI[0-9a-f]{32}$")][string]$ProductName,
+    [Parameter(Mandatory=$true)][ValidatePattern("^ENV14GR[0-9a-f]{32}$")][string]$GroupName,
+    [switch]$Reopen
 )
 $ErrorActionPreference = 'Stop'
 # APPDATA/LOCALAPPDATA are intentionally isolated by the Rust fixture.
@@ -48,6 +51,55 @@ public static class BandoEvidenceWin32 {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx,dy;
+        public uint mouseData,flags,time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort vk,scan;
+        public uint flags,time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUTDATA {
+        [FieldOffset(0)] public MOUSEINPUT mouse;
+        [FieldOffset(0)] public KEYBDINPUT keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public INPUTDATA data;
+    }
+    [DllImport("user32.dll",SetLastError=true)]
+    public static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll",SetLastError=true)]
+    public static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll",SetLastError=true)]
+    static extern uint SendInput(uint count,INPUT[] input,int size);
+    // Deliver down/up in separate native calls across rendered frames.
+    // Do not teleport the cursor away before the release is processed.
+    public static bool UnicodeKey(char ch,bool down) {
+        INPUT[] events = new INPUT[1];
+        events[0].type = 1;
+        events[0].data.keyboard.scan = (ushort)ch;
+        events[0].data.keyboard.flags = down ? 0x0004u : 0x0006u;
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
+    public static bool Backspace(bool down) {
+        INPUT[] events = new INPUT[1];
+        events[0].type = 1;
+        events[0].data.keyboard.vk = 0x08;
+        events[0].data.keyboard.flags = down ? 0u : 2u;
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
+    public static bool LeftButton(bool down) {
+        INPUT[] events = new INPUT[1];
+        events[0].data.mouse.flags = down ? 0x0002u : 0x0004u;
+        return SendInput(1,events,Marshal.SizeOf(typeof(INPUT))) == 1;
+    }
     // DEVMODEW display union: 16 bytes (position, orientation, fixed output).
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     public struct DEVMODE {
@@ -88,6 +140,8 @@ $screen = [System.Windows.Forms.Screen]::FromHandle($handle)
 $desktop = $screen.Bounds
 $initialDesktop = $desktop
 $records = @()
+$navigation = @()
+$controls = @()
 $displayMode = [ordered]@{status='UNCHANGED'; attempts=@(); supported=@()}
 # Only change display modes on a disposable GitHub-hosted runner, never on
 # a developer/store machine or self-hosted runner. No registry persistence.
@@ -175,6 +229,11 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
     Start-Sleep -Milliseconds 750
     $bounds = Get-ClientBounds
     if ($bounds.Width -ne $width -or $bounds.Height -ne $height) { throw 'Requested client dimensions not achieved' }
+    return Save-CurrentCapture $label $width $height
+}
+function Save-CurrentCapture([string]$label,[int]$width,[int]$height) {
+    $bounds = Get-ClientBounds
+    if ($bounds.Width -ne $width -or $bounds.Height -ne $height) { throw 'Unexpected client dimensions' }
     Assert-Foreground $bounds
     $image = [System.Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
     $graphics = [System.Drawing.Graphics]::FromImage($image)
@@ -190,13 +249,336 @@ function Save-Capture([string]$label,[int]$width,[int]$height) {
         x=$bounds.X; y=$bounds.Y; dpi=[BandoEvidenceWin32]::GetDpiForWindow($handle);
         png=(Split-Path -Leaf $path); sha256=(Get-EvidenceSha256 $path) }
 }
+# Physical target positions reviewed on artifact 15430928910, exact two
+# viewports at 96 DPI. These are test-only observed positions, not app layout
+# constants. A changed layout must be reviewed, not clicked blindly.
+function Read-Pixel([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) {
+    Assert-Foreground $bounds
+    $pixel = [System.Drawing.Bitmap]::new(1,1)
+    $g = [System.Drawing.Graphics]::FromImage($pixel)
+    try {
+        $g.CopyFromScreen(($bounds.X+$x),($bounds.Y+$y),0,0,$pixel.Size,[System.Drawing.CopyPixelOperation]::SourceCopy)
+        $color=$pixel.GetPixel(0,0)
+        return "$($color.R),$($color.G),$($color.B)"
+    } finally { $g.Dispose(); $pixel.Dispose() }
+}
+# Shared native input path for navigation and observed management controls.
+function Invoke-GuardedClick([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Native input requires disposable hosted desktop' }
+    if ($x -lt 0 -or $y -lt 0 -or $x -ge $bounds.Width -or $y -ge $bounds.Height -or
+        [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96) { throw 'Native target outside reviewed viewport' }
+    $point = New-Object BandoEvidenceWin32+POINT
+    $point.X=$bounds.X+$x; $point.Y=$bounds.Y+$y
+    Assert-Foreground $bounds
+    if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) {
+        throw 'Click target is not owned by the isolated EXE'
+    }
+    if (![BandoEvidenceWin32]::SetCursorPos($point.X,$point.Y)) { throw 'Cannot move native pointer' }
+    $actual = New-Object BandoEvidenceWin32+POINT
+    if (![BandoEvidenceWin32]::GetCursorPos([ref]$actual) -or $actual.X -ne $point.X -or $actual.Y -ne $point.Y) {
+        throw 'Native cursor did not reach target'
+    }
+    # egui needs to observe hover, press and release in separate frames.
+    # Verify foreground and target ownership again immediately before input.
+    Start-Sleep -Milliseconds 200
+    Assert-Foreground $bounds
+    if ([BandoEvidenceWin32]::GetAncestor([BandoEvidenceWin32]::WindowFromPoint($point),2) -ne $handle) {
+        throw 'Click target changed after pointer movement'
+    }
+    if (![BandoEvidenceWin32]::LeftButton($true)) { throw 'SendInput mouse-down failed' }
+    try {
+        Start-Sleep -Milliseconds 180
+        Assert-Foreground $bounds
+    } finally {
+        if (![BandoEvidenceWin32]::LeftButton($false)) { throw 'SendInput mouse-up failed' }
+    }
+    Start-Sleep -Milliseconds 250
+    # Move off the toolbar so hover does not change selected-state sampling.
+    if (![BandoEvidenceWin32]::SetCursorPos(($bounds.Right-24),($bounds.Bottom-24))) {
+        throw 'Cannot clear pointer from toolbar'
+    }
+}
+# Only enter the synthetic test token and price digits in reviewed white fields.
+function Enter-ObservedField([System.Drawing.Rectangle]$bounds,[int]$x,[int]$y,[int]$sampleX,[int]$sampleY,[string]$value) {
+    if ($value -notmatch '^(ENV14(?:UI|GR)[0-9a-f]{32,33}|[0-9]+)$') { throw 'Unexpected synthetic input' }
+    if ((Read-Pixel $bounds $sampleX $sampleY) -ne '255,255,255') { throw 'Reviewed editable field precondition mismatch' }
+    Invoke-GuardedClick $bounds $x $y
+    Assert-Foreground $bounds
+    foreach ($ch in $value.ToCharArray()) {
+        Assert-Foreground $bounds
+        if (![BandoEvidenceWin32]::UnicodeKey($ch,$true)) { throw 'Unicode key down failed' }
+        try { Start-Sleep -Milliseconds 15 }
+        finally {
+            if (![BandoEvidenceWin32]::UnicodeKey($ch,$false)) { throw 'Unicode key up failed' }
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    Start-Sleep -Milliseconds 250
+}
+function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width,[int]$height) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Native navigation restricted to disposable hosted desktop'
+    }
+    $bounds = Get-ClientBounds
+    if ($bounds.Width -ne $width -or $bounds.Height -ne $height -or
+        [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96) {
+        throw 'Observed navigation coordinates require reviewed 96 DPI viewport'
+    }
+    # Selected and idle backgrounds were measured on both original captures.
+    # Verify the starting page and the destination's unselected state first.
+    $selected='41,72,92'
+    $idle='27,27,27'
+    if ((Read-Pixel $bounds $fromX 15) -ne $selected -or
+        (Read-Pixel $bounds $x 15) -ne $idle) {
+        throw "Navigation precondition mismatch: $page"
+    }
+    Invoke-GuardedClick $bounds $x 32
+    $deadline=(Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 200
+        if ((Read-Pixel $bounds $x 15) -eq $selected -and
+            (Read-Pixel $bounds $fromX 15) -eq $idle) {
+            Start-Sleep -Milliseconds 750
+            if ((Read-Pixel $bounds $x 15) -eq $selected) {
+                return [ordered]@{page=$page;clientX=$x;clientY=32;previousX=$fromX;selectedColor=$selected;input='Win32 SendInput'}
+            }
+        }
+    } while ((Get-Date) -lt $deadline)
+    $fromColor=Read-Pixel $bounds $fromX 15
+    $toColor=Read-Pixel $bounds $x 15
+    throw "Native click did not produce selected navigation state: $page (from=$fromColor; target=$toColor)"
+}
+# Read-only restart evidence: use the real search fields measured in artifact 15440504955.
+# A longer nonexistent token is a negative control. Removing its last character
+# must restore the persisted row. Pixel counts prove a row was painted, not OCR
+# or exact text recognition; retain the full PNGs for independent visual review.
+function Count-RowInk([System.Drawing.Rectangle]$bounds,[int]$top) {
+    Assert-Foreground $bounds
+    $bmp=[System.Drawing.Bitmap]::new(329,29)
+    $g=[System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.CopyFromScreen(($bounds.X+416),($bounds.Y+$top),0,0,$bmp.Size,[System.Drawing.CopyPixelOperation]::SourceCopy)
+        $n=0
+        for ($y=0;$y -lt $bmp.Height;$y++) {
+            for ($x=0;$x -lt $bmp.Width;$x++) {
+                $px=$bmp.GetPixel($x,$y)
+                if ($px.R -gt 110 -and $px.G -gt 110 -and $px.B -gt 110) { $n++ }
+            }
+        }
+        return $n
+    } finally { $g.Dispose(); $bmp.Dispose() }
+}
+function Capture-ReopenedSearch([string]$page,[string]$token,[int]$rowTop) {
+    $bounds=Get-ClientBounds
+    if ($bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+        (Read-Pixel $bounds 420 295) -ne '255,255,255') { throw "Reopen search field precondition mismatch: $page" }
+    Enter-ObservedField $bounds 530 307 420 295 ($token+'0')
+    $deadline=(Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 300
+        $negativeInk=Count-RowInk $bounds $rowTop
+    } until ($negativeInk -lt 30 -or (Get-Date) -ge $deadline)
+    if ($negativeInk -ge 30) { throw "Reopen negative search did not clear row: $page" }
+    Start-Sleep -Milliseconds 750
+    $negativeInk=Count-RowInk $bounds $rowTop
+    if ($negativeInk -ge 30) { throw "Reopen negative row was not stable: $page" }
+    $negative=Save-CurrentCapture "$page-negative" 1440 900
+    Assert-Foreground $bounds
+    if (![BandoEvidenceWin32]::Backspace($true)) { throw 'Search backspace down failed' }
+    try { Start-Sleep -Milliseconds 150 }
+    finally { if (![BandoEvidenceWin32]::Backspace($false)) { throw 'Search backspace up failed' } }
+    $deadline=(Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 300
+        $positiveInk=Count-RowInk $bounds $rowTop
+    } until ($positiveInk -gt 180 -or (Get-Date) -ge $deadline)
+    if ($positiveInk -le 180) { throw "Persisted search row not painted: $page" }
+    Start-Sleep -Milliseconds 750
+    $positiveInk=Count-RowInk $bounds $rowTop
+    if ($positiveInk -le 180) { throw "Persisted search row not stable: $page" }
+    $positive=Save-CurrentCapture "$page-positive" 1440 900
+    return [ordered]@{page=$page;token=$token;negativeInk=$negativeInk;positiveInk=$positiveInk;negative=$negative;positive=$positive;status='ROW_PAINTED_TEXT_REVIEW_PENDING'}
+}
+if ($Reopen) {
+    $null=Save-Capture 'reopen-start' 1440 900
+    $null=Invoke-ObservedNavigation 'products' 710 262 1440 900
+    $controls += Capture-ReopenedSearch 'product' $ProductName 435
+    $null=Invoke-ObservedNavigation 'freight' 826 710 1440 900
+    $bounds=Get-ClientBounds
+    if ((Read-Pixel $bounds 620 120) -eq '16,16,16' -and (Read-Pixel $bounds 480 120) -eq '41,41,41') {
+        Invoke-GuardedClick $bounds 620 132
+        $deadline=(Get-Date).AddSeconds(10)
+        do { Start-Sleep -Milliseconds 250 } until ((Read-Pixel $bounds 620 120) -eq '41,41,41' -or (Get-Date) -ge $deadline)
+        Start-Sleep -Milliseconds 750
+    }
+    if ((Read-Pixel $bounds 620 120) -ne '41,41,41') { throw 'Reopen freight rates tab not selected' }
+    $controls += Capture-ReopenedSearch 'freight' $GroupName 391
+} else {
 foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label='small-1440x900';width=1440;height=900})) {
     if ($desktop.Width -lt $case.width -or $desktop.Height -lt $case.height) {
         $records += [ordered]@{ label=$case.label; status='BLOCKED_DESKTOP_SIZE'; requestedWidth=$case.width; requestedHeight=$case.height }
     } else {
-        try { $records += Save-Capture $case.label $case.width $case.height }
-        catch { $records += [ordered]@{ label=$case.label;status='BLOCKED_CAPTURE';reason=$_.Exception.Message } }
+        try {
+            $records += Save-Capture $case.label $case.width $case.height
+            foreach ($target in @(@{page='products';x=710},@{page='freight';x=826})) {
+                $entry = Invoke-ObservedNavigation $target.page $target.x 262 $case.width $case.height
+                $entry.viewport=$case.label
+                $entry.capture=Save-CurrentCapture "$($case.label)-$($target.page)" $case.width $case.height
+                $entry.status='NATIVE_NAV_CAPTURED_NOT_REVIEWED'
+                $navigation += $entry
+                $null=Invoke-ObservedNavigation 'reception' 262 $target.x $case.width $case.height
+            }
+        } catch {
+            $blocked=[ordered]@{viewport=$case.label;status='BLOCKED_NAVIGATION_OR_CAPTURE';reason=$_.Exception.Message}
+            try {
+                $blocked.capture=Save-CurrentCapture "$($case.label)-navigation-failure" $case.width $case.height
+            } catch {
+                $blocked.captureError=$_.Exception.Message
+            }
+            $navigation += $blocked
+        }
     }
+}
+# Run additional controls only after all original navigation contracts pass.
+# Source: actual artifact 15434505984, both viewports reviewed at 96 DPI.
+# These clicks acquire evidence; a changed picture is not proof of saved data.
+if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and
+    @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0) {
+    try {
+        $null=Invoke-ObservedNavigation 'freight' 826 262 1440 900
+        $bounds=Get-ClientBounds
+        if ((Read-Pixel $bounds 480 120) -ne '41,41,41' -or (Read-Pixel $bounds 620 120) -ne '16,16,16') {
+            throw 'Reviewed freight tab precondition mismatch'
+        }
+        Invoke-GuardedClick $bounds 620 132
+        $deadline=(Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $tabSelected=(Read-Pixel $bounds 620 120) -eq '41,41,41' -and (Read-Pixel $bounds 480 120) -eq '16,16,16'
+        } until ($tabSelected -or (Get-Date) -ge $deadline)
+        if (!$tabSelected) { throw 'Freight management tab selection not confirmed' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='freight-rates-tab';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=620;clientY=132;capture=(Save-CurrentCapture 'small-1440x900-freight-rates' 1440 900)}
+        $controls += [ordered]@{control='freight-rates-tab';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'default-1920x1080-freight-rates' 1920 1080)}
+        $null=Invoke-ObservedNavigation 'reception' 262 826 1920 1080
+        $null=Invoke-ObservedNavigation 'products' 710 262 1920 1080
+        $bounds=Get-ClientBounds
+        if ((Read-Pixel $bounds 710 15) -ne '41,72,92' -or
+            (Read-Pixel $bounds 1853 294) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1815 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1891 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1853 320) -ne '255,255,255') {
+            throw 'Reviewed enabled product add target precondition mismatch'
+        }
+        Invoke-GuardedClick $bounds 1853 307
+        $deadline=(Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $modalChanged=(Read-Pixel $bounds 710 15) -ne '41,72,92' -and (Read-Pixel $bounds 1853 294) -ne '255,255,255'
+        } until ($modalChanged -or (Get-Date) -ge $deadline)
+        if (!$modalChanged) { throw 'Product add click did not produce expected modal backdrop change' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='product-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1853;clientY=307;capture=(Save-CurrentCapture 'default-1920x1080-product-add' 1920 1080)}
+        $controls += [ordered]@{control='product-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'small-1440x900-product-add' 1440 900)}
+        # Product editor and rates coordinates are from artifact 15435587631.
+        # Use the reviewed small viewport for write validation; both sizes
+        # already have registration dialog geometry evidence.
+        $bounds=Get-ClientBounds
+        if ($bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+            (Read-Pixel $bounds 710 15) -ne '18,31,40' -or
+            (Read-Pixel $bounds 1000 180) -ne '24,24,24') {
+            throw 'Reviewed product modal precondition mismatch'
+        }
+        Enter-ObservedField $bounds 1100 319 960 307 $ProductName
+        Enter-ObservedField $bounds 1040 556 960 545 '1000'
+        Enter-ObservedField $bounds 1040 600 960 589 '1500'
+        Enter-ObservedField $bounds 1040 644 960 633 '2000'
+        $controls += [ordered]@{control='product-filled';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-CurrentCapture 'small-1440x900-product-filled' 1440 900)}
+        if ((Read-Pixel $bounds 1296 756) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1260 768) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1330 768) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1296 780) -ne '255,255,255') {
+            throw 'Reviewed product registration button precondition mismatch'
+        }
+        Invoke-GuardedClick $bounds 1296 768
+        $deadline=(Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 250
+            $productClosed=(Read-Pixel $bounds 710 15) -eq '41,72,92'
+        } until ($productClosed -or (Get-Date) -ge $deadline)
+        if (!$productClosed) { throw 'Product registration did not close its editor' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='product-submit';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1296;clientY=768;capture=(Save-CurrentCapture 'small-1440x900-product-submitted' 1440 900)}
+        # Rust verifies the persisted unique product and all three prices
+        # from the isolated DB after the EXE is closed; no test writes it.
+        $null=Invoke-ObservedNavigation 'freight' 826 710 1440 900
+        $bounds=Get-ClientBounds
+        if ((Read-Pixel $bounds 620 120) -eq '16,16,16' -and (Read-Pixel $bounds 480 120) -eq '41,41,41') {
+            Invoke-GuardedClick $bounds 620 132
+            $deadline=(Get-Date).AddSeconds(10)
+            do { Start-Sleep -Milliseconds 250 } until ((Read-Pixel $bounds 620 120) -eq '41,41,41' -or (Get-Date) -ge $deadline)
+            Start-Sleep -Milliseconds 750
+        }
+        if ((Read-Pixel $bounds 620 120) -ne '41,41,41' -or
+            (Read-Pixel $bounds 1356 294) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1304 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1408 307) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1356 320) -ne '255,255,255') { throw 'Reviewed freight add target precondition mismatch' }
+        Invoke-GuardedClick $bounds 1356 307
+        $deadline=(Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $groupModal=(Read-Pixel $bounds 826 15) -ne '41,72,92' -and (Read-Pixel $bounds 1356 294) -ne '255,255,255'
+        } until ($groupModal -or (Get-Date) -ge $deadline)
+        if (!$groupModal) { throw 'Freight add click did not produce expected modal backdrop' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='freight-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1356;clientY=307;capture=(Save-CurrentCapture 'small-1440x900-freight-add' 1440 900)}
+        $controls += [ordered]@{control='freight-add';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'default-1920x1080-freight-add' 1920 1080)}
+        # Artifact 15438053127: actual 1440x900 freight modal reviewed and PNG hash verified.
+        # Return to the measured small viewport before any field input.
+        $controls += [ordered]@{control='freight-add-return';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-Capture 'small-1440x900-freight-add-return' 1440 900)}
+        $bounds=Get-ClientBounds
+        if ($bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
+            (Read-Pixel $bounds 826 15) -ne '18,31,40' -or
+            (Read-Pixel $bounds 1000 480) -ne '24,24,24' -or
+            (Read-Pixel $bounds 800 520) -ne '255,255,255' -or
+            (Read-Pixel $bounds 1120 581) -ne '27,27,27' -or
+            (Read-Pixel $bounds 1120 609) -ne '27,27,27' -or
+            (Read-Pixel $bounds 1065 595) -ne '27,27,27' -or
+            (Read-Pixel $bounds 1175 595) -ne '27,27,27') {
+            throw 'Reviewed freight name field or disabled submit precondition mismatch'
+        }
+        Enter-ObservedField $bounds 900 529 800 520 $GroupName
+        $deadline=(Get-Date).AddSeconds(10)
+        do {
+            Start-Sleep -Milliseconds 250
+            $groupEnabled=(Read-Pixel $bounds 1120 581) -eq '255,255,255' -and
+                (Read-Pixel $bounds 1120 609) -eq '255,255,255' -and
+                (Read-Pixel $bounds 1065 595) -eq '255,255,255' -and
+                (Read-Pixel $bounds 1175 595) -eq '255,255,255'
+        } until ($groupEnabled -or (Get-Date) -ge $deadline)
+        if (!$groupEnabled) { throw 'Freight submit did not enable after name entry' }
+        $controls += [ordered]@{control='freight-filled';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';capture=(Save-CurrentCapture 'small-1440x900-freight-filled' 1440 900)}
+        Invoke-GuardedClick $bounds 1120 595
+        $deadline=(Get-Date).AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 250
+            $groupClosed=(Read-Pixel $bounds 826 15) -eq '41,72,92' -and
+                (Read-Pixel $bounds 620 120) -eq '41,41,41'
+        } until ($groupClosed -or (Get-Date) -ge $deadline)
+        if (!$groupClosed) { throw 'Freight registration did not close its editor' }
+        Start-Sleep -Milliseconds 750
+        $controls += [ordered]@{control='freight-submit';status='NATIVE_CONTROL_CAPTURED_NOT_REVIEWED';clientX=1120;clientY=595;capture=(Save-CurrentCapture 'small-1440x900-freight-submitted' 1440 900)}
+        # Rust independently reads the group from the same isolated SQLite DB after the EXE closes.
+    } catch {
+        $blocked=[ordered]@{status='BLOCKED_CONTROL';reason=$_.Exception.Message}
+        try {
+            $bounds=Get-ClientBounds
+            $blocked.capture=Save-CurrentCapture 'management-control-failure' $bounds.Width $bounds.Height
+        } catch { $blocked.captureError=$_.Exception.Message }
+        $controls += $blocked
+    }
+}
 }
 } finally {
     if ($changedDisplay) {
@@ -208,16 +590,23 @@ foreach ($case in @(@{label='default-1920x1080';width=1920;height=1080},@{label=
 $process.Refresh()
 if ($process.HasExited) { throw 'Target exited during evidence capture' }
 $exe = $process.Path
+if ($Reopen) {
+    $manifest=[ordered]@{status=$(if ($controls.Count -eq 2 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'REOPEN_ROWS_PAINTED_TEXT_REVIEW_PENDING'} else {'BLOCKED_CAPTURE'});sourceSha=$env:GITHUB_SHA;exeSha256=(Get-EvidenceSha256 $exe);processId=$AppProcessId;syntheticProductName=$ProductName;syntheticGroupName=$GroupName;displayMode=$displayMode;searches=$controls}
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
+    $manifest | ConvertTo-Json -Depth 8 | Write-Host
+    if ($manifest.status -ne 'REOPEN_ROWS_PAINTED_TEXT_REVIEW_PENDING') { throw 'Reopen row evidence incomplete' }
+    exit 0
+}
 $manifest = [ordered]@{
-    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
+    status=$(if (@($records | Where-Object {$_.status -eq 'CAPTURED_NOT_REVIEWED'}).Count -eq 2 -and @($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWED'}).Count -eq 4 -and @($navigation | Where-Object {$_.status -eq 'BLOCKED_NAVIGATION_OR_CAPTURE'}).Count -eq 0 -and @($controls | Where-Object {$_.status -eq 'NATIVE_CONTROL_CAPTURED_NOT_REVIEWED'}).Count -eq 11 -and @($controls | Where-Object {$_.status -eq 'BLOCKED_CONTROL'}).Count -eq 0 -and $displayMode.status -ne 'BLOCKED_RESTORE_FAILED') {'CAPTURE_ONLY_NOT_VISUAL_PASS'} else {'BLOCKED_CAPTURE'}); sourceSha=$env:GITHUB_SHA;
     exeSha256=(Get-EvidenceSha256 $exe);
     processId=$AppProcessId; desktopWidth=$desktop.Width; desktopHeight=$desktop.Height;
     initialDesktopWidth=$initialDesktop.Width; initialDesktopHeight=$initialDesktop.Height; displayMode=$displayMode;
-    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records;
-    remaining=@('review actual PNG pixels','locate actual buttons and modal controls','native input and SQLite save/reopen checks','seven visual criteria and DPI review')
+    capturedAt=[DateTimeOffset]::UtcNow.ToString('o'); captures=$records; navigation=$navigation; controls=$controls; syntheticProductName=$ProductName; syntheticGroupName=$GroupName;
+    remaining=@('review actual control PNG pixels','restart evidence is in reopen/manifest.json; exact text requires review','seven visual criteria and DPI review')
 }
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
 $manifest | ConvertTo-Json -Depth 8 | Write-Host
 if ($manifest.status -ne 'CAPTURE_ONLY_NOT_VISUAL_PASS') {
-    throw 'Both requested actual desktop captures are required; see evidence manifest'
+    throw 'Initial, navigation and observed management control captures are required; see evidence manifest'
 }
