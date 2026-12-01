@@ -4222,31 +4222,30 @@ fn boundary_owner_corrections(base:&Value,next:&Value,geometry:&SourceGeometry<'
     for row in rows{
         let old_key=boundary_owner_key(row);
         if row["evidence"]["start"].as_u64().is_none(){
-            // There is no independently confirmed representative to
-            // protect in this row. Reconsider its ownership only if the
-            // changed boundary actually touches one of its item sources,
-            // every existing relation survives at one distinct local
-            // named recipient, and that recipient gains a new item link.
-            // This cannot merge separately anchored unnamed recipients.
+            // An anchorless projection may contain any combination of
+            // delivery and item facts. Its old item membership is not
+            // evidence for or against ownership. Compare every actual
+            // source relation against each independently anchored local
+            // composition; the changed boundary must contribute new
+            // support at that same owner. Separately anchored unnamed
+            // records are not handled by this correction.
             let old=base_relations.iter().filter(|r|r.3==old_key).collect::<Vec<_>>();
             if old.is_empty()||next_rows.iter().any(|r|boundary_owner_key(r)==old_key){continue;}
-            let Some(item)=old.iter().find(|r|r.0=="item"&&in_affected(r.1,r.2))else{continue;};
             let mut targets=BTreeSet::new();
             for other in &next_rows{
                 let Some(owner)=other["evidence"]["start"].as_u64()else{continue;};
-                if other["name"].as_str().is_none_or(str::is_empty)||
-                    paragraph(item.1)!=paragraph(owner){continue;}
+                if !old.iter().any(|r|paragraph(r.1).is_some_and(|p|paragraph(owner)==Some(p))){continue;}
                 let key=boundary_owner_key(other);
                 let same_facts=old.iter().all(|r|{
                     let mut moved=(**r).clone();
                     moved.3=key.clone();
                     next_relations.contains(&moved)
                 });
-                let distinct_new_item=next_relations.iter().any(|r|
-                    r.0=="item"&&r.3==key&&in_affected(r.1,r.2)&&
+                let distinct_new_relation=next_relations.iter().any(|r|
+                    r.0!="name"&&r.3==key&&in_affected(r.1,r.2)&&
                     !base_relations.iter().any(|prior|
                         prior.0==r.0&&prior.1==r.1&&prior.2==r.2&&prior.4==r.4));
-                if same_facts&&distinct_new_item{targets.insert(key);}
+                if same_facts&&distinct_new_relation{targets.insert(key);}
             }
             if targets.len()==1{corrections.insert(old_key,targets.into_iter().next().unwrap());}
             continue;
@@ -4374,9 +4373,9 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             let corrections=boundary_owner_corrections(&base,&next,geometry,&affected);
             let corrected=corrected_boundary_relations(base_relations,&corrections);
             let preserves=corrected.is_subset(&relations);
-            let new_item=relations.difference(&corrected).any(|r|r.0=="item"&&
+            let new_boundary_relation=relations.difference(&corrected).any(|r|r.0!="name"&&
                 affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
-            let viable=preserves&&((corrections.is_empty()&&relations!=corrected)||new_item);
+            let viable=preserves&&((corrections.is_empty()&&relations!=corrected)||new_boundary_relation);
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
@@ -4385,7 +4384,8 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                     "nextRecipients":next["recipients"].as_array().map_or(0,Vec::len),
                     "baseRelationships":base_relations.len(),"nextRelationships":relations.len(),
                     "lostRelationships":corrected.difference(&relations).count(),
-                    "newRelationships":relations.difference(&corrected).count(),"newItem":new_item,"viable":viable,
+                    "newRelationships":relations.difference(&corrected).count(),
+                    "newBoundaryRelation":new_boundary_relation,"viable":viable,
                     // Numeric coordinates and role flags permit debugging
                     // synthetic fixtures without printing personal values.
                     "baseSpans":boundary_diagnostic_spans(&base),"nextSpans":boundary_diagnostic_spans(&next)}));
@@ -5725,7 +5725,22 @@ mod tests {
         assert_eq!(corrections.len(),1);
         assert!(corrected_boundary_relations(&boundary_relationships(&base),&corrections)
             .is_subset(&boundary_relationships(&next)));
+        // The same real relations can initially be split with the
+        // registered item already at the named recipient. Item presence
+        // in the anchorless row must not constrain the comparison.
+        let mut contact_only=base.clone();
+        contact_only["recipients"][0]["items"]=base["recipients"][1]["items"].clone();
+        contact_only["recipients"][1]["items"]=json!([]);
+        let corrections=boundary_owner_corrections(&contact_only,&next,&geometry,&affected);
+        assert_eq!(corrections.len(),1);
+        assert!(corrected_boundary_relations(&boundary_relationships(&contact_only),&corrections)
+            .is_subset(&boundary_relationships(&next)));
+        // Without a new boundary relation the same facts do not by
+        // themselves certify an ownership change.
+        assert!(boundary_owner_corrections(&contact_only,&next,&geometry,&[]).is_empty());
+        // Losing a real contact blocks either arrangement.
         next["recipients"][0]["sources"]=json!([source("name","김가상")]);
+        assert!(boundary_owner_corrections(&contact_only,&next,&geometry,&affected).is_empty());
         assert!(boundary_owner_corrections(&base,&next,&geometry,&affected).is_empty());
         let mut distinct=base.clone();
         distinct["recipients"][1]["evidence"]=json!({"start":4,"end":17});
