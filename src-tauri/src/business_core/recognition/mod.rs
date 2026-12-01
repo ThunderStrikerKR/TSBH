@@ -6549,6 +6549,10 @@ mod tests {
             i["quantityConfirmed"]==true));
         assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
             e["kind"]=="recordCompositionDecision"&&e["alternativeSelected"]==true));
+        // Compare the same final output stage, including the analysis-time facts.
+        let mut out=out;
+        out["materialStates"]=final_material_states(&out,&geometry,&doc);
+        attach_source_material_states(&mut out);
         assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
     }
     #[test]
@@ -6575,6 +6579,9 @@ mod tests {
         assert_eq!(row["items"].as_array().unwrap().len(),2);
         assert!(result["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
             e["kind"]=="recordCompositionAlternative"));
+        let mut result=result;
+        result["materialStates"]=final_material_states(&result,&geometry,&doc);
+        attach_source_material_states(&mut result);
         assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],result["recipients"]);
     }
     #[test]

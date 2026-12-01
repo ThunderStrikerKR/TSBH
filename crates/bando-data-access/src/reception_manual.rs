@@ -441,11 +441,28 @@ pub(crate) fn verify_apply(
     if status.get("pending")==Some(&Value::Bool(true)){
         return Err("수량 확인되지 않은 상품이 있습니다.".into());
     }
+    // A submitted review record is an explicit employee decision, never a
+    // trusted replacement for the native source graph. Revalidate it below.
+    if submission.get("documentReviewApprovals").is_some(){
+        native["documentReviewApprovals"]=json!({});
+    }
     let outcome=rule("apply_manual",json!({
         "order":order,"model":native,"assignmentOrder":keys
     }))?;
-    let next=outcome.get("order").filter(|v|v.is_object())
+    let mut next=outcome.get("order").filter(|v|v.is_object())
         .ok_or("수동 분류 적용 결과가 올바르지 않습니다.")?.clone();
+    if let Some(records)=submission.get("documentReviewApprovals").and_then(Value::as_object){
+        let mut ordered=records.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|(_,record)|s(&record["basis"],"kind")=="ANALYSIS_INCOMPLETE");
+        for (id,record) in ordered{
+            let approved=rules::execute("apply_issue_action",json!({
+                "action":"approve_current_information","order":next,"issueId":id,
+                "recipientId":"","approvalBasis":record["basis"],
+                "actor":record["approvedBy"],"now":record["approvedAt"]
+            }))?;
+            next=approved["order"].clone();
+        }
+    }
     if s(&next,"id")!=order_id || s(&next,"raw")!=raw ||
        s(&next,"clientId")!=s(client,"id") ||
        !next.get("manualClassification").is_some_and(Value::is_object) {

@@ -443,6 +443,10 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
     for issue in wf_issues {
         if str_field(&issue,"severity")!="ACTION"||
             field(&issue,"blockingStage").as_i64().unwrap_or(i64::MAX)>next {continue;}
+        if ["DOCUMENT_UNASSIGNED","ANALYSIS_INCOMPLETE"].contains(&str_field(&issue,"kind")){
+            messages.push(format!("발주서: {} — {}",str_field(&issue,"title"),str_field(&issue,"detail")));
+            continue;
+        }
         let ship=ships.iter().copied().find(|s|
             str_field(s,"recipientId")==str_field(&issue,"recipientId"))
             .unwrap_or(ships[0]);

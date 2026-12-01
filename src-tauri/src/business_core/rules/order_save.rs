@@ -16,7 +16,9 @@ fn review_issues(order: &Value) -> Vec<String> {
             continue;
         }
         let item_id = str_field(&issue, "itemId");
-        let label = if !item_id.is_empty() {
+        let label = if ["DOCUMENT_UNASSIGNED","ANALYSIS_INCOMPLETE"].contains(&str_field(&issue,"kind")) {
+            "발주서".to_owned()
+        } else if !item_id.is_empty() {
             rows(field(order, "recipients")).iter()
                 .flat_map(|recipient| rows(field(recipient, "items")).iter())
                 .find(|item| str_field(item,"id") == item_id)

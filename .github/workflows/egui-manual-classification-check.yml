@@ -240,6 +240,11 @@ jobs:
         run: cargo test --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
       - name: Verify content-fitted manual popup and Reception source-pane geometry
         run: cargo test --manifest-path egui-app/Cargo.toml manual_workspace_layout_tests -- --nocapture
+      - name: Verify document source review and manual ownership
+        run: |
+          cargo test --manifest-path egui-app/Cargo.toml document_review::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path egui-app/Cargo.toml initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
         run: cargo test --manifest-path egui-app/Cargo.toml date_navigation_segmented_control_tests -- --nocapture
       - name: Verify recipient arrows alone disable while the 1/N label remains visible
