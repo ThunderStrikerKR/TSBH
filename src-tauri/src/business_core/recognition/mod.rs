@@ -4220,6 +4220,11 @@ fn boundary_owner_corrections(base:&Value,next:&Value,geometry:&SourceGeometry<'
             let independently_supported=other["sources"].as_array().into_iter().flatten().any(|source|
                 matches!(source["field"].as_str(),Some("address"|"phone"|"mobile")));
             if !independently_supported{continue;}
+            // The tentative name may cover more than one item clause.
+            // Include unresolved SKU identity when the item extent and
+            // quantity are actually established. Compare source coverage
+            // across the whole composition, not against a single SKU.
+            let mut intervals=Vec::new();
             for item in other["items"].as_array().into_iter().flatten(){
                 if item["quantityConfirmed"]!=true{continue;}
                 let Some(sources)=item["sources"].as_array()else{continue;};
@@ -4228,11 +4233,27 @@ fn boundary_owner_corrections(base:&Value,next:&Value,geometry:&SourceGeometry<'
                 if let (Some(p),Some(q))=(product,quantity){
                     if let (Some(ps),Some(pe),Some(qs),Some(qe))=(p["start"].as_u64(),p["end"].as_u64(),
                         q["start"].as_u64(),q["end"].as_u64()){
-                        if in_affected(ps.min(qs),pe.max(qe))&&ps.min(qs)<=a&&b<=pe.max(qe){
-                            targets.insert(format!("{owner}:{}",other["name"].as_str().unwrap_or("")));
-                        }
+                        let extent=(ps.min(qs),pe.max(qe));
+                        if in_affected(extent.0,extent.1){intervals.push(extent);}
                     }
                 }
+            }
+            intervals.sort_unstable();
+            let whitespace=|start:u64,end:u64|{
+                let byte=|offset:u64|geometry.utf16_boundaries.binary_search_by_key(&(offset as usize),|&(_,u)|u)
+                    .ok().map(|i|geometry.utf16_boundaries[i].0);
+                byte(start).zip(byte(end)).and_then(|(s,e)|geometry.raw.get(s..e))
+                    .is_some_and(|text|text.chars().all(char::is_whitespace))
+            };
+            let mut cursor=a;
+            for (start,end) in intervals{
+                if end<=cursor||start>=b{continue;}
+                if start>cursor&&!whitespace(cursor,start){break;}
+                cursor=cursor.max(end);
+                if cursor>=b{break;}
+            }
+            if cursor>=b||(cursor>a&&whitespace(cursor,b)){
+                targets.insert(format!("{owner}:{}",other["name"].as_str().unwrap_or("")));
             }
         }
         if targets.len()==1{corrections.insert(format!("{a}:{name}"),targets.into_iter().next().unwrap());}
@@ -4247,6 +4268,25 @@ fn corrected_boundary_relations(relations:&BoundaryRelations,corrections:&HashMa
         corrected.3=owner.clone();
         Some(corrected)
     }).collect()
+}
+fn boundary_diagnostic_spans(value:&Value)->Vec<Vec<u64>>{
+    let mut spans=Vec::new();
+    for (i,row) in value["recipients"].as_array().into_iter().flatten().enumerate(){
+        let owner=i as u64;
+        spans.push(vec![owner,0,row["evidence"]["start"].as_u64().unwrap_or(0),
+            row["evidence"]["end"].as_u64().unwrap_or(0),
+            u64::from(row["name"].as_str().is_some_and(|n|!n.is_empty()))]);
+        let sources=row["sources"].as_array().into_iter().flatten().chain(
+            row["items"].as_array().into_iter().flatten().flat_map(|item|
+                item["sources"].as_array().into_iter().flatten()));
+        for source in sources{
+            let kind=match source["field"].as_str(){Some("name")=>1,Some("mobile"|"phone")=>2,
+                Some("address")=>3,Some("product")=>4,Some("quantity")=>5,_=>6};
+            spans.push(vec![owner,kind,source["start"].as_u64().unwrap_or(0),
+                source["end"].as_u64().unwrap_or(0),0]);
+        }
+    }
+    spans
 }
 fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
@@ -4299,7 +4339,10 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                     "nextRecipients":next["recipients"].as_array().map_or(0,Vec::len),
                     "baseRelationships":base_relations.len(),"nextRelationships":relations.len(),
                     "lostRelationships":corrected.difference(&relations).count(),
-                    "newRelationships":relations.difference(&corrected).count(),"newItem":new_item,"viable":viable}));
+                    "newRelationships":relations.difference(&corrected).count(),"newItem":new_item,"viable":viable,
+                    // Numeric coordinates and role flags permit debugging
+                    // synthetic fixtures without printing personal values.
+                    "baseSpans":boundary_diagnostic_spans(&base),"nextSpans":boundary_diagnostic_spans(&next)}));
             }
             if viable{
                 if let Some((_,_,previous,previous_relations))=winners.iter().find(|(group,_,_,_)|*group==g){
@@ -5624,6 +5667,15 @@ mod tests {
                 e["baseRelationships"].as_u64().unwrap_or(0),e["nextRelationships"].as_u64().unwrap_or(0),
                 e["correctedOwners"].as_u64().unwrap_or(0),e["lostRelationships"].as_u64().unwrap_or(0),
                 e["newRelationships"].as_u64().unwrap_or(0),u8::from(e["viable"]==true));
+            for (view,key) in [(0,"baseSpans"),(1,"nextSpans")]{
+                for span in e[key].as_array().into_iter().flatten(){
+                    println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC representative={},{},{},{},{},{},{}",
+                        e["startByte"].as_u64().unwrap_or(0),view,
+                        span[0].as_u64().unwrap_or(0),span[1].as_u64().unwrap_or(0),
+                        span[2].as_u64().unwrap_or(0),span[3].as_u64().unwrap_or(0),
+                        span[4].as_u64().unwrap_or(0));
+                }
+            }
         }
         for e in entries.iter().filter(|e|e["kind"]=="recordCompositionDecision"){
             println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice={},{},{}",
