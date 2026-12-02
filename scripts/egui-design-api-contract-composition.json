@@ -77,7 +77,7 @@
     "module | pub fn value_rect ( ink : Rect , slot : Rect ) -> Rect {"
   ],
   "ui_layout.rs": [
-    "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum SpacingRole { Toolbar , ToolbarInput , CompactActions , SummaryStrip , FormColumns , AccountFields , ReportMetrics , ReportMetricPair , CompactChooser , SplitWorkspace , ExplicitVertical , ExplicitHorizontal , DocumentBody , WorkflowDetail , TagChips , KakaoIconMode , }",
+    "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum SpacingRole { Toolbar , ToolbarInput , CompactActions , SummaryStrip , FormColumns , AccountFields , ReportMetrics , ReportMetricPair , SplitWorkspace , ExplicitVertical , ExplicitHorizontal , DocumentBody , WorkflowDetail , TagChips , KakaoIconMode , }",
     "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum ToolbarPart { Search , Actions }",
     "module | pub ( crate ) const RECEPTION_STACKED_CARD_GAP : f32 =",
     "module | pub ( crate ) fn apply_manual_workspace_spacing ( ui : & mut Ui , direct_input : bool ) {",

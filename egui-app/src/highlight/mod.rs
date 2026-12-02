@@ -6,7 +6,7 @@ use crate::theme;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Role{
     Hover,LightHover,LinkedPreview,Selected,RequiredReview,RequiredInput,Focus,DropTarget,
-    DropHovered,ReviewTint,RowHover,ChooserSelected,
+    DropHovered,ReviewTint,RowHover,
 }
 /// Persistent semantic state takes priority over transient pointer feedback.
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
@@ -102,7 +102,7 @@ pub(crate) struct Palette{
 pub(crate) fn palette(role:Role)->Palette{
     use Role::{
         Hover, LightHover, LinkedPreview, Selected, RequiredReview, RequiredInput, Focus,
-        DropTarget, DropHovered, ReviewTint, RowHover, ChooserSelected,
+        DropTarget, DropHovered, ReviewTint, RowHover,
     };
     let (fill,stroke,ink)=match role{
         Hover=>(Some(theme::hover_palette().overlay),Some(Stroke::new(theme::BUTTON_HOVER_BORDER_WIDTH,theme::border_ink(theme::BorderRole::Focus))),None),
@@ -117,7 +117,6 @@ pub(crate) fn palette(role:Role)->Palette{
         ReviewTint=>(Some(theme::one_touch_palette().tint),Some(Stroke::new(theme::ONE_TOUCH_BORDER_WIDTH,theme::one_touch_palette().border)),None),
         // Continuous table rows do not introduce a second border over grid rules.
         RowHover=>(Some(theme::hover_palette().row_fill),None,None),
-        ChooserSelected=>(Some(theme::border_ink(theme::BorderRole::Focus).linear_multiply(0.22)),Some(Stroke::new(theme::SOFT_DIVIDER_WIDTH,theme::border_ink(theme::BorderRole::Focus))),None),
     };
     Palette{fill,stroke,ink}
 }
