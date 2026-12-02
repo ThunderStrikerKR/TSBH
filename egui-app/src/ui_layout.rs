@@ -345,7 +345,7 @@ pub(crate) const RECEPTION_STACKED_CARD_GAP:f32=theme::SPACE_12;
 
 pub(crate) fn reception_docked_goods_scroll(
     ui:&mut Ui,section_height:f32,id_salt:impl std::hash::Hash,
-    editable_columns:bool,content:impl FnOnce(&mut Ui)
+    editable_columns:bool,content:impl FnOnce(&mut Ui,&crate::table::ReceptionInlineRail)
 ){
     ui.spacing_mut().item_spacing.y=0.0;
     ui.spacing_mut().scroll=crate::scrollbar::management_table_scroll_style();
@@ -360,12 +360,14 @@ pub(crate) fn reception_docked_goods_scroll(
         let width=management_table_data_width(
             area.available_width(),area.spacing().scroll.allocated_width(),minimum
         );
-        scroll_area(ScrollAxes::Both)
-            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        let rail=crate::table::ReceptionInlineRail::new(area,area.spacing().scroll.allocated_width());
+        // As with management tables, narrow layouts reserve both rails
+        // so the rightmost data cell stays reachable by horizontal scroll.
+        crate::table::management_fixed_table_scroll_area(area,width)
             .id_salt(id_salt).max_height(height).auto_shrink([false,false])
             .show(area,|items|{
                 reception_items_body(items,width,true);
-                content(items);
+                content(items,&rail);
             });
     });
 }

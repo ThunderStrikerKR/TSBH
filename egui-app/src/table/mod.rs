@@ -79,8 +79,12 @@ fn finish(ui:&Ui,header:Rect,body:Rect){
 }
 
 fn paint_frame(ui:&Ui,bounds:Rect){
+    paint_frame_with_painter(ui.painter(),bounds);
+}
+
+fn paint_frame_with_painter(painter:&egui::Painter,bounds:Rect){
     if bounds.width()>0.0 && bounds.height()>0.0{
-        ui.painter().with_shared_clip(bounds.intersect(ui.clip_rect())).rect_stroke(
+        painter.with_shared_clip(bounds).rect_stroke(
             bounds,0.0,Stroke::new(theme::FRAME_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Standard)),
             egui::StrokeKind::Inside);
     }
@@ -459,6 +463,67 @@ pub(crate) fn registry_actions<R>(ui:&mut Ui,cell:Rect,draw:impl FnOnce(&mut Ui)
             actions.restrict_shared_clip(actions.clip_rect().intersect(cell));
             draw(actions)
         }).inner
+}
+
+/// Docked reception scrolls the complete goods form, unlike a sticky
+/// registry table. Paint its reserved rail from the outer viewport so
+/// the native scroll child's narrower clip cannot erase the blank cell.
+pub(crate) struct ReceptionInlineRail{
+    painter:egui::Painter,
+    viewport:Rect,
+    width:f32,
+}
+impl ReceptionInlineRail{
+    pub(crate) fn new(ui:&Ui,width:f32)->Self{
+        let viewport=ui.available_rect_before_wrap();
+        Self{painter:ui.painter().with_shared_clip(viewport),viewport,width}
+    }
+
+    fn paint(&self,ui:&Ui,header:Rect,bottom:f32){
+        let right=self.viewport.right();
+        let left=(right-self.width).max(self.viewport.left());
+        let clip=Rect::from_min_max(
+            egui::pos2(self.viewport.left(),ui.clip_rect().top()),
+            egui::pos2(right,ui.clip_rect().bottom())
+        ).intersect(self.viewport);
+        let painter=self.painter.with_shared_clip(clip);
+        let frame=Rect::from_min_max(
+            egui::pos2(self.viewport.left(),header.top()),
+            egui::pos2(right,bottom.max(header.bottom()))
+        );
+        let blank_header=Rect::from_min_max(
+            egui::pos2(left,header.top()),egui::pos2(right,header.bottom())
+        );
+        painter.rect_filled(blank_header,0.0,theme::surface_palette(theme::SurfaceRole::TableHeader,theme::VisualState::Normal).fill);
+        painter.rect_filled(Rect::from_min_max(
+            egui::pos2(left,header.bottom()-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT),
+            blank_header.max
+        ),0.0,theme::border_ink(theme::BorderRole::TableHeader));
+        let half=theme::FRAME_STROKE_WIDTH*0.5;
+        let separator=Rect::from_min_max(
+            egui::pos2(left-half,frame.top()+theme::FRAME_STROKE_WIDTH),
+            egui::pos2(left+half,frame.bottom())
+        );
+        if self.width>0.0 && left>frame.left(){
+            painter.rect_filled(separator,0.0,theme::border_ink(theme::BorderRole::Standard));
+        }
+        paint_frame_with_painter(&painter,frame);
+        #[cfg(test)]
+        {
+            crate::ui_test_support::record("reception rail header",blank_header);
+            crate::ui_test_support::record("reception rail separator",separator);
+            crate::ui_test_support::record("reception table perimeter",frame);
+        }
+    }
+}
+
+pub(crate) fn reception_inline_with_rail<R>(
+    ui:&mut Ui,editable:bool,rail:&ReceptionInlineRail,draw:impl FnOnce(&mut Ui)->R
+)->R{
+    let header=reception_items_header(ui,editable);
+    let result=draw(ui);
+    rail.paint(ui,header,ui.cursor().top());
+    result
 }
 
 pub(crate) enum InlineHeader{

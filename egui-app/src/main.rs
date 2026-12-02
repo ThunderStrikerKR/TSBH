@@ -7941,8 +7941,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         },|ui|{
                         crate::ui_layout::reception_docked_goods_scroll(
                             ui,bottom_rect.height(),("native-workflow-products",ship.id.as_str()),
-                            true,|contents|{
-                                        crate::table::inline(contents,crate::table::InlineHeader::Reception{editable:true},|contents|{
+                            true,|contents,rail|{
+                                        crate::table::reception_inline_with_rail(contents,true,rail,|contents|{
                                         if let Some(items)=ship.recipient.get("items")
                                             .and_then(serde_json::Value::as_array)
                                         {
@@ -8406,8 +8406,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         },|ui|{
                             crate::ui_layout::reception_docked_goods_scroll(
                                 ui,bottom_rect.height(),("pending-hover-products",draft.id.as_str()),
-                                false,|contents|{
-                                            crate::table::inline(contents,crate::table::InlineHeader::Reception{editable:false},|contents|{
+                                false,|contents,rail|{
+                                            crate::table::reception_inline_with_rail(contents,false,rail,|contents|{
                                             if let Some(row)=recipient{
                                                 if let Some(items)=row["items"].as_array(){
                                                     for item in items{
@@ -8776,8 +8776,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let quote_index=preview.map(indexed_quote);
                     crate::ui_layout::reception_docked_goods_scroll(
                         ui,remaining,("recognized-items",self.active_id.clone(),
-                            selected.map(|r|reception_service::text(r,"id").to_owned())),true,|items_ui|{
-                                    crate::table::inline(items_ui,crate::table::InlineHeader::Reception{editable:true},|items_ui|{
+                            selected.map(|r|reception_service::text(r,"id").to_owned())),true,|items_ui,rail|{
+                                    crate::table::reception_inline_with_rail(items_ui,true,rail,|items_ui|{
                                     if let Some(recipient)=selected {
                                         let recipient_id=reception_service::text(recipient,"id");
                                         if let Some(items)=recipient.get("items")

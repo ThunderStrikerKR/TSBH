@@ -2274,7 +2274,7 @@ pub(crate) mod general_screen_geometry_tests {
         let work=Rect::from_min_max(egui::pos2(24.0,24.0),egui::pos2(876.0,676.0));
         let draw=|overflow:bool|render(&ctx,screen,work,|ui|{
             reception_section_with_header(ui,"품목 및 운임",320.0,|_|{},|body|{
-                reception_docked_goods_scroll(body,320.0,"goods-regression",true,|items|{
+                reception_docked_goods_scroll(body,320.0,"goods-regression",true,|items,_rail|{
                     assert_eq!(items.spacing().item_spacing.y,0.0);
                     assert!(items.available_width()+0.5>=theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+theme::RECEPTION_ITEM_REMOVE_WIDTH);
                     reception_items_header(items,true);
@@ -2300,17 +2300,34 @@ pub(crate) mod general_screen_geometry_tests {
         for overflow in [false,true,false]{
             let mut measured=None;
             for _ in 0..12{
-                let _=render(&ctx,screen,work,|ui|{
+                let trace=render(&ctx,screen,work,|ui|{
                     reception_section_with_header(ui,"품목 및 운임",320.0,|_|{},|body|{
                         let body_rect=body.available_rect_before_wrap();
-                        let rail=crate::scrollbar::management_table_scroll_style().allocated_width();
-                        reception_docked_goods_scroll(body,320.0,"goods-width-regression",true,|items|{
-                            let header=reception_items_header(items,true);
+                        let rail_width=crate::scrollbar::management_table_scroll_style().allocated_width();
+                        reception_docked_goods_scroll(body,320.0,"goods-width-regression",true,|items,rail|{
+                            let top=items.cursor().top();
+                            let left=items.cursor().left();
+                            let width=items.available_width();
+                            crate::table::reception_inline_with_rail(items,true,rail,|items|{
+                                items.allocate_exact_size(Vec2::new(200.0,42.0),Sense::hover());
+                            });
+                            let header=Rect::from_min_size(egui::pos2(left,top),Vec2::new(width,32.0));
                             items.allocate_exact_size(Vec2::new(200.0,if overflow{900.0}else{20.0}),Sense::hover());
-                            measured=Some((body_rect,header,rail));
+                            measured=Some((body_rect,header,rail_width));
                         });
                     });
                 });
+                let (body,header,rail)=measured.unwrap();
+                let blank=first(&trace,"reception rail header");
+                let frame=first(&trace,"reception table perimeter");
+                let separator=first(&trace,"reception rail separator");
+                assert!((blank.left()-header.right()).abs()<=0.5);
+                assert!((blank.width()-rail).abs()<=0.5);
+                assert!((blank.right()-body.right()).abs()<=0.5);
+                assert!((frame.right()-body.right()).abs()<=0.5);
+                assert!((separator.center().x-blank.left()).abs()<=0.5);
+                assert!((blank.top()-header.top()).abs()<=0.5);
+                assert!((blank.bottom()-header.bottom()).abs()<=0.5);
             }
             let (body,header,rail)=measured.expect("goods header not rendered");
             assert!((header.left()-body.left()).abs()<=0.5);
