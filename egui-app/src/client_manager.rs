@@ -785,8 +785,14 @@ impl ClientManager {
         let mut close=false;
         let editable=self.editable();
         let busy=self.saving.is_some();
+        // The default is only a first-open hint. A small viewport during
+        // minimize/restore may otherwise leave egui's remembered width small.
+        // Use the current safe-area width for both limits on every frame.
+        let modal_width=crate::popup::modal_wide_content_width(work_area.width());
         crate::popup::modal_window(ctx,title,"native-client-manager-editor",work_area)
-            .default_width(theme::MODAL_DEFAULT_MAX_WIDTH.min(work_area.width()))
+            .default_width(modal_width)
+            .min_width(modal_width)
+            .max_width(modal_width)
             .show(ctx,|ui|{
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{
@@ -1030,6 +1036,38 @@ mod client_inline_form_tests{
             manager.state["readOnly"]=json!(phase==1);
             manager.show_editor(ctx,work,Arc::clone(&gateway));
         });
+    }
+
+    #[test]
+    fn client_editor_recovers_width_after_transient_small_work_area(){
+        use crate::ui_test_support::{test_context,PopupGeometryGateway};
+        let ctx=test_context();
+        let full=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.0,1000.0));
+        let narrow=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(360.0,950.0));
+        let gateway:Arc<dyn BandoGateway>=Arc::new(PopupGeometryGateway{writable:true});
+        let mut manager=ClientManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),0,true);
+        let client=json!({"id":"synthetic-client","name":"검증 거래처","tier":"wholesale","address":"검증 주소","active":true});
+        manager.state=json!({"revision":1,"clients":[client.clone()],"readOnly":false});
+        manager.begin(client);
+        let mut widths=Vec::new();
+        for area in [full,narrow,full,narrow,full]{
+            let mut measured=None;
+            for _ in 0..6{
+                let _=ctx.run(egui::RawInput{screen_rect:Some(area),..Default::default()},|ctx|{
+                    crate::ui_test_support::begin_component_geometry();
+                    manager.show_editor(ctx,area,Arc::clone(&gateway));
+                });
+                let samples=crate::ui_test_support::finish_component_geometry(area);
+                measured=samples.iter().find(|s|s.role=="popup").map(|s|s.rect.width());
+            }
+            widths.push(measured.expect("client popup geometry missing"));
+        }
+        assert!(widths[0]>800.0,"normal width missing: {widths:?}");
+        assert!(widths[1]<widths[0]-200.0,"narrow viewport was not exercised: {widths:?}");
+        for restored in [widths[2],widths[4]]{
+            assert!((restored-widths[0]).abs()<=0.5,"restored popup width changed: {widths:?}");
+        }
+        assert_eq!(field(manager.draft.as_ref().unwrap(),"name"),"검증 거래처");
     }
 
     #[test]
