@@ -8,6 +8,7 @@ mod features;
 mod weights;
 mod observations;
 mod learning_context;
+mod learning_evaluation;
 #[path = "../postcode.rs"]
 mod postcode;
 #[path = "../address_relation.rs"]
@@ -178,6 +179,8 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "compare_confirmation_observations" => observations::compare(&payload),
         "summarize_learning_confirmation" => learning_context::summarize_confirmation(&payload),
         "summarize_owner_statistics" => learning_context::statistics(&payload),
+        "evaluate_learning_distributions" => learning_evaluation::evaluate(&payload),
+        "evaluate_learning_governance" => learning_evaluation::governance(&payload),
         _ => Err(format!("unknown recognition operation: {operation}")),
     }
 }
