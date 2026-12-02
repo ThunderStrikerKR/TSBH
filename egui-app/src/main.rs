@@ -320,6 +320,7 @@ enum WorkflowDialog {
     DeleteGroup(String),
     DeletePending(String),
     PaymentNotice(String),
+    AmountChanged(i64,i64),
 }
 
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -9547,6 +9548,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         match result{
             Ok(Ok(mut saved))=>{
                 self.workflow_action=None;
+                if action=="advance_group"{
+                    if let Some(event)=saved["workflow"]["events"].as_array().and_then(|events|events.last()){
+                        if event["action"]=="주문 금액 변경 안내" && event["groupId"].as_str()==Some(group_id.as_str()){
+                            if let (Some(before),Some(after))=(event["before"].as_i64(),event["after"].as_i64()){
+                                self.workflow_dialog=Some(WorkflowDialog::AmountChanged(before,after));
+                            }
+                        }
+                    }
+                }
                 if action=="edit_confirmed_recipient"{self.submitted_confirmed_cell=None;}
                 let scoped_refresh=saved.as_object_mut()
                     .and_then(|root|root.remove("_scopedShipmentRefresh"))
@@ -9994,6 +10004,22 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     close=decision==crate::popup::ConfirmDecision::Cancel;
                     if decision==crate::popup::ConfirmDecision::Confirm{delete_pending=Some(id.clone());}
                 }else{close=true;}
+            }
+            WorkflowDialog::AmountChanged(before,after)=>{
+                crate::popup::show_decision_window(ctx,"주문 금액 변경","egui-workflow-amount-change",work_area,|ui|{
+                    crate::popup::decision_workspace(ui,|decision|{
+                        close=decision.header("주문 금액 변경","닫기",true);
+                        decision.body(|ui|{
+                            ui.label(format!("수정 전 금액: {}",crate::display_format::display_won(before)));
+                            ui.label(format!("수정 후 금액: {}",crate::display_format::display_won(after)));
+                            ui.label(format!("{} 금액: {}",if after>before{"증가"}else{"감소"},
+                                crate::display_format::display_won((after-before).abs())));
+                        });
+                        decision.actions(|buttons|{
+                            if crate::button::action(buttons,"확인",ButtonRole::Standard,true).clicked(){close=true;}
+                        });
+                    });
+                });
             }
             WorkflowDialog::PaymentNotice(id)=>{
                 crate::popup::show_decision_window(ctx,"계좌 안내 완료 확인","egui-workflow-payment-confirm",work_area,|ui|{
@@ -10640,6 +10666,13 @@ impl eframe::App for BandoEgui {
         self.poll_pricing_basis_check(ctx);
         // Poll export completion even if the user navigated off the Excel page.
         if let Some(excel)=self.excel_manager.as_mut(){excel.poll(ctx);}
+        let restored=self.excel_manager.as_mut().and_then(|excel|excel.take_restored_order());
+        if let Some(selection)=restored{
+            self.workflow_read.cancel();self.workflow_read.require();self.workflow_last_fetch=None;
+            self.workflow_ui.stop_preview();self.workflow_ui.select(selection);
+            if self.page==Page::Excel{self.page=Page::Reception;}
+            ctx.request_repaint();
+        }
         crate::excel_aggregate::start();
         let reply=self.factory_reply_inbox.poll(ctx);
         self.notification_center.poll(ctx,reply.is_some());
@@ -10763,6 +10796,8 @@ impl eframe::App for BandoEgui {
                 }
                 ctx.request_repaint();
             }
+        } else if self.page==Page::Excel {
+            if let Some(excel)=self.excel_manager.as_mut(){excel.show_manage_modal(ctx,work_area);}
         } else if self.page==Page::History {
             if let Some(history)=self.order_history_manager.as_mut(){
                 history.show_order_detail_modal(ctx,work_area);

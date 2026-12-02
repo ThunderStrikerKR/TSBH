@@ -6,7 +6,7 @@ use crate::{gateway::{BandoGateway,ReadOperation},order_history_manager,settings
 use chrono::{DateTime,FixedOffset,NaiveDate,Utc};
 use eframe::egui::{self,Align,Align2,Rect,Sense,Ui,Vec2};
 use serde_json::{json,Value};
-use std::{collections::{BTreeSet,HashMap},sync::{mpsc::{self,Receiver,TryRecvError},Arc}};
+use std::{collections::{BTreeSet,BTreeMap},sync::{mpsc::{self,Receiver,TryRecvError},Arc}};
 
 const HEIGHT:f32=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
 const HEADER:f32=theme::MANAGEMENT_TABLE_HEADER_HEIGHT;
@@ -269,11 +269,10 @@ fn cell(ui:&Ui,rect:Rect,visible:&str,align:Align2,
 }
 /// Each Excel tab shows one table at a time. Loading and empty-state text
 /// belongs to the scrollable table BODY, not the search-to-header transition.
-/// Only expanded detail editors may reduce the visible table height.
+/// Queue management is an independent modal and never changes table height.
 #[derive(Clone,Copy)]
 enum ExcelTableHeightPolicy {
     FillCard { card_min_height:f32 },
-    LegacyForExpandedDetails,
 }
 
 /// D-type current table state, deliberately distinct from A/B/C action notices.
@@ -333,8 +332,6 @@ fn table<const N:usize>(
             crate::scrollbar::management_single_list_scroll_height(
                 ui,card_min_height,0.0
             ),
-        ExcelTableHeightPolicy::LegacyForExpandedDetails=>
-            ui.ctx().content_rect().height()*theme::MANAGEMENT_TABLE_VIEWPORT_FRACTION,
     };
     // No 36pt empty-state footer: the caption is painted inside the body.
     // Rail extension still uses the same shared master scroll policy.
@@ -445,7 +442,8 @@ pub struct ExcelManager{
     export_from_month:NaiveDate,
     export_to_month:NaiveDate,
     managed_queue:Option<String>,
-    freight_drafts:HashMap<String,String>,
+    confirm_delete:bool,
+    restored_order:Option<crate::workflow_board_ui::Selection>,
     open_order:Option<String>,
     reply_refresh_pending:bool,
 }
@@ -465,7 +463,7 @@ impl ExcelManager{
             export_from_input:export_from,export_to_input:export_to,
             export_from_month:crate::navigation::calendar_month_start(today),
             export_to_month:crate::navigation::calendar_month_start(today),
-            managed_queue:None,freight_drafts:HashMap::new(),
+            managed_queue:None,confirm_delete:false,restored_order:None,
             open_order:None,
             reply_refresh_pending:false,
         };
@@ -480,10 +478,10 @@ impl ExcelManager{
             crate::view_state::exchange_tab(&mut self.tab_filters,&mut current,previous,next);
             (self.query,self.sort_queue,self.selected)=current;
             // An actual-freight edit panel is not a read-only navigation snapshot.
-            self.managed_queue=None;
+            self.managed_queue=None;self.confirm_delete=false;
         }
         if !self.tab_snapshots.visit(next,std::time::Instant::now()){return;}
-        self.query.clear();self.sort_queue=None;self.selected.clear();self.managed_queue=None;
+        self.query.clear();self.sort_queue=None;self.selected.clear();self.managed_queue=None;self.confirm_delete=false;
         if self.tab==Tab::History{
             let today=Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).expect("Seoul offset")).date_naive();
             let (from,to)=default_export_date_range(today);
@@ -500,11 +498,14 @@ impl ExcelManager{
         let (from,to)=default_export_date_range(today);
         self.tab=Tab::Factory;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.tab_filters=Default::default();
         self.query.clear();self.selected.clear();self.sort_queue=None;self.sort_history=None;
-        self.managed_queue=None;
+        self.managed_queue=None;self.confirm_delete=false;
         self.export_from=from.clone();self.export_to=to.clone();
         self.export_from_input=from;self.export_to_input=to;
         self.export_from_month=crate::navigation::calendar_month_start(today);
         self.export_to_month=self.export_from_month;
+    }
+    pub(crate) fn take_restored_order(&mut self)->Option<crate::workflow_board_ui::Selection>{
+        self.restored_order.take()
     }
     pub fn take_open_order(&mut self)->Option<(String,String)>{
         let id=self.open_order.take()?;
@@ -548,11 +549,18 @@ impl ExcelManager{
                 let operation=self.operation_name.take().unwrap_or_default();
                 if operation=="workflow"{
                     let action=text(&result,"action");
-                    if action=="record_actual_freight"{
-                        self.freight_drafts.remove(text(&result,"queueId"));
+                    if action=="restore_queued_order"{
+                        if let Some(ship)=find(&result["state"]["workflow"]["shipments"],text(&result,"shipmentId")){
+                            self.restored_order=Some(crate::workflow_board_ui::Selection{
+                                group_id:text(ship,"groupId").to_owned(),order_id:text(ship,"orderId").to_owned(),
+                                shipment_id:text(ship,"id").to_owned()
+                            });
+                        }
                     }
+                    self.managed_queue=None;self.confirm_delete=false;
                     self.notice=Some(match action{
-                        "restore_shipment"=>"배송 건을 처리 중 주문으로 복구했습니다.",
+                        "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
+                        "delete_queued_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"매장 발송을 확인했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
@@ -655,6 +663,121 @@ impl ExcelManager{
             (queued,visible)
         })
     }
+    /// Read-only order summary; each recipient's items are counted once, not
+    /// once per factory/store queue row.
+    fn management_items(order:&Value)->Vec<(String,i64)>{
+        let mut items=BTreeMap::<(String,String,String,String,String),i64>::new();
+        for recipient in rows(&order["recipients"]){
+            for item in rows(&recipient["items"]){
+                let key=(text(item,"name").to_owned(),text(item,"productId").to_owned(),
+                    text(item,"variantId").to_owned(),text(item,"color").to_owned(),text(item,"option").to_owned());
+                let qty=item["quantity"].as_i64().unwrap_or(0);
+                let current=items.entry(key).or_default();
+                *current=current.saturating_add(qty);
+            }
+        }
+        items.into_iter().map(|((name,_,_,_,_),qty)|(name,qty)).collect()
+    }
+    fn start_order_management(&mut self,ctx:&egui::Context,entry:&QueueRow,action:&str){
+        let Some(revision)=self.result.as_ref().and_then(|s|s.state["revision"].as_u64())else{return;};
+        let action=action.to_owned();
+        let shipment=text(&entry.shipment,"id").to_owned();
+        let queue=entry.id().to_owned();
+        let origin=text(&entry.queue,"origin").to_owned();
+        self.task("workflow",ctx.clone(),move|gateway|
+            gateway.mutate_excel_workflow(revision,&action,&shipment,&queue,&origin,Value::Null));
+    }
+    pub(crate) fn show_manage_modal(&mut self,ctx:&egui::Context,work_area:Rect){
+        let Some(id)=self.managed_queue.clone()else{return;};
+        let entry=self.result.as_ref().and_then(|s|records(&s.state,&s.shipments,self.tab,"")
+            .into_iter().find(|r|r.id()==id&&!r.legacy));
+        let Some(entry)=entry else{
+            if !self.refresh_job.required(){self.managed_queue=None;self.confirm_delete=false;}
+            return;
+        };
+        let state=&self.result.as_ref().unwrap().state;
+        let count=rows(&state["workflow"]["shipments"]).iter()
+            .filter(|ship|text(ship,"orderId")==entry.order_id()&&ship["legacyArchived"]!=true).count();
+        let items=Self::management_items(&entry.order);
+        let busy=self.operation.is_some();
+        let writable=!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
+        let retail=text(&entry.order,"orderType")=="RETAIL";
+        let mut action=None;
+        let mut close=false;
+        crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
+        if self.confirm_delete{
+            let decision=crate::popup::show_delete_confirmation(
+                ctx,work_area,"excel-queued-order-delete","주문 삭제","주문 삭제",
+                !busy,writable,crate::popup::DeleteBody::Plain,|ui|{
+                    ui.label(format!("{} / 택배 {}건",entry.customer(),count));
+                    ui.label("이미 입금 확인이 완료된 주문입니다.");
+                    ui.label("주문을 삭제하면 해당 주문의 입금 내역도 삭제되며, 판매량 및 일일 결산 집계에서 제외됩니다.");
+                    ui.label("삭제한 주문은 복구할 수 없습니다.");
+                    if let Some(error)=self.error.as_deref(){ui.label(typography::caption(error));}
+                });
+            if decision==crate::popup::ConfirmDecision::Cancel{self.confirm_delete=false;self.error=None;}
+            if decision==crate::popup::ConfirmDecision::Confirm{action=Some("delete_queued_order");}
+        }else{
+            let mut request_delete=false;
+            let width=560.0_f32.min(work_area.width());
+            if crate::popup::modal_window(ctx,"주문 관리","excel-order-management",work_area)
+                .default_width(width).show(ctx,|ui|{
+                    crate::popup::modal_flow_workspace(ui,|workspace|{
+                        close=workspace.header("주문 관리","닫기",!busy);
+                        workspace.scroll_region("excel-order-management-body",
+                            crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                            ui.horizontal(|summary|{
+                                summary.label(typography::section_heading(&entry.customer()));
+                                summary.with_layout(egui::Layout::right_to_left(Align::Center),|right|{
+                                    right.label(typography::body(&format!("택배 {count}건")));
+                                });
+                            });
+                            crate::ui_primitives::section_divider(ui);
+                            let width=ui.available_width().max(1.0);
+                            let qty_width=84.0_f32.min(width*0.3);
+                            let widths=[(width-qty_width-GAP).max(1.0),qty_width];
+                            let header=crate::table::management_inline_list_table_header(ui);
+                            let content=crate::table::master_header_begin(ui,header.header_rect,header.header_content_rect);
+                            let heads=crate::table::management_table_cells(content.min,&widths,HEADER,GAP);
+                            for (i,label) in ["품목","수량"].into_iter().enumerate(){
+                                let galley=typography::management_table_header_galley(ui,label);
+                                let align=if i==0{crate::table::HeadingAlign::Left(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET)}
+                                    else{crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:None}};
+                                crate::table::heading(ui,heads[i],content,heads[i].intersect(content),align,galley,None);
+                            }
+                            crate::table::header_finish(ui,header.header_rect);
+                            ui.scope(|list|{
+                                crate::table::management_table_row_body(list,width);
+                                for (i,(name,qty)) in items.iter().enumerate(){
+                                    let (rect,_)=list.shared_allocate_exact_size(Vec2::new(width,HEIGHT),Sense::hover());
+                                    crate::table::fixed_row(list,("excel-manage-item",i),rect,i,&widths,GAP,
+                                        crate::table::RowTone::Alternating,|row,cells|{
+                                            cell(row,cells[0],name,Align2::LEFT_CENTER,typography::ManagementTableCellRole::ProductName,i);
+                                            cell(row,cells[1],&format!("{qty}개"),Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Text,(i,1));
+                                        });
+                                }
+                            });
+                            crate::ui_primitives::section_divider(ui);
+                            let width=ui.available_width();
+                            if crate::button::action_with_min_width(ui,"접수 화면으로 되돌리기",
+                                theme::ButtonRole::Standard,writable&&!retail,width).clicked(){
+                                action=Some("restore_queued_order");
+                            }
+                            if self.tab==Tab::Store&&crate::button::action_with_min_width(ui,"매장 발송 확인",
+                                theme::ButtonRole::Standard,writable,width).clicked(){action=Some("mark_store_sent");}
+                            if crate::button::action_with_min_width(ui,"주문 삭제",
+                                theme::ButtonRole::Danger,writable,width).clicked(){request_delete=true;}
+                            if let Some(error)=self.error.as_deref(){ui.label(typography::caption(error));}
+                        });
+                    });
+                }).is_some(){
+                crate::popup::modal_foreground_for_window(ctx,"excel-order-management");
+            }
+            if request_delete{self.confirm_delete=true;self.error=None;}
+        }
+        if close{self.managed_queue=None;self.confirm_delete=false;}
+        if let Some(action)=action{self.start_order_management(ctx,&entry,action);}
+    }
     pub fn show_page(&mut self,ui:&mut Ui){
         // Also consume worker results when this page is hosted independently.
         self.poll(ui.ctx());
@@ -700,7 +823,6 @@ impl ExcelManager{
         let mut exported=None;
         let mut open_file=None;
         let mut open_daily=false;
-        let mut workflow_action:Option<(String,String,String,String,Value)>=None;
         let mut manage_clicked=None;
         let mut open_order=None;
         let mut copy_path=None;
@@ -855,7 +977,6 @@ impl ExcelManager{
             // populated and error states. Action notices float independently;
             // D-type loading/empty captions are drawn in the BODY below.
             let state=self.result.as_ref().map(|r|&r.state);
-            let native=self.result.as_ref().map(|r|&r.shipments);
             if self.tab==Tab::History{
                 let order_list=self.history_cache.get((self.query.clone(),self.export_from.clone(),self.export_to.clone(),self.sort_history),||{
                     let mut history=state.map(|s|{
@@ -907,12 +1028,7 @@ impl ExcelManager{
                 let records=&queued.0;
                 // The Excel/export actions are now in the fixed search
                 // toolbar. Do not reserve an obsolete bottom footer.
-                // Dynamic per-shipment editors still use the conservative cap.
-                let queue_height_policy=if self.managed_queue.is_some(){
-                    ExcelTableHeightPolicy::LegacyForExpandedDetails
-                }else{
-                    ExcelTableHeightPolicy::FillCard{card_min_height}
-                };
+                let queue_height_policy=ExcelTableHeightPolicy::FillCard{card_min_height};
                 let empty_message=table_state_message(
                     self.tab,&self.query,records.len(),self.refresh_job.pending(),
                     self.error.is_some()
@@ -951,12 +1067,12 @@ impl ExcelManager{
                             Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Money,(id.clone(),3));
                         crate::table::control_cell(row,("excel-queue-action",id.clone()),cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
                             cells[4],egui::Layout::left_to_right(Align::Center),true,false,|buttons|{
-                                if crate::button::action(buttons,"상세 보기",
+                                if crate::button::action(buttons,"상세",
                                     theme::ButtonRole::TableSecondary,true).clicked(){
                                     open_order=Some(entry.order_id().to_owned());
                                 }
                                 if selectable && crate::button::action(
-                                    buttons,"관리",theme::ButtonRole::TableSecondary,true
+                                    buttons,"관리",theme::ButtonRole::TableSecondary,!busy
                                 ).clicked(){
                                     manage_clicked=Some(id.clone());
                                 }
@@ -968,89 +1084,9 @@ impl ExcelManager{
                     else{self.selected.clear();}
                 }
                 if let Some(id)=manage_clicked.take(){
-                    self.managed_queue=if self.managed_queue.as_deref()==Some(&id){
-                        None
-                    }else{Some(id)};
-                }
-                if let Some(id)=self.managed_queue.as_deref(){
-                    if let Some(entry)=records.iter().find(|r|!r.legacy&&r.id()==id){
-                        section.scope(|details|{
-                            details.horizontal(|line|{
-                                line.label(typography::subsection_heading("관리"));
-                                // Actual-freight edits remain local until the
-                                // original Rust record_actual_freight action
-                                // commits through the exact revision guard.
-                                let origin=self.tab.origin();
-                                let saved=native.and_then(|read|rows(&read["shipments"])
-                                    .iter().find(|ship|
-                                        text(ship,"shipmentId")==text(&entry.shipment,"id")
-                                    )).and_then(|ship|ship["actualFreight"][origin].as_i64());
-                                let source=saved.map(|v|v.to_string())
-                                    .unwrap_or_default();
-                                let draft=self.freight_drafts.entry(id.to_owned())
-                                    .or_insert_with(||source.clone());
-                                crate::ui_primitives::form_field_label(
-                                    line,if self.tab==Tab::Factory{
-                                        "공장 출고 운임"
-                                    }else{"매장 출고 운임"}
-                                );
-                                crate::input::money_field(
-                                    line,draft,writable_snapshot&&self.gateway.excel_write_enabled()
-                                );
-                                let parsed=if draft.trim().is_empty(){
-                                    Some(None)
-                                }else{
-                                    crate::input::parse_money_input(draft).map(Some)
-                                };
-                                let dirty=parsed!=Some(saved);
-                                if crate::button::action(
-                                    line,"출고 운임 저장",
-                                    theme::ButtonRole::Primary,
-                                    dirty&&writable_snapshot&&self.gateway.excel_write_enabled()
-                                ).clicked(){
-                                    let value=if draft.trim().is_empty(){
-                                        Some(Value::Null)
-                                    }else{
-                                        crate::input::parse_money_input(draft)
-                                            .map(|amount|json!(amount))
-                                    };
-                                    if let Some(value)=value{
-                                        workflow_action=Some((
-                                            "record_actual_freight".into(),
-                                            text(&entry.shipment,"id").into(),
-                                            id.into(),origin.into(),value
-                                        ));
-                                    }else{
-                                        self.error=Some(
-                                            bando_data_access::terminology::DISPATCH_FREIGHT_REQUIRED.into()
-                                        );
-                                    }
-                                }
-                                if text(&entry.order,"orderType")!="RETAIL"{
-                                    if crate::button::action(line,"이관 복구",
-                                        theme::ButtonRole::Standard,
-                                        writable_snapshot&&self.gateway.excel_write_enabled()
-                                    ).clicked(){
-                                        workflow_action=Some((
-                                            "restore_shipment".into(),
-                                            text(&entry.shipment,"id").into(),
-                                            id.into(),self.tab.origin().into(),Value::Null
-                                        ));
-                                    }
-                                }
-                                if self.tab==Tab::Store&&crate::button::action(
-                                    line,"매장 발송 확인",theme::ButtonRole::Standard,
-                                    writable_snapshot&&self.gateway.excel_write_enabled()
-                                ).clicked(){
-                                    workflow_action=Some((
-                                        "mark_store_sent".into(),
-                                        text(&entry.shipment,"id").into(),
-                                        id.into(),self.tab.origin().into(),Value::Null
-                                    ));
-                                }
-                            });
-                        });
-                    }
+                    self.managed_queue=Some(id);
+                    self.confirm_delete=false;
+                    self.error=None;
                 }
             }
         });
@@ -1074,18 +1110,6 @@ impl ExcelManager{
         if let Some(id)=open_order{self.open_order=Some(id);}
         if let Some(ids)=exported{
             self.start_export(ui.ctx().clone(),self.tab.origin().to_owned(),ids);
-        }
-        if let Some((action,shipment_id,queue_id,origin,value))=workflow_action{
-            let Some(revision)=self.result.as_ref()
-                .and_then(|s|s.state["revision"].as_u64()) else{
-                self.error=Some("최신 배송 정보를 확인할 수 없습니다.".into());
-                return;
-            };
-            self.task("workflow",ui.ctx().clone(),move|gateway|{
-                gateway.mutate_excel_workflow(
-                    revision,&action,&shipment_id,&queue_id,&origin,value
-                )
-            });
         }
         crate::floating_notice::sync(
             ui.ctx(),"excel.result","excel.action",
@@ -1157,8 +1181,9 @@ mod table_state_tests {
         }
         assert!(!source.contains(concat!("struct Pending", "Confirmation")));
         assert!(!source.contains(concat!("self.pending", "_confirmation")));
-        // Queue-level details remain a separate, unchanged workflow.
-        assert!(source.contains("ExcelTableHeightPolicy::LegacyForExpandedDetails"));
+        // Queue management uses a modal, not an inline editor beneath the table.
+        assert!(source.contains("pub(crate) fn show_manage_modal"));
+        assert!(!source.contains(concat!("ExcelTableHeightPolicy::","LegacyForExpandedDetails")));
         assert!(source.contains("pub fn take_open_order"));
     }
 
