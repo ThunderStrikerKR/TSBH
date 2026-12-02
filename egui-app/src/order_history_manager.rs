@@ -1674,10 +1674,21 @@ mod tests{
         assert_eq!(approval_label(&earlier),"2026-11-27 10:30");
         assert_eq!(approval_label(&json!({"date":"2026-11-27"})),"2026-11-27");
         assert_eq!(approval_label(&Value::Null),"미확인");
-        assert_eq!(COLS[2]+COLS[5],412.0);
+        // Payment confirmation takes 80pt from the former action column.
+        // Keep the product minimum and the combined three-column budget.
+        assert_eq!(COLS[2]+COLS[5]+COLS[6],676.0);
         assert_eq!(COLS[2],268.0);
-        assert_eq!(COLS[5],144.0);
-        assert_eq!(COLS[6],264.0);
+        assert_eq!(COLS[5],224.0);
+        assert_eq!(COLS[6],184.0);
+        let ctx=crate::ui_test_support::test_context();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let label=approval_label(&earlier);
+                let galley=typography::management_table_cell_galley(ui,label,typography::ManagementTableCellRole::Status);
+                assert!(galley.size().x+2.0*theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET<=COLS[5]);
+                assert!(galley.size().y<=ROW_HEIGHT);
+            });
+        });
     }
 
     #[test]
