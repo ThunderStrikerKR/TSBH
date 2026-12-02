@@ -125,7 +125,12 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         let name_source=raw.split_once([':', '：']).filter(|(prefix,_)|
             matches!(prefix.trim(),"송하인"|"송하인명"|"보내는 분"|"보내는 사람"|"상호"|"이름"))
             .map_or(raw,|(_,v)|v.trim());
-        let name=best_name(name_source,client);
+        let name_prefix_end=row.address_candidates.iter().map(|c|c.span.0)
+            .chain(row.contacts.iter().map(|c|c.span.0)).min();
+        let prefix=name_prefix_end.map(|end|line.text[..end].trim().trim_end_matches([',','/',';','；']).trim())
+            .filter(|v|!v.is_empty());
+        let prefix_match=prefix.and_then(|v|best_name(v,client)).filter(|(exact,_,_)|*exact);
+        let name=prefix_match.or_else(||best_name(name_source,client));
         // Whole-line comparison is only corroboration when it matches the
         // full dealer name/tag, not when a short tag is a substring.
         let name_exact=name.is_some_and(|(exact,_,_)|exact);
@@ -148,36 +153,62 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
                 "similarity":best.map_or(0,|(_,s)|s)})
         }).collect::<Vec<_>>();
         let contact_exact=contacts.len()==1&&contacts[0]["exact"]==true;
-        // Narrow first integration: a whole record must be accounted for.
-        // A shared line with unrelated data must remain in competition.
-        let contact_only=row.contacts.len()==1&&{
-            let c=&row.contacts[0];
-            let before=line.text[..c.span.0].trim();
-            let after=line.text[c.span.1..].trim();
-            after.is_empty()&&(before.is_empty()||matches!(before.trim_end_matches([':', '：']).trim(),
-                "연락처"|"전화"|"전화번호"|"휴대전화"|"휴대폰"|"TEL"))
-        };
-        let address_only=row.address_candidates.iter().any(|c|
-            matches!(line.text[..c.span.0].trim().trim_end_matches([':', '：']).trim(),""|"주소"|"송하인 주소") 
-            &&line.text[c.span.1..].trim().is_empty())&&row.contacts.is_empty();
-        let fallback_address_only=row.address_candidates.is_empty()&&row.contacts.is_empty()
-            &&address_parts(raw).is_some_and(|a|a.detail.is_empty())&&row.quantities.is_empty();
-        let address_record=address_only||fallback_address_only;
-        let name_record=!address_record&&row.contacts.is_empty()&&row.quantities.is_empty()&&
-            (name_exact||row.names.iter().any(|n|line.text[n.span.0..n.span.1].trim()==name_source));
-        // Only compare like with like. An address line is not a low
-        // similarity dealer name, and missing master fields are neutral.
+        // Use the existing lexical spans. A dealer name and phone can
+        // share a record; only isolate a record when its entire material
+        // content is accounted for. Mixed-owner records remain available.
+        let mut covered=Vec::new();
+        let mut name_record=false;
+        if name_exact{
+            let value=if prefix_match.is_some(){prefix.unwrap_or(name_source)}else{name_source};
+            if let Some(at)=line.text.find(value){
+                covered.push((at,at+value.len()));name_record=true;
+            }
+        }else if row.contacts.is_empty()&&row.address_candidates.is_empty()&&row.quantities.is_empty()&&
+            row.names.iter().any(|n|line.text[n.span.0..n.span.1].trim()==name_source){
+            name_record=true;
+        }
+        let mut address_record=false;
+        for (candidate,v) in row.address_candidates.iter().map(|c|(c,address_evidence(&c.value,text(client,"address")))){
+            if v.is_null(){continue;}
+            address_record=true;
+            if v["corroboratedCore"]==true||v["normalizedExact"]==true{
+                covered.push(candidate.span);
+            }
+        }
+        if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
+            address_parts(raw).is_some_and(|a|a.detail.is_empty())&&!addresses.is_empty(){
+            address_record=true;
+            if addresses.iter().any(|v|v["corroboratedCore"]==true||v["normalizedExact"]==true){
+                let start=line.text.len()-line.text.trim_start().len();
+                covered.push((start,start+raw.len()));
+            }
+        }
+        for (candidate,v) in row.contacts.iter().zip(&contacts){
+            if v["exact"]==true{covered.push(candidate.span);}
+        }
+        covered.sort_unstable();
+        let mut cursor=0;
+        let mut complete=!covered.is_empty();
+        let accounted_gap=|part:&str|matches!(part.trim_matches(|c:char|c.is_whitespace()||matches!(c,':'|'：'|','|'/'|';'|'；'|'('|')')).trim(),
+            ""|"주소"|"송하인 주소"|"연락처"|"전화"|"전화번호"|"휴대전화"|"휴대폰"|"TEL"|"상호"|"이름");
+        for &(start,end) in &covered{
+            if start>cursor&&!accounted_gap(&line.text[cursor..start]){complete=false;}
+            cursor=cursor.max(end);
+        }
+        if !accounted_gap(&line.text[cursor..]){complete=false;}
         let comparable=[
             if name_record{name.map(|(_,_,s)|s)}else{None},
             if address_record{addresses.iter().filter_map(|v|v["similarity"].as_i64()).max()}else{None},
-            if contact_only{contacts.iter().filter(|v|!v["digitEdits"].is_null())
-                .filter_map(|v|v["similarity"].as_i64()).max()}else{None}
+            contacts.iter().filter(|v|!v["digitEdits"].is_null()).filter_map(|v|v["similarity"].as_i64()).max()
         ];
         let contradiction=address_record&&addresses.iter().any(|v|v["parsed"]==true&&
             (v["administrativeCompatible"]==false||v["buildingNumberExact"]==false||v["detail"]=="different"));
+        // A written quantity outside the covered identity fields is an
+        // independent order candidate, not part of the dealer identity.
+        let independent_quantity=row.quantities.iter().any(|q|
+            !covered.iter().any(|&(a,b)|a<=q.start&&q.end<=b));
         let eligible=!selection.unresolved&&selection.zone==SourceZone::Unspecified&&
-            !row.ignored&&row.note.is_none()&&!row.dispatch&&!contradiction&&
-            comparable.iter().any(Option::is_some);
+            !row.ignored&&row.note.is_none()&&!row.dispatch&&!independent_quantity&&complete;
         let scores=comparable.map(|v|v.unwrap_or(0));
         if name_exact||!addresses.is_empty()||!contacts.is_empty()||name.is_some_and(|(_,d,_)|d<=1){
             evidence.push(json!({"record":i,"start":geometry.utf16(line.start),
@@ -188,7 +219,9 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
                 "similarityFeatures":scores,"comparableFeatures":comparable,
                 "addressContradiction":contradiction,"weightedEvidence":profile.dealer_match_score(scores),
                 "addresses":addresses,"contactMatches":contacts,"addressCore":addr,
-                "contactExact":contact_exact,"wholeRecordMatch":eligible,
+                "contactExact":contact_exact,"coveredByDealerFields":eligible,
+                "coveredFieldSpans":covered.iter().map(|&(a,b)|json!({"start":geometry.utf16(line.start+a),
+                    "end":geometry.utf16(line.start+b)})).collect::<Vec<_>>(),
                 "direction":if mode=="AGENCY"{"sender"}else{"recipient"}}));
         }
     }
@@ -214,35 +247,86 @@ fn compare_block(records:&[&Value],profile:weights::Profile)->(i64,i64,usize){
     (profile.dealer_match_score(positive),profile.dealer_match_score(negative),
         supported.into_iter().filter(|v|*v).count())
 }
-pub(super) fn bounded_sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
+// Derive the independent destination evidence from the common row pool,
+// before recipient composition. No tentative recipient assignment is used.
+fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],indices:&[usize],
+    profile:weights::Profile)->Option<i64>{
+    let outside=|i:usize|!indices.contains(&i)&&!eligible[i]&&!rows[i].unresolved&&
+        !matches!(rows[i].zone,SourceZone::Sender|SourceZone::Common);
+    let mut best=None;
+    for (i,selection) in rows.iter().enumerate(){
+        if !outside(i){continue;}
+        let row=selection.row;
+        if row.ignored||row.note.is_some()||row.dispatch{continue;}
+        if row.explicit_zone==Some(SourceZone::Recipient)&&row.explicit_name.is_some(){
+            // Explicitly written destination identity is independent.
+            best=Some(best.unwrap_or(0).max(weights::SCALE));
+        }
+        if row.names.is_empty()||!row.quantities.is_empty(){continue;}
+        for (j,other) in rows.iter().enumerate(){
+            if !outside(j){continue;}
+            let other=other.row;
+            if other.ignored||other.note.is_some()||other.dispatch||
+                (other.address_candidates.is_empty()&&other.contacts.is_empty()){continue;}
+            if row.line.paragraph!=other.line.paragraph{continue;}
+            if i!=j&&(i.min(j)+1..i.max(j)).any(|k|eligible[k]||
+                rows[k].row.explicit_zone==Some(SourceZone::Recipient)){continue;}
+            let score=profile.relation_score(weights::proximity(profile.decay,
+                row.line.number.abs_diff(other.line.number),
+                row.line.start.abs_diff(other.line.start)),true,false);
+            best=Some(best.unwrap_or(0).max(score));
+        }
+    }
+    best
+}
+// All positions participate. A maximal consecutive identity block and
+// its subextents compete using the same dealer score. The outside
+// destination is established from source evidence, not a prior winner.
+pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
     profile:weights::Profile)->Vec<(Vec<usize>,Value)>{
     if context["orderType"]!="AGENCY"{return Vec::new();}
-    // Keep the initial integration's bounded, explicit recipient scope.
-    // Every eligible extent reaches the common composition evaluator.
     let Some(records)=context["records"].as_array()else{return Vec::new();};
-    let Some(boundary)=rows.iter().position(|r|!r.unresolved&&r.zone==SourceZone::Recipient)
-        else{return Vec::new();};
-    let mut block=Vec::new();let mut indices=Vec::new();
+    let mut indexed=vec![None;rows.len()];
+    for r in records{
+        if let Some(i)=r["record"].as_u64().map(|i|i as usize).filter(|&i|i<rows.len()){
+            indexed[i]=Some(r);
+        }
+    }
+    let eligible=indexed.iter().map(|r|r.is_some_and(|r|r["coveredByDealerFields"]==true))
+        .collect::<Vec<_>>();
     let mut hypotheses=Vec::new();
-    for i in (0..boundary).rev(){
-        let Some(e)=records.iter().find(|e|e["record"].as_u64()==Some(i as u64))else{break;};
-        if e["wholeRecordMatch"]!=true{break;}
-        if !e["comparableFeatures"].as_array().is_some_and(|a|
-            a.iter().any(|v|v.as_i64().is_some_and(|s|s>0))){break;}
-        block.push(e);indices.push(i);
-        let (sender,opposition,supported)=compare_block(&block,profile);
-        hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
-            "opposingEvidence":opposition,"supportedTypes":supported,
-            "margin":sender-opposition,"probabilityCalibrated":false})));
+    let mut start=0;
+    while start<rows.len(){
+        if !eligible[start]{start+=1;continue;}
+        let mut end=start+1;
+        while end<rows.len()&&eligible[end]&&
+            rows[end].row.line.paragraph==rows[start].row.line.paragraph{end+=1;}
+        // A run containing contradictory independent evidence remains
+        // unresolved; it is not an invitation to delete the conflicting text.
+        for a in start..end{
+            let mut block=Vec::new();let mut indices=Vec::new();
+            for i in a..end{
+                block.push(indexed[i].unwrap());indices.push(i);
+                let (sender,opposition,supported)=compare_block(&block,profile);
+                let destination=independent_destination(rows,&eligible,&indices,profile);
+                let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
+                hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
+                    "opposingEvidence":opposition,"supportedTypes":supported,
+                    "margin":sender-opposition,"independentDestinationEvidence":destination,
+                    "sourceCompatible":!contradiction,"probabilityCalibrated":false})));
+            }
+        }
+        start=end;
     }
     hypotheses
 }
-// Rank only after downstream composition has been validated. Equal
-// viable evidence leaves the boundary unresolved, irrespective of order.
 pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
     comparison:&Value,preserves:bool,candidate:T){
     let Some(margin)=comparison["margin"].as_i64()else{return;};
-    if !preserves||comparison["supportedTypes"].as_u64().unwrap_or(0)<2||margin<=0{return;}
+    // Count is diagnostic only. Independent destination and source
+    // coverage, not the number of dealer fields, support isolation.
+    if !preserves||comparison["sourceCompatible"]!=true||
+        comparison["independentDestinationEvidence"].as_i64().is_none()||margin<=0{return;}
     match best{
         None=>{*best=Some((margin,candidate));*tied=false;},
         Some((score,_)) if margin>*score=>{*best=Some((margin,candidate));*tied=false;},
@@ -250,20 +334,18 @@ pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
         _=>{}
     }
 }
-pub(super) fn preserves_other_sources(base:&Value,next:&Value,spans:&[(u64,u64)])->bool{
-    let inside=|a:u64,b:u64|spans.iter().any(|&(x,y)|x<=a&&b<=y);
-    let old=super::boundary_relationships(base);
-    let new=super::boundary_relationships(next);
-    // Do not discard non-dealer relationships or an independently
-    // identified recipient. A comparison with no destination is invalid.
-    if !next["recipients"].as_array().is_some_and(|r|!r.is_empty()){return false;}
-    if !old.iter().filter(|r|!inside(r.1,r.2)).all(|r|new.contains(r)){return false;}
-    if new.iter().any(|r|inside(r.1,r.2)){return false;}
-    // In particular never suppress a product or quantity source merely
-    // because a dealer token resembles it.
-    !base["candidates"].as_array().into_iter().flatten().any(|c|
-        matches!(c["kind"].as_str(),Some("product"|"quantity"))&&
-        c["start"].as_u64().zip(c["end"].as_u64()).is_some_and(|(a,b)|inside(a,b)))
+// Preserve the selected sender mask across recipient-only partition
+// alternatives. Crossing records cannot reintroduce isolated material.
+pub(super) fn apply_isolation(rows:&mut [SelectedRecord<'_,'_>],spans:&[DocumentSpan])->bool{
+    for row in rows{
+        let a=row.row.line.start;let b=a+row.row.line.text.len();
+        let intersects=spans.iter().any(|s|s.start<b&&a<s.end);
+        if !intersects{continue;}
+        if !spans.iter().any(|s|s.start<=a&&b<=s.end)||
+            matches!(row.zone,SourceZone::Recipient|SourceZone::Common){return false;}
+        row.zone=SourceZone::Sender;row.unresolved=false;
+    }
+    true
 }
 #[cfg(test)]
 mod tests{
@@ -292,10 +374,10 @@ mod tests{
             compare_block(&[&a,&b],weights::BASELINE));
     }
     #[test]
-    fn sender_ranking_waits_for_composition_and_preserves_viable_ties(){
-        let high=json!({"margin":900,"supportedTypes":3});
-        let low=json!({"margin":500,"supportedTypes":2});
-        let single=json!({"margin":1200,"supportedTypes":1});
+    fn sender_ranking_waits_for_source_validation_and_preserves_viable_ties(){
+        let high=json!({"margin":900,"supportedTypes":3,"sourceCompatible":true,"independentDestinationEvidence":1000});
+        let low=json!({"margin":500,"supportedTypes":2,"sourceCompatible":true,"independentDestinationEvidence":1000});
+        let single=json!({"margin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":null});
         for reverse in [false,true]{
             let mut best=None;let mut tied=false;
             let mut candidates=vec![(&high,false,1),(&low,true,2),(&single,true,3)];
@@ -308,6 +390,9 @@ mod tests{
             assert!(tied);
             consider_validated(&mut best,&mut tied,&high,true,5);
             assert_eq!(best,Some((900,5)));assert!(!tied);
+            let supported_single=json!({"margin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":1000});
+            consider_validated(&mut best,&mut tied,&supported_single,true,6);
+            assert_eq!(best,Some((1200,6)));assert!(!tied);
         }
     }
     #[test]

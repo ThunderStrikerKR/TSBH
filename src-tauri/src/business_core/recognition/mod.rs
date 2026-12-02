@@ -4279,69 +4279,56 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
-    let rows=document.evaluate_rows(search,shared_features.as_ref());
-    let explicit_sender_spans=sender_context::isolated_ranges(&rows);
-    // Resolve only the explicit selected zone, not rejected heading
-    // hypotheses. The isolated feature view reuses all original candidates.
-    let isolated_features=if explicit_sender_spans.is_empty(){None}else{
-        features::DocumentFeatures::build_isolated(geometry,document,&explicit_sender_spans)
+    let mut rows=document.evaluate_rows(search,shared_features.as_ref());
+    // Sender classification precedes all recipient composition. The
+    // immutable lexical candidates remain available for audit/review.
+    let mut sender_context=sender_context::evaluate(state,client,&rows,geometry,profile);
+    if let Some(context)=sender_context.as_mut(){
+        if !document.incomplete{
+            let hypotheses=sender_context::sender_hypotheses(context,&rows,profile);
+            let mut best=None;let mut tied=false;let mut comparisons=Vec::new();
+            let evaluated=hypotheses.len();
+            for (indices,comparison) in hypotheses{
+                // Never hide independently written item clauses. Whole
+                // record coverage and independent quantities were
+                // checked during source comparison.
+                let preserves=indices.iter().all(|&i|!rows[i].product_clause);
+                if include_trace{comparisons.push(json!({"recordCount":indices.len(),
+                    "comparison":comparison,"sourcePreserved":preserves}));}
+                sender_context::consider_validated(&mut best,&mut tied,&comparison,preserves,
+                    (indices,comparison.clone()));
+            }
+            context["evaluatedHypotheses"]=json!(evaluated);
+            context["multipleSupportedAlternatives"]=json!(tied);
+            if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
+            if !tied{
+                if let Some((_,(indices,comparison)))=best{
+                    let mut spans=Vec::new();
+                    for i in indices{
+                        rows[i].zone=SourceZone::Sender;
+                        let line=&rows[i].row.line;
+                        spans.push(json!({"start":geometry.utf16(line.start),
+                            "end":geometry.utf16(line.start+line.text.len())}));
+                    }
+                    context["hypothesisApplied"]=json!(true);
+                    context["competition"]=comparison;
+                    context["isolatedSpans"]=json!(spans);
+                }
+            }
+        }
+    }
+    let final_sender_spans=sender_context::isolated_ranges(&rows);
+    let isolated_features=if final_sender_spans.is_empty(){None}else{
+        features::DocumentFeatures::build_isolated(geometry,document,&final_sender_spans)
     };
-    let shared_features=if explicit_sender_spans.is_empty(){shared_features}else{&isolated_features};
-    let mut final_sender_spans=explicit_sender_spans.clone();
+    let shared_features=if final_sender_spans.is_empty(){shared_features}else{&isolated_features};
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone())?;
     let mut result=if document.incomplete||shared_features.is_none(){base}else{
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
-    // Use the selected dealer only. Retain every bounded sender extent
-    // until the same downstream composition and source checks have run.
-    if let Some(mut context)=sender_context::evaluate(state,client,&rows,geometry,profile){
-        if !document.incomplete{
-            let hypotheses=sender_context::bounded_sender_hypotheses(&context,&rows,profile);
-            let mut best=None;
-            let mut tied=false;
-            let mut comparisons=Vec::new();
-            let evaluated=hypotheses.len();
-            for (indices,comparison) in hypotheses{
-                let mut alternative=rows.clone();
-                let mut spans=Vec::new();
-                for i in indices{
-                    alternative[i].zone=SourceZone::Sender;
-                    let line=&alternative[i].row.line;
-                    spans.push((geometry.utf16(line.start) as u64,
-                        geometry.utf16(line.start+line.text.len()) as u64));
-                }
-                let alternative_spans=sender_context::isolated_ranges(&alternative);
-                let alternative_features=features::DocumentFeatures::build_isolated(
-                    geometry,document,&alternative_spans);
-                let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                    geometry,document,&alternative_features,person_label,search,alternative)?;
-                let preserves=alternative_features.is_some()&&
-                    sender_context::preserves_other_sources(&result,&next,&spans);
-                if include_trace{
-                    comparisons.push(json!({"recordCount":spans.len(),
-                        "comparison":comparison,"preservesRelationships":preserves}));
-                }
-                sender_context::consider_validated(&mut best,&mut tied,&comparison,preserves,
-                    (next,alternative_spans,spans,comparison.clone()));
-            }
-            context["evaluatedHypotheses"]=json!(evaluated);
-            context["multipleSupportedAlternatives"]=json!(tied);
-            if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
-            if !tied{
-                if let Some((_,(next,alternative_spans,spans,comparison)))=best{
-                    context["hypothesisApplied"]=json!(true);
-                    context["competition"]=comparison;
-                    context["isolatedSpans"]=json!(spans.iter().map(|&(a,b)|
-                        json!({"start":a,"end":b})).collect::<Vec<_>>());
-                    result=next;
-                    final_sender_spans=alternative_spans;
-                }
-            }
-        }
-        result["senderContext"]=context;
-    }
+    if let Some(context)=sender_context{result["senderContext"]=context;}
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
     if !final_sender_spans.is_empty(){
@@ -4682,6 +4669,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     // The baseline row sequence has already been evaluated. The
     // candidate pool and selected extents are immutable throughout
     // comparison; avoid rescanning the initial partition.
+    let sender_spans=sender_context::isolated_ranges(selected);
     let mut base_relations=None;
     let mut winners=Vec::<(usize,usize,Value,BoundaryRelations)>::new();
     let mut ambiguous=false;
@@ -4689,6 +4677,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     for (g,group) in document.partitions.iter().enumerate(){
         if group.len()<2{continue;}
         let whole=&document.rows[group[0].rows[0]];
+        if sender_spans.iter().any(|s|s.start<whole.line.start+whole.line.text.len()&&whole.line.start<s.end){continue;}
         if whole.ignored||whole.note.is_some()||whole.dispatch||
             group.iter().flat_map(|p|&p.rows).any(|&i|
                 matches!(document.rows[i].explicit_zone,Some(SourceZone::Sender|SourceZone::Common))){continue;}
@@ -4702,7 +4691,8 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
             let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base));
-            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
+            let mut rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
+            if !sender_context::apply_isolation(&mut rows,&sender_spans){continue;}
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             let relations=boundary_relationships(&next);
@@ -4753,7 +4743,8 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                 let line=&document.rows[document.partitions[g][0].rows[0]].line;
                 (geometry.utf16(line.start) as u64,geometry.utf16(line.start+line.text.len()) as u64)
             }).collect::<Vec<_>>();
-            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
+            let mut rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
+            if !sender_context::apply_isolation(&mut rows,&sender_spans){return Ok(base);}
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             joint_evaluated=true;
@@ -6482,8 +6473,8 @@ mod tests {
         let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
         assert_eq!(out["senderContext"]["hypothesisApplied"],true);
         assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
-        assert_eq!(out["senderContext"]["evaluatedHypotheses"],3);
-        assert_eq!(out["senderContext"]["hypothesisComparisons"].as_array().unwrap().len(),3);
+        assert_eq!(out["senderContext"]["evaluatedHypotheses"],6);
+        assert_eq!(out["senderContext"]["hypothesisComparisons"].as_array().unwrap().len(),6);
         assert_eq!(out["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
         assert_eq!(out["documentStructure"]["order"],baseline["documentStructure"]["order"]);
         assert_eq!(out["recipients"].as_array().unwrap().len(),1);
@@ -6492,6 +6483,26 @@ mod tests {
         assert_eq!(out["recipients"][0]["items"][0]["quantity"],1);
         let direct=analyze(&raw,&state,Some(&json!({"id":"c","orderType":"DEALER"}))).unwrap();
         assert_eq!(direct["senderContext"]["hypothesisApplied"],false);
+    }
+    #[test]
+    fn sender_prepass_accepts_reversed_unlabelled_and_mixed_dealer_fields(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사","address":"경기도 성남시 분당구 불정로 6",
+            "phone":"02-123-4567","active":true}]);
+        let recipient="김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let dealer="가상악기사 02-123-4567\n경기도 성남시 분당구 불정로 6";
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let baseline=analyze(recipient,&state,Some(&client)).unwrap();
+        for raw in [format!("{dealer}\n\n{recipient}"),format!("{recipient}\n\n{dealer}")]{
+            let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
+            assert_eq!(out["senderContext"]["hypothesisApplied"],true);
+            assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),2);
+            assert_eq!(out["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
+            assert_eq!(out["recipients"].as_array().unwrap().len(),1);
+            assert_eq!(out["recipients"][0]["name"],"김가상");
+            assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
+            assert_eq!(out["recipients"][0]["items"][0]["quantity"],1);
+        }
     }
     #[test]
     fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){
