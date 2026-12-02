@@ -3,10 +3,11 @@
   "id": "order-history-tracking-copy-157",
   "screen": "주문 내역 / 주문 및 배송 건 운송장 복사",
   "files": [
-    "egui-app/src/order_history_manager.rs"
+    "egui-app/src/order_history_manager.rs",
+    "egui-app/src/theme.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "활성 운송장 복사에 기존 Standard 버튼 역할을 적용. 비활성 공통 팔레트와 복사 가능 조건, 복사 내용, 버튼 높이 및 배치는 유지. Windows 실화면 및 자동 테스트 미확인.",
+  "reason": "활성 운송장 복사에 기존 Standard 버튼 역할을 적용. 비활성 공통 팔레트와 복사 가능 조건, 복사 내용, 버튼 높이 및 배치는 유지. Windows 실화면 및 자동 테스트 미확인. 202차 사용자 후속 승인: 주문 내역 행 클릭은 펼침/접힘, 상세 버튼은 기존 발주서 상세, 처리 132→264pt 및 입금 확인 일시 244→112pt. 기존 1242pt 최소폭, 복사 동작 유지. 입금 일시 날짜/시간 두 줄 표시 및 전체 툴팁. 합성 포인터 회귀 추가, 최신 CI와 Windows 실화면 미검증. 엑셀 관리 팝업 및 삭제/변경 정책은 별도 사용자 디자인 협의 대기.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

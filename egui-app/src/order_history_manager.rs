@@ -45,8 +45,8 @@ const HEADER_HEIGHT: f32 = theme::MANAGEMENT_TABLE_HEADER_HEIGHT;
 const COL_GAP: f32 = theme::SPACE_8;
 // Compact fixed-width metadata columns; the shipping / product column takes
 // ALL remaining width (including when the main pane is resized).
-// The action column holds one centered tracking copy control; its former
-// detail-button width belongs entirely to the payment confirmation column.
+// The action column holds the explicit detail and tracking-copy controls.
+// Its additional 132pt comes from the payment-confirmation column.
 // Reception date is YYYY-MM-DD; payment confirmation includes local time;
 // status is one of four known values; invoice is at most 10M KRW.
 // All seven approved widths and the 1242pt minimum are owned by theme.rs.
@@ -530,8 +530,8 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
     match line {
         HistoryLine::Order(_)=>{
             let columns=crate::table::management_table_cells(rect.min,widths,rect.height(),COL_GAP);
-            // Only the disclosure arrow expands recipients. The rest of
-            // the data row opens the existing order detail popup.
+            // Both the data row and disclosure arrow expand recipients.
+            // Only the explicit detail action opens the order popup.
             let data_rect=Rect::from_min_max(rect.left_top(),
                 egui::pos2(columns[6].left(),rect.bottom())).intersect(area);
             if data_rect.is_positive() && ui.rect_contains_pointer(data_rect){
@@ -547,7 +547,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     history_text_overflow(ui,columns[1],order_client(row),typography::ManagementTableCellRole::ClientName),
                 order_client(row));
             // Main list: ONLY product name × quantity, all items in one line.
-            // The chevron alone expands the recipient/shipment blocks.
+            // The chevron and non-action data cells expand shipment blocks.
             let summary=order_items_single_line(row);
             // The order disclosure uses the same stroked chevron as
             // workflow cards, category trees, date arrows and dropdowns.
@@ -570,9 +570,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             ].into_iter().enumerate(){
                 let hit=hit.intersect(area);
                 if hit.is_positive() && crate::table::editable_cell_hit(ui,hit,
-                    ui.make_persistent_id(("history-open-detail",id,index)),true,
+                    ui.make_persistent_id(("history-toggle-row",id,index)),true,
                     egui::CursorIcon::PointingHand,false,"").clicked(){
-                    *pending_detail=Some(id.to_owned());
+                    *pending_toggle=Some(id.to_owned());
                 }
             }
             let arrow_hit=disclosure.intersect(area);
@@ -622,21 +622,42 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             // Staff confirmation is NOT the bank transfer's paidAt date.
             // It comes from the Rust projection of workflow.confirmations.
             let approval=&row["display"]["employeePaymentConfirmation"];
-            paint_center(ui,columns[5],approval_label(approval));
+            let approval_text=approval_label(approval);
+            // Retain both date and time in the existing fixed-height row
+            // after narrowing the column; keep the full original tooltip.
+            if let Some((date,time))=approval_text.split_once(' '){
+                if valid_date_input(date)&&!date.is_empty()&&!time.is_empty(){
+                    let mid=columns[5].center().y;
+                    paint_center(ui,Rect::from_min_max(columns[5].min,
+                        egui::pos2(columns[5].right(),mid)),date);
+                    paint_center(ui,Rect::from_min_max(egui::pos2(columns[5].left(),mid),
+                        columns[5].max),time);
+                }else{paint_center(ui,columns[5],approval_text);}
+            }else{paint_center(ui,columns[5],approval_text);}
+            crate::ui_primitives::overflow_region_tooltip(ui,columns[5].intersect(area),
+                ui.make_persistent_id(("history-payment-time",id)),
+                history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
             let message=field(&row["display"],"trackingMessage");
-            // Single control fills the symmetric inset, centered vertically
-            // by the shared cell layout. Its hit area never opens the detail.
+            // Two independent equal-width action slots; the data-row click
+            // region ends before this cell.
             let control=columns[6].shrink2(
                 Vec2::new(theme::SPACE_8,theme::SPACE_4)
             );
             crate::table::control_cell(ui,("order-history-actions",id),
                 control,area.intersect(control),egui::Layout::left_to_right(Align::Center),
                 true,true,|actions|{
-                    if crate::button::action_with_min_width(actions,"운송장 복사",
-                        theme::ButtonRole::Standard,!message.is_empty(),
-                        control.width()).clicked(){
-                        actions.ctx().copy_text(message.to_owned());
-                    }
+                    crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
+                    let button_width=(control.width()-theme::SPACE_8)*0.5;
+                    let detail=crate::button::action_with_min_width(actions,"상세",
+                        theme::ButtonRole::TableSecondary,true,button_width);
+                    #[cfg(test)]
+                    crate::ui_test_support::record("history order detail action",detail.rect);
+                    if detail.clicked(){*pending_detail=Some(id.to_owned());}
+                    let copy=crate::button::action_with_min_width(actions,"운송장 복사",
+                        theme::ButtonRole::Standard,!message.is_empty(),button_width);
+                    #[cfg(test)]
+                    crate::ui_test_support::record("history order copy action",copy.rect);
+                    if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
                 });
         },
         HistoryLine::Recipient(_,recipient_index,shipment_index)=>{
@@ -1567,6 +1588,61 @@ mod tests{
         }
     }
     #[test]
+    fn order_row_and_detail_button_route_to_distinct_actions(){
+        use egui::{Event,Modifiers,PointerButton,Pos2};
+        let ctx=crate::ui_test_support::test_context();
+        let snapshot=HistorySnapshot{
+            state:json!({"workflow":{"shipments":[]}}),
+            rows:vec![json!({"order":{"id":"o1","createdAt":"2026-12-02T09:00:00+09:00"},
+                "client":{"name":"합성 거래처"},"recipients":[],
+                "display":{"trackingMessage":"synthetic-tracking","employeePaymentConfirmation":{"dateTime":"2026-12-02 09:00"}},
+                "total":10000,"status":"처리 중"})]
+        };
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(1500.0,400.0));
+        let rect=Rect::from_min_size(egui::pos2(20.0,20.0),Vec2::new(MIN_WIDTH,ROW_HEIGHT));
+        let mut expanded=BTreeSet::new();
+        let mut time=0.0;
+        let mut draw=|events:Vec<Event>|{
+            let mut toggle=None;
+            let mut memo=None;
+            let mut detail=None;
+            time+=0.1;
+            crate::ui_test_support::TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    crate::table::history_row(ui,"synthetic-history-row",rect,0,&COLS,COL_GAP,None,|row|{
+                        draw_line(row,rect,HistoryLine::Order(0),&snapshot,&expanded,&COLS,
+                            DetailSpacing::symmetric(),&mut toggle,&mut memo,&mut detail);
+                    },|_|{});
+                });
+            });
+            if let Some(id)=toggle.as_deref(){toggle_history_expansion(&mut expanded,id);}
+            let trace=crate::ui_test_support::TRACE.with(|trace|trace.borrow_mut().take().unwrap());
+            (toggle,detail,trace,expanded.contains("o1"))
+        };
+        let initial=draw(vec![]).2;
+        let detail=initial.iter().find(|(role,_)|*role=="history order detail action").unwrap().1;
+        let copy=initial.iter().find(|(role,_)|*role=="history order copy action").unwrap().1;
+        let columns=crate::table::management_table_cells(rect.min,&COLS,ROW_HEIGHT,COL_GAP);
+        assert!(columns[6].contains_rect(detail)&&columns[6].contains_rect(copy));
+        assert!(detail.right()<=copy.left());
+        let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+        for pos in [columns[1].center(),columns[2].center()]{
+            draw(vec![Event::PointerMoved(pos)]);
+            draw(vec![press(pos,true)]);
+            let result=draw(vec![press(pos,false)]);
+            assert_eq!(result.0.as_deref(),Some("o1"));
+            assert!(result.1.is_none());
+        }
+        let pos=detail.center();
+        draw(vec![Event::PointerMoved(pos)]);
+        draw(vec![press(pos,true)]);
+        let result=draw(vec![press(pos,false)]);
+        assert!(result.0.is_none());
+        assert_eq!(result.1.as_deref(),Some("o1"));
+        assert!(!result.3);
+    }
+    #[test]
     fn expanding_another_order_closes_the_previous_one(){
         let mut expanded=BTreeSet::new();
         toggle_history_expansion(&mut expanded,"o1");
@@ -1621,7 +1697,8 @@ mod tests{
         assert_eq!(approval_label(&json!({"date":"2026-11-27"})),"2026-11-27");
         assert_eq!(approval_label(&Value::Null),"미확인");
         assert_eq!(COLS[5]+COLS[6],376.0);
-        assert_eq!(COLS[6],132.0);
+        assert_eq!(COLS[5],112.0);
+        assert_eq!(COLS[6],264.0);
     }
 
     #[test]
