@@ -222,7 +222,7 @@ impl Deref for ReceptionAnalysis {
 pub fn analyze_raw(
     gateway: &dyn BandoGateway, raw: &str,
     windows: Value, active_chat_handle: Option<String>,
-    manual_client_id: Option<String>,
+    manual_client_id: Option<String>, order_type: &str,
 ) -> Result<ReceptionAnalysis, String> {
     if raw.trim().is_empty() {
         return Err("발주원문을 먼저 입력하세요.".to_owned());
@@ -265,7 +265,7 @@ pub fn analyze_raw(
     // index has NO price tier. Passing only the ID deliberately leaves price
     // calculation unconfirmed; a future production rule owns billing.
     let recognition_client = selected.map(|client| json!({
-        "id": text(client, "id"),
+        "id": text(client, "id"), "orderType": order_type,
     }));
     let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
         "raw": raw, "state": &state, "client": recognition_client,
@@ -283,7 +283,7 @@ pub fn analyze_raw(
         "appVersionAtAnalysis":env!("CARGO_PKG_VERSION"),
         "catalogRevision":catalog_revision,
         "clientId":client_id,
-        "clientBasis":client_basis
+        "clientBasis":client_basis,"orderType":order_type
     });
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);

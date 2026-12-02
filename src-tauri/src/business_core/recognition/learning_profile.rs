@@ -50,7 +50,8 @@ fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Resu
     let revision=&first["recognitionContext"]["catalogRevision"];
     if revision.is_null()||revision!=&state["revision"]{return Err("동일 카탈로그 개정 확인 불가".into());}
     let state=super::reception_state(state)?;
-    let client=first["recognitionContext"]["clientId"].as_str().map(|id|json!({"id":id}));
+    let client=first["recognitionContext"]["clientId"].as_str().map(|id|
+        json!({"id":id,"orderType":first["recognitionContext"]["orderType"]}));
     // Historical edits lack a timestamped frozen reconstruction. Existing
     // learning ledger remains intact; do not use later knowledge for fit.
     if source["postConfirmationEdits"].as_array().is_some_and(|v|!v.is_empty())

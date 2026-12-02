@@ -9,6 +9,7 @@ mod weights;
 mod observations;
 mod learning_context;
 mod learning_profile;
+mod sender_context;
 #[cfg(test)]
 mod learning_evaluation;
 #[path = "../postcode.rs"]
@@ -4285,6 +4286,36 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
+    // Use the selected dealer only, not a global fuzzy identity search.
+    // Keep all original candidates. Compare a bounded sender hypothesis
+    // through the SAME composition evaluator, with no new classifier.
+    if let Some(context)=sender_context::evaluate(state,client,&rows,geometry){
+        result["senderContext"]=context;
+        if !document.incomplete{
+            // Explicit recipient boundary plus corroborated dealer block.
+            // Never infer from an address typo, number or name alone.
+            if let Some(indices)=sender_context::bounded_sender_hypothesis(&result["senderContext"],&rows){
+                let mut alternative=rows.clone();
+                let mut spans=Vec::new();
+                for i in indices{
+                    alternative[i].zone=SourceZone::Sender;
+                    let line=&alternative[i].row.line;
+                    spans.push((geometry.utf16(line.start) as u64,
+                        geometry.utf16(line.start+line.text.len()) as u64));
+                }
+                let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                    geometry,document,shared_features,person_label,search,alternative)?;
+                if sender_context::preserves_other_sources(&result,&next,&spans){
+                    let mut context=result["senderContext"].clone();
+                    context["hypothesisApplied"]=json!(true);
+                    context["isolatedSpans"]=json!(spans.iter().map(|&(a,b)|
+                        json!({"start":a,"end":b})).collect::<Vec<_>>());
+                    result=next;
+                    result["senderContext"]=context;
+                }
+            }
+        }
+    }
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
     result["materialStates"]=final_material_states(&result,geometry,document);
@@ -4395,7 +4426,10 @@ fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
         if let Some(r)=role(c.kind){
             let a=geometry.utf16(c.span.start) as u64;
             let b=geometry.utf16(c.span.end) as u64;
-            if !covered(a,b){unresolved.insert((scope(a),r));}
+            let isolated=result["senderContext"]["isolatedSpans"].as_array().is_some_and(|spans|
+                spans.iter().any(|s|s["start"].as_u64().zip(s["end"].as_u64())
+                    .is_some_and(|(x,y)|x<=a&&b<=y)));
+            if !isolated&&!covered(a,b){unresolved.insert((scope(a),r));}
         }
     }
     let absent=|owner:usize,r:&str|if document.incomplete{"INCOMPLETE"}
@@ -5667,7 +5701,11 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
         .and_then(|xs|xs.iter().find(|c|
             c.get("id").and_then(Value::as_str)==old.get("clientId").and_then(Value::as_str)))
         .or_else(||old.get("clientSnapshot"));
-    let analysis = analyze(raw,state,client)?;
+    let mut client_context=client.cloned().unwrap_or_else(||json!({}));
+    if let Some(mode)=old.get("orderType").filter(|v|matches!(v.as_str(),Some("AGENCY"|"DEALER"))){
+        if client_context.is_object(){client_context["orderType"]=mode.clone();}
+    }
+    let analysis = analyze(raw,state,Some(&client_context))?;
     let mut incoming = analysis["recipients"].as_array().cloned().unwrap_or_default();
     let prior = old.get("recipients").and_then(Value::as_array)
         .ok_or("order.recipients must be an array")?;

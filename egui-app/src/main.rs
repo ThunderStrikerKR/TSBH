@@ -4516,6 +4516,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_request = self.analysis_request.wrapping_add(1);
         let request = self.analysis_request;
         let source = self.raw_source.clone();
+        let analysis_order_type=self.order_type.as_str().to_owned();
         let gateway = Arc::clone(&self.gateway);
         self.analysis = None;
         self.analysis_error = None;
@@ -4543,7 +4544,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
                 let mut analysis=reception_service::analyze_raw(
-                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,
+                    &analysis_order_type
                 )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
