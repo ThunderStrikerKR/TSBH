@@ -215,6 +215,7 @@ jobs:
             'freight_manager::freight_group_and_combination_cell_click_opens_existing_record',
             'catalog_query_bridge::native_queries::tests::brand_filter_distinguishes_all_unassigned_and_registered',
             'popup::regression_tests::shared_editor_footer_keeps_delete_left_and_save_right',
+            'excel_manager::table_state_tests::order_management_items_reserve_ten_rows_in_scrollable_popup',
             'popup::regression_tests::actual_common_popup_families_keep_geometry_during_feedback_and_permissions',
             'alias_manager::modal_lifecycle_tests::actual_alias_popup_feedback_and_permissions_keep_rects',
             'category_manager::modal_layout_contract_tests::actual_category_editor_keeps_rects_during_permission_and_busy_changes',
