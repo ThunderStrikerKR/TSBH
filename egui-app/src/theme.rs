@@ -641,7 +641,7 @@ const fn management_columns_min_width<const N:usize>(base:[f32;N],gap:f32)->f32{
     sum+N.saturating_sub(1) as f32*gap
 }
 const FREIGHT_ASSIGNMENT_BASE_COLUMNS:[f32;6]=[44.0,202.0,104.0,258.0,150.0,144.0];
-const ORDER_HISTORY_BASE_COLUMNS:[f32;7]=[112.0,156.0,300.0,126.0,124.0,112.0,264.0];
+const ORDER_HISTORY_BASE_COLUMNS:[f32;7]=[112.0,156.0,268.0,126.0,124.0,144.0,264.0];
 
 // Freight > Shipping Group Assignment: selection, product, color/option,
 // category, shipping group, settings. Fixed 42pt rows; 6 columns + 5 gaps.
@@ -1233,11 +1233,30 @@ mod management_primary_card_geometry_tests {
         assert!((freight_wide[1] - 266.0).abs() < 0.01);
         assert!((freight_wide[3] - 294.0).abs() < 0.01);
         let history_wide = history.widths_for(history.min_width + 100.0);
-        assert!((history_wide[2] - 400.0).abs() < 0.01);
+        assert!((history_wide[2] - 368.0).abs() < 0.01);
+        assert_eq!(history.base_columns[2]+history.base_columns[5],412.0);
+        assert_eq!(history_wide[5],144.0);
+        assert_eq!(history_wide[6],264.0);
         assert_eq!(freight.row_policy, ManagementMasterRowPolicy::Fixed);
         assert_eq!(history.row_policy, ManagementMasterRowPolicy::ExpandableDetails);
         assert_eq!(freight.toolbar_policy, ManagementMasterToolbarPolicy::SingleLine);
         assert_eq!(history.toolbar_policy, ManagementMasterToolbarPolicy::ResponsiveDateWrap);
+    }
+
+    #[test]
+    fn order_history_payment_heading_fits_all_sort_states(){
+        let ctx=crate::ui_test_support::test_context();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let width=ORDER_HISTORY_MASTER_TABLE.base_columns[5];
+                for mark in ["↕","▲","▼"]{
+                    let heading=format!("입금 확인 일시 {mark}");
+                    let galley=crate::typography::management_table_header_galley(ui,&heading);
+                    assert!(galley.size().x+12.0<=width,
+                        "payment heading {heading:?} width={} column={width}",galley.size().x);
+                }
+            });
+        });
     }
 
     #[test]

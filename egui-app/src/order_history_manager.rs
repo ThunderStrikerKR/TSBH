@@ -1696,8 +1696,9 @@ mod tests{
         assert_eq!(approval_label(&earlier),"2026-11-27 10:30");
         assert_eq!(approval_label(&json!({"date":"2026-11-27"})),"2026-11-27");
         assert_eq!(approval_label(&Value::Null),"미확인");
-        assert_eq!(COLS[5]+COLS[6],376.0);
-        assert_eq!(COLS[5],112.0);
+        assert_eq!(COLS[2]+COLS[5],412.0);
+        assert_eq!(COLS[2],268.0);
+        assert_eq!(COLS[5],144.0);
         assert_eq!(COLS[6],264.0);
     }
 
