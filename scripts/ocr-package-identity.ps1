@@ -11,7 +11,8 @@ function Get-BandoOcrFingerprint([string]$RepoRoot) {
     $contract = 'Windows x64 CPython 3.11|PP-OCRv5_mobile_det|korean_PP-OCRv5_mobile_rec'
     $inputs = @(
         'security/ocr/requirements.lock',
-        'src-tauri/resources/ocr/recognize.py'
+        'src-tauri/resources/ocr/recognize.py',
+        'scripts/build-fresh-ocr.py'
     )
     $records = @($inputs | ForEach-Object {
         $_ + ':' + (Get-FileHash -LiteralPath (Join-Path $RepoRoot $_) -Algorithm SHA256).Hash.ToLowerInvariant()

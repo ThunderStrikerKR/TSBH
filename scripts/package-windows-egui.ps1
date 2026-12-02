@@ -15,6 +15,8 @@ $nonce = [guid]::NewGuid().ToString("N")
 $stage = Join-Path $release ("egui-stage-" + $nonce)
 $zipStage = Join-Path $release ("egui-stage-" + $nonce + ".zip")
 $toolWork = Join-Path $release ("packaging-tool-work-" + $nonce)
+$freshRoot = Join-Path $release ("ocr-fresh-" + $nonce)
+$freshInventory = $freshRoot + ".json"
 $extracted = Join-Path ([IO.Path]::GetTempPath()) ("BANDO-HUB-" + [char]0xBC30 + [char]0xD3EC + "-" + $nonce)
 
 function Test-OcrBundle([string]$Root) {
@@ -99,7 +101,19 @@ try {
     elseif (!$Full) { Write-Host "[OCR] No compatible full baseline found. Full package selected. Use -Update to require OCR-free packaging." }
     $targetDir = Join-Path $repo "egui-app\target"
     $ocrSource = $null
-    if ($includeOcr -and ($newBaseline -or $PreparedOcrRoot)) {
+    # Ordinary v0.8.1 builds use pinned upstream sources, not manually
+    # approved external trees. The inventory is a build integrity snapshot.
+    $pinnedFresh = $newBaseline -and !$PreparedOcrRoot -and !$PrepareOcrRuntime -and !$InputApprovalSha256 -and !$ApprovalManifest -and !$ApprovalSha256
+    if ($pinnedFresh) {
+        $toolPython = Get-BandoPackagingPython $repo $toolWork
+        $pythonArchive = Join-Path $release "packaging-tools\python-3.11.9-embed-amd64.zip"
+        & $toolPython -I -B (Join-Path $PSScriptRoot "build-fresh-ocr.py") $freshRoot $pythonArchive $ocrFingerprint
+        if ($LASTEXITCODE -ne 0) { throw "Fresh pinned-source OCR build failed." }
+        & $toolPython -I -B $candidateTool inventory $freshRoot $freshInventory
+        if ($LASTEXITCODE -ne 0) { throw "Fresh OCR integrity inventory failed." }
+        $ocrSource = $freshRoot
+        Write-Host "[OCR] Pinned upstream build; generated integrity inventory is not independent external approval."
+    } elseif ($includeOcr -and ($newBaseline -or $PreparedOcrRoot)) {
         if ($PreparedOcrRoot) {
             # Explicit, independently prepared artifact (e.g. acceptance CI).
             $ocrSource = (Resolve-Path -LiteralPath $PreparedOcrRoot).Path
@@ -123,7 +137,7 @@ try {
             throw "New OCR candidate is incomplete or belongs to different source inputs. Preserve it and prepare a new approved candidate."
         }
     }
-    if ($newBaseline -and !$PreparedOcrRoot -and ($PrepareOcrRuntime -or (!$ApprovalManifest -and !$env:BANDO_OCR_APPROVAL_MANIFEST))) {
+    if (!$pinnedFresh -and $newBaseline -and !$PreparedOcrRoot -and ($PrepareOcrRuntime -or (!$ApprovalManifest -and !$env:BANDO_OCR_APPROVAL_MANIFEST))) {
         $toolPython = Get-BandoPackagingPython $repo $toolWork
         & $toolPython -I -B $candidateTool inventory $ocrSource $runtimeInventory
         if ($LASTEXITCODE -ne 0) { throw "OCR candidate inventory generation failed." }
@@ -137,9 +151,14 @@ try {
     }
     # Approve the newly prepared candidate independently before execution or
     # publication. Retain it on failure so a second run does not rebuild it.
-    $approved = Resolve-BandoOcrApproval $ApprovalManifest $ApprovalSha256
-    $approval = $approved.Manifest
-    $approvalDigest = $approved.Digest
+    if ($pinnedFresh) {
+        $approval = $freshInventory
+        $approvalDigest = (Get-FileHash -LiteralPath $freshInventory -Algorithm SHA256).Hash
+    } else {
+        $approved = Resolve-BandoOcrApproval $ApprovalManifest $ApprovalSha256
+        $approval = $approved.Manifest
+        $approvalDigest = $approved.Digest
+    }
     if ($includeOcr) {
         # A legacy or different-version cache must never be labeled current.
         if ($ocrSource) {
@@ -261,6 +280,11 @@ try {
     } else {
         [IO.File]::Move($zipStage, $zip)
     }
+    if ($pinnedFresh) {
+        # Save the integrity record for review/reuse, separately from the ZIP.
+        Copy-Item -LiteralPath $freshInventory -Destination ($zip + ".ocr-inventory.json") -Force
+        $approvalDigest | Set-Content -LiteralPath ($zip + ".ocr-inventory.sha256") -Encoding Ascii
+    }
     Write-Host "[RELEASE] $zip"
     Write-Host "[SHA256] $((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)"
     Write-Host "[NOTE] Windows application interaction and operational DB compatibility still require separate verification."
@@ -269,7 +293,7 @@ try {
     exit 1
 } finally {
     Pop-Location
-    foreach ($temp in @($stage, $zipStage, $extracted, $toolWork)) {
+    foreach ($temp in @($stage, $zipStage, $extracted, $toolWork, $freshRoot, $freshInventory)) {
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }

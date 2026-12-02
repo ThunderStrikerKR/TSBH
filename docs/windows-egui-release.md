@@ -23,6 +23,10 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 
 ## v0.8.1 신규 OCR 기준 패키지
 
+일반 CMD 실행은 이전 OCR과 외부 승인값을 요구하지 않고 새 OCR을 구성한다. 이 경로는 외부 후보의 독립 승인 정책을 대신하는 명시적 고정 출처 빌드 정책이다. Python 및 wheel 해시와 PaddlePaddle 공식 모델 저장소의 고정 리비전, 가중치 SHA256 및 설정 파일 Git blob ID를 확인한다. 신규 구성에서 만든 inventory는 독립 승인이 아니라 복사 및 ZIP 무결성 검사용 기록이다. 기존 외부 OCR 입력 경로는 종전 독립 승인 규칙을 유지한다. 소스 CI, 의존성 감사 및 압축 해제 후 OCR 인식 검사는 생략하지 않는다. 전체 ZIP 옆에 OCR inventory 및 SHA256 기록을 남긴다. 이후 버전에서 이를 독립 승인 자료로 간주하지 않으며 별도 신뢰 검토 후 재사용할 수 있다.
+
+
+
 개발자 PC의 Python 설치 및 버전과 무관하게 패키징 전용 CPython 3.11.9를 공식 임베디드 ZIP에서 확보한다. Qt 미러에 공개된 독립 SHA256과 일치해야 하며, pip는 기존 Windows 감사 도구 잠금 파일의 wheel 해시를 사용한다. 검증된 다운로드만 `release/packaging-tools`에 저장하고 매 실행 시 새로운 작업 폴더에 복원한다. 시스템 PATH·레지스트리·Python 설치 상태는 변경하지 않으며 작업 폴더는 종료 시 정리한다. 릴리즈 보안 검사도 동일한 독립 인터프리터와 별도 hash-locked 감사 도구를 사용한다. OCR 후보의 독립 승인 절차는 유지한다.
 
 

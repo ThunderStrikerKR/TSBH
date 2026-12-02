@@ -89,7 +89,7 @@ try {
     if (Test-BandoNewOcrBaselineVersion '0.8.1' $true) { throw "Explicit acceptance update must verify a new full reference." }
     Write-Host "[PASS] new baseline version policy"
     $fixtureRepo = Join-Path $base "fingerprint-repo"
-    foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/package-ocr-runtime.ps1')) {
+    foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/build-fresh-ocr.py','scripts/package-ocr-runtime.ps1')) {
         $filePath = Join-Path $fixtureRepo $relative
         New-Item -ItemType Directory -Path (Split-Path -Parent $filePath) -Force | Out-Null
         Set-Content -LiteralPath $filePath -Value 'synthetic' -Encoding Ascii

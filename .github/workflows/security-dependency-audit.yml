@@ -145,7 +145,11 @@ jobs:
 
       - name: Verify OCR candidate preparation without network or execution
         shell: pwsh
-        run: python -I scripts/prepare-ocr-inputs.py self-test
+        run: |
+          python -I scripts/prepare-ocr-inputs.py self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I scripts/build-fresh-ocr.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify isolated packaging Python without system Python lookup
         shell: powershell
