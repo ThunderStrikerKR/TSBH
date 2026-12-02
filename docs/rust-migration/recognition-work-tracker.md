@@ -417,3 +417,10 @@
 - [f751337](https://github.com/ThunderStrikerKR/TSBH/commit/f751337d1b7f7ba8fa958908c111c529470e5770): 원문 재분석 source recipientId 재연결, H01 raw edit regression 및 H02 현재 인식 계약 검사 추가, Windows 명시 실행, review key test 초기화 갱신. CI [46775351615](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46775351615) queued 확인. H01/H02 VERIFYING, NOT CLOSED. 새 검사 실결과 미확인.
 - H05 후보: recognition/mod.rs 5566~5581 nearest-row unassignedEvidence projection loop(공용 owner_index 자체는 폐기 대상 아님); rules/issues.rs legacy UNASSIGNED_EVIDENCE 생성/approval/inquiry basis/detail/retained flag; manual_classification.rs 155~172 legacy retain/filter; manual_draft.rs 46~51 legacy block projection; reception_merge.rs 258 retained flag carry; manual_workspace.rs legacy approval copy; review_panel.rs legacy navigation; review_notice.rs legacy label/action; automatic_request.rs legacy inquiry label; document_review.rs legacy projection cleanup 및 관련 전용 회귀검사. 기존 저장 주문과 legacy consumer 의존성 확인 전 삭제 금지. candidates/unassigned/source links/documentReview 및 신규 검사는 유지. H05 조사 범위는 직접 확인한 Rust/egui 경로, 전체 저장 데이터/React 호환 의존 전수 확인은 미완료.
 - No main merge. No H03/H04/H05 source implementation or removal.
+
+
+### 204차 — H05 폐기 구현 (검증 중)
+
+- 사용자 승인 조건: 이전 배포 버전의 처리 중 주문·미완료 수동분류·확정 주문 수정 작업본을 모두 정리하고 패치. 과거 확정 주문과 원문/감사 이력 그대로 유지. 기존 미완료 작업본을 포함한 과거 백업에 대해서는 분석 중간 상태 호환을 보장하지 않음. 별도 일괄 데이터 변환 없음.
+- 소스 [165049d](https://github.com/ThunderStrikerKR/TSBH/commit/165049deb012efe0fb5d14680a132d4e828ed6a0), 13 changed files. H05 구형 nearest-row unassignedEvidence 생성, UNASSIGNED_EVIDENCE 승인·문의·UI·자동메시지 및 retained copy 제거. 전체 후보/unassigned/실제 sources/문서 검토 계약 유지. 원문 재분석은 기존 문서 계약 여부에 무관하게 현재 native analyzer 사용; 기존 수정 금지 조건 유지. 회귀검사에서 미귀속 수량 검증은 후보 ID 및 null recipientId 기준으로 대체. 변경 파일 내 3개 구형 키 참조 0개 확인. 공용 업무 판단/가중치 변경 없음. 실제 운영 DB 및 EXE 미검증, 전체 저장소 잔여 참조 전수 감사 미완료.
+- CI [46781552718](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46781552718) head 165049d 실행 중 (recognition-core, Windows manual-classification 모두 in_progress). H05 VERIFYING, NOT CLOSED. 새 CI 성공/정확도 확인, 구형 확정 주문 원문 재분석 및 기존 주문 조회/수정/복원 회귀검증, F01~F04 잔여 검증 필요. Main 병합 없음.
