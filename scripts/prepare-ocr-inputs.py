@@ -15,7 +15,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "security/ocr/requirements.lock"
-PYTHON_URL = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embeddable-amd64.zip"
+PYTHON_URL = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
 PIP_URL = "https://bootstrap.pypa.io/pip/pip.pyz"
 MODEL_BASE = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/"
 MODELS = ("PP-OCRv5_mobile_det", "korean_PP-OCRv5_mobile_rec")
@@ -115,11 +115,20 @@ def prepare(destination):
     if sys.platform != "win32" or sys.version_info[:2] != (3, 11) or sys.maxsize <= 2**32:
         raise ValueError("Trusted Windows x64 CPython 3.11 is required")
     destination = destination.resolve()
-    if destination.exists():
-        raise ValueError("Candidate already exists. Preserve it for review or use a new destination.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = destination.with_name(destination.name + ".candidate.json")
     provenance = destination.with_name(destination.name + ".sources.json")
+    if destination.exists():
+        if not manifest.is_file() or not provenance.is_file():
+            raise ValueError("Incomplete previous candidate. Preserve it for review or use a new destination.")
+        record = json.loads(provenance.read_text(encoding="utf-8"))
+        if record.get("status") != "CANDIDATE_NOT_APPROVED" or record.get("requirementsSha256") != digest(LOCK):
+            raise ValueError("Previous candidate belongs to different inputs. Preserve it and review a new candidate.")
+        # A repeated preparation request should not download hundreds of MB
+        # again. Recheck the saved inventory; never treat it as approval.
+        inventory(destination, manifest)
+        print(f"[SOURCE REVIEW] {provenance}")
+        return
     if manifest.exists() or provenance.exists():
         raise ValueError("Candidate review records already exist")
     with tempfile.TemporaryDirectory(prefix="ocr-inputs-", dir=destination.parent) as tmp:

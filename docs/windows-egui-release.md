@@ -29,7 +29,7 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 2. 검토한 입력 목록의 SHA256을 확보한 뒤 `PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrRuntime -InputApprovalSha256 "<독립 확인한 입력 목록 SHA256>"` — 승인 입력을 사용해 신규 런타임을 준비하고 `release/ocr-baseline-0.8.1.candidate.json`을 생성한다. ZIP은 생성하지 않는다.
 3. 신규 런타임의 독립 검토를 마친 뒤 `PACKAGE_WINDOWS_EGUI.cmd -ApprovalSha256 "<독립 확인한 런타임 목록 SHA256>"` — 기존 보안 검사, Release 빌드, 압축 해제 후 OCR 인식 검사 및 ZIP 생성. 기존 환경변수에 승인 자료를 저장해 두었으면 기존 명령도 사용할 수 있다.
 
-후보 목록의 출력 해시를 그대로 승인값으로 간주하지 않는다. 다운로드와 승인 자료는 저장소 밖 또는 Git 제외 `release/`에 보존한다. 후보 수집은 기존 후보를 덮어쓰지 않는다. 검토가 완료되지 않았으면 배포하지 않는다.
+후보 목록의 출력 해시를 그대로 승인값으로 간주하지 않는다. 다운로드와 승인 자료는 저장소 밖 또는 Git 제외 `release/`에 보존한다. 후보 수집은 기존 후보를 덮어쓰지 않는다. 동일한 수집 명령을 반복하면 저장된 후보 목록과 고정 의존성 해시를 확인하여 다운로드를 반복하지 않는다. 준비 단계는 Rust Cargo를 요구하지 않는다. 검토가 완료되지 않았으면 배포하지 않는다.
 
 
 

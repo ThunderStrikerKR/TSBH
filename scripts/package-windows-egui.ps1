@@ -28,7 +28,8 @@ function Test-OcrBundle([string]$Root) {
 Push-Location $repo
 try {
     if (![Environment]::Is64BitOperatingSystem -or $env:OS -ne "Windows_NT") { throw "Windows x64 is required." }
-    if (!(Get-Command cargo.exe -ErrorAction SilentlyContinue)) { throw "Rust Cargo is missing." }
+    if (!$PrepareOcrInputs -and !$PrepareOcrRuntime -and !(Get-Command cargo.exe -ErrorAction SilentlyContinue)) { throw "Rust Cargo is missing." }
+    if (($PrepareOcrInputs -or $PrepareOcrRuntime) -and !(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted Python 3.11 is required for OCR candidate preparation." }
     $packageSection = (Get-Content -LiteralPath $manifest -Raw) -split '(?m)^\[dependencies\]', 2
     $match = [regex]::Match($packageSection[0], '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$')
     if (!$match.Success) { throw "Cannot determine the egui package version." }
@@ -104,6 +105,12 @@ try {
             $candidateRelative = "release\ocr-baseline-$version"
             $ocrSource = Join-Path $repo $candidateRelative
             if (!(Test-Path -LiteralPath $ocrSource)) {
+                if (!$InputApprovalSha256 -and !$env:BANDO_OCR_INPUT_SHA256 -and ![Environment]::GetEnvironmentVariable('BANDO_OCR_INPUT_SHA256','User')) {
+                    if (!(Test-Path -LiteralPath $inputInventory -PathType Leaf)) {
+                        throw "First run PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs to collect the new OCR sources. No old OCR is needed."
+                    }
+                    throw "Review the new input inventory, then run PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrRuntime -InputApprovalSha256 with its independently verified digest."
+                }
                 Write-Host "[OCR] Preparing a new candidate from approved offline inputs: $ocrSource"
                 & (Join-Path $PSScriptRoot "package-ocr-runtime.ps1") -TargetDir $candidateRelative
             } else {
