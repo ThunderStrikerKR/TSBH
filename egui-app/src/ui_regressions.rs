@@ -2308,7 +2308,7 @@ pub(crate) mod general_screen_geometry_tests {
                             let top=items.cursor().top();
                             let left=items.cursor().left();
                             let width=items.available_width();
-                            crate::table::reception_inline_with_rail(items,true,rail,|items|{
+                            crate::table::inline(items,crate::table::InlineHeader::ReceptionDocked{editable:true,rail},|items|{
                                 items.allocate_exact_size(Vec2::new(200.0,42.0),Sense::hover());
                             });
                             let header=Rect::from_min_size(egui::pos2(left,top),Vec2::new(width,32.0));

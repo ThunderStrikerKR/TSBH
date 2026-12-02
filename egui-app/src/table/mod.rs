@@ -517,28 +517,27 @@ impl ReceptionInlineRail{
     }
 }
 
-pub(crate) fn reception_inline_with_rail<R>(
-    ui:&mut Ui,editable:bool,rail:&ReceptionInlineRail,draw:impl FnOnce(&mut Ui)->R
-)->R{
-    let header=reception_items_header(ui,editable);
-    let result=draw(ui);
-    rail.paint(ui,header,ui.cursor().top());
-    result
-}
-
-pub(crate) enum InlineHeader{
+/// Shared inline container: the docked reception variant supplies its
+/// existing outer scroll rail; the worksheet inherits its enclosing scroll.
+pub(crate) enum InlineHeader<'a>{
     Reception{editable:bool},
+    ReceptionDocked{editable:bool,rail:&'a ReceptionInlineRail},
     Shipment,
 }
 pub(crate) fn inline<R>(
-    ui:&mut Ui,header:InlineHeader,draw:impl FnOnce(&mut Ui)->R
+    ui:&mut Ui,header:InlineHeader<'_>,draw:impl FnOnce(&mut Ui)->R
 )->R{
-    let rect=match header{
-        InlineHeader::Reception{editable}=>reception_items_header(ui,editable),
-        InlineHeader::Shipment=>workflow_shipment_header(ui),
+    let (rect,rail)=match header{
+        InlineHeader::Reception{editable}=>(reception_items_header(ui,editable),None),
+        InlineHeader::ReceptionDocked{editable,rail}=>(reception_items_header(ui,editable),Some(rail)),
+        InlineHeader::Shipment=>(workflow_shipment_header(ui),None),
     };
     let result=draw(ui);
-    finish_inline(ui,rect);
+    if let Some(rail)=rail{
+        rail.paint(ui,rect,ui.cursor().top());
+    }else{
+        finish_inline(ui,rect);
+    }
     result
 }
 
