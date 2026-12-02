@@ -19,6 +19,7 @@
     "module | pub ( crate ) fn money_field_with_unit ( ui : & mut Ui , value : & mut String , enabled : bool , unit : & str , unit_right_inset : f32 ) -> Response {",
     "module | pub ( crate ) fn money_unit_left ( right : f32 , right_inset : f32 , unit_width : f32 ) -> f32 {",
     "module | pub ( crate ) fn template_text_segment ( ui : & mut Ui , value : & mut String , enabled : bool , width : f32 , id : egui :: Id ) -> egui :: text_edit :: TextEditOutput {",
+    "module | pub ( crate ) fn template_editor_frame ( ) -> egui :: Frame {",
     "module | pub ( crate ) fn multiline_text_field ( ui : & mut Ui , value : & mut String , enabled : bool , desired_width : f32 , desired_rows : usize , hint : Option < & str > ) -> Response {",
     "module | pub ( crate ) fn multiline_text_field_sized ( ui : & mut Ui , value : & mut String , enabled : bool , size : Vec2 , font : egui :: FontId , frame : bool , margin : egui :: Margin , desired_rows : usize ) -> Response {",
     "module | pub ( crate ) fn ocr_zoom_slider ( ui : & mut Ui , zoom : & mut f32 ) -> Response {",

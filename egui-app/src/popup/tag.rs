@@ -10,6 +10,7 @@ pub(crate) struct TagChip{
     galley:std::sync::Arc<egui::Galley>,
     inset:Vec2,
     action_width:f32,
+    minimum_content_height:f32,
 }
 impl TagChip{
     pub(crate) fn new(ui:&Ui,text:&str,removable:bool)->Self{
@@ -17,11 +18,23 @@ impl TagChip{
         let inset=Vec2::new(frame.inner_margin.left as f32+frame.stroke.width,
             frame.inner_margin.top as f32+frame.stroke.width);
         Self{frame,galley:typography::management_control_text_galley(ui,text,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)),
-            inset,action_width:if removable{theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH+theme::SPACE_4}else{0.0}}
+            inset,action_width:if removable{theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH+theme::SPACE_4}else{0.0},
+            minimum_content_height:theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH}
+    }
+    /// In a sentence, the glyph baseline owns the immutable chip height;
+    /// only an optional chip with a remove action reserves the action slot.
+    pub(crate) fn inline(ui:&Ui,text:&str,removable:bool)->Self{
+        let mut chip=Self::new(ui,text,removable);
+        chip.frame=theme::role_surface_frame(theme::SurfaceRole::RaisedInset,theme::VisualState::Normal,theme::CONTROL_RADIUS)
+            .inner_margin(egui::Margin::symmetric(theme::SPACE_4 as i8,0));
+        chip.inset=Vec2::new(chip.frame.inner_margin.left as f32+chip.frame.stroke.width,
+            chip.frame.inner_margin.top as f32+chip.frame.stroke.width);
+        if !removable{chip.minimum_content_height=chip.galley.size().y;}
+        chip
     }
     pub(crate) fn size(&self)->Vec2{
         Vec2::new(self.galley.size().x.ceil()+self.action_width+2.0*self.inset.x,
-            theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH+2.0*self.inset.y)
+            self.minimum_content_height+2.0*self.inset.y)
     }
     /// Removal hit area is owned by the shared chip, not the caller.
     /// Only removable chips reserve this trailing slot.

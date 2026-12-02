@@ -410,8 +410,15 @@ pub(crate) fn template_text_segment(
     ui:&mut Ui,value:&mut String,enabled:bool,width:f32,id:egui::Id
 )->egui::text_edit::TextEditOutput{
     multiline_editor(value,width).id(id).font(typography::body_font())
-        .desired_rows(1).frame(false).margin(egui::Margin::same(theme::SPACE_4 as i8))
+        .desired_rows(1).min_size(Vec2::ZERO).frame(false).margin(egui::Margin::ZERO)
         .interactive(enabled).show(ui)
+}
+
+/// Shared input-role frame for an editor composed of native text segments
+/// and immutable inline controls. Read-only preview frames are not inputs.
+pub(crate) fn template_editor_frame()->egui::Frame{
+    theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)
+        .inner_margin(theme::SPACE_8 as i8)
 }
 
 /// Shared exact-viewport multiline editor for content-specific text roles.
