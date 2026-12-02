@@ -23,9 +23,46 @@ function Test-BandoOcrIdentity([string]$Root, [string]$Fingerprint) {
         ((Get-Content -LiteralPath $stamp -Raw).Trim() -ceq $Fingerprint))
 }
 
-function Find-BandoFullOcrBaseline([string]$Release, [string]$Fingerprint) {
+function Find-BandoFullOcrBaseline([string]$Release, [string]$Fingerprint, [string]$ExplicitZip = '') {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    foreach ($file in @(Get-ChildItem -LiteralPath $Release -Filter 'BANDO-HUB-v*-windows-x64.zip' -File | Sort-Object LastWriteTimeUtc -Descending)) {
+    $files = if ($ExplicitZip) {
+        @(Get-Item -LiteralPath $ExplicitZip -ErrorAction Stop)
+    } else {
+        @(Get-ChildItem -LiteralPath $Release -Filter 'BANDO-HUB-v*-windows-x64*.zip' -File |
+            Where-Object { $_.Name -match '^BANDO-HUB-v[0-9]+\.[0-9]+\.[0-9]+-windows-x64(?:-image-migration)?\.zip
+        $archive = $null
+        $reader = $null
+        try {
+            $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+            $entry = $archive.GetEntry('ocr/bando-runtime-id.txt')
+            if (!$entry -or $entry.Length -gt 128) { continue }
+            $required = @('ocr/runtime/python.exe','ocr/bundle-info.json','ocr-required-id.txt','build-info.json','BANDO-HUB.exe')
+            foreach ($model in @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec')) {
+                foreach ($name in @('inference.json','inference.pdiparams','inference.yml')) {
+                    $required += "ocr/models/$model/$name"
+                }
+            }
+            $missing = @($required | Where-Object {
+                $item = $archive.GetEntry($_)
+                !$item -or $item.Length -le 0
+            })
+            if ($missing.Count -gt 0) { continue }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            if ($reader.ReadToEnd().Trim() -ceq $Fingerprint) { return $file.FullName }
+        } catch {
+            Write-Warning "Ignoring unreadable OCR baseline: $($file.Name)"
+        } finally {
+            if ($reader) { $reader.Dispose() }
+            if ($archive) { $archive.Dispose() }
+        }
+    }
+    return $null
+}
+ } |
+            Sort-Object LastWriteTimeUtc -Descending)
+    }
+    foreach ($file in $files) {
+        if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
         $archive = $null
         $reader = $null
         try {

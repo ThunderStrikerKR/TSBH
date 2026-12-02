@@ -1,4 +1,4 @@
-# BANDO HUB v0.8.0 Windows 배포
+# BANDO HUB v0.8.1 Windows 배포
 
 > [필수 보안 게이트](security-v0.8.0-release-gate.md)를 적용한다. 승인된 OCR 런타임과 승인 목록·SHA256은 구성 파일이 변경되지 않는 동안 재사용한다. 매 배포마다 새 OCR 런타임이나 새 승인 목록을 생성하지 않는다. 자동 OCR 다운로드 및 미승인 캐시 사용은 금지한다.
 
@@ -21,13 +21,21 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 
 새로 시작한 Windows 세션/프로세스에 해당 환경변수가 전달된 상태에서 기존 `PACKAGE_WINDOWS_EGUI.cmd`를 실행한다. 같은 패키지와 승인 자료라면 다시 설정하거나 설치하지 않는다. 기존 환경변수가 다른 폴더를 가리키면 먼저 올바른 승인 경로인지 확인한다. 전체 패키지는 승인 목록·파일 해시, 설치된 의존성 감사, 압축 해제 후 OCR 실추론을 검증한다. 업데이트는 이미 전체 배포 검증을 통과한 동일 OCR을 재사용하는 경우에만 허용한다. 승인 목록은 변경하지 않고 이전 전체 ZIP의 OCR 항목을 스트리밍 SHA256 검사한다. 최신 커밋의 의존성 CI는 계속 필수이며, 신뢰된 CPython 3.11 표준 라이브러리로 ZIP 내부 wheel METADATA의 패키지명·버전과 CI 고정 목록을 대조한다. 업데이트 시 OCR 실행이나 별도 pip-audit 환경 설치는 하지 않는다. 전체 패키지는 설치된 wheel 목록의 동일성도 확인한다. 오프라인 후보 준비 시 외부 requirements.lock은 저장소의 고정 목록과 정확히 같은 파일이어야 한다. 기존 승인 런타임이나 전체 ZIP이 변경된 경우 재검토한다. 승인되지 않은 런타임은 실행하지 않는다. 호환 식별자는 OCR 런타임/모델 인터페이스 계약, 인식 코드, 고정 의존성 목록을 기준으로 하며 패키징·검사 스크립트 변경 자체는 포함하지 않는다. 실제 모델 파일은 독립 승인 목록의 해시로 확인한다. 이번 식별자 규칙 변경으로 이전 기준 ZIP과 호환되지 않을 수 있다. 필요한 경우에만 새로운 전체 기준 ZIP을 준비한다.
 
+## 기존 설치 업데이트 전용
+
+- 일반 실행은 기존 호환 전체 ZIP(이미지 이전용 전체 ZIP 포함)을 자동 검색한다.
+- `PACKAGE_WINDOWS_EGUI.cmd -Update`는 OCR을 포함하지 않는 업데이트만 허용한다. 전체 ZIP이 없으면 기존 승인된 호환 OCR 폴더를 읽기 전용 검증 자료로 사용한다. 독립 승인 목록 및 SHA256, OCR 호환 식별자와 CI 의존성 목록의 일치를 모두 요구한다. 호환 참조가 없으면 전체 패키지로 전환하지 않고 중단한다.
+- 기존 전체 ZIP이 다른 위치에 있다면 `PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip "<전체 ZIP 절대 경로>"`로 지정한다.
+- 승인 정보는 프로세스 또는 Windows 사용자 환경변수에 등록한 완전한 쌍을 재사용한다. 둘 다 프로세스에 없으면 사용자 범위에서 조회하므로 기존 터미널을 다시 열 필요가 없다. 별도 입력이 필요할 경우 `-ApprovalManifest`와 `-ApprovalSha256`를 함께 지정한다. 승인 자료 자체가 없다면 자동 생성하거나 검증을 건너뛰지 않는다.
+- 업데이트는 기존 설치 OCR을 변경하지 않는다. 고객 PC의 OCR 호환성 확인은 별도이며, 처음 설치하는 컴퓨터에는 전체 패키지가 필요하다.
+
 ## 별도 수동 CI
 
 로컬 배포 과정에 OCR 패키지를 GitHub에 업로드할 필요는 없다. 기존 수동 GitHub Actions portable acceptance는 별도 승인 자료가 준비된 경우에만 실행한다. 로컬 패키징의 실추론 검사와 별개로, 네이티브 egui 어댑터의 한글 경로 및 외부 네트워크 차단 검증을 수행한다. 같은 저장소의 기존 `approved-ocr-runtime` 아티팩트에는 `ocr/`와 `approval.json`을 포함하며, 승인 목록 SHA256은 별도로 확보하여 실행 입력에 제공한다. 공개 저장소에 올려도 되는 구성 요소만 허용한다. 아티팩트가 없으면 실제 OCR 검증은 미완료로 남으며 임의 캐시나 다운로드로 대체하지 않는다. 이 문서 변경은 승인 아티팩트가 이미 존재한다는 뜻이 아니다.
 
 ## 결과
-- 전체: `release/BANDO-HUB-v0.8.0-windows-x64.zip` (`PACKAGE_WINDOWS_EGUI.cmd -Full`로 강제 가능)
-- OCR 미변경 업데이트: `release/BANDO-HUB-v0.8.0-update-x64.zip`
+- 전체: `release/BANDO-HUB-v0.8.1-windows-x64.zip` (`PACKAGE_WINDOWS_EGUI.cmd -Full`로 강제 가능)
+- OCR 미변경 업데이트: `release/BANDO-HUB-v0.8.1-update-x64.zip`
 - 별도 이미지 이전: `PACKAGE_WINDOWS_EGUI.cmd -ImportProductImages`로 명시한 유지보수 패키지만 사용한다. 해당 옵션의 실제 Release 빌드 및 실행 검증은 별도 수행한다.
 
 - BANDO-HUB.exe: native egui Release

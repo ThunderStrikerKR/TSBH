@@ -60,12 +60,30 @@ try {
     $zip = Join-Path $base "baseline.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($full,$zip)
     Assert-ApprovedOcrBaseline $zip $fingerprint $manifest $digest
+    $resolved = Resolve-BandoOcrApproval $manifest $digest
+    if ($resolved.Manifest -ne (Resolve-Path -LiteralPath $manifest).Path -or $resolved.Digest -ne $digest) { throw "Approval reuse failed." }
+    Expect-Rejected { Resolve-BandoOcrApproval $manifest ('0'*64) } "invalid explicit approval digest"
+    Expect-Rejected { Resolve-BandoOcrApproval $manifest '' } "partial explicit approval"
+    Assert-ApprovedOcr $ocr $manifest $digest
     Expect-Rejected { Assert-ApprovedOcrBaseline $zip ('b'*64) $manifest $digest } "incompatible baseline identity"
     Set-Content -LiteralPath (Join-Path $ocr 'runtime/python.exe') -Value 'tampered' -Encoding Ascii
     $changed = Join-Path $base "changed.zip"
     [IO.Compression.ZipFile]::CreateFromDirectory($full,$changed)
     Expect-Rejected { Assert-ApprovedOcrBaseline $changed $fingerprint $manifest $digest } "modified baseline entry"
     . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
+    # A full image-migration ZIP has the same independently verified OCR
+    # payload. The old filename filter silently missed this package type.
+    Set-Content -LiteralPath (Join-Path $ocr 'runtime/python.exe') -Value 'synthetic' -Encoding Ascii
+    foreach ($fileName in @('ocr-required-id.txt','build-info.json','BANDO-HUB.exe')) {
+        Set-Content -LiteralPath (Join-Path $full $fileName) -Value 'synthetic' -Encoding Ascii
+    }
+    $migrationZip = Join-Path $base 'BANDO-HUB-v0.8.0-windows-x64-image-migration.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$migrationZip)
+    if ((Find-BandoFullOcrBaseline $base $fingerprint) -ne $migrationZip) { throw "Image migration full baseline was not discovered." }
+    if ((Find-BandoFullOcrBaseline $base $fingerprint $migrationZip) -ne $migrationZip) { throw "Explicit full baseline was not discovered." }
+    if (Find-BandoFullOcrBaseline $base ('b'*64)) { throw "Incompatible full baseline was accepted." }
+    Assert-ApprovedOcrBaseline $migrationZip $fingerprint $manifest $digest
+    Write-Host "[PASS] full image migration and explicit ZIP baseline discovery"
     $fixtureRepo = Join-Path $base "fingerprint-repo"
     foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/package-ocr-runtime.ps1')) {
         $filePath = Join-Path $fixtureRepo $relative

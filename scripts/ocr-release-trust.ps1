@@ -1,5 +1,26 @@
 # Trust inputs must be obtained independently of the directory being verified.
 # Never generate or approve an inventory during a release build.
+# A process may predate Windows user-scope environment changes. Reuse the
+# complete pair from one scope, never mix a path and digest from different scopes.
+function Resolve-BandoOcrApproval([string]$Manifest = '', [string]$Digest = '') {
+    if ($Manifest -or $Digest) {
+        if (!$Manifest -or !$Digest) { throw "Supply both -ApprovalManifest and -ApprovalSha256." }
+    } elseif ($env:BANDO_OCR_APPROVAL_MANIFEST -or $env:BANDO_OCR_APPROVAL_SHA256) {
+        $Manifest = $env:BANDO_OCR_APPROVAL_MANIFEST
+        $Digest = $env:BANDO_OCR_APPROVAL_SHA256
+        if (!$Manifest -or !$Digest) { throw "Incomplete process OCR approval: set both BANDO_OCR_APPROVAL_MANIFEST and BANDO_OCR_APPROVAL_SHA256." }
+    } else {
+        $Manifest = [Environment]::GetEnvironmentVariable('BANDO_OCR_APPROVAL_MANIFEST','User')
+        $Digest = [Environment]::GetEnvironmentVariable('BANDO_OCR_APPROVAL_SHA256','User')
+    }
+    if (!$Manifest -or !$Digest) {
+        throw "Missing independent OCR approval. Register BANDO_OCR_APPROVAL_MANIFEST and BANDO_OCR_APPROVAL_SHA256 at Windows User scope once, or supply both approval parameters. Do not generate approval from unverified OCR."
+    }
+    if (!(Test-Path -LiteralPath $Manifest -PathType Leaf)) { throw "The approved OCR inventory file could not be found." }
+    $path = (Resolve-Path -LiteralPath $Manifest).Path
+    Assert-Sha256 $path $Digest
+    return @{ Manifest=$path; Digest=$Digest }
+}
 function Assert-Sha256([string]$Path,[string]$Expected) {
     if ($Expected -notmatch '^[0-9a-fA-F]{64}$') { throw "Missing or invalid trusted SHA256." }
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop

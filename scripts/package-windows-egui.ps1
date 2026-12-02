@@ -1,4 +1,5 @@
-param([switch]$Full, [switch]$ImportProductImages)
+param([switch]$Full, [switch]$ImportProductImages, [switch]$Update,
+    [string]$BaselineZip, [string]$ApprovalManifest, [string]$ApprovalSha256)
 # Explicit native Windows x64 release packaging. Never launches the application or opens a business DB.
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -32,9 +33,27 @@ try {
     $version = $match.Groups[1].Value
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     $ocrFingerprint = Get-BandoOcrFingerprint $repo
+    if ($Full -and ($Update -or $BaselineZip)) { throw "Select either -Full or update packaging, not both." }
     $baseline = $null
-    if (!$Full) { $baseline = Find-BandoFullOcrBaseline $release $ocrFingerprint }
-    $includeOcr = !$baseline
+    if (!$Full) { $baseline = Find-BandoFullOcrBaseline $release $ocrFingerprint $BaselineZip }
+    if ($BaselineZip -and !$baseline) { throw "Specified full ZIP is missing required OCR components or its identity is incompatible." }
+    $cache = Join-Path $release ("ocr-cache-" + $ocrFingerprint)
+    $configuredRuntime = $env:BANDO_OCR_RUNTIME_DIR
+    if (!$configuredRuntime) { $configuredRuntime = [Environment]::GetEnvironmentVariable('BANDO_OCR_RUNTIME_DIR','User') }
+    $referenceRoot = $null
+    # An explicitly requested update may verify an existing compatible
+    # installed tree instead of a full ZIP. Never create or relabel OCR here.
+    if ($Update -and !$baseline) {
+        foreach ($candidate in @($configuredRuntime,$cache,(Join-Path $release "ocr"),(Join-Path $repo "ocr"))) {
+            if (!$candidate) { continue }
+            if ((Test-OcrBundle $candidate) -and (Test-BandoOcrIdentity $candidate $ocrFingerprint)) {
+                $referenceRoot = (Resolve-Path -LiteralPath $candidate).Path
+                break
+            }
+        }
+        if (!$referenceRoot) { throw "Update blocked: no compatible full ZIP or existing OCR runtime. Use -BaselineZip for an existing full archive, or BANDO_OCR_RUNTIME_DIR for the approved runtime." }
+    }
+    $includeOcr = !$baseline -and !$referenceRoot
     $packageType = if ($includeOcr) { "full" } else { "update" }
     $suffix = if ($includeOcr) { "-windows-x64.zip" } else { "-update-x64.zip" }
     if ($ImportProductImages) { $suffix = $suffix.Replace(".zip", "-image-migration.zip") }
@@ -42,17 +61,17 @@ try {
     Write-Host "[IMAGES] Migration enabled: $([bool]$ImportProductImages)"
     Write-Host "[PACKAGE] $packageType"
     if ($baseline) { Write-Host "[OCR] Reusing compatible installed OCR. Full baseline: $baseline" }
-    $cache = Join-Path $release ("ocr-cache-" + $ocrFingerprint)
+    elseif ($referenceRoot) { Write-Host "[OCR] Reusing compatible existing runtime without bundling: $referenceRoot" }
+    elseif (!$Full) { Write-Host "[OCR] No compatible full baseline found. Full package selected. Use -Update to require OCR-free packaging." }
     $targetDir = Join-Path $repo "egui-app\target"
-    if (!$env:BANDO_OCR_APPROVAL_MANIFEST -or !$env:BANDO_OCR_APPROVAL_SHA256) {
-        throw "Reuse the independently approved OCR inventory and SHA256."
-    }
-    $approval = (Resolve-Path -LiteralPath $env:BANDO_OCR_APPROVAL_MANIFEST).Path
+    $approved = Resolve-BandoOcrApproval $ApprovalManifest $ApprovalSha256
+    $approval = $approved.Manifest
+    $approvalDigest = $approved.Digest
     $ocrSource = $null
     if ($includeOcr) {
         # A legacy or different-version cache must never be labeled current.
-        if ($env:BANDO_OCR_RUNTIME_DIR) {
-            $ocrSource = (Resolve-Path -LiteralPath $env:BANDO_OCR_RUNTIME_DIR).Path
+        if ($configuredRuntime) {
+            $ocrSource = (Resolve-Path -LiteralPath $configuredRuntime).Path
             if (!(Test-OcrBundle $ocrSource) -or !(Test-BandoOcrIdentity $ocrSource $ocrFingerprint)) {
                 throw "Explicit OCR runtime is incomplete or incompatible. Rebuild the OCR bundle."
             }
@@ -63,16 +82,18 @@ try {
         } else {
             throw "Prepare a compatible approved OCR bundle separately with package-ocr-runtime.ps1, then reuse it. No automatic download or approval."
         }
-        Assert-ApprovedOcr $ocrSource $approval $env:BANDO_OCR_APPROVAL_SHA256
+        Assert-ApprovedOcr $ocrSource $approval $approvalDigest
     }
 
     New-Item -ItemType Directory -Path $stage | Out-Null
     if ($includeOcr) {
         Copy-Item -LiteralPath $ocrSource -Destination (Join-Path $stage "ocr") -Recurse
         if (!(Test-BandoOcrIdentity (Join-Path $stage "ocr") $ocrFingerprint)) { throw "Staged OCR identity mismatch." }
-        & (Join-Path $PSScriptRoot "check-release-security.ps1") -OcrRoot (Join-Path $stage "ocr") -ApprovalManifest $approval -ApprovalSha256 $env:BANDO_OCR_APPROVAL_SHA256
+        & (Join-Path $PSScriptRoot "check-release-security.ps1") -OcrRoot (Join-Path $stage "ocr") -ApprovalManifest $approval -ApprovalSha256 $approvalDigest
+    } elseif ($baseline) {
+        & (Join-Path $PSScriptRoot "check-release-security.ps1") -BaselineZip $baseline -Fingerprint $ocrFingerprint -ApprovalManifest $approval -ApprovalSha256 $approvalDigest
     } else {
-        & (Join-Path $PSScriptRoot "check-release-security.ps1") -BaselineZip $baseline -Fingerprint $ocrFingerprint -ApprovalManifest $approval -ApprovalSha256 $env:BANDO_OCR_APPROVAL_SHA256
+        & (Join-Path $PSScriptRoot "check-release-security.ps1") -ExistingOcrRoot $referenceRoot -Fingerprint $ocrFingerprint -ApprovalManifest $approval -ApprovalSha256 $approvalDigest
     }
     if ($LASTEXITCODE -ne 0) { throw "Release security checks failed." }
     Write-Host "[BUILD] BANDO HUB v$version (native egui, x64 Release)"
@@ -152,7 +173,7 @@ try {
     if ((Get-Content -LiteralPath (Join-Path $extracted "ocr-required-id.txt") -Raw).Trim() -cne $ocrFingerprint) { throw "Extracted OCR requirement mismatch." }
     if ($includeOcr) {
         if (!(Test-BandoOcrIdentity (Join-Path $extracted "ocr") $ocrFingerprint)) { throw "Extracted OCR identity mismatch." }
-        Assert-ApprovedOcr (Join-Path $extracted "ocr") $approval $env:BANDO_OCR_APPROVAL_SHA256
+        Assert-ApprovedOcr (Join-Path $extracted "ocr") $approval $approvalDigest
         & (Join-Path $PSScriptRoot "verify-packaged-ocr.ps1") -OcrRoot (Join-Path $extracted "ocr")
         if ($LASTEXITCODE -ne 0) { throw "Extracted OCR verification failed." }
     } elseif (Test-Path -LiteralPath (Join-Path $extracted "ocr")) {
