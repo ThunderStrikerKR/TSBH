@@ -391,8 +391,8 @@ mod native {
         }
         Some(info.monitor.bottom)
     }
-    /// With no conversation, MAIN fills the dock. With a conversation,
-    /// MAIN ends exactly one footer height below the CHAT top.
+    /// With a conversation, MAIN ends exactly one footer height below the
+    /// CHAT top. Without one, its footer is pushed below the physical screen.
     /// Both use current dock geometry, never a remembered MAIN height.
     fn split_slots(area:Rect,minimum:i32,footer:i32)->Result<(Rect,Rect),String>{
         let footer=footer.max(0);
@@ -404,10 +404,15 @@ mod native {
         }
         Ok((upper,lower))
     }
-    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32)
+    fn split_main_without_chat(area:Rect,screen_bottom:i32,footer:i32)->Rect{
+        // There is no CHAT to cover the footer. Keep it entirely beyond
+        // the monitor even when the Hub is smaller than the monitor.
+        Rect{bottom:area.bottom.max(screen_bottom).saturating_add(footer.max(0)),..area}
+    }
+    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32,screen_bottom:i32)
         ->Result<(Rect,Rect),String>{
         if chats.is_empty(){
-            return Ok((area,area));
+            return Ok((split_main_without_chat(area,screen_bottom,footer),area));
         }
         let (upper,lower)=split_slots(area,min_visible_height(main)?,footer)?;
         for chat in chats{
@@ -436,16 +441,20 @@ mod native {
             }
         }
         #[test]
-        fn split_without_chat_fills_current_dock_without_remembering_previous_height(){
-            for height in [900,760,1000]{
+        fn split_without_chat_hides_footer_below_monitor_on_open_close_and_resize(){
+            for (height,screen_bottom,footer) in [(900,1080,160),(760,1080,160),(1000,1080,160),(1300,1440,200)]{
                 let area=Rect{left:0,top:100,right:400,bottom:100+height};
                 // Empty chat set requires no native HWND or minimum query.
-                let (main,_)=stack_targets(area,0,&[],160).unwrap();
-                assert!(main==area);
-                let (opened,chat)=split_slots(area,400,160).unwrap();
-                assert_eq!(opened.bottom-chat.top,160);
-                let (closed,_)=stack_targets(area,0,&[],160).unwrap();
-                assert!(closed==area);
+                let (main,_)=stack_targets(area,0,&[],footer,screen_bottom).unwrap();
+                assert_eq!(main.bottom-footer,area.bottom.max(screen_bottom));
+                assert_eq!(main.top,area.top);
+                assert_eq!(main.left,area.left);
+                assert_eq!(main.right,area.right);
+                let (opened,chat)=split_slots(area,400,footer).unwrap();
+                assert_eq!(opened.bottom-chat.top,footer);
+                assert!(opened.bottom<=area.bottom);
+                let (closed,_)=stack_targets(area,0,&[],footer,screen_bottom).unwrap();
+                assert!(closed==main);
             }
         }
         #[test]
@@ -804,7 +813,7 @@ mod native {
                 let (main_target,chat_target)=if self.mode==super::DockMode::Split {
                     if let Some(base)=base {
                         if unsafe{IsIconic(base)}!=0 {(region,region)}
-                        else {stack_targets(region,base,&chats,footer)?}
+                        else {stack_targets(region,base,&chats,footer,screen_bottom)?}
                     } else {(region,region)}
                 }else {(region,region)};
                 for window in &self.windows {
@@ -812,8 +821,8 @@ mod native {
                         unsafe{IsWindowVisible(window.hwnd)}==0 {continue;}
                     let target=if window.main {
                         if self.mode==super::DockMode::Split {
-                            // Cover only the footer with the lower CHAT.
-                            // No monitor-bottom extension in Split mode.
+                            // With CHAT cover only the footer; without CHAT
+                            // extend MAIN below the monitor to hide it.
                             main_target
                         }else{
                             overlap_main_target(region,footer)
