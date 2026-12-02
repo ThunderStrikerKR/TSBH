@@ -5563,20 +5563,6 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     for e in &ordered {
         if e.recipient.is_none(){unassigned.push(e_json(&geometry,e)["id"].clone());}
     }
-    for e in &events {
-        if !manual_document&&!recipients.is_empty()&&(e.kind=="product" || e.kind=="quantity") && e.recipient.is_none() {
-            let idx=owner_index(&anchors,&events,e.start);
-            // Indexing a missing JSON key creates null. Check the array
-            // before indexing; otherwise the first unassigned evidence is
-            // silently dropped and its shipping warning disappears.
-            if !recipients[idx].get("unassignedEvidence")
-                .and_then(Value::as_array).is_some() {
-                recipients[idx]["unassignedEvidence"]=json!([]);
-            }
-            recipients[idx]["unassignedEvidence"].as_array_mut()
-                .expect("unassigned evidence array").push(e_json(&geometry,e));
-        }
-    }
     let candidates: Vec<Value> = ordered.iter().map(|e| {
         let mut candidate=e_json(&geometry,e);
         if let Some(idx) = e.recipient {

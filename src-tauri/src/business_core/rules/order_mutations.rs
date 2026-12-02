@@ -237,22 +237,15 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
     if shipped||delivered{
         return Err("이미 전달 / 배송한 발주는 원문을 다시 분석할 수 없습니다. 변경 요청으로 처리하세요.".into());
     }
-    // A document-review order needs the complete current native analysis,
-    // not only the legacy recipient projection supplied by raw correction.
-    // Legacy orders retain their existing parsed-recipient contract.
-    let evidence=if super::document_review::active(&order){
-        let client=rows(field(&state,"clients")).iter().find(|c|
-            str_field(c,"id")==str_field(&order,"clientId"))
-            .or_else(||order.get("clientSnapshot").filter(|v|v.is_object()));
-        Some(super::super::recognition::execute("analyze_order",
-            json!({"raw":raw,"state":&state,"client":client}))?)
-    }else{None};
-    let parsed=if let Some(evidence)=evidence.as_ref(){
-        field(evidence,"recipients")
-    }else{req(payload,"parsedRecipients")?}.as_array()
-        .ok_or("분석된 수취인 목록을 입력하세요.")?.clone();
-    let mut candidates=evidence.as_ref().map(|v|v["candidates"].clone())
-        .unwrap_or_else(||json!([]));
+    // Every permitted raw correction uses the current native analysis.
+    let client=rows(field(&state,"clients")).iter().find(|c|
+        str_field(c,"id")==str_field(&order,"clientId"))
+        .or_else(||order.get("clientSnapshot").filter(|v|v.is_object()));
+    let evidence=super::super::recognition::execute("analyze_order",
+        json!({"raw":raw,"state":&state,"client":client}))?;
+    let parsed=field(&evidence,"recipients").as_array()
+        .ok_or("분석된 수취인 목록을 확인할 수 없습니다.")?.clone();
+    let mut candidates=field(&evidence,"candidates").clone();
     let old=rows(field(&order,"recipients")).to_vec();
     let strict=flag(payload,"strictIdentity");
     let mut used=HashSet::<String>::new();
@@ -329,9 +322,8 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         }
         let rid=str_field(&row,"id").to_string();
         retarget_sources(&mut row,&rid)?;
-        if evidence.is_some(){
-            // The legacy reducer retargets only targetId; the new source
-            // contract also carries the exact recipientId on every source.
+        {
+            // Preserve the exact source owner after identity reconciliation.
             if let Some(sources)=row.get_mut("sources").and_then(Value::as_array_mut){
                 for source in sources{set(source,"recipientId",json!(rid))?;}
             }
@@ -345,9 +337,7 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         }
         selected.push(row);
     }
-    if evidence.is_some(){
-        super::reception_merge::scope_recognition_ids(id,&mut selected,&mut candidates)?;
-    }
+    super::reception_merge::scope_recognition_ids(id,&mut selected,&mut candidates)?;
     set(&mut order,"recipients",json!(selected))?;
     let mut cursor=0;
     for si in &ship_indexes{
@@ -378,14 +368,14 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         ("paid",json!(false)),("postpaidApproved",json!(false)),
         ("status",json!("REVIEW")),("shippingMode",json!("AUTO"))
     ]{set(&mut order,key,value)?;}
-    if let Some(evidence)=evidence.as_ref(){
+    {
         // A new analysis source invalidates prior explicit review and manual
         // source coordinates. Keep original recognitionBaseline/rawHistory.
         for key in ["documentReview","documentReviewApprovals","manualClassification"]{
             order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);
         }
         set(&mut order,"analysisEvidence",candidates)?;
-        super::document_review::install(&mut order,evidence);
+        super::document_review::install(&mut order,&evidence);
     }
     for key in ["messageEdits","groupMessageEdits"] {
         order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);

@@ -515,11 +515,6 @@ fn issue_card(
             if let Some(instruction)=issue_instruction(issue){
                 cell.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
             }
-            if kind=="UNASSIGNED_EVIDENCE" {
-                cell.add(egui::Label::new(typography::review_detail(
-                    "상품 또는 수량으로 인식된 문구입니다. 수동 분류에서 발주서 내용과 연결할지 확인하세요.",tone
-                )).wrap());
-            }
             if issue["inquiryRequested"]==true{
                 cell.add(egui::Label::new(typography::review_detail(
                     INQUIRY_WAIT,tone)).wrap());

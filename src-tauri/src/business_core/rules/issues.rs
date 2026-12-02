@@ -154,8 +154,6 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
 fn approval_basis(row:&Value,kind:&str)->Option<Value>{
     let nonempty=|key:&str|!str_field(row,key).trim().is_empty();
     let values=match kind{
-        "UNASSIGNED_EVIDENCE" if !rows(field(row,"unassignedEvidence")).is_empty()=>
-            field(row,"unassignedEvidence").clone(),
         "ADDRESS" if nonempty("address")=>json!([field(row,"address")]),
         "CONTACT" if nonempty("phone")||nonempty("mobile")=>
             json!([field(row,"phone"),field(row,"mobile")]),
@@ -304,19 +302,6 @@ fn contact_problem(value:&str,mobile:bool)->String {
     (if mobile{"휴대폰 번호의 형식과 자릿수를 확인해주세요."}
     else{"일반전화 번호의 지역번호와 자릿수를 확인해주세요."}).to_string()
 }
-fn unassigned_detail(row:&Value)->String {
-    let candidates=rows(field(row,"unassignedEvidence"));
-    let mut parts=Vec::new();
-    for candidate in candidates {
-        let source=str_field(candidate,"text");
-        let source=if source.is_empty(){str_field(candidate,"value")} else{source};
-        let normalized=source.split_whitespace().collect::<Vec<_>>().join(" ");
-        let short=normalized;
-        parts.push(format!("{}: \"{}\"",if str_field(candidate,"kind")=="quantity"{"수량"}else{"상품"},short));
-    }
-    let more="";
-    format!("연결되지 않은 원문: {}{more}",if parts.is_empty(){"확인할 문구 없음".into()}else{parts.join(" / ")})
-}
 struct Info<'a>{
     row:Option<&'a Value>,
     item:Option<&'a Value>,
@@ -337,7 +322,6 @@ fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)
         "CONTACT"=>json!([field(row,"phone"),field(row,"mobile")]),
         "CANDIDATE_phone"=>field(row,"phone").clone(),
         "CANDIDATE_mobile"=>field(row,"mobile").clone(),
-        "UNASSIGNED_EVIDENCE"=>field(row,"unassignedEvidence").clone(),
         "ITEM"=>json!([]),
         "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"OPTION"|"MODEL_CONFIRM"|
         "QUANTITY_MISSING"|"QUANTITY_INVALID"|"QUANTITY_LINK"=>{
@@ -415,11 +399,8 @@ fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
             "OPTION"=>"상품 옵션","ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"MODEL_CONFIRM"=>"상품",
             "QUANTITY_MISSING"|"QUANTITY_LINK"=>"수량",_=>"현재 정보"};
         let who=row.map(|r|str_field(r,"name")).filter(|name|!name.is_empty()).unwrap_or("수취인");
-        if kind=="UNASSIGNED_EVIDENCE"{format!("{who} — 주문 정보 아님: {}",unassigned_detail(row.unwrap()))}
-        else if let Some(item)=item{format!("{who} — {} {target} 사용자 승인",internal_model(str_field(item,"name")))}
+        if let Some(item)=item{format!("{who} — {} {target} 사용자 승인",internal_model(str_field(item,"name")))}
         else{format!("{who} — {target} 사용자 승인")}
-    }else if kind=="UNASSIGNED_EVIDENCE" {
-        row.map(unassigned_detail).unwrap_or_else(||title.clone())
     }else if kind=="ALIAS_REGISTRATION_WARNING" {
         // The review surface prefers detail to title, including INFO notices.
         // Keep the actual registration error visible without asking the customer.
@@ -559,11 +540,6 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
     }
     for row in rows(field(o,"recipients")){
         let who=format!("{}님",if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")});
-        if !super::document_review::active(o)&&!rows(field(row,"unassignedEvidence")).is_empty(){
-            add(&mut issues,o,Some(row),None,"UNASSIGNED_EVIDENCE",
-                "상품 또는 수량 정보가 연결되지 않았습니다","product",
-                row.get("unassignedEvidence"),1,None,None);
-        }
         if str_field(row,"name").trim().is_empty(){
             add(&mut issues,o,Some(row),None,"NAME","수취인 이름을 확인하세요","name",
                 row.get("name"),1,Some("수취인 이름 누락 확인 부탁드립니다.".into()),None);
@@ -792,7 +768,6 @@ pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
             }else{
                 set(&mut row["customerInquiries"],&key,json!({"basis":basis,
                     "requestedAt":required_str(payload,"now")?,"requestedBy":required_str(payload,"actor")?}))?;
-                if kind=="UNASSIGNED_EVIDENCE"{set(row,"unassignedReviewRetained",json!(true))?;}
             }
             set(&mut order,"updatedAt",json!(required_str(payload,"now")?))?;
             synchronize(&mut order)?;
@@ -818,7 +793,6 @@ pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
                 .iter_mut().find(|row|str_field(row,"id")==rid)
                 .ok_or("승인할 수취인을 찾을 수 없습니다.")?;
             let key=if iid.is_empty(){kind.to_owned()}else{format!("{iid}:{kind}")};
-            if kind=="UNASSIGNED_EVIDENCE"{set(row,"unassignedReviewRetained",json!(true))?;}
             if action=="approve_current_information"{
                 if !field(row,"validationApprovals").is_object(){
                     set(row,"validationApprovals",json!({}))?;
@@ -1195,20 +1169,6 @@ mod current_information_approval_tests {
         assert!(action(&o,"QUANTITY_MISSING","approve_current_information").is_err());
         o["recipients"][0]["items"][0]["variantId"]=Value::Null;
         assert!(!order_issues(&o).iter().any(|i|i["itemId"]=="i"&&i["canApproveCurrent"]==true));
-    }
-    #[test]
-    fn excluded_source_is_preserved_and_can_be_reopened(){
-        let mut o=sample();
-        o["raw"]=json!("지난 주문 709");
-        o["recipients"][0]["unassignedEvidence"]=json!([
-            {"kind":"product","text":"지난 주문 709","start":0,"end":9}]);
-        let mut o=action(&o,"UNASSIGNED_EVIDENCE","approve_current_information").unwrap();
-        assert_eq!(o["raw"],"지난 주문 709");
-        assert_eq!(o["recipients"][0]["unassignedEvidence"].as_array().unwrap().len(),1);
-        assert!(order_issues(&o).iter().any(|i|i["kind"]=="UNASSIGNED_EVIDENCE"&&i["resolution"]=="USER_APPROVED"));
-        o=action(&o,"UNASSIGNED_EVIDENCE","cancel_current_information").unwrap();
-        assert!(order_issues(&o).iter().any(|i|i["kind"]=="UNASSIGNED_EVIDENCE"&&i["severity"]=="ACTION"));
-        assert_eq!(o["recipients"][0]["unassignedReviewRetained"],true);
     }
     #[test]
     fn missing_data_and_stale_basis_cannot_be_approved(){

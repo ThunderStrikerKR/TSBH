@@ -94,7 +94,6 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
                     "CANDIDATE_address"=>"배송지 주소",
                     "CANDIDATE_phone"=>"전화번호",
                     "CANDIDATE_mobile"=>"휴대폰 번호",
-                    "UNASSIGNED_EVIDENCE"=>"추가 주문 상품 / 수량",
                     _=>s(issue,"title")
                 };
                 labels.push(label.to_owned());

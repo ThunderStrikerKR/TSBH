@@ -182,9 +182,9 @@ fn preserve_secondary_contact_and_show_unassigned_quantity_evidence() {
                 assert_eq!(row["phone"],"010-1111-2222");
             }
             "original-03"|"recipient-common"=>{
-                let evidence=row["unassignedEvidence"].as_array()
-                    .expect("quantity still visible without a recipient SKU assignment");
-                assert!(evidence.iter().any(|e|e["kind"]=="quantity"),
+                let evidence=response["candidates"].as_array().unwrap();
+                let unassigned=response["unassigned"].as_array().unwrap();
+                assert!(evidence.iter().any(|e|e["kind"]=="quantity" && e["recipientId"].is_null() && unassigned.contains(&e["id"])),
                     "{id}: unassigned quantity evidence must not silently disappear");
             }
             _=>unreachable!()

@@ -959,10 +959,6 @@ pub fn apply_inline(
             .ok_or("승인할 배송 정보를 찾을 수 없습니다.")?;
         target["validationApprovals"]=row["validationApprovals"].clone();
         target["customerInquiries"]=row["customerInquiries"].clone();
-        if row["unassignedReviewRetained"]==true{
-            target["unassignedReviewRetained"]=json!(true);
-            target["unassignedEvidence"]=row["unassignedEvidence"].clone();
-        }
         json!({"model":model})
         }
     }else if action=="native_approve_one" || action=="native_cancel_approval"{

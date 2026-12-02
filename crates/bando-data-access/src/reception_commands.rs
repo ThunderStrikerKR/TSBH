@@ -219,14 +219,9 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             "client":selected_client,"state":&state,"at":at
         }))?)?;
         if let Some(manual_model)=manual{
-            // Legacy editors used row evidence only. A document-review
-            // worksheet must reconstruct ALL native residual source blocks.
-            let mut baseline=merged.clone();
-            if !merged["documentReview"].is_object(){
-                baseline["analysisEvidence"]=json!([]);
-            }
+            // Reconstruct all native residual source blocks.
             let mut applied=crate::reception_manual::verify_apply(
-                &baseline,&state,selected_client,manual_model
+                &merged,&state,selected_client,manual_model
             )?;
             applied["analysisEvidence"]=merged.get("analysisEvidence")
                 .cloned().unwrap_or(Value::Null);

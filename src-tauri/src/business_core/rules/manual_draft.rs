@@ -43,12 +43,6 @@ fn initial(payload:&Value)->Result<Value,String>{
             spans.push(s);
         }
         for item in rows(field(r,"items")){spans.extend(rows(field(item,"sources")).iter().cloned());}
-        for c in rows(field(r,"unassignedEvidence")){
-            let mut s=c.clone();
-            set(&mut s,"field",field(c,"kind").clone())?;
-            set(&mut s,"targetId",field(r,"id").clone())?;
-            spans.push(s);
-        }
     }
     for c in rows(field(order,"analysisEvidence")){
         let mut s=c.clone();
@@ -363,8 +357,7 @@ mod tests{
             "recipients":[{"id":"r","name":"김가상","items":[],
                 "sources":[{"start":0,"end":3,"targetId":"r","field":"name"}],
                 "candidates":[{"start":0,"end":6,"field":"name"},
-                              {"start":7,"end":10,"field":"name"}],
-                "unassignedEvidence":[{"start":7,"end":10,"kind":"name"}]}],
+                              {"start":7,"end":10,"field":"name"}]}],
             "analysisEvidence":[{"start":7,"end":10,"kind":"name","recipientId":null}]});
         let out=initial(&json!({"order":order})).unwrap();
         assert_eq!(out["model"]["blocks"][0]["id"],"0:3");

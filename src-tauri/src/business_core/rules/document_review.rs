@@ -75,12 +75,6 @@ pub(crate) fn install(order:&mut Value,evidence:&Value){
         if let Some(kinds)=m["kinds"].as_array_mut(){kinds.sort_by(|a,b|a.as_str().cmp(&b.as_str()));}
     }
     order["documentReview"]=json!({"schemaVersion":1,"complete":complete,"materials":materials});
-    // Do not carry presentation-only nearest-row ownership into new orders.
-    if let Some(recipients)=order.get_mut("recipients").and_then(Value::as_array_mut){
-        for row in recipients{
-            if let Some(fields)=row.as_object_mut(){fields.remove("unassignedEvidence");}
-        }
-    }
 }
 pub(super) fn active(order:&Value)->bool{
     field(field(order,"documentReview"),"schemaVersion").as_i64()==Some(1)

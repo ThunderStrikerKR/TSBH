@@ -153,7 +153,7 @@ pub(crate) fn navigation_caption(kind:&str)->&'static str{
         "QUANTITY_MISSING"=>input_action_caption("quantity"),
         "PRICE"=>input_action_caption("unitPrice"),
         "FREIGHT"=>FREIGHT_ACTION,
-        "UNASSIGNED_EVIDENCE"|"DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"=>"수동 분류에서 확인",
+        "DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"=>"수동 분류에서 확인",
         "CLIENT"=>"거래처 선택",
         k if k.starts_with("CLIENT_MATCH_")=>"거래처 선택",
         "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"QUANTITY_LINK"|"OPTION"=>"해결 절차 보기",
@@ -223,7 +223,7 @@ pub(crate) fn validation_approval_request(issue:&Value)->Value{
 pub(crate) fn show_validation_approval_action(ui:&mut Ui,issue:&Value,enabled:bool)->Option<bool>{
     let cancel=issue["canCancelCurrent"]==true;
     if !cancel && issue["canApproveCurrent"]!=true{return None;}
-    crate::button::review_action(ui,if cancel{"승인 취소"}else if matches!(text(issue,"kind"),"UNASSIGNED_EVIDENCE"|"DOCUMENT_UNASSIGNED"){"주문 정보 아님"}else if text(issue,"kind")=="ANALYSIS_INCOMPLETE"{"원문 전체 검토 완료"}else{APPROVE_ACTION},
+    crate::button::review_action(ui,if cancel{"승인 취소"}else if text(issue,"kind")=="DOCUMENT_UNASSIGNED"{"주문 정보 아님"}else if text(issue,"kind")=="ANALYSIS_INCOMPLETE"{"원문 전체 검토 완료"}else{APPROVE_ACTION},
         ButtonRole::Standard,enabled).clicked().then_some(cancel)
 }
 pub(crate) fn inquiry_request(issue:&Value)->Value{
@@ -334,7 +334,6 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "CANDIDATE_phone"=>"전화번호 후보 선택 필요",
         "CANDIDATE_mobile"=>"휴대폰 번호 후보 선택 필요",
         "ITEM"=>"상품 정보 누락",
-        "UNASSIGNED_EVIDENCE"=>"연결되지 않은 상품·수량 정보",
         "MODEL" if original=="등록된 상품과 옵션을 확인하세요"=>"상품·옵션 연결 오류",
         "MODEL_CHOICE"=>"상품 모델 선택 필요",
         "ALIAS_CONFLICT"=>"상품 별칭 충돌",
