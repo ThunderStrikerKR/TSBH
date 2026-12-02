@@ -277,7 +277,8 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                 }
             }
             for name in ["payments","events","deliveries","sources","changeRequests"] {
-                if !unchanged_records(field(old_w,name),field(w,name)) {
+                if !unchanged_records(field(old_w,name),field(w,name)) &&
+                    !(name=="payments" && super::workflow::exact_queued_order_deletion(old_state,state)){
                     return Err("기존 입금 / 원문 / 배송 / 조작 이력은 변경하거나 삭제할 수 없습니다.".into());
                 }
             }

@@ -346,6 +346,175 @@ fn ensure_clock(payload:&Value)->Result<(),String>{
     if required_str(payload,"eventId")?.trim().is_empty(){return Err("이벤트 ID를 입력하세요.".into());}
     Ok(())
 }
+/// Whole-order scope for unshipped Excel queue management. Refuse any
+/// already exported/dispatched sibling before changing even one row.
+fn queued_order_scope(state:&Value,shipment_id:&str)->Result<(usize,Vec<usize>,Vec<usize>),String>{
+    let (si,oi,_)=shipment_indices(state,shipment_id)?;
+    let order=&state["orders"][oi];
+    if has_value(field(order,"deletedAt")) || str_field(order,"status")=="EXPORTED" ||
+        flag(&state["workflow"]["shipments"][si],"legacyArchived"){
+        return Err("관리할 주문을 다시 선택하세요.".into());
+    }
+    let order_id=str_field(order,"id");
+    let ships=rows(field(&state["workflow"],"shipments")).iter().enumerate()
+        .filter(|(_,s)|str_field(s,"orderId")==order_id&&!flag(s,"legacyArchived"))
+        .map(|(i,_)|i).collect::<Vec<_>>();
+    let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id"))
+        .collect::<std::collections::HashSet<_>>();
+    if ships.iter().any(|i|has_value(field(&state["workflow"]["shipments"][*i],"delivery"))) ||
+        rows(field(&state["workflow"],"deliveries")).iter().any(|d|ids.contains(str_field(d,"shipmentId"))){
+        return Err("이미 발송된 배송 건이 있어 주문 전체를 변경할 수 없습니다.".into());
+    }
+    let queue=rows(field(&state["workflow"],"queue"));
+    let affected=queue.iter().enumerate()
+        .filter(|(_,q)|ids.contains(str_field(q,"shipmentId"))&&str_field(q,"status")!="CANCELLED")
+        .collect::<Vec<_>>();
+    if !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==shipment_id&&str_field(q,"status")=="QUEUED") ||
+        affected.iter().any(|(_,q)|str_field(q,"status")!="QUEUED") ||
+        ships.iter().any(|i|flag(&state["workflow"]["shipments"][*i],"transferred") &&
+            !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==str_field(&state["workflow"]["shipments"][*i],"id"))){
+        return Err("이미 출력하거나 발송한 배송 건이 있습니다. 대기 중인 주문만 관리할 수 있습니다.".into());
+    }
+    Ok((oi,ships,affected.into_iter().map(|(i,_)|i).collect()))
+}
+fn order_charge_total(state:&Value,ids:&[String])->Result<Option<i64>,String>{
+    let mut amounts=Vec::with_capacity(ids.len());
+    for id in ids{
+        let total=shipment_totals(state,id)?;
+        let Some(amount)=safe(field(&total,"total"))else{return Ok(None);};
+        amounts.push(amount);
+    }
+    Ok(checked_sum(amounts))
+}
+/// Explicitly authorized queued-order deletion. Keep structural identities and
+/// immutable prior events for integrity, remove ONLY this order's financial
+/// allocations/confirmations and tombstone the operational order.
+pub(super) fn cancel_queued_order(payload:&Value)->Result<Value,String>{
+    let before=req(payload,"state")?;
+    let shipment_id=required_str(payload,"shipmentId")?;
+    let (oi,ships,queue)=queued_order_scope(before,shipment_id)?;
+    let mut state=before.clone();
+    let order_id=str_field(&state["orders"][oi],"id").to_owned();
+    let retail=str_field(&state["orders"][oi],"orderType")=="RETAIL";
+    let group_id=ships.iter().find_map(|i|{
+        let s=&state["workflow"]["shipments"][*i];
+        (str_field(s,"id")==shipment_id).then(||str_field(s,"groupId").to_owned())
+    }).ok_or("배송 묶음을 확인하세요.")?;
+    let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_owned())
+        .collect::<Vec<_>>();
+    let belongs=|id:&str|ids.iter().any(|x|x==id);
+    let now=required_str(payload,"now")?;
+    for i in queue{set(&mut state["workflow"]["queue"][i],"status",json!("CANCELLED"))?;}
+    for i in ships{
+        let ship=&mut state["workflow"]["shipments"][i];
+        set(ship,"legacyArchived",json!(true))?;
+        if !retail{
+            set(ship,"transferred",json!(false))?;
+            stages::reset(ship,0)?;
+            set(ship,"legacyApproval",json!(false))?;
+        }
+    }
+    let mut payments=Vec::new();
+    for old in rows(field(&before["workflow"],"payments")){
+        let removed=rows(field(old,"allocations")).iter().filter(|a|belongs(str_field(a,"shipmentId"))).collect::<Vec<_>>();
+        if removed.is_empty(){payments.push(old.clone());continue;}
+        let sum=checked_sum(removed.iter().map(|a|safe(field(a,"amount")).ok_or("입금 배분 금액 오류")).collect::<Result<Vec<_>,_>>()?)
+            .ok_or("입금 배분 금액 오류")?;
+        let amount=safe(field(old,"amount")).and_then(|n|n.checked_sub(sum))
+            .filter(|n|*n>=0).ok_or("입금액 오류")?;
+        let allocations=rows(field(old,"allocations")).iter().filter(|a|!belongs(str_field(a,"shipmentId"))).cloned().collect::<Vec<_>>();
+        if amount==0&&allocations.is_empty(){continue;}
+        let mut payment=old.clone();
+        set(&mut payment,"amount",json!(amount))?;
+        set(&mut payment,"allocations",json!(allocations))?;
+        payments.push(payment);
+    }
+    let mut confirmations=Vec::new();
+    for old in rows(field(&before["workflow"],"confirmations")){
+        let previous=rows(field(old,"shipmentIds"));
+        if !previous.iter().any(|id|id.as_str().is_some_and(belongs)){confirmations.push(old.clone());continue;}
+        let surviving=previous.iter().filter_map(Value::as_str).filter(|id|!belongs(id)).collect::<Vec<_>>();
+        if surviving.is_empty(){continue;}
+        let mut next=old.clone();
+        let amounts=surviving.iter().map(|id|((*id).to_owned(),field(field(old,"amounts"),id).as_i64().map_or(json!(0),|n|json!(n))))
+            .collect::<serde_json::Map<String,Value>>();
+        let amount=checked_sum(amounts.values().filter_map(safe)).ok_or("입금 확인 금액 오류")?;
+        let allocations=rows(field(old,"allocations")).iter().filter(|a|surviving.contains(&str_field(a,"shipmentId"))).cloned().collect::<Vec<_>>();
+        set(&mut next,"shipmentIds",json!(surviving))?;
+        set(&mut next,"amounts",Value::Object(amounts))?;
+        set(&mut next,"amount",json!(amount))?;
+        set(&mut next,"allocations",json!(allocations))?;
+        confirmations.push(next);
+    }
+    set(&mut state["workflow"],"payments",json!(payments))?;
+    set(&mut state["workflow"],"confirmations",json!(confirmations))?;
+    set(&mut state["orders"][oi],"deletedAt",json!(now))?;
+    if let Some(legacy)=state.get_mut("queue").and_then(Value::as_array_mut){
+        legacy.retain(|id|id.as_str()!=Some(order_id.as_str()));
+    }
+    append_event(&mut state,payload,"대기 주문 삭제",&ids,json!({"orderId":order_id,"shipmentId":shipment_id}),Value::Null,&group_id)?;
+    Ok(json!({"state":state,"deleted":true}))
+}
+/// The only exception to immutable payment records: reproduce the exact
+/// dedicated deletion from the prior snapshot. No arbitrary payment edits.
+pub(super) fn exact_queued_order_deletion(before:&Value,next:&Value)->bool{
+    let old=rows(field(&before["workflow"],"events"));
+    let new=rows(field(&next["workflow"],"events"));
+    if new.len()!=old.len()+1||!new.starts_with(old){return false;}
+    let event=&new[old.len()];
+    if str_field(event,"action")!="대기 주문 삭제"{return false;}
+    let request=json!({"state":before,"shipmentId":field(field(event,"before"),"shipmentId"),
+        "eventId":field(event,"id"),"now":field(event,"at"),"actor":field(event,"actor")});
+    cancel_queued_order(&request).is_ok_and(|expected|
+        field(&expected["state"],"workflow")==field(next,"workflow") &&
+        field(&expected["state"],"orders")==field(next,"orders") &&
+        field(&expected["state"],"queue")==field(next,"queue"))
+}
+fn restore_queued_order(state:&mut Value,payload:&Value)->Result<(),String>{
+    let id=required_str(payload,"shipmentId")?;
+    let (oi,ships,queue)=queued_order_scope(state,id)?;
+    if str_field(&state["orders"][oi],"orderType")=="RETAIL"{
+        return Err("소매 주문은 접수 화면으로 되돌릴 수 없습니다.".into());
+    }
+    let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_owned()).collect::<Vec<_>>();
+    let group_id=ships.iter().find_map(|i|{
+        let s=&state["workflow"]["shipments"][*i];
+        (str_field(s,"id")==id).then(||str_field(s,"groupId").to_owned())
+    }).ok_or("배송 묶음을 확인하세요.")?;
+    let total=order_charge_total(state,&ids)?;
+    let order_id=str_field(&state["orders"][oi],"id").to_owned();
+    for i in queue{set(&mut state["workflow"]["queue"][i],"status",json!("CANCELLED"))?;}
+    for i in ships{set(&mut state["workflow"]["shipments"][i],"transferred",json!(false))?;}
+    append_event(state,payload,"접수 화면으로 되돌리기",&ids,
+        json!({"orderId":order_id,"total":total}),Value::Null,&group_id)
+}
+fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,ship_ids:&[String])->Result<(),String>{
+    let order_ids=rows(field(&state["workflow"],"shipments")).iter()
+        .filter(|s|ship_ids.iter().any(|id|id==str_field(s,"id")))
+        .map(|s|str_field(s,"orderId").to_owned()).collect::<std::collections::BTreeSet<_>>();
+    for order_id in order_ids{
+        let ships=rows(field(&state["workflow"],"shipments")).iter()
+            .filter(|s|str_field(s,"orderId")==order_id&&!flag(s,"legacyArchived"))
+            .collect::<Vec<_>>();
+        if ships.is_empty()||ships.iter().any(|s|!stages::read(s)[1]){continue;}
+        let ids=ships.iter().map(|s|str_field(s,"id").to_owned()).collect::<Vec<_>>();
+        let events=rows(field(&state["workflow"],"events"));
+        let Some(baseline)=events.iter().rev().find(|e|
+            str_field(e,"action")=="접수 화면으로 되돌리기"&&str_field(field(e,"before"),"orderId")==order_id)
+        else{continue;};
+        let Some(before)=safe(field(field(baseline,"before"),"total"))else{continue;};
+        let basis=str_field(baseline,"id").to_owned();
+        let Some(after)=order_charge_total(state,&ids)?else{continue;};
+        if before==after || events.iter().rev().find(|e|
+            str_field(e,"action")=="주문 금액 변경 안내"&&str_field(e,"reason")==basis)
+            .is_some_and(|e|field(e,"after").as_i64()==Some(after)){continue;}
+        let event_id=format!("{}:amount:{}",required_str(payload,"eventId")?,order_id);
+        append_extra_event(state,payload,&event_id,"주문 금액 변경 안내",&ids,group_id,
+            json!(before),json!(after),super::terminology::UNASSIGNED_ACTOR,&basis)?;
+    }
+    Ok(())
+}
+
 pub(super) fn apply(payload:&Value)->Result<Value,String> {
     ensure_clock(payload)?;
     let action=required_str(payload,"action")?;
@@ -366,6 +535,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
         state=field(&reconciled,"state").clone();
     }
     match action {
+        "delete_queued_order"=>cancel_queued_order(payload),
+        "restore_queued_order"=>{
+            restore_queued_order(&mut state,payload)?;
+            Ok(json!({"state":state,"restored":true}))
+        }
         "approve_renotice"|"cancel_renotice_approval"=>{
             let group_id=required_str(payload,"groupId")?;
             let (_,ships)=group_indices(&state,group_id)?;
@@ -549,6 +723,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 3=>"계좌 안내 완료",4=>if str_field(&client,"payment")=="POSTPAID" {"후불 출고 승인"}
                     else {"입금 확인 완료"}, _=>return Err("잘못된 진행 단계".into())};
             append_event(&mut state,payload,label,&ship_ids,json!(step),json!(next),id)?;
+            if next==2{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
             let effective=group_step(&state,id)?;
             Ok(json!({"state":state,"step":effective}))
         }

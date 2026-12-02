@@ -37,7 +37,7 @@ pub(super) fn check(payload:&Value)->Result<Value,String>{
     let order=req(payload,"order")?;
     let dealer_id=required_str(payload,"dealerId")?;
     Ok(json!({"issue":if str_field(order,"clientId")!=dealer_id && blocked(state,order,Some(dealer_id)) {
-        Some("주문 확인을 취소한 뒤 거래처를 변경하세요. 실제 입금 또는 발송 이력이 있는 주문은 변경할 수 없습니다.")
+        Some("주문 확인을 취소한 뒤 거래처를 변경하세요. 입금 기록 또는 발송 이력이 있는 주문은 변경할 수 없습니다.")
     } else {None}}))
 }
 #[cfg(test)]
