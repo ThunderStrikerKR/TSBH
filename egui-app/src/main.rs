@@ -10560,20 +10560,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         Page::Excel=>{
                                             if let Some(excel)=self.excel_manager.as_mut(){
                                                 excel.show_page(page);
-                                                if let Some((order_id,order_date))=excel.take_open_order(){
-                                                    self.page=Page::History;
-                                                    self.sync_navigation_snapshot(ctx,Instant::now());
-                                                    if self.order_history_manager.is_none(){
-                                                        self.order_history_manager=Some(
-                                                            order_history_manager::OrderHistoryManager::new(
-                                                                Arc::clone(&self.gateway),ctx.clone()
-                                                            )
-                                                        );
-                                                    }
-                                                    if let Some(history)=self.order_history_manager.as_mut(){
-                                                        history.open_order(&order_id,&order_date,ctx.clone());
-                                                    }
-                                                }
                                             }
                                         }
                                         Page::Settlement=>{

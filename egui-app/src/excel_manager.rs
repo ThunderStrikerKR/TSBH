@@ -444,7 +444,6 @@ pub struct ExcelManager{
     managed_queue:Option<String>,
     confirm_delete:bool,
     restored_order:Option<crate::workflow_board_ui::Selection>,
-    open_order:Option<String>,
     reply_refresh_pending:bool,
 }
 impl ExcelManager{
@@ -464,7 +463,6 @@ impl ExcelManager{
             export_from_month:crate::navigation::calendar_month_start(today),
             export_to_month:crate::navigation::calendar_month_start(today),
             managed_queue:None,confirm_delete:false,restored_order:None,
-            open_order:None,
             reply_refresh_pending:false,
         };
         manager.refresh(ctx);manager
@@ -506,17 +504,6 @@ impl ExcelManager{
     }
     pub(crate) fn take_restored_order(&mut self)->Option<crate::workflow_board_ui::Selection>{
         self.restored_order.take()
-    }
-    pub fn take_open_order(&mut self)->Option<(String,String)>{
-        let id=self.open_order.take()?;
-        let when=self.result.as_ref()
-            .and_then(|snapshot|find(&snapshot.state["orders"],&id))
-            .map(|order|{
-                let confirmed=text(order,"confirmedAt");
-                if confirmed.is_empty(){text(order,"createdAt")}
-                else{confirmed}
-            }).unwrap_or("").to_owned();
-        Some((id,when))
     }
     pub fn request_reply_refresh(&mut self){self.reply_refresh_pending=true;}
     pub fn refresh(&mut self,ctx:egui::Context){
@@ -819,7 +806,6 @@ impl ExcelManager{
         let mut open_file=None;
         let mut open_daily=false;
         let mut manage_clicked=None;
-        let mut open_order=None;
         let mut copy_path=None;
         // Resolve the currently selectable queue BEFORE allocating the fixed
         // toolbar: its right-hand action caption and enabled state must use
@@ -1062,10 +1048,6 @@ impl ExcelManager{
                             Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Money,(id.clone(),3));
                         crate::table::control_cell(row,("excel-queue-action",id.clone()),cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
                             cells[4],egui::Layout::left_to_right(Align::Center),true,false,|buttons|{
-                                if crate::button::action(buttons,"상세",
-                                    theme::ButtonRole::TableSecondary,true).clicked(){
-                                    open_order=Some(entry.order_id().to_owned());
-                                }
                                 if selectable && crate::button::action(
                                     buttons,"관리",theme::ButtonRole::TableSecondary,!busy
                                 ).clicked(){
@@ -1102,7 +1084,6 @@ impl ExcelManager{
                 g.open_excel_folder(None,Some(&origin))?;Ok(json!({}))
             });
         }
-        if let Some(id)=open_order{self.open_order=Some(id);}
         if let Some(ids)=exported{
             self.start_export(ui.ctx().clone(),self.tab.origin().to_owned(),ids);
         }
@@ -1205,7 +1186,8 @@ mod table_state_tests {
         // Queue management uses a modal, not an inline editor beneath the table.
         assert!(source.contains("pub(crate) fn show_manage_modal"));
         assert!(!source.contains(concat!("ExcelTableHeightPolicy::","LegacyForExpandedDetails")));
-        assert!(source.contains("pub fn take_open_order"));
+        assert!(!source.contains(concat!("pub fn take_", "open_order")));
+        assert!(!source.contains(concat!("action(buttons,\"", "상세", "\"")));
     }
 
     #[test]
