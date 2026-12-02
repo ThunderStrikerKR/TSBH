@@ -10,13 +10,13 @@ use crate::table::{paint_table_galley,management_client_column_widths,management
 use crate::card::paint_reception_client_summary_surface;
 use crate::text_fit::fitted_client_name;
 
-/// Select a row in an editor's left-hand list. This is NOT a table
-/// record: a title-only choice uses the shared compact row; a choice
-/// with a state caption retains the 48pt two-line chooser hierarchy.
+/// Select a single-column management table row. A title-only choice uses
+/// the shared compact row; a product with a state caption retains its
+/// existing two-line height. All rows share table fill and rule geometry.
 /// Painting is confined to the reserved fixed-height rectangle, so hover
 /// and selected styles never change the following row positions.
 pub fn management_chooser_row(
-    ui:&mut Ui,title:&str,status:&str,selected:bool
+    ui:&mut Ui,title:&str,status:&str,selected:bool,index:usize
 )->Response{
     let width=ui.available_width().max(1.0);
     let height=if status.is_empty(){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}
@@ -30,9 +30,9 @@ pub fn management_chooser_row(
     crate::ui_test_support::record_control_response("chooser row",&response,ui.clip_rect(),None);
     let painter=ui.painter().clone();
     if selected{
-        crate::highlight::paint(ui,rect,crate::highlight::Geometry::Control,crate::highlight::Role::ChooserSelected);
+        crate::highlight::paint_fill(&painter,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
     }else{
-        painter.rect_filled(rect,theme::CONTROL_RADIUS,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill);
+        paint_management_interactive_row_background(&painter,rect,index,response.hovered());
     }
     let primary=typography::management_table_cell_galley(
         ui,title,typography::ManagementTableCellRole::ClientName
@@ -54,11 +54,7 @@ pub fn management_chooser_row(
             secondary,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
         );
     }
-    if !selected {
-        crate::button::paint_button_hover(
-            ui,&response,crate::highlight::Geometry::Control
-        );
-    }
+    paint_management_table_row_rule(&painter,rect);
     response
 }
 

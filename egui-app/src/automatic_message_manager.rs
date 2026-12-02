@@ -618,30 +618,38 @@ impl AutomaticMessageManager {
         visible
         })
     }
+    fn message_list_heading(ui:&mut Ui,label:&str){
+        let header=crate::table::management_inline_list_table_header(ui);
+        let content=crate::table::master_header_begin(ui,header.header_rect,header.header_content_rect);
+        let text=typography::management_table_header_galley(ui,label);
+        crate::table::heading(ui,content,content,ui.clip_rect(),
+            crate::table::HeadingAlign::Left(theme::SPACE_12),text,None);
+        crate::table::header_finish(ui,header.header_rect);
+    }
     fn general_list(&mut self,ui:&mut Ui,target:&mut Option<Destination>,height:f32){
         ui.horizontal(|heading|{
             heading.label(typography::section_heading("상황별 자동 메시지"));
             settings_help::icon(heading,"상황별 자동 메시지");
         });
         crate::ui_primitives::section_divider(ui);
-        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Table);
         let list_height=crate::scrollbar::management_single_list_scroll_height(ui,height,0.0);
         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("auto-template-types")
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(list_height).auto_shrink([false,false])
             .show(ui,|list|{
-                crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::CompactChooser);
+                let width=list.available_width();
+                crate::table::management_table_row_body(list,width);
                 for category in ["확인 안내","색상 및 수량","모델 및 옵션","입금 안내"]{
-                    list.label(typography::subsection_heading(category));
-                    for (index,def) in TEMPLATES.iter().enumerate()
-                        .filter(|(_,def)|def.category==category){
+                    Self::message_list_heading(list,category);
+                    for (row,(index,def)) in TEMPLATES.iter().enumerate()
+                        .filter(|(_,def)|def.category==category).enumerate(){
                         if crate::composite_client::management_chooser_row(
-                            list,def.label,"",index==self.selected
+                            list,def.label,"",index==self.selected,row
                         ).clicked(){
                             *target=Some(Destination::Template(index));
                         }
                     }
-                    list.add_space(theme::SPACE_8);
                 }
             });
     }
@@ -655,26 +663,28 @@ impl AutomaticMessageManager {
         crate::input::management_search_field(ui,&mut self.product_search,width,"상품명 검색");
         ui.add_space(theme::SPACE_8);
         let visible=self.provisional_visible();
-        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Table);
         let list_height=crate::scrollbar::management_single_list_scroll_height(ui,height,0.0);
         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("provisional-notice-products")
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(list_height).auto_shrink([false,false])
             .show(ui,|list|{
-                crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::CompactChooser);
+                let width=list.available_width();
+                crate::table::management_table_row_body(list,width);
+                Self::message_list_heading(list,"상품명");
                 if visible.is_empty(){
                     crate::ui_primitives::management_body_state_inline(list,if self.product_search.trim().is_empty(){
                         "아직 등록된 안내문이 없습니다. 상품을 검색해 추가하세요."
                     }else{"검색 결과가 없습니다."});
                 }
-                for &index in visible.iter(){
+                for (row,&index) in visible.iter().enumerate(){
                     let product=&self.products[index];
                     let id=product_id(product);
                     let caption=if self.draft_notices.contains_key(id){
                         "안내문 등록됨"
                     }else{"안내문 미등록"};
                     let choice=crate::composite_client::management_chooser_row(
-                        list,product_name(product),caption,self.selected_product==id
+                        list,product_name(product),caption,self.selected_product==id,row
                     );
                     #[cfg(test)]
                     crate::ui_test_support::record("notice product row",choice.rect);
@@ -1100,8 +1110,8 @@ mod message_template_block_tests{
             ..Default::default()
         },|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
-                let single=crate::composite_client::management_chooser_row(ui,"상세주소 부족","",true);
-                let double=crate::composite_client::management_chooser_row(ui,"검증 상품","안내문 등록됨",false);
+                let single=crate::composite_client::management_chooser_row(ui,"상세주소 부족","",true,0);
+                let double=crate::composite_client::management_chooser_row(ui,"검증 상품","안내문 등록됨",false,1);
                 rects=Some((single.rect,double.rect));
             });
         });
