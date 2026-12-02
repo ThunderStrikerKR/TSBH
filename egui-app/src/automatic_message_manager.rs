@@ -668,7 +668,9 @@ impl AutomaticMessageManager {
     }
     fn general_editor(&mut self,ui:&mut Ui){
         let def=TEMPLATES[self.selected];
-        ui.with_layout(Layout::right_to_left(Align::Center),|heading|{
+        let width=ui.available_width();
+        let (header_rect,_)=crate::ui_layout::fixed_row(ui,egui::vec2(width,theme::SECTION_HEADER_HEIGHT),
+            Layout::right_to_left(Align::Center),|heading|{
             let restore=crate::button::action(heading,"기본 문구 복원",ButtonRole::Standard,
                 !self.busy() && self.draft_templates.contains_key(def.id));
             #[cfg(test)]
@@ -682,13 +684,28 @@ impl AutomaticMessageManager {
                 settings_help::icon(title,"선택한 자동 메시지");
             });
         });
-        ui.label(typography::caption(def.description));
+        #[cfg(test)]
+        crate::ui_test_support::record("message editor header",header_rect);
+        #[cfg(not(test))]
+        let _=header_rect;
+        let description=ui.label(typography::caption(def.description));
+        #[cfg(test)]
+        crate::ui_test_support::record("message editor description",description.rect);
+        #[cfg(not(test))]
+        let _=description;
         crate::ui_primitives::section_divider(ui);
         let mut content=Self::template_value(&self.draft_templates,def);
-        ui.label(typography::subsection_heading("복사용 자동 메시지 편집"));
+        let label=ui.label(typography::subsection_heading("복사용 자동 메시지 편집"));
+        #[cfg(test)]
+        crate::ui_test_support::record("message editor label",label.rect);
+        #[cfg(not(test))]
+        let _=label;
         let width=ui.available_width();
         let changed=if def.variables.is_empty(){
-            crate::input::multiline_text_field(ui,&mut content,!self.busy(),width,6,None).changed()
+            let response=crate::input::multiline_text_field(ui,&mut content,!self.busy(),width,6,None);
+            #[cfg(test)]
+            crate::ui_test_support::record("message template editor",response.rect);
+            response.changed()
         }else{
             edit_template_blocks(ui,def,&mut content,!self.busy(),width)
         };
@@ -710,10 +727,14 @@ impl AutomaticMessageManager {
         ui.label(typography::subsection_heading("예시 미리보기"));
         let frame=crate::card::preview_surface_frame();
         let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
-        frame.show(ui,|preview|{
+        let preview=frame.show(ui,|preview|{
             preview.apply_shared_width(CardWidthPolicy::Fixed,inner);
             preview.label(typography::body(&preview_message(def,&content)));
         });
+        #[cfg(test)]
+        crate::ui_test_support::record("message editor preview",preview.response.rect);
+        #[cfg(not(test))]
+        let _=preview;
     }
     fn provisional_editor(&mut self,ui:&mut Ui){
         let product=self.products.iter()
@@ -723,7 +744,9 @@ impl AutomaticMessageManager {
             let id=product_id(&product);
             let mut content=self.draft_notices.get(id).and_then(Value::as_str)
                 .unwrap_or("").to_owned();
-            ui.with_layout(Layout::right_to_left(Align::Center),|heading|{
+            let width=ui.available_width();
+            let (header_rect,_)=crate::ui_layout::fixed_row(ui,egui::vec2(width,theme::SECTION_HEADER_HEIGHT),
+                Layout::right_to_left(Align::Center),|heading|{
                 let remove=crate::button::action(heading,"안내문 삭제",ButtonRole::Standard,
                     !self.busy() && !content.is_empty());
                 #[cfg(test)]
@@ -736,13 +759,23 @@ impl AutomaticMessageManager {
                     title.add(crate::ui_primitives::truncated_label(typography::section_heading(product_name(&product))));
                 });
             });
+            #[cfg(test)]
+            crate::ui_test_support::record("message editor header",header_rect);
+            #[cfg(not(test))]
+            let _=header_rect;
             crate::ui_primitives::section_divider(ui);
-            ui.label(typography::subsection_heading("잠정 선택 시 복사용 계좌안내에 추가할 문구"));
+            let label=ui.label(typography::subsection_heading("잠정 선택 시 복사용 계좌안내에 추가할 문구"));
+            #[cfg(test)]
+            crate::ui_test_support::record("message editor label",label.rect);
+            #[cfg(not(test))]
+            let _=label;
             let width=ui.available_width();
             let response=crate::input::multiline_text_field(
                 ui,&mut content,!self.busy(),width,5,
                 Some("예: 709는 상판에 구멍이 있습니다. 구멍이 없는 제품은 709-1 모델을 확인해 주세요.")
             );
+            #[cfg(test)]
+            crate::ui_test_support::record("message template editor",response.rect);
             if response.changed(){
                 if content.trim().is_empty(){self.draft_notices.remove(id);self.product_cache.invalidate();}
                 else{self.draft_notices.insert(id.into(),json!(content.clone()));self.product_cache.invalidate();}
@@ -752,7 +785,7 @@ impl AutomaticMessageManager {
             ui.label(typography::subsection_heading("계좌안내에 표시될 위치"));
             let frame=crate::card::preview_surface_frame();
             let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
-            frame.show(ui,|preview|{
+            let preview=frame.show(ui,|preview|{
                     preview.apply_shared_width(CardWidthPolicy::Fixed,inner);
                     for item in [
                         "상품명, 수량, 금액",
@@ -764,6 +797,10 @@ impl AutomaticMessageManager {
                     }else{content.trim()}));
                     preview.label(typography::caption("상품 링크 (추가한 경우에만)"));
                 });
+            #[cfg(test)]
+            crate::ui_test_support::record("message editor preview",preview.response.rect);
+            #[cfg(not(test))]
+            let _=preview;
         }else{
             ui.label(typography::caption(
                 "상품을 검색·선택하면 전용 안내문을 등록할 수 있습니다."
@@ -843,7 +880,7 @@ impl AutomaticMessageManager {
                                     Layout::top_down(Align::Min),|fields_host|{
                                         crate::scrollbar::apply_management_scroll_role(fields_host,crate::scrollbar::ManagementScrollRole::Standard);
                                         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                            .id_salt("automatic-message-editor-fields")
+                                            .id_salt(("automatic-message-editor-fields",self.selected,self.selected_product.as_str()))
                                             .max_height(viewport).auto_shrink([false,false])
                                             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                             .show(fields_host,|fields|{
@@ -996,6 +1033,35 @@ mod message_template_block_tests{
                 assert!((fields.right()-save.right()).abs()<=1.0,
                     "footer not aligned to content right edge: {fields:?} {save:?}");
                 assert!(save.top()>=fields.bottom(),"footer overlaps scroll viewport");
+                let rect_for=|role:&str|samples.iter().find(|(name,_)|*name==role)
+                    .unwrap_or_else(||panic!("missing {role} for template {index}")).1;
+                let header_row=rect_for("message editor header");
+                let label=rect_for("message editor label");
+                let input=rect_for("message template editor");
+                let preview=rect_for("message editor preview");
+                assert!((header_row.height()-theme::SECTION_HEADER_HEIGHT).abs()<=1.0,
+                    "header consumed vertical viewport: {header_row:?}");
+                assert!((header_row.top()-fields.top()).abs()<=theme::SPACE_8,
+                    "header must begin at the top: {header_row:?} vs {fields:?}");
+                let after_header=if index<TEMPLATES.len(){
+                    let description=rect_for("message editor description");
+                    assert!(description.top()>=header_row.bottom()-1.0
+                        &&description.top()-header_row.bottom()<=theme::SPACE_12,
+                        "header/description gap: {header_row:?} {description:?}");
+                    description.bottom()
+                }else{header_row.bottom()};
+                assert!(label.top()>=after_header-1.0
+                    &&label.top()-after_header<=theme::SECTION_DIVIDER_HEIGHT+2.0*theme::SPACE_12,
+                    "description/label gap: {label:?} after {after_header}");
+                assert!(input.top()>=label.bottom()-1.0
+                    &&input.top()-label.bottom()<=theme::SPACE_12,
+                    "label/input gap: {label:?} {input:?}");
+                assert!(preview.top()>=input.bottom()-1.0,
+                    "preview overlaps input: {input:?} {preview:?}");
+                if screen.y>=1080.0{
+                    assert!(fields.expand(1.0).contains_rect(preview),
+                        "normal-height preview must be visible without scrolling: {preview:?} {fields:?}");
+                }
                 if let Some((_,header))=samples.iter().find(|(role,_)|*role=="message header action"){
                     assert!(editor.contains_rect(*header),"header action overflow {header:?}");
                     assert!(header.right()<=fields.right()+1.0);
