@@ -713,7 +713,6 @@ impl ExcelManager{
                     ui.label("입금 확인 또는 출고 승인이 완료된 주문입니다.");
                     ui.label("주문을 삭제하면 해당 주문의 입금 내역도 삭제되며, 판매량 및 일일 결산 집계에서 제외됩니다.");
                     ui.label("삭제한 주문은 복구할 수 없습니다.");
-                    if let Some(error)=self.error.as_deref(){ui.label(typography::caption(error));}
                 });
             if decision==crate::popup::ConfirmDecision::Cancel{self.confirm_delete=false;self.error=None;}
             if decision==crate::popup::ConfirmDecision::Confirm{action=Some("delete_queued_order");}
@@ -759,16 +758,22 @@ impl ExcelManager{
                             });
                             crate::ui_primitives::section_divider(ui);
                             let width=ui.available_width();
-                            if crate::button::action_with_min_width(ui,"접수 화면으로 되돌리기",
-                                theme::ButtonRole::Standard,writable&&!retail,width).clicked(){
-                                action=Some("restore_queued_order");
-                            }
                             if self.tab==Tab::Store&&crate::button::action_with_min_width(ui,"매장 발송 확인",
                                 theme::ButtonRole::Standard,writable,width).clicked(){action=Some("mark_store_sent");}
-                            if crate::button::action_with_min_width(ui,"주문 삭제",
-                                theme::ButtonRole::Danger,writable,width).clicked(){request_delete=true;}
-                            if let Some(error)=self.error.as_deref(){ui.label(typography::caption(error));}
                         });
+                        workspace.footer(
+                            |left|{
+                                if crate::button::action(left,"주문 삭제",theme::ButtonRole::Danger,writable).clicked(){
+                                    request_delete=true;
+                                }
+                            },
+                            |right|{
+                                if crate::button::action(right,"접수 화면으로 되돌리기",
+                                    theme::ButtonRole::Standard,writable&&!retail).clicked(){
+                                    action=Some("restore_queued_order");
+                                }
+                            }
+                        );
                     });
                 }).is_some(){
                 crate::popup::modal_foreground_for_window(ctx,"excel-order-management");
