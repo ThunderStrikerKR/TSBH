@@ -8,6 +8,7 @@ use eframe::egui::{self,Align,Context,Layout,Ui};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc,OnceLock},thread};
 use regex::Regex;
+use crate::ui_layout::geometry::SharedAllocationExt as _;
 
 #[derive(Clone,Copy)]
 struct TemplateDef {
@@ -215,6 +216,163 @@ fn preview_message(def:TemplateDef,body:&str)->String{
             .map(|(_,value)|*value).unwrap_or("").to_owned()
     }).into_owned()
 }
+// Presentation model only. The saved format and Rust business validator
+// continue to use the original string, including the existing braces.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct TemplateBlocks{
+    text:Vec<String>,
+    tokens:Vec<String>,
+}
+impl TemplateBlocks{
+    fn parse(def:TemplateDef,body:&str)->Self{
+        static TOKENS:OnceLock<Regex>=OnceLock::new();
+        let regex=TOKENS.get_or_init(||Regex::new(r"\{([^{}]+)\}").expect("literal"));
+        let mut result=Self{text:Vec::new(),tokens:Vec::new()};
+        let mut offset=0;
+        for matched in regex.captures_iter(body){
+            let Some(full)=matched.get(0)else{continue;};
+            let name=&matched[1];
+            if !def.variables.contains(&name){continue;}
+            result.text.push(body[offset..full.start()].to_owned());
+            result.tokens.push(name.to_owned());
+            offset=full.end();
+        }
+        result.text.push(body[offset..].to_owned());
+        result
+    }
+    fn serialize(&self)->String{
+        let mut body=String::new();
+        for (index,text) in self.text.iter().enumerate(){
+            body.push_str(text);
+            if let Some(token)=self.tokens.get(index){
+                body.push('{');body.push_str(token);body.push('}');
+            }
+        }
+        body
+    }
+    fn move_token(&mut self,source:usize,mut segment:usize,mut character:usize)->bool{
+        if source>=self.tokens.len()||segment>=self.text.len(){return false;}
+        let before=self.serialize();
+        let token=self.tokens.remove(source);
+        let right=self.text.remove(source+1);
+        let left_len=self.text[source].chars().count();
+        if segment==source+1{segment=source;character+=left_len;}
+        else if segment>source+1{segment-=1;}
+        self.text[source].push_str(&right);
+        let target=&mut self.text[segment];
+        let byte=target.char_indices().nth(character).map(|(byte,_)|byte).unwrap_or(target.len());
+        let suffix=target.split_off(byte);
+        self.text.insert(segment+1,suffix);
+        self.tokens.insert(segment,token);
+        self.serialize()!=before
+    }
+    fn remove_optional(&mut self,def:TemplateDef,index:usize)->bool{
+        let Some(name)=self.tokens.get(index)else{return false;};
+        if def.required.contains(&name.as_str()){return false;}
+        self.tokens.remove(index);
+        let suffix=self.text.remove(index+1);
+        self.text[index].push_str(&suffix);
+        true
+    }
+    fn append_missing(&mut self,def:TemplateDef,name:&str)->bool{
+        if !def.variables.contains(&name)||self.tokens.iter().any(|token|token==name){return false;}
+        self.tokens.push(name.to_owned());
+        self.text.push(String::new());
+        true
+    }
+}
+
+#[derive(Clone)]
+struct MessageTokenDrag{
+    template:&'static str,
+    original:String,
+    index:usize,
+}
+fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool,width:f32)->bool{
+    let original=body.clone();
+    let mut blocks=TemplateBlocks::parse(def,&original);
+    let state_id=ui.make_persistent_id(("message-template-block-generation",def.id));
+    let generation=ui.ctx().data(|data|data.get_temp::<u64>(state_id)).unwrap_or(0);
+    let mut moved=None;
+    let mut remove=None;
+    let mut structural=false;
+    crate::card::preview_surface_frame().show(ui,|surface|{
+        let inner_width=(width-2.0*theme::SPACE_12).max(1.0);
+        surface.set_min_width(inner_width);
+        surface.set_min_height(6.0*typography::FONT_BODY);
+        surface.horizontal_wrapped(|flow|{
+            for index in 0..blocks.text.len(){
+                // Each gap is editable, even if empty, so a token can be
+                // dropped before/after another or at any Unicode caret.
+                let text=&mut blocks.text[index];
+                let natural=text.split('\n').map(|line|flow.painter().layout_no_wrap(
+                    line.to_owned(),typography::body_font(),
+                    theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
+                ).size().x).fold(0.0_f32,f32::max);
+                let segment_width=(natural+theme::SPACE_16).max(theme::SPACE_24).min(inner_width);
+                let id=flow.make_persistent_id((def.id,generation,"segment",index));
+                let output=crate::input::template_text_segment(flow,text,enabled,segment_width,id);
+                #[cfg(test)]
+                crate::ui_test_support::record("message template text segment",output.response.rect);
+                if let Some(payload)=crate::drag_drop::drop_native::<MessageTokenDrag>(
+                    flow,&output.response,enabled,
+                    |drag|drag.template==def.id&&drag.original==original&&drag.index<blocks.tokens.len()
+                ){
+                    if let Some(pointer)=flow.input(|input|input.pointer.hover_pos()){
+                        let cursor=output.galley.cursor_from_pos(pointer-output.galley_pos);
+                        moved=Some((payload.index,index,cursor.index));
+                    }
+                }
+                if let Some(name)=blocks.tokens.get(index){
+                    let optional=!def.required.contains(&name.as_str());
+                    let chip=crate::popup::TagChip::new(flow,name,optional);
+                    let (rect,_)=flow.shared_allocate_exact_size(chip.size(),egui::Sense::hover());
+                    let label_rect=chip.paint(flow,rect,flow.clip_rect());
+                    let label=flow.interact(label_rect,flow.make_persistent_id((def.id,generation,"token",index)),
+                        crate::drag_drop::sense(enabled,true));
+                    crate::drag_drop::start_native(flow,&label,enabled,||MessageTokenDrag{
+                        template:def.id,original:original.clone(),index
+                    });
+                    let _=label.on_hover_text(if optional{"드래그하여 위치 이동"}else{"필수 항목 · 삭제 불가 · 드래그하여 위치 이동"});
+                    #[cfg(test)]
+                    crate::ui_test_support::record("message template variable block",label_rect);
+                    if optional{
+                        let action_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
+                        let action_rect=egui::Rect::from_center_size(
+                            egui::pos2(label_rect.right()+theme::SPACE_4+action_width*0.5,rect.center().y),
+                            egui::Vec2::splat(action_width));
+                        let action=crate::button::remove_at_response(flow,action_rect,
+                            flow.make_persistent_id((def.id,generation,"remove-token",index)),enabled);
+                        if action.clicked(){remove=Some(index);}
+                    }
+                }
+            }
+        });
+    });
+    if let Some((source,segment,character))=moved{
+        structural|=blocks.move_token(source,segment,character);
+    }else if let Some(index)=remove{
+        structural|=blocks.remove_optional(def,index);
+    }
+    ui.horizontal_wrapped(|actions|{
+        for name in def.variables{
+            if !blocks.tokens.iter().any(|token|token==name)
+                &&crate::button::action(actions,&format!("{name} 추가"),ButtonRole::Standard,enabled).clicked(){
+                structural|=blocks.append_missing(def,name);
+            }
+        }
+    });
+    let next=blocks.serialize();
+    // A pasted supported token becomes a block on the next frame. Reset
+    // native segment undo/caret identity whenever the segmentation changes.
+    structural|=TemplateBlocks::parse(def,&next).tokens!=TemplateBlocks::parse(def,&original).tokens;
+    if structural{
+        ui.ctx().data_mut(|data|data.insert_temp(state_id,generation.wrapping_add(1)));
+        ui.ctx().request_repaint();
+    }
+    if enabled&&next!=original{*body=next;true}else{false}
+}
+
 impl AutomaticMessageManager {
     pub fn new(gateway:Arc<dyn BandoGateway>,ctx:Context)->Self{
         let mut loading=crate::screen_refresh::ReadRefresh::default();
@@ -522,22 +680,25 @@ impl AutomaticMessageManager {
         ui.label(typography::caption(def.description));
         crate::ui_primitives::section_divider(ui);
         let mut content=Self::template_value(&self.draft_templates,def);
-        let response=crate::popup::modal_labeled_row_with_width(ui,"복사용 자동 메시지 편집",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+        let changed=crate::popup::modal_labeled_row_with_width(ui,"복사용 자동 메시지 편집",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
             let width=line.available_width();
-            crate::input::multiline_text_field(line,&mut content,!self.busy(),width,6,None)
+            if def.variables.is_empty(){
+                crate::input::multiline_text_field(line,&mut content,!self.busy(),width,6,None).changed()
+            }else{
+                edit_template_blocks(line,def,&mut content,!self.busy(),width)
+            }
         });
-        if response.changed(){
+        if changed{
             self.draft_templates.insert(def.id.into(),json!(content.clone()));
             self.error=None;
         }
         let vars=if def.variables.is_empty(){"없음".into()}else{
-            def.variables.iter().map(|v|format!("{{{v}}}"))
-                .collect::<Vec<_>>().join(", ")
+            def.variables.join(", ")
         };
         ui.horizontal_wrapped(|metadata|{
             metadata.label(typography::caption(&format!(
                 "안내문에 넣을 수 있는 자동 표시 항목: {vars}{}",
-                if def.required.is_empty(){""}else{" (필수 변수는 삭제할 수 없습니다.)"}
+                if def.required.is_empty(){""}else{" (필수 블록은 삭제할 수 없으며 드래그로 이동할 수 있습니다.)"}
             )));
             settings_help::icon(metadata,"자동 표시 항목");
         });
@@ -746,4 +907,82 @@ impl AutomaticMessageManager {
     }
     pub(crate) fn geometry_read_failed(&self)->bool{self.error.is_some()}
     pub(crate) fn geometry_select_first(&mut self){self.selected_product="geometry-p-0".into();}
+}
+
+#[cfg(test)]
+mod message_template_block_tests{
+    use super::*;
+    fn def(id:&str)->TemplateDef{*TEMPLATES.iter().find(|def|def.id==id).unwrap()}
+    #[test]
+    fn every_template_and_existing_unicode_body_roundtrips_losslessly(){
+        for template in TEMPLATES{
+            assert_eq!(TemplateBlocks::parse(*template,template.body).serialize(),template.body);
+        }
+        let body="한글😀 {상품명}\n{상품명} / {미등록}";
+        assert_eq!(TemplateBlocks::parse(def("modelMissing"),body).serialize(),body);
+    }
+    #[test]
+    fn protected_tokens_move_at_unicode_carets_without_losing_text_or_occurrences(){
+        let template=def("paymentItem");
+        let mut blocks=TemplateBlocks::parse(template,"{상품명}한😀글{수량}개:{금액}");
+        assert!(blocks.move_token(0,1,2));
+        assert_eq!(blocks.serialize(),"한😀{상품명}글{수량}개:{금액}");
+        assert!(blocks.move_token(2,0,0));
+        assert_eq!(blocks.serialize(),"{금액}한😀{상품명}글{수량}개:");
+        for index in 0..blocks.tokens.len(){assert!(!blocks.remove_optional(template,index));}
+        assert_eq!(preview_message(template,&blocks.serialize()),"90,000원한😀BD 709 (블랙)글3개:");
+        assert_eq!(TemplateBlocks::parse(template,&blocks.serialize()),blocks);
+    }
+    #[test]
+    fn optional_tokens_are_removable_and_reinsertable_required_ones_are_not(){
+        let template=def("colorDefault");
+        let mut blocks=TemplateBlocks::parse(template,"{상품명}: {색상}");
+        assert!(!blocks.remove_optional(template,1));
+        assert!(blocks.remove_optional(template,0));
+        assert_eq!(blocks.serialize(),": {색상}");
+        assert!(blocks.append_missing(template,"상품명"));
+        assert!(!blocks.append_missing(template,"색상"));
+        assert!(!blocks.append_missing(template,"unknown"));
+        assert_eq!(blocks.serialize(),": {색상}{상품명}");
+    }
+    #[test]
+    fn rendered_editor_keeps_required_block_during_native_cut_and_drag(){
+        use egui::{Event,Modifiers,PointerButton,Pos2,Rect,Vec2};
+        let ctx=crate::ui_test_support::test_context();
+        let template=def("modelMissing");
+        let mut body="{상품명}한글".to_owned();
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,400.0));
+        let mut draw=|events:Vec<Event>|{
+            crate::ui_test_support::TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+            let time=ctx.input(|input|input.time)+0.1;
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    edit_template_blocks(ui,template,&mut body,true,650.0);
+                });
+            });
+            crate::ui_test_support::TRACE.with(|trace|trace.borrow_mut().take().unwrap())
+        };
+        let initial=draw(vec![]);
+        let token=initial.iter().find(|(name,_)|*name=="message template variable block").unwrap().1.center();
+        let text=initial.iter().filter(|(name,_)|*name=="message template text segment").last().unwrap().1;
+        let target=egui::pos2(text.right()-2.0,text.center().y);
+        let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+        draw(vec![Event::PointerMoved(token)]);
+        draw(vec![press(token,true)]);
+        draw(vec![Event::PointerMoved(token+egui::vec2(12.0,0.0))]);
+        draw(vec![Event::PointerMoved(target)]);
+        draw(vec![Event::PointerMoved(target)]);
+        draw(vec![press(target,false)]);
+        let moved=draw(vec![]);
+        let text=moved.iter().find(|(name,_)|*name=="message template text segment").unwrap().1.center();
+        draw(vec![Event::PointerMoved(text)]);
+        draw(vec![press(text,true)]);
+        draw(vec![press(text,false)]);
+        let modifiers=Modifiers{ctrl:true,command:true,..Modifiers::NONE};
+        draw(vec![Event::Key{key:egui::Key::A,physical_key:None,pressed:true,repeat:false,modifiers}]);
+        draw(vec![Event::Cut]);
+        draw(vec![]);
+        drop(draw);
+        assert_eq!(body,"{상품명}","native drag must move token after text; cutting text cannot remove token");
+    }
 }

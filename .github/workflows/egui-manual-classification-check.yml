@@ -61,6 +61,8 @@ jobs:
         with:
           workspaces: egui-app -> target
       # cargo test compiles the current application; the independent quick compile gate remains.
+      - name: Verify protected automatic message variables and native editing
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui message_template_block_tests -- --nocapture
       - name: Verify operating DB launch safeguards
         run: cargo test --locked --manifest-path egui-app/Cargo.toml production_launch_defaults_tests -- --nocapture
       - name: Verify reception storage root

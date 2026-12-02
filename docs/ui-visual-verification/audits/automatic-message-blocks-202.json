@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "automatic-message-blocks-202",
+  "screen": "거래처 관리 / 자동 메시지 편집 / 상황별 공통 안내",
+  "files": [
+    "egui-app/src/automatic_message_manager.rs",
+    "egui-app/src/input/mod.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "202차 사용자 승인: 필수 변수 블록 삭제 금지 및 문장 내 드래그. 기존 문자열 저장/검증/치환 유지. 실제 Windows 1920×1080 및 1500px 이하 조작·캡처 미확보. 자동 입력/드래그 회귀는 별도 CI.",
+  "releaseDecision": "NOT_APPROVED",
+  "baseline": {
+    "sourceHead": "4e970be6fcdbd8bac8321f4a93156223f7c749ac"
+  },
+  "defects": [
+    {
+      "id": "MESSAGE-BLOCK-202",
+      "description": "필수 변수가 일반 문자열로 표시되고 편집 중 삭제 가능",
+      "status": "OPEN",
+      "correction": "Protected native block editor; actual Windows visual and interaction evidence pending."
+    }
+  ]
+}

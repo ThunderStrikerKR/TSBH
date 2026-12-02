@@ -404,6 +404,16 @@ pub(crate) fn multiline_text_field(
     ui.add_enabled(enabled,editor)
 }
 
+/// Inline free-text portion of a protected template. Only ordinary text
+/// enters the native buffer; immutable tokens are separate widgets.
+pub(crate) fn template_text_segment(
+    ui:&mut Ui,value:&mut String,enabled:bool,width:f32,id:egui::Id
+)->egui::text_edit::TextEditOutput{
+    multiline_editor(value,width).id(id).font(typography::body_font())
+        .desired_rows(1).frame(false).margin(egui::Margin::same(theme::SPACE_4 as i8))
+        .interactive(enabled).show(ui)
+}
+
 /// Shared exact-viewport multiline editor for content-specific text roles.
 /// The caller may supply a dedicated font and inset without rebuilding the
 /// native TextEdit or bypassing the common input layer.
