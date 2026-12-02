@@ -22,7 +22,42 @@ function Get-BandoPackagingDownload([string]$Url,[string]$Destination,[string]$D
     }
 }
 
-function Get-BandoPackagingPython([string]$RepoRoot,[string]$WorkRoot) {
+# pip-audit imports venv.EnvBuilder even in metadata-only mode. The
+# embeddable distribution omits it. Restore only the matching standard
+# library source module from a verified official source archive.
+# SHA256 independently recorded by Buildroot:
+# https://lists.buildroot.org/pipermail/buildroot/2024-August/761251.html
+function Add-BandoPackagingVenv([string]$Python,[string]$Cache,[string]$WorkRoot) {
+    $sourceDigest = '9b1e896523fc510691126c864406d9360a3d1e986acbda59cda57b5abda45b87'
+    $source = Join-Path $Cache "Python-3.11.9.tar.xz"
+    Get-BandoPackagingDownload "https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tar.xz" $source $sourceDigest
+    $verifiedSource = Join-Path $WorkRoot "Python-3.11.9.tar.xz"
+    Copy-Item -LiteralPath $source -Destination $verifiedSource
+    Assert-Sha256 $verifiedSource $sourceDigest
+    $code = @'
+import pathlib
+import sys
+import tarfile
+
+destination = pathlib.Path(sys.executable).parent / "venv"
+destination.mkdir(exist_ok=False)
+with tarfile.open(sys.argv[1], "r:xz") as archive:
+    member = archive.getmember("Python-3.11.9/Lib/venv/__init__.py")
+    if not member.isfile() or not 0 < member.size < 1024 * 1024:
+        raise RuntimeError("Invalid standard library venv source")
+    with archive.extractfile(member) as source:
+        data = source.read(member.size + 1)
+    if len(data) != member.size:
+        raise RuntimeError("Truncated standard library venv source")
+    (destination / "__init__.py").write_bytes(data)
+'@
+    & $Python -I -B -c $code $verifiedSource
+    if ($LASTEXITCODE -ne 0) { throw "Could not restore the standard library venv module." }
+    & $Python -I -B -c "from venv import EnvBuilder; assert callable(EnvBuilder)"
+    if ($LASTEXITCODE -ne 0) { throw "Standard library venv import verification failed." }
+}
+
+function Get-BandoPackagingPython([string]$RepoRoot,[string]$WorkRoot,[switch]$ForAudit) {
     $cache = Join-Path $RepoRoot "release\packaging-tools"
     New-Item -ItemType Directory -Path $cache -Force | Out-Null
     $archive = Join-Path $cache "python-3.11.9-embed-amd64.zip"
@@ -71,5 +106,6 @@ function Get-BandoPackagingPython([string]$RepoRoot,[string]$WorkRoot) {
     if ($LASTEXITCODE -ne 0) { throw "Isolated Python version verification failed." }
     & $python -I -B -m pip --version | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Isolated pip verification failed." }
+    if ($ForAudit) { Add-BandoPackagingVenv $python $cache $WorkRoot }
     return $python
 }

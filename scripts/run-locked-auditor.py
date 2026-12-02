@@ -30,8 +30,12 @@ def main():
             subprocess.run([str(x) for x in command], check=True, cwd=temporary, env=env)
         embedded = sys.platform == "win32" and (Path(sys.executable).parent / "python311._pth").is_file()
         if embedded:
-            # The verified packaging interpreter has no ensurepip/venv. Build
-            # a separate target from the same hash-locked auditor inventory.
+            # The packaging interpreter includes the verified venv source for
+            # pip-audit imports, but is not a full venv/ensurepip distribution.
+            # Build a separate target from the same hash-locked auditor inventory.
+            from venv import EnvBuilder
+            if not callable(EnvBuilder):
+                raise RuntimeError("Verified standard library venv import missing")
             # Do not import anything from the OCR tree being audited.
             site = Path(temporary) / "auditor-site"
             run(sys.executable, "-I", "-B", "-m", "pip", "--isolated",
@@ -43,6 +47,7 @@ def main():
             python = venv / "python.exe"
             (venv / "python311._pth").write_text(
                 "python311.zip\n.\n" + str(site) + "\n", encoding="utf-8")
+            run(python, "-I", "-B", "-c", "from venv import EnvBuilder; assert callable(EnvBuilder)")
         else:
             run(sys.executable, "-I", "-m", "venv", venv)
             python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")

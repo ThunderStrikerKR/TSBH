@@ -55,7 +55,7 @@ try {
         Write-Host "[SECURITY] Verified source CI: $($run.html_url)"
     }
 
-    $toolPython = Get-BandoPackagingPython $repo $toolWork
+    $toolPython = Get-BandoPackagingPython $repo $toolWork -ForAudit:([bool]$OcrRoot)
     $validator = Join-Path $repo "scripts/validate-ocr-audit-lock.py"
     $ciLock = Join-Path $repo "security/ocr/requirements.lock"
     if ($BaselineZip) {
