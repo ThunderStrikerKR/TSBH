@@ -73,6 +73,43 @@ mod modal_safe_position_tests {
     use super::*;
 
     #[test]
+    fn explicit_modal_widths_recover_after_narrow_work_area(){
+        for preferred in [340.0,520.0,560.0,740.0,860.0,880.0,1070.0,1120.0]{
+            let ctx=test_context();
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1600.0,1000.0));
+            let full=Rect::from_min_max(egui::pos2(360.0,60.0),egui::pos2(1580.0,980.0));
+            let narrow=Rect::from_min_size(full.min,Vec2::new(300.0,900.0));
+            let mut widths=Vec::new();
+            for area in [full,narrow,full,narrow,full]{
+                let mut measured=None;
+                for _ in 0..6{
+                    let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                        let width=modal_bounded_content_width(area.width(),preferred);
+                        let response=if preferred==theme::MODAL_DECISION_MAX_WIDTH{
+                            decision_window(ctx,"검증","width-recovery-modal",area)
+                        }else{
+                            modal_window(ctx,"검증","width-recovery-modal",area)
+                                .default_width(width).min_width(width).max_width(width)
+                        }.show(ctx,|ui|{
+                            ui.allocate_space(Vec2::new(ui.available_width(),36.0));
+                        });
+                        measured=response.map(|result|result.response.rect);
+                    });
+                }
+                let bounds=measured.expect("modal width trace missing");
+                assert!(bounds.left()>=area.left()-1.0&&bounds.right()<=area.right()+1.0,
+                    "modal crosses safe area: {bounds:?} {area:?}");
+                widths.push(bounds.width());
+            }
+            assert!(widths[1]<widths[0]-50.0,"narrow work area not exercised: {preferred} {widths:?}");
+            for restored in [widths[2],widths[4]]{
+                assert!((restored-widths[0]).abs()<=0.5,
+                    "modal width did not recover: {preferred} {widths:?}");
+            }
+        }
+    }
+
+    #[test]
     fn ocr_review_center_excludes_kakao_dock(){
         let viewport=Rect::from_min_size(
             egui::pos2(0.0,0.0),Vec2::new(1648.0,928.0)
