@@ -709,6 +709,15 @@ pub(crate) fn paired_actions(
     }).inner
 }
 
+/// Conservative row budget for three standard actions of up to five
+/// full-width glyphs each. Keep the shared font and horizontal padding
+/// owned by the button module, not by the calling screen.
+pub(crate) fn three_standard_actions_fit(ui:&Ui,width:f32)->bool{
+    let minimum=3.0*(5.0*typography::FONT_STANDARD_ACTION+26.0)
+        +2.0*ui.spacing().item_spacing.x;
+    width>=minimum
+}
+
 /// Shared management tab roles (content width, no full-page stretching).
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
     let mut pressed=None;

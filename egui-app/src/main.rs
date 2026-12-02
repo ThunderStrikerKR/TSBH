@@ -7333,12 +7333,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             let width=buttons.available_width().min(
                                 (buttons.clip_rect().right()-buttons.cursor().left()).max(0.0)
                             );
-                            // Five full-width glyphs at the shared action font,
-                            // 24pt horizontal padding and a small rounding margin
-                            // per button. Keep the original pair on narrow panes.
-                            let three_button_min=3.0*(5.0*typography::FONT_STANDARD_ACTION+26.0)
-                                +2.0*buttons.spacing().item_spacing.x;
-                            if width>=three_button_min{
+                            if crate::button::three_standard_actions_fit(buttons,width){
                                 buttons.horizontal(|row|{
                                     (
                                         crate::button::action(row,"경로 복사",ButtonRole::Standard,configured),
