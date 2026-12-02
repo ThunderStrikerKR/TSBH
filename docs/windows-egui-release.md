@@ -23,6 +23,9 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 
 ## v0.8.1 신규 OCR 기준 패키지
 
+개발자 PC의 Python 설치 및 버전과 무관하게 패키징 전용 CPython 3.11.9를 공식 임베디드 ZIP에서 확보한다. Qt 미러에 공개된 독립 SHA256과 일치해야 하며, pip는 기존 Windows 감사 도구 잠금 파일의 wheel 해시를 사용한다. 검증된 다운로드만 `release/packaging-tools`에 저장하고 매 실행 시 새로운 작업 폴더에 복원한다. 시스템 PATH·레지스트리·Python 설치 상태는 변경하지 않으며 작업 폴더는 종료 시 정리한다. 릴리즈 보안 검사도 동일한 독립 인터프리터와 별도 hash-locked 감사 도구를 사용한다. OCR 후보의 독립 승인 절차는 유지한다.
+
+
 신규 후보 준비 전용 명령을 추가했다. 다운로드·후보 목록 작성은 승인과 분리한다. 기존 OCR 폴더는 참조하지 않는다.
 
 1. `PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs` — Python 공식 배포처, PyPA pip 배포처, 고정 PyPI wheel 목록, PaddleOCR 공식 모델 배포처에서 후보 자료만 수집한다. 다운로드된 Python/pip/모델을 실행하지 않는다. `release/ocr-inputs-0.8.1`, `.candidate.json`, `.sources.json`을 생성한다. PyPI wheel은 기존 고정 SHA256 목록으로 검사한다. 다른 다운로드의 해시는 후보 검토 자료일 뿐이며 출처·서명·해시를 독립 검토해야 한다.

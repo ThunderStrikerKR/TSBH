@@ -134,7 +134,7 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          foreach ($script in @('check-release-security.ps1','package-windows-egui.ps1','package-ocr-runtime.ps1','ocr-package-identity.ps1','ocr-release-trust.ps1')) {
+          foreach ($script in @('check-release-security.ps1','package-windows-egui.ps1','package-ocr-runtime.ps1','ocr-package-identity.ps1','ocr-release-trust.ps1','packaging-python.ps1')) {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "scripts/$script"), [ref]$tokens, [ref]$errors)
             if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Release script syntax invalid: $script" }
           }
@@ -146,6 +146,22 @@ jobs:
       - name: Verify OCR candidate preparation without network or execution
         shell: pwsh
         run: python -I scripts/prepare-ocr-inputs.py self-test
+
+      - name: Verify isolated packaging Python without system Python lookup
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/packaging-python.ps1
+          $work = Join-Path $env:RUNNER_TEMP ('packaging-tools-' + [guid]::NewGuid().ToString('N'))
+          try {
+            $python = Get-BandoPackagingPython $PWD.Path $work
+            & $python -I -B scripts/prepare-ocr-inputs.py self-test
+            if ($LASTEXITCODE -ne 0) { throw 'Isolated candidate verifier failed.' }
+            & $python -I -B scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
+            if ($LASTEXITCODE -ne 0) { throw 'Isolated locked auditor failed.' }
+          } finally {
+            if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+          }
 
       - name: Verify normal 5000-row aggregate with existing XLSX guard
         shell: pwsh

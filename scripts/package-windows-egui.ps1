@@ -8,11 +8,13 @@ Set-StrictMode -Version Latest
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "ocr-package-identity.ps1")
 . (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
+. (Join-Path $PSScriptRoot "packaging-python.ps1")
 $release = Join-Path $repo "release"
 $manifest = Join-Path $repo "egui-app\Cargo.toml"
 $nonce = [guid]::NewGuid().ToString("N")
 $stage = Join-Path $release ("egui-stage-" + $nonce)
 $zipStage = Join-Path $release ("egui-stage-" + $nonce + ".zip")
+$toolWork = Join-Path $release ("packaging-tool-work-" + $nonce)
 $extracted = Join-Path ([IO.Path]::GetTempPath()) ("BANDO-HUB-" + [char]0xBC30 + [char]0xD3EC + "-" + $nonce)
 
 function Test-OcrBundle([string]$Root) {
@@ -29,7 +31,6 @@ Push-Location $repo
 try {
     if (![Environment]::Is64BitOperatingSystem -or $env:OS -ne "Windows_NT") { throw "Windows x64 is required." }
     if (!$PrepareOcrInputs -and !$PrepareOcrRuntime -and !(Get-Command cargo.exe -ErrorAction SilentlyContinue)) { throw "Rust Cargo is missing." }
-    if (($PrepareOcrInputs -or $PrepareOcrRuntime) -and !(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted Python 3.11 is required for OCR candidate preparation." }
     $packageSection = (Get-Content -LiteralPath $manifest -Raw) -split '(?m)^\[dependencies\]', 2
     $match = [regex]::Match($packageSection[0], '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$')
     if (!$match.Success) { throw "Cannot determine the egui package version." }
@@ -41,7 +42,8 @@ try {
     $candidateTool = Join-Path $PSScriptRoot "prepare-ocr-inputs.py"
     if ($PrepareOcrInputs) {
         if ($PrepareOcrRuntime -or $Update -or $BaselineZip -or $PreparedOcrRoot -or $InputApprovalSha256 -or $ApprovalManifest -or $ApprovalSha256 -or $ImportProductImages) { throw "PrepareOcrInputs is an isolated candidate collection step." }
-        & py.exe -3.11 -I $candidateTool prepare $inputCandidate
+        $toolPython = Get-BandoPackagingPython $repo $toolWork
+        & $toolPython -I -B $candidateTool prepare $inputCandidate
         if ($LASTEXITCODE -ne 0) { throw "OCR input candidate collection failed." }
         exit 0
     }
@@ -122,7 +124,8 @@ try {
         }
     }
     if ($newBaseline -and !$PreparedOcrRoot -and ($PrepareOcrRuntime -or (!$ApprovalManifest -and !$env:BANDO_OCR_APPROVAL_MANIFEST))) {
-        & py.exe -3.11 -I $candidateTool inventory $ocrSource $runtimeInventory
+        $toolPython = Get-BandoPackagingPython $repo $toolWork
+        & $toolPython -I -B $candidateTool inventory $ocrSource $runtimeInventory
         if ($LASTEXITCODE -ne 0) { throw "OCR candidate inventory generation failed." }
     }
     if ($PrepareOcrRuntime) {
@@ -266,7 +269,7 @@ try {
     exit 1
 } finally {
     Pop-Location
-    foreach ($temp in @($stage, $zipStage, $extracted)) {
+    foreach ($temp in @($stage, $zipStage, $extracted, $toolWork)) {
         if (Test-Path -LiteralPath $temp) {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
         }

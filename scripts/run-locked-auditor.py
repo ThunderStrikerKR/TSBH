@@ -28,13 +28,29 @@ def main():
         venv = Path(temporary) / "venv"
         def run(*command):
             subprocess.run([str(x) for x in command], check=True, cwd=temporary, env=env)
-        run(sys.executable, "-I", "-m", "venv", venv)
-        python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-        run(python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-            "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
-            "--only-binary=:all:", "--require-hashes", "--force-reinstall", "-r", lock)
-        # Python 3.11 venv may seed setuptools; it is not a resolved dependency.
-        run(python, "-I", "-m", "pip", "--isolated", "uninstall", "-y", "setuptools")
+        embedded = sys.platform == "win32" and (Path(sys.executable).parent / "python311._pth").is_file()
+        if embedded:
+            # The verified packaging interpreter has no ensurepip/venv. Build
+            # a separate target from the same hash-locked auditor inventory.
+            # Do not import anything from the OCR tree being audited.
+            site = Path(temporary) / "auditor-site"
+            run(sys.executable, "-I", "-B", "-m", "pip", "--isolated",
+                "--disable-pip-version-check", "install", "--index-url", "https://pypi.org/simple",
+                "--no-cache-dir", "--only-binary=:all:", "--require-hashes",
+                "--ignore-installed", "--target", site, "-r", lock)
+            import shutil
+            shutil.copytree(Path(sys.executable).parent, venv)
+            python = venv / "python.exe"
+            (venv / "python311._pth").write_text(
+                "python311.zip\n.\n" + str(site) + "\n", encoding="utf-8")
+        else:
+            run(sys.executable, "-I", "-m", "venv", venv)
+            python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            run(python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+                "--only-binary=:all:", "--require-hashes", "--force-reinstall", "-r", lock)
+            # Python 3.11 venv may seed setuptools; it is not a resolved dependency.
+            run(python, "-I", "-m", "pip", "--isolated", "uninstall", "-y", "setuptools")
         run(python, "-I", "-m", "pip", "--isolated", "check")
         run(python, "-I", "-m", "pip_audit", "--version")
         run(python, "-I", "-m", "pip_audit", "--strict", "--disable-pip", "--require-hashes", "-r", lock)

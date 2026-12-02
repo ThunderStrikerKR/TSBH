@@ -9,7 +9,9 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
+. (Join-Path $PSScriptRoot "packaging-python.ps1")
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$toolWork = Join-Path (Join-Path $repo "release") ("security-tool-work-" + [guid]::NewGuid().ToString("N"))
 Push-Location $repo
 try {
     if (@(@($OcrRoot,$BaselineZip,$ExistingOcrRoot) | Where-Object { $_ }).Count -ne 1) { throw "Select exactly one full OCR root, existing approved OCR root or compatible baseline ZIP." }
@@ -53,12 +55,12 @@ try {
         Write-Host "[SECURITY] Verified source CI: $($run.html_url)"
     }
 
-    if (!(Get-Command py.exe -ErrorAction SilentlyContinue)) { throw "Trusted CPython 3.11 required for OCR inventory verification." }
+    $toolPython = Get-BandoPackagingPython $repo $toolWork
     $validator = Join-Path $repo "scripts/validate-ocr-audit-lock.py"
     $ciLock = Join-Path $repo "security/ocr/requirements.lock"
     if ($BaselineZip) {
         Assert-ApprovedOcrBaseline $BaselineZip $Fingerprint $ApprovalManifest $ApprovalSha256
-        & py.exe -3.11 -I $validator $ciLock --baseline-zip $BaselineZip
+        & $toolPython -I -B $validator $ciLock --baseline-zip $BaselineZip
         if ($LASTEXITCODE -ne 0) { throw "Approved baseline dependencies differ from audited CI inventory." }
         Write-Host "[SECURITY] Existing approved OCR baseline verified without repackaging."
     } elseif ($ExistingOcrRoot) {
@@ -67,18 +69,18 @@ try {
         Assert-ApprovedOcr $ExistingOcrRoot $ApprovalManifest $ApprovalSha256
         # Verify the same inventory as the ZIP path without running OCR or
         # installing the auditor; source dependency CI remains mandatory.
-        & py.exe -3.11 -I $validator $ciLock --site-packages (Join-Path $ExistingOcrRoot "runtime\Lib\site-packages")
+        & $toolPython -I -B $validator $ciLock --site-packages (Join-Path $ExistingOcrRoot "runtime\Lib\site-packages")
         if ($LASTEXITCODE -ne 0) { throw "Existing OCR dependencies differ from audited CI inventory." }
         Write-Host "[SECURITY] Existing approved OCR tree verified without repackaging."
     } else {
         Assert-ApprovedOcr $OcrRoot $ApprovalManifest $ApprovalSha256
-        & py.exe -3.11 -I $validator $ciLock --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
+        & $toolPython -I -B $validator $ciLock --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
         if ($LASTEXITCODE -ne 0) { throw "Installed OCR dependencies differ from audited CI inventory." }
         # Inspect package metadata with a separately installed trusted audit tool;
         # never start the candidate OCR interpreter before integrity checks.
         & git.exe ls-files --error-unmatch security/auditor/win32-requirements.lock | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Tracked Windows auditor lock required." }
-        & py.exe -3.11 -I (Join-Path $repo "scripts/run-locked-auditor.py") --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
+        & $toolPython -I -B (Join-Path $repo "scripts/run-locked-auditor.py") --site-packages (Join-Path $OcrRoot "runtime\Lib\site-packages")
         if ($LASTEXITCODE -ne 0) { throw "Locked auditor or OCR dependency audit failed." }
     }
     Write-Host "[SECURITY] Required release checks passed."
@@ -88,4 +90,5 @@ try {
     exit 1
 } finally {
     Pop-Location
+    if (Test-Path -LiteralPath $toolWork) { Remove-Item -LiteralPath $toolWork -Recurse -Force -ErrorAction SilentlyContinue }
 }
