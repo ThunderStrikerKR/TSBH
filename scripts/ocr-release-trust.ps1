@@ -54,14 +54,59 @@ function Test-BandoBlockedOcrName([string]$Name) {
     return ($Name -match '(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$')
 }
 
-function Get-BandoBlockedOcrPaths([string[]]$RelativePaths) {
+# Only the 30 numerical test fixtures observed in the hash-pinned NumPy
+# 2.4.6 wheel. No extension-wide or directory-wide exception. The independent
+# inventory / pinned build and per-file SHA256 checks still apply.
+function Get-BandoNumpyTestFixtures {
+    return @(
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arccos.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arccosh.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arcsin.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arcsinh.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arctan.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arctanh.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cbrt.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cos.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cosh.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-exp.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-exp2.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-expm1.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log10.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log1p.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log2.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-sin.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-sinh.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-tan.csv',
+        'runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-tanh.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/mt19937-testset-1.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/mt19937-testset-2.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/pcg64dxsm-testset-1.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/pcg64dxsm-testset-2.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/pcg64-testset-1.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/pcg64-testset-2.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/philox-testset-1.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/philox-testset-2.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/sfc64-testset-1.csv',
+        'runtime/Lib/site-packages/numpy/random/tests/data/sfc64-testset-2.csv'
+    )
+}
+
+function Test-BandoAllowedOcrFixture([string]$RelativePath) {
+    return ((Get-BandoNumpyTestFixtures) -ccontains $RelativePath)
+}
+
+function Get-BandoBlockedOcrPaths([string[]]$RelativePaths, [switch]$Directory) {
     $blocked = @{}
     foreach ($relative in $RelativePaths) {
         $parts = $relative.TrimEnd('/').Split('/')
         $prefix = ''
         foreach ($part in $parts) {
             $prefix = if ($prefix) { "$prefix/$part" } else { $part }
-            if (Test-BandoBlockedOcrName $part) { $blocked[$prefix] = $true }
+            if (Test-BandoBlockedOcrName $part) {
+                if (!$Directory -and $prefix -ceq $relative -and (Test-BandoAllowedOcrFixture $prefix)) { continue }
+                $blocked[$prefix] = $true
+            }
         }
     }
     return @($blocked.Keys | Sort-Object)
@@ -93,7 +138,7 @@ function Assert-ApprovedTree([string]$Root,[string]$Manifest,[string]$ManifestSh
             $relative = $item.FullName.Substring($prefix.Length).Replace('\','/')
             $top = ($relative -split '/',2)[0]
             if ($AllowedRoots -notcontains $top) { throw "Unexpected top-level package entry: $top" }
-            if (Test-BandoBlockedOcrName $item.Name) {
+            if ((Test-BandoBlockedOcrName $item.Name) -and ($item.PSIsContainer -or !(Test-BandoAllowedOcrFixture $relative))) {
                 throw "Private data or credential-like file in approved tree: $relative"
             }
             if ($item.PSIsContainer) { $pending.Push($item); continue }
@@ -127,6 +172,9 @@ function Assert-ApprovedOcrBaseline([string]$ZipPath,[string]$Fingerprint,[strin
             if (!$relative) { continue }
             if ($relative.EndsWith('/')) {
                 if ($entry.Length -ne 0) { throw "Invalid OCR directory entry." }
+                if (@(Get-BandoBlockedOcrPaths @($relative) -Directory).Count -gt 0) {
+                    throw "Private data or credential-like directory in OCR baseline: $relative"
+                }
                 continue
             }
             if ($relative -match '(^/|\\|:|(^|/)\.{1,2}(/|$)|//|/$)' -or

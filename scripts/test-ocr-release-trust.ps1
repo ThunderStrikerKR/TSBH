@@ -29,6 +29,15 @@ try {
     if (!$message.Contains('runtime/fixture.csv')) { throw "Blocked file diagnostic omitted its path." }
     Remove-Item -LiteralPath $privateFile
     Write-Host "[PASS] blocked file names reported without weakening the policy"
+    $numpyFixtures = @(Get-BandoNumpyTestFixtures)
+    if ($numpyFixtures.Count -ne 30 -or @($numpyFixtures | Sort-Object -Unique).Count -ne 30) { throw "Expected exactly 30 NumPy test fixtures." }
+    if (@(Get-BandoBlockedOcrPaths $numpyFixtures).Count -ne 0) { throw "NumPy fixture paths must be accepted." }
+    $unexpectedCsv = 'runtime/Lib/site-packages/numpy/_core/tests/data/customer.csv'
+    $otherFolder = 'runtime/other/umath-validation-set-arccos.csv'
+    $blockedNames = @(Get-BandoBlockedOcrPaths @($unexpectedCsv,$otherFolder,'runtime/customer.sqlite','runtime/secret.key',($numpyFixtures[0] + '/nested.bin')))
+    if ($blockedNames.Count -ne 5) { throw "Exception must not allow unrelated CSV, databases, keys or nested directories." }
+    if (@(Get-BandoBlockedOcrPaths @($numpyFixtures[0] + '/') -Directory).Count -ne 1) { throw "Exception must not allow a directory named like a NumPy fixture." }
+    Write-Host "[PASS] only 30 exact NumPy fixture leaf paths exempted"
     Expect-Rejected { Assert-ApprovedTree $root $manifest ('0'*64) @('runtime') } "wrong approval hash"
     Set-Content -LiteralPath $file -Value "changed" -Encoding Ascii
     Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "modified file"
@@ -57,6 +66,7 @@ try {
     $components = @('runtime/python.exe','bundle-info.json','bando-runtime-id.txt',
         'models/PP-OCRv5_mobile_det/inference.json','models/PP-OCRv5_mobile_det/inference.pdiparams','models/PP-OCRv5_mobile_det/inference.yml',
         'models/korean_PP-OCRv5_mobile_rec/inference.json','models/korean_PP-OCRv5_mobile_rec/inference.pdiparams','models/korean_PP-OCRv5_mobile_rec/inference.yml')
+    $components += $numpyFixtures
     $entries = @(foreach ($relative in $components) {
         $path = Join-Path $ocr $relative
         New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
@@ -74,6 +84,13 @@ try {
     Expect-Rejected { Resolve-BandoOcrApproval $manifest ('0'*64) } "invalid explicit approval digest"
     Expect-Rejected { Resolve-BandoOcrApproval $manifest '' } "partial explicit approval"
     Assert-ApprovedOcr $ocr $manifest $digest
+    $fixture = Join-Path $ocr $numpyFixtures[0]
+    Set-Content -LiteralPath $fixture -Value 'tampered fixture' -Encoding Ascii
+    Expect-Rejected { Assert-ApprovedOcr $ocr $manifest $digest } "NumPy fixture bytes remain hash checked"
+    $fixtureZip = Join-Path $base "modified-fixture.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($full,$fixtureZip)
+    Expect-Rejected { Assert-ApprovedOcrBaseline $fixtureZip $fingerprint $manifest $digest } "NumPy fixture ZIP bytes remain hash checked"
+    Set-Content -LiteralPath $fixture -Value 'synthetic' -Encoding Ascii
     Expect-Rejected { Assert-ApprovedOcrBaseline $zip ('b'*64) $manifest $digest } "incompatible baseline identity"
     Set-Content -LiteralPath (Join-Path $ocr 'runtime/python.exe') -Value 'tampered' -Encoding Ascii
     $changed = Join-Path $base "changed.zip"
