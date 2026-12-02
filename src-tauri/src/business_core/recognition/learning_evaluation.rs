@@ -130,10 +130,6 @@ fn valid_distribution(v:&[f64],n:usize)->bool{
     n>=2&&n<=4097&&v.len()==n&&v.iter().all(|p|p.is_finite()&&(0.0..=1.0).contains(p))
         &&(v.iter().sum::<f64>()-1.0).abs()<1e-8
 }
-fn distribution(v:&Value,n:usize)->Option<Vec<f64>>{
-    let p=v.as_array()?.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()?;
-    valid_distribution(&p,n).then_some(p)
-}
 fn date(v:&Value)->Option<chrono::DateTime<chrono::FixedOffset>>{
     chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok()
 }
@@ -263,6 +259,63 @@ type Mass=BTreeMap<String,f64>;
 struct Label{source:(u64,u64),key:Key,old:String,actual:String,corrected:bool}
 struct Order<'a>{id:&'a str,start:chrono::DateTime<chrono::FixedOffset>,
     confirmed:chrono::DateTime<chrono::FixedOffset>,labels:Vec<Label>,report:Value,records:&'a Value}
+// Capture actual competitive scores, not the selected label or a caller's
+// probability estimate. Exact UTF-16 spans are the existing audit join.
+// Different extents/stages and conflicting repeated scores are not merged.
+// Non-winning eligible roles remain candidates, even when base chose another.
+pub(super) fn capture_basic(raw:&str,trace:&Value)->Value{
+    let mut groups=BTreeMap::<(usize,usize),BTreeMap<String,i64>>::new();
+    let mut conflicts=BTreeSet::new();
+    if trace["complete"]==true{
+        for e in trace["entries"].as_array().into_iter().flatten(){
+            if e["decisionFamily"]!="informationType"||e["scoreRole"]!="competitive"
+                ||e["eligible"]!=true||e["weightProfile"]!=super::weights::BASELINE.id{continue;}
+            let (Some(a),Some(b),Some(kind),Some(score))=(e["startByte"].as_u64().and_then(|v|usize::try_from(v).ok()),
+                e["endByte"].as_u64().and_then(|v|usize::try_from(v).ok()),
+                e["kind"].as_str(),e["normalizedScore"].as_i64())else{continue;};
+            if a>=b||b>raw.len()||!raw.is_char_boundary(a)||!raw.is_char_boundary(b)||score<0{continue;}
+            let s=(super::utf16(raw,a),super::utf16(raw,b));
+            // A different-span rival belongs to a composition comparison,
+            // not to this exact-span categorical distribution.
+            if e["compositionAlternatives"].as_array().is_some_and(|xs|xs.iter().any(|x|
+                x["startByte"].as_u64()!=Some(a as u64)||x["endByte"].as_u64()!=Some(b as u64))){
+                conflicts.insert(s);
+            }
+            let m=groups.entry(s).or_default();
+            if m.insert(kind.to_owned(),score).is_some_and(|old|old!=score){conflicts.insert(s);}
+        }
+    }
+    let records=groups.into_iter().filter(|(s,m)|!conflicts.contains(s)&&m.values().any(|&v|v>0))
+        .map(|((a,b),m)|json!({"task":"type","start":a,"end":b,"scores":m})).collect::<Vec<_>>();
+    json!({"schemaVersion":1,"weightProfile":super::weights::BASELINE.id,
+        "weightVersion":super::weights::BASELINE.version,"completeTrace":trace["complete"]==true,
+        "normalization":"nonnegative_score_mass_v1","records":records})
+}
+fn captured_records(first:&Value)->&Value{
+    let cap=&first["learningBaseEvaluation"];
+    if cap["schemaVersion"]==1&&cap["weightProfile"]==super::weights::BASELINE.id
+        &&cap["weightVersion"]==super::weights::BASELINE.version
+        &&cap["completeTrace"]==true&&cap["normalization"]=="nonnegative_score_mass_v1"{
+        &cap["records"]
+    }else{&Value::Null}
+}
+fn score_distribution(r:&Value)->Option<(Vec<String>,Vec<f64>)>{
+    let scores=r["scores"].as_object()?;
+    if scores.is_empty()||scores.len()>4096{return None;}
+    let mut ids=Vec::new();let mut p=Vec::new();
+    for (id,value) in scores{
+        if id.is_empty(){return None;}
+        let score=value.as_i64().filter(|v|*v>=0)? as f64;
+        ids.push(id.clone());p.push(score);
+    }
+    let total=p.iter().sum::<f64>();
+    if total<=0.0||!total.is_finite(){return None;}
+    for x in &mut p{*x/=total;}
+    // The unrepresented bin has no raw score; fit its mass only through
+    // the existing independent calibration. Not a certified probability.
+    p.push(0.0);
+    valid_distribution(&p,ids.len()+1).then_some((ids,p))
+}
 fn one(v:&Value)->Option<&str>{
     let a=v.as_array().filter(|a|a.len()==1)?;
     a[0].as_str().filter(|s|!s.is_empty())
@@ -304,7 +357,9 @@ fn read_order(o:&Value,as_of:chrono::DateTime<chrono::FixedOffset>)->Result<(Str
         if a>=b||!seen.insert((k.clone(),a,b)){return Err("중복 또는 잘못된 관측 좌표".into());}
         labels.push(Label{source:(a,b),key:k,old:old.to_owned(),actual:actual.to_owned(),corrected});
     }
-    Ok((pattern,Order{id,start,confirmed,labels,report,records:&o["records"]}))
+    // Never accept caller-provided candidateIds/basic probabilities.
+    let records=captured_records(&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]);
+    Ok((pattern,Order{id,start,confirmed,labels,report,records}))
 }
 fn add_order_mass(mass:&mut Mass,o:&Order<'_>,k:&Key)->Result<bool,String>{
     let rows=o.report["fieldContextStatistics"].as_array().ok_or("학습 원장 투영 누락")?;
@@ -348,13 +403,8 @@ fn records<'a>(o:&'a Order<'_>,k:&Key,mass:&Mass)->Result<Vec<Record<'a>>,String
     for label in o.labels.iter().filter(|l|&l.key==k){
         let mut ids=Vec::new();let mut sample=None;
         if let Some(r)=supplied.remove(&label.source){
-            let raw=r["candidateIds"].as_array().ok_or("평가 후보 누락")?;
-            ids=raw.iter().map(|v|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned))
-                .collect::<Option<Vec<_>>>().ok_or("평가 후보 오류")?;
-            if ids.is_empty()||ids.len()>4096||ids.iter().collect::<BTreeSet<_>>().len()!=ids.len(){
-                return Err("중복 또는 잘못된 평가 후보".into());
-            }
-            let base=distribution(&r["basic"],ids.len()+1).ok_or("기본 후보 분포 오류")?;
+            let (candidates,base)=score_distribution(r).ok_or("기본 후보 점수 기록 오류")?;
+            ids=candidates;
             if total>0.0&&ids.contains(&label.old){
                 let mut learned=ids.iter().map(|id|mass.get(id).copied().unwrap_or(0.0)/total).collect::<Vec<_>>();
                 let outside=mass.iter().filter(|(id,_)|!ids.contains(id)).map(|(_,v)|v).sum::<f64>()/total;
@@ -366,7 +416,8 @@ fn records<'a>(o:&'a Order<'_>,k:&Key,mass:&Mass)->Result<Vec<Record<'a>>,String
         }
         out.push(Record{label,ids,sample});
     }
-    if !supplied.is_empty(){return Err("검증된 원문 관측과 연결되지 않은 평가 후보".into());}
+    // Captured candidates without eligible final truth are not samples.
+    // They remain frozen evidence, never treated as negative labels.
     Ok(out)
 }
 // Allocate enough orders to the existing fitting minima before using
@@ -513,14 +564,24 @@ mod tests{
             let confirmed=(at+chrono::Duration::hours(1)).to_rfc3339();
             let source=json!({"start":0,"end":1,"text":"가","field":"name","targetId":"r","recipientId":"r"});
             let row=json!({"id":"r","name":"가","sources":[source],"items":[]});
+            // Synthetic exact-span trace fixture tests statistical isolation.
+            // Separate integration regression below exercises the real analyzer.
+            let profile=super::super::weights::BASELINE;
+            let trace=json!({"complete":true,"entries":[
+                {"decisionFamily":"informationType","scoreRole":"competitive","eligible":true,
+                    "kind":"name","startByte":0,"endByte":3,"weightProfile":profile.id,
+                    "normalizedScore":profile.name(1,1,1)},
+                {"decisionFamily":"informationType","scoreRole":"competitive","eligible":true,
+                    "kind":"product","startByte":0,"endByte":3,"weightProfile":profile.id,
+                    "normalizedScore":profile.name(2,1,1)}]});
             let first=json!({"recipients":[row],"candidates":[{"start":0,"end":1,"text":"가","kind":"name","value":"가"}],
+                "learningBaseEvaluation":capture_basic("가",&trace),
                 "documentStructure":{"schemaVersion":2,"pattern":{"version":2,"roles":[role]},
                     "slots":[{"start":0,"line":0,"paragraph":0,"scalar":0}],"repeats":[]}});
             json!({"analysisAt":at.to_rfc3339(),"sourceOrder":{"id":format!("{prefix}{i}"),
                 "learningActive":true,"confirmedAt":confirmed,"recognitionAuditEvents":[],
                 "confirmationSnapshot":{"at":confirmed,"raw":"가","recipients":[row],
-                    "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":first}}},
-                "records":[{"task":"type","start":0,"end":1,"candidateIds":["name","product"],"basic":[0.2,0.7,0.1]}]})
+                    "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":first}}}})
         }).collect()
     }
     fn evaluate_fixture(orders:Vec<Value>)->Result<Value,String>{
@@ -542,7 +603,9 @@ mod tests{
     fn duplicate_invalid_source_and_future_labels_fail_closed(){
         let a=fixture("a",1,60);
         let mut b=a.clone();b.push(a[0].clone());assert!(evaluate_fixture(b).is_err());
-        let mut b=a.clone();b[24]["records"][0]["basic"]=json!([0.5,0.5,0.5]);assert!(evaluate_fixture(b).is_err());
+        let mut b=a.clone();b[24]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["learningBaseEvaluation"]["records"][0]["scores"]["name"]=json!(-1);
+        assert!(evaluate_fixture(b).is_err());
         let mut b=a.clone();b[0]["sourceOrder"]["recognitionAuditEvents"]=Value::Null;
         // Missing manifest IDs cannot certify training.
         b[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["missing"]);
@@ -554,7 +617,8 @@ mod tests{
     fn test_scores_cannot_change_fitted_weight_and_missing_inputs_count(){
         let a=fixture("a",1,60);
         let one=evaluate_fixture(a.clone()).unwrap();
-        let mut b=a.clone();for o in &mut b[48..]{o["records"]=json!([]);}
+        let mut b=a.clone();for o in &mut b[48..]{o["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["learningBaseEvaluation"]=Value::Null;}
         let two=evaluate_fixture(b).unwrap();
         let x=&one["patterns"][0]["tasks"][0]["fit"];
         let y=&two["patterns"][0]["tasks"][0]["fit"];
@@ -562,6 +626,49 @@ mod tests{
         assert_eq!(y["coveredTestOrders"],0);
         assert_eq!(y["pairedReport"]["groups"][0]["metrics"]["eligibleObservations"],12);
         assert_eq!(y["pairedReport"]["groups"][0]["metrics"]["pairedObservations"],0);
+    }
+    #[test]
+    fn caller_basic_distribution_is_never_used(){
+        let a=fixture("a",1,60);
+        let before=evaluate_fixture(a.clone()).unwrap();
+        let mut b=a;
+        for o in &mut b{o["records"]=json!([{"task":"type","start":0,"end":1,
+            "candidateIds":["fabricated"],"basic":[1.0,0.0]}]);}
+        assert_eq!(evaluate_fixture(b).unwrap(),before);
+    }
+    #[test]
+    fn real_analyzer_capture_is_exact_and_does_not_fix_legacy_winner(){
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\nGT-1 2개";
+        let state=json!({"products":[{"id":"p","code":"GT-1","name":"GT-1","active":true,
+            "variants":[{"id":"v","color":"Black"}]}],"aliases":[],"clients":[]});
+        let plain=super::super::execute("analyze_order",json!({"raw":raw,"state":state})).unwrap();
+        let traced=super::super::execute("analyze_order",json!({"raw":raw,"state":state,
+            "includeDecisionTrace":true,"includeLearningEvaluation":true})).unwrap();
+        for field in ["recipients","candidates","unassigned","documentStructure"]{assert_eq!(plain[field],traced[field]);}
+        let cap=&traced["learningBaseEvaluation"];
+        assert_eq!(cap,&capture_basic(raw,&traced["decisionTrace"]));
+        let records=cap["records"].as_array().unwrap();
+        assert!(!records.is_empty());
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        for r in records{
+            let a=r["start"].as_u64().unwrap() as usize;
+            let b=r["end"].as_u64().unwrap() as usize;
+            assert!(a<b&&b<=units.len());
+            let (_,p)=score_distribution(r).unwrap();
+            assert!((p.iter().sum::<f64>()-1.0).abs()<1e-10);
+        }
+        // Same span, both eligible roles: changing the selected flag must
+        // not delete or change the other candidate's score.
+        let mut trace=json!({"complete":true,"entries":[
+            {"decisionFamily":"informationType","scoreRole":"competitive","eligible":true,
+             "weightProfile":"baseline-v1","startByte":0,"endByte":3,"kind":"name","normalizedScore":333,"selected":true},
+            {"decisionFamily":"informationType","scoreRole":"competitive","eligible":true,
+             "weightProfile":"baseline-v1","startByte":0,"endByte":3,"kind":"product","normalizedScore":666,"selected":false}]});
+        let a=capture_basic("가",&trace);
+        trace["entries"][0]["selected"]=json!(false);trace["entries"][1]["selected"]=json!(true);
+        assert_eq!(a,capture_basic("가",&trace));
+        assert_eq!(a["records"][0]["scores"]["product"],666);
+        assert_eq!(a["records"][0]["scores"]["name"],333);
     }
     #[test]
     fn governance_does_not_activate_unverified_report(){

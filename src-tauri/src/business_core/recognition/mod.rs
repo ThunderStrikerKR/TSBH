@@ -153,8 +153,15 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             // product containing synthetic variants. Do not rely on React
             // removing those candidates before crossing the native boundary.
             let reception=reception_state(state)?;
-            analyze_with_trace(raw, &reception, payload.get("client"),
-                payload.get("includeDecisionTrace").and_then(Value::as_bool)==Some(true))
+            let trace=payload["includeDecisionTrace"]==true;
+            let capture=payload["includeLearningEvaluation"]==true;
+            let mut result=analyze_with_trace(raw,&reception,payload.get("client"),trace||capture)?;
+            if capture{
+                let evaluation=learning_evaluation::capture_basic(raw,&result["decisionTrace"]);
+                result["learningBaseEvaluation"]=evaluation;
+                if !trace{result.as_object_mut().expect("analysis object").remove("decisionTrace");}
+            }
+            Ok(result)
         }
         "match_products" => {
             let state = required_state(&payload)?;
