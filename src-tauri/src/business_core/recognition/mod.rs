@@ -8,6 +8,7 @@ mod features;
 mod weights;
 mod observations;
 mod learning_context;
+mod learning_profile;
 #[cfg(test)]
 mod learning_evaluation;
 #[path = "../postcode.rs"]
@@ -180,6 +181,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "compare_confirmation_observations" => observations::compare(&payload),
         "summarize_learning_confirmation" => learning_context::summarize_confirmation(&payload),
         "summarize_owner_statistics" => learning_context::statistics(&payload),
+        "fit_common_weight_profile" => learning_profile::fit(&payload),
         _ => Err(format!("unknown recognition operation: {operation}")),
     }
 }
@@ -4268,20 +4270,51 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
     let geometry=SourceGeometry::new(raw);
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
-    // Keep the requested profile. Incomplete discovery is a validation
-    // state, not a reason to silently change the evaluation coefficients.
-    let rows=document.evaluate_rows(&search,shared_features.as_ref());
+    evaluate_prepared(raw,state,client,include_trace,profile,experiment,&geometry,&document,
+        &shared_features,&person_label,&mut search)
+}
+fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
+    include_trace:bool,profile:weights::Profile,experiment:bool,
+    geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
+    shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
+    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-        &geometry,&document,&shared_features,&person_label,&mut search,rows.clone())?;
+        geometry,document,shared_features,person_label,search,rows.clone())?;
     let mut result=if document.incomplete||shared_features.is_none(){base}else{
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
-            &geometry,&document,&shared_features,&person_label,&mut search,&rows)?
+            geometry,document,shared_features,person_label,search,&rows)?
     };
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
-    result["materialStates"]=final_material_states(&result,&geometry,&document);
+    result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
+}
+
+// Diagnostic fitting reuses one immutable discovery and feature graph.
+// Only the profile-dependent decisions in the probe cache are invalidated.
+fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
+    profiles:&[weights::Profile],mut observe:impl FnMut(usize,&Value))->Result<(),String>{
+    let mut search=ProductSearch::new(state,client_id(client));
+    let geometry=SourceGeometry::new(raw);
+    let phone=phone_regex();
+    let label=recipient_label();
+    let document=collect_document(&geometry,&phone,&label,&mut search);
+    let shared=features::DocumentFeatures::build(&geometry,&document);
+    if document.incomplete||shared.is_none(){return Err("공통 후보 추출 불완전".into());}
+    let count=search.probes.len();
+    let ranges=search.source_ranges.clone();
+    for (i,&profile) in profiles.iter().enumerate(){
+        search.profile=profile;
+        for probe in search.probes.values_mut(){probe.evaluated=None;}
+        let out=evaluate_prepared(raw,state,client,false,profile,false,&geometry,&document,
+            &shared,&label,&mut search)?;
+        if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
+            ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
+        observe(i,&out);
+    }
+    Ok(())
 }
 
 // Source facts travel with their actual row/item through ID changes.

@@ -4,7 +4,7 @@
 pub(super) const SCALE:i64=1000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) enum Decay{Linear,Reciprocal,Exponential}
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) struct Profile{
     pub(super) id:&'static str,
     pub(super) version:u16,
@@ -62,7 +62,6 @@ pub(super) fn decay(kind:Decay,distance:usize,scale:usize)->i64{
 pub(super) fn proximity(kind:Decay,lines:usize,characters:usize)->i64{
     (decay(kind,lines,3)+decay(kind,characters,40))/2
 }
-#[cfg(test)]
 pub(super) const EXPERIMENTS:[Profile;4]=[
     BASELINE,
     Profile{id:"linear-v1",decay:Decay::Linear,direction:4,distance:2,paragraph:1,repetition:1,
@@ -72,6 +71,31 @@ pub(super) const EXPERIMENTS:[Profile;4]=[
     Profile{id:"exponential-v1",decay:Decay::Exponential,direction:2,distance:3,paragraph:1,repetition:3,
         type_priority:2,type_length:1,sku_length:1,sku_option:3,quantity_distance:1,quantity_local:3,..BASELINE},
 ];
+// Diagnostic search uses existing experimental coefficient values.
+// Individual changes permit attribution; no operational activation.
+pub(super) fn training_trials()->Vec<Profile>{
+    let mut out=vec![BASELINE];
+    macro_rules! vary{
+        ($field:ident)=>{
+            for trial in EXPERIMENTS{
+                let next=Profile{$field:trial.$field,..BASELINE};
+                if !out.contains(&next){out.push(next);}
+            }
+        };
+    }
+    vary!(decay);vary!(direction);vary!(distance);vary!(paragraph);
+    vary!(repetition);vary!(type_priority);vary!(type_length);
+    vary!(sku_length);vary!(sku_option);vary!(quantity_distance);vary!(quantity_local);
+    out
+}
+pub(super) fn parameters(p:Profile)->serde_json::Value{
+    serde_json::json!({"version":p.version,"decay":match p.decay{
+        Decay::Linear=>"linear",Decay::Reciprocal=>"reciprocal",Decay::Exponential=>"exponential"},
+        "direction":p.direction,"distance":p.distance,"paragraph":p.paragraph,
+        "repetition":p.repetition,"typePriority":p.type_priority,"typeLength":p.type_length,
+        "skuLength":p.sku_length,"skuOption":p.sku_option,
+        "quantityDistance":p.quantity_distance,"quantityLocal":p.quantity_local})
+}
 #[cfg(test)]
 mod tests{
     use super::*;

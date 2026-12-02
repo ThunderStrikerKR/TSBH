@@ -404,6 +404,33 @@ fn field_state(units:&[u16],rs:&Value,s:Span,task:&str)->Option<String>{
     }
 }
 
+// Compare a common-engine replay to a human-verified frozen observation.
+// Missing or ambiguous links remain in the denominator.
+pub(super) fn replay_agreement(raw:&str,result:&Value,o:&Value)->bool{
+    let units=raw.encode_utf16().collect::<Vec<_>>();
+    let Some(s)=position(&units,&o["source"])else{return false;};
+    let Some(task)=o["task"].as_str()else{return false;};
+    let rs=&result["recipients"];
+    match task{
+        "recipient_ownership"=>{
+            let Some(kind)=o["sourceKind"].as_str()else{return false;};
+            let Ok(original)=String::from_utf16(&units[s.0..s.1])else{return false;};
+            let actual=OwnerIndex::new(&units,rs).owner(s,kind,&original);
+            actual.is_some()&&actual==position(&units,&o["finalAnchor"])
+        }
+        "product_ownership"|"quantity_link"=>{
+            let actual=item_relationship(&units,rs,s,task);
+            actual.is_some()&&actual==position(&units,&o["finalAnchor"])
+        }
+        "type"|"product"|"variant"|"quantity"=>{
+            let Some(expected)=o["finalCandidates"].as_array().filter(|a|a.len()==1)
+                .and_then(|a|a[0].as_str())else{return false;};
+            field_state(&units,rs,s,task).as_deref()==Some(expected)
+        }
+        _=>false,
+    }
+}
+
 // Relationships require a unique source owner and a verified target.
 fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
     let (target,field)=unique_source_target(units,rs,s)?;
