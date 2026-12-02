@@ -4842,8 +4842,22 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             for q in &row.quantities{
                 if q.start>=candidate.span.1&&line.text[candidate.span.1..q.start].trim().is_empty()&&
                     line.text[q.end..].trim().is_empty(){
-                    add_match(&mut deferred,line,q.start,q.end,"quantity",q.value.to_string(),
-                        "주소 뒤 수량 후보; 확인 필요");
+                    // The address extractor already excludes this separately
+                    // written quantity. Its location after an address is
+                    // not a role conflict. Let the common ownership and
+                    // item-quantity graph decide whether it has an actual
+                    // item relation; without one it remains unassigned.
+                    // Real competing types and overlapping field spans
+                    // still stay pending, not eligible counts.
+                    if field_selection.permits("quantity",(q.start,q.end)){
+                        debug_assert!(document.contains_span("quantity",
+                            DocumentSpan::in_record(line,(q.start,q.end))));
+                        add_match(&mut events,line,q.start,q.end,"quantity",q.value.to_string(),
+                            "독립 수량 원문; 상품 연결은 별도 판정");
+                    }else{
+                        add_match(&mut deferred,line,q.start,q.end,"quantity",q.value.to_string(),
+                            "주소 뒤 수량 후보; 확인 필요");
+                    }
                 }
             }
         }
@@ -7750,6 +7764,36 @@ mod tests {
         assert!(q["recipientId"].is_null());
         assert!(output["unassigned"].as_array().unwrap().contains(&q["id"]));
     }
+    #[test]
+    fn independent_quantity_after_address_competes_for_actual_item(){
+        let catalog=state();
+        let raw="수취인: 김가상\n709\n서울특별시 마포구 월드컵로 20 한개";
+        let out=analyze_with_trace(raw,&catalog,None,true).unwrap();
+        let plain=analyze(raw,&catalog,None).unwrap();
+        assert_eq!(out["recipients"],plain["recipients"]);
+        assert_eq!(out["candidates"],plain["candidates"]);
+        assert_eq!(out["recipients"].as_array().unwrap().len(),1);
+        let row=&out["recipients"][0];
+        assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(row["items"].as_array().unwrap().len(),1);
+        let item=&row["items"][0];
+        assert_eq!(item["productId"],"p709");
+        assert_eq!(item["quantity"],1);
+        assert_eq!(item["quantityConfirmed"],true);
+        let q=out["candidates"].as_array().unwrap().iter().filter(|c|
+            c["kind"]=="quantity"&&c["text"]=="한개").collect::<Vec<_>>();
+        assert_eq!(q.len(),1);
+        assert_eq!(q[0]["recipientId"],row["id"]);
+        assert!(!out["unassigned"].as_array().unwrap().contains(&q[0]["id"]));
+        let source=item["sources"].as_array().unwrap().iter()
+            .find(|s|s["field"]=="quantity").unwrap();
+        assert_eq!(source["start"],q[0]["start"]);
+        assert_eq!(source["end"],q[0]["end"]);
+        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="detachedQuantityLink"&&e["selected"]==true&&
+            e["startByte"]==raw.find("한개").unwrap()));
+    }
+
     #[test]
     fn nearby_contacts_follow_their_recipient_block_across_blank_lines(){
         // The second consignee's address and contact are separated from
