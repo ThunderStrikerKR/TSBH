@@ -2823,9 +2823,8 @@ impl BandoEgui {
         let Some(group)=board.groups.iter().find(|g|g.id==selection.group_id)else{return;};
         let Some(ship)=group.shipments.iter().find(|s|
             s.id==selection.shipment_id && s.order_id==selection.order_id)else{return;};
-        let editable=!board.groups.iter().flat_map(|g|g.shipments.iter())
-            .any(|s|s.order_id==ship.order_id && s.transferred);
-        let freight_editable=!ship.transferred && !ship.freight_editing_blocked && !ship.collect;
+        let editable=ship.edit_allowed("recipient");
+        let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
         if !confirmed_navigation_entries(ship,editable,freight_editable).iter()
             .any(|entry|entry.cell.enabled && entry.target==target){return;}
         let original=if target.field=="shippingCharge"{
@@ -6716,8 +6715,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 && self.workflow_mutation_ready() && !self.reception_modal_open()
                 && self.workflow_freight_editor.is_none()
                 && !group.dealer_id.is_empty()
-                && !board.groups.iter().flat_map(|g|g.shipments.iter()).any(|s|
-                    s.order_id==shipment.order_id && (s.transferred || s.completed_step.unwrap_or(0)>=4));
+                && shipment.edit_allowed("client");
             Self::section_with_header(ui,"발주 원문",height,|header|{
                 if crate::button::action(header,"+ 새 주문",ButtonRole::Emphasized,no_edit).clicked(){
                     new_clicked=true;
@@ -7694,11 +7692,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut confirmed_add=false;
             let mut confirmed_vat=false;
             let mut confirmed_item:Option<(serde_json::Value,bool)>=None;
-            let confirmed_editable=self.gateway.workflow_write_enabled()
+            let confirmed_review_editable=self.gateway.workflow_write_enabled()
                 && self.workflow_mutation_ready()
                 && !self.reception_modal_open()
                 && !board.groups.iter().flat_map(|g|g.shipments.iter())
                     .any(|other|other.order_id==ship.order_id && other.transferred);
+            let confirmed_editable=confirmed_review_editable && ship.edit_allowed("recipient");
             let confirmed_cell_idle=self.confirmed_cell.is_none();
             let confirmed_controls_idle=confirmed_cell_idle && self.workflow_freight_editor.is_none();
             let origin_editable=confirmed_editable && confirmed_controls_idle;
@@ -7730,7 +7729,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     crate::card::review_issue_card(issues,tone,|content|{
                                         content.add(egui::Label::new(typography::review_title(&label,tone)).wrap());
                                         if issue["kind"]=="NOTICE"{
-                                            let enabled=confirmed_editable && confirmed_controls_idle
+                                            let enabled=confirmed_review_editable && confirmed_controls_idle
                                                 && !group.transferred && self.workflow_ui.active_preview().is_none();
                                             if let Some(cancel)=review_panel::show_validation_approval_action(content,issue,enabled){
                                                 renotice_approval=Some((issue["approvalBasis"].clone(),cancel));
@@ -7739,7 +7738,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         if let Some(target)=group.shipments.iter().find(|s|
                                             issue["recipientId"].as_str()==Some(s.recipient_id.as_str()) &&
                                             issue["orderId"].as_str()==Some(s.order_id.as_str())){
-                                            let enabled=confirmed_editable && confirmed_controls_idle
+                                            let enabled=confirmed_review_editable && confirmed_controls_idle
                                                 && !target.transferred && self.workflow_ui.active_preview().is_none();
                                             if issue["severity"]=="ACTION"{
                                                 let item_id=issue["itemId"].as_str();
@@ -7747,7 +7746,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 if let Some(field)=field{
                                                     let inline=InlineTarget{recipient_id:target.recipient_id.clone(),
                                                         item_id:item_id.map(str::to_owned),field};
-                                                    let editable=confirmed_navigation_entries(target,enabled,false)
+                                                    let editable=confirmed_navigation_entries(target,enabled&&target.edit_allowed("recipient"),false)
                                                         .iter().any(|entry|entry.cell.enabled&&entry.target==inline);
                                                     let caption=review_panel::notice::input_action_caption(field);
                                                     if crate::button::review_action(content,caption,theme::ButtonRole::Standard,editable).clicked(){
@@ -7759,7 +7758,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 if review_panel::notice::confirmed_product_action(issue){
                                                     if let Some(item)=target.recipient["items"].as_array().and_then(|items|
                                                         items.iter().find(|i|i["id"].as_str()==item_id && item_id.is_some())){
-                                                        if crate::button::review_action(content,review_panel::notice::PRODUCT_ACTION,theme::ButtonRole::Standard,enabled).clicked(){
+                                                        if crate::button::review_action(content,review_panel::notice::PRODUCT_ACTION,theme::ButtonRole::Standard,enabled&&target.edit_allowed("recipient")).clicked(){
                                                             review_product=Some((target.id.clone(),item.clone()));
                                                         }
                                                     }
@@ -7782,6 +7781,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         if let Some((target,origin))=workflow_board::missing_freight_target(group,issue,&ship.id){
                                             let enabled=self.gateway.workflow_write_enabled()
                                                 && self.workflow_mutation_ready()
+                                                && target.edit_allowed("recipient")
                                                 && self.workflow_freight_editor.is_none()
                                                 && self.confirmed_cell.is_none();
                                             if crate::button::review_action(content,review_panel::notice::FREIGHT_ACTION,theme::ButtonRole::Standard,enabled).clicked(){
@@ -8016,7 +8016,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             .unwrap_or(false);
                                         let controls_editable=self.gateway.workflow_write_enabled()
                                             && self.workflow_mutation_ready()
-                                            && !ship.transferred
+                                            && ship.edit_allowed("recipient")
                                             && self.workflow_freight_editor.is_none()
                                             && self.confirmed_cell.is_none();
                                         for origin in &origins{
@@ -8030,7 +8030,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }else{None};
                                             let amount_editable=self.gateway.workflow_write_enabled()
                                                 && self.workflow_mutation_ready() && !self.reception_modal_open()
-                                                && !ship.transferred && !ship.freight_editing_blocked && !ship.collect
+                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && !ship.collect
                                                 && !self.workflow_freight_editor.as_ref().is_some_and(|e|
                                                     e.shipment_id==ship.id && e.origin==*origin);
                                             let required_freight=workflow_board::missing_freight_origin(group,ship,origin);
@@ -8128,7 +8128,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         |header|{
                             let review=one_touch::stage(header)==one_touch::Stage::Review;
                             let response=crate::button::action_with_emphasis(
-                                header,"부가세 설정",ButtonRole::Standard,confirmed_editable && confirmed_controls_idle,
+                                header,"부가세 설정",ButtonRole::Standard,confirmed_review_editable && ship.edit_allowed("order") && confirmed_controls_idle,
                                 crate::highlight::freight_role(false,review)
                             );
                             confirmed_vat=response.clicked();
@@ -8189,10 +8189,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }else if let Some((current,key))=confirmed_navigation_request{
                 let editable=self.gateway.workflow_write_enabled() && self.workflow_mutation_ready()
                     && !self.reception_modal_open()
-                    && !board.groups.iter().flat_map(|g|g.shipments.iter())
-                        .any(|other|other.order_id==ship.order_id && other.transferred);
-                let freight_editable=self.gateway.workflow_write_enabled() && self.workflow_mutation_ready()
-                    && !ship.transferred && !ship.freight_editing_blocked && !ship.collect;
+                    && ship.edit_allowed("recipient");
+                let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
                 let entries=confirmed_navigation_entries(ship,editable,freight_editable);
                 let next=resolve_inline_navigation(&entries,&current,key);
                 if next.is_some() || key.commits_at_boundary(){

@@ -83,7 +83,8 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
         Some(json!({
             "shipmentId":field(ship,"id"),
             "client":super::order_edit::client(order,state),
-            "actualFreight": Value::Object(freight)
+            "actualFreight": Value::Object(freight),
+            "editPermissions":super::order_edit::edit_permissions(state,order,str_field(ship,"recipientId"))
         }))
     }).collect::<Vec<_>>();
     Ok(json!({"shipments":result}))
@@ -623,6 +624,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             if !row_origins(&state["orders"][oi]["recipients"][ri]).contains(&origin) {
                 return Err("이 배송 건의 출고지가 아닙니다.".into());
+            }
+            if !super::order_edit::direct_edit_allowed(&state,&state["orders"][oi],
+                Some(str_field(&state["workflow"]["shipments"][si],"recipientId"))){
+                return Err("운임 확인을 취소한 뒤 운임을 수정하세요.".into());
             }
             let group_id=str_field(&state["workflow"]["shipments"][si],"groupId").to_string();
             let old_stages=stages::read(&state["workflow"]["shipments"][si]);

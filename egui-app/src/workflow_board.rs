@@ -29,6 +29,13 @@ pub struct ShipmentRow {
     pub shipment_count: usize,
     pub order_total: Option<i64>,
 }
+impl ShipmentRow{
+    // The recipient is a presentation copy (also holds effective VAT and
+    // line amounts); these flags come from Rust's persisted-state projection.
+    pub fn edit_allowed(&self,kind:&str)->bool{
+        self.recipient["_editPermissions"][kind].as_bool().unwrap_or(false)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct GroupRow {
     pub id: String,
@@ -363,6 +370,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             // Preserve the actual effective VAT choice in the presentation
             // projection even for legacy rows inheriting order.applyVat.
             display_recipient["vatOverride"]=field(native_ship,"vatIncluded").clone();
+            display_recipient["_editPermissions"]=rows(field(&shipment_read,"shipments")).iter()
+                .find(|row|text(row,"shipmentId")==text(ship,"id"))
+                .map(|row|field(row,"editPermissions").clone()).unwrap_or(Value::Null);
             display_shipments.push(ShipmentRow{
                 id:text(ship,"id").to_owned(),
                 order_id:text(ship,"orderId").to_owned(),
