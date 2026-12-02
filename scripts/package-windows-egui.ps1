@@ -113,6 +113,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Fresh OCR integrity inventory failed." }
         $ocrSource = $freshRoot
         Write-Host "[OCR] Pinned upstream build; generated integrity inventory is not independent external approval."
+        # Report all matching names at once before the candidate is cleaned
+        # up. Do not retain payloads, grant exceptions or change trust.
+        $candidateInventory = Get-Content -LiteralPath $freshInventory -Raw | ConvertFrom-Json
+        $blocked = @(Get-BandoBlockedOcrPaths @($candidateInventory.files | ForEach-Object { [string]$_.path }))
+        if ($blocked.Count -gt 0) {
+            $report = Join-Path $release ("ocr-blocked-files-" + $nonce + ".txt")
+            $blocked | Set-Content -LiteralPath $report -Encoding UTF8
+            foreach ($relative in $blocked) { Write-Host "[OCR BLOCKED] $relative" }
+            Write-Host "[OCR REPORT] $report"
+            throw "OCR private-data name policy rejected $($blocked.Count) path(s). No ZIP published."
+        }
     } elseif ($includeOcr -and ($newBaseline -or $PreparedOcrRoot)) {
         if ($PreparedOcrRoot) {
             # Explicit, independently prepared artifact (e.g. acceptance CI).

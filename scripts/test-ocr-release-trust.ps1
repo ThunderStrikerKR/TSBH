@@ -20,6 +20,15 @@ try {
     $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
     Assert-ApprovedTree $root $manifest $digest @('runtime')
     Write-Host "[PASS] approved synthetic tree"
+    $blockedNames = @(Get-BandoBlockedOcrPaths @('runtime/Lib/site-packages/example/test.csv','runtime/example.db/sub/file.bin','runtime/example.db/other.bin','runtime/normal.py'))
+    if ($blockedNames.Count -ne 2 -or $blockedNames -notcontains 'runtime/Lib/site-packages/example/test.csv' -or $blockedNames -notcontains 'runtime/example.db') { throw "Blocked path diagnostic mismatch." }
+    $privateFile = Join-Path $root "runtime\fixture.csv"
+    Set-Content -LiteralPath $privateFile -Value "synthetic" -Encoding Ascii
+    $message = ''
+    try { Assert-ApprovedTree $root $manifest $digest @('runtime') } catch { $message = $_.Exception.Message }
+    if (!$message.Contains('runtime/fixture.csv')) { throw "Blocked file diagnostic omitted its path." }
+    Remove-Item -LiteralPath $privateFile
+    Write-Host "[PASS] blocked file names reported without weakening the policy"
     Expect-Rejected { Assert-ApprovedTree $root $manifest ('0'*64) @('runtime') } "wrong approval hash"
     Set-Content -LiteralPath $file -Value "changed" -Encoding Ascii
     Expect-Rejected { Assert-ApprovedTree $root $manifest $digest @('runtime') } "modified file"

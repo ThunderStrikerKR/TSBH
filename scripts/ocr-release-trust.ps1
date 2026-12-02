@@ -49,6 +49,24 @@ function Read-ApprovedInventory([string]$Manifest,[string]$ManifestSha256) {
     return $expected
 }
 
+# Single name policy shared by tree, archive and diagnostic inventory.
+function Test-BandoBlockedOcrName([string]$Name) {
+    return ($Name -match '(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$')
+}
+
+function Get-BandoBlockedOcrPaths([string[]]$RelativePaths) {
+    $blocked = @{}
+    foreach ($relative in $RelativePaths) {
+        $parts = $relative.TrimEnd('/').Split('/')
+        $prefix = ''
+        foreach ($part in $parts) {
+            $prefix = if ($prefix) { "$prefix/$part" } else { $part }
+            if (Test-BandoBlockedOcrName $part) { $blocked[$prefix] = $true }
+        }
+    }
+    return @($blocked.Keys | Sort-Object)
+}
+
 function Assert-ApprovedTree([string]$Root,[string]$Manifest,[string]$ManifestSha256,[string[]]$AllowedRoots) {
     Assert-Sha256 $Manifest $ManifestSha256
     $rootItem = Get-Item -LiteralPath $Root -Force -ErrorAction Stop
@@ -75,8 +93,8 @@ function Assert-ApprovedTree([string]$Root,[string]$Manifest,[string]$ManifestSh
             $relative = $item.FullName.Substring($prefix.Length).Replace('\','/')
             $top = ($relative -split '/',2)[0]
             if ($AllowedRoots -notcontains $top) { throw "Unexpected top-level package entry: $top" }
-            if ($item.Name -match '(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$') {
-                throw "Private data or credential-like file in approved tree."
+            if (Test-BandoBlockedOcrName $item.Name) {
+                throw "Private data or credential-like file in approved tree: $relative"
             }
             if ($item.PSIsContainer) { $pending.Push($item); continue }
             if (!$expected.ContainsKey($relative) -or $seen.ContainsKey($relative)) { throw "Unapproved package file: $relative" }
@@ -112,9 +130,11 @@ function Assert-ApprovedOcrBaseline([string]$ZipPath,[string]$Fingerprint,[strin
                 continue
             }
             if ($relative -match '(^/|\\|:|(^|/)\.{1,2}(/|$)|//|/$)' -or
-                @('runtime','models','bundle-info.json','ocr-build-fingerprint.txt','bando-runtime-id.txt') -notcontains ($relative -split '/',2)[0] -or
-                $relative -match '(?i)(^|/)(?:\.env(?:\.[^/]*)?|[^/]*\.(?:sqlite3?|db)(?:[-.][^/]*)?|[^/]*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))($|/)') {
-                throw "Invalid OCR baseline entry."
+                @('runtime','models','bundle-info.json','ocr-build-fingerprint.txt','bando-runtime-id.txt') -notcontains ($relative -split '/',2)[0]) {
+                throw "Invalid OCR baseline entry: $relative"
+            }
+            if (@(Get-BandoBlockedOcrPaths @($relative)).Count -gt 0) {
+                throw "Private data or credential-like file in OCR baseline: $relative"
             }
             if (!$expected.ContainsKey($relative) -or $seen.ContainsKey($relative)) { throw "Unapproved or duplicate OCR baseline entry." }
             $stream = $entry.Open()
