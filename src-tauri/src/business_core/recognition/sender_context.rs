@@ -298,6 +298,53 @@ fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
 // All positions participate. A maximal consecutive identity block and
 // its subextents compete using the same dealer score. The outside
 // destination is established from source evidence, not a prior winner.
+// Compare distinct source relations, never a recipient projection.
+// Each side contributes its strongest independent edge once; a missing
+// edge is neutral. Exact label ownership is handled separately.
+fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
+    indices:&[usize],profile:weights::Profile)->(i64,i64){
+    let score=|a:usize,b:usize|{
+        let a=&rows[a].row.line;let b=&rows[b].row.line;
+        profile.relation_score(weights::proximity(profile.decay,a.number.abs_diff(b.number),
+            a.start.abs_diff(b.start)),a.paragraph==b.paragraph,false)
+    };
+    let mut sender=0;let mut recipient=0;
+    for &i in indices{
+        let Some(e)=indexed[i]else{continue;};
+        for &j in indices{
+            if i==j{continue;}
+            let Some(other)=indexed[j]else{continue;};
+            // Distinct name and address/contact evidence, not repetitions
+            // of the same field and not the dealer match score again.
+            if other["nameExact"]==true&&
+                (e["addressCore"]==true||e["contactExact"]==true){
+                sender=sender.max(score(i,j));
+            }
+        }
+        if e["addressCore"]!=true&&e["contactExact"]!=true{continue;}
+        for (j,row) in rows.iter().enumerate(){
+            if indices.contains(&j)||row.unresolved||
+                matches!(row.zone,SourceZone::Sender|SourceZone::Common)||
+                indexed[j].is_some_and(|v|v["coveredByDealerFields"]==true){continue;}
+            if row.row.explicit_zone!=Some(SourceZone::Recipient)||row.row.explicit_name.is_none(){continue;}
+            // If an independently written alternative of the same role
+            // supports that named recipient, compare the two edges.
+            let mut alternative=0;
+            for (k,other) in rows.iter().enumerate(){
+                if k==i||indices.contains(&k)||other.unresolved||
+                    matches!(other.zone,SourceZone::Sender|SourceZone::Common)||
+                    indexed[k].is_some_and(|v|v["coveredByDealerFields"]==true){continue;}
+                if other.row.line.paragraph!=row.row.line.paragraph{continue;}
+                if (e["addressCore"]==true&&!other.row.address_candidates.is_empty())||
+                    (e["contactExact"]==true&&!other.row.contacts.is_empty()){
+                    alternative=alternative.max(score(j,k));
+                }
+            }
+            recipient=recipient.max(score(j,i).saturating_sub(alternative));
+        }
+    }
+    (sender,recipient)
+}
 pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
     profile:weights::Profile)->Vec<(Vec<usize>,Value)>{
     if context["orderType"]!="AGENCY"{return Vec::new();}
@@ -329,19 +376,14 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
                 block.push(indexed[i].unwrap());indices.push(i);
                 let (sender,opposition,supported)=compare_block(&block,profile);
                 let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
-                // A dealer address/contact may also be the explicitly
-                // labelled recipient's address/contact. Preserve that
-                // source relation in the same written paragraph unless
-                // a separate dealer name anchors this competing extent.
-                let explicit_recipient_conflict=!block.iter().any(|r|r["nameExact"]==true)&&
-                    rows[..a].iter().rev().take_while(|r|
-                        r.row.line.paragraph==rows[a].row.line.paragraph)
-                    .any(|r|r.zone==SourceZone::Recipient&&r.row.explicit_name.is_some());
+                let (sender_relation,recipient_relation)=competing_relations(rows,&indexed,&indices,profile);
+                let joint=sender-opposition+sender_relation-recipient_relation;
                 hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
                     "opposingEvidence":opposition,"supportedTypes":supported,
-                    "margin":sender-opposition,"independentDestinationEvidence":destination,
-                    "sourceCompatible":!contradiction&&!explicit_recipient_conflict,
-                    "explicitRecipientConflict":explicit_recipient_conflict,"probabilityCalibrated":false})));
+                    "margin":sender-opposition,"senderRelationEvidence":sender_relation,
+                    "recipientRelationEvidence":recipient_relation,"jointMargin":joint,
+                    "independentDestinationEvidence":destination,
+                    "sourceCompatible":!contradiction,"probabilityCalibrated":false})));
             }
         }
         start=end;
@@ -350,7 +392,7 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
 }
 pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
     comparison:&Value,preserves:bool,candidate:T){
-    let Some(margin)=comparison["margin"].as_i64()else{return;};
+    let Some(margin)=comparison["jointMargin"].as_i64()else{return;};
     // Count is diagnostic only. Independent destination and source
     // coverage, not the number of dealer fields, support isolation.
     if !preserves||comparison["sourceCompatible"]!=true||
@@ -403,9 +445,9 @@ mod tests{
     }
     #[test]
     fn sender_ranking_waits_for_source_validation_and_preserves_viable_ties(){
-        let high=json!({"margin":900,"supportedTypes":3,"sourceCompatible":true,"independentDestinationEvidence":1000});
-        let low=json!({"margin":500,"supportedTypes":2,"sourceCompatible":true,"independentDestinationEvidence":1000});
-        let single=json!({"margin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":null});
+        let high=json!({"margin":900,"jointMargin":900,"supportedTypes":3,"sourceCompatible":true,"independentDestinationEvidence":1000});
+        let low=json!({"margin":500,"jointMargin":500,"supportedTypes":2,"sourceCompatible":true,"independentDestinationEvidence":1000});
+        let single=json!({"margin":1200,"jointMargin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":null});
         for reverse in [false,true]{
             let mut best=None;let mut tied=false;
             let mut candidates=vec![(&high,false,1),(&low,true,2),(&single,true,3)];
@@ -418,9 +460,13 @@ mod tests{
             assert!(tied);
             consider_validated(&mut best,&mut tied,&high,true,5);
             assert_eq!(best,Some((900,5)));assert!(!tied);
-            let supported_single=json!({"margin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":1000});
+            let supported_single=json!({"margin":1200,"jointMargin":1200,"supportedTypes":1,"sourceCompatible":true,"independentDestinationEvidence":1000});
             consider_validated(&mut best,&mut tied,&supported_single,true,6);
             assert_eq!(best,Some((1200,6)));assert!(!tied);
+            let stronger_relation=json!({"margin":300,"jointMargin":1500,
+                "sourceCompatible":true,"independentDestinationEvidence":1000});
+            consider_validated(&mut best,&mut tied,&stronger_relation,true,7);
+            assert_eq!(best,Some((1500,7)));assert!(!tied);
         }
     }
     #[test]

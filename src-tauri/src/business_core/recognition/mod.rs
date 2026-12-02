@@ -4280,41 +4280,65 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
     let mut rows=document.evaluate_rows(search,shared_features.as_ref());
-    // Sender classification precedes all recipient composition. The
-    // immutable lexical candidates remain available for audit/review.
+    // All sender-bearing source views compete before recipient evaluation.
+    // Reuse discovered partitions; no reparsing or source-coordinate edits.
     let mut sender_context=sender_context::evaluate(state,client,&rows,geometry,document,profile);
-    if let Some(context)=sender_context.as_mut(){
-        if !document.incomplete{
-            let hypotheses=sender_context::sender_hypotheses(context,&rows,profile);
-            let mut best=None;let mut tied=false;let mut comparisons=Vec::new();
-            let evaluated=hypotheses.len();
-            for (indices,comparison) in hypotheses{
-                // Never hide independently written item clauses. Whole
-                // record coverage and independent quantities were
-                // checked during source comparison.
-                let preserves=indices.iter().all(|&i|!rows[i].product_clause);
+    if sender_context.as_ref().is_some_and(|c|c["orderType"]=="AGENCY")&&!document.incomplete{
+        let mut views=vec![rows.clone()];
+        for (g,group) in document.partitions.iter().enumerate(){
+            if group.len()<2{continue;}
+            let whole=&document.rows[group[0].rows[0]];
+            if whole.ignored||whole.note.is_some()||whole.dispatch{continue;}
+            if !group.iter().flat_map(|p|&p.rows).any(|&i|
+                document.rows[i].explicit_zone==Some(SourceZone::Recipient)){continue;}
+            for p in 1..group.len(){
+                let trial=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
+                let extents=|r:&[SelectedRecord<'_,'_>]|r.iter().map(|x|
+                    (x.row.line.start,x.row.line.text.len(),x.zone,x.unresolved)).collect::<Vec<_>>();
+                let key=extents(&trial);
+                if views.iter().any(|v|extents(v)==key){continue;}
+                views.push(trial);
+            }
+        }
+        let mut best=None;let mut tied=false;let mut comparisons=Vec::new();
+        let mut evaluated=0;
+        // Distinct partition views can describe the same sender spans.
+        // Do not manufacture a tie from duplicate physical hypotheses.
+        let mut seen=HashSet::new();
+        for view in views{
+            let Some(context)=sender_context::evaluate(state,client,&view,geometry,document,profile)else{continue;};
+            for (indices,comparison) in sender_context::sender_hypotheses(&context,&view,profile){
+                let key=indices.iter().map(|&i|(view[i].row.line.start,view[i].row.line.text.len()))
+                    .collect::<Vec<_>>();
+                if !seen.insert(key){continue;}
+                evaluated+=1;
+                let preserves=indices.iter().all(|&i|!view[i].product_clause);
                 if include_trace{comparisons.push(json!({"recordCount":indices.len(),
                     "comparison":comparison,"sourcePreserved":preserves}));}
                 sender_context::consider_validated(&mut best,&mut tied,&comparison,preserves,
-                    (indices,comparison.clone()));
+                    (view.clone(),indices,comparison.clone(),context.clone()));
             }
+        }
+        if !tied{
+            if let Some((_,(mut view,indices,comparison,mut context)))=best{
+                let mut spans=Vec::new();
+                for i in indices{
+                    view[i].zone=SourceZone::Sender;
+                    let line=&view[i].row.line;
+                    spans.push(json!({"start":geometry.utf16(line.start),
+                        "end":geometry.utf16(line.start+line.text.len())}));
+                }
+                context["hypothesisApplied"]=json!(true);
+                context["competition"]=comparison;
+                context["isolatedSpans"]=json!(spans);
+                rows=view;
+                sender_context=Some(context);
+            }
+        }
+        if let Some(context)=sender_context.as_mut(){
             context["evaluatedHypotheses"]=json!(evaluated);
             context["multipleSupportedAlternatives"]=json!(tied);
             if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
-            if !tied{
-                if let Some((_,(indices,comparison)))=best{
-                    let mut spans=Vec::new();
-                    for i in indices{
-                        rows[i].zone=SourceZone::Sender;
-                        let line=&rows[i].row.line;
-                        spans.push(json!({"start":geometry.utf16(line.start),
-                            "end":geometry.utf16(line.start+line.text.len())}));
-                    }
-                    context["hypothesisApplied"]=json!(true);
-                    context["competition"]=comparison;
-                    context["isolatedSpans"]=json!(spans);
-                }
-            }
         }
     }
     let final_sender_spans=sender_context::isolated_ranges(&rows);
@@ -6522,6 +6546,37 @@ mod tests {
         assert_eq!(separate["senderContext"]["competition"]["supportedTypes"],1);
         assert_eq!(separate["recipients"][0]["address"],"서울특별시 마포구 월드컵로 20");
         assert_eq!(separate["recipients"][0]["items"][0]["quantity"],1);
+    }
+    #[test]
+    fn sender_prepass_can_isolate_a_dealer_prefix_of_a_mixed_labelled_line(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사",
+            "address":"경기도 성남시 분당구 불정로 6","phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let raw="가상악기사 02-123-4567; 수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개";
+        let out=analyze_with_trace(raw,&state,Some(&client),true).unwrap();
+        assert_eq!(out["senderContext"]["hypothesisApplied"],true);
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert_eq!(out["recipients"][0]["items"][0]["quantity"],1);
+        assert!(out["senderIsolationSpans"].as_array().unwrap().iter().all(|s|
+            s["end"].as_u64().unwrap()<=utf16(raw,raw.find("수취인:").unwrap()) as u64));
+    }
+    #[test]
+    fn isolated_sender_line_does_not_increase_recipient_relation_distance(){
+        let state=state();
+        let raw="김가상\n가상악기사\n010-2345-6789";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let start=raw.find("가상악기사").unwrap();
+        let isolated=features::DocumentFeatures::build_isolated(&geometry,&document,
+            &[DocumentSpan{start,end:start+"가상악기사".len()}]).unwrap();
+        let relation=isolated.between(0,raw.find("010").unwrap());
+        let plain="김가상\n010-2345-6789";
+        let plain_geometry=SourceGeometry::new(plain);
+        let expected=features::relation(&plain_geometry,0,plain.find("010").unwrap());
+        assert_eq!(relation,expected);
+        assert_eq!(isolated.between(raw.find("010").unwrap(),0).line_delta,-1);
     }
     #[test]
     fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){

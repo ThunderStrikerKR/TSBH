@@ -134,6 +134,8 @@ pub(super) struct PatternIdentity{
 }
 pub(super) struct DocumentFeatures<'g,'a,'s>{
     geometry:&'g SourceGeometry<'a>,
+    isolated:Vec<DocumentSpan>,
+    removed_lines:Vec<usize>,
     pub(super) occurrences:&'g [DocumentOccurrence<'s>],
     pub(super) slots:Vec<FeatureSlot>,
     structural:Vec<Token>,
@@ -221,7 +223,13 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
+        let removed_lines=geometry.lines.iter().filter(|line|{
+            !line.text.trim().is_empty()&&sender_spans.iter().any(|s|
+                s.start<=line.start+line.text.len()-line.text.trim_start().len()&&
+                line.start+line.text.trim_end().len()<=s.end)
+        }).map(|line|line.number).collect();
+        Some(Self{geometry,isolated:sender_spans.to_vec(),removed_lines,occurrences,slots,
+            structural,repeats,local,pattern,delivery_patterns,next_same_role})
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
@@ -360,7 +368,42 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let b=self.slots.get(to)?;
         Some(self.between(a.span.start,b.span.start))
     }
-    pub(super) fn between(&self,from:usize,to:usize)->Relation{relation(self.geometry,from,to)}
+    pub(super) fn between(&self,from:usize,to:usize)->Relation{
+        let mut r=relation(self.geometry,from,to);
+        if self.isolated.is_empty()||from==to{return r;}
+        let lo=from.min(to);let hi=from.max(to);
+        let a=position(self.geometry,lo);let b=position(self.geometry,hi);
+        let first=self.removed_lines.partition_point(|&n|n<=a.line);
+        let last=self.removed_lines.partition_point(|&n|n<b.line);
+        let count=last.saturating_sub(first);
+        let sign=if from<to{1}else{-1};
+        r.line_delta-=sign*count as i64;
+        r.gap.content_lines=r.gap.content_lines.saturating_sub(count);
+        // Remove the union of covered material and the terminator of
+        // a fully isolated intervening line. Preserve written blank lines.
+        let mut removed=Vec::new();
+        for s in &self.isolated{
+            if lo<s.end&&s.start<hi{
+                removed.push(DocumentSpan{start:s.start.max(lo),end:s.end.min(hi)});
+            }
+        }
+        for &n in &self.removed_lines[first..last.max(first)]{
+            let line=&self.geometry.lines[n];
+            let start=line.start.max(lo);let end=line.terminator_end.min(hi);
+            if start<end{removed.push(DocumentSpan{start,end});}
+        }
+        removed.sort_unstable();
+        let mut end=lo;
+        for s in removed{
+            let start=s.start.max(end);
+            if start>=s.end{continue;}
+            let x=position(self.geometry,start);let y=position(self.geometry,s.end);
+            r.scalar_delta-=sign*delta(x.scalar,y.scalar);
+            r.utf16_delta-=sign*delta(x.utf16,y.utf16);
+            end=s.end;
+        }
+        r
+    }
     // Evidence of a shared repeated cycle, not merely a shared document.
     // Unknown offsets or non-repeating sections provide no repeat vote.
     pub(super) fn repeat_relation(&self,a:usize,b:usize)->Option<(usize,usize,usize)>{
@@ -467,9 +510,8 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let (start,end,sign)=if a.end<=b.start{(a.end,b.start,1)}
             else if b.end<=a.start{(b.end,a.start,-1)}
             else{return Some((0,0));};
-        let x=position(self.geometry,start);
-        let y=position(self.geometry,end);
-        Some((sign*delta(x.scalar,y.scalar),sign*delta(x.utf16,y.utf16)))
+        let r=self.between(start,end);
+        Some((sign*r.scalar_delta,sign*r.utf16_delta))
     }
 }
 // Only consecutive, unambiguous same-role core fields in the same
