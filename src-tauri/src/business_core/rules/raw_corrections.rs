@@ -6,7 +6,7 @@ use super::{field,flag,has_value,req,required_str,rows,set,str_field};
 
 fn correctable(kind:&str)->bool {
     ["NAME","ADDRESS","CONTACT","CONTACT_INVALID","MODEL",
-     "QUANTITY_MISSING","QUANTITY_INVALID","ITEM","UNASSIGNED_EVIDENCE"]
+     "QUANTITY_MISSING","QUANTITY_INVALID","ITEM","DOCUMENT_UNASSIGNED","ANALYSIS_INCOMPLETE"]
         .contains(&kind)
 }
 fn working_allowed(state:&Value,order:&Value)->bool{
@@ -96,7 +96,6 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             let result=super::order_mutations::apply_raw_edit(&json!({
                 "state":working,"orderId":id,"raw":text,"actor":actor,
                 "strictIdentity":true,
-                "parsedRecipients":req(payload,"parsedRecipients")?,
                 "eventIds":field(payload,"eventIds"),
                 "now":required_str(payload,"now")?
             }))?;
@@ -104,11 +103,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             let target=&mut state["orders"][oi];
             set(target,"raw",field(order,"raw").clone())?;
             set(target,"analysisRaw",json!(text))?;
-            // New native review orders already hold the refreshed analysis
-            // evidence; only the legacy correction contract discards it.
-            if !super::document_review::active(target){
-                target.as_object_mut().ok_or("주문 데이터 형식 오류")?.remove("analysisEvidence");
-            }
+            // Retain current native recognition evidence after correction.
             target.as_object_mut().ok_or("주문 데이터 형식 오류")?.remove("manualClassification");
             for key in ["receipt","confirmationSnapshot","confirmedAt"]{
                 restore_field(target,order,key)?;
@@ -138,7 +133,6 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
                 "state":field(&reconciled,"state"),
                 "orderId":id,"raw":text,"actor":actor,
                 "strictIdentity":false,
-                "parsedRecipients":req(payload,"parsedRecipients")?,
                 "eventIds":field(payload,"eventIds"),
                 "now":required_str(payload,"now")?
             }))?;
@@ -156,5 +150,16 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             Ok(json!({"state":state}))
         },
         _=>Err(format!("지원하지 않는 원문 정정 action: {action}"))
+    }
+}
+
+#[cfg(test)]
+mod raw_correction_review_tests {
+    use super::*;
+    #[test]
+    fn document_review_actions_allow_raw_correction() {
+        assert!(correctable("DOCUMENT_UNASSIGNED"));
+        assert!(correctable("ANALYSIS_INCOMPLETE"));
+        assert!(!correctable("PRICE"));
     }
 }

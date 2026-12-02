@@ -3293,7 +3293,7 @@ impl BandoEgui {
                     return;
                 }
                 let manual=matches!(kind.as_str(),
-                    "UNASSIGNED_EVIDENCE"|"ITEM"|"OPTION"|
+                    "ITEM"|"OPTION"|
                     "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|
                     "CATEGORY_CONFLICT"|"QUANTITY_LINK"|"MODEL_CONFIRM");
                 if manual{
