@@ -6290,6 +6290,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }else{
             self.kakao_dock.sync(region,scale)
         };
+        // Only a bounded post-placement verification burst, not an idle
+        // repaint loop or a new enumeration hook.
+        if self.kakao_dock.layout_verification_pending(){
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
         if let Err(reason)=result {
             eprintln!("[BANDO HUB] 카카오톡 배치 실패: {reason}");
             self.kakao_dock_error=Some(reason);

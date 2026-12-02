@@ -78,6 +78,10 @@ impl KakaoDock {
         #[cfg(not(windows))] {let _=(rect,scale);}
         Ok(())
     }
+    pub fn layout_verification_pending(&self)->bool{
+        #[cfg(windows)] {self.session.as_ref().is_some_and(|s|s.layout_verification_pending())}
+        #[cfg(not(windows))] {false}
+    }
     pub fn disconnect(&mut self){
         #[cfg(windows)] {self.session.take();}
     }
@@ -278,7 +282,7 @@ mod native {
         )}==0;
         Ok(if success && visual.width()>0 && visual.height()>0{visual}else{r})
     }
-    fn move_visual(hwnd:Hwnd,desired:Rect)->Result<(),String>{
+    fn move_visual(hwnd:Hwnd,desired:Rect)->Result<Rect,String>{
         let out=outer(hwnd)?;
         let vis=visual(hwnd)?;
         // DWM may clip extended-frame bounds at a physical screen edge.
@@ -300,13 +304,13 @@ mod native {
         let w=(desired.width()+left+right).max(100);
         let h=(desired.height()+top+bottom).max(100);
         let target=Rect{left:x,top:y,right:x+w,bottom:y+h};
-        if out==target{return Ok(());}
+        if out==target{return Ok(target);}
         if unsafe{SetWindowPos(
             hwnd,0,x,y,w,h,SWP_NOACTIVATE|SWP_NOZORDER
         )}==0{
             return Err(os("카카오톡 창 배치 실패"));
         }
-        Ok(())
+        Ok(target)
     }
     fn min_visible_height(hwnd:Hwnd)->Result<i32,String>{
         let mut info=MinMaxInfo::default();
@@ -320,7 +324,14 @@ mod native {
         }
         let out=outer(hwnd)?;
         let shown=visual(hwnd)?;
-        Ok((info.min_track.y-(out.height()-shown.height())).max(1))
+        // A MAIN already extended below the monitor can have clipped DWM
+        // bounds. Never subtract its off-screen length from the minimum.
+        let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
+        let cap=((24.0*dpi as f64/96.0).ceil() as i32).clamp(24,80);
+        let top=(shown.top-out.top).clamp(0,cap);
+        let observed_bottom=out.bottom-shown.bottom;
+        let bottom=if observed_bottom.abs()>cap{top}else{observed_bottom.max(0)};
+        Ok((info.min_track.y-top-bottom).max(1))
     }
     unsafe extern "system" fn banner_child(hwnd:Hwnd,param:isize)->i32{
         let (reference,dpi,found)=unsafe{
@@ -344,7 +355,7 @@ mod native {
         unsafe{EnumChildWindows(hwnd,Some(banner_child),&mut query as *mut _ as isize);}
         query.2.into_iter().min().unwrap_or(reference.bottom)
     }
-    fn measure_footer_extension(main:Hwnd)->Result<i32,String>{
+    fn measure_footer_extension(main:Hwnd)->Result<(i32,bool),String>{
         // Read the bottom-aligned advertisement/banner once BEFORE stretching
         // the main Kakao window beyond the panel. Off-screen geometry is
         // never used as a measurement input.
@@ -355,12 +366,12 @@ mod native {
         let minimum=((48.0*dpi as f64/96.0).ceil() as i32).max(48);
         let maximum=((300.0*dpi as f64/96.0).ceil() as i32).min(600);
         if detected>=minimum && detected<=maximum {
-            return Ok(detected);
+            return Ok((detected,true));
         }
         // Kakao sometimes renders its advertisement in the main surface,
         // with no independent child HWND to measure. Use the existing
         // Kakao footer allowance then, never the monitor-bottom distance.
-        Ok(((160.0*dpi as f64/96.0).ceil() as i32).clamp(160,400))
+        Ok((((160.0*dpi as f64/96.0).ceil() as i32).clamp(160,400),false))
     }
     fn overlap_main_target(area:Rect,footer:i32)->Rect{
         Rect{bottom:area.bottom.saturating_add(footer.max(0)),..area}
@@ -391,62 +402,64 @@ mod native {
             ..area
         }
     }
-    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd])
+    /// Split from a stable minimum-height contract, not a temporary resize
+    /// followed by an asynchronous child-window measurement.
+    fn split_slots(area:Rect,minimum:i32,detected_footer:i32)->Result<(Rect,Rect),String>{
+        if minimum>=area.height()-100{
+            return Err("카카오톡 기본창과 대화창을 나누어 표시할 공간이 부족합니다.".into());
+        }
+        let upper=Rect{bottom:area.top+minimum,..area};
+        let chat_top=upper.bottom.saturating_sub(detected_footer.max(0))
+            .clamp(area.top+1,area.bottom);
+        let lower=Rect{top:chat_top,..area};
+        if lower.height()<100{
+            return Err("카카오톡 대화창 영역이 부족합니다.".into());
+        }
+        Ok((upper,lower))
+    }
+    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],detected_footer:i32)
         ->Result<(Rect,Rect),String>{
-        // Same geometry as Tauri's Stack mode, not a fixed 50/50 split.
         if chats.is_empty(){
+            // No chat to cover the extended MAIN. Retain the old single-window
+            // behavior until a conversation is opened.
             let old=visual(main)?;
             let height=if old.height()>=100 && old.height()<area.height(){
                 old.height()
             }else{area.height()};
-            return Ok((Rect{
-                left:area.left,top:area.top,right:area.right,
-                bottom:area.top+height
-            },area));
+            return Ok((Rect{bottom:area.top+height,..area},area));
         }
-        let old=outer(main)?;
-        let work=(||->Result<(Rect,Rect),String>{
-            let previous=visual(main)?;
-            move_visual(main,Rect{
-                left:area.left,top:area.top,right:area.right,
-                bottom:area.top+previous.height()
-            })?;
-            let minimum=min_visible_height(main)?;
-            if minimum>=area.height()-100{
-                return Err("카카오톡 기본창과 대화창을 나누어 표시할 공간이 부족합니다.".into());
+        let (upper,lower)=split_slots(area,min_visible_height(main)?,detected_footer)?;
+        for chat in chats{
+            if min_visible_height(*chat)?>lower.height(){
+                return Err("카카오톡 대화창 최소 높이를 확보할 수 없습니다.".into());
             }
-            let upper=Rect{
-                left:area.left,top:area.top,right:area.right,
-                bottom:area.top+minimum
-            };
-            move_visual(main,upper)?;
-            let actual=visual(main)?;
-            let chat_top=banner_top(main,actual)
-                .clamp(area.top+1,area.bottom);
-            let lower=Rect{
-                left:area.left,top:chat_top,
-                right:area.right,bottom:area.bottom
-            };
-            if lower.height()<100 {
-                return Err("카카오톡 대화창 영역이 부족합니다.".into());
-            }
-            for chat in chats{
-                let old=visual(*chat)?;
-                move_visual(*chat,Rect{
-                    left:area.left,top:chat_top,right:area.right,
-                    bottom:chat_top+old.height()
-                })?;
-                if min_visible_height(*chat)?>lower.height(){
-                    return Err("카카오톡 대화창 최소 높이를 확보할 수 없습니다.".into());
-                }
-            }
-            Ok((upper,lower))
-        })();
-        if work.is_err(){
-            unsafe{SetWindowPos(main,0,old.left,old.top,
-                old.width(),old.height(),SWP_NOZORDER|SWP_NOACTIVATE);}
         }
-        work
+        Ok((upper,lower))
+    }
+
+    #[cfg(test)]
+    mod split_geometry_tests{
+        use super::*;
+        #[test]
+        fn split_ad_target_is_recomputed_on_first_switch_and_each_resize(){
+            for (height,screen_bottom,footer) in [(900,1080,160),(760,1080,160),(1000,1080,160),(1300,1440,200)]{
+                let area=Rect{left:20,top:100,right:420,bottom:100+height};
+                let (main,chat)=split_slots(area,400,footer).unwrap();
+                let target=split_main_offscreen_target(main,screen_bottom,footer);
+                assert!(target.bottom-footer>=screen_bottom);
+                assert_eq!(chat.top,500-footer);
+                assert_eq!(chat.bottom,area.bottom);
+                assert_eq!(target.top,area.top);
+                assert_eq!(target.right,area.right);
+            }
+        }
+        #[test]
+        fn split_without_detected_child_preserves_minimum_boundary(){
+            let area=Rect{left:0,top:100,right:400,bottom:1000};
+            let (_,chat)=split_slots(area,400,0).unwrap();
+            assert_eq!(chat.top,500);
+            assert!(split_slots(area,850,160).is_err());
+        }
     }
     #[derive(Clone,Copy)]
     struct Tracked{
@@ -596,7 +609,11 @@ mod native {
         last_layout_key:Vec<(Hwnd,bool,bool)>,last_layout_epoch:u64,
         last_observed:Option<std::sync::Arc<windows::Snapshot>>,
         last_foreground:Hwnd,last_placed:Vec<(Hwnd,Rect)>,
-        pub(super) overlap_footer:Option<i32>,
+        last_monitor:Option<(i32,u32)>,
+        // HWND, original DPI, footer pixels, independently detected child.
+        overlap_footer:Option<(Hwnd,u32,i32,bool)>,
+        last_target:Vec<(Hwnd,Rect)>,
+        verify_after:Option<Instant>,verify_remaining:u8,
     }
     impl Session{
         pub(super) fn attach_independent_windows(&mut self){
@@ -649,7 +666,9 @@ mod native {
                 hub,pid,windows:tracked,active_chat,
                 mode:super::DockMode::Together,
                 last_region:None,last_sync:None,last_layout_key:Vec::new(),
-                last_layout_epoch:0,last_observed:None,last_foreground:0,last_placed:Vec::new(),overlap_footer:None,
+                last_layout_epoch:0,last_observed:None,last_foreground:0,last_placed:Vec::new(),
+                last_monitor:None,overlap_footer:None,last_target:Vec::new(),
+                verify_after:None,verify_remaining:0,
             })
         }
         pub fn foreground_related(&self)->bool {
@@ -671,6 +690,7 @@ mod native {
                 .collect::<Vec<_>>();
             restore_docked_order(self.hub,&windows,self.active_chat,foreground)
         }
+        pub(super) fn layout_verification_pending(&self)->bool{self.verify_after.is_some()}
         pub fn sync(&mut self,rect:egui::Rect,scale:f32)->Result<(),String>{
             if unsafe{IsWindow(self.hub)}==0 ||
                 pid(self.hub)!=unsafe{GetCurrentProcessId()} {
@@ -678,8 +698,13 @@ mod native {
             }
             // No EnumWindows on the rendering thread while idle. The common
             // monitor publishes window membership and native move events.
-            if unsafe{IsIconic(self.hub)}!=0{self.last_sync=None;return Ok(());}
+            if unsafe{IsIconic(self.hub)}!=0{
+                self.last_sync=None;self.verify_after=None;self.verify_remaining=0;
+                return Ok(());
+            }
             let region=physical_region(self.hub,rect,scale)?;
+            let screen_bottom=monitor_screen_bottom(self.hub).unwrap_or(region.bottom);
+            let monitor=(screen_bottom,unsafe{GetDpiForWindow(self.hub)}.max(96));
             let observed=windows::snapshot();
             let layout_key=self.last_observed.as_ref()
                 .filter(|old|std::sync::Arc::ptr_eq(old,&observed))
@@ -688,14 +713,26 @@ mod native {
             let fallback=self.last_sync.is_some_and(|t|t.elapsed()>=Duration::from_secs(5));
             let changed=self.last_sync.is_none() || self.last_region!=Some(region) ||
                 layout_key.as_ref().is_some_and(|key|key!=&self.last_layout_key) ||
-                self.last_layout_epoch!=observed.layout_epoch;
+                self.last_layout_epoch!=observed.layout_epoch ||
+                self.last_monitor!=Some(monitor);
+            // Verify requested outer geometry after Kakao has processed the
+            // resize. Checking only the immediately observed rect can cache
+            // a stale placement as if it were the intended one.
+            let verify_due=self.verify_after.is_some_and(|deadline|Instant::now()>=deadline);
+            let settle_drift=verify_due && self.last_target.iter().any(|(hwnd,expected)|
+                outer(*hwnd).ok()!=Some(*expected));
+            if verify_due{
+                self.verify_remaining=self.verify_remaining.saturating_sub(1);
+                self.verify_after=(self.verify_remaining>0)
+                    .then(||Instant::now()+Duration::from_millis(120));
+            }
             // A slow safety check repairs missed native events, not a full
             // split layout calculation. Compare actual outer rectangles only.
             let drift=fallback && self.last_placed.iter().any(|(hwnd,expected)|
                 outer(*hwnd).ok()!=Some(*expected));
             let lost=fallback && self.windows.iter().any(|w|!w.alive());
             self.last_observed=Some(observed.clone());
-            if !changed && !drift && !lost{
+            if !changed && !drift && !lost && !settle_drift{
                 if fallback || foreground!=self.last_foreground{
                     self.last_foreground=foreground;
                     if fallback{self.last_sync=Some(Instant::now());}
@@ -708,8 +745,7 @@ mod native {
             if let Some(key)=layout_key{self.last_layout_key=key;}
             self.last_layout_epoch=observed.layout_epoch;
             self.last_foreground=foreground;
-            // Read the HUB monitor, never the already offscreen Kakao MAIN.
-            let screen_bottom=monitor_screen_bottom(self.hub).unwrap_or(region.bottom);
+            self.last_monitor=Some(monitor);
             let discovered=&observed.windows;
             self.windows.retain(|w|w.alive());
             for c in discovered.iter().filter(|c|c.pid==self.pid){
@@ -743,12 +779,22 @@ mod native {
             // The ad offset is measured before the initial Together layout
             // extends the MAIN HWND. Preserve it on Split/Together switches:
             // reading already extended offscreen DWM bounds is not stable.
-            if self.overlap_footer.is_none() {
-                self.overlap_footer=base.map(measure_footer_extension).transpose()?;
-            }
+            if let Some(main)=base{
+                if self.overlap_footer.is_none_or(|(hwnd,_,_,_)|hwnd!=main){
+                    let dpi=unsafe{GetDpiForWindow(main)}.max(96);
+                    let (pixels,detected)=measure_footer_extension(main)?;
+                    self.overlap_footer=Some((main,dpi,pixels,detected));
+                }
+            }else{self.overlap_footer=None;}
+            let (footer,detected_footer)=self.overlap_footer.map(|(_,dpi,pixels,detected)|{
+                // Keep the measured logical size when moving across monitors.
+                let scaled=((pixels as f64)*(monitor.1 as f64)/(dpi as f64)).ceil() as i32;
+                (scaled,if detected{scaled}else{0})
+            }).unwrap_or((160,0));
             let chats=self.windows.iter().filter(|w|
                 !w.main && w.alive() && unsafe{IsIconic(w.hwnd)}==0
             ).map(|w|w.hwnd).collect::<Vec<_>>();
+            let mut requested=Vec::new();
             let layout=(||->Result<(),String>{
                 for window in &self.windows {
                     if unsafe{IsIconic(window.hwnd)}==0{window.unframe();}
@@ -759,7 +805,7 @@ mod native {
                 let (main_target,chat_target)=if self.mode==super::DockMode::Split {
                     if let Some(base)=base {
                         if unsafe{IsIconic(base)}!=0 {(region,region)}
-                        else {stack_targets(region,base,&chats)?}
+                        else {stack_targets(region,base,&chats,detected_footer)?}
                     } else {(region,region)}
                 }else {(region,region)};
                 for window in &self.windows {
@@ -776,16 +822,17 @@ mod native {
                             }else{
                                 split_main_offscreen_target(
                                     main_target,screen_bottom,
-                                    self.overlap_footer.unwrap_or(160)
+                                    footer
                                 )
                             }
                         }else{
-                            overlap_main_target(region,self.overlap_footer.unwrap_or(160))
+                            overlap_main_target(region,footer)
                         }
                     }else if self.mode==super::DockMode::Split && base.is_some(){
                         chat_target
                     }else{region};
-                    move_visual(window.hwnd,target)?;
+                    let outer_target=move_visual(window.hwnd,target)?;
+                    requested.push((window.hwnd,outer_target));
                 }
                 Ok(())
             })();
@@ -801,6 +848,15 @@ mod native {
             }
             self.last_placed=self.windows.iter().filter_map(|w|
                 outer(w.hwnd).ok().map(|rect|(w.hwnd,rect))).collect();
+            self.last_target=requested;
+            if self.mode==super::DockMode::Split && !chats.is_empty(){
+                if changed || lost || (drift&&!settle_drift){
+                    self.verify_remaining=3;
+                    self.verify_after=Some(Instant::now()+Duration::from_millis(120));
+                }
+            }else{
+                self.verify_remaining=0;self.verify_after=None;
+            }
             self.restore_relative_z_order()
         }
     }
