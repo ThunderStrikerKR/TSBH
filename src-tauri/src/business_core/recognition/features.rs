@@ -693,7 +693,7 @@ fn normalized_pattern(grouped:&[Token],layouts:&[Vec<u16>])->PatternIdentity{
         [layout]=>layout.clone(),
         _=>canonical(grouped,&find_repeats(grouped)),
     };
-    PatternIdentity{version:2,roles}
+    PatternIdentity{version:3,roles}
 }
 fn canonical(tokens:&[Token],repeats:&[Repeat])->Vec<u16>{
     let mut roles=Vec::new();
@@ -807,7 +807,7 @@ mod tests{
             let layouts=compatible_delivery_patterns(&grouped);
             assert_eq!(layouts,vec![expected.clone()]);
             assert_eq!(normalized_pattern(&grouped,&layouts),
-                PatternIdentity{version:2,roles:expected.clone()});
+                PatternIdentity{version:3,roles:expected.clone()});
             let single=token_sequence(&expected);
             assert_eq!(normalized_pattern(&single,&compatible_delivery_patterns(&single)),
                 normalized_pattern(&grouped,&layouts));

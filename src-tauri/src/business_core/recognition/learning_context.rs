@@ -120,9 +120,9 @@ fn pattern(structure:&Value)->Option<&Value>{
     if structure["schemaVersion"]!=FEATURE_VERSION{return None;}
     let p=&structure["pattern"];
     let roles=p["roles"].as_array()?;
-    // Frozen v1 and normalized v2 are separate exact-key namespaces.
+    // Frozen v1/v2 and sender-isolated v3 are separate exact-key namespaces.
     // Do not regenerate old snapshots or merge their denominators.
-    (matches!(p["version"].as_u64(),Some(1|2))&&!roles.is_empty()&&roles.len()<=4096
+    (matches!(p["version"].as_u64(),Some(1|2|3))&&!roles.is_empty()&&roles.len()<=4096
         &&roles.iter().all(|r|r.as_u64().is_some_and(|v|v>0&&v<=31))).then_some(p)
 }
 fn span_start(o:&Value)->Option<u64>{o["source"]["start"].as_u64()}

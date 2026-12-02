@@ -94,7 +94,8 @@ fn address_evidence(a:&str,b:&str)->Value{
     json!({"parsed":true,"normalizedExact":normalized,"administrativeCompatible":administrative,
         "streetEdits":street_edits,"streetSimilarity":street_similarity,
         "buildingNumberExact":building,"detail":detail,
-        "similarity":if core{street_similarity}else{0},"corroboratedCore":core})
+        "similarity":if administrative&&building&&detail!="different"{street_similarity}else{0},
+        "corroboratedCore":core})
 }
 fn best_name(value:&str,client:&Value)->Option<(bool,usize,i64)>{
     let a=compact(value);
@@ -156,25 +157,36 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
             after.is_empty()&&(before.is_empty()||matches!(before.trim_end_matches([':', '：']).trim(),
                 "연락처"|"전화"|"전화번호"|"휴대전화"|"휴대폰"|"TEL"))
         };
-        let address_only=addr&&row.address_candidates.iter().any(|c|
-            line.text[..c.span.0].trim().trim_end_matches([':', '：']).trim().is_empty()
+        let address_only=row.address_candidates.iter().any(|c|
+            matches!(line.text[..c.span.0].trim().trim_end_matches([':', '：']).trim(),""|"주소"|"송하인 주소") 
             &&line.text[c.span.1..].trim().is_empty())&&row.contacts.is_empty();
-        let fallback_address_only=addr&&row.address_candidates.is_empty()&&row.contacts.is_empty()
-            &&address_parts(raw).is_some_and(|a|a.detail.is_empty())&&
-            row.quantities.is_empty();
+        let fallback_address_only=row.address_candidates.is_empty()&&row.contacts.is_empty()
+            &&address_parts(raw).is_some_and(|a|a.detail.is_empty())&&row.quantities.is_empty();
+        let address_record=address_only||fallback_address_only;
+        let name_record=!address_record&&row.contacts.is_empty()&&row.quantities.is_empty()&&
+            (name_exact||row.names.iter().any(|n|line.text[n.span.0..n.span.1].trim()==name_source));
+        // Only compare like with like. An address line is not a low
+        // similarity dealer name, and missing master fields are neutral.
+        let comparable=[
+            if name_record{name.map(|(_,_,s)|s)}else{None},
+            if address_record{addresses.iter().filter_map(|v|v["similarity"].as_i64()).max()}else{None},
+            if contact_only{contacts.iter().filter(|v|!v["digitEdits"].is_null())
+                .filter_map(|v|v["similarity"].as_i64()).max()}else{None}
+        ];
+        let contradiction=address_record&&addresses.iter().any(|v|v["parsed"]==true&&
+            (v["administrativeCompatible"]==false||v["buildingNumberExact"]==false||v["detail"]=="different"));
         let eligible=!selection.unresolved&&selection.zone==SourceZone::Unspecified&&
-            !row.ignored&&row.note.is_none()&&!row.dispatch&&
-            (name_exact||contact_exact&&contact_only||address_only||fallback_address_only);
-        let scores=[name.map_or(0,|(_,_,s)|s),
-            addresses.iter().filter_map(|v|v["similarity"].as_i64()).max().unwrap_or(0),
-            contacts.iter().filter_map(|v|v["similarity"].as_i64()).max().unwrap_or(0)];
+            !row.ignored&&row.note.is_none()&&!row.dispatch&&!contradiction&&
+            comparable.iter().any(Option::is_some);
+        let scores=comparable.map(|v|v.unwrap_or(0));
         if name_exact||!addresses.is_empty()||!contacts.is_empty()||name.is_some_and(|(_,d,_)|d<=1){
             evidence.push(json!({"record":i,"start":geometry.utf16(line.start),
                 "end":geometry.utf16(line.start+line.text.len()),
                 "zone":match selection.zone{SourceZone::Sender=>"sender",SourceZone::Recipient=>"recipient",
                     SourceZone::Common=>"common",SourceZone::Unspecified=>"unspecified"},
                 "nameExact":name_exact,"nameEdits":name.map(|(_,d,_)|d),
-                "similarityFeatures":scores,"weightedEvidence":profile.dealer_match_score(scores),
+                "similarityFeatures":scores,"comparableFeatures":comparable,
+                "addressContradiction":contradiction,"weightedEvidence":profile.dealer_match_score(scores),
                 "addresses":addresses,"contactMatches":contacts,"addressCore":addr,
                 "contactExact":contact_exact,"wholeRecordMatch":eligible,
                 "direction":if mode=="AGENCY"{"sender"}else{"recipient"}}));
@@ -184,35 +196,60 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         "hypothesisApplied":false,"isolatedSpans":[],
         "evidenceWeights":profile.dealer_match,"weightProfile":profile.id}))
 }
-pub(super) fn bounded_sender_hypothesis(context:&Value,rows:&[SelectedRecord<'_,'_>])->Option<Vec<usize>>{
+// The same profile coefficient set compares the two zone hypotheses.
+// Nonmatching text is opposition to dealer identity, not a calibrated
+// probability or an independent recipient label. Absence contributes zero.
+fn compare_block(records:&[&Value],profile:weights::Profile)->(i64,i64,usize){
+    let mut positive=[0;3];let mut negative=[0;3];let mut supported=[false;3];
+    for record in records{
+        for j in 0..3{
+            if let Some(s)=record["comparableFeatures"][j].as_i64(){
+                let s=s.clamp(0,weights::SCALE);
+                positive[j]=positive[j].max(s);
+                negative[j]=negative[j].max(weights::SCALE-s);
+                supported[j]|=s>weights::SCALE-s;
+            }
+        }
+    }
+    (profile.dealer_match_score(positive),profile.dealer_match_score(negative),
+        supported.into_iter().filter(|v|*v).count())
+}
+pub(super) fn bounded_sender_hypothesis(context:&Value,rows:&[SelectedRecord<'_,'_>],
+    profile:weights::Profile)->Option<(Vec<usize>,Value)>{
     if context["orderType"]!="AGENCY"{return None;}
-    // Preserve explicit recipient labels. Only a contiguous dealer block
-    // before a separately written recipient is eligible for this first
-    // automatic comparison. No inference is made for unlabelled layouts
-    // without independent destination evidence.
-    let boundary=rows.iter().position(|r|!r.unresolved&&r.zone==SourceZone::Recipient)?;
-    if boundary<2{return None;}
+    // Initial integration scope: a separately labelled recipient and
+    // contiguous comparable dealer records. Single-field corroboration
+    // cannot certify a delivery zone; leave it in the existing candidate
+    // pool. No required exact name/address/phone combination.
     let records=context["records"].as_array()?;
-    let mut selected=Vec::new();
-    let (mut name,mut address,mut contact)=(false,false,false);
-    let mut score_by_role=[0i64;3];
+    let boundary=rows.iter().position(|r|!r.unresolved&&r.zone==SourceZone::Recipient)?;
+    let mut block=Vec::new();let mut indices=Vec::new();
+    let mut best:Option<(Vec<usize>,i64,i64)>=None;
+    let mut tied=false;
     for i in (0..boundary).rev(){
         let Some(e)=records.iter().find(|e|e["record"].as_u64()==Some(i as u64))else{break;};
         if e["wholeRecordMatch"]!=true{break;}
-        name|=e["nameExact"]==true;address|=e["addressCore"]==true;
-        contact|=e["contactExact"]==true;
-        // Independent roles are counted once even if a dealer repeats a
-        // phone or address. Only the already corroborated roles vote here.
-        for (j,confirmed) in [e["nameExact"]==true,e["addressCore"]==true,e["contactExact"]==true].into_iter().enumerate(){
-            if confirmed{
-                let feature=e["similarityFeatures"][j].as_i64().unwrap_or(0);
-                let weight=context["evidenceWeights"][j].as_i64().unwrap_or(0);
-                score_by_role[j]=score_by_role[j].max(feature*weight);
+        // A record with only contradictory evidence is not a sender
+        // candidate for automatic exclusion. It remains in the base view.
+        if !e["comparableFeatures"].as_array().is_some_and(|a|
+            a.iter().any(|v|v.as_i64().is_some_and(|s|s>0))){break;}
+        block.push(e);indices.push(i);
+        let (sender,opposition,supported)=compare_block(&block,profile);
+        if supported<2||sender<=opposition{continue;}
+        let margin=sender-opposition;
+        match &best{
+            None=>{best=Some((indices.clone(),sender,opposition));tied=false;},
+            Some((_,s,o)) if margin>*s-*o=>{
+                best=Some((indices.clone(),sender,opposition));tied=false;
             }
+            Some((_,s,o)) if margin==*s-*o=>{tied=true;},
+            _=>{}
         }
-        selected.push(i);
     }
-    (selected.len()>=2&&name&&address&&contact&&score_by_role.iter().sum::<i64>()>0).then_some(selected)
+    let (indices,sender,opposition)=best?;
+    if tied{return None;}
+    Some((indices,json!({"senderEvidence":sender,"opposingEvidence":opposition,
+        "margin":sender-opposition,"probabilityCalibrated":false})))
 }
 pub(super) fn preserves_other_sources(base:&Value,next:&Value,spans:&[(u64,u64)])->bool{
     let inside=|a:u64,b:u64|spans.iter().any(|&(x,y)|x<=a&&b<=y);
@@ -241,6 +278,19 @@ mod tests{
         for raw in ["서울 중구 삼일대로 428","서울 종로구 삼일대로 426","서울 종로구 삼일대로 428 3층"]{
             assert_eq!(address_evidence(raw,master)["corroboratedCore"],false,"{raw}");
         }
+    }
+    #[test]
+    fn dealer_zone_competition_changes_with_relative_coefficients(){
+        let a=json!({"comparableFeatures":[1000,null,null]});
+        let b=json!({"comparableFeatures":[null,800,null]});
+        let c=json!({"comparableFeatures":[null,null,100]});
+        let records=[&a,&b,&c];
+        let (s,o,n)=compare_block(&records,weights::BASELINE);
+        assert_eq!(n,2);assert!(s>o);
+        let (s,o,_)=compare_block(&records,weights::Profile{dealer_match:[1,1,4],..weights::BASELINE});
+        assert!(s<o);
+        assert_eq!(compare_block(&[&a,&a,&b],weights::BASELINE),
+            compare_block(&[&a,&b],weights::BASELINE));
     }
     #[test]
     fn selected_dealer_and_mode_control_direction_without_address_rewrite(){

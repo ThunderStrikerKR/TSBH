@@ -4302,7 +4302,8 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         if !document.incomplete{
             // Explicit recipient boundary plus corroborated dealer block.
             // Never infer from an address typo, number or name alone.
-            if let Some(indices)=sender_context::bounded_sender_hypothesis(&result["senderContext"],&rows){
+            if let Some((indices,comparison))=sender_context::bounded_sender_hypothesis(
+                &result["senderContext"],&rows,profile){
                 let mut alternative=rows.clone();
                 let mut spans=Vec::new();
                 for i in indices{
@@ -4319,6 +4320,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
                 if sender_context::preserves_other_sources(&result,&next,&spans){
                     let mut context=result["senderContext"].clone();
                     context["hypothesisApplied"]=json!(true);
+                    context["competition"]=comparison;
                     context["isolatedSpans"]=json!(spans.iter().map(|&(a,b)|
                         json!({"start":a,"end":b})).collect::<Vec<_>>());
                     result=next;
@@ -6457,6 +6459,27 @@ mod tests {
             .any(|c|c["text"]=="2개"||c["text"]=="010-1111-2222"));
     }
     #[test]
+    fn inferred_dealer_sender_isolation_reaches_final_recipient_pattern(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사","address":"경기도 성남시 분당구 불정로 6",
+            "phone":"02-123-4567","active":true}]);
+        let recipient="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let raw=format!("가상악기사\n경기도 성남시 분당구 불정로 6\n02-123-4567\n{recipient}");
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let baseline=analyze(recipient,&state,Some(&client)).unwrap();
+        let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
+        assert_eq!(out["senderContext"]["hypothesisApplied"],true);
+        assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
+        assert_eq!(out["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
+        assert_eq!(out["documentStructure"]["order"],baseline["documentStructure"]["order"]);
+        assert_eq!(out["recipients"].as_array().unwrap().len(),1);
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
+        assert_eq!(out["recipients"][0]["items"][0]["quantity"],1);
+        let direct=analyze(&raw,&state,Some(&json!({"id":"c","orderType":"DEALER"}))).unwrap();
+        assert_eq!(direct["senderContext"]["hypothesisApplied"],false);
+    }
+    #[test]
     fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){
         let state=state();
         let recipient="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
@@ -7081,7 +7104,7 @@ mod tests {
         assert_eq!(shared.local.len(),2);
         assert!(shared.structural_order().count()>0);
         assert!(!shared.pattern.roles.is_empty());
-        assert_eq!(shared.pattern.version,2);
+        assert_eq!(shared.pattern.version,3);
         assert_eq!(shared.next_same_role.len(),shared.slots.len());
         assert!(shared.next_same_role.iter().enumerate().all(|(i,edges)|edges.iter().all(|&j|j>i)));
         assert!(shared.repeats.iter().all(|r|r.span.end<=raw.len()));

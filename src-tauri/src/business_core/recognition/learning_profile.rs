@@ -81,7 +81,7 @@ fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Resu
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
     let pattern=&payload["pattern"];
-    if !matches!(pattern["version"].as_u64(),Some(1|2))||
+    if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
             a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=31).contains(&x)))){
         return Err("단일 학습 패턴 필요".into());
