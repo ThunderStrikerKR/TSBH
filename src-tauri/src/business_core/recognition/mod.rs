@@ -1962,10 +1962,16 @@ fn best_representative_relation<T>(representatives:&[usize],anchor:usize,source:
     }
     best.unwrap_or_else(||relation(anchor,source))
 }
+// A blank physical line is already counted once in line_delta.
+// Give it two additional distance units (three in total). This is a
+// provisional branch evaluation coefficient, not an exclusion rule.
+fn effective_line_distance(r:&features::Relation)->usize{
+    (r.line_delta.unsigned_abs() as usize).saturating_add(r.gap.blank_lines.saturating_mul(2))
+}
 fn delivery_relation_evidence(profile:weights::Profile,r:&features::Relation,
     cycle:Option<(usize,usize)>)->DeliveryRelationEvidence{
     DeliveryRelationEvidence{distance:profile.distance*weights::proximity(profile.decay,
-        r.line_delta.unsigned_abs() as usize,r.scalar_delta.unsigned_abs() as usize),
+        effective_line_distance(r),r.scalar_delta.unsigned_abs() as usize),
         paragraph:r.same_paragraph,cycle}
 }
 #[derive(Clone,Copy)]
@@ -3735,7 +3741,7 @@ fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<
     let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
         |f|f.between(product.start,quantity.start));
     let repeat=features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start));
-    let score=profile.quantity_link(relation.line_delta.unsigned_abs() as usize,
+    let score=profile.quantity_link(effective_line_distance(&relation),
         relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,repeat);
     (score,repeat)
 }
@@ -6641,6 +6647,21 @@ mod tests {
         let out=analyze(raw,&state,None).unwrap();
         assert_eq!(out["recipients"][0]["name"],"김가상");
         assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn blank_lines_increase_effective_relation_distance(){
+        let relation=|blank_lines|features::Relation{line_delta:3,scalar_delta:10,
+            utf16_delta:10,same_paragraph:false,
+            gap:InterveningLines{content_lines:2-blank_lines,blank_lines,
+                max_consecutive_blank_lines:blank_lines}};
+        let a=relation(0);let b=relation(1);let c=relation(2);
+        assert_eq!([effective_line_distance(&a),effective_line_distance(&b),
+            effective_line_distance(&c)],[3,5,7]);
+        let p=weights::BASELINE;
+        assert!(delivery_relation_evidence(p,&a,None).score(p)>
+            delivery_relation_evidence(p,&b,None).score(p));
+        assert!(p.quantity_link(effective_line_distance(&b),10,false,None)>
+            p.quantity_link(effective_line_distance(&c),10,false,None));
     }
     #[test]
     fn source_geometry_preserves_mixed_newlines_blank_lines_and_utf16(){

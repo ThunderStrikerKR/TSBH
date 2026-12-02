@@ -834,7 +834,8 @@ impl PreviewStore {
 
     // Reuse the isolated audit DB and the old transactional delta ledger.
     // A confirmed order never depends on derived learning storage success.
-    // Mark/revoke before computing; failure leaves a pending, non-voting order.
+    // Mark pending before computing; preserve the prior sealed contribution.
+    // Its replacement is one delta transaction; pending facts are not eligible.
     pub(crate) fn synchronize_learning(state:&Value,ids:&[String],
         summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
         if ids.is_empty(){return Ok(());}
@@ -844,9 +845,6 @@ impl PreviewStore {
         recognition_learning_store::prepare(&conn)?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
-        tx.commit().map_err(|e|e.to_string())?;
-        let tx=conn.transaction().map_err(|e|e.to_string())?;
-        for id in ids{recognition_learning_store::revoke_pending(&tx,&scope,id)?;}
         tx.commit().map_err(|e|e.to_string())?;
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
@@ -880,12 +878,11 @@ impl PreviewStore {
         for item in &prepared{recognition_learning_store::apply(&tx,&scope,item)?;}
         tx.commit().map_err(|e|e.to_string())?;
         // Another process may have committed between the revision read and
-        // the separate derived DB commit. Revoke this stale contribution.
+        // the separate derived DB commit. Quarantine this stale contribution.
         if current_revision()?!=revision{
             let tx=conn.transaction().map_err(|e|e.to_string())?;
             for id in ids{
                 recognition_learning_store::mark_pending(&tx,&scope,id)?;
-                recognition_learning_store::revoke_pending(&tx,&scope,id)?;
             }
             tx.commit().map_err(|e|e.to_string())?;
             return Err("학습 원본 변경: 갱신 보류".into());
@@ -997,7 +994,6 @@ mod pattern_learning_lifecycle_tests{
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
             let tx=conn.transaction().unwrap();
             recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
-            recognition_learning_store::revoke_pending(&tx,"test","a").unwrap();
             recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
             tx.commit().unwrap();
             recognition_learning_store::pattern_totals(conn,"test",&pattern).unwrap()

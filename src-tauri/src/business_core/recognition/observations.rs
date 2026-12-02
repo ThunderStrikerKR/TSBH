@@ -780,15 +780,11 @@ fn observation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<
     let product=||json!([target["productId"],target["name"]]);
     let quantity=||json!([target["quantity"],target["quantityConfirmed"]]);
     match task{
-        "type"=>{
-            let role=field_state(units,rs,s,task)?;
-            let value=match field{
-                "product"=>product(),
-                "quantity"=>quantity(),
-                _=>target[field].clone()
-            };
-            Some(json!([role,value]))
-        },
+        // This function revalidates an already eligible frozen observation,
+        // not an initial source-to-value assertion. An exact unique source
+        // may retain its role when its value is edited. Lost/reassigned
+        // source links still invalidate the observation.
+        "type"=>Some(json!(field)),
         "product"=>Some(json!([field_state(units,rs,s,task)?,product()])),
         "variant"=>Some(json!([field_state(units,rs,s,task)?,product(),target["color"]])),
         "quantity"=>Some(json!([field_state(units,rs,s,task)?,quantity()])),
@@ -1040,8 +1036,29 @@ mod tests{
                 "currentRecipients":[live],"postConfirmationEdits":[{"before":[row],"after":[changed]}]});
             revalidate_later_edits(&payload,&raw.encode_utf16().collect::<Vec<_>>(),&mut observations).unwrap();
             assert!(observations[..3].iter().all(|o|o["eligibleForCandidateLearning"]==true));
-            assert!(observations[3..].iter().all(|o|o["eligibleForCandidateLearning"]==false
+            assert!(observations[3..5].iter().all(|o|o["eligibleForCandidateLearning"]==false
                 &&o["outcome"]=="changed_requires_review"));
+            assert_eq!(observations[5]["eligibleForCandidateLearning"],true);
+        }
+    }
+    #[test]
+    fn later_value_edit_retains_type_only_with_unique_original_link(){
+        let raw="김가상";
+        let source=json!({"start":0,"end":3,"text":raw,"field":"name"});
+        let row=json!({"name":raw,"sources":[source]});
+        let mut changed=row.clone();
+        changed["name"]=json!("박가상");
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let obs=json!({"source":source,"task":"type","outcome":"unchanged_observed",
+            "eligibleForCandidateLearning":true});
+        for (after,expected) in [(changed.clone(),true),
+            (json!({"name":"박가상","sources":[]}),false),
+            (json!({"note":raw,"sources":[{"start":0,"end":3,"text":raw,"field":"note"}]}),false)]{
+            let payload=json!({"confirmationSnapshot":{"recipients":[row]},
+                "currentRecipients":[after],"postConfirmationEdits":[{"before":[row],"after":[after]}]});
+            let mut observations=vec![obs.clone()];
+            revalidate_later_edits(&payload,&units,&mut observations).unwrap();
+            assert_eq!(observations[0]["eligibleForCandidateLearning"],json!(expected));
         }
     }
     fn field_audit_fixture(raw:&str,token:&str,old_field:&str,new_field:&str,

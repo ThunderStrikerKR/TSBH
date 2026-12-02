@@ -10,7 +10,7 @@ use std::collections::{BTreeMap,BTreeSet};
 const FEATURE_VERSION:i64=2;
 // Bump whenever the meaning of a contribution or its input changes,
 // even if the public context feature keys stay the same.
-const CONTRIBUTION_VERSION:i64=5;
+const CONTRIBUTION_VERSION:i64=6;
 const SCALARS:[&str;7]=["observationCount","independentOrders","weakIndependentOrders",
     "weakUnchangedCount","explicitCorrectionCount","explicitCorrectionOrders","pendingCorrectionCount"];
 const MAPS:[&str;6]=["weakCandidates","explicitPositiveCandidates","explicitNegativeCandidates",
@@ -209,7 +209,9 @@ pub(super) fn cached_count(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->
 }
 pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->Result<Option<VerifiedFacts>,String>{
     let count:Option<i64>=tx.query_row("SELECT fact_count FROM recognition_learning_fingerprints
-        WHERE scope=?1 AND feature_version=?2 AND order_id=?3 AND contribution_version=?4 AND fingerprint=?5",
+        WHERE scope=?1 AND feature_version=?2 AND order_id=?3 AND contribution_version=?4 AND fingerprint=?5
+        AND NOT EXISTS(SELECT 1 FROM recognition_learning_pending
+            WHERE scope=?1 AND feature_version=?2 AND order_id=?3)",
         params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest],|r|r.get(0))
         .optional().map_err(|e|e.to_string())?;
     let Some(expected)=count else{return Ok(None);};
@@ -301,6 +303,14 @@ pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(
     clear_pending(tx,scope,&prepared.id)
 }
 pub(super) fn pattern_totals(conn:&Connection,scope:&str,pattern:&Value)->Result<Vec<Value>,String>{
+    // Keep physical prior facts for atomic delta replacement, but do not
+    // expose a pattern total while one of its contributors is pending.
+    let pending:i64=conn.query_row("SELECT EXISTS(SELECT 1 FROM recognition_learning_pending p
+        JOIN recognition_learning_facts f USING(scope,feature_version,order_id)
+        WHERE p.scope=?1 AND p.feature_version=?2
+        AND json_extract(f.context_key,'$.pattern')=json(?3))",
+        params![scope,FEATURE_VERSION,pattern.to_string()],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if pending!=0{return Err("학습 기여량 갱신 대기: 해당 패턴 통계 사용 보류".into());}
     let mut stmt=conn.prepare("SELECT context_key,metric,candidate,amount
         FROM recognition_learning_totals WHERE scope=?1 AND feature_version=?2
         AND json_extract(context_key,'$.pattern')=json(?3)
@@ -318,6 +328,36 @@ mod pattern_learning_ledger_tests{
         let key=json!({"pattern":{"version":1,"roles":[role]},"task":"type","feature":null,"client":null}).to_string();
         let facts=if amount>0{vec![("fieldContextStatistics".into(),key,"weakCandidates".into(),"name".into(),amount)]}else{vec![]};
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
+    }
+    #[test]
+    fn pending_delta_preserves_sealed_facts_and_rolls_back(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        prepare(&conn).unwrap();
+        let original=prepared("a",1,2);
+        let mut new=prepared("a",1,3);
+        let unchanged=prepared("a",2,1).facts.pop().unwrap();
+        new.facts.push(unchanged.clone());
+        let mut original=original;
+        original.facts.push(unchanged.clone());
+        original.facts.sort();new.facts.sort();
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&original).unwrap();tx.commit().unwrap();
+        let tx=conn.transaction().unwrap();mark_pending(&tx,"db","a").unwrap();tx.commit().unwrap();
+        let p=json!({"version":1,"roles":[1]});
+        assert!(pattern_totals(&conn,"db",&p).is_err());
+        let tx=conn.transaction().unwrap();
+        assert_eq!(existing(&tx,"db","a").unwrap(),original.facts);
+        assert!(verified_facts(&tx,"db","a",&original.digest).unwrap().is_none());
+        apply(&tx,"db",&new).unwrap();tx.rollback().unwrap();
+        let tx=conn.transaction().unwrap();
+        assert_eq!(existing(&tx,"db","a").unwrap(),original.facts);
+        // If an unchanged fact were deleted by replacement this trigger fails.
+        tx.execute_batch("CREATE TRIGGER protect_unchanged BEFORE DELETE ON recognition_learning_facts
+            WHEN OLD.context_key LIKE '%[2]%' BEGIN SELECT RAISE(ABORT,'unchanged fact deleted'); END;").unwrap();
+        apply(&tx,"db",&new).unwrap();tx.commit().unwrap();
+        assert_eq!(pattern_totals(&conn,"db",&p).unwrap()[0]["amount"],3);
+        assert_eq!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[2]})).unwrap()[0]["amount"],1);
     }
     #[test]
     fn pattern_ledger_replaces_and_retracts_only_the_affected_order(){
