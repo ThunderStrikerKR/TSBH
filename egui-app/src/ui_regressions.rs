@@ -2292,6 +2292,34 @@ pub(crate) mod general_screen_geometry_tests {
     }
 
     #[test]
+    fn docked_goods_table_uses_full_inner_width_without_scrollbar(){
+        let ctx=test_context();
+        let screen=Vec2::new(900.0,700.0);
+        let work=Rect::from_min_max(egui::pos2(24.0,24.0),egui::pos2(876.0,676.0));
+        for overflow in [false,true,false]{
+            let mut measured=None;
+            for _ in 0..12{
+                let _=render(&ctx,screen,work,|ui|{
+                    reception_section_with_header(ui,"품목 및 운임",320.0,|_|{},|body|{
+                        let body_rect=body.available_rect_before_wrap();
+                        let rail=crate::scrollbar::management_table_scroll_style().allocated_width();
+                        reception_docked_goods_scroll(body,320.0,"goods-width-regression",true,|items|{
+                            let header=reception_items_header(items,true);
+                            items.allocate_exact_size(Vec2::new(200.0,if overflow{900.0}else{20.0}),Sense::hover());
+                            measured=Some((body_rect,header,rail));
+                        });
+                    });
+                });
+            }
+            let (body,header,rail)=measured.expect("goods header not rendered");
+            assert!((header.left()-body.left()).abs()<=0.5);
+            let expected=body.right()-if overflow{rail}else{0.0};
+            assert!((header.right()-expected).abs()<=1.0,
+                "unexpected right gutter: overflow={overflow}, body={body:?}, header={header:?}, rail={rail}");
+        }
+    }
+
+    #[test]
     fn goods_viewport_reserves_fixed_parent_height_even_with_oversized_content(){
         let ctx=test_context();
         let screen=Vec2::new(900.0,700.0);
