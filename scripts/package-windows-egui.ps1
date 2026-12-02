@@ -1,6 +1,7 @@
 param([switch]$Full, [switch]$ImportProductImages, [switch]$Update,
     [string]$BaselineZip, [string]$ApprovalManifest, [string]$ApprovalSha256,
-    [string]$PreparedOcrRoot)
+    [string]$PreparedOcrRoot, [switch]$PrepareOcrInputs, [switch]$PrepareOcrRuntime,
+    [string]$InputApprovalSha256)
 # Explicit native Windows x64 release packaging. Never launches the application or opens a business DB.
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -33,6 +34,25 @@ try {
     if (!$match.Success) { throw "Cannot determine the egui package version." }
     $version = $match.Groups[1].Value
     New-Item -ItemType Directory -Path $release -Force | Out-Null
+    $inputCandidate = Join-Path $release "ocr-inputs-$version"
+    $inputInventory = $inputCandidate + ".candidate.json"
+    $runtimeInventory = (Join-Path $release "ocr-baseline-$version") + ".candidate.json"
+    $candidateTool = Join-Path $PSScriptRoot "prepare-ocr-inputs.py"
+    if ($PrepareOcrInputs) {
+        if ($PrepareOcrRuntime -or $Update -or $BaselineZip -or $PreparedOcrRoot -or $InputApprovalSha256 -or $ApprovalManifest -or $ApprovalSha256 -or $ImportProductImages) { throw "PrepareOcrInputs is an isolated candidate collection step." }
+        & py.exe -3.11 -I $candidateTool prepare $inputCandidate
+        if ($LASTEXITCODE -ne 0) { throw "OCR input candidate collection failed." }
+        exit 0
+    }
+    if ($PrepareOcrRuntime -and ($Update -or $BaselineZip -or $PreparedOcrRoot -or $ImportProductImages -or $ApprovalManifest -or $ApprovalSha256)) { throw "PrepareOcrRuntime only builds a new candidate." }
+    if ($PrepareOcrRuntime -and $version -ne '0.8.1') { throw "This candidate preparation entrypoint is for v0.8.1." }
+    if ($InputApprovalSha256) {
+        if ($version -ne '0.8.1' -or $Update -or $PreparedOcrRoot) { throw "InputApprovalSha256 applies only to the new v0.8.1 candidate." }
+        Assert-Sha256 $inputInventory $InputApprovalSha256
+        $env:BANDO_OCR_INPUT_DIR = $inputCandidate
+        $env:BANDO_OCR_INPUT_MANIFEST = $inputInventory
+        $env:BANDO_OCR_INPUT_SHA256 = $InputApprovalSha256
+    }
     $ocrFingerprint = Get-BandoOcrFingerprint $repo
     $newBaseline = Test-BandoNewOcrBaselineVersion $version ([bool]$Update)
     if ($newBaseline -and $BaselineZip) { throw "v0.8.1 establishes a new OCR baseline. Do not supply a previous ZIP." }
@@ -93,6 +113,17 @@ try {
         if (!(Test-OcrBundle $ocrSource) -or !(Test-BandoOcrIdentity $ocrSource $ocrFingerprint)) {
             throw "New OCR candidate is incomplete or belongs to different source inputs. Preserve it and prepare a new approved candidate."
         }
+    }
+    if ($newBaseline -and !$PreparedOcrRoot -and ($PrepareOcrRuntime -or (!$ApprovalManifest -and !$env:BANDO_OCR_APPROVAL_MANIFEST))) {
+        & py.exe -3.11 -I $candidateTool inventory $ocrSource $runtimeInventory
+        if ($LASTEXITCODE -ne 0) { throw "OCR candidate inventory generation failed." }
+    }
+    if ($PrepareOcrRuntime) {
+        Write-Host "[OCR] Candidate prepared; no release ZIP created. Independently review the candidate inventory before packaging."
+        exit 0
+    }
+    if ($newBaseline -and !$PreparedOcrRoot -and $ApprovalSha256 -and !$ApprovalManifest) {
+        $ApprovalManifest = $runtimeInventory
     }
     # Approve the newly prepared candidate independently before execution or
     # publication. Retain it on failure so a second run does not rebuild it.

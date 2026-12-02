@@ -23,6 +23,16 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 
 ## v0.8.1 신규 OCR 기준 패키지
 
+신규 후보 준비 전용 명령을 추가했다. 다운로드·후보 목록 작성은 승인과 분리한다. 기존 OCR 폴더는 참조하지 않는다.
+
+1. `PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs` — Python 공식 배포처, PyPA pip 배포처, 고정 PyPI wheel 목록, PaddleOCR 공식 모델 배포처에서 후보 자료만 수집한다. 다운로드된 Python/pip/모델을 실행하지 않는다. `release/ocr-inputs-0.8.1`, `.candidate.json`, `.sources.json`을 생성한다. PyPI wheel은 기존 고정 SHA256 목록으로 검사한다. 다른 다운로드의 해시는 후보 검토 자료일 뿐이며 출처·서명·해시를 독립 검토해야 한다.
+2. 검토한 입력 목록의 SHA256을 확보한 뒤 `PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrRuntime -InputApprovalSha256 "<독립 확인한 입력 목록 SHA256>"` — 승인 입력을 사용해 신규 런타임을 준비하고 `release/ocr-baseline-0.8.1.candidate.json`을 생성한다. ZIP은 생성하지 않는다.
+3. 신규 런타임의 독립 검토를 마친 뒤 `PACKAGE_WINDOWS_EGUI.cmd -ApprovalSha256 "<독립 확인한 런타임 목록 SHA256>"` — 기존 보안 검사, Release 빌드, 압축 해제 후 OCR 인식 검사 및 ZIP 생성. 기존 환경변수에 승인 자료를 저장해 두었으면 기존 명령도 사용할 수 있다.
+
+후보 목록의 출력 해시를 그대로 승인값으로 간주하지 않는다. 다운로드와 승인 자료는 저장소 밖 또는 Git 제외 `release/`에 보존한다. 후보 수집은 기존 후보를 덮어쓰지 않는다. 검토가 완료되지 않았으면 배포하지 않는다.
+
+
+
 이번 버전의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택한다. 이전 ZIP과 `release/ocr`, 개발 폴더 및 환경변수의 기존 런타임은 조회하지 않는다. 승인된 오프라인 입력(별도 입력 디렉터리, 독립 승인 목록, SHA256)에서 `release/ocr-baseline-0.8.1`을 새로 구성한다. 입력 환경변수는 `BANDO_OCR_INPUT_DIR`, `BANDO_OCR_INPUT_MANIFEST`, `BANDO_OCR_INPUT_SHA256`이다. 후보가 이미 준비되었으면 해당 신규 후보에서 재개한다. 신규 후보의 독립 출력 승인 목록과 SHA256을 등록한 뒤 같은 명령을 실행한다. 후보 준비나 승인 실패 시 이전 OCR 및 ZIP은 보존된다. 자동 승인이나 미검증 런타임 실행은 금지한다.
 
 전체 ZIP은 신규 OCR의 무결성, 의존성 및 압축 해제 후 인식 검사를 통과한 경우에만 생성한다. 이후 v0.8.2부터 이 전체 ZIP을 호환성 기준으로 사용한다. 별도 승인 자료로 준비된 신규 후보를 검증하는 CI에서는 `-Full -PreparedOcrRoot <경로>`를 사용한다. 명시적 `-Update`는 새 전체 ZIP을 확보한 후 업데이트 검증에만 사용한다.

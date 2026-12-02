@@ -143,6 +143,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test-ocr-release-trust.ps1
 
+      - name: Verify OCR candidate preparation without network or execution
+        shell: pwsh
+        run: python -I scripts/prepare-ocr-inputs.py self-test
+
       - name: Verify normal 5000-row aggregate with existing XLSX guard
         shell: pwsh
         run: |
