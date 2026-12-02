@@ -329,6 +329,20 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         }
         let rid=str_field(&row,"id").to_string();
         retarget_sources(&mut row,&rid)?;
+        if evidence.is_some(){
+            // The legacy reducer retargets only targetId; the new source
+            // contract also carries the exact recipientId on every source.
+            if let Some(sources)=row.get_mut("sources").and_then(Value::as_array_mut){
+                for source in sources{set(source,"recipientId",json!(rid))?;}
+            }
+            if let Some(items)=row.get_mut("items").and_then(Value::as_array_mut){
+                for item in items{
+                    if let Some(sources)=item.get_mut("sources").and_then(Value::as_array_mut){
+                        for source in sources{set(source,"recipientId",json!(rid))?;}
+                    }
+                }
+            }
+        }
         selected.push(row);
     }
     if evidence.is_some(){
@@ -394,4 +408,32 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         "state":state,"now":now,"eventIds":leftovers
     }))?;
     Ok(json!({"state":field(&reconciled,"state")}))
+}
+
+#[cfg(test)]
+mod document_raw_edit_tests{
+    use super::*;
+    #[test]
+    fn document_raw_edit_rebuilds_review_and_keeps_initial_evidence(){
+        let initial=json!({"recipients":[],"candidates":[]});
+        let old=json!({"id":"o","orderType":"AGENCY","clientId":"",
+            "raw":"이전 발주","analysisRaw":"이전 발주","recipients":[],
+            "documentReview":{"schemaVersion":1,"complete":true,"materials":[]},
+            "documentReviewApprovals":{"old":{"approvedAt":"2026-12-01"}},
+            "manualClassification":{"blocks":[],"assignments":{}},
+            "recognitionBaseline":{"initialAnalysis":initial}});
+        let state=json!({"orders":[old],"clients":[],"products":[],"aliases":[]});
+        let raw="김가상\n서울특별시 마포구 월드컵로 20 한개";
+        let result=apply_raw_edit(&json!({"state":state,"orderId":"o","raw":raw,
+            "parsedRecipients":[],"now":"2026-12-02T00:00:00Z","eventIds":["edit-1"]})).unwrap();
+        let order=&result["state"]["orders"][0];
+        assert_eq!(order["analysisRaw"],raw);
+        assert_eq!(order["recognitionBaseline"]["initialAnalysis"],initial);
+        assert_eq!(order["rawHistory"][0]["raw"],"이전 발주");
+        assert!(order.get("documentReviewApprovals").is_none());
+        assert!(order.get("manualClassification").is_none());
+        assert!(order["analysisEvidence"].as_array().unwrap().iter().any(|c|
+            c["kind"]=="quantity"&&c["text"]=="한개"&&c["recipientId"].is_null()));
+        assert!(order["documentReview"]["materials"].as_array().unwrap().iter().any(|m|m["text"]=="한개"));
+    }
 }

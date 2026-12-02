@@ -4322,6 +4322,20 @@ mod inline_recognition_identity_tests{
             working_version:None,working_synced:false,manual_model:None,
             edit_history:Vec::new(),
         };
+        // Current dealer recognition must be used for the editor and
+        // document review without rewriting the immutable first evidence.
+        let mut current=source.clone();
+        let first=current.analysis_evidence.clone();
+        let mut latest=first.clone().unwrap();
+        latest["recipients"][0]["name"]=json!("현재 분석");
+        latest["materialStates"]=json!({"complete":true});
+        latest["documentReview"]=json!({"schemaVersion":1,"complete":false,"materials":[]});
+        current.analysis_view=Some(json!({"recognition":latest}));
+        let evidence=current_recognition(&current).unwrap();
+        let native=native_order(&gateway,&current,evidence).unwrap();
+        assert_eq!(native["recipients"][0]["name"],"현재 분석");
+        assert_eq!(native["documentReview"]["complete"],false);
+        assert_eq!(current.analysis_evidence,first);
         // Initial recognition and old persisted display snapshots use the
         // provisional ID. Exercise both forms, not only the normalized one.
         for recipient_id in ["recognition:recipient:0","draft-identity:recognition:recipient:0"] {

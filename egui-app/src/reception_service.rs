@@ -89,6 +89,7 @@ impl ReceptionAnalysis {
         let mut recognition=view.get("recognition").filter(|value|
             value.get("recipients").is_some_and(Value::is_array)).cloned()
             .unwrap_or_else(||evidence.clone());
+        scope_display_recognition(&source.id,&mut recognition).ok()?;
         if let Some(rows)=source.manual_model.as_ref().and_then(|model|
             model.pointer("/model/rows")).filter(|rows|rows.is_array()){
             recognition["recipients"]=rows.clone();

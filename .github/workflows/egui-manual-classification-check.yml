@@ -244,6 +244,8 @@ jobs:
         run: |
           cargo test --manifest-path egui-app/Cargo.toml document_review::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path egui-app/Cargo.toml document_raw_edit_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path egui-app/Cargo.toml initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
         run: cargo test --manifest-path egui-app/Cargo.toml date_navigation_segmented_control_tests -- --nocapture
