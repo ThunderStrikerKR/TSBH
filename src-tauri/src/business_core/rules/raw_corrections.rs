@@ -104,9 +104,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             let target=&mut state["orders"][oi];
             set(target,"raw",field(order,"raw").clone())?;
             set(target,"analysisRaw",json!(text))?;
-            for key in ["analysisEvidence","manualClassification"]{
-                target.as_object_mut().ok_or("주문 데이터 형식 오류")?.remove(key);
+            // New native review orders already hold the refreshed analysis
+            // evidence; only the legacy correction contract discards it.
+            if !super::document_review::active(target){
+                target.as_object_mut().ok_or("주문 데이터 형식 오류")?.remove("analysisEvidence");
             }
+            target.as_object_mut().ok_or("주문 데이터 형식 오류")?.remove("manualClassification");
             for key in ["receipt","confirmationSnapshot","confirmedAt"]{
                 restore_field(target,order,key)?;
             }

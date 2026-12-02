@@ -237,8 +237,22 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
     if shipped||delivered{
         return Err("이미 전달 / 배송한 발주는 원문을 다시 분석할 수 없습니다. 변경 요청으로 처리하세요.".into());
     }
-    let parsed=req(payload,"parsedRecipients")?.as_array()
+    // A document-review order needs the complete current native analysis,
+    // not only the legacy recipient projection supplied by raw correction.
+    // Legacy orders retain their existing parsed-recipient contract.
+    let evidence=if super::document_review::active(&order){
+        let client=rows(field(&state,"clients")).iter().find(|c|
+            str_field(c,"id")==str_field(&order,"clientId"))
+            .or_else(||order.get("clientSnapshot").filter(|v|v.is_object()));
+        Some(super::super::recognition::execute("analyze_order",
+            json!({"raw":raw,"state":&state,"client":client}))?)
+    }else{None};
+    let parsed=if let Some(evidence)=evidence.as_ref(){
+        field(evidence,"recipients")
+    }else{req(payload,"parsedRecipients")?}.as_array()
         .ok_or("분석된 수취인 목록을 입력하세요.")?.clone();
+    let mut candidates=evidence.as_ref().map(|v|v["candidates"].clone())
+        .unwrap_or_else(||json!([]));
     let old=rows(field(&order,"recipients")).to_vec();
     let strict=flag(payload,"strictIdentity");
     let mut used=HashSet::<String>::new();
@@ -270,6 +284,8 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
                 return Err("입금이 연결된 수취인을 다른 사람으로 바꿀 수 없습니다. 입금 배분을 먼저 확인하세요.".into());
             }
             used.insert(previous_id.clone());
+            super::reception_merge::rebind(&mut candidates,"recipientId",
+                str_field(incoming,"id"),&previous_id);
             set(&mut row,"id",json!(previous_id))?;
             set_if_present(&mut row,"vatDefault",previous)?;
             set_if_present(&mut row,"vatOverride",previous)?;
@@ -294,6 +310,8 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
                         field(old_item,"variantId")==field(incoming_item,"variantId")));
                 if let Some(prev_item)=previous_item{
                     let merged_item=merge_parsed_item(incoming_item,prev_item)?;
+                    super::reception_merge::rebind(&mut candidates,"itemId",
+                        str_field(incoming_item,"id"),str_field(&merged_item,"id"));
                     // Mirrors source's Set.add(item.id) after object merge.
                     used_items.insert(str_field(&merged_item,"id").to_string());
                     merged.push(merged_item);
@@ -312,6 +330,9 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         let rid=str_field(&row,"id").to_string();
         retarget_sources(&mut row,&rid)?;
         selected.push(row);
+    }
+    if evidence.is_some(){
+        super::reception_merge::scope_recognition_ids(id,&mut selected,&mut candidates)?;
     }
     set(&mut order,"recipients",json!(selected))?;
     let mut cursor=0;
@@ -343,6 +364,15 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         ("paid",json!(false)),("postpaidApproved",json!(false)),
         ("status",json!("REVIEW")),("shippingMode",json!("AUTO"))
     ]{set(&mut order,key,value)?;}
+    if let Some(evidence)=evidence.as_ref(){
+        // A new analysis source invalidates prior explicit review and manual
+        // source coordinates. Keep original recognitionBaseline/rawHistory.
+        for key in ["documentReview","documentReviewApprovals","manualClassification"]{
+            order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);
+        }
+        set(&mut order,"analysisEvidence",candidates)?;
+        super::document_review::install(&mut order,evidence);
+    }
     for key in ["messageEdits","groupMessageEdits"] {
         order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);
     }

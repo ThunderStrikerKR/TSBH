@@ -60,7 +60,7 @@ fn match_recipient<'a>(incoming:&Value, previous:&'a [Value],
     }
     None
 }
-fn rebind(candidates:&mut Value,key:&str,from:&str,to:&str){
+pub(super) fn rebind(candidates:&mut Value,key:&str,from:&str,to:&str){
     if let Some(items)=candidates.as_array_mut(){
         for item in items {
             if str_field(item,key)==from {

@@ -128,7 +128,7 @@ fn full_review_basis(order:&Value)->Value{
         map.iter().map(|(id,cell)|(id.clone(),json!([
             field(cell,"recipientId"),field(cell,"itemId"),field(cell,"field")
         ]))).collect::<serde_json::Map<String,Value>>());
-    json!({"kind":INCOMPLETE,"orderId":field(order,"id"),"raw":field(order,"raw"),
+    json!({"kind":INCOMPLETE,"orderId":field(order,"id"),"raw":order.get("analysisRaw").filter(|v|v.is_string()).unwrap_or(field(order,"raw")),
         "materials":field(field(order,"documentReview"),"materials"),
         "recipients":recipients,"classification":{"blocks":blocks,"assignments":assignments}})
 }
