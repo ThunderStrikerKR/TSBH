@@ -1283,7 +1283,9 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
     assert!(group.contains("crate::popup::modal_body_pair("));
     assert!(group.contains("crate::table::registry_table_min_rows("));
     assert!(group.contains("10,names.len()"));
-    assert!(group.contains("Self::rate_dialog(right,editor,enabled)"));
+    assert!(group.contains("Self::rate_worksheet(table,editor,enabled)"));
+    assert!(group.contains("Self::max_bundle_field(line,editor,enabled)"));
+    assert!(group.contains("modal_master_body_section(right,\"수량별 운임\""));
     assert!(source.contains("crate::popup::modal_wide_content_width(area.width())"));
     assert!(!rate.contains("count.min(10)"));
     assert!(!rate.contains("ui.add_space("));

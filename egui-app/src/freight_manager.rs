@@ -2362,7 +2362,19 @@ impl FreightManager {
     }
 
     fn group_rate_dialog(ui:&mut Ui,editor:&mut RateEditor,names:&[String],enabled:bool,allow_rename:bool){
-        crate::popup::modal_named_text_field(ui,"배송 그룹명",&mut editor.name,"그룹 이름 입력",enabled&&allow_rename);
+        // Both top controls occupy a shared row before either table starts.
+        crate::popup::modal_body_pair(ui,editor,380.0,
+            |left,editor|{
+                crate::popup::modal_named_text_field(left,"배송 그룹명",&mut editor.name,"그룹 이름 입력",enabled&&allow_rename);
+            },
+            |right,editor|{
+                crate::popup::modal_labeled_row_with_width(right,"최대 묶음포장 수량",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                    Self::max_bundle_field(line,editor,enabled);
+                    settings_help::icon(line,"배송 그룹 운임 수정");
+                });
+            }
+        );
+        // Same section renderer, row count and top origin on both sides.
         crate::popup::modal_body_pair(ui,editor,380.0,
             |left,editor|{
                 crate::popup::modal_master_body_section(left,"소속 상품",|list|{
@@ -2373,7 +2385,14 @@ impl FreightManager {
                         });
                 });
             },
-            |right,editor|Self::rate_dialog(right,editor,enabled)
+            |right,editor|{
+                crate::popup::modal_master_body_section(right,"수량별 운임",|table|{
+                    Self::rate_worksheet(table,editor,enabled);
+                });
+            }
+        );
+        crate::popup::modal_named_text_field(ui,
+            "사용자 참고 메모",&mut editor.notes,"포장할 때 참고할 사항 (선택)",enabled
         );
     }
 
@@ -2393,15 +2412,28 @@ impl FreightManager {
         });
         ui.horizontal(|line|{
             crate::ui_primitives::form_field_label(line,"최대 묶음포장 수량");
-            let before=editor.max_bundle_text.clone();
-            crate::input::bounded_quantity_field(
-                line,&mut editor.max_bundle_text,enabled,
-                bando_data_access::shipping_action::MAX_BUNDLE_QUANTITY
-            );
-            if editor.max_bundle_text!=before{editor.sync_max_bundle();}
+            Self::max_bundle_field(line,editor,enabled);
         });
         });
         form.section("수량별 운임",|ui|{
+            Self::rate_worksheet(ui,editor,enabled);
+        });
+        form.named_text_field(
+            "사용자 참고 메모",&mut editor.notes,"포장할 때 참고할 사항 (선택)",enabled
+        );
+        });
+    }
+
+    fn max_bundle_field(ui:&mut Ui,editor:&mut RateEditor,enabled:bool){
+        let before=editor.max_bundle_text.clone();
+        crate::input::bounded_quantity_field(
+            ui,&mut editor.max_bundle_text,enabled,
+            bando_data_access::shipping_action::MAX_BUNDLE_QUANTITY
+        );
+        if editor.max_bundle_text!=before{editor.sync_max_bundle();}
+    }
+
+    fn rate_worksheet(ui:&mut Ui,editor:&mut RateEditor,enabled:bool){
         let count=editor.visible_count();
         let fee_ids=(1..=count).map(|count|count.to_string()).collect::<Vec<_>>();
         let mut navigation=cell_navigation::WorksheetFocus::new(
@@ -2430,11 +2462,6 @@ impl FreightManager {
                 }
             );
             if count>0{navigation.finish(ui.ctx());}
-        });
-        form.named_text_field(
-            "사용자 참고 메모",&mut editor.notes,"포장할 때 참고할 사항 (선택)",enabled
-        );
-        });
     }
 
     /// Global rate-basis changes are intentionally NOT available on the
@@ -2840,6 +2867,34 @@ fn summary(ui:&mut Ui,label:&str,count:usize){
 #[cfg(test)]
 mod rate_toolbar_tests{
     use super::*;
+
+    #[test]
+    fn freight_group_member_and_fee_tables_share_vertical_edges(){
+        let ctx=crate::ui_test_support::test_context();
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1050.0,900.0));
+        for (members,bundle) in [(0,0),(6,4),(14,12)]{
+            let names=(0..members).map(|i|format!("검증 상품 {i}")).collect::<Vec<_>>();
+            let mut editor=RateEditor::new("geometry-group","검증 그룹",&json!({"maxBundle":bundle,"fees":{},"notes":"검증 메모"}));
+            for _ in 0..3{
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    crate::ui_test_support::TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        FreightManager::group_rate_dialog(ui,&mut editor,&names,true,true);
+                    });
+                });
+                let samples=crate::ui_test_support::TRACE.with(|trace|trace.borrow_mut().take().unwrap());
+                for role in ["table header","table perimeter"]{
+                    let mut rects=samples.iter().filter(|(name,_)|*name==role).map(|(_,rect)|*rect).collect::<Vec<_>>();
+                    rects.sort_by(|a,b|a.left().total_cmp(&b.left()));
+                    assert_eq!(rects.len(),2,"{role}: {rects:?}");
+                    assert!((rects[0].top()-rects[1].top()).abs()<=0.5,"{role} top mismatch: {rects:?}");
+                    assert!((rects[0].bottom()-rects[1].bottom()).abs()<=0.5,"{role} bottom mismatch: {rects:?}");
+                    assert!(rects[0].right()<rects[1].left(),"table columns overlap: {rects:?}");
+                }
+            }
+            assert_eq!(editor.notes,"검증 메모");
+        }
+    }
 
     #[test]
     fn history_header_matches_master_toolbar_origin_without_fake_toolbar(){
