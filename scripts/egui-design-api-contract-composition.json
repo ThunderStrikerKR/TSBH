@@ -194,6 +194,7 @@
   ],
   "drag_drop.rs": [
     "module | pub ( crate ) fn cursor ( ctx : & Context , allowed : bool ) {",
+    "module | pub ( crate ) fn drop_insertion_native < T : Any + Send + Sync > ( ui : & Ui , response : & Response , enabled : bool , caret : Rect , valid : impl Fn ( & T ) -> bool ) -> Option < Arc < T > > {",
     "module | pub ( crate ) fn drop_native < T : Any + Send + Sync > ( ui : & Ui , response : & Response , enabled : bool , valid : impl Fn ( & T ) -> bool ) -> Option < Arc < T > > {",
     "module | pub ( crate ) fn hover_payload < T : Any + Send + Sync > ( response : & Response ) -> Option < Arc < T > > {",
     "module | pub ( crate ) fn native_payload < T : Any + Send + Sync > ( ctx : & Context ) -> Option < Arc < T > > {",

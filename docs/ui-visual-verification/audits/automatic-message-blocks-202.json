@@ -6,10 +6,11 @@
     "egui-app/src/automatic_message_manager.rs",
     "egui-app/src/input/mod.rs",
     "egui-app/src/popup/tag.rs",
-    "egui-app/src/composite_client.rs"
+    "egui-app/src/composite_client.rs",
+    "egui-app/src/drag_drop.rs"
   ],
   "visualStatus": "FAIL",
-  "reason": "202차 사용자 승인: 필수 변수 블록 삭제 금지 및 문장 내 드래그. 기존 문자열 저장/검증/치환 유지. 실제 Windows 1920×1080 및 1500px 이하 조작·캡처 미확보. 자동 입력/드래그 회귀는 별도 CI. 공통 크기·태그 삭제 버튼 정책 적용 및 중복 툴팁 제거. 이전 커밋의 자동 입력/드래그 검사는 성공했으나 최신 검증 필요. 사용자 실화면에서 블록 앞 공백, 편집 라벨 잘림, 우측 카드 경계 불일치 확인. 상황별 목록은 사용자 추가 지시에 따라 상태 문구 제거 및 단일 행 적용. 잠정 상품 등록 상태는 유지. 신규 목록 CI 및 전체 화면 실검수 미확보. UI01~UI08: compact caret, inline chip role, input frame/focus, full-width labels and previews, shared bounded pane geometry, measured scroll height and fixed footer applied. Actual Windows evidence and regression result pending; retain FAIL from observed defect until rechecked. 제목이 긴 경우 우측 버튼의 영역을 먼저 예약하고 제목을 말줄임 처리. 20개 공통 템플릿 및 잠정 상품 선택 안내를 3개 작업영역에서 렌더링하여 카드·푸터 좌표를 검사하는 회귀 추가(실행 전). 사용자 후속 실제 캡처에서 제목 및 설명 사이 과도한 세로 공간 발견. 직접 RTL with_layout이 스크롤 영역 높이를 사용한 원인 제거: 공통 SECTION_HEADER_HEIGHT 고정행으로 두 탭 수정. 템플릿별 스크롤 ID 분리, 실제 헤더/설명/입력/미리보기 수직 간격 검사 추가. 최신 CI 및 실화면 재확인 전 완료 금지.",
+  "reason": "202차 사용자 승인: 필수 변수 블록 삭제 금지 및 문장 내 드래그. 기존 문자열 저장/검증/치환 유지. 실제 Windows 1920×1080 및 1500px 이하 조작·캡처 미확보. 자동 입력/드래그 회귀는 별도 CI. 공통 크기·태그 삭제 버튼 정책 적용 및 중복 툴팁 제거. 이전 커밋의 자동 입력/드래그 검사는 성공했으나 최신 검증 필요. 사용자 실화면에서 블록 앞 공백, 편집 라벨 잘림, 우측 카드 경계 불일치 확인. 상황별 목록은 사용자 추가 지시에 따라 상태 문구 제거 및 단일 행 적용. 잠정 상품 등록 상태는 유지. 신규 목록 CI 및 전체 화면 실검수 미확보. UI01~UI08: compact caret, inline chip role, input frame/focus, full-width labels and previews, shared bounded pane geometry, measured scroll height and fixed footer applied. Actual Windows evidence and regression result pending; retain FAIL from observed defect until rechecked. 제목이 긴 경우 우측 버튼의 영역을 먼저 예약하고 제목을 말줄임 처리. 20개 공통 템플릿 및 잠정 상품 선택 안내를 3개 작업영역에서 렌더링하여 카드·푸터 좌표를 검사하는 회귀 추가(실행 전). 사용자 후속 실제 캡처에서 제목 및 설명 사이 과도한 세로 공간 발견. 직접 RTL with_layout이 스크롤 영역 높이를 사용한 원인 제거: 공통 SECTION_HEADER_HEIGHT 고정행으로 두 탭 수정. 템플릿별 스크롤 ID 분리, 실제 헤더/설명/입력/미리보기 수직 간격 검사 추가. 최신 CI 및 실화면 재확인 전 완료 금지. 자동 표시 항목 드래그 시 텍스트 영역 전체의 드롭 하이라이트 대신 실제 Unicode 문자 경계의 세로 삽입 커서를 사용. 다른 블록은 좌우 경계로 드롭. 다른 업무 드래그 스타일은 유지. 실화면 및 신규 CI 미검증.",
   "releaseDecision": "NOT_APPROVED",
   "baseline": {
     "sourceHead": "4e970be6fcdbd8bac8321f4a93156223f7c749ac"

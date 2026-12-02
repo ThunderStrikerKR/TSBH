@@ -69,6 +69,29 @@ pub(crate) fn drop_native<T:Any+Send+Sync>(ui:&Ui,response:&Response,enabled:boo
     if !ui.input(|input|input.pointer.button_released(egui::PointerButton::Primary)){return None;}
     response.dnd_release_payload::<T>().filter(|drag|valid(drag))
 }
+/// Inline text insertion feedback is a caret, never a filled drop target.
+pub(crate) fn drop_insertion_native<T:Any+Send+Sync>(
+    ui:&Ui,response:&Response,enabled:bool,caret:Rect,valid:impl Fn(&T)->bool
+)->Option<Arc<T>>{
+    if !enabled||!ui.is_enabled()||!response.enabled(){return None;}
+    let drag=hover_payload::<T>(response)?;
+    if !valid(&drag){return None;}
+    let released=ui.input(|input|input.pointer.button_released(egui::PointerButton::Primary));
+    if !released&&!ui.input(|input|input.pointer.primary_down()){return None;}
+    let line=caret.intersect(ui.clip_rect());
+    if line.height()>0.0{
+        let x=line.center().x;
+        ui.painter().with_shared_clip(ui.clip_rect()).line_segment(
+            [egui::pos2(x,line.top()),egui::pos2(x,line.bottom())],
+            egui::Stroke::new(theme::SPACE_2,theme::border_ink(theme::BorderRole::Focus))
+        );
+        #[cfg(test)]
+        crate::ui_test_support::record("message insertion caret",line.expand2(egui::vec2(1.0,0.0)));
+    }
+    cursor(ui.ctx(),true);
+    if !released{return None;}
+    response.dnd_release_payload::<T>().filter(|drag|valid(drag))
+}
 pub(crate) fn preview_painter(ctx:&Context,owner:LayerId,modal:bool,id:Id)->Option<egui::Painter>{
     if modal{crate::overlay::drag_painter(ctx,owner,id)}
     else{crate::overlay::page_drag_painter(ctx,owner,id)}

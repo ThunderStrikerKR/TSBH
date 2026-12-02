@@ -317,13 +317,16 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
                 focused|=output.response.has_focus();
                 #[cfg(test)]
                 crate::ui_test_support::record("message template text segment",output.response.rect);
-                if let Some(payload)=crate::drag_drop::drop_native::<MessageTokenDrag>(
-                    flow,&output.response,enabled,
-                    |drag|drag.template==def.id&&drag.original==original&&drag.index<blocks.tokens.len()
-                ){
-                    if let Some(pointer)=flow.input(|input|input.pointer.hover_pos()){
+                if let Some(pointer)=flow.input(|input|input.pointer.hover_pos()){
+                    if crate::drag_drop::hover_payload::<MessageTokenDrag>(&output.response).is_some(){
                         let cursor=output.galley.cursor_from_pos(pointer-output.galley_pos);
-                        moved=Some((payload.index,index,cursor.index));
+                        let caret=output.galley.pos_from_cursor(cursor).translate(output.galley_pos.to_vec2());
+                        if let Some(payload)=crate::drag_drop::drop_insertion_native::<MessageTokenDrag>(
+                            flow,&output.response,enabled,caret,
+                            |drag|drag.template==def.id&&drag.original==original&&drag.index<blocks.tokens.len()
+                        ){
+                            moved=Some((payload.index,index,cursor.index));
+                        }
                     }
                 }
                 if let Some(name)=blocks.tokens.get(index){
@@ -336,6 +339,21 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
                     crate::drag_drop::start_native(flow,&label,enabled,||MessageTokenDrag{
                         template:def.id,original:original.clone(),index
                     });
+                    // A token is atomic: hovering its left or right half
+                    // selects the neighboring text boundary, never its interior.
+                    if let Some(pointer)=flow.input(|input|input.pointer.hover_pos()){
+                        let before=pointer.x<rect.center().x;
+                        let x=if before{rect.left()}else{rect.right()};
+                        let caret=egui::Rect::from_min_max(egui::pos2(x,rect.top()),egui::pos2(x,rect.bottom()));
+                        if let Some(payload)=crate::drag_drop::drop_insertion_native::<MessageTokenDrag>(
+                            flow,&label,enabled,caret,
+                            |drag|drag.template==def.id&&drag.original==original&&drag.index<blocks.tokens.len()
+                        ){
+                            let (segment,character)=if before{(index,blocks.text[index].chars().count())}
+                                else{(index+1,0)};
+                            moved=Some((payload.index,segment,character));
+                        }
+                    }
                     #[cfg(test)]
                     {
                         crate::ui_test_support::record("message template variable block",label_rect);
@@ -1162,6 +1180,12 @@ mod message_template_block_tests{
         draw(vec![Event::PointerMoved(token)]);
         draw(vec![press(token,true)]);
         draw(vec![Event::PointerMoved(token+egui::vec2(12.0,0.0))]);
+        let hover=draw(vec![Event::PointerMoved(target)]);
+        let caret=hover.iter().find(|(role,_)|*role=="message insertion caret").expect("text insertion caret on hover").1;
+        assert!(caret.width()<=theme::SPACE_4,"caret must not be a filled block");
+        assert!(caret.left()>=text.left()-theme::SPACE_4&&caret.right()<=text.right()+theme::SPACE_4);
+        let outside=draw(vec![Event::PointerMoved(egui::pos2(790.0,390.0))]);
+        assert!(!outside.iter().any(|(role,_)|*role=="message insertion caret"));
         draw(vec![Event::PointerMoved(target)]);
         draw(vec![Event::PointerMoved(target)]);
         draw(vec![press(target,false)]);
