@@ -21,10 +21,14 @@ pub(super) struct Profile{
     pub(super) sku_option:i64,
     pub(super) quantity_distance:i64,
     pub(super) quantity_local:i64,
+    // Name, address and contact match coefficients. Keep unit weights
+    // until sender/recipient correction labels support optimization.
+    pub(super) dealer_match:[i64;3],
 }
 pub(super) const BASELINE:Profile=Profile{id:"baseline-v1",version:1,decay:Decay::Reciprocal,
     direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_length:0,
-    type_adjustments:[0;7],sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1};
+    type_adjustments:[0;7],sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1,
+    dealer_match:[1;3]};
 impl Profile{
     // The actual production relation calculation, shared by every
     // delivery/item owner and the existing profile unit check.
@@ -43,6 +47,9 @@ impl Profile{
     pub(super) fn field_type(self,kind:&str,priority:u8,length:usize,line_length:usize)->i64{
         self.name(priority,length,line_length)
             + TYPE_ROLES.iter().position(|role|*role==kind).map_or(0,|i|self.type_adjustments[i])
+    }
+    pub(super) fn dealer_match_score(self,features:[i64;3])->i64{
+        self.dealer_match.iter().zip(features).map(|(w,f)|*w*f).sum()
     }
     pub(super) fn quantity_link(self,line_distance:usize,char_distance:usize,same_paragraph:bool,same_cycle:Option<bool>)->i64{
         self.quantity_distance*proximity(self.decay,line_distance,char_distance)
@@ -120,7 +127,8 @@ pub(super) fn parameters(p:Profile)->serde_json::Value{
         "typeAdjustments":TYPE_ROLES.iter().zip(p.type_adjustments)
             .map(|(&kind,score)|(kind,score)).collect::<std::collections::BTreeMap<_,_>>(),
         "skuLength":p.sku_length,"skuOption":p.sku_option,
-        "quantityDistance":p.quantity_distance,"quantityLocal":p.quantity_local})
+        "quantityDistance":p.quantity_distance,"quantityLocal":p.quantity_local,
+        "dealerMatch":{"name":p.dealer_match[0],"address":p.dealer_match[1],"contact":p.dealer_match[2]}})
 }
 #[cfg(test)]
 mod tests{
@@ -137,6 +145,14 @@ mod tests{
         assert_eq!(ratio(usize::MAX,usize::MAX),SCALE);
         assert_eq!(ratio(1,2),500);
         assert_ne!(decay(Decay::Linear,3,3),decay(Decay::Reciprocal,3,3));
+    }
+    #[test]
+    fn dealer_match_coefficients_are_independent(){
+        let p=BASELINE;
+        let features=[1000,800,1000];
+        assert_eq!(p.dealer_match_score(features),2800);
+        assert_eq!(Profile{dealer_match:[1,2,1],..p}.dealer_match_score(features),3600);
+        assert_eq!(Profile{dealer_match:[0;3],..p}.dealer_match_score(features),0);
     }
     #[test]
     fn role_adjustments_use_the_same_formula_without_baseline_lock(){

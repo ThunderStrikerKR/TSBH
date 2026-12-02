@@ -4280,6 +4280,14 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
     let rows=document.evaluate_rows(search,shared_features.as_ref());
+    let explicit_sender_spans=sender_context::isolated_ranges(&rows);
+    // Resolve only the explicit selected zone, not rejected heading
+    // hypotheses. The isolated feature view reuses all original candidates.
+    let isolated_features=if explicit_sender_spans.is_empty(){None}else{
+        features::DocumentFeatures::build_isolated(geometry,document,&explicit_sender_spans)
+    };
+    let shared_features=if explicit_sender_spans.is_empty(){shared_features}else{&isolated_features};
+    let mut final_sender_spans=explicit_sender_spans.clone();
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone())?;
     let mut result=if document.incomplete||shared_features.is_none(){base}else{
@@ -4289,7 +4297,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     // Use the selected dealer only, not a global fuzzy identity search.
     // Keep all original candidates. Compare a bounded sender hypothesis
     // through the SAME composition evaluator, with no new classifier.
-    if let Some(context)=sender_context::evaluate(state,client,&rows,geometry){
+    if let Some(context)=sender_context::evaluate(state,client,&rows,geometry,profile){
         result["senderContext"]=context;
         if !document.incomplete{
             // Explicit recipient boundary plus corroborated dealer block.
@@ -4303,14 +4311,18 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
                     spans.push((geometry.utf16(line.start) as u64,
                         geometry.utf16(line.start+line.text.len()) as u64));
                 }
+                let alternative_spans=sender_context::isolated_ranges(&alternative);
+                let alternative_features=features::DocumentFeatures::build_isolated(
+                    geometry,document,&alternative_spans);
                 let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                    geometry,document,shared_features,person_label,search,alternative)?;
+                    geometry,document,&alternative_features,person_label,search,alternative)?;
                 if sender_context::preserves_other_sources(&result,&next,&spans){
                     let mut context=result["senderContext"].clone();
                     context["hypothesisApplied"]=json!(true);
                     context["isolatedSpans"]=json!(spans.iter().map(|&(a,b)|
                         json!({"start":a,"end":b})).collect::<Vec<_>>());
                     result=next;
+                    final_sender_spans=alternative_spans;
                     result["senderContext"]=context;
                 }
             }
@@ -4318,6 +4330,10 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     }
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
+    if !final_sender_spans.is_empty(){
+        result["senderIsolationSpans"]=json!(final_sender_spans.iter().map(|s|
+            json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)})).collect::<Vec<_>>());
+    }
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
@@ -4426,9 +4442,9 @@ fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
         if let Some(r)=role(c.kind){
             let a=geometry.utf16(c.span.start) as u64;
             let b=geometry.utf16(c.span.end) as u64;
-            let isolated=result["senderContext"]["isolatedSpans"].as_array().is_some_and(|spans|
+            let isolated=result["senderIsolationSpans"].as_array().is_some_and(|spans|
                 spans.iter().any(|s|s["start"].as_u64().zip(s["end"].as_u64())
-                    .is_some_and(|(x,y)|x<=a&&b<=y)));
+                    .is_some_and(|(x,y)|x<b&&a<y)));
             if !isolated&&!covered(a,b){unresolved.insert((scope(a),r));}
         }
     }
@@ -4806,7 +4822,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             note_continuation=None;
             continue;
         }
-        if selection.zone==SourceZone::Sender{continue;}
+        if selection.zone==SourceZone::Sender{note_continuation=None;continue;}
         if row.labelled_postcode {
             note_continuation=None;
             continue;
@@ -6439,6 +6455,28 @@ mod tests {
         assert_eq!(r["items"][0]["quantity"],1);
         assert!(!result["candidates"].as_array().unwrap().iter()
             .any(|c|c["text"]=="2개"||c["text"]=="010-1111-2222"));
+    }
+    #[test]
+    fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){
+        let state=state();
+        let recipient="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let raw=format!("송하인: 가상상사\n경기도 성남시 분당구 불정로 6\n010-1111-2222\n{recipient}");
+        let baseline=analyze(recipient,&state,None).unwrap();
+        let output=analyze_with_trace(&raw,&state,None,true).unwrap();
+        assert_eq!(output["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
+        assert_eq!(output["documentStructure"]["order"],baseline["documentStructure"]["order"]);
+        assert_eq!(output["recipients"].as_array().unwrap().len(),1);
+        assert_eq!(output["recipients"][0]["name"],"김가상");
+        assert_eq!(output["recipients"][0]["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(output["recipients"][0]["mobile"],"010-2345-6789");
+        assert_eq!(output["recipients"][0]["items"][0]["quantity"],1);
+        let boundary=utf16(&raw,raw.find("수취인:").unwrap()) as u64;
+        assert!(output["documentStructure"]["slots"].as_array().unwrap().iter()
+            .all(|s|s["start"].as_u64().unwrap()>=boundary));
+        assert!(output["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+            e["kind"]=="sourceCandidate"&&e["family"]=="address"&&
+            e["startByte"].as_u64().is_some_and(|at|at<raw.find("수취인:").unwrap() as u64)));
+        assert_eq!(output["senderIsolationSpans"].as_array().unwrap().len(),3);
     }
     #[test]
     fn competing_address_ranges_survive_legacy_projection(){

@@ -3,7 +3,26 @@
 use serde_json::{json,Value};
 use regex::Regex;
 use std::sync::OnceLock;
-use super::{SelectedRecord,SourceGeometry,SourceZone};
+use super::{SelectedRecord,SourceGeometry,SourceZone,DocumentSpan,weights};
+pub(super) fn isolated_ranges(rows:&[SelectedRecord<'_,'_>])->Vec<DocumentSpan>{
+    let mut ranges=rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender)
+        .map(|r|DocumentSpan{start:r.row.line.start,end:r.row.line.start+r.row.line.text.len()})
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    // Selected records are disjoint; merge any overlap defensively for
+    // the feature index without changing the underlying lexical candidates.
+    let mut out:Vec<DocumentSpan>=Vec::new();
+    for s in ranges{
+        if let Some(last)=out.last_mut(){
+            if s.start<=last.end{last.end=last.end.max(s.end);continue;}
+        }
+        out.push(s);
+    }
+    out
+}
+fn similarity(edits:usize,len:usize)->i64{
+    if len==0{0}else{weights::SCALE-weights::ratio(edits,len)}
+}
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn compact(s:&str)->String{
     s.chars().filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -64,6 +83,7 @@ fn address_evidence(a:&str,b:&str)->Value{
     let administrative=compatible_admin(&a.admin,&b.admin);
     let street_edits=distance(&a.street,&b.street);
     let building=a.number==b.number;
+    let street_similarity=similarity(street_edits,a.street.chars().count().max(b.street.chars().count()));
     let detail=if a.detail.is_empty()||b.detail.is_empty(){"missing"}
         else if a.detail==b.detail{"same"}else{"different"};
     // A single road-character edit is evidence, never a corrected address.
@@ -72,19 +92,22 @@ fn address_evidence(a:&str,b:&str)->Value{
     let core=administrative&&building&&street_edits<=1&&
         (street_edits==0||a.street.chars().count()>=3&&b.street.chars().count()>=3)&&detail!="different";
     json!({"parsed":true,"normalizedExact":normalized,"administrativeCompatible":administrative,
-        "streetEdits":street_edits,"buildingNumberExact":building,"detail":detail,
-        "corroboratedCore":core})
+        "streetEdits":street_edits,"streetSimilarity":street_similarity,
+        "buildingNumberExact":building,"detail":detail,
+        "similarity":if core{street_similarity}else{0},"corroboratedCore":core})
 }
-fn best_name(value:&str,client:&Value)->Option<(bool,usize)>{
+fn best_name(value:&str,client:&Value)->Option<(bool,usize,i64)>{
     let a=compact(value);
     if a.chars().count()<2||a.chars().count()>100{return None;}
     std::iter::once(text(client,"name")).chain(["shortNames","identifiers"].into_iter().flat_map(|k|
         text(client,k).split(|c|matches!(c,','|';'|'|'|'\n'))))
         .map(compact).filter(|b|b.chars().count()>=2&&b.chars().count()<=100)
-        .map(|b|(a==b,distance(&a,&b))).min_by_key(|&(_,d)|d)
+        .map(|b|{let d=distance(&a,&b);
+            (a==b,d,similarity(d,a.chars().count().max(b.chars().count())))})
+        .min_by_key(|&(_,d,score)|(d,-score))
 }
 pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<'_,'_>],
-    geometry:&SourceGeometry<'_>)->Option<Value>{
+    geometry:&SourceGeometry<'_>,profile:weights::Profile)->Option<Value>{
     let ctx=client?;
     let id=ctx["id"].as_str().filter(|s|!s.is_empty())?;
     let mode=ctx["orderType"].as_str().filter(|m|matches!(*m,"AGENCY"|"DEALER"))?;
@@ -104,7 +127,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         let name=best_name(name_source,client);
         // Whole-line comparison is only corroboration when it matches the
         // full dealer name/tag, not when a short tag is a substring.
-        let name_exact=name.is_some_and(|(exact,_)|exact);
+        let name_exact=name.is_some_and(|(exact,_,_)|exact);
         let mut addresses=row.address_candidates.iter().map(|c|
             address_evidence(&c.value,text(client,"address"))).filter(|v|!v.is_null()).collect::<Vec<_>>();
         // A malformed road suffix can escape the lexical address detector.
@@ -117,9 +140,11 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         let phones=[digits(text(client,"phone")),digits(text(client,"mobile"))];
         let contacts=row.contacts.iter().map(|c|{
             let written=digits(&c.value);
-            let edits=phones.iter().filter(|p|p.len()>=9&&p.len()<=11)
-                .map(|p|distance(&written,p)).min();
-            json!({"exact":edits==Some(0),"digitEdits":edits})
+            let best=phones.iter().filter(|p|p.len()>=9&&p.len()<=11)
+                .map(|p|{let d=distance(&written,p);(d,similarity(d,written.len().max(p.len())))})
+                .min_by_key(|&(d,s)|(d,-s));
+            json!({"exact":best.is_some_and(|(d,_)|d==0),"digitEdits":best.map(|(d,_)|d),
+                "similarity":best.map_or(0,|(_,s)|s)})
         }).collect::<Vec<_>>();
         let contact_exact=contacts.len()==1&&contacts[0]["exact"]==true;
         // Narrow first integration: a whole record must be accounted for.
@@ -140,19 +165,24 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         let eligible=!selection.unresolved&&selection.zone==SourceZone::Unspecified&&
             !row.ignored&&row.note.is_none()&&!row.dispatch&&
             (name_exact||contact_exact&&contact_only||address_only||fallback_address_only);
-        if name_exact||!addresses.is_empty()||!contacts.is_empty()||name.is_some_and(|(_,d)|d<=1){
+        let scores=[name.map_or(0,|(_,_,s)|s),
+            addresses.iter().filter_map(|v|v["similarity"].as_i64()).max().unwrap_or(0),
+            contacts.iter().filter_map(|v|v["similarity"].as_i64()).max().unwrap_or(0)];
+        if name_exact||!addresses.is_empty()||!contacts.is_empty()||name.is_some_and(|(_,d,_)|d<=1){
             evidence.push(json!({"record":i,"start":geometry.utf16(line.start),
                 "end":geometry.utf16(line.start+line.text.len()),
                 "zone":match selection.zone{SourceZone::Sender=>"sender",SourceZone::Recipient=>"recipient",
                     SourceZone::Common=>"common",SourceZone::Unspecified=>"unspecified"},
-                "nameExact":name_exact,"nameEdits":name.map(|(_,d)|d),
+                "nameExact":name_exact,"nameEdits":name.map(|(_,d,_)|d),
+                "similarityFeatures":scores,"weightedEvidence":profile.dealer_match_score(scores),
                 "addresses":addresses,"contactMatches":contacts,"addressCore":addr,
                 "contactExact":contact_exact,"wholeRecordMatch":eligible,
                 "direction":if mode=="AGENCY"{"sender"}else{"recipient"}}));
         }
     }
     Some(json!({"schemaVersion":1,"orderType":mode,"clientId":id,"records":evidence,
-        "hypothesisApplied":false,"isolatedSpans":[]}))
+        "hypothesisApplied":false,"isolatedSpans":[],
+        "evidenceWeights":profile.dealer_match,"weightProfile":profile.id}))
 }
 pub(super) fn bounded_sender_hypothesis(context:&Value,rows:&[SelectedRecord<'_,'_>])->Option<Vec<usize>>{
     if context["orderType"]!="AGENCY"{return None;}
@@ -165,14 +195,24 @@ pub(super) fn bounded_sender_hypothesis(context:&Value,rows:&[SelectedRecord<'_,
     let records=context["records"].as_array()?;
     let mut selected=Vec::new();
     let (mut name,mut address,mut contact)=(false,false,false);
+    let mut score_by_role=[0i64;3];
     for i in (0..boundary).rev(){
         let Some(e)=records.iter().find(|e|e["record"].as_u64()==Some(i as u64))else{break;};
         if e["wholeRecordMatch"]!=true{break;}
         name|=e["nameExact"]==true;address|=e["addressCore"]==true;
         contact|=e["contactExact"]==true;
+        // Independent roles are counted once even if a dealer repeats a
+        // phone or address. Only the already corroborated roles vote here.
+        for (j,confirmed) in [e["nameExact"]==true,e["addressCore"]==true,e["contactExact"]==true].into_iter().enumerate(){
+            if confirmed{
+                let feature=e["similarityFeatures"][j].as_i64().unwrap_or(0);
+                let weight=context["evidenceWeights"][j].as_i64().unwrap_or(0);
+                score_by_role[j]=score_by_role[j].max(feature*weight);
+            }
+        }
         selected.push(i);
     }
-    (selected.len()>=2&&name&&address&&contact).then_some(selected)
+    (selected.len()>=2&&name&&address&&contact&&score_by_role.iter().sum::<i64>()>0).then_some(selected)
 }
 pub(super) fn preserves_other_sources(base:&Value,next:&Value,spans:&[(u64,u64)])->bool{
     let inside=|a:u64,b:u64|spans.iter().any(|&(x,y)|x<=a&&b<=y);

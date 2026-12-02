@@ -175,6 +175,10 @@ impl DeliveryCycles{
 }
 impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn build(geometry:&'g SourceGeometry<'a>,document:&'g DocumentCandidates<'a,'s>)->Option<Self>{
+        Self::build_isolated(geometry,document,&[])
+    }
+    pub(super) fn build_isolated(geometry:&'g SourceGeometry<'a>,document:&'g DocumentCandidates<'a,'s>,
+        sender_spans:&[DocumentSpan])->Option<Self>{
         let occurrences=document.complete_occurrences()?;
         let mut slots=Vec::new();
         let mut begin=0;
@@ -184,12 +188,13 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             while end<occurrences.len()&&occurrences[end].span.start==start{end+=1;}
             let group=&occurrences[begin..end];
             let pos=position(geometry,start);
-            let roles=group.iter().fold(0,|mask,c|mask|role(c.kind));
+            let roles=group.iter().filter(|c|!sender_overlap(c.span,sender_spans))
+                .fold(0,|mask,c|mask|role(c.kind));
             let span=DocumentSpan{start,end:group.iter().map(|c|c.span.end).max().unwrap_or(start)};
             slots.push(FeatureSlot{span,line:pos.line,paragraph:pos.paragraph,roles,candidates:begin..end});
             begin=end;
         }
-        let structural=structural_tokens(&slots,occurrences);
+        let structural=structural_tokens(&slots,occurrences,sender_spans);
         let repeats=find_repeats(&structural);
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_patterns(&grouped);
@@ -435,7 +440,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     // so the frozen observation/audit ledger can join them exactly.
     pub(super) fn learning_projection(&self)->serde_json::Value{
         use serde_json::json;
-        let slots=self.slots.iter().map(|s|{
+        let slots=self.slots.iter().filter(|s|s.roles!=0).map(|s|{
             let p=position(self.geometry,s.span.start);
             json!({"start":p.utf16,"scalar":p.scalar,"line":p.line,
                 "paragraph":p.paragraph,"roles":s.roles})
@@ -567,7 +572,14 @@ fn observed_delivery_order(tokens:&[Token],field:u16)->Option<bool>{
     }
     match (before,after){(false,true)=>Some(true),(true,false)=>Some(false),_=>None}
 }
-fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
+// Sorted, nonoverlapping selected records. A crossing alternative is
+// not independent delivery evidence; the original candidate stays indexed.
+fn sender_overlap(span:DocumentSpan,excluded:&[DocumentSpan])->bool{
+    let i=excluded.partition_point(|s|s.end<=span.start);
+    excluded.get(i).is_some_and(|s|s.start<span.end)
+}
+fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>],
+    sender_spans:&[DocumentSpan])->Vec<Token>{
     let mut tokens:Vec<Token>=Vec::new();
     let mut role_end=[0usize;5];
     let mut last_line=None;
@@ -577,7 +589,7 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
         let mut end=slot.span.start;
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
-            if r==0||c.span.end<=c.span.start{continue;}
+            if r==0||c.span.end<=c.span.start||sender_overlap(c.span,sender_spans){continue;}
             let bit=r.trailing_zeros() as usize;
             // Nested suffixes of the same role are alternatives within
             // one source field, not an additional written field.
@@ -588,7 +600,9 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
         }
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
-            if r!=0{let bit=r.trailing_zeros() as usize;role_end[bit]=role_end[bit].max(c.span.end);}
+            if r!=0&&!sender_overlap(c.span,sender_spans){
+                let bit=r.trailing_zeros() as usize;role_end[bit]=role_end[bit].max(c.span.end);
+            }
         }
         if roles==0{continue;}
         // A quantity following an item is optional structure, but its
