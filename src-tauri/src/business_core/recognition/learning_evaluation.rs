@@ -291,6 +291,108 @@ pub(super) fn capture_basic(raw:&str,trace:&Value)->Value{
         "weightVersion":super::weights::BASELINE.version,"completeTrace":trace["complete"]==true,
         "normalization":"nonnegative_score_mass_v1","records":records})
 }
+// Other families use the same frozen source-relative labels as the
+// observation ledger. Only actual comparable scores enter normalization.
+fn byte_span(raw:&str,v:&Value,a:&str,b:&str)->Option<(usize,usize)>{
+    let start=usize::try_from(v[a].as_u64()?).ok()?;
+    let end=usize::try_from(v[b].as_u64()?).ok()?;
+    if start>=end||end>raw.len()||!raw.is_char_boundary(start)||!raw.is_char_boundary(end){return None;}
+    Some((super::utf16(raw,start),super::utf16(raw,end)))
+}
+type CaptureKey=(String,String,usize,usize);
+fn capture_all_basic(raw:&str,first:&Value)->Value{
+    let trace=&first["decisionTrace"];
+    let mut out=capture_basic(raw,trace);
+    let mut groups=BTreeMap::<CaptureKey,BTreeMap<String,i64>>::new();
+    let mut targets=BTreeMap::<(CaptureKey,String),(usize,usize)>::new();
+    let mut invalid=BTreeSet::new();
+    let mut insert=|key:CaptureKey,id:String,score:i64,target:(usize,usize)|{
+        if score<0{return;}
+        if targets.insert((key.clone(),id.clone()),target).is_some_and(|old|old!=target){
+            invalid.insert(key.clone());
+        }
+        if groups.entry(key.clone()).or_default().insert(id,score).is_some_and(|old|old!=score){
+            invalid.insert(key);
+        }
+    };
+    if trace["complete"]==true{
+        for e in trace["entries"].as_array().into_iter().flatten(){
+            let Some(s)=byte_span(raw,e,"startByte","endByte")else{continue;};
+            let competitive=e["weightProfile"]==super::weights::BASELINE.id&&
+                e["weightVersion"]==super::weights::BASELINE.version;
+            match e["kind"].as_str(){
+                Some("productCandidates")=>{
+                    let base=usize::try_from(e["startByte"].as_u64().unwrap()).unwrap();
+                    let end=usize::try_from(e["endByte"].as_u64().unwrap()).unwrap();
+                    // Score groups with multiple independent extents belong
+                    // to composition, not a single exact source SKU.
+                    let scores=e["candidates"].as_array().into_iter().flatten()
+                        .filter(|v|v["family"]=="competitiveSkuScore").collect::<Vec<_>>();
+                    if scores.is_empty(){continue;}
+                    let valid=scores.iter().all(|v|v["weightProfile"]==super::weights::BASELINE.id&&
+                        v["weightVersion"]==super::weights::BASELINE.version&&
+                        v["startByte"]==0&&v["endByte"].as_u64()==Some((end-base) as u64));
+                    if !valid{continue;}
+                    for v in scores{
+                        if let (Some(id),Some(score))=(v["productId"].as_str(),v["normalizedScore"].as_i64()){
+                            insert(("product".into(),String::new(),s.0,s.1),id.into(),score,s);
+                        }
+                    }
+                }
+                Some("recipientOwner") if competitive=>{
+                    // Current delivery label contract is the two traced
+                    // neighboring anchors. Do not collapse extra anchors.
+                    let Some(anchors)=e["candidateAnchors"].as_array().filter(|v|v.len()==2)else{continue;};
+                    let Some(scores)=e["candidateScores"].as_array().filter(|v|v.len()==2)else{continue;};
+                    let Some(kind)=e["sourceKind"].as_str()else{continue;};
+                    let candidates=first["recipientOwnerTrace"]["decisions"].as_array().into_iter().flatten()
+                        .filter(|d|d["source"]["start"].as_u64()==Some(s.0 as u64)
+                            &&d["source"]["end"].as_u64()==Some(s.1 as u64)).collect::<Vec<_>>();
+                    if candidates.len()!=1{continue;}
+                    let mapped=anchors.iter().zip(scores).map(|(a,score)|{
+                        let target=byte_span(raw,a,"startByte","endByte")?;
+                        let c=candidates[0]["candidates"].as_array()?.iter().find(|c|
+                            c["anchor"]["start"].as_u64()==Some(target.0 as u64)&&
+                            c["anchor"]["end"].as_u64()==Some(target.1 as u64))?;
+                        let id=c["relation"].as_str()?.to_owned();
+                        matches!(id.as_str(),"previous"|"next").then_some((id,score.as_i64()?,target))
+                    }).collect::<Option<Vec<_>>>();
+                    if let Some(mapped)=mapped{
+                        for (id,score,target) in mapped{
+                            insert(("recipient_ownership".into(),kind.into(),s.0,s.1),id,score,target);
+                        }
+                    }
+                }
+                Some("productOwner") if competitive&&e["scoreRole"]=="competitive"&&e["sourceKind"]=="product"=>{
+                    let Some(target)=byte_span(raw,&e["candidateAnchor"],"startByte","endByte")else{continue;};
+                    if e["candidateAnchor"]["kind"]!="name"{continue;}
+                    let Some(id)=super::observations::relationship_label(first,s,target,"product_ownership")else{continue;};
+                    if let Some(score)=e["normalizedScore"].as_i64(){
+                        insert(("product_ownership".into(),"product".into(),s.0,s.1),id,score,target);
+                    }
+                }
+                Some("quantityLink"|"detachedQuantityLink") if competitive&&e["eligible"]==true=>{
+                    let Some(target)=byte_span(raw,e,"productStartByte","productEndByte")else{continue;};
+                    let Some(id)=super::observations::relationship_label(first,s,target,"quantity_link")else{continue;};
+                    if let Some(score)=e["normalizedScore"].as_i64(){
+                        insert(("quantity_link".into(),"quantity".into(),s.0,s.1),id,score,target);
+                    }
+                }
+                _=>{}
+            }
+        }
+    }
+    let records=out["records"].as_array_mut().expect("capture records");
+    for ((task,kind,a,b),scores) in groups{
+        if invalid.contains(&(task.clone(),kind.clone(),a,b))||scores.len()<2
+            ||!scores.values().any(|&v|v>0){continue;}
+        records.push(json!({"task":task,"sourceKind":kind,"start":a,"end":b,"scores":scores}));
+    }
+    // Variant and literal quantity value currently have no competitive
+    // score vector. Their constraints are not fabricated probabilities.
+    out["unscoredDecisionFamilies"]=json!(["variant","quantity"]);
+    out
+}
 fn captured_records(first:&Value)->&Value{
     let cap=&first["learningBaseEvaluation"];
     if cap["schemaVersion"]==1&&cap["weightProfile"]==super::weights::BASELINE.id
@@ -646,7 +748,9 @@ mod tests{
             "includeDecisionTrace":true,"includeLearningEvaluation":true})).unwrap();
         for field in ["recipients","candidates","unassigned","documentStructure"]{assert_eq!(plain[field],traced[field]);}
         let cap=&traced["learningBaseEvaluation"];
-        assert_eq!(cap,&capture_basic(raw,&traced["decisionTrace"]));
+        let type_only=capture_basic(raw,&traced["decisionTrace"]);
+        let types=cap["records"].as_array().unwrap().iter().filter(|r|r["task"]=="type").cloned().collect::<Vec<_>>();
+        assert_eq!(json!(types),type_only["records"]);
         let records=cap["records"].as_array().unwrap();
         assert!(!records.is_empty());
         let units=raw.encode_utf16().collect::<Vec<_>>();
@@ -669,6 +773,36 @@ mod tests{
         assert_eq!(a,capture_basic("가",&trace));
         assert_eq!(a["records"][0]["scores"]["product"],666);
         assert_eq!(a["records"][0]["scores"]["name"],333);
+    }
+    #[test]
+    fn capture_relationship_and_sku_scores_uses_shared_labels(){
+        let raw="가 상품 나 2개";
+        let span=|needle:&str|{let a=raw.find(needle).unwrap();(a,a+needle.len())};
+        let (a,b)=span("상품");let (c,d)=span("2개");let (na,nb)=span("가");let (xa,xb)=span("나");
+        let u=|a:usize,b:usize|json!({"start":super::super::utf16(raw,a),"end":super::super::utf16(raw,b)});
+        let mut names=Vec::new();
+        for (x,y,k) in [(na,nb,"name"),(a,b,"product"),(xa,xb,"name"),(c,d,"quantity")]{
+            let mut v=u(x,y);v["kind"]=json!(k);names.push(v);
+        }
+        let p=super::super::weights::BASELINE;
+        let entries=json!([
+            {"kind":"productCandidates","startByte":a,"endByte":b,"candidates":[
+                {"family":"competitiveSkuScore","productId":"p1","startByte":0,"endByte":b-a,
+                 "weightProfile":p.id,"weightVersion":p.version,"normalizedScore":500},
+                {"family":"competitiveSkuScore","productId":"p2","startByte":0,"endByte":b-a,
+                 "weightProfile":p.id,"weightVersion":p.version,"normalizedScore":700}]},
+            {"kind":"productOwner","startByte":a,"endByte":b,"sourceKind":"product","scoreRole":"competitive",
+             "weightProfile":p.id,"weightVersion":p.version,"normalizedScore":200,
+             "candidateAnchor":{"kind":"name","startByte":na,"endByte":nb}},
+            {"kind":"productOwner","startByte":a,"endByte":b,"sourceKind":"product","scoreRole":"competitive",
+             "weightProfile":p.id,"weightVersion":p.version,"normalizedScore":800,
+             "candidateAnchor":{"kind":"name","startByte":xa,"endByte":xb}}
+        ]);
+        let out=capture_all_basic(raw,&json!({"candidates":names,"decisionTrace":{"complete":true,"entries":entries}}));
+        let rows=out["records"].as_array().unwrap();
+        assert!(rows.iter().any(|r|r["task"]=="product"&&r["scores"]["p2"]==700));
+        assert!(rows.iter().any(|r|r["task"]=="product_ownership"&&r["scores"]["previous"]==200&&r["scores"]["next"]==800));
+        assert_eq!(out["unscoredDecisionFamilies"],json!(["variant","quantity"]));
     }
     #[test]
     fn governance_does_not_activate_unverified_report(){

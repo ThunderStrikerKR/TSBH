@@ -426,7 +426,7 @@ fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
     }
     None
 }
-fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>{
+pub(super) fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>{
     let direction=if target.1<=s.0{"previous"}else if s.1<=target.0{"next"}else{return None;};
     let kind=if task=="quantity_link"{"product"}else{"name"};
     let rank=super::features::learning_target_rank(first,s.0,target,kind)?;

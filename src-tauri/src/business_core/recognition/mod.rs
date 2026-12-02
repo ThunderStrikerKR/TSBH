@@ -157,7 +157,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             let capture=payload["includeLearningEvaluation"]==true;
             let mut result=analyze_with_trace(raw,&reception,payload.get("client"),trace||capture)?;
             if capture{
-                let evaluation=learning_evaluation::capture_basic(raw,&result["decisionTrace"]);
+                let evaluation=learning_evaluation::capture_all_basic(raw,&result);
                 result["learningBaseEvaluation"]=evaluation;
                 if !trace{result.as_object_mut().expect("analysis object").remove("decisionTrace");}
             }
@@ -2387,7 +2387,9 @@ fn assess_recipient_owner(
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
-            "candidateScores":&scores,"candidateAddressSupport":address_votes,
+            "candidateAnchors":anchors.iter().map(|&i|json!({"startByte":events[i].start,
+                "endByte":events[i].end,"kind":events[i].kind})).collect::<Vec<_>>(),
+            "sourceKind":candidate.kind,"candidateScores":&scores,"candidateAddressSupport":address_votes,
             "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
             "candidatePatternOrderSupport":pattern_support,
             "reason":"comparative_delivery_evidence","ambiguous":selected.is_none(),
@@ -2589,7 +2591,10 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         let local_override=local_owner.filter(|&(owner,reason)|
             reason!="unambiguous_named_product_block"||patterned!=Some(owner));
         for (idx,(r,_,preferred,score)) in candidates.iter().enumerate(){
-            log.push(json!({"kind":"productOwner","startByte":offset,"candidateRecipient":idx,
+            log.push(json!({"kind":"productOwner","startByte":offset,"endByte":events[evidence_index].end,
+                "sourceKind":events[evidence_index].kind,"candidateRecipient":idx,
+                "candidateAnchor":{"startByte":events[anchors[idx]].start,"endByte":events[anchors[idx]].end,
+                    "kind":events[anchors[idx]].kind},
                 "selected":selected==Some(idx),"recommended":recommended==Some(idx),
                 "preferredDirection":preferred,"documentLeading":leading,
                 "directionEvidence":direction_evidence,"localEvidence":local_override.map(|(_,reason)|reason),
@@ -3918,7 +3923,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         if confirmed{selected[edge.item]=Some(edge.source);}
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":if edge.direct{"quantityLink"}else{"detachedQuantityLink"},
-                "productStartByte":events[hit.evidence].start,
+                "productStartByte":events[hit.evidence].start,"productEndByte":events[hit.evidence].end,
                 "startByte":events[edge.source].start,"endByte":events[edge.source].end,
                 "recipient":recipient,"candidateItem":edge.item,"normalizedScore":edge.score,
                 "weightVersion":profile.version,"weightProfile":profile.id,

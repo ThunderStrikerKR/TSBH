@@ -516,8 +516,14 @@ fn independent_literal_occurrences<'a>(text:&str,entries:&[Entry<'a>])->bool{
         str_field(a.p,"id")!=str_field(b.p,"id")&&
         (a.span.1<=b.span.0||b.span.1<=a.span.0)))
 }
+#[cfg(test)]
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
     proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
+    strongest_scored(text,entries,profile,proof,verified,color,&mut None)
+}
+fn strongest_scored<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
+    proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>,
+    trace:&mut Option<Vec<Value>>) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
     let mut compatibility=HashMap::<&str,(bool,bool)>::new();
     for e in entries.iter().filter(|e|(e.priority>=2)==literal){
@@ -549,6 +555,17 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
             let score=profile.sku(length,if entry.priority>=2{matched}else{0},full_length,total);
             (entry,score)
         }).collect::<Vec<_>>();
+    if let Some(log)=trace.as_mut(){
+        // Actual eligible ranked occurrences before soft identity narrowing.
+        // A failed explicit configuration is not an eligible score sample.
+        for (entry,score) in &ranked{
+            if qualifies(entry.p,proof,verified)&&configuration_compatible(entry.p,proof,verified,color){
+                log.push(json!({"family":"competitiveSkuScore","productId":str_field(entry.p,"id"),
+                    "startByte":entry.span.0,"endByte":entry.span.1,"normalizedScore":score,
+                    "weightProfile":profile.id,"weightVersion":profile.version}));
+            }
+        }
+    }
     // Score orders recommendations only. Automatic identity narrowing
     // requires strictly more specific written evidence at the same
     // occurrence, not a higher normalized score from catalog metadata.
@@ -959,6 +976,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     // in the same unresolved record cannot erase a separate literal.
     // Compare the source occurrences before any record-wide filtering.
     let independent_literals=independent_literal_occurrences(text,names);
+    let mut ranked_trace=(trace&&source==text).then(Vec::new);
     // Family constraints collect the eligible pool, not the score winners.
     // Attached colors have their own positioned candidates below.
     let mut entries=if independent_literals{names.clone()}else{
@@ -978,15 +996,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         // Options and brand defaults apply to one occurrence. Until
         // the record boundary distinguishes the items, they are not
         // proof against another explicitly written occurrence.
-        strongest(text,entries,profile,&HashSet::new(),verified,None)
+        strongest_scored(text,entries,profile,&HashSet::new(),verified,None,&mut ranked_trace)
     }else{
-        strongest(text,filter_business_candidates(text,branded,entries),
-            profile,proof,verified,explicit.as_deref())
+        strongest_scored(text,filter_business_candidates(text,branded,entries),
+            profile,proof,verified,explicit.as_deref(),&mut ranked_trace)
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=strongest(text,filter_business_candidates(text,branded,semantic.clone()),
-            profile,proof,verified,explicit.as_deref());
+        let filtered=strongest_scored(text,filter_business_candidates(text,branded,semantic.clone()),
+            profile,proof,verified,explicit.as_deref(),&mut ranked_trace);
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
     let mut branded_category=false;
@@ -1150,8 +1168,13 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         .or_else(|| available.first().map(|e|e.span));
     // Diagnostic evidence is produced only on request; it does not
     // change ranking or expose new default fields in the existing UI.
+    // Do not publish a partial SKU score pool if alias/brand conflict or
+    // incompatible explicit options require composition-level evaluation.
+    if alias_conflict||category_mismatch||broad||branded_category||color_conflict{
+        ranked_trace=None;
+    }
     let candidate_trace=trace.then(||{
-        let mut out=Vec::new();
+        let mut out=ranked_trace.unwrap_or_default();
         let mut seen=HashSet::new();
         for (family,entry) in hypotheses.names.iter().map(|e|("registered",e))
             .chain(hypotheses.family.iter().map(|e|("family",e)))
