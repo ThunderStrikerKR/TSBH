@@ -438,3 +438,10 @@
 
 - 기준 e824f17, 최신 실제 CI 46788915416. 전체 25행 근거/상태 갱신; 기존 78개 ID/책임 및 완료 조건 불변. 3 기반, 14 부분, 4 이탈, 4 미완료. C01 이탈→부분(H05 종결/문서 검토 구현), B05/D02/D03/D04 확인된 구조 충돌 유지. A/B 전체 선결정 검증은 아직 입증되지 않았으며 이 이유만으로 이미 종결된 부분 재구현을 재개하지 않는다. 12개 전체 완료 조건의 공식 종결 증거 없음(0/12); 구현 비율로 환산 금지.
 - 실제 다음 작업: 기존 A/B/E01 공통 판단의 B05 및 연결 후보 관계만 검토·수정, C01의 203차 F01~F04 통합 검증 잔여(H05 호환성/구형 폐기 재개 금지), A04/D01~D04 학습 사실/원장, 이후 E03/E04→F→G. H03/H04 사용자 제외 유지. G02/E02 실제 미관측·상세주소 정답 부족 및 G03 실환경/Release/visual FAIL 확인 필요. 새 ID·감사 원장·운영 코드 변경·main 병합 없음. 이번은 현행 상태 확인이며 모든 소스 분기 신규 전수검증이나 독립 자료 실증 아님.
+
+
+### 209차 — 206차 인계 CI 및 송하인 평가 잔여
+
+- Source `bf87ce6bb24f0894cc43496e4a67a0f990ecaa37`, [CI 46850161034](https://github.com/ThunderStrikerKR/TSBH/actions/runs/46850161034) completed/success. recognition-core job143352500051: 269 passed / 0 failed / 3 ignored (120.76s); conflicting_document_layouts_are_not_replaced_by_local_order 및 inferred_dealer_sender_isolation_reaches_final_recipient_pattern ok. Windows manual-classification job143352500708 success. 독립 필드 178/179, 유형 78/78, 귀속/SKU 56/57, 수량 44/44, synthetic 54/54, unseen synthetic 39/39 유지. 네 profile regressionFree=true; baseline-v1, approved=false, fullAddressTruth=false, independentPatternTruth=false 유지. V3 기대값 한 줄 수정 외 운영 코드 변경 없음.
+- 206차 공통 계수 기반 송하인 평가(707d31f/3bbe1dd/052a389) 검증은 제한된 가설 범위에 한정. sender_context.rs:217~252의 명시 수취인 경계 이전 연속 구간 및 2개 지지 유형 제한, 가설 최선 1개만 후속 구성 비교로 전달하는 경로는 A02/B02/E01 공통 후보 경쟁의 잔여 감사 대상. 전체 범위 해결 또는 새로운 규칙 승인으로 간주하지 않음. 204차 표의 상태 수치는 206차 최신 책임별 재대조 전 현행 완료율로 사용하지 않음. 미구현/미승인 항목 임의 착수 없음.
+- 사용자 지시: 학습 패턴 버전 단절 해소 및 배포 버전 V1.0.0 시작, 패치당 0.0.1 증가 정책 적용은 MAIN 통합 이후로 보류. 배포 시점/버전 증가 사용자 지정. 현재 학습 데이터/버전/MAIN 변경 금지. 운영 DB/EXE 미검증. 이번 기록 갱신은 코드 수정 및 병합 승인 아님.
