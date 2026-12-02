@@ -680,6 +680,7 @@
   "popup/tag.rs": [
     "impl TagChip | pub ( crate ) fn new ( ui : & Ui , text : & str , removable : bool ) -> Self {",
     "impl TagChip | pub ( crate ) fn paint ( & self , ui : & Ui , rect : Rect , clip : Rect ) -> Rect {",
+    "impl TagChip | pub ( crate ) fn remove_rect ( & self , rect : Rect ) -> Rect {",
     "impl TagChip | pub ( crate ) fn size ( & self ) -> Vec2 {",
     "module | pub ( crate ) fn removable_tag_chip ( ui : & mut Ui , tag : & str ) -> Response {",
     "module | pub ( crate ) struct TagChip {"

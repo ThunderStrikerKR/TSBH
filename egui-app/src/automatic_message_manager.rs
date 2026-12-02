@@ -8,7 +8,7 @@ use eframe::egui::{self,Align,Context,Layout,Ui};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc,OnceLock},thread};
 use regex::Regex;
-use crate::ui_layout::geometry::SharedAllocationExt as _;
+use crate::ui_layout::geometry::{SharedAllocationExt as _,UiWidthPolicyExt as _,CardWidthPolicy};
 
 #[derive(Clone,Copy)]
 struct TemplateDef {
@@ -298,8 +298,7 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
     let mut structural=false;
     crate::card::preview_surface_frame().show(ui,|surface|{
         let inner_width=(width-2.0*theme::SPACE_12).max(1.0);
-        surface.set_min_width(inner_width);
-        surface.set_min_height(6.0*typography::FONT_BODY);
+        surface.apply_shared_width(CardWidthPolicy::FillAvailable,inner_width);
         surface.horizontal_wrapped(|flow|{
             for index in 0..blocks.text.len(){
                 // Each gap is editable, even if empty, so a token can be
@@ -333,21 +332,17 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
                     crate::drag_drop::start_native(flow,&label,enabled,||MessageTokenDrag{
                         template:def.id,original:original.clone(),index
                     });
-                    let _=label.on_hover_text(if optional{"드래그하여 위치 이동"}else{"필수 항목 · 삭제 불가 · 드래그하여 위치 이동"});
                     #[cfg(test)]
                     crate::ui_test_support::record("message template variable block",label_rect);
                     if optional{
-                        let action_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
-                        let action_rect=egui::Rect::from_center_size(
-                            egui::pos2(label_rect.right()+theme::SPACE_4+action_width*0.5,rect.center().y),
-                            egui::Vec2::splat(action_width));
-                        let action=crate::button::remove_at_response(flow,action_rect,
+                        let action=crate::button::remove_at_response(flow,chip.remove_rect(rect),
                             flow.make_persistent_id((def.id,generation,"remove-token",index)),enabled);
                         if action.clicked(){remove=Some(index);}
                     }
                 }
             }
         });
+        crate::card::apply_height_policy(surface,crate::card::CardHeightPolicy::FillAvailable,6.0*typography::FONT_BODY);
     });
     if let Some((source,segment,character))=moved{
         structural|=blocks.move_token(source,segment,character);

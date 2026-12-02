@@ -23,6 +23,14 @@ impl TagChip{
         Vec2::new(self.galley.size().x.ceil()+self.action_width+2.0*self.inset.x,
             theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH+2.0*self.inset.y)
     }
+    /// Removal hit area is owned by the shared chip, not the caller.
+    /// Only removable chips reserve this trailing slot.
+    pub(crate) fn remove_rect(&self,rect:Rect)->Rect{
+        let icon=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
+        let inner=rect.shrink2(self.inset);
+        Rect::from_center_size(
+            egui::pos2(inner.right()-icon*0.5,rect.center().y),Vec2::splat(icon))
+    }
     pub(crate) fn paint(&self,ui:&Ui,rect:Rect,clip:Rect)->Rect{
         let clip=clip.intersect(ui.clip_rect());
         let painter=ui.painter().with_shared_clip(clip);
@@ -45,10 +53,7 @@ pub(crate) fn removable_tag_chip(ui:&mut Ui,tag:&str)->Response{
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("tag label",label.rect,ui.clip_rect());
     crate::ui_primitives::shortened_text_tooltip(label,&visible,tag);
-    let icon=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
-    let inner=rect.shrink2(chip.inset);
-    let icon_rect=Rect::from_center_size(
-        egui::pos2(inner.right()-icon*0.5,rect.center().y),Vec2::splat(icon));
+    let icon_rect=chip.remove_rect(rect);
     let response=crate::button::remove_at_response(
         ui,icon_rect,ui.make_persistent_id(("tag-remove",tag)),true);
     let response=crate::ui_primitives::overflow_tooltip(response,true,"태그 삭제");
