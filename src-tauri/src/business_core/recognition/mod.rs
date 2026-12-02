@@ -4294,16 +4294,16 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
-    // Use the selected dealer only, not a global fuzzy identity search.
-    // Keep all original candidates. Compare a bounded sender hypothesis
-    // through the SAME composition evaluator, with no new classifier.
-    if let Some(context)=sender_context::evaluate(state,client,&rows,geometry,profile){
-        result["senderContext"]=context;
+    // Use the selected dealer only. Retain every bounded sender extent
+    // until the same downstream composition and source checks have run.
+    if let Some(mut context)=sender_context::evaluate(state,client,&rows,geometry,profile){
         if !document.incomplete{
-            // Explicit recipient boundary plus corroborated dealer block.
-            // Never infer from an address typo, number or name alone.
-            if let Some((indices,comparison))=sender_context::bounded_sender_hypothesis(
-                &result["senderContext"],&rows,profile){
+            let hypotheses=sender_context::bounded_sender_hypotheses(&context,&rows,profile);
+            let mut best=None;
+            let mut tied=false;
+            let mut comparisons=Vec::new();
+            let evaluated=hypotheses.len();
+            for (indices,comparison) in hypotheses{
                 let mut alternative=rows.clone();
                 let mut spans=Vec::new();
                 for i in indices{
@@ -4317,18 +4317,30 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
                     geometry,document,&alternative_spans);
                 let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                     geometry,document,&alternative_features,person_label,search,alternative)?;
-                if sender_context::preserves_other_sources(&result,&next,&spans){
-                    let mut context=result["senderContext"].clone();
+                let preserves=alternative_features.is_some()&&
+                    sender_context::preserves_other_sources(&result,&next,&spans);
+                if include_trace{
+                    comparisons.push(json!({"recordCount":spans.len(),
+                        "comparison":comparison,"preservesRelationships":preserves}));
+                }
+                sender_context::consider_validated(&mut best,&mut tied,&comparison,preserves,
+                    (next,alternative_spans,spans,comparison.clone()));
+            }
+            context["evaluatedHypotheses"]=json!(evaluated);
+            context["multipleSupportedAlternatives"]=json!(tied);
+            if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
+            if !tied{
+                if let Some((_,(next,alternative_spans,spans,comparison)))=best{
                     context["hypothesisApplied"]=json!(true);
                     context["competition"]=comparison;
                     context["isolatedSpans"]=json!(spans.iter().map(|&(a,b)|
                         json!({"start":a,"end":b})).collect::<Vec<_>>());
                     result=next;
                     final_sender_spans=alternative_spans;
-                    result["senderContext"]=context;
                 }
             }
         }
+        result["senderContext"]=context;
     }
     // Absence is a conclusion of the winning graph, not a candidate
     // or a score. No automatic assignment runs after this projection.
@@ -6470,6 +6482,8 @@ mod tests {
         let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
         assert_eq!(out["senderContext"]["hypothesisApplied"],true);
         assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
+        assert_eq!(out["senderContext"]["evaluatedHypotheses"],3);
+        assert_eq!(out["senderContext"]["hypothesisComparisons"].as_array().unwrap().len(),3);
         assert_eq!(out["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
         assert_eq!(out["documentStructure"]["order"],baseline["documentStructure"]["order"]);
         assert_eq!(out["recipients"].as_array().unwrap().len(),1);

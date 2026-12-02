@@ -214,42 +214,41 @@ fn compare_block(records:&[&Value],profile:weights::Profile)->(i64,i64,usize){
     (profile.dealer_match_score(positive),profile.dealer_match_score(negative),
         supported.into_iter().filter(|v|*v).count())
 }
-pub(super) fn bounded_sender_hypothesis(context:&Value,rows:&[SelectedRecord<'_,'_>],
-    profile:weights::Profile)->Option<(Vec<usize>,Value)>{
-    if context["orderType"]!="AGENCY"{return None;}
-    // Initial integration scope: a separately labelled recipient and
-    // contiguous comparable dealer records. Single-field corroboration
-    // cannot certify a delivery zone; leave it in the existing candidate
-    // pool. No required exact name/address/phone combination.
-    let records=context["records"].as_array()?;
-    let boundary=rows.iter().position(|r|!r.unresolved&&r.zone==SourceZone::Recipient)?;
+pub(super) fn bounded_sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
+    profile:weights::Profile)->Vec<(Vec<usize>,Value)>{
+    if context["orderType"]!="AGENCY"{return Vec::new();}
+    // Keep the initial integration's bounded, explicit recipient scope.
+    // Every eligible extent reaches the common composition evaluator.
+    let Some(records)=context["records"].as_array()else{return Vec::new();};
+    let Some(boundary)=rows.iter().position(|r|!r.unresolved&&r.zone==SourceZone::Recipient)
+        else{return Vec::new();};
     let mut block=Vec::new();let mut indices=Vec::new();
-    let mut best:Option<(Vec<usize>,i64,i64)>=None;
-    let mut tied=false;
+    let mut hypotheses=Vec::new();
     for i in (0..boundary).rev(){
         let Some(e)=records.iter().find(|e|e["record"].as_u64()==Some(i as u64))else{break;};
         if e["wholeRecordMatch"]!=true{break;}
-        // A record with only contradictory evidence is not a sender
-        // candidate for automatic exclusion. It remains in the base view.
         if !e["comparableFeatures"].as_array().is_some_and(|a|
             a.iter().any(|v|v.as_i64().is_some_and(|s|s>0))){break;}
         block.push(e);indices.push(i);
         let (sender,opposition,supported)=compare_block(&block,profile);
-        if supported<2||sender<=opposition{continue;}
-        let margin=sender-opposition;
-        match &best{
-            None=>{best=Some((indices.clone(),sender,opposition));tied=false;},
-            Some((_,s,o)) if margin>*s-*o=>{
-                best=Some((indices.clone(),sender,opposition));tied=false;
-            }
-            Some((_,s,o)) if margin==*s-*o=>{tied=true;},
-            _=>{}
-        }
+        hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
+            "opposingEvidence":opposition,"supportedTypes":supported,
+            "margin":sender-opposition,"probabilityCalibrated":false})));
     }
-    let (indices,sender,opposition)=best?;
-    if tied{return None;}
-    Some((indices,json!({"senderEvidence":sender,"opposingEvidence":opposition,
-        "margin":sender-opposition,"probabilityCalibrated":false})))
+    hypotheses
+}
+// Rank only after downstream composition has been validated. Equal
+// viable evidence leaves the boundary unresolved, irrespective of order.
+pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
+    comparison:&Value,preserves:bool,candidate:T){
+    let Some(margin)=comparison["margin"].as_i64()else{return;};
+    if !preserves||comparison["supportedTypes"].as_u64().unwrap_or(0)<2||margin<=0{return;}
+    match best{
+        None=>{*best=Some((margin,candidate));*tied=false;},
+        Some((score,_)) if margin>*score=>{*best=Some((margin,candidate));*tied=false;},
+        Some((score,_)) if margin==*score=>{*tied=true;},
+        _=>{}
+    }
 }
 pub(super) fn preserves_other_sources(base:&Value,next:&Value,spans:&[(u64,u64)])->bool{
     let inside=|a:u64,b:u64|spans.iter().any(|&(x,y)|x<=a&&b<=y);
@@ -291,6 +290,25 @@ mod tests{
         assert!(s<o);
         assert_eq!(compare_block(&[&a,&a,&b],weights::BASELINE),
             compare_block(&[&a,&b],weights::BASELINE));
+    }
+    #[test]
+    fn sender_ranking_waits_for_composition_and_preserves_viable_ties(){
+        let high=json!({"margin":900,"supportedTypes":3});
+        let low=json!({"margin":500,"supportedTypes":2});
+        let single=json!({"margin":1200,"supportedTypes":1});
+        for reverse in [false,true]{
+            let mut best=None;let mut tied=false;
+            let mut candidates=vec![(&high,false,1),(&low,true,2),(&single,true,3)];
+            if reverse{candidates.reverse();}
+            for (score,preserves,id) in candidates{
+                consider_validated(&mut best,&mut tied,score,preserves,id);
+            }
+            assert_eq!(best,Some((500,2)));assert!(!tied);
+            consider_validated(&mut best,&mut tied,&low,true,4);
+            assert!(tied);
+            consider_validated(&mut best,&mut tied,&high,true,5);
+            assert_eq!(best,Some((900,5)));assert!(!tied);
+        }
     }
     #[test]
     fn selected_dealer_and_mode_control_direction_without_address_rewrite(){
