@@ -678,6 +678,19 @@ impl ExcelManager{
         }
         items.into_iter().map(|((name,_,_,_,_),qty)|(name,qty)).collect()
     }
+    // Match the existing ten-slot account worksheet: placeholders are
+    // presentation only, and additional real rows scroll within the table.
+    fn management_items_table(ui:&mut Ui,order_key:&str,items:&[(String,i64)])->Rect{
+        const VISIBLE_ROWS:usize=10;
+        crate::table::registry_table_min_rows(
+            ui,("excel-manage-items",order_key),["품목","수량"],
+            crate::table::RegistryColumns::balanced_text([160.0,84.0],1),
+            VISIBLE_ROWS,items.len(),|_|false,|row,cells,i,_|{
+                let (name,qty)=&items[i];
+                cell(row,cells[0],name,Align2::LEFT_CENTER,typography::ManagementTableCellRole::ProductName,i);
+                cell(row,cells[1],&format!("{qty}개"),Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Text,(i,1));
+            })
+    }
     fn start_order_management(&mut self,ctx:&egui::Context,entry:&QueueRow,action:&str){
         let Some(revision)=self.result.as_ref().and_then(|s|s.state["revision"].as_u64())else{return;};
         let action=action.to_owned();
@@ -732,30 +745,7 @@ impl ExcelManager{
                                 });
                             });
                             crate::ui_primitives::section_divider(ui);
-                            let width=ui.available_width().max(1.0);
-                            let qty_width=84.0_f32.min(width*0.3);
-                            let widths=[(width-qty_width-GAP).max(1.0),qty_width];
-                            let header=crate::table::management_inline_list_table_header(ui);
-                            let content=crate::table::master_header_begin(ui,header.header_rect,header.header_content_rect);
-                            let heads=crate::table::management_table_cells(content.min,&widths,HEADER,GAP);
-                            for (i,label) in ["품목","수량"].into_iter().enumerate(){
-                                let galley=typography::management_table_header_galley(ui,label);
-                                let align=if i==0{crate::table::HeadingAlign::Left(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET)}
-                                    else{crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:None}};
-                                crate::table::heading(ui,heads[i],content,heads[i].intersect(content),align,galley,None);
-                            }
-                            crate::table::header_finish(ui,header.header_rect);
-                            ui.scope(|list|{
-                                crate::table::management_table_row_body(list,width);
-                                for (i,(name,qty)) in items.iter().enumerate(){
-                                    let (rect,_)=list.shared_allocate_exact_size(Vec2::new(width,HEIGHT),Sense::hover());
-                                    crate::table::fixed_row(list,("excel-manage-item",i),rect,i,&widths,GAP,
-                                        crate::table::RowTone::Alternating,|row,cells|{
-                                            cell(row,cells[0],name,Align2::LEFT_CENTER,typography::ManagementTableCellRole::ProductName,i);
-                                            cell(row,cells[1],&format!("{qty}개"),Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Text,(i,1));
-                                        });
-                                }
-                            });
+                            Self::management_items_table(ui,&id,&items);
                             crate::ui_primitives::section_divider(ui);
                             let width=ui.available_width();
                             if self.tab==Tab::Store&&crate::button::action_with_min_width(ui,"매장 발송 확인",
@@ -1131,6 +1121,32 @@ impl ExcelManager{
 #[cfg(test)]
 mod table_state_tests {
     use super::*;
+
+    #[test]
+    fn order_management_items_reserve_ten_rows_in_scrollable_popup(){
+        for count in [0,1,10,11,20]{
+            let ctx=crate::ui_test_support::test_context();
+            let items=(0..count).map(|i|(format!("검증 품목 {i}"),1)).collect::<Vec<_>>();
+            for _ in 0..3{
+                let _=ctx.run(egui::RawInput{
+                    screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1000.0,900.0))),
+                    ..Default::default()
+                },|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        crate::popup::modal_flow_workspace(ui,|workspace|{
+                            workspace.header("주문 관리","닫기",true);
+                            workspace.scroll_region("test-excel-manage-body",670.0,|body|{
+                                let viewport=ExcelManager::management_items_table(body,"synthetic",&items);
+                                assert!((viewport.height()-10.0*HEIGHT).abs()<=1.0,
+                                    "count={count}, viewport={viewport:?}");
+                            });
+                            workspace.footer(|_|{},|_|{});
+                        });
+                    });
+                });
+            }
+        }
+    }
 
     #[test]
     fn shipment_exports_share_direct_execution_and_success_only_minimize(){
