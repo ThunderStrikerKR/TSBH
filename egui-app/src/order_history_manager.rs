@@ -624,22 +624,15 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             // It comes from the Rust projection of workflow.confirmations.
             let approval=&row["display"]["employeePaymentConfirmation"];
             let approval_text=approval_label(approval);
-            // Retain both date and time in the existing fixed-height row
-            // after narrowing the column; keep the full original tooltip.
-            if let Some((date,time))=approval_text.split_once(' '){
-                if valid_date_input(date)&&!date.is_empty()&&!time.is_empty(){
-                    let mid=columns[5].center().y;
-                    paint_center(ui,Rect::from_min_max(columns[5].min,
-                        egui::pos2(columns[5].right(),mid)),date);
-                    paint_center(ui,Rect::from_min_max(egui::pos2(columns[5].left(),mid),
-                        columns[5].max),time);
-                }else{paint_center(ui,columns[5],approval_text);}
-            }else{paint_center(ui,columns[5],approval_text);}
+            // Keep the entire confirmation date and time on one line.
+            paint_center(ui,columns[5],approval_text);
+            #[cfg(test)]
+            crate::ui_test_support::record("history payment confirmation single line",columns[5]);
             crate::ui_primitives::overflow_region_tooltip(ui,columns[5].intersect(area),
                 ui.make_persistent_id(("history-payment-time",id)),
                 history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
             let message=field(&row["display"],"trackingMessage");
-            // Two independent equal-width action slots; the data-row click
+            // Two independent compact action slots; the data-row click
             // region ends before this cell.
             let control=columns[6].shrink2(
                 Vec2::new(theme::SPACE_8,theme::SPACE_4)
@@ -648,14 +641,15 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 control,area.intersect(control),egui::Layout::left_to_right(Align::Center),
                 true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                    let button_width=(control.width()-theme::SPACE_8)*0.5;
+                    let management_width=64.0;
+                    let copy_width=(control.width()-theme::SPACE_8-management_width).max(0.0);
                     let detail=crate::button::action_with_min_width(actions,if SHOW_ORDER_DETAIL_ACTION{"상세"}else{"관리"},
-                        theme::ButtonRole::TableSecondary,true,button_width);
+                        theme::ButtonRole::TableSecondary,true,management_width);
                     #[cfg(test)]
                     crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
                     let copy=crate::button::action_with_min_width(actions,"운송장 복사",
-                        theme::ButtonRole::Standard,!message.is_empty(),button_width);
+                        theme::ButtonRole::Standard,!message.is_empty(),copy_width);
                     #[cfg(test)]
                     crate::ui_test_support::record("history order copy action",copy.rect);
                     if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
@@ -1607,6 +1601,9 @@ mod tests{
         let columns=crate::table::management_table_cells(rect.min,&COLS,ROW_HEIGHT,COL_GAP);
         assert!(columns[6].contains_rect(detail)&&columns[6].contains_rect(copy));
         assert!(detail.right()<=copy.left());
+        assert!(detail.width()<copy.width());
+        assert!(detail.width()<=72.0);
+        assert!(initial.iter().any(|(role,rect)|*role=="history payment confirmation single line"&&*rect==columns[5]));
         let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         for pos in [columns[1].center(),columns[2].center()]{
             draw(vec![Event::PointerMoved(pos)]);
