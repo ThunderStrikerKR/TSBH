@@ -126,10 +126,9 @@ pub(super) fn delete_order(payload:&Value)->Result<Value,String>{
 }
 
 
-// This is the workflow half of src/workflow.ts::applyOrderRawEdit.
-// The recognition parser is session 1's authority: parsedRecipients is
-// specifically the unchanged parseOrder(raw, selectedClient, state) output.
-// No product recognition, guessed IDs, timestamps or SQLite writes happen here.
+// Raw correction uses the current native recognition result.
+// These helpers preserve existing identities and source links during reconciliation.
+// The caller supplies the timestamp and event IDs; SQLite writes remain outside this reducer.
 fn set_if_present(target:&mut Value,key:&str,source:&Value)->Result<(),String>{
     if let Some(value)=source.get(key){set(target,key,value.clone())?;}
     else{target.as_object_mut().ok_or("수취인 정보 형식 오류")?.remove(key);}
@@ -415,7 +414,7 @@ mod document_raw_edit_tests{
         let state=json!({"orders":[old],"clients":[],"products":[],"aliases":[]});
         let raw="김가상\n서울특별시 마포구 월드컵로 20 한개";
         let result=apply_raw_edit(&json!({"state":state,"orderId":"o","raw":raw,
-            "parsedRecipients":[],"now":"2026-12-02T00:00:00Z","eventIds":["edit-1"]})).unwrap();
+            "now":"2026-12-02T00:00:00Z","eventIds":["edit-1"]})).unwrap();
         let order=&result["state"]["orders"][0];
         assert_eq!(order["analysisRaw"],raw);
         assert_eq!(order["recognitionBaseline"]["initialAnalysis"],initial);

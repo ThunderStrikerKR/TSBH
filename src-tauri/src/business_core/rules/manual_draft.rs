@@ -54,7 +54,7 @@ fn initial(payload:&Value)->Result<Value,String>{
         spans.push(s);
     }
     // Only actual projected source links may seed a manual assignment.
-    // Candidate/nearest-row display references are not source ownership.
+    // Candidate display references are not source ownership.
     let source_keys=recipients.iter().flat_map(|r|
         rows(field(r,"sources")).iter().chain(
             rows(field(r,"items")).iter().flat_map(|i|rows(field(i,"sources")).iter())))

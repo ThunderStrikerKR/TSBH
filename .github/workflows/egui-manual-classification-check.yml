@@ -65,6 +65,25 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tests/rust-migration/recognition -> target
+      - name: Audit retired residual-review references across tracked source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only paths, line numbers and matched identifiers; never print raw fixtures.
+          pattern='unassigned_?evidence|unassigned_?review_?retained'
+          echo "Tracked files: $(git ls-files | wc -l)"
+          status=0
+          git grep -n -I -i -o -E "$pattern" -- . ':!docs/**' ':!**/*.md' ':!**/*.json' ':!**/*.csv' ':!.github/**' || status=$?
+          if [[ "$status" -gt 1 ]]; then exit "$status"; fi
+          status=0
+          git grep -n -I -i -o -E "$pattern" -- src-tauri/src egui-app/src crates/bando-data-access/src src || status=$?
+          if [[ "$status" -eq 0 ]]; then
+            echo "Retired residual-review identifier in active source."
+            exit 1
+          elif [[ "$status" -ne 1 ]]; then
+            exit "$status"
+          fi
+          echo "PASS: no retired residual-review identifier in active source."
       - name: Compile and discover existing recognition regressions
         shell: bash
         run: |
