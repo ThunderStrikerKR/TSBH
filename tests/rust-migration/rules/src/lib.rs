@@ -366,7 +366,15 @@ mod regression {
     }
     #[test]
     fn freight_edit_downgrades_approval_and_requires_new_notice() {
-        let s=workflow_state("POSTPAID");
+        let mut s=workflow_state("POSTPAID");
+        let locked=json!({"state":s,"shipmentId":"shipment:o1:r1","origin":"FACTORY",
+            "value":6500,"action":"set_shipment_freight","eventId":"locked",
+            "now":"2026-11-13T10:00:00+09:00"});
+        assert!(execute("apply_workflow_action",locked).is_err());
+        // A prior independent recheck may invalidate only freight while
+        // leaving financial approval intact. Retain the original recheck test.
+        s["workflow"]["shipments"][0]["step"]=json!(1);
+        s["workflow"]["shipments"][0]["stageValidity"]=json!([true,false,true,false]);
         let edited=run("apply_workflow_action",json!({
             "state":s,"shipmentId":"shipment:o1:r1","origin":"FACTORY",
             "value":6500,"action":"set_shipment_freight",
@@ -745,6 +753,13 @@ mod regression {
             "confirmedAt":"2026-11-13T09:00:00+09:00","actor":"작업자",
             "allocations":[{"shipmentId":"shipment:o1:r1","amount":36300}]
         }]);
+        assert!(execute("apply_workflow_action",json!({
+            "state":state,"action":"set_shipment_freight","shipmentId":"shipment:o1:r1",
+            "origin":"FACTORY","value":7000,"eventId":"locked",
+            "now":"2026-11-13T13:30:00+09:00"
+        })).is_err());
+        state["workflow"]["shipments"][0]["step"]=json!(1);
+        state["workflow"]["shipments"][0]["stageValidity"]=json!([true,false,true,true]);
         let updated=run("apply_workflow_action",json!({
             "state":state,"action":"set_shipment_freight",
             "shipmentId":"shipment:o1:r1","origin":"FACTORY","value":7000,

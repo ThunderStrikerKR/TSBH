@@ -110,6 +110,28 @@ fn stage_three(base: &Value, payment: &str) -> Value {
     state
 }
 
+/// Exercise the actual undo reducer, including preservation of historical
+/// completion evidence. The approved edit boundary is stage 1 (freight) or
+/// stage 0 (client), not the old stage-3 direct-edit bypass.
+fn undo_to(mut state:Value,target:i64,seed:&str)->Value{
+    while let Some(step)=state["workflow"]["shipments"][0]["step"].as_i64(){
+        if step<=target{break;}
+        let next=rust("apply_workflow_action",json!({
+            "state":state,"action":"undo_group","groupId":"group:synthetic",
+            "eventId":format!("{seed}:{step}"),"now":"2026-11-26T08:55:00+09:00","actor":"검증 담당자"
+        })).expect("explicit stage undo");
+        assert!(next["state"]["workflow"]["shipments"][0]["step"].as_i64().unwrap()<step);
+        state=next["state"].clone();
+    }
+    state
+}
+fn unlock_saved(conn:&mut Connection,saved:Value,target:i64,seed:&str)->Value{
+    let revision=saved["revision"].as_u64().unwrap();
+    let next=undo_to(saved.clone(),target,seed);
+    if next==saved{return saved;}
+    write_snapshot(conn,next,revision,true).expect("persist actual undo")
+}
+
 #[test]
 fn native_draft_preview_and_reconcile_are_read_only_against_relational_sqlite() {
     let (isolated, mut conn) = IsolatedDatabase::open();
@@ -1076,13 +1098,16 @@ fn native_workflow_freight_edit_normalizes_remote_and_reopens_sqlite(){
     let source=stage_three(&before,"POSTPAID");
     let saved=write_snapshot(&mut conn,source,0,true)
         .expect("stage-three workflow fixture must persist");
-    let decision=rust("apply_workflow_action",json!({
-        "state":saved,"action":"set_shipment_freight",
+    let request=|state:&Value|json!({
+        "state":state,"action":"set_shipment_freight",
         "groupId":"group:synthetic","shipmentId":"shipment:synthetic",
         "origin":"FACTORY","appliedCharge":6000,"remoteChecked":true,
         "eventId":"event:workflow-freight-edit",
         "now":"2026-11-13T12:45:00+09:00","actor":"검증 담당자"
-    })).expect("native workflow freight edit must be accepted");
+    });
+    assert!(rust("apply_workflow_action",request(&saved)).is_err());
+    let saved=unlock_saved(&mut conn,saved,1,"freight-unlock");
+    let decision=rust("apply_workflow_action",request(&saved)).expect("native workflow freight edit after undo");
     let changed=decision["state"].clone();
     assert_eq!(changed["workflow"]["shipments"][0]["charges"]["FACTORY"],3000);
     assert_eq!(changed["orders"][0]["recipients"][0]["shippingCharges"]["FACTORY"],3000);
@@ -1118,8 +1143,10 @@ fn native_workflow_confirmed_origin_edit_preserves_first_receipt_and_rechecks(){
     let mut locked=saved.clone();
     locked["workflow"]["shipments"][0]["transferred"]=json!(true);
     assert!(rust("order_edit_rules",command(&locked,"group:synthetic","STORE")).is_err());
+    assert!(rust("order_edit_rules",command(&saved,"group:synthetic","STORE")).is_err());
+    let saved=unlock_saved(&mut conn,saved,1,"origin-unlock");
     let result=rust("order_edit_rules",command(&saved,"group:synthetic","STORE"))
-        .expect("confirmed order origin edit");
+        .expect("confirmed order origin edit after undo");
     let changed=&result["state"];
     let before=&saved["orders"][0];
     let after=&changed["orders"][0];
@@ -1163,6 +1190,9 @@ fn native_workflow_confirmed_recipient_item_edit_preserves_receipt_prices_and_id
         "now":"2026-11-26T09:05:00+09:00","eventSeed":seed,
         "change":{"recipientId":"recipient:synthetic","field":field,"itemId":item,"value":value}
     });
+    assert!(rust("order_edit_rules",command(&current,"name",Value::Null,json!("수정 수취인"),"locked")).is_err());
+    let saved=unlock_saved(&mut conn,saved,1,"item-unlock");
+    current=saved.clone();
     let invalid=command(&current,"quantity",json!("item:synthetic"),json!("0"),"invalid");
     assert!(rust("order_edit_rules",invalid).is_err());
     let mut wrong=command(&current,"name",Value::Null,json!("잘못된 대상"),"invalid");
@@ -1224,8 +1254,11 @@ fn native_confirmed_dealer_and_vat_edits_keep_first_receipt_and_validate_billing
         "now":"2026-11-26T09:10:00+09:00","eventSeed":seed,
         "change":{"recipientId":"recipient:synthetic","field":field,"value":value}
     });
-    let vat=rust("order_edit_rules",command(&saved,"vatSettings",
-        json!({"scope":"all","recipientIds":[],"rateBps":750}),"vat-edit")).unwrap();
+    let vat_value=json!({"scope":"all","recipientIds":[],"rateBps":750});
+    assert!(rust("order_edit_rules",command(&saved,"vatSettings",vat_value.clone(),"vat-locked")).is_err());
+    assert!(rust("order_edit_rules",command(&saved,"clientId",json!("confirmed-edit-new-client"),"client-locked")).is_err());
+    let saved=unlock_saved(&mut conn,saved,1,"vat-unlock");
+    let vat=rust("order_edit_rules",command(&saved,"vatSettings",vat_value,"vat-edit")).unwrap();
     let state=&vat["state"];
     assert_eq!(state["orders"][0]["recipients"][0]["vatRateBps"],750);
     let preview=rust("preview_workflow",json!({"state":state})).unwrap();
@@ -1238,6 +1271,7 @@ fn native_confirmed_dealer_and_vat_edits_keep_first_receipt_and_validate_billing
     blocked["workflow"]["shipments"][0]["step"]=json!(4);
     assert!(rust("order_edit_rules",command(&blocked,"clientId",
         json!("confirmed-edit-new-client"),"blocked-dealer")).is_err());
+    let vat_saved=unlock_saved(&mut conn,vat_saved,0,"client-unlock");
     let dealer_edit=rust("order_edit_rules",command(&vat_saved,"clientId",
         json!("confirmed-edit-new-client"),"dealer-edit")).unwrap();
     let state=&dealer_edit["state"];
@@ -1382,7 +1416,7 @@ fn scoped_freight_reconciliation_matches_full_for_target_and_preserves_other_ord
 fn native_snapshot_update_reuses_authoritative_before_image_and_rolls_back(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();
-    let fixture=stage_three(&initial,"POSTPAID");
+    let fixture=undo_to(stage_three(&initial,"POSTPAID"),1,"transaction-unlock");
     let saved=write_snapshot(&mut conn,fixture,0,true).unwrap();
     let revision=saved["revision"].as_u64().unwrap();
     let mut calls=0;
@@ -1672,7 +1706,7 @@ fn stable_freight_precommit_global_validation_rolls_back_unrelated_invalid_link(
 fn relational_workflow_event_migration_and_append_preserve_audit(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();
-    let saved=write_snapshot(&mut conn,stage_three(&initial,"POSTPAID"),0,true).unwrap();
+    let saved=write_snapshot(&mut conn,undo_to(stage_three(&initial,"POSTPAID"),1,"migration-unlock"),0,true).unwrap();
     let backup=bando_data_access::workflow_events::migrate_with_backup(&mut conn,&isolated.root)
         .unwrap().expect("verified migration backup");
     let backup_conn=bando_data_access::backup_service::read_backup(std::path::Path::new(&backup)).unwrap();
@@ -1764,7 +1798,7 @@ fn relational_workflow_event_migration_and_append_preserve_audit(){
 fn relational_workflow_state_migration_and_delta_preserve_links(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();
-    let saved=write_snapshot(&mut conn,stage_three(&initial,"POSTPAID"),0,true).unwrap();
+    let saved=write_snapshot(&mut conn,undo_to(stage_three(&initial,"POSTPAID"),1,"migration-unlock"),0,true).unwrap();
     assert!(bando_data_access::workflow_state::migrate_with_backup(&mut conn,&isolated.root).is_err());
     bando_data_access::workflow_events::migrate_with_backup(&mut conn,&isolated.root).unwrap();
     let event_split=get_snapshot(&conn).unwrap();
@@ -1941,4 +1975,117 @@ fn native_detach_regroup_preserves_shipment_financial_and_audit_records(){
     drop(conn);
     let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),merged);
+}
+
+#[test]
+fn queued_order_restore_undo_lock_and_amount_comparison_survive_sqlite(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=stage_three(&get_snapshot(&conn).unwrap(),"POSTPAID");
+    let mut saved=write_snapshot(&mut conn,initial,0,true).unwrap();
+    let call=|s:&Value,action:&str,id:&str|json!({
+        "state":s,"action":action,"groupId":"group:synthetic","shipmentId":"shipment:synthetic",
+        "eventId":id,"now":"2026-11-26T09:00:00+09:00","actor":"검증 담당자"
+    });
+    for (action,id) in [("advance_group","approve"),("process_group","queue"),("restore_queued_order","return")]{
+        let result=rust("apply_workflow_action",call(&saved,action,id)).unwrap();
+        saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    }
+    assert_eq!(saved["workflow"]["queue"][0]["status"],"CANCELLED");
+    assert_eq!(saved["workflow"]["shipments"][0]["transferred"],false);
+    assert_eq!(saved["workflow"]["shipments"][0]["step"],4);
+    let perms=|s:&Value|rust("read_shipments",json!({"state":s})).unwrap()["shipments"][0]["editPermissions"].clone();
+    assert_eq!(perms(&saved),json!({"client":false,"recipient":false,"order":false}));
+    saved=unlock_saved(&mut conn,saved,1,"return-undo");
+    assert_eq!(perms(&saved),json!({"client":false,"recipient":true,"order":true}));
+    let change=rust("apply_workflow_action",json!({
+        "state":saved,"action":"set_shipment_freight","shipmentId":"shipment:synthetic",
+        "groupId":"group:synthetic","origin":"FACTORY","appliedCharge":4000,
+        "eventId":"change","now":"2026-11-26T09:05:00+09:00","actor":"검증 담당자"
+    })).unwrap();
+    saved=write_snapshot(&mut conn,change["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    let result=rust("apply_workflow_action",call(&saved,"advance_group","freight-complete")).unwrap();
+    saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    let event=saved["workflow"]["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(event["action"],"주문 금액 변경 안내");
+    assert_eq!(event["before"],36300);
+    assert_eq!(event["after"],37400);
+    assert_eq!(perms(&saved),json!({"client":false,"recipient":false,"order":false}));
+    saved=unlock_saved(&mut conn,saved,0,"client-again");
+    assert_eq!(perms(&saved),json!({"client":true,"recipient":true,"order":true}));
+    drop(conn);
+    let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+    assert_eq!(perms(&saved),json!({"client":true,"recipient":true,"order":true}));
+}
+
+#[test]
+fn queued_order_deletion_removes_only_linked_payment_and_sales(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let mut initial=stage_three(&get_snapshot(&conn).unwrap(),"POSTPAID");
+    let mut other=initial["orders"][0].clone();
+    other["id"]=json!("order:other");
+    other["recipients"][0]["id"]=json!("recipient:other");
+    other["recipients"][0]["items"][0]["id"]=json!("item:other");
+    other["confirmationSnapshot"]["data"]["id"]=other["id"].clone();
+    other["confirmationSnapshot"]["recipients"]=other["recipients"].clone();
+    other["confirmationSnapshot"]["data"]["recipients"]=other["recipients"].clone();
+    initial["orders"].as_array_mut().unwrap().push(other);
+    let mut source=initial["workflow"]["sources"][0].clone();
+    source["id"]=json!("source:other");source["orderId"]=json!("order:other");source["number"]=json!(2);
+    initial["workflow"]["sources"].as_array_mut().unwrap().push(source);
+    let mut group=initial["workflow"]["groups"][0].clone();
+    group["id"]=json!("group:other");group["sourceId"]=json!("source:other");
+    initial["workflow"]["groups"].as_array_mut().unwrap().push(group);
+    let mut ship=initial["workflow"]["shipments"][0].clone();
+    ship["id"]=json!("shipment:other");ship["orderId"]=json!("order:other");
+    ship["recipientId"]=json!("recipient:other");ship["groupId"]=json!("group:other");ship["sourceId"]=json!("source:other");
+    initial["workflow"]["shipments"].as_array_mut().unwrap().push(ship);
+    let mut event=initial["workflow"]["events"][0].clone();
+    event["id"]=json!("event:other");event["groupId"]=json!("group:other");event["shipmentIds"]=json!(["shipment:other"]);
+    initial["workflow"]["events"].as_array_mut().unwrap().push(event);
+    initial["workflow"]["payments"]=json!([{
+        "id":"shared-payment","dealerId":"synthetic-workflow-client","amount":50000,
+        "paidAt":"2026-11-13T12:00:00+09:00","account":initial["settings"]["accounts"][0],
+        "allocations":[{"shipmentId":"shipment:synthetic","amount":20000},{"shipmentId":"shipment:other","amount":30000}]
+    }]);
+    let mut saved=write_snapshot(&mut conn,initial,0,true).unwrap();
+    let call=|s:&Value,action:&str,id:&str|json!({
+        "state":s,"action":action,"groupId":"group:synthetic","shipmentId":"shipment:synthetic",
+        "eventId":id,"now":"2026-11-26T09:00:00+09:00","actor":"검증 담당자"
+    });
+    for (action,id) in [("advance_group","approve"),("process_group","queue")]{
+        let result=rust("apply_workflow_action",call(&saved,action,id)).unwrap();
+        saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    }
+    let mut sent=saved.clone();
+    sent["workflow"]["queue"][0]["status"]=json!("EXPORTED");
+    assert!(rust("apply_workflow_action",call(&sent,"delete_queued_order","reject")).is_err());
+    assert!(rust("apply_workflow_action",call(&sent,"restore_queued_order","reject")).is_err());
+    let result=rust("apply_workflow_action",call(&saved,"delete_queued_order","delete")).unwrap();
+    let next=result["state"].clone();
+    assert_eq!(next["workflow"]["payments"][0]["amount"],30000);
+    assert_eq!(next["workflow"]["payments"][0]["allocations"],json!([{"shipmentId":"shipment:other","amount":30000}]));
+    assert_eq!(next["orders"][1],saved["orders"][1]);
+    assert_eq!(next["workflow"]["shipments"][1],saved["workflow"]["shipments"][1]);
+    assert_eq!(next["workflow"]["queue"][0]["status"],"CANCELLED");
+    assert!(next["orders"][0]["deletedAt"].is_string());
+    let mut forged=next.clone();
+    forged["workflow"]["payments"][0]["amount"]=json!(1);
+    assert!(rust("validate_workflow",json!({"state":forged,"before":saved})).is_err());
+    let committed=write_snapshot(&mut conn,next,saved["revision"].as_u64().unwrap(),true).expect("exact queued deletion");
+    let history=rust("list_order_history",json!({"state":committed,"query":"","date":"2026-11-13"})).unwrap();
+    assert_eq!(history.as_array().unwrap().len(),1);
+    assert_eq!(history[0]["order"]["id"],"order:other");
+    let settlement=business_core::execute("output","prepare_settlement",json!({
+        "state":committed,"date":"2026-11-13","historyRows":history
+    })).unwrap();
+    assert_eq!(settlement["summary"]["cashReceived"],Value::Null); // financial rows verified below
+    assert_eq!(settlement["orderRows"].as_array().unwrap().len(),1);
+    let counts=bando_data_access::recommendation_evidence::SaleOrderCounts::at(&committed,
+        "synthetic-workflow-client",chrono::NaiveDate::from_ymd_opt(2026,11,13).unwrap());
+    let pid=committed["orders"][1]["recipients"][0]["items"][0]["productId"].as_str().unwrap();
+    assert_eq!(counts.rank(pid),(100,100));
+    drop(conn);
+    let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),committed);
 }
