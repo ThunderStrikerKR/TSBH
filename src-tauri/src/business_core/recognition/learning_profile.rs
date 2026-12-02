@@ -120,7 +120,8 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
         }
     }
     Ok(json!({"status":"diagnostic_only","pattern":pattern,
-        "trialCount":profiles.len(),"chosenParameters":weights::parameters(profiles[selected]),
+        "trialCount":profiles.len(),"search":"finite_single_and_joint_feature_trials_v1",
+        "globalOptimumClaimed":false,"chosenParameters":weights::parameters(profiles[selected]),
         "baselineParameters":weights::parameters(profiles[0]),
         "changedParameters":selected!=0,"training":{"baseline":train[0].wire(),"candidate":train[selected].wire()},
         "holdout":{"baseline":validation[0].wire(),"candidate":validation[1].wire()},

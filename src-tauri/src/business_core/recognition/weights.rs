@@ -1,5 +1,5 @@
 //! Fixed baseline configuration and normalized evidence scores.
-//! Experimental profiles are only selectable by the native test harness.
+//! Experimental profiles are diagnostic; the active baseline is unchanged.
 //! Hard business constraints must be applied before these soft scores.
 pub(super) const SCALE:i64=1000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -15,6 +15,8 @@ pub(super) struct Profile{
     pub(super) repetition:i64,
     pub(super) type_priority:i64,
     pub(super) type_length:i64,
+    // Per-role additive term, zero in the existing baseline.
+    pub(super) type_adjustments:[i64;7],
     pub(super) sku_length:i64,
     pub(super) sku_option:i64,
     pub(super) quantity_distance:i64,
@@ -22,7 +24,7 @@ pub(super) struct Profile{
 }
 pub(super) const BASELINE:Profile=Profile{id:"baseline-v1",version:1,decay:Decay::Reciprocal,
     direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_length:0,
-    sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1};
+    type_adjustments:[0;7],sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1};
 impl Profile{
     // The actual production relation calculation, shared by every
     // delivery/item owner and the existing profile unit check.
@@ -37,6 +39,10 @@ impl Profile{
         // Proposal insertion order is not a written document feature.
         self.type_priority*ratio(priority as usize,3)
             +self.type_length*ratio(length,line_length)
+    }
+    pub(super) fn field_type(self,kind:&str,priority:u8,length:usize,line_length:usize)->i64{
+        self.name(priority,length,line_length)
+            + TYPE_ROLES.iter().position(|role|*role==kind).map_or(0,|i|self.type_adjustments[i])
     }
     pub(super) fn quantity_link(self,line_distance:usize,char_distance:usize,same_paragraph:bool,same_cycle:Option<bool>)->i64{
         self.quantity_distance*proximity(self.decay,line_distance,char_distance)
@@ -71,21 +77,39 @@ pub(super) const EXPERIMENTS:[Profile;4]=[
     Profile{id:"exponential-v1",decay:Decay::Exponential,direction:2,distance:3,paragraph:1,repetition:3,
         type_priority:2,type_length:1,sku_length:1,sku_option:3,quantity_distance:1,quantity_local:3,..BASELINE},
 ];
-// Diagnostic search uses existing experimental coefficient values.
-// Individual changes permit attribution; no operational activation.
+pub(super) const TYPE_ROLES:[&str;7]=["name","address","phone","mobile","note","product","quantity"];
+// Finite diagnostic search using existing coefficient values and related
+// combinations. Role adjustment steps derive from the existing priority
+// score unit. No probability, global-optimality or approval claim.
 pub(super) fn training_trials()->Vec<Profile>{
     let mut out=vec![BASELINE];
+    let mut push=|mut p:Profile|{
+        p.id=BASELINE.id;
+        if !out.contains(&p){out.push(p);}
+    };
     macro_rules! vary{
-        ($field:ident)=>{
+        ($($field:ident),+)=>{
             for trial in EXPERIMENTS{
-                let next=Profile{$field:trial.$field,..BASELINE};
-                if !out.contains(&next){out.push(next);}
+                push(Profile{$($field:trial.$field,)+..BASELINE});
             }
         };
     }
     vary!(decay);vary!(direction);vary!(distance);vary!(paragraph);
     vary!(repetition);vary!(type_priority);vary!(type_length);
     vary!(sku_length);vary!(sku_option);vary!(quantity_distance);vary!(quantity_local);
+    vary!(direction,distance);vary!(paragraph,repetition);
+    vary!(type_priority,type_length);vary!(sku_length,sku_option);
+    vary!(quantity_distance,quantity_local);
+    for trial in EXPERIMENTS{push(trial);}
+    let unit=ratio(1,3);
+    for role in 0..TYPE_ROLES.len(){
+        for step in [-2,-1,1,2]{
+            let mut p=BASELINE;
+            p.type_adjustments[role]=step*unit;
+            push(p);
+        }
+    }
+    for p in out.iter_mut().skip(1){p.id="learning-trial-v1";}
     out
 }
 pub(super) fn parameters(p:Profile)->serde_json::Value{
@@ -93,6 +117,8 @@ pub(super) fn parameters(p:Profile)->serde_json::Value{
         Decay::Linear=>"linear",Decay::Reciprocal=>"reciprocal",Decay::Exponential=>"exponential"},
         "direction":p.direction,"distance":p.distance,"paragraph":p.paragraph,
         "repetition":p.repetition,"typePriority":p.type_priority,"typeLength":p.type_length,
+        "typeAdjustments":TYPE_ROLES.iter().zip(p.type_adjustments)
+            .map(|(&kind,score)|(kind,score)).collect::<std::collections::BTreeMap<_,_>>(),
         "skuLength":p.sku_length,"skuOption":p.sku_option,
         "quantityDistance":p.quantity_distance,"quantityLocal":p.quantity_local})
 }
@@ -111,6 +137,30 @@ mod tests{
         assert_eq!(ratio(usize::MAX,usize::MAX),SCALE);
         assert_eq!(ratio(1,2),500);
         assert_ne!(decay(Decay::Linear,3,3),decay(Decay::Reciprocal,3,3));
+    }
+    #[test]
+    fn role_adjustments_use_the_same_formula_without_baseline_lock(){
+        let p=BASELINE;
+        for role in TYPE_ROLES{
+            assert_eq!(p.field_type(role,1,1,1),p.name(1,1,1));
+        }
+        let mut trial=p;
+        let product=TYPE_ROLES.iter().position(|r|*r=="product").unwrap();
+        trial.type_adjustments[product]=2*ratio(1,3);
+        assert!(p.field_type("name",2,1,1)>p.field_type("product",1,1,1));
+        assert!(trial.field_type("product",1,1,1)>trial.field_type("name",2,1,1));
+        assert_eq!(trial.field_type("address",3,1,1),p.field_type("address",3,1,1));
+    }
+    #[test]
+    fn training_search_preserves_joint_trials_and_unmodified_baseline(){
+        let trials=training_trials();
+        assert_eq!(trials[0],BASELINE);
+        assert!(trials.iter().any(|p|p.direction!=BASELINE.direction&&p.distance!=BASELINE.distance));
+        assert!(trials.iter().any(|p|p.type_adjustments.iter().any(|&v|v>0)));
+        assert!(trials.iter().any(|p|p.type_adjustments.iter().any(|&v|v<0)));
+        let keys=trials.iter().map(|p|parameters(*p).to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(keys.len(),trials.len());
+        assert!(trials.iter().skip(1).all(|p|p.id!="baseline-v1"));
     }
     #[test]
     fn experimental_weight_profiles_keep_version_and_component_bounds(){

@@ -774,7 +774,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     let line_length=line.chars().count();
     let offer=|kind,span:(usize,usize),priority,structural|{
         FieldTypeCandidate{kind,span,priority,structural,
-            score:profile.name(priority,line[span.0..span.1].chars().count(),line_length)}
+            score:profile.field_type(kind,priority,line[span.0..span.1].chars().count(),line_length)}
     };
     for &(kind,span) in boundaries{
         candidates.push(offer(kind,span,3,true));
@@ -7011,6 +7011,21 @@ mod tests {
         assert!(shared.repeats.iter().all(|r|r.span.end<=raw.len()));
         let line=&raw[raw.rfind("GT-1").unwrap()..];
         assert_eq!(search.decision(line)["productId"],"pgt");
+    }
+    #[test]
+    fn role_adjustment_changes_common_competition_not_eligibility(){
+        let base=weights::BASELINE;
+        let mut trial=base;
+        trial.type_adjustments[weights::TYPE_ROLES.iter().position(|r|*r=="product").unwrap()]
+            =2*weights::ratio(1,3);
+        let pool=|p:weights::Profile|["name","product"].into_iter().zip([2,1])
+            .map(|(kind,priority)|FieldTypeCandidate{kind,span:(0,3),priority,
+                structural:false,score:p.field_type(kind,priority,1,1)}).collect::<Vec<_>>();
+        let before=pool(base);let after=pool(trial);
+        assert!(before[0].dominates(&before[1],&before));
+        assert!(after[1].dominates(&after[0],&after));
+        assert_eq!(before.iter().map(|c|(c.kind,c.span)).collect::<Vec<_>>(),
+            after.iter().map(|c|(c.kind,c.span)).collect::<Vec<_>>());
     }
     #[test]
     fn baseline_candidate_trace_does_not_change_business_result(){
