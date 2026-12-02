@@ -268,6 +268,18 @@ jobs:
           cargo test --manifest-path egui-app/Cargo.toml raw_correction_review_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path egui-app/Cargo.toml initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
+      - name: Verify H05 historical order display, editing and SQLite backup restoration
+        run: |
+          cargo test --manifest-path egui-app/Cargo.toml order_history_detail::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path egui-app/Cargo.toml order_history_manager::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path crates/bando-data-access/Cargo.toml rules::history::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path crates/bando-data-access/Cargo.toml rules::order_edit::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
         run: cargo test --manifest-path egui-app/Cargo.toml date_navigation_segmented_control_tests -- --nocapture
       - name: Verify recipient arrows alone disable while the 1/N label remains visible

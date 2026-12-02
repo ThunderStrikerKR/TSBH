@@ -313,6 +313,46 @@ mod operational_backup_tests {
     }
 
     #[test]
+    fn completed_pre_document_review_order_survives_backup_restore(){
+        let temp=Temp::new();
+        let mut conn=fixture(&temp.0);
+        // Historical fixture only: preserve retired JSON metadata as opaque
+        // saved data, without reintroducing an operational reader.
+        let key=concat!("unassigned","Evidence");
+        let mut order=get_snapshot(&conn).unwrap()["orders"][0].clone();
+        order["confirmedAt"]=json!("2026-11-13T09:01:00Z");
+        order["status"]=json!("EXPORTED");
+        order["paid"]=json!(true);
+        order["receipt"]=json!({"original":"합성 주문 원문"});
+        let mut row=order["recipients"][0].clone();
+        row[key]=json!([{"kind":"quantity","text":"한개","start":0,"end":2}]);
+        row[concat!("unassigned","ReviewRetained")]=json!(true);
+        row.as_object_mut().unwrap().remove("items");
+        order.as_object_mut().unwrap().remove("recipients");
+        conn.execute("UPDATE core_orders SET confirmed_at=?1,status='EXPORTED',payload=?2 WHERE id='o'",
+            rusqlite::params!["2026-11-13T09:01:00Z",order.to_string()]).unwrap();
+        conn.execute("UPDATE core_recipients SET payload=?1 WHERE id='r'",[row.to_string()]).unwrap();
+        conn.execute("UPDATE order_index SET confirmed_at=?1,status='EXPORTED' WHERE id='o'",
+            ["2026-11-13T09:01:00Z"]).unwrap();
+        conn.execute("DELETE FROM reception_working_orders",[]).unwrap();
+        conn.execute("DELETE FROM reception_confirmed_edits",[]).unwrap();
+        let before=get_snapshot(&conn).unwrap()["orders"][0].clone();
+        let backup=manual_backup(&conn,&temp.0).unwrap();
+        let changed=crate::update_v2_snapshot(&mut conn,7,false,|current|{
+            let mut next=current.clone();
+            next["settings"]["operatorName"]=json!("변경 담당자");
+            Ok(next)
+        }).unwrap();
+        assert_eq!(changed["orders"][0],before);
+        restore_backup(&mut conn,&temp.0,&backup).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap()["orders"][0],before);
+        assert_eq!(get_snapshot(&read_backup(Path::new(&backup)).unwrap()).unwrap()["orders"][0],before);
+        for table in ["reception_working_orders","reception_confirmed_edits"]{
+            assert_eq!(conn.query_row(&format!("SELECT COUNT(*) FROM {table}"),[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        }
+    }
+
+    #[test]
     fn aggregate_jobs_survive_real_backup_and_restore_with_new_generation(){
         use crate::excel_aggregate_jobs as jobs;
         let temp=Temp::new();let mut conn=fixture(&temp.0);

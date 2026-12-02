@@ -404,13 +404,18 @@ mod document_raw_edit_tests{
     use super::*;
     #[test]
     fn document_raw_edit_rebuilds_review_and_keeps_initial_evidence(){
+        for legacy in [false,true]{
         let initial=json!({"recipients":[],"candidates":[]});
-        let old=json!({"id":"o","orderType":"AGENCY","clientId":"",
+        let mut old=json!({"id":"o","orderType":"AGENCY","clientId":"",
             "raw":"이전 발주","analysisRaw":"이전 발주","recipients":[],
             "documentReview":{"schemaVersion":1,"complete":true,"materials":[]},
             "documentReviewApprovals":{"old":{"approvedAt":"2026-12-01"}},
             "manualClassification":{"blocks":[],"assignments":{}},
             "recognitionBaseline":{"initialAnalysis":initial}});
+        if legacy{
+            old.as_object_mut().unwrap().remove("documentReview");
+            old.as_object_mut().unwrap().remove("documentReviewApprovals");
+        }
         let state=json!({"orders":[old],"clients":[],"products":[],"aliases":[]});
         let raw="김가상\n서울특별시 마포구 월드컵로 20 한개";
         let result=apply_raw_edit(&json!({"state":state,"orderId":"o","raw":raw,
@@ -424,5 +429,6 @@ mod document_raw_edit_tests{
         assert!(order["analysisEvidence"].as_array().unwrap().iter().any(|c|
             c["kind"]=="quantity"&&c["text"]=="한개"&&c["recipientId"].is_null()));
         assert!(order["documentReview"]["materials"].as_array().unwrap().iter().any(|m|m["text"]=="한개"));
+        }
     }
 }
