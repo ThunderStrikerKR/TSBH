@@ -143,115 +143,348 @@ fn pattern_key(v:&Value)->Option<String>{
         ||!roles.iter().all(|r|r.as_u64().is_some_and(|n|n>0&&n<=31)){return None;}
     Some(json!({"version":v["version"],"roles":roles}).to_string())
 }
-struct Record{base:Vec<f64>,learned:Vec<f64>,actual:usize}
-fn records(order:&Value)->Option<Vec<Record>>{
-    let mut out=Vec::new();
-    let mut sources=BTreeSet::new();
-    for r in order["records"].as_array()?{
-        let source=r["sourceId"].as_str().filter(|s|!s.is_empty())?;
-        if !sources.insert(source){return None;}
-        let ids=r["candidateIds"].as_array()?;
-        let unique=ids.iter().map(|v|v.as_str().filter(|s|!s.is_empty()))
-            .collect::<Option<BTreeSet<_>>>()?;
-        if unique.len()!=ids.len()||ids.is_empty(){return None;}
-        // Last bin is outside/unrepresented; never a selectable candidate.
-        let n=ids.len()+1;
-        let actual=r["actualCandidateId"].as_str().filter(|s|!s.is_empty())?;
-        let actual=ids.iter().position(|v|v.as_str()==Some(actual)).unwrap_or(ids.len());
-        let base=distribution(&r["basic"],n)?;
-        let learned=distribution(&r["learned"],n)?;
-        out.push(Record{base,learned,actual});
-    }
-    (!out.is_empty()&&out.len()<=4096).then_some(out)
+#[derive(Default)]
+struct ModelPairCounts{
+    eligible:u64,baseline_covered:u64,candidate_covered:u64,paired:u64,
+    both_agree:u64,baseline_only:u64,candidate_only:u64,both_disagree:u64,
+    fallback_baseline_agrees:u64,fallback_candidate_agrees:u64,
+    orders:u64,paired_orders:u64,macro_baseline:f64,macro_candidate:f64,
+    order_deltas:Vec<f64>,paired_order_deltas:Vec<f64>,
 }
-/// Chronological phases per exact pattern. The first phase trains upstream;
-/// subsequent phases independently fit both calibration transforms, then
-/// the mix, then evaluate. A label crossing a boundary cannot enter an
-/// earlier phase. No global minimum or shared pattern denominator.
-fn fit_pattern(orders:&[&Value])->Result<Value,String>{
-    let mut timed=Vec::new();
-    for o in orders{
-        let start=date(&o["analysisAt"]).ok_or("분석 시각 오류")?;
-        let confirmed=date(&o["confirmedAt"]).ok_or("확정 시각 오류")?;
-        if start>=confirmed{return Err("학습 시각 순서 오류".into());}
-        timed.push((start,confirmed,*o));
+// Each observation is a whole-order mean in [-1,1]. Hoeffding does
+// not assume normally distributed errors or independent lines in an order.
+fn order_delta_interval(values:&[f64],alpha:f64)->Value{
+    if values.is_empty()||!(0.0..1.0).contains(&alpha){
+        return json!({"orders":values.len(),"mean":null,"lower":null,"upper":null});
     }
-    timed.sort_by_key(|(start,_,_)|*start);
-    let n=timed.len();
-    let insufficient=||json!({"status":"insufficient","weight":0.0,"orders":n});
-    // Port the old chronological cutoff idea, with an explicit training
-    // phase before calibration. These fractions are diagnostic only.
-    if n<25{return Ok(insufficient());}
-    let cal_at=timed[n*2/5].0;
-    let mix_at=timed[n*3/5].0;
-    let test_at=timed[n*4/5].0;
-    if !(timed[0].0<cal_at&&cal_at<mix_at&&mix_at<test_at){return Ok(insufficient());}
-    let mut train=0;let mut calibration=Vec::new();let mut mixing=Vec::new();let mut test=Vec::new();
-    let mut excluded=0;
-    for (start,confirmed,o) in timed{
-        if start<cal_at{if confirmed<cal_at{train+=1;}else{excluded+=1;}continue;}
-        let (phase,end)=if start<mix_at{(&mut calibration,Some(mix_at))}
-            else if start<test_at{(&mut mixing,Some(test_at))}else{(&mut test,None)};
-        if end.is_some_and(|t|confirmed>=t){excluded+=1;continue;}
-        // Training evidence and source verification remain an upstream
-        // obligation. Never claim these supplied vectors are calibrated
-        // operational probabilities or certified historical predictions.
-        let cutoff=date(&o["trainingCutoff"]).ok_or("학습 자료 기준 시각 누락")?;
-        if cutoff>cal_at||cutoff>=start{return Err("후속 학습 자료 혼입".into());}
-        phase.push(records(o).ok_or("공통 후보 분포 오류")?);
+    let n=values.len() as f64;
+    let mean=values.iter().sum::<f64>()/n;
+    let radius=(2.0*(2.0/alpha).ln()/n).sqrt();
+    json!({"orders":values.len(),"mean":mean,"lower":(mean-radius).max(-1.0),
+        "upper":(mean+radius).min(1.0),"confidenceLevel":1.0-alpha,
+        "method":"bounded_order_mean_hoeffding_two_sided",
+        "assumes_independent_orders":true})
+}
+// Exact binomial tail evaluated in log space, including n=250.
+fn binomial_tail(n:usize,k:usize,p:f64,upper:bool)->f64{
+    if p<=0.0{return if if upper{0>=k}else{0<=k}{1.0}else{0.0};}
+    if p>=1.0{return if if upper{n>=k}else{n<=k}{1.0}else{0.0};}
+    let mut log_choose=0.0;let mut sum=0.0;
+    let log_p=p.ln();let log_q=(-p).ln_1p();
+    for i in 0..=n{
+        if (upper&&i>=k)||(!upper&&i<=k){
+            sum+=(log_choose+i as f64*log_p+(n-i) as f64*log_q).exp();
+        }
+        if i<n{log_choose+=((n-i) as f64).ln()-((i+1) as f64).ln();}
     }
-    if train==0||calibration.len()<MIN_CALIBRATION_ORDERS||mixing.len()<MIN_BLEND_ORDERS||test.is_empty(){
-        return Ok(insufficient());
+    sum.clamp(0.0,1.0)
+}
+// One-sided exact upper confidence bound for the probability that an
+// entire order's mean agreement deteriorates, not a field-level error rate.
+fn order_harm_upper(n:usize,harm:usize,alpha:f64)->Option<f64>{
+    if n==0||harm>n||!(0.0..1.0).contains(&alpha){return None;}
+    if harm==n{return Some(1.0);}
+    let (mut lo,mut hi)=(0.0,1.0);
+    for _ in 0..60{
+        let mid=(lo+hi)/2.0;
+        if binomial_tail(n,harm,mid,false)>alpha{lo=mid;}else{hi=mid;}
     }
-    let mut basic=ShadowFit::default();let mut learned=ShadowFit::default();
-    for order in &calibration{
-        let samples=|side:bool|order.iter().map(|r|ShadowCalibrationSample{
-            distribution:if side{r.learned.clone()}else{r.base.clone()},actual:r.actual}).collect::<Vec<_>>();
-        basic.add_order(&samples(false));learned.add_order(&samples(true));
-    }
-    let (bt,bs)=basic.parameters().ok_or("기본 보정 표본 부족")?;
-    let (lt,ls)=learned.parameters().ok_or("학습 보정 표본 부족")?;
-    let calibrated=|order:&Vec<Record>|order.iter().map(|r|BlendSample{
-        legacy:shadow_transform(&r.base,bt,bs),shadow:shadow_transform(&r.learned,lt,ls),
-        actual:r.actual}).collect::<Vec<_>>();
-    let mut fit=BlendFit::default();
-    for order in &mixing{fit.add_order(&calibrated(order));}
-    let w=fit.weight().ok_or("결합 표본 부족")?;
-    let mut losses=[0.0;3];
-    for order in &test{
-        let samples=calibrated(order);
-        for s in &samples{
-            losses[0]+=multiclass_brier(&s.legacy,s.actual)/samples.len() as f64;
-            losses[1]+=multiclass_brier(&s.shadow,s.actual)/samples.len() as f64;
-            losses[2]+=multiclass_brier(&blend_distribution(&s.legacy,&s.shadow,w),s.actual)/samples.len() as f64;
+    Some(hi)
+}
+fn order_inference(values:&[f64],alpha:f64)->Value{
+    let wins=values.iter().filter(|v|**v>1e-10).count();
+    let losses=values.iter().filter(|v|**v< -1e-10).count();
+    let discordant=wins+losses;
+    json!({"orderMeanInterval":order_delta_interval(values,alpha),
+        "improvedOrders":wins,"worsenedOrders":losses,"tiedOrders":values.len()-discordant,
+        "oneSidedImprovementSignP":(discordant>0).then(||binomial_tail(discordant,wins,0.5,true)),
+        "oneSidedDeteriorationSignP":(discordant>0).then(||binomial_tail(discordant,losses,0.5,true)),
+        "orderHarmUpper":order_harm_upper(values.len(),losses,alpha),
+        "alpha":alpha,"representativeLabelsVerified":false})
+}
+impl ModelPairCounts{
+    fn observe(&mut self,old:&str,actual:&str,a:Option<&str>,b:Option<&str>){
+        self.eligible+=1;
+        self.baseline_covered+=u64::from(a.is_some());self.candidate_covered+=u64::from(b.is_some());
+        self.fallback_baseline_agrees+=u64::from(a.unwrap_or(old)==actual);
+        self.fallback_candidate_agrees+=u64::from(b.unwrap_or(old)==actual);
+        if let (Some(a),Some(b))=(a,b){
+            self.paired+=1;
+            match (a==actual,b==actual){
+                (true,true)=>self.both_agree+=1,(true,false)=>self.baseline_only+=1,
+                (false,true)=>self.candidate_only+=1,(false,false)=>self.both_disagree+=1,
+            }
         }
     }
-    let losses=losses.map(|x|x/test.len() as f64);
-    Ok(json!({"status":"fit_diagnostic_only","weight":w,"basicCalibration":[bt,bs],
-        "learnedCalibration":[lt,ls],"trainingOrders":train,"calibrationOrders":calibration.len(),
-        "weightOrders":mixing.len(),"testOrders":test.len(),"excludedBoundaryOrders":excluded,
-        "testMacroBrier":losses,"phaseCutoffs":[cal_at.to_rfc3339(),mix_at.to_rfc3339(),test_at.to_rfc3339()]}))
+    fn merge_order(&mut self,o:Self){
+        if o.eligible==0{return;}
+        self.orders+=1;self.eligible+=o.eligible;self.baseline_covered+=o.baseline_covered;
+        self.candidate_covered+=o.candidate_covered;self.paired+=o.paired;
+        self.both_agree+=o.both_agree;self.baseline_only+=o.baseline_only;
+        self.candidate_only+=o.candidate_only;self.both_disagree+=o.both_disagree;
+        self.fallback_baseline_agrees+=o.fallback_baseline_agrees;
+        self.fallback_candidate_agrees+=o.fallback_candidate_agrees;
+        self.order_deltas.push((o.fallback_candidate_agrees as f64-o.fallback_baseline_agrees as f64)/o.eligible as f64);
+        if o.paired>0{
+            self.paired_order_deltas.push((o.candidate_only as f64-o.baseline_only as f64)/o.paired as f64);
+            self.paired_orders+=1;
+            self.macro_baseline+=(o.both_agree+o.baseline_only) as f64/o.paired as f64;
+            self.macro_candidate+=(o.both_agree+o.candidate_only) as f64/o.paired as f64;}
+    }
+    fn wire(&self)->Value{
+        let div=|v:f64,n:u64|(n>0).then(||v/n as f64);
+        json!({"eligibleObservations":self.eligible,"baselineCovered":self.baseline_covered,
+            "candidateCovered":self.candidate_covered,"pairedObservations":self.paired,
+            "pairedCoverage":div(self.paired as f64,self.eligible),
+            "bothAgree":self.both_agree,"baselineOnlyAgrees":self.baseline_only,
+            "candidateOnlyAgrees":self.candidate_only,"bothDisagree":self.both_disagree,
+            "baselineAgreement":div((self.both_agree+self.baseline_only) as f64,self.paired),
+            "candidateAgreement":div((self.both_agree+self.candidate_only) as f64,self.paired),
+            "pairedDelta":div(self.candidate_only as f64-self.baseline_only as f64,self.paired),
+            "fallbackBaselineAgreement":div(self.fallback_baseline_agrees as f64,self.eligible),
+            "fallbackCandidateAgreement":div(self.fallback_candidate_agrees as f64,self.eligible),
+            "independentOrders":self.orders,"pairedOrders":self.paired_orders,
+            "orderMacroBaselineAgreement":div(self.macro_baseline,self.paired_orders),
+            "orderMacroCandidateAgreement":div(self.macro_candidate,self.paired_orders)})
+    }
+    fn wire_with_inference(&self,alpha:f64)->Value{
+        let mut v=self.wire();
+        v["fallbackOrderInference"]=order_inference(&self.order_deltas,alpha);
+        v["pairedOrderInference"]=order_inference(&self.paired_order_deltas,alpha);
+        v
+    }
+}
+// Same frozen observation contract as D01-D04, not a second classifier.
+// Old support mass budget (P05, ratio 3) retained for diagnostic comparison
+// only. Negative correction evidence is not counted as positive mass.
+const SUPPORT_RATIO:f64=3.0;
+type Key=(String,String);
+type Mass=BTreeMap<String,f64>;
+struct Label{source:(u64,u64),key:Key,old:String,actual:String,corrected:bool}
+struct Order<'a>{id:&'a str,start:chrono::DateTime<chrono::FixedOffset>,
+    confirmed:chrono::DateTime<chrono::FixedOffset>,labels:Vec<Label>,report:Value,records:&'a Value}
+fn one(v:&Value)->Option<&str>{
+    let a=v.as_array().filter(|a|a.len()==1)?;
+    a[0].as_str().filter(|s|!s.is_empty())
+}
+fn key(task:&str,kind:&Value)->Option<Key>{
+    if !matches!(task,"type"|"product"|"variant"|"quantity"|"recipient_ownership"|
+        "product_ownership"|"quantity_link"){return None;}
+    let source=if matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link"){
+        kind.as_str()?.to_owned()
+    }else{String::new()};
+    Some((task.to_owned(),source))
+}
+fn read_order(o:&Value,as_of:chrono::DateTime<chrono::FixedOffset>)->Result<(String,Order<'_>),String>{
+    let source=&o["sourceOrder"];
+    let id=source["id"].as_str().filter(|s|!s.is_empty()).ok_or("확정 원본 주문 ID 누락")?;
+    let start=date(&o["analysisAt"]).ok_or("분석 시각 오류")?;
+    let confirmed=date(&source["confirmedAt"]).ok_or("확정 시각 오류")?;
+    if !(start<confirmed&&confirmed<as_of){return Err("학습 시각 순서 오류".into());}
+    // Later edits cannot be retroactively treated as evidence available at
+    // original confirmation. Exclude these orders from retrospective fitting.
+    if source["postConfirmationEdits"].as_array().is_some_and(|v|!v.is_empty()){
+        return Err("확정 후 정정된 자료의 역사적 시점 검증 필요".into());
+    }
+    let pattern=pattern_key(&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+        ["documentStructure"]["pattern"]).ok_or("확정 원본 패턴 오류")?;
+    let report=super::learning_context::summarize_confirmation(source)?;
+    if report["auditCoverage"]["verifiedManifestOrders"]!=1{return Err("검증된 확정 이력 필요".into());}
+    let compared=super::observations::compare(source)?;
+    let mut labels=Vec::new();
+    let mut seen=BTreeSet::new();
+    for ob in compared["observations"].as_array().into_iter().flatten(){
+        if ob["eligibleForCandidateLearning"]!=true{continue;}
+        let corrected=ob["outcome"]=="explicit_correction_observed";
+        if !corrected&&ob["outcome"]!="unchanged_observed"{continue;}
+        let Some(k)=key(ob["task"].as_str().unwrap_or(""),&ob["sourceKind"])else{continue;};
+        let Some(a)=ob["source"]["start"].as_u64()else{continue;};
+        let Some(b)=ob["source"]["end"].as_u64()else{continue;};
+        let (Some(old),Some(actual))=(one(&ob["initialCandidates"]),one(&ob["finalCandidates"]))else{continue;};
+        if a>=b||!seen.insert((k.clone(),a,b)){return Err("중복 또는 잘못된 관측 좌표".into());}
+        labels.push(Label{source:(a,b),key:k,old:old.to_owned(),actual:actual.to_owned(),corrected});
+    }
+    Ok((pattern,Order{id,start,confirmed,labels,report,records:&o["records"]}))
+}
+fn add_order_mass(mass:&mut Mass,o:&Order<'_>,k:&Key)->Result<bool,String>{
+    let rows=o.report["fieldContextStatistics"].as_array().ok_or("학습 원장 투영 누락")?;
+    let mut found=None;
+    for r in rows{
+        let ctx:Value=serde_json::from_str(r["key"].as_str().ok_or("학습 키 오류")?)
+            .map_err(|e|e.to_string())?;
+        if !ctx["client"].is_null()||key(ctx["task"].as_str().unwrap_or(""),
+            &ctx["feature"]["sourceKind"]).as_ref()!=Some(k){continue;}
+        if found.replace(&r["counts"]).is_some(){return Err("중복 학습 문맥".into());}
+    }
+    let Some(c)=found else{return Ok(false);};
+    let map=|name:&str|->Result<BTreeMap<String,u64>,String>{
+        c[name].as_object().ok_or("학습 기여량 누락")?.iter()
+            .map(|(k,v)|v.as_u64().map(|n|(k.clone(),n)).ok_or("학습 기여량 오류".into())).collect()
+    };
+    let weak=map("weakCandidates")?;let strong=map("explicitPositiveCandidates")?;
+    let wn=weak.values().sum::<u64>();let sn=strong.values().sum::<u64>();
+    let (w,s)=match (wn>0,sn>0){
+        (true,true)=>(1.0/(1.0+SUPPORT_RATIO),SUPPORT_RATIO/(1.0+SUPPORT_RATIO)),
+        (true,false)=>(1.0/SUPPORT_RATIO,0.0),(false,true)=>(0.0,1.0),
+        (false,false)=>return Ok(false)
+    };
+    for (counts,n,budget) in [(weak,wn,w),(strong,sn,s)]{
+        if n>0{for (id,count) in counts{*mass.entry(id).or_default()+=budget*count as f64/n as f64;}}
+    }
+    Ok(true)
+}
+struct Record<'a>{label:&'a Label,ids:Vec<String>,sample:Option<BlendSample>}
+fn records<'a>(o:&'a Order<'_>,k:&Key,mass:&Mass)->Result<Vec<Record<'a>>,String>{
+    let mut supplied=BTreeMap::new();
+    for r in o.records.as_array().into_iter().flatten(){
+        let Some(rk)=key(r["task"].as_str().unwrap_or(""),&r["sourceKind"])else{return Err("평가 대상 오류".into());};
+        if &rk!=k{continue;}
+        let a=r["start"].as_u64().ok_or("평가 좌표 오류")?;
+        let b=r["end"].as_u64().ok_or("평가 좌표 오류")?;
+        if supplied.insert((a,b),r).is_some(){return Err("중복 평가 좌표".into());}
+    }
+    let total=mass.values().sum::<f64>();
+    let mut out=Vec::new();
+    for label in o.labels.iter().filter(|l|&l.key==k){
+        let mut ids=Vec::new();let mut sample=None;
+        if let Some(r)=supplied.remove(&label.source){
+            let raw=r["candidateIds"].as_array().ok_or("평가 후보 누락")?;
+            ids=raw.iter().map(|v|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned))
+                .collect::<Option<Vec<_>>>().ok_or("평가 후보 오류")?;
+            if ids.is_empty()||ids.len()>4096||ids.iter().collect::<BTreeSet<_>>().len()!=ids.len(){
+                return Err("중복 또는 잘못된 평가 후보".into());
+            }
+            let base=distribution(&r["basic"],ids.len()+1).ok_or("기본 후보 분포 오류")?;
+            if total>0.0&&ids.contains(&label.old){
+                let mut learned=ids.iter().map(|id|mass.get(id).copied().unwrap_or(0.0)/total).collect::<Vec<_>>();
+                let outside=mass.iter().filter(|(id,_)|!ids.contains(id)).map(|(_,v)|v).sum::<f64>()/total;
+                learned.push(outside);
+                if !valid_distribution(&learned,ids.len()+1){return Err("학습 후보 분포 오류".into());}
+                let actual=ids.iter().position(|id|id==&label.actual).unwrap_or(ids.len());
+                sample=Some(BlendSample{legacy:base,shadow:learned,actual});
+            }
+        }
+        out.push(Record{label,ids,sample});
+    }
+    if !supplied.is_empty(){return Err("검증된 원문 관측과 연결되지 않은 평가 후보".into());}
+    Ok(out)
+}
+// Allocate enough orders to the existing fitting minima before using
+// proportional surplus. A tied time or late confirmation is never split.
+fn split_counts(n:usize)->Option<(usize,usize,usize)>{
+    let cal=(n/5).max(MIN_CALIBRATION_ORDERS);
+    let mix=(n/5).max(MIN_BLEND_ORDERS);
+    let test=(n/5).max(1);
+    let train=n.checked_sub(cal+mix+test)?;
+    (train>0).then_some((train,cal,mix))
+}
+fn unique_top(p:&[f64],ids:usize)->Option<usize>{
+    let mut ranked=(0..p.len()).collect::<Vec<_>>();
+    ranked.sort_by(|&a,&b|p[b].total_cmp(&p[a]));
+    let first=*ranked.first()?;
+    (first<ids&&ranked.get(1).is_none_or(|&j|p[first]>p[j]+1e-10)).then_some(first)
+}
+fn fit_group(orders:&[&Order<'_>],k:&Key,alpha:f64)->Result<Value,String>{
+    let n=orders.len();
+    let insufficient=||json!({"status":"insufficient","weight":0.0,"orders":n});
+    let Some((train_n,cal_n,mix_n))=split_counts(n)else{return Ok(insufficient());};
+    let cal_at=orders[train_n].start;
+    let mix_at=orders[train_n+cal_n].start;
+    let test_at=orders[train_n+cal_n+mix_n].start;
+    if !(orders[0].start<cal_at&&cal_at<mix_at&&mix_at<test_at){return Ok(insufficient());}
+    let mut mass=Mass::new();let mut train=0;let mut excluded=0;
+    let mut calibration=Vec::new();let mut mixing=Vec::new();let mut test=Vec::new();
+    for &o in orders{
+        if o.start<cal_at{
+            if o.confirmed<cal_at{if add_order_mass(&mut mass,o,k)?{train+=1;}}
+            else{excluded+=1;}
+            continue;
+        }
+        let (phase,end)=if o.start<mix_at{(&mut calibration,Some(mix_at))}
+            else if o.start<test_at{(&mut mixing,Some(test_at))}else{(&mut test,None)};
+        if end.is_some_and(|t|o.confirmed>=t){excluded+=1;continue;}
+        phase.push(o);
+    }
+    if train==0{return Ok(insufficient());}
+    let mut basic=ShadowFit::default();let mut learned=ShadowFit::default();
+    for o in &calibration{
+        let r=records(o,k,&mass)?;
+        let samples=|side:bool|r.iter().filter_map(|r|r.sample.as_ref()).map(|s|ShadowCalibrationSample{
+            distribution:if side{s.shadow.clone()}else{s.legacy.clone()},actual:s.actual}).collect::<Vec<_>>();
+        basic.add_order(&samples(false));learned.add_order(&samples(true));
+    }
+    let (Some((bt,bs)),Some((lt,ls)))=(basic.parameters(),learned.parameters())else{return Ok(insufficient());};
+    let calibrated=|s:&BlendSample|BlendSample{legacy:shadow_transform(&s.legacy,bt,bs),
+        shadow:shadow_transform(&s.shadow,lt,ls),actual:s.actual};
+    let mut fit=BlendFit::default();
+    for o in &mixing{fit.add_order(&records(o,k,&mass)?.iter()
+        .filter_map(|r|r.sample.as_ref()).map(&calibrated).collect::<Vec<_>>());}
+    let Some(w)=fit.weight()else{return Ok(insufficient());};
+    let mut losses=[0.0;3];let mut covered=0usize;
+    let mut unchanged=ModelPairCounts::default();let mut corrected=ModelPairCounts::default();
+    for o in &test{
+        let records=records(o,k,&mass)?;
+        let mut u=ModelPairCounts::default();let mut c=ModelPairCounts::default();
+        let mut local=[0.0;3];let mut count=0;
+        for r in &records{
+            let pair=if r.label.corrected{&mut c}else{&mut u};
+            let old=r.label.old.as_str();let actual=r.label.actual.as_str();
+            if let Some(sample)=r.sample.as_ref(){
+                let s=calibrated(sample);
+                let combined=blend_distribution(&s.legacy,&s.shadow,w);
+                local[0]+=multiclass_brier(&s.legacy,s.actual);
+                local[1]+=multiclass_brier(&s.shadow,s.actual);
+                local[2]+=multiclass_brier(&combined,s.actual);count+=1;
+                // Zero weight and ambiguous/outside maxima retain original
+                // decision. Proposals still require current engine replay.
+                let proposal=if w==0.0{None}else{unique_top(&combined,r.ids.len()).map(|i|r.ids[i].as_str())};
+                pair.observe(old,actual,Some(old),proposal);
+            }else{pair.observe(old,actual,Some(old),None);}
+        }
+        if count>0{covered+=1;for i in 0..3{losses[i]+=local[i]/count as f64;}}
+        unchanged.merge_order(u);corrected.merge_order(c);
+    }
+    let groups=[("unchanged_proxy",unchanged),("explicit_correction",corrected)].into_iter()
+        .map(|(label,counts)|json!({"sourceKind":"all","legacyRoute":"all","contextLevel":"all",
+            "labelKind":label,"metrics":counts.wire_with_inference(alpha)})).collect::<Vec<_>>();
+    // Same metrics schema as the retired governance gate. Never assert
+    // external frozen inputs, source digests, or parser replay are verified.
+    let report=json!({"status":"paired_model_replay_diagnostic_only","currentSourceDigestsVerified":false,
+        "sameFrozenInputs":false,"missingOrInactiveOrders":null,"inferencePolicyVersion":1,
+        "inferenceAlpha":alpha,"groups":groups});
+    Ok(json!({"status":"fit_diagnostic_only","weight":w,"basicCalibration":[bt,bs],"learnedCalibration":[lt,ls],
+        "trainingOrders":train,"calibrationOrders":basic.orders,"weightOrders":fit.orders,
+        "testOrders":test.len(),"coveredTestOrders":covered,"excludedBoundaryOrders":excluded,
+        "testMacroBrier":(covered>0).then(||losses.map(|x|x/covered as f64)),
+        "phaseCutoffs":[cal_at.to_rfc3339(),mix_at.to_rfc3339(),test_at.to_rfc3339()],
+        "pairedReport":report,"governanceVerdict":governance_verdict(&report,alpha)}))
 }
 pub(super) fn evaluate(payload:&Value)->Result<Value,String>{
     let orders=payload["orders"].as_array().ok_or("평가 주문 목록 누락")?;
-    if orders.len()>250{return Err("평가 주문 한도 초과".into());}
-    let mut ids=BTreeSet::new();let mut groups=BTreeMap::<String,Vec<&Value>>::new();
+    let as_of=date(&payload["evaluationAsOf"]).ok_or("평가 기준 시각 누락")?;
+    let alpha=governance_alpha(1);
+    let mut ids=BTreeSet::new();let mut groups=BTreeMap::<String,Vec<Order<'_>>>::new();
+    // Process patterns separately; no shared sample ceiling. The caller
+    // can submit one changed pattern at a time. No truncation or eviction.
     for o in orders{
-        let id=o["id"].as_str().filter(|s|!s.is_empty()).ok_or("주문 ID 누락")?;
-        if !ids.insert(id){return Err("중복 평가 주문".into());}
-        let key=pattern_key(&o["pattern"]).ok_or("패턴 규격 오류")?;
-        groups.entry(key).or_default().push(o);
+        let (pattern,order)=read_order(o,as_of)?;
+        if !ids.insert(order.id){return Err("중복 평가 주문".into());}
+        groups.entry(pattern).or_default().push(order);
     }
     let mut results=Vec::new();
-    for (key,orders) in groups{
-        results.push(json!({"pattern":serde_json::from_str::<Value>(&key).map_err(|e|e.to_string())?,
-            "fit":fit_pattern(&orders)?}));
+    for (pattern,mut orders) in groups{
+        orders.sort_by_key(|o|o.start);
+        let keys=orders.iter().flat_map(|o|o.labels.iter().map(|l|l.key.clone())).collect::<BTreeSet<_>>();
+        let mut tasks=Vec::new();
+        for k in keys{
+            let cohort=orders.iter().filter(|o|o.labels.iter().any(|l|l.key==k)).collect::<Vec<_>>();
+            tasks.push(json!({"task":k.0,"sourceKind":k.1,"fit":fit_group(&cohort,&k,alpha)?}));
+        }
+        results.push(json!({"pattern":serde_json::from_str::<Value>(&pattern).map_err(|e|e.to_string())?,"tasks":tasks}));
     }
     Ok(json!({"status":"diagnostic_only","sourceProvenanceVerified":false,
         "eligibleForAutomaticDecision":false,"decisionChanged":false,"patterns":results}))
 }
-// The retired paired gate is retained as a pure diagnostic policy only.
-// No registry pointer is modified; a supplied report is not proof.
 pub(super) fn governance(payload:&Value)->Result<Value,String>{
     let look=payload["look"].as_u64().filter(|n|*n>0).ok_or("검증 차수 오류")?;
     let verdict=governance_verdict(&payload["report"],governance_alpha(look));
@@ -272,40 +505,63 @@ mod tests{
             shadow:vec![0.9,0.05,0.05],actual:0}]);}
         assert_eq!(f.weight(),Some(1.0));
     }
+
     fn fixture(prefix:&str,role:u16,n:usize)->Vec<Value>{
         let zero=chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap();
         (0..n).map(|i|{
             let at=zero+chrono::Duration::days(i as i64+1);
-            json!({"id":format!("{prefix}{i}"),"pattern":{"version":2,"roles":[role]},
-                "analysisAt":at.to_rfc3339(),"confirmedAt":(at+chrono::Duration::hours(1)).to_rfc3339(),
-                "trainingCutoff":zero.to_rfc3339(),"records":[{"sourceId":"s","candidateIds":["a","b"],
-                    "actualCandidateId":"a","basic":[0.2,0.7,0.1],"learned":[0.9,0.05,0.05]}]})
+            let confirmed=(at+chrono::Duration::hours(1)).to_rfc3339();
+            let source=json!({"start":0,"end":1,"text":"가","field":"name","targetId":"r","recipientId":"r"});
+            let row=json!({"id":"r","name":"가","sources":[source],"items":[]});
+            let first=json!({"recipients":[row],"candidates":[{"start":0,"end":1,"text":"가","kind":"name","value":"가"}],
+                "documentStructure":{"schemaVersion":2,"pattern":{"version":2,"roles":[role]},
+                    "slots":[{"start":0,"line":0,"paragraph":0,"scalar":0}],"repeats":[]}});
+            json!({"analysisAt":at.to_rfc3339(),"sourceOrder":{"id":format!("{prefix}{i}"),
+                "learningActive":true,"confirmedAt":confirmed,"recognitionAuditEvents":[],
+                "confirmationSnapshot":{"at":confirmed,"raw":"가","recipients":[row],
+                    "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":first}}},
+                "records":[{"task":"type","start":0,"end":1,"candidateIds":["name","product"],"basic":[0.2,0.7,0.1]}]})
         }).collect()
     }
-    #[test]
-    fn pattern_fit_isolated_and_holdout_does_not_tune(){
-        let a=fixture("a",1,60);let b=fixture("b",2,60);
-        let only=evaluate(&json!({"orders":a})).unwrap();
-        assert_eq!(only["patterns"][0]["fit"]["status"],"fit_diagnostic_only");
-        let mut both=a.clone();both.extend(b);
-        assert_eq!(evaluate(&json!({"orders":both})).unwrap()["patterns"][0],only["patterns"][0]);
-        let mut changed=a.clone();
-        for o in &mut changed[48..]{o["records"][0]["actualCandidateId"]=json!("b");}
-        let next=evaluate(&json!({"orders":changed})).unwrap();
-        for key in ["weight","basicCalibration","learnedCalibration"]{
-            assert_eq!(next["patterns"][0]["fit"][key],only["patterns"][0]["fit"][key]);
-        }
-        assert_ne!(next["patterns"][0]["fit"]["testMacroBrier"],only["patterns"][0]["fit"]["testMacroBrier"]);
+    fn evaluate_fixture(orders:Vec<Value>)->Result<Value,String>{
+        evaluate(&json!({"orders":orders,"evaluationAsOf":"2030-01-01T00:00:00Z"}))
     }
     #[test]
-    fn rejects_future_training_duplicate_orders_and_invalid_distribution(){
+    fn sparse_pattern_and_large_other_pattern_are_independent(){
+        let b=fixture("b",2,30);
+        let only=evaluate_fixture(b.clone()).unwrap();
+        assert_eq!(only["patterns"][0]["tasks"][0]["fit"]["status"],"fit_diagnostic_only");
+        let mut both=fixture("a",1,1000);both.extend(b);
+        let result=evaluate_fixture(both).unwrap();
+        assert_eq!(result["patterns"][1],only["patterns"][0]);
+        let fit=&result["patterns"][1]["tasks"][0]["fit"];
+        assert_eq!(fit["governanceVerdict"],"insufficient");
+        assert!(fit["pairedReport"]["groups"].is_array());
+    }
+    #[test]
+    fn duplicate_invalid_source_and_future_labels_fail_closed(){
         let a=fixture("a",1,60);
-        let mut b=a.clone();b[24]["trainingCutoff"]=b[24]["confirmedAt"].clone();
-        assert!(evaluate(&json!({"orders":b})).is_err());
-        let mut b=a.clone();b.push(a[0].clone());assert!(evaluate(&json!({"orders":b})).is_err());
-        let mut b=a.clone();b[24]["records"][0]["basic"]=json!([0.5,0.5,0.5]);
-        assert!(evaluate(&json!({"orders":b})).is_err());
-        assert_eq!(evaluate(&json!({"orders":fixture("b",2,5)})).unwrap()["patterns"][0]["fit"]["weight"],0.0);
+        let mut b=a.clone();b.push(a[0].clone());assert!(evaluate_fixture(b).is_err());
+        let mut b=a.clone();b[24]["records"][0]["basic"]=json!([0.5,0.5,0.5]);assert!(evaluate_fixture(b).is_err());
+        let mut b=a.clone();b[0]["sourceOrder"]["recognitionAuditEvents"]=Value::Null;
+        // Missing manifest IDs cannot certify training.
+        b[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["missing"]);
+        assert!(evaluate_fixture(b).is_err());
+        let mut b=a.clone();b[59]["sourceOrder"]["confirmedAt"]=json!("2031-01-01T00:00:00Z");
+        assert!(evaluate_fixture(b).is_err());
+    }
+    #[test]
+    fn test_scores_cannot_change_fitted_weight_and_missing_inputs_count(){
+        let a=fixture("a",1,60);
+        let one=evaluate_fixture(a.clone()).unwrap();
+        let mut b=a.clone();for o in &mut b[48..]{o["records"]=json!([]);}
+        let two=evaluate_fixture(b).unwrap();
+        let x=&one["patterns"][0]["tasks"][0]["fit"];
+        let y=&two["patterns"][0]["tasks"][0]["fit"];
+        for k in ["weight","basicCalibration","learnedCalibration"]{assert_eq!(x[k],y[k]);}
+        assert_eq!(y["coveredTestOrders"],0);
+        assert_eq!(y["pairedReport"]["groups"][0]["metrics"]["eligibleObservations"],12);
+        assert_eq!(y["pairedReport"]["groups"][0]["metrics"]["pairedObservations"],0);
     }
     #[test]
     fn governance_does_not_activate_unverified_report(){
