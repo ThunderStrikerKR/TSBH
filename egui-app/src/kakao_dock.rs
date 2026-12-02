@@ -391,44 +391,25 @@ mod native {
         }
         Some(info.monitor.bottom)
     }
-    fn split_main_offscreen_target(area:Rect,screen_bottom:i32,footer:i32)->Rect{
-        // A Split MAIN occupies only the upper part of the Kakao dock.
-        // Adding the footer just to that upper slot leaves the ad visible.
-        // Extend the MAIN *behind* the CHAT until its banner is physically
-        // beyond the monitor. CHAT keeps its original lower target intact.
-        Rect{
-            bottom:area.bottom.max(screen_bottom)
-                .saturating_add(footer.max(0)),
-            ..area
-        }
-    }
-    /// Split from a stable minimum-height contract, not a temporary resize
-    /// followed by an asynchronous child-window measurement.
-    fn split_slots(area:Rect,minimum:i32,detected_footer:i32)->Result<(Rect,Rect),String>{
-        if minimum>=area.height()-100{
+    /// With no conversation, MAIN fills the dock. With a conversation,
+    /// MAIN ends exactly one footer height below the CHAT top.
+    /// Both use current dock geometry, never a remembered MAIN height.
+    fn split_slots(area:Rect,minimum:i32,footer:i32)->Result<(Rect,Rect),String>{
+        let footer=footer.max(0);
+        let minimum=minimum.max(footer.saturating_add(1));
+        let upper=Rect{bottom:area.top.saturating_add(minimum),..area};
+        let lower=Rect{top:upper.bottom.saturating_sub(footer),..area};
+        if upper.bottom>area.bottom || lower.height()<100 || lower.height()<footer{
             return Err("카카오톡 기본창과 대화창을 나누어 표시할 공간이 부족합니다.".into());
-        }
-        let upper=Rect{bottom:area.top+minimum,..area};
-        let chat_top=upper.bottom.saturating_sub(detected_footer.max(0))
-            .clamp(area.top+1,area.bottom);
-        let lower=Rect{top:chat_top,..area};
-        if lower.height()<100{
-            return Err("카카오톡 대화창 영역이 부족합니다.".into());
         }
         Ok((upper,lower))
     }
-    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],detected_footer:i32)
+    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32)
         ->Result<(Rect,Rect),String>{
         if chats.is_empty(){
-            // No chat to cover the extended MAIN. Retain the old single-window
-            // behavior until a conversation is opened.
-            let old=visual(main)?;
-            let height=if old.height()>=100 && old.height()<area.height(){
-                old.height()
-            }else{area.height()};
-            return Ok((Rect{bottom:area.top+height,..area},area));
+            return Ok((area,area));
         }
-        let (upper,lower)=split_slots(area,min_visible_height(main)?,detected_footer)?;
+        let (upper,lower)=split_slots(area,min_visible_height(main)?,footer)?;
         for chat in chats{
             if min_visible_height(*chat)?>lower.height(){
                 return Err("카카오톡 대화창 최소 높이를 확보할 수 없습니다.".into());
@@ -441,24 +422,37 @@ mod native {
     mod split_geometry_tests{
         use super::*;
         #[test]
-        fn split_ad_target_is_recomputed_on_first_switch_and_each_resize(){
-            for (height,screen_bottom,footer) in [(900,1080,160),(760,1080,160),(1000,1080,160),(1300,1440,200)]{
+        fn split_main_ends_at_chat_top_plus_footer_on_each_resize(){
+            for (height,footer) in [(900,160),(760,160),(1000,160),(1300,200)]{
                 let area=Rect{left:20,top:100,right:420,bottom:100+height};
                 let (main,chat)=split_slots(area,400,footer).unwrap();
-                let target=split_main_offscreen_target(main,screen_bottom,footer);
-                assert!(target.bottom-footer>=screen_bottom);
+                assert_eq!(main.bottom-chat.top,footer);
                 assert_eq!(chat.top,500-footer);
                 assert_eq!(chat.bottom,area.bottom);
-                assert_eq!(target.top,area.top);
-                assert_eq!(target.right,area.right);
+                assert_eq!(main.top,area.top);
+                assert_eq!(main.right,area.right);
+                assert!(main.bottom<=chat.bottom);
+                assert!(main.height()<area.height());
             }
         }
         #[test]
-        fn split_without_detected_child_preserves_minimum_boundary(){
+        fn split_without_chat_fills_current_dock_without_remembering_previous_height(){
+            for height in [900,760,1000]{
+                let area=Rect{left:0,top:100,right:400,bottom:100+height};
+                // Empty chat set requires no native HWND or minimum query.
+                let (main,_)=stack_targets(area,0,&[],160).unwrap();
+                assert!(main==area);
+                let (opened,chat)=split_slots(area,400,160).unwrap();
+                assert_eq!(opened.bottom-chat.top,160);
+                let (closed,_)=stack_targets(area,0,&[],160).unwrap();
+                assert!(closed==area);
+            }
+        }
+        #[test]
+        fn split_rejects_insufficient_space_for_covering_footer(){
             let area=Rect{left:0,top:100,right:400,bottom:1000};
-            let (_,chat)=split_slots(area,400,0).unwrap();
-            assert_eq!(chat.top,500);
-            assert!(split_slots(area,850,160).is_err());
+            assert!(split_slots(area,950,160).is_err());
+            assert!(split_slots(area,400,950).is_err());
         }
     }
     #[derive(Clone,Copy)]
@@ -786,14 +780,19 @@ mod native {
                     self.overlap_footer=Some((main,dpi,pixels,detected));
                 }
             }else{self.overlap_footer=None;}
-            let (footer,detected_footer)=self.overlap_footer.map(|(_,dpi,pixels,detected)|{
+            let footer=self.overlap_footer.map(|(_,dpi,pixels,_)|{
                 // Keep the measured logical size when moving across monitors.
-                let scaled=((pixels as f64)*(monitor.1 as f64)/(dpi as f64)).ceil() as i32;
-                (scaled,if detected{scaled}else{0})
-            }).unwrap_or((160,0));
+                // When the ad has no separate HWND, use the existing
+                // conservative footer allowance for the overlap as well.
+                ((pixels as f64)*(monitor.1 as f64)/(dpi as f64)).ceil() as i32
+            }).unwrap_or(160);
             let chats=self.windows.iter().filter(|w|
-                !w.main && w.alive() && unsafe{IsIconic(w.hwnd)}==0
+                !w.main && w.alive() && unsafe{IsIconic(w.hwnd)}==0 &&
+                    unsafe{IsWindowVisible(w.hwnd)}!=0
             ).map(|w|w.hwnd).collect::<Vec<_>>();
+            if !self.active_chat.is_some_and(|hwnd|chats.contains(&hwnd)){
+                self.active_chat=chats.first().copied();
+            }
             let mut requested=Vec::new();
             let layout=(||->Result<(),String>{
                 for window in &self.windows {
@@ -805,26 +804,17 @@ mod native {
                 let (main_target,chat_target)=if self.mode==super::DockMode::Split {
                     if let Some(base)=base {
                         if unsafe{IsIconic(base)}!=0 {(region,region)}
-                        else {stack_targets(region,base,&chats,detected_footer)?}
+                        else {stack_targets(region,base,&chats,footer)?}
                     } else {(region,region)}
                 }else {(region,region)};
                 for window in &self.windows {
-                    if unsafe{IsIconic(window.hwnd)}!=0 {continue;}
+                    if unsafe{IsIconic(window.hwnd)}!=0 ||
+                        unsafe{IsWindowVisible(window.hwnd)}==0 {continue;}
                     let target=if window.main {
                         if self.mode==super::DockMode::Split {
-                            // The split line (chat_top) was measured BEFORE
-                            // this extension. Extending only by footer height
-                            // below that split left the ad visible onscreen.
-                            // Push the MAIN ad below the physical monitor
-                            // while CHAT stays unchanged and on top.
-                            if chats.is_empty(){
-                                main_target
-                            }else{
-                                split_main_offscreen_target(
-                                    main_target,screen_bottom,
-                                    footer
-                                )
-                            }
+                            // Cover only the footer with the lower CHAT.
+                            // No monitor-bottom extension in Split mode.
+                            main_target
                         }else{
                             overlap_main_target(region,footer)
                         }
@@ -849,7 +839,7 @@ mod native {
             self.last_placed=self.windows.iter().filter_map(|w|
                 outer(w.hwnd).ok().map(|rect|(w.hwnd,rect))).collect();
             self.last_target=requested;
-            if self.mode==super::DockMode::Split && !chats.is_empty(){
+            if self.mode==super::DockMode::Split{
                 if changed || lost || (drift&&!settle_drift){
                     self.verify_remaining=3;
                     self.verify_after=Some(Instant::now()+Duration::from_millis(120));
