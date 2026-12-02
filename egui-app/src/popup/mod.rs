@@ -132,9 +132,15 @@ pub(crate) fn modal_master_ocr_body_is_usable(body:Vec2)->bool{
 }
 /// Wide modal inner width; reserve the frame and the safe-area gutter.
 pub(crate) fn modal_wide_content_width(work_width:f32)->f32{
+    modal_bounded_content_width(work_width,theme::MODAL_DEFAULT_MAX_WIDTH)
+}
+
+/// Width is computed from the current work area, not a remembered resize
+/// result from a previous smaller viewport. Keep the frame inside the dock.
+pub(crate) fn modal_bounded_content_width(work_width:f32,preferred:f32)->f32{
     let outer=2.0*(theme::MODAL_VIEWPORT_GUTTER+theme::MODAL_PANEL_PADDING_X
         +theme::FRAME_STROKE_WIDTH);
-    theme::MODAL_DEFAULT_MAX_WIDTH.min((work_width-outer).max(1.0))
+    preferred.min((work_width-outer).max(1.0))
 }
 
 /// Native modal geometry belongs here, not to individual screens.
@@ -1050,6 +1056,7 @@ pub(crate) fn decision_content<R>(
 fn decision_window(
     ctx:&egui::Context,title:&str,id:&'static str,work_area:egui::Rect
 ) -> egui::Window<'static> {
+    let width=modal_bounded_content_width(work_area.width(),theme::MODAL_DECISION_MAX_WIDTH);
     nested_modal_window(ctx,title,id,work_area)
         // Decisions are short, blocking actions: show their controls
         // immediately rather than fading an input surface in over the parent.
@@ -1059,7 +1066,9 @@ fn decision_window(
         // leaving a large blank panel below the final action button.
         // Large editors keep their own explicitly bounded body scroll areas.
         .resizable(false)
-        .default_width(theme::MODAL_DECISION_MAX_WIDTH.min(work_area.width()))
+        .default_width(width)
+        .min_width(width)
+        .max_width(width)
 }
 
 /// Show a decision and establish the real window as the input boundary

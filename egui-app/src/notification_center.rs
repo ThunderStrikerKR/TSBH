@@ -108,7 +108,9 @@ impl Center{
         let writable=crate::business_state::ui_business_write_available();
         crate::popup::modal_backdrop(ctx,"notification-center-backdrop",false);
         crate::popup::modal_window(ctx,"알림","notification-center",area)
-            .default_width(area.width().min(theme::MODAL_DECISION_MAX_WIDTH)).show(ctx,|ui|{
+            .default_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH))
+            .min_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH))
+            .max_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH)).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     let (closed,())=workspace.header_with_toolbar("알림","닫기",true,|toolbar|{
                         toolbar.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{

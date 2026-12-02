@@ -292,7 +292,9 @@ impl ModelGroupManager {
         let title=if self.selected.is_empty()&&!self.dirty(){"모델군 추가"}else{"모델군 편집"};
         crate::popup::modal_backdrop(ctx,"model-group-editor-dim",false);
         crate::popup::modal_window(ctx,title,"model-group-editor",rect)
-            .default_width(theme::MODAL_DEFAULT_MAX_WIDTH.min(rect.width()))
+            .default_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
+            .min_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
+            .max_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
             .show(ctx,|modal|{
                 let body_height=crate::popup::modal_editor_body_max_height(rect.height());
                 crate::popup::modal_flow_workspace(modal,|workspace|{
