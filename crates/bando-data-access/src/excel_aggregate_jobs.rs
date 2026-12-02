@@ -211,6 +211,44 @@ pub fn recover_history(conn:&Connection,configured_root:Option<&Path>)->Result<(
     }
     Ok(())
 }
+/// Reserve every affected daily workbook in the same transaction as an
+/// authorized order deletion. The immutable export and reply ledger stays intact.
+pub(crate) fn enqueue_deleted_orders(conn:&Connection,before:&Value,next:&Value)->Result<(),String>{
+    let old:HashSet<&str>=rows(before,"orders").iter().filter(|o|!s(o,"deletedAt").is_empty()).map(|o|s(o,"id")).collect();
+    let ids:HashSet<&str>=rows(next,"orders").iter().filter(|o|!s(o,"deletedAt").is_empty()&&!old.contains(s(o,"id"))).map(|o|s(o,"id")).collect();
+    if ids.is_empty(){return Ok(())}
+    let revision=next["revision"].as_u64().ok_or("삭제 revision 누락")?;
+    let ships:HashSet<&str>=rows(&next["workflow"],"shipments").iter().filter(|s0|ids.contains(s(s0,"orderId"))).map(|s0|s(s0,"id")).collect();
+    let mut affected=HashSet::new();
+    for export in rows(next,"exports"){
+        if !rows(export,"orderIds").iter().any(|v|v.as_str().is_some_and(|id|ids.contains(id)))&&
+            !rows(export,"outputRows").iter().any(|r|ids.contains(s(r,"orderId"))||ships.contains(s(r,"shipmentId"))){continue}
+        for origin in ["FACTORY","STORE"]{
+            if let Ok((day,target))=export_target(Path::new(s(export,"savedPath")),origin){
+                affected.insert((day,origin.to_owned(),target.to_str().ok_or("취합 경로 오류")?.to_owned()));
+            }
+        }
+    }
+    let replies=rows(next,"factoryReplies").iter().filter(|r|rows(r,"rows").iter().any(|row|
+        ids.contains(s(row,"orderId"))||ships.contains(s(row,"shipmentId")))).collect::<Vec<_>>();
+    if !replies.is_empty(){
+        initialize(conn)?;
+        for record in &replies{
+            if let Some(day)=reply_date(record){
+                let path=s(record,"aggregateTargetPath");
+                if !path.is_empty(){affected.insert((day,"REPLY".to_owned(),path.to_owned()));}
+            }
+        }
+        for job in all_initialized(conn)?.into_iter().filter(|j|j.origin=="REPLY"){
+            let bound=legacy_ids(conn,&job)?;
+            if replies.iter().any(|r|bound.iter().any(|id|id==s(r,"id"))){
+                affected.insert((job.date,job.origin,job.path));
+            }
+        }
+    }
+    for (day,origin,path) in affected{enqueue(conn,&day,&origin,&path,revision)?;}
+    Ok(())
+}
 /// A restored snapshot is a new generation. Any pre-restore worker must
 /// fail its final generation check, including jobs copied from older backups.
 pub fn invalidate_after_restore(conn:&Connection,revision:u64)->Result<(),String>{
@@ -285,12 +323,81 @@ fn read_daily_history(conn:&Connection,j:&Job,ids:&[String])->Result<Value,Strin
         }
         state.insert("factoryReplies".into(),Value::Array(selected.into_values().collect()));
     }
+    // Tombstones are relational order metadata, not mutable export rows.
+    // Minimal ledger-only fixtures have no relational orders table.
+    let has_orders:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_orders')",[],|r|r.get(0)).map_err(err)?;
+    if has_orders{
+        let mut stmt=conn.prepare("SELECT id FROM core_orders WHERE json_type(payload,'$.deletedAt')='text' AND json_extract(payload,'$.deletedAt')<>''").map_err(err)?;
+        let deleted=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+        if !deleted.is_empty(){
+            let mut ships=Vec::<String>::new();
+            let relational:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_workflow_shipments')",[],|r|r.get(0)).map_err(err)?;
+            let bound=serde_json::to_string(&deleted).map_err(err)?;
+            if relational{
+                let mut q=conn.prepare("SELECT id FROM core_workflow_shipments WHERE json_extract(payload,'$.orderId') IN (SELECT value FROM json_each(?1))").map_err(err)?;
+                ships=q.query_map([&bound],|r|r.get::<_,String>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+            }else{
+                let mut q=conn.prepare("SELECT json_extract(s.value,'$.id') FROM app_state a,json_each(a.payload,?1) s WHERE a.id=1 AND json_extract(s.value,'$.orderId') IN (SELECT value FROM json_each(?2))").map_err(err)?;
+                ships.extend(q.query_map(params![format!("{prefix}.workflow.shipments"),bound],|r|r.get::<_,String>(0)).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?);
+            }
+            state.insert("_deletedOrderIds".into(),serde_json::json!(deleted));
+            state.insert("_deletedShipmentIds".into(),serde_json::json!(ships));
+        }
+    }
     Ok(Value::Object(state))
 }
 fn values(v:&Value,n:usize)->Result<Vec<String>,String>{
     let arr=v.as_array().ok_or("취합 출력값 누락")?;
     if arr.len()!=n{return Err("취합 출력 열 수 오류".into())}
     arr.iter().map(|v|v.as_str().map(str::to_owned).ok_or_else(||"취합 출력값 형식 오류".into())).collect()
+}
+fn deleted_row(state:&Value,row:&Value)->bool{
+    let has=|key:&str,id:&str|!id.is_empty()&&rows(state,key).iter().any(|v|v.as_str()==Some(id));
+    has("_deletedOrderIds",s(row,"orderId"))||has("_deletedShipmentIds",s(row,"shipmentId"))
+}
+fn export_records<'a>(state:&Value,e:&'a Value)->Result<&'a [Value],String>{
+    let records=e["outputRows"].as_array().filter(|r|!r.is_empty()).ok_or("기존 추출 이력의 원본 출력 행이 없습니다.")?;
+    let linked=rows(e,"orderIds").iter().any(|id|rows(state,"_deletedOrderIds").contains(id));
+    if linked&&records.iter().any(|r|s(r,"orderId").is_empty()&&s(r,"shipmentId").is_empty()){
+        return Err("삭제 대상 Excel의 행 연결 정보가 없어 자동 정리를 중단했습니다.".into())
+    }
+    Ok(records)
+}
+#[derive(Debug)]
+pub struct IndividualRewrite{pub path:PathBuf,pub original:Vec<Vec<String>>,pub kept:Vec<Vec<String>>}
+/// Use the exact output ledger to identify individual generated workbooks.
+pub fn individual_rewrites(conn:&Connection,j:&Job)->Result<Vec<IndividualRewrite>,String>{
+    if j.origin=="REPLY"{return Ok(Vec::new())}
+    let state=read_daily_history(conn,j,&[])?;
+    if rows(&state,"_deletedOrderIds").is_empty(){return Ok(Vec::new())}
+    let mut result=Vec::new();let mut seen=HashSet::new();
+    for e in rows(&state,"exports"){
+        let p=Path::new(s(e,"savedPath"));
+        if p.parent()!=Path::new(&j.path).parent(){continue}
+        let Ok((date,target))=export_target(p,&j.origin)else{continue};
+        if date!=j.date||target!=Path::new(&j.path)||!seen.insert(s(e,"id")){continue}
+        let linked=rows(e,"orderIds").iter().any(|id|rows(&state,"_deletedOrderIds").contains(id));
+        if !linked&&!rows(e,"outputRows").iter().any(|row|deleted_row(&state,row)){continue}
+        let records=export_records(&state,e)?;
+        let mut original=Vec::new();let mut kept=Vec::new();
+        for row in records{
+            let v=values(&row["values"],16)?;
+            if !deleted_row(&state,row){kept.push(v.clone());}
+            original.push(v);
+        }
+        if kept.len()==original.len(){
+            if linked{return Err("삭제 대상 Excel 행을 식별하지 못했습니다.".into())}
+            continue
+        }
+        let name=p.file_name().and_then(|v|v.to_str()).ok_or("출력 파일명 오류")?;
+        let stem=format!("{}({}",j.date.replace('-',""),
+            if j.origin=="FACTORY"{"공장"}else{"매장"});
+        if !name.strip_prefix(&stem).and_then(|v|v.strip_suffix(").xlsx")).is_some_and(|v|!v.is_empty()&&v.bytes().all(|c|c.is_ascii_digit())){
+            return Err("등록된 개별 출력 파일명 오류".into())
+        }
+        result.push(IndividualRewrite{path:p.to_owned(),original,kept});
+    }
+    Ok(result)
 }
 #[cfg(test)]
 fn project(state:&Value,j:&Job)->Result<Vec<Vec<String>>,String>{
@@ -306,8 +413,8 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
             if p.parent()!=Path::new(&j.path).parent(){continue}
             let Ok((date,t))=export_target(p,&j.origin)else{continue};
             if date!=j.date||t!=Path::new(&j.path)||!seen.insert(s(e,"id")){continue}
-            let records=e["outputRows"].as_array().filter(|r|!r.is_empty()).ok_or("기존 추출 이력의 원본 출력 행이 없습니다.")?;
-            for row in records{out.push(values(&row["values"],16)?);}
+            let records=export_records(state,e)?;
+            for row in records{if !deleted_row(state,row){out.push(values(&row["values"],16)?);}}
         }
     }else{
         let history=rows(state,"factoryReplies");
@@ -320,7 +427,7 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
             let sequence=positions.get(s(&r["resolves"],"id")).copied().unwrap_or(i);
             for (row_index,row) in rows(r,"rows").iter().enumerate(){
                 let shipment=s(row,"shipmentId");
-                if row["applied"]!=true||shipment.is_empty(){continue}
+                if row["applied"]!=true||shipment.is_empty()||deleted_row(state,row){continue}
                 match selected.get_mut(shipment){
                     Some((_,previous,old_record,old_row)) if sequence>=*previous=>{*previous=sequence;*old_record=r;*old_row=row;}
                     Some(_)=>{},
@@ -397,6 +504,23 @@ mod tests{
         assert_eq!((pending[0].desired,pending[0].saved),(3,2));
         mark_failed(&c,&pending[0],100,"locked").unwrap();
         assert!(jobs(&c,104,false).unwrap().is_empty());assert_eq!(jobs(&c,105,false).unwrap().len(),1);
+    }
+    #[test]
+    fn deleted_order_rows_are_excluded_without_touching_other_orders(){
+        let p=target(&root(),"2026-11-27","STORE").unwrap();
+        let j=Job{date:"2026-11-27".into(),origin:"STORE".into(),path:p.to_string_lossy().into_owned(),desired:2,saved:0,retries:0,hash:None};
+        let e=json!({"id":"one","savedPath":p.with_file_name("20261127(매장1).xlsx"),
+            "orderIds":["gone","kept"],"outputRows":[
+                {"orderId":"gone","shipmentId":"s1","values":vec!["removed";16]},
+                {"orderId":"kept","shipmentId":"s2","values":vec!["retained";16]}]});
+        let state=json!({"exports":[e],"_deletedOrderIds":["gone"],"_deletedShipmentIds":["s1"]});
+        assert_eq!(project(&state,&j).unwrap(),vec![vec!["retained".to_owned();16]]);
+        let c=Connection::open_in_memory().unwrap();
+        metadata(&c,&state);
+        c.execute_batch("CREATE TABLE core_orders(id TEXT PRIMARY KEY,payload TEXT);").unwrap();
+        c.execute("INSERT INTO core_orders VALUES('gone',?1)",[json!({"deletedAt":"2026-11-27"}).to_string()]).unwrap();
+        let jobs=individual_rewrites(&c,&j).unwrap();
+        assert_eq!(jobs.len(),1);assert_eq!(jobs[0].original.len(),2);assert_eq!(jobs[0].kept.len(),1);
     }
     #[test]
     fn duplicate_export_id_not_duplicate_identical_rows(){

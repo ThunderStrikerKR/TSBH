@@ -87,6 +87,56 @@ fn checked_target_in(j:&jobs::Job,isolated:Option<&Path>)->Result<PathBuf,String
     }
     Ok(current)
 }
+// Compare cell content against the frozen output ledger. Never overwrite a
+// workbook containing unrelated edits, and allow a retry after earlier rows
+// have already been removed. Missing files are not recreated.
+fn subsequence(need:&[Vec<String>],have:&[Vec<String>])->bool{
+    let mut at=0;
+    for row in have{if need.get(at)==Some(row){at+=1;}}
+    at==need.len()
+}
+fn rewrite_individual(target:&Path,job:&jobs::IndividualRewrite)->Result<(),String>{
+    let name=job.path.file_name().ok_or("개별 Excel 파일명 오류")?;
+    let path=target.with_file_name(name);
+    match fs::symlink_metadata(&path){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+        Ok(m) if m.file_type().is_file()&&m.len()<=25*1024*1024=>{},
+        Ok(_)=>return Err("개별 Excel 경로 또는 파일 크기 오류".into()),
+        Err(e)=>return Err(err(e)),
+    }
+    let before_hash=file_hash(&path)?;
+    let mut book=Xlsx::new(fs::File::open(&path).map_err(err)?).map_err(err)?;
+    if book.sheet_names()!=vec!["로젠택배".to_owned()]{return Err("개별 Excel 시트가 변경되어 자동 정리를 중단했습니다.".into())}
+    let range=book.worksheet_range("로젠택배").map_err(err)?;
+    let Some((last,col))=range.end()else{return Err("개별 Excel 원본 확인 실패".into())};
+    if col!=15{return Err("개별 Excel 열이 변경되었습니다.".into())}
+    let cell=|r:u32,c:u32|->Result<String,String>{
+        match range.get_value((r,c)).unwrap_or(&Data::Empty){
+            Data::String(s)=>Ok(s.clone()),Data::Empty=>Ok(String::new()),
+            _=>Err("개별 Excel 셀 형식이 변경되었습니다.".into())
+        }
+    };
+    for (c,header) in crate::excel_service::HEADERS.iter().enumerate(){
+        if cell(0,c as u32)?!=*header{return Err("개별 Excel 제목이 변경되었습니다.".into())}
+    }
+    let mut existing=Vec::new();
+    for r in 1..=last{existing.push((0..16).map(|c|cell(r,c)).collect::<Result<Vec<_>,_>>()?);}
+    if existing==job.kept{return Ok(())}
+    if !subsequence(&job.kept,&existing)||!subsequence(&existing,&job.original){
+        return Err("개별 Excel의 다른 주문 행 또는 내용이 변경되어 자동 정리를 중단했습니다.".into())
+    }
+    drop(book);
+    let bytes=encode(&job.kept,false)?;
+    let dir=path.parent().ok_or("개별 Excel 폴더 오류")?;
+    let temp=Temp(dir.join(format!(".bando-aggregate-{}.tmp",Uuid::new_v4())));
+    let mut file=fs::OpenOptions::new().create_new(true).write(true).open(&temp.0).map_err(err)?;
+    file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(err)?;drop(file);
+    if file_hash(&path)?!=before_hash{return Err("개별 Excel 파일이 정리 중 변경되었습니다.".into())}
+    fs::rename(&temp.0,&path).map_err(err)?;
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|f|f.sync_all()).map_err(err)?;
+    Ok(())
+}
 struct Temp(PathBuf);
 impl Drop for Temp{fn drop(&mut self){let _=fs::remove_file(&self.0);}}
 type LegacyRows=HashMap<String,HashMap<u64,Vec<String>>>;
@@ -183,6 +233,9 @@ where F:FnMut(&str)->Result<(),String>{
     let Some(latest)=jobs::current(&tx,&j)? else{return Ok(())};
     if latest.desired!=j.desired||latest.saved>=j.desired||jobs::legacy_ids(&tx,&j)?!=binding{return Ok(())}
     if checked_target(&j)?!=stage.target{return Err("취합 보관함 경로 변경".into())}
+    // Complete all linked individual workbooks before marking the same
+    // durable generation saved. A sharing violation leaves the job pending.
+    for rewrite in jobs::individual_rewrites(&tx,&j)?{rewrite_individual(&stage.target,&rewrite)?;}
     // Same-directory rename replaces the destination without truncating it
     // first. On Windows a sharing violation leaves the previous file intact.
     #[cfg(test)]
@@ -835,6 +888,23 @@ mod tests{
         assert_eq!(range.get_value((5000,1)),Some(&Data::String("01234".into())));
         assert_eq!(fs::read_dir(Path::new(&f.job.path).parent().unwrap()).unwrap().count(),1);
         eprintln!("synthetic 5000-row aggregate publish: {elapsed:?}");
+    }
+    #[test]
+    fn individual_rewrite_retains_other_rows_and_is_idempotent(){
+        let f=Fixture::new();
+        let path=Path::new(&f.job.path).with_file_name("individual.xlsx");
+        let original=vec![vec!["deleted".to_owned();16],vec!["kept".to_owned();16]];
+        fs::write(&path,encode(&original,false).unwrap()).unwrap();
+        let rewrite=jobs::IndividualRewrite{path:path.clone(),original:original.clone(),kept:vec![original[1].clone()]};
+        rewrite_individual(Path::new(&f.job.path),&rewrite).unwrap();
+        rewrite_individual(Path::new(&f.job.path),&rewrite).unwrap();
+        let mut workbook=Xlsx::new(fs::File::open(&path).unwrap()).unwrap();
+        let range=workbook.worksheet_range("로젠택배").unwrap();
+        assert_eq!(range.end(),Some((1,15)));
+        assert_eq!(range.get_value((1,0)),Some(&Data::String("kept".into())));
+        drop(workbook);
+        fs::write(&path,encode(&[vec!["changed".to_owned();16]],false).unwrap()).unwrap();
+        assert!(rewrite_individual(Path::new(&f.job.path),&rewrite).is_err());
     }
     #[test]
     fn same_directory_replacement_preserves_complete_bytes(){

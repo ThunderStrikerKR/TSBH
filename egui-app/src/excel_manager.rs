@@ -699,7 +699,8 @@ impl ExcelManager{
         let Some(snapshot)=self.result.as_ref()else{return;};
         let state=&snapshot.state;
         let Some(order)=find(&state["orders"],&id).filter(|o|o["deletedAt"].is_null()||text(o,"deletedAt").is_empty())else{
-            if !self.refresh_job.required(){self.managed_order=None;self.confirm_delete=false;}
+            crate::view_state::retain_target(&mut self.managed_order,|_|false,!self.refresh_job.required());
+            if self.managed_order.is_none(){self.confirm_delete=false;}
             return;
         };
         let entry=[Tab::Store,Tab::Factory].into_iter().flat_map(|tab|records(state,&snapshot.shipments,tab,""))
@@ -735,7 +736,10 @@ impl ExcelManager{
                     ui.label("주문 및 배송 정보가 폐기되며 판매량과 일일 결산에서 제외됩니다.");
                     if has_tracking{ui.label("등록된 운송장 번호가 폐기됩니다.");}
                     if has_payment{ui.label("해당 주문의 입금 내역이 폐기됩니다. 입금액 환불은 직접 처리해 주세요.");}
-                    if has_export||has_tracking{ui.label("작성된 Excel 파일은 유지됩니다. 택배 발송 취소는 직접 처리해 주세요.");}
+                    if has_export||has_tracking{
+                        ui.label("작성된 발송 및 취합 Excel에서 해당 주문 행을 삭제합니다.");
+                        ui.label("열려 있거나 변경된 파일은 정리가 지연될 수 있습니다. 택배 발송 취소는 직접 처리해 주세요.");
+                    }
                     ui.label("삭제한 주문은 복구할 수 없습니다.");
                 });
             if decision==crate::popup::ConfirmDecision::Cancel{self.confirm_delete=false;self.error=None;}

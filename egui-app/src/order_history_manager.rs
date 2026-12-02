@@ -1569,7 +1569,7 @@ mod tests{
         }
     }
     #[test]
-    fn order_row_and_management_button_route_to_distinct_actions(){
+    fn order_row_and_detail_button_route_to_distinct_actions(){
         use egui::{Event,Modifiers,PointerButton,Pos2};
         let ctx=crate::ui_test_support::test_context();
         let snapshot=HistorySnapshot{
