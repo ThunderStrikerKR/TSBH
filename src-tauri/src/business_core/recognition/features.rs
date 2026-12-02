@@ -844,7 +844,7 @@ mod tests{
         assert!(orders.contains(&true)&&orders.contains(&false));
         let grouped=group_delivery_roles(&features.structural,&document.occurrences);
         assert_eq!(features.pattern.roles,canonical(&grouped,&find_repeats(&grouped)));
-        assert_eq!(features.pattern.version,2);
+        assert_eq!(features.pattern.version,3);
         assert_eq!(observed_delivery_order(&features.structural[1..],CONTACT),Some(false));
         assert_eq!(features.delivery_order("mobile",1),(true,None));
         assert_eq!(features.delivery_order("mobile",0),(false,None));
