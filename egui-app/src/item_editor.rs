@@ -287,7 +287,9 @@ impl ItemEditor{
         crate::popup::modal_window(ctx,
             "상품 상세 수정","reception-item-detail",work_area
         )
-            .default_width(740.0_f32.min(safe_width).max(0.0))
+            .default_width(crate::popup::modal_bounded_content_width(safe_width,740.0))
+            .min_width(crate::popup::modal_bounded_content_width(safe_width,740.0))
+            .max_width(crate::popup::modal_bounded_content_width(safe_width,740.0))
             .constrain_to(work_area)
             .show(ctx,|ui|{
 

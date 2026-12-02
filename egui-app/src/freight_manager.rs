@@ -675,6 +675,7 @@ impl ReceptionRateEditor{
             let mut close=false;
             crate::popup::modal_backdrop(ctx,"freight-reception-loading-backdrop",false);
             crate::popup::modal_window(ctx,"운임 기준 설정","freight-reception-loading",area)
+                .min_width(crate::popup::modal_bounded_content_width(area.width(),340.0))
                 .show(ctx,|modal|{
                     crate::popup::modal_flow_workspace(modal,|workspace|{
                         close=workspace.header("운임 기준 설정","닫기",true);
@@ -1368,6 +1369,7 @@ impl FreightManager {
                 let ctx=ui.ctx();
                 crate::popup::modal_backdrop(ctx,"freight-exception-backdrop",false);
                 crate::popup::modal_window(ctx,"배송 조합 상세관리","freight-exception",ui.max_rect())
+                    .min_width(crate::popup::modal_bounded_content_width(ui.max_rect().width(),340.0))
                     .resizable(false).show(ctx,|dialog|{
                         crate::popup::modal_flow_workspace(dialog,|workspace|{
                             if workspace.header("배송 조합 상세관리","닫기",self.write_receiver.is_none()){close=true;}
@@ -2281,10 +2283,13 @@ impl FreightManager {
                 let window=crate::popup::modal_window(ctx,
                     if editor.product{"기본 운임 설정"}else{"배송 그룹 관리"},
                     if editor.product{"freight-rate-modal"}else{"freight-group-rate-modal"},area);
-                // The product editor keeps its own compact window memory.
+                // The product editor keeps its compact content-driven width,
+                // but must recover its normal minimum after a small viewport.
                 // The group editor uses the shared wide modal width, capped
                 // to the Kakao-safe area including the outer frame.
-                let window=if editor.product{window}else{
+                let window=if editor.product{
+                    window.min_width(crate::popup::modal_bounded_content_width(area.width(),340.0))
+                }else{
                     let width=crate::popup::modal_wide_content_width(area.width());
                     window.default_width(width).min_width(width).max_width(width)
                 };

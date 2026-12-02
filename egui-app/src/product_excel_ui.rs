@@ -271,7 +271,9 @@ impl ProductExcelUi {
         let mut request_commit=false;
         crate::popup::modal_window(ctx,title,
             if self.client{"egui-client-excel-review"}else{"egui-product-excel-review"},work_area)
-            .default_width(work_area.width().min(1070.0))
+            .default_width(crate::popup::modal_bounded_content_width(work_area.width(),1070.0))
+            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),1070.0))
+            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),1070.0))
             .show(ctx,|ui|{
 
                 let inner_width=(work_area.width()-2.0*(theme::MODAL_PANEL_PADDING_X

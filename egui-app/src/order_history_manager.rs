@@ -980,7 +980,9 @@ impl OrderHistoryManager {
         let mut cancel=false;
         let mut save=false;
         crate::popup::modal_window(ctx,"관리 메모","history-shipment-memo",work_area)
-            .default_width(520.0_f32.min(work_area.width()))
+            .default_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
+            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
+            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
             .show(ctx,|ui|{
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{

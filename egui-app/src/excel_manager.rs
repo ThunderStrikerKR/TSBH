@@ -746,9 +746,9 @@ impl ExcelManager{
             if decision==crate::popup::ConfirmDecision::Confirm{action=Some("delete_history_order");}
         }else{
             let mut request_delete=false;
-            let width=560.0_f32.min(work_area.width());
+            let width=crate::popup::modal_bounded_content_width(work_area.width(),560.0);
             if crate::popup::modal_window(ctx,"주문 관리","excel-order-management",work_area)
-                .default_width(width).show(ctx,|ui|{
+                .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                     crate::popup::modal_flow_workspace(ui,|workspace|{
                         close=workspace.header("주문 관리","닫기",!busy);
                         workspace.scroll_region("excel-order-management-body",

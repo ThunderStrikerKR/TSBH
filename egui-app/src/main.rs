@@ -4283,7 +4283,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut close=false;
         crate::popup::modal_window(ctx,"최초 분석 및 수정 이력",
             "reception-correction-history",work_area)
-            .default_width(work_area.width().min(860.0))
+            .default_width(crate::popup::modal_bounded_content_width(work_area.width(),860.0))
+            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),860.0))
+            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),860.0))
             .show(ctx,|ui|{
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{
