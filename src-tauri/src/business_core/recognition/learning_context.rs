@@ -120,7 +120,9 @@ fn pattern(structure:&Value)->Option<&Value>{
     if structure["schemaVersion"]!=FEATURE_VERSION{return None;}
     let p=&structure["pattern"];
     let roles=p["roles"].as_array()?;
-    (p["version"]==1&&!roles.is_empty()&&roles.len()<=4096
+    // Frozen v1 and normalized v2 are separate exact-key namespaces.
+    // Do not regenerate old snapshots or merge their denominators.
+    (matches!(p["version"].as_u64(),Some(1|2))&&!roles.is_empty()&&roles.len()<=4096
         &&roles.iter().all(|r|r.as_u64().is_some_and(|v|v>0&&v<=31))).then_some(p)
 }
 fn span_start(o:&Value)->Option<u64>{o["source"]["start"].as_u64()}
@@ -324,6 +326,20 @@ mod tests{
             .cloned().collect::<Vec<_>>();
         assert!(!select(&base).is_empty());assert_eq!(select(&base),select(&all));
         assert_eq!(all["uniqueOrders"],3);
+    }
+    #[test]
+    fn normalized_pattern_version_does_not_mix_frozen_legacy_keys(){
+        let old=fixture("old",&[1,2,4]);
+        let mut new=fixture("new",&[1,2,4]);
+        new["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["documentStructure"]["pattern"]["version"]=json!(2);
+        let report=statistics(&json!({"orders":[old,new]})).unwrap();
+        let keys=rows(&report["fieldContextStatistics"]).map(|row|
+            serde_json::from_str::<Value>(row["key"].as_str().unwrap()).unwrap())
+            .collect::<Vec<_>>();
+        assert!(keys.iter().any(|k|k["pattern"]["version"]==1));
+        assert!(keys.iter().any(|k|k["pattern"]["version"]==2));
+        assert!(rows(&report["fieldContextStatistics"]).all(|r|r["counts"]["independentOrders"]==1));
     }
     #[test]
     fn confirmed_and_corrected_learning_contributions_are_retractable(){

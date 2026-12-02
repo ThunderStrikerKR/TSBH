@@ -140,7 +140,8 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
     pub(super) repeats:Vec<Repeat>,
     pub(super) local:Vec<LocalStructure>,
     pub(super) pattern:PatternIdentity,
-    // Ephemeral delivery layout hypotheses; never alter frozen learning keys.
+    // The same document-wide layout hypotheses supply direction evidence
+    // and the normalized identity. Historical frozen keys are immutable.
     delivery_patterns:Vec<Vec<u16>>,
     // Compact directed adjacency. Arbitrary candidate pairs are queried
     // on demand instead of materializing the Cartesian product.
@@ -190,9 +191,9 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         }
         let structural=structural_tokens(&slots,occurrences);
         let repeats=find_repeats(&structural);
-        let pattern=PatternIdentity{version:1,roles:canonical(&structural,&repeats)};
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_patterns(&grouped);
+        let pattern=normalized_pattern(&grouped,&delivery_patterns);
         let mut local=Vec::new();
         let mut start=0;
         while start<slots.len(){
@@ -668,6 +669,18 @@ fn find_repeats(tokens:&[Token])->Vec<Repeat>{
     local_runs(tokens,start,tokens.len(),&mut result);
     result
 }
+// Only a uniquely supported common layout can normalize missing optional
+// slots across delivery blocks. Otherwise keep the observed grouped
+// sequence (including competing role masks and differing orders), not
+// an arbitrarily chosen layout. Version 2 is a distinct key namespace;
+// old frozen v1 snapshots remain readable and are never rewritten here.
+fn normalized_pattern(grouped:&[Token],layouts:&[Vec<u16>])->PatternIdentity{
+    let roles=match layouts{
+        [layout]=>layout.clone(),
+        _=>canonical(grouped,&find_repeats(grouped)),
+    };
+    PatternIdentity{version:2,roles}
+}
 fn canonical(tokens:&[Token],repeats:&[Repeat])->Vec<u16>{
     let mut roles=Vec::new();
     let mut i=0;
@@ -777,7 +790,13 @@ mod tests{
         ]{
             let raw=token_sequence(&roles);
             let grouped=group_delivery_roles(&raw,&[]);
-            assert_eq!(compatible_delivery_patterns(&grouped),vec![expected.clone()]);
+            let layouts=compatible_delivery_patterns(&grouped);
+            assert_eq!(layouts,vec![expected.clone()]);
+            assert_eq!(normalized_pattern(&grouped,&layouts),
+                PatternIdentity{version:2,roles:expected.clone()});
+            let single=token_sequence(&expected);
+            assert_eq!(normalized_pattern(&single,&compatible_delivery_patterns(&single)),
+                normalized_pattern(&grouped,&layouts));
             assert_eq!(raw.len(),roles.len());
         }
         let raw=token_sequence(&[CONTACT,NAME,PRODUCT,CONTACT,CONTACT,NAME,PRODUCT,NAME,PRODUCT]);
@@ -809,6 +828,9 @@ mod tests{
             Some(n<t)
         }).collect::<Vec<_>>();
         assert!(orders.contains(&true)&&orders.contains(&false));
+        let grouped=group_delivery_roles(&features.structural,&document.occurrences);
+        assert_eq!(features.pattern.roles,canonical(&grouped,&find_repeats(&grouped)));
+        assert_eq!(features.pattern.version,2);
         assert_eq!(observed_delivery_order(&features.structural[1..],CONTACT),Some(false));
         assert_eq!(features.delivery_order("mobile",1),(true,None));
         assert_eq!(features.delivery_order("mobile",0),(false,None));

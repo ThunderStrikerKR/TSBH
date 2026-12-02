@@ -288,7 +288,8 @@ pub(super) fn prepare_order(order:&Value,report:&Value)->Result<Prepared,String>
     let facts=facts(report)?;
     for (_,key,_,_,_) in &facts{
         let v:Value=serde_json::from_str(key).map_err(|_|"패턴 키 형식 오류")?;
-        if v["pattern"]["version"]!=1||!v["pattern"]["roles"].is_array(){
+        if !matches!(v["pattern"]["version"].as_u64(),Some(1|2))||
+            !v["pattern"]["roles"].is_array(){
             return Err("독립 패턴 키 누락".into());
         }
     }

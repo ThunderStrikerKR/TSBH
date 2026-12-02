@@ -6949,7 +6949,7 @@ mod tests {
         assert_eq!(shared.local.len(),2);
         assert!(shared.structural_order().count()>0);
         assert!(!shared.pattern.roles.is_empty());
-        assert_eq!(shared.pattern.version,1);
+        assert_eq!(shared.pattern.version,2);
         assert_eq!(shared.next_same_role.len(),shared.slots.len());
         assert!(shared.next_same_role.iter().enumerate().all(|(i,edges)|edges.iter().all(|&j|j>i)));
         assert!(shared.repeats.iter().all(|r|r.span.end<=raw.len()));
