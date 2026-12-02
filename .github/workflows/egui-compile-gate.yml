@@ -148,6 +148,7 @@ jobs:
             'preview_store::preview_security_tests::learning_recovery_is_atomic_idempotent_and_preserves_current_source',
             'preview_store::preview_security_tests::receipt_recovery_preserves_new_ownership_and_skips_exact_completed_returns',
             'preview_store::preview_security_tests::preview_recovery_lock_excludes_active_processes',
+            'preview_store::preview_security_tests::developer_test_preview_admission_precedes_fresh_and_existing_db_binding',
             'preview_store::preview_security_tests::image_intent_and_receipt_follow_source_cas_and_explicit_deletion',
             'folder_image_inbox::folder_image_inbox_tests::processing_move_preserves_original_on_failed_journal_and_resumes_without_duplicate',
             'folder_image_inbox::folder_image_inbox_tests::paid_library_requires_every_active_shipment_and_preserves_stage_identity',

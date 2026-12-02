@@ -39,6 +39,28 @@ fn test_database_path(roaming:&std::path::Path)->Result<PathBuf,String>{
     Ok(production.parent().ok_or("업무 DB 폴더 오류")?
         .join("developer-test").join("bando-hub-test.sqlite"))
 }
+fn prepare_test_workspace_root(roaming:&std::path::Path)->Result<PathBuf,String>{
+    let operating=tauri_database_path(roaming)?;
+    let base=operating.parent().ok_or("업무 DB 폴더 오류")?;
+    std::fs::create_dir_all(base).map_err(|e|e.to_string())?;
+    let canonical_base=base.canonicalize().map_err(|e|e.to_string())?;
+    let dir=canonical_base.join("developer-test");
+    std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
+    if dir.canonicalize().map_err(|e|e.to_string())?!=dir || !dir.is_dir(){
+        return Err("테스트 폴더가 격리 경로와 일치하지 않습니다.".into());
+    }
+    Ok(dir)
+}
+
+// Admission precedes DB binding. Resolve only the isolated TEST workspace;
+// do not open/create the business DB or trust inherited DB/index variables.
+#[cfg(windows)]
+pub(crate) fn test_preview_admission_directory()->Result<PathBuf,String>{
+    if !test_launch(){return Err("테스트 실행이 아닙니다.".into());}
+    let roaming=std::env::var_os("APPDATA").ok_or("APPDATA 누락")?;
+    Ok(prepare_test_workspace_root(std::path::Path::new(&roaming))?.join("preview"))
+}
+
 fn checked_test_database(roaming:&std::path::Path)->Result<PathBuf,String>{
     let production=tauri_database_path(roaming)?;
     let root=production.parent().ok_or("업무 DB 폴더 오류")?
@@ -278,15 +300,7 @@ pub fn bind_existing_tauri_database() -> Result<Option<PathBuf>,String>{
         if !candidate.exists(){
             // Never clone the operating DB. Only a new dedicated test file
             // from the bundled seed may be created, under a verified root.
-            let operating=tauri_database_path(std::path::Path::new(&roaming))?;
-            let base=operating.parent().ok_or("업무 DB 폴더 오류")?;
-            std::fs::create_dir_all(base).map_err(|e|e.to_string())?;
-            let canonical_base=base.canonicalize().map_err(|e|e.to_string())?;
-            let dir=canonical_base.join("developer-test");
-            std::fs::create_dir_all(&dir).map_err(|e|e.to_string())?;
-            if dir.canonicalize().map_err(|e|e.to_string())?!=dir{
-                return Err("테스트 폴더가 격리 경로와 일치하지 않습니다.".into());
-            }
+            let dir=prepare_test_workspace_root(std::path::Path::new(&roaming))?;
             test_workspace_init::initialize_new(&dir.join("bando-hub-test.sqlite"))?;
         }
         let db=test_path()?;

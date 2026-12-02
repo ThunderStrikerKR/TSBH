@@ -411,7 +411,12 @@ impl PreviewStore {
 
     #[cfg(windows)]
     pub(crate) fn process_access()->Result<fs::File,String>{
-        let base=crate::private_storage::private_directory(&Self::directory()?)?;
+        let directory=if crate::business_state::test_launch(){
+            crate::business_state::test_preview_admission_directory()?
+        }else{
+            Self::directory()?
+        };
+        let base=crate::private_storage::private_directory(&directory)?;
         preview_process_access(&base,false)
     }
 
@@ -2049,6 +2054,58 @@ mod preview_security_tests{
         assert!(recover_learning_records(&mut current,&backup,&business).is_err());
         assert_eq!(current.query_row("SELECT count(*) FROM ocr_feedback WHERE id='rollback'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         assert!(PreviewStore::owns_folder_image(&current,"conflict","new").unwrap());
+    }
+    #[cfg(all(windows,debug_assertions))]
+    #[test]
+    fn developer_test_preview_admission_precedes_fresh_and_existing_db_binding(){
+        // Exercise the actual startup functions with the DEV CMD environment
+        // in a separate process, never modifying the test runner's environment.
+        const CHILD:&str="BANDO_PREVIEW_ADMISSION_REGRESSION_CHILD";
+        if std::env::var_os(CHILD).is_none(){
+            let f=Fixture::new();
+            let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","preview_store::preview_security_tests::developer_test_preview_admission_precedes_fresh_and_existing_db_binding","--nocapture"])
+                .env(CHILD,"1")
+                .env("APPDATA",f.0.join("Roaming"))
+                .env("LOCALAPPDATA",f.0.join("Local"))
+                .env("BANDO_EGUI_DEVELOPER_TEST","1")
+                .env("BANDO_HUB_GATEWAY","local")
+                .env("BANDO_EGUI_UI_SAMPLE_DATA","0")
+                .env_remove("BANDO_EGUI_BUSINESS_DB")
+                .env_remove("BANDO_EGUI_CLIENT_INDEX")
+                .status().unwrap();
+            assert!(status.success(),"isolated DEV startup regression failed");
+            return;
+        }
+        let roaming=PathBuf::from(std::env::var_os("APPDATA").unwrap());
+        assert!(!roaming.exists());
+        assert!(std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_none());
+        let guard=PreviewStore::process_access().expect("fresh TEST preview admission before DB binding");
+        let directory=crate::business_state::test_preview_admission_directory().unwrap();
+        let root=directory.parent().unwrap();
+        let db=root.join("bando-hub-test.sqlite");
+        let operating=root.parent().unwrap().join("bando-hub-v001.sqlite");
+        assert!(directory.join("preview-access.lock").is_file());
+        assert!(!db.exists(),"admission must not create the business DB");
+        assert!(!operating.exists(),"admission must not create operating DB");
+        assert!(preview_process_access(&directory,true).is_err());
+        assert_eq!(crate::business_state::bind_existing_tauri_database().unwrap(),Some(db.clone()));
+        assert_eq!(PreviewStore::directory().unwrap(),directory);
+        let (_,conn)=PreviewStore::initialize_open(directory.clone()).unwrap();
+        drop(conn);
+        drop(guard);
+        // Reproduce DEV CMD on the next launch, with an existing DB and
+        // a cleared binding. An exclusive recovery lock still blocks admission.
+        std::env::remove_var("BANDO_EGUI_BUSINESS_DB");
+        let exclusive=preview_process_access(&directory,true).unwrap();
+        assert!(PreviewStore::process_access().is_err());
+        drop(exclusive);
+        let guard=PreviewStore::process_access().expect("existing TEST preview admission before DB binding");
+        assert_eq!(crate::business_state::bind_existing_tauri_database().unwrap(),Some(db));
+        assert_eq!(PreviewStore::directory().unwrap(),directory);
+        assert!(directory.join("egui-preview.sqlite3").is_file());
+        assert!(!operating.exists());
+        drop(guard);
     }
     #[cfg(windows)]
     #[test]
