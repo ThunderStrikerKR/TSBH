@@ -37,6 +37,16 @@ fn rule(gateway:&dyn BandoGateway,payload:Value)->Result<Value,String> {
     gateway.execute(ReadOperation::ManualClassification,payload)
 }
 
+/// Current dealer-specific projection is authoritative for work; the first
+/// recognition stays immutable for audit. Old drafts can use their original
+/// evidence until a current projection exists.
+pub(crate) fn current_recognition(row:&WorkingReception)->Option<&Value>{
+    if row.analysis_raw.as_deref()!=Some(row.raw.as_str()){return None;}
+    row.analysis_view.as_ref().and_then(|view|view.get("recognition"))
+        .filter(|v|v["recipients"].is_array()&&v["candidates"].is_array())
+        .or(row.analysis_evidence.as_ref())
+}
+
 /// A UI-only reconstruction of the native order shape for Rust manual rules.
 /// Recipients and evidence are the ACTUAL Rust analysis, not local parsing.
 pub fn native_order(
@@ -74,6 +84,11 @@ pub fn native_order(
     order["analysisEvidence"]=candidates;
     order["recipients"]=recipients;
     crate::gateway::rules::install_document_review(&mut order,recognition);
+    // The display rows can already contain employee edits. Preserve the
+    // review contract captured from the same analysis BEFORE those edits.
+    if recognition.pointer("/documentReview/schemaVersion").and_then(Value::as_i64)==Some(1){
+        order["documentReview"]=recognition["documentReview"].clone();
+    }
     if let Some(records)=row.manual_model.as_ref().and_then(|saved|saved.pointer("/model/documentReviewApprovals")).filter(|v|v.is_object()){
         order["documentReviewApprovals"]=records.clone();
     }
@@ -824,8 +839,8 @@ pub fn apply_inline(
     let order=if direct_input{
         native_direct_order(gateway,source)?
     }else{
-        let evidence=source.analysis_evidence.as_ref()
-            .ok_or("최초 발주서 분석 결과가 없습니다.")?;
+        let evidence=current_recognition(source)
+            .ok_or("현재 발주서 분석 결과가 없습니다.")?;
         native_order(gateway,source,evidence)?
     };
     let previous=source.manual_model.as_ref();
@@ -1227,7 +1242,7 @@ impl ManualWorkspace {
                         .collect::<Result<Vec<_>,_>>()?;
                     (order,model,keys)
                 }else{
-                    let recognition=row.analysis_evidence.as_ref()
+                    let recognition=current_recognition(&row)
                         .ok_or("현재 발주서의 분석 결과가 없습니다.")?;
                     let order=native_order(service.as_ref(),&row,recognition)?;
                     let initial=rule(service.as_ref(),json!({

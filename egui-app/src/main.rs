@@ -4569,6 +4569,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .and_then(|order|order.get("recipients"))
                         .filter(|value|value.is_array())
                         .ok_or("저장된 수동 분류 적용 결과에 배송 정보가 없습니다.")?;
+                    if let Some(contract)=order.get("documentReview"){
+                        analysis.recognition["documentReview"]=contract.clone();
+                    }
                     analysis.recognition["recipients"]=recipients.clone();
                     analysis.linked_spans=source_highlight::collect(
                         &source,&analysis.recognition

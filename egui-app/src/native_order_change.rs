@@ -382,6 +382,9 @@ pub fn prepare_cancellable(
             manual_model["model"]["documentReviewApprovals"]=records.clone();
         }
         let mut selected_recognition=evidence.clone();
+        if let Some(contract)=merged_order.get("documentReview"){
+            selected_recognition["documentReview"]=contract.clone();
+        }
         selected_recognition["recipients"]=recipients.clone();
         crate::reception_service::scope_display_recognition(&source.id,&mut selected_recognition)?;
         let preview=json!({

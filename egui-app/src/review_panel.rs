@@ -40,6 +40,7 @@ struct ReviewKey {
     id:String,raw:String,order_type:String,client_id:Option<String>,
     recipients:Value,client_match:Value,price:Option<Value>,client_selection:Option<String>,
     document_review:Option<(Value,Value,Value)>,
+    review_evidence:Value,
 }
 impl ReviewKey {
     // Compare the actual borrowed inputs before allocating any owned key.
@@ -50,6 +51,7 @@ impl ReviewKey {
         &self.recipients==analysis.recognition.get("recipients").unwrap_or(&Value::Null) &&
         &self.client_match==source.client_match.as_ref().unwrap_or(&analysis.client_match) &&
         self.price.as_ref()==source.pricing_preview.as_ref() && self.client_selection==source.client_selection &&
+        self.review_evidence==analysis.recognition["documentReview"] &&
         match (&self.document_review,source.manual_model.as_ref().and_then(|v|v.get("model"))){
             (None,None)=>true,
             (Some((blocks,assignments,approvals)),Some(model))=>blocks==&model["blocks"]&&
@@ -128,6 +130,7 @@ impl ReviewPanel {
             recipients:analysis.recognition.get("recipients").cloned().unwrap_or(Value::Null),
             client_match:source.client_match.clone().unwrap_or_else(||analysis.client_match.clone()),
             price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),
+            review_evidence:analysis.recognition["documentReview"].clone(),
             document_review:source.manual_model.as_ref().and_then(|v|v.get("model")).map(|v|
                 (v["blocks"].clone(),v["assignments"].clone(),v["documentReviewApprovals"].clone())),
         };
@@ -144,8 +147,8 @@ impl ReviewPanel {
                     let mut order=if direct{
                         manual_workspace::native_direct_order(gateway.as_ref(),&saved)?
                     }else{
-                        let evidence=saved.analysis_evidence.as_ref()
-                            .ok_or("발주서 분석 결과를 확인할 수 없습니다.")?;
+                        let evidence=manual_workspace::current_recognition(&saved)
+                            .ok_or("현재 발주서 분석 결과를 확인할 수 없습니다.")?;
                         manual_workspace::native_order(gateway.as_ref(),&saved,evidence)?
                     };
                     order["recipients"]=key.recipients;

@@ -46,6 +46,15 @@ pub struct ReceptionAnalysis {
 /// Normalize a display projection using the native identity rule. Never
 /// mutate the immutable first-analysis evidence or use row position as ID.
 pub fn scope_display_recognition(order_id:&str,recognition:&mut Value)->Result<(),String>{
+    // Capture the native document review once, before display-only edits or
+    // row ID normalization. Never recompute it from the edited row snapshot.
+    if recognition.get("documentReview").is_none(){
+        let mut review=json!({});
+        crate::gateway::rules::install_document_review(&mut review,recognition);
+        if let Some(contract)=review.get("documentReview"){
+            recognition["documentReview"]=contract.clone();
+        }
+    }
     let mut candidates=recognition.get("candidates").cloned().unwrap_or_else(||json!([]));
     let rows=recognition.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or("발주 인식 배송 목록이 없습니다.")?;
