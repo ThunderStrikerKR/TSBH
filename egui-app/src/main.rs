@@ -10570,6 +10570,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         Page::History=>{
                                             if let Some(history)=self.order_history_manager.as_mut(){
                                                 history.show_page(page);
+                                                if let Some(id)=history.take_management_order(){
+                                                    if self.excel_manager.is_none(){self.excel_manager=Some(excel_manager::ExcelManager::new(Arc::clone(&self.gateway),ctx.clone()));}
+                                                    if let Some(excel)=self.excel_manager.as_mut(){excel.open_history_management(id,ctx.clone());}
+                                                }
                                             }
                                         }
                                         Page::Products=>{
@@ -10666,11 +10670,13 @@ impl eframe::App for BandoEgui {
         self.poll_pricing_basis_check(ctx);
         // Poll export completion even if the user navigated off the Excel page.
         if let Some(excel)=self.excel_manager.as_mut(){excel.poll(ctx);}
+        let management_changed=self.excel_manager.as_mut().is_some_and(|excel|excel.take_management_changed());
+        if management_changed{self.refresh_after_factory_reply(ctx,true,false);}
         let restored=self.excel_manager.as_mut().and_then(|excel|excel.take_restored_order());
         if let Some(selection)=restored{
             self.workflow_read.cancel();self.workflow_read.require();self.workflow_last_fetch=None;
             self.workflow_ui.stop_preview();self.workflow_ui.select(selection);
-            if self.page==Page::Excel{self.page=Page::Reception;}
+            if matches!(self.page,Page::Excel|Page::History){self.page=Page::Reception;}
             ctx.request_repaint();
         }
         crate::excel_aggregate::start();
@@ -10796,9 +10802,8 @@ impl eframe::App for BandoEgui {
                 }
                 ctx.request_repaint();
             }
-        } else if self.page==Page::Excel {
-            if let Some(excel)=self.excel_manager.as_mut(){excel.show_manage_modal(ctx,work_area);}
         } else if self.page==Page::History {
+            if let Some(excel)=self.excel_manager.as_mut(){excel.show_manage_modal(ctx,work_area);}
             if let Some(history)=self.order_history_manager.as_mut(){
                 history.show_order_detail_modal(ctx,work_area);
                 history.show_memo_modal(ctx,work_area);

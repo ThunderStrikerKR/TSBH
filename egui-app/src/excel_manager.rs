@@ -11,7 +11,7 @@ use std::{collections::{BTreeSet,BTreeMap},sync::{mpsc::{self,Receiver,TryRecvEr
 const HEIGHT:f32=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
 const HEADER:f32=theme::MANAGEMENT_TABLE_HEADER_HEIGHT;
 const GAP:f32=theme::FREIGHT_ASSIGNMENT_COL_GAP;
-const QUEUE:[f32;5]=[48.0,212.0,354.0,178.0,182.0];
+const QUEUE:[f32;4]=[48.0,212.0,536.0+GAP,178.0];
 // Date, agency, exported items and file actions. The long products column
 // expands into spare width while keeping the other columns readable.
 const HISTORY:[f32;4]=[176.0,210.0,485.0,292.0];
@@ -441,9 +441,10 @@ pub struct ExcelManager{
     export_to_input:String,
     export_from_month:NaiveDate,
     export_to_month:NaiveDate,
-    managed_queue:Option<String>,
+    managed_order:Option<String>,
     confirm_delete:bool,
     restored_order:Option<crate::workflow_board_ui::Selection>,
+    management_changed:bool,
     reply_refresh_pending:bool,
 }
 impl ExcelManager{
@@ -462,7 +463,7 @@ impl ExcelManager{
             export_from_input:export_from,export_to_input:export_to,
             export_from_month:crate::navigation::calendar_month_start(today),
             export_to_month:crate::navigation::calendar_month_start(today),
-            managed_queue:None,confirm_delete:false,restored_order:None,
+            managed_order:None,confirm_delete:false,restored_order:None,management_changed:false,
             reply_refresh_pending:false,
         };
         manager.refresh(ctx);manager
@@ -476,10 +477,10 @@ impl ExcelManager{
             crate::view_state::exchange_tab(&mut self.tab_filters,&mut current,previous,next);
             (self.query,self.sort_queue,self.selected)=current;
             // An actual-freight edit panel is not a read-only navigation snapshot.
-            self.managed_queue=None;self.confirm_delete=false;
+            self.managed_order=None;self.confirm_delete=false;
         }
         if !self.tab_snapshots.visit(next,std::time::Instant::now()){return;}
-        self.query.clear();self.sort_queue=None;self.selected.clear();self.managed_queue=None;self.confirm_delete=false;
+        self.query.clear();self.sort_queue=None;self.selected.clear();self.managed_order=None;self.confirm_delete=false;
         if self.tab==Tab::History{
             let today=Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).expect("Seoul offset")).date_naive();
             let (from,to)=default_export_date_range(today);
@@ -496,12 +497,18 @@ impl ExcelManager{
         let (from,to)=default_export_date_range(today);
         self.tab=Tab::Factory;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.tab_filters=Default::default();
         self.query.clear();self.selected.clear();self.sort_queue=None;self.sort_history=None;
-        self.managed_queue=None;self.confirm_delete=false;
+        self.managed_order=None;self.confirm_delete=false;
         self.export_from=from.clone();self.export_to=to.clone();
         self.export_from_input=from;self.export_to_input=to;
         self.export_from_month=crate::navigation::calendar_month_start(today);
         self.export_to_month=self.export_from_month;
     }
+    pub(crate) fn open_history_management(&mut self,id:String,ctx:egui::Context){
+        if self.operation.is_some(){return;}
+        self.managed_order=Some(id);self.confirm_delete=false;self.error=None;
+        self.refresh(ctx);
+    }
+    pub(crate) fn take_management_changed(&mut self)->bool{std::mem::take(&mut self.management_changed)}
     pub(crate) fn take_restored_order(&mut self)->Option<crate::workflow_board_ui::Selection>{
         self.restored_order.take()
     }
@@ -544,7 +551,7 @@ impl ExcelManager{
                             });
                         }
                     }
-                    self.managed_queue=None;self.confirm_delete=false;
+                    self.managed_order=None;self.confirm_delete=false;self.management_changed=true;
                     self.notice=Some(match action{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
                         "delete_queued_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
@@ -688,20 +695,25 @@ impl ExcelManager{
             gateway.mutate_excel_workflow(revision,&action,&shipment,&queue,&origin,Value::Null));
     }
     pub(crate) fn show_manage_modal(&mut self,ctx:&egui::Context,work_area:Rect){
-        let Some(id)=self.managed_queue.clone()else{return;};
-        let entry=self.result.as_ref().and_then(|s|records(&s.state,&s.shipments,self.tab,"")
-            .into_iter().find(|r|r.id()==id&&!r.legacy));
-        let Some(entry)=entry else{
-            if !self.refresh_job.required(){self.managed_queue=None;self.confirm_delete=false;}
+        let Some(id)=self.managed_order.clone()else{return;};
+        let Some(snapshot)=self.result.as_ref()else{return;};
+        let state=&snapshot.state;
+        let Some(order)=find(&state["orders"],&id).filter(|o|o["deletedAt"].is_null()||text(o,"deletedAt").is_empty())else{
+            if !self.refresh_job.required(){self.managed_order=None;self.confirm_delete=false;}
             return;
         };
-        let state=&self.result.as_ref().unwrap().state;
+        let entry=[Tab::Store,Tab::Factory].into_iter().flat_map(|tab|records(state,&snapshot.shipments,tab,""))
+            .find(|r|r.order_id()==id&&!r.legacy);
+        let customer=entry.as_ref().map(QueueRow::customer).unwrap_or_else(||{
+            if text(order,"orderType")=="RETAIL"{"반도스탠드".to_owned()}
+            else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
+        });
         let count=rows(&state["workflow"]["shipments"]).iter()
-            .filter(|ship|text(ship,"orderId")==entry.order_id()&&ship["legacyArchived"]!=true).count();
-        let items=Self::management_items(&entry.order);
+            .filter(|ship|text(ship,"orderId")==id&&ship["legacyArchived"]!=true).count();
+        let items=Self::management_items(order);
         let busy=self.operation.is_some();
-        let writable=!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
-        let retail=text(&entry.order,"orderType")=="RETAIL";
+        let writable=entry.is_some()&&!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
+        let retail=text(order,"orderType")=="RETAIL";
         let mut action=None;
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
@@ -709,7 +721,7 @@ impl ExcelManager{
             let decision=crate::popup::show_delete_confirmation(
                 ctx,work_area,"excel-queued-order-delete","주문 삭제","주문 삭제",
                 !busy,writable,crate::popup::DeleteBody::Plain,|ui|{
-                    ui.label(format!("{} / 택배 {}건",entry.customer(),count));
+                    ui.label(format!("{} / 택배 {}건",customer,count));
                     ui.label("입금 확인 또는 출고 승인이 완료된 주문입니다.");
                     ui.label("주문을 삭제하면 해당 주문의 입금 내역도 삭제되며, 판매량 및 일일 결산 집계에서 제외됩니다.");
                     ui.label("삭제한 주문은 복구할 수 없습니다.");
@@ -726,7 +738,7 @@ impl ExcelManager{
                         workspace.scroll_region("excel-order-management-body",
                             crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                             ui.horizontal(|summary|{
-                                summary.label(typography::section_heading(&entry.customer()));
+                                summary.label(typography::section_heading(&customer));
                                 summary.with_layout(egui::Layout::right_to_left(Align::Center),|right|{
                                     right.label(typography::body(&format!("택배 {count}건")));
                                 });
@@ -734,8 +746,9 @@ impl ExcelManager{
                             crate::ui_primitives::section_divider(ui);
                             Self::management_items_table(ui,&id,&items);
                             crate::ui_primitives::section_divider(ui);
+                            if entry.is_none(){ui.label("현재 주문 상태에서는 수정 및 삭제를 지원하지 않습니다.");}
                             let width=ui.available_width();
-                            if self.tab==Tab::Store&&crate::button::action_with_min_width(ui,"매장 발송 확인",
+                            if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",
                                 theme::ButtonRole::Standard,writable,width).clicked(){action=Some("mark_store_sent");}
                         });
                         workspace.footer(
@@ -757,8 +770,9 @@ impl ExcelManager{
             }
             if request_delete{self.confirm_delete=true;self.error=None;}
         }
-        if close{self.managed_queue=None;self.confirm_delete=false;}
-        if let Some(action)=action{self.start_order_management(ctx,&entry,action);}
+        if close{self.managed_order=None;self.confirm_delete=false;}
+        if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
+        crate::floating_notice::sync(ctx,"excel.error","excel.action",crate::floating_notice::Tone::Error,self.error.as_deref());
     }
     pub fn show_page(&mut self,ui:&mut Ui){
         // Also consume worker results when this page is hosted independently.
@@ -805,7 +819,6 @@ impl ExcelManager{
         let mut exported=None;
         let mut open_file=None;
         let mut open_daily=false;
-        let mut manage_clicked=None;
         let mut copy_path=None;
         // Resolve the currently selectable queue BEFORE allocating the fixed
         // toolbar: its right-hand action caption and enabled state must use
@@ -814,7 +827,6 @@ impl ExcelManager{
         if self.tab!=Tab::History{
             let verified=self.result.is_some()&&!self.refresh_job.required();
             crate::view_state::retain_selection(&mut self.selected,&queued.1,verified);
-            crate::view_state::retain_target(&mut self.managed_queue,|id|queued.1.contains(id),verified);
         }
         crate::card::align_management_primary_card(ui,page_origin_y);
         // Exact same 16pt interior inset and frame as the approved master.
@@ -1016,13 +1028,12 @@ impl ExcelManager{
                 );
                 let scroll_keys=|i:usize|crate::scrollbar::row_key(records[i].id());
                 let toggle_all=table(section,"excel-queue-table",
-                    ["선택","거래처 / 발주","수취인 / 배송 품목","금액","처리"],
+                    ["선택","거래처 / 발주","수취인 / 배송 품목","금액"],
                     QUEUE,[Align2::CENTER_CENTER,Align2::LEFT_CENTER,
-                        Align2::LEFT_CENTER,Align2::RIGHT_CENTER,
-                        Align2::CENTER_CENTER],
+                        Align2::LEFT_CENTER,Align2::RIGHT_CENTER],
                     2,records.len(),state.is_some(),&scroll_keys,queue_height_policy,
                     &mut self.sort_queue,
-                    [false,true,true,true,false],Some((all,!visible.is_empty())),
+                    [false,true,true,true],Some((all,!visible.is_empty())),
                     empty_message,|row,cells,index|{
                         let entry=&records[index];
                         let id=entry.id().to_owned();
@@ -1046,24 +1057,11 @@ impl ExcelManager{
                             }else{amount(&entry.queue["snapshot"]["total"])};
                         cell(row,cells[3],&price,
                             Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Money,(id.clone(),3));
-                        crate::table::control_cell(row,("excel-queue-action",id.clone()),cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
-                            cells[4],egui::Layout::left_to_right(Align::Center),true,false,|buttons|{
-                                if selectable && crate::button::action(
-                                    buttons,"관리",theme::ButtonRole::TableSecondary,!busy
-                                ).clicked(){
-                                    manage_clicked=Some(id.clone());
-                                }
-                            });
                     }
                 );
                 if let Some(checked)=toggle_all{
                     if checked{self.selected=visible.clone();}
                     else{self.selected.clear();}
-                }
-                if let Some(id)=manage_clicked.take(){
-                    self.managed_queue=Some(id);
-                    self.confirm_delete=false;
-                    self.error=None;
                 }
             }
         });
@@ -1183,8 +1181,9 @@ mod table_state_tests {
         }
         assert!(!source.contains(concat!("struct Pending", "Confirmation")));
         assert!(!source.contains(concat!("self.pending", "_confirmation")));
-        // Queue management uses a modal, not an inline editor beneath the table.
+        // Management is opened by order history, never by an Excel queue row.
         assert!(source.contains("pub(crate) fn show_manage_modal"));
+        assert!(!source.contains(concat!("excel-queue-", "action")));
         assert!(!source.contains(concat!("ExcelTableHeightPolicy::","LegacyForExpandedDetails")));
         assert!(!source.contains(concat!("pub fn take_", "open_order")));
         assert!(!source.contains(concat!("action(buttons,\"", "상세", "\"")));

@@ -21,6 +21,7 @@ use std::{
 };
 
 const ROW_HEIGHT: f32 = theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+const SHOW_ORDER_DETAIL_ACTION:bool=false;
 // An expanded detail is a contiguous card + two-button group. Do not cap
 // the card at 780/1140pt: that used to leave a huge empty strip to its right.
 // Give the actions a fixed slot and allocate ALL remaining width to products.
@@ -648,10 +649,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                     let button_width=(control.width()-theme::SPACE_8)*0.5;
-                    let detail=crate::button::action_with_min_width(actions,"상세",
+                    let detail=crate::button::action_with_min_width(actions,if SHOW_ORDER_DETAIL_ACTION{"상세"}else{"관리"},
                         theme::ButtonRole::TableSecondary,true,button_width);
                     #[cfg(test)]
-                    crate::ui_test_support::record("history order detail action",detail.rect);
+                    crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
                     let copy=crate::button::action_with_min_width(actions,"운송장 복사",
                         theme::ButtonRole::Standard,!message.is_empty(),button_width);
@@ -876,6 +877,7 @@ pub struct OrderHistoryManager {
     expanded:BTreeSet<String>,
     sort:Option<Sort>,
     detail_order_id:Option<String>,
+    management_order_id:Option<String>,
     memo_editor:Option<MemoEditor>,
     memo_save_job:Option<MemoSaveJob>,
     memo_error:Option<String>,
@@ -893,7 +895,7 @@ impl OrderHistoryManager {
             to_month:month_start(NaiveDate::parse_from_str(&today,"%Y-%m-%d")
                 .expect("today in YYYY-MM-DD")),
             expanded:BTreeSet::new(),sort:None,
-            detail_order_id:None,
+            detail_order_id:None,management_order_id:None,
             memo_editor:None,memo_save_job:None,memo_error:None,
         };
         manager.refresh(ctx);
@@ -907,31 +909,8 @@ impl OrderHistoryManager {
         self.from_input=today.clone();self.to_input=today.clone();
         self.from_month=month_start(NaiveDate::parse_from_str(&today,"%Y-%m-%d").expect("today in YYYY-MM-DD"));
         self.to_month=self.from_month;
-        self.expanded.clear();self.sort=None;self.detail_order_id=None;
+        self.expanded.clear();self.sort=None;self.detail_order_id=None;self.management_order_id=None;
         self.snapshot=None;self.geometry_cache.invalidate(); // explicit navigation expiry resets the query
-        self.refresh(ctx);
-    }
-    /// Excel rows navigate by the order's reception date. A single-day
-    /// range and Reception basis precisely identify the original order.
-    pub fn open_order(&mut self,id:&str,date:&str,ctx:egui::Context){
-        let parsed=seoul_date(date);
-        self.date_basis=HistoryDateBasis::Reception;
-        if let Ok(day)=NaiveDate::parse_from_str(&parsed,"%Y-%m-%d"){
-            self.date_from=parsed.clone();
-            self.date_to=parsed.clone();
-            self.from_input=parsed.clone();
-            self.to_input=parsed;
-            self.from_month=month_start(day);
-            self.to_month=month_start(day);
-        }else{
-            self.date_from.clear();self.date_to.clear();
-            self.from_input.clear();self.to_input.clear();
-        }
-        self.query.clear();
-        // Navigating from Excel must not leave another order expanded.
-        self.expanded.clear();
-        self.expanded.insert(id.to_owned());
-        self.snapshot=None;self.geometry_cache.invalidate(); // explicit navigation to a different query
         self.refresh(ctx);
     }
     pub fn refresh(&mut self,ctx:egui::Context){
@@ -981,6 +960,7 @@ impl OrderHistoryManager {
 
     /// Order-level overview is an independent wide, read-only dashboard.
     /// This view does not duplicate workflow mutations or edit history.
+    pub(crate) fn take_management_order(&mut self)->Option<String>{self.management_order_id.take()}
     pub fn show_order_detail_modal(&mut self,ctx:&egui::Context,work_area:Rect){
         let Some(id)=self.detail_order_id.as_deref() else{return};
         let Some(snapshot)=self.snapshot.as_ref() else{
@@ -1372,7 +1352,8 @@ impl OrderHistoryManager {
                 self.memo_error=None;
             }
             if let Some(order_id)=pending_detail {
-                self.detail_order_id=Some(order_id);
+                if SHOW_ORDER_DETAIL_ACTION{self.detail_order_id=Some(order_id);}
+                else{self.management_order_id=Some(order_id);}
             }
 
             (output.inner_rect,())
@@ -1588,7 +1569,7 @@ mod tests{
         }
     }
     #[test]
-    fn order_row_and_detail_button_route_to_distinct_actions(){
+    fn order_row_and_management_button_route_to_distinct_actions(){
         use egui::{Event,Modifiers,PointerButton,Pos2};
         let ctx=crate::ui_test_support::test_context();
         let snapshot=HistorySnapshot{
@@ -1621,7 +1602,7 @@ mod tests{
             (toggle,detail,trace,expanded.contains("o1"))
         };
         let initial=draw(vec![]).2;
-        let detail=initial.iter().find(|(role,_)|*role=="history order detail action").unwrap().1;
+        let detail=initial.iter().find(|(role,_)|*role=="history order management action").unwrap().1;
         let copy=initial.iter().find(|(role,_)|*role=="history order copy action").unwrap().1;
         let columns=crate::table::management_table_cells(rect.min,&COLS,ROW_HEIGHT,COL_GAP);
         assert!(columns[6].contains_rect(detail)&&columns[6].contains_rect(copy));
