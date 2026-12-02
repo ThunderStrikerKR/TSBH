@@ -394,13 +394,40 @@ pub(super) fn cancel_queued_order(payload:&Value)->Result<Value,String>{
     let before=req(payload,"state")?;
     let shipment_id=required_str(payload,"shipmentId")?;
     let (oi,ships,queue)=queued_order_scope(before,shipment_id)?;
+    cancel_order_scope(payload,before,oi,ships,queue,false,shipment_id)
+}
+/// Explicit history deletion is a distinct command; the old queue-only
+/// route retains its original restrictions.
+pub(super) fn cancel_history_order(payload:&Value)->Result<Value,String>{
+    let before=req(payload,"state")?;
+    let order_id=required_str(field(payload,"value"),"orderId")?;
+    let oi=rows(field(before,"orders")).iter().position(|o|
+        str_field(o,"id")==order_id&&!has_value(field(o,"deletedAt")))
+        .ok_or("삭제할 주문을 다시 확인하세요.")?;
+    let ships=rows(field(&before["workflow"],"shipments")).iter().enumerate()
+        .filter(|(_,s)|str_field(s,"orderId")==order_id)
+        .map(|(i,_)|i).collect::<Vec<_>>();
+    let ids=ships.iter().map(|i|str_field(&before["workflow"]["shipments"][*i],"id"))
+        .collect::<std::collections::HashSet<_>>();
+    let queue=rows(field(&before["workflow"],"queue")).iter().enumerate()
+        .filter(|(_,q)|ids.contains(str_field(q,"shipmentId"))&&str_field(q,"status")!="CANCELLED")
+        .map(|(i,_)|i).collect::<Vec<_>>();
+    let shipment_id=ships.first().map(|i|str_field(&before["workflow"]["shipments"][*i],"id")).unwrap_or("");
+    cancel_order_scope(payload,before,oi,ships,queue,true,shipment_id)
+}
+fn cancel_order_scope(payload:&Value,before:&Value,oi:usize,ships:Vec<usize>,queue:Vec<usize>,
+    history:bool,shipment_id:&str)->Result<Value,String>{
     let mut state=before.clone();
+    if history&&state["workflow"].is_null(){
+        set(&mut state,"workflow",json!({"sources":[],"groups":[],"shipments":[],"payments":[],
+            "confirmations":[],"queue":[],"events":[],"deliveries":[],"changeRequests":[]}))?;
+    }
     let order_id=str_field(&state["orders"][oi],"id").to_owned();
     let retail=str_field(&state["orders"][oi],"orderType")=="RETAIL";
     let group_id=ships.iter().find_map(|i|{
         let s=&state["workflow"]["shipments"][*i];
         (str_field(s,"id")==shipment_id).then(||str_field(s,"groupId").to_owned())
-    }).ok_or("배송 묶음을 확인하세요.")?;
+    }).unwrap_or_default();
     let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_owned())
         .collect::<Vec<_>>();
     let belongs=|id:&str|ids.iter().any(|x|x==id);
@@ -409,6 +436,10 @@ pub(super) fn cancel_queued_order(payload:&Value)->Result<Value,String>{
     for i in ships{
         let ship=&mut state["workflow"]["shipments"][i];
         set(ship,"legacyArchived",json!(true))?;
+        if history{
+            set(ship,"tracking",json!({}))?;
+            if ship.get("delivery").is_some(){set(ship,"delivery",Value::Null)?;}
+        }
         if !retail{
             set(ship,"transferred",json!(false))?;
             stages::reset(ship,0)?;
@@ -453,7 +484,12 @@ pub(super) fn cancel_queued_order(payload:&Value)->Result<Value,String>{
     if let Some(legacy)=state.get_mut("queue").and_then(Value::as_array_mut){
         legacy.retain(|id|id.as_str()!=Some(order_id.as_str()));
     }
-    append_event(&mut state,payload,"대기 주문 삭제",&ids,json!({"orderId":order_id,"shipmentId":shipment_id}),Value::Null,&group_id)?;
+    if history{
+        if let Some(deliveries)=state["workflow"].get_mut("deliveries").and_then(Value::as_array_mut){
+            deliveries.retain(|d|!belongs(str_field(d,"shipmentId")));
+        }
+    }
+    append_event(&mut state,payload,if history{"주문 내역 삭제"}else{"대기 주문 삭제"},&ids,json!({"orderId":order_id,"shipmentId":shipment_id}),Value::Null,&group_id)?;
     Ok(json!({"state":state,"deleted":true}))
 }
 /// The only exception to immutable payment records: reproduce the exact
@@ -467,6 +503,20 @@ pub(super) fn exact_queued_order_deletion(before:&Value,next:&Value)->bool{
     let request=json!({"state":before,"shipmentId":field(field(event,"before"),"shipmentId"),
         "eventId":field(event,"id"),"now":field(event,"at"),"actor":field(event,"actor")});
     cancel_queued_order(&request).is_ok_and(|expected|
+        field(&expected["state"],"workflow")==field(next,"workflow") &&
+        field(&expected["state"],"orders")==field(next,"orders") &&
+        field(&expected["state"],"queue")==field(next,"queue"))
+}
+/// Verify the complete deterministic deletion, not merely an event label.
+pub(super) fn exact_history_order_deletion(before:&Value,next:&Value)->bool{
+    let old=rows(field(&before["workflow"],"events"));
+    let new=rows(field(&next["workflow"],"events"));
+    if new.len()!=old.len()+1||!new.starts_with(old){return false;}
+    let event=&new[old.len()];
+    if str_field(event,"action")!="주문 내역 삭제"{return false;}
+    let request=json!({"state":before,"value":{"orderId":field(field(event,"before"),"orderId")},
+        "eventId":field(event,"id"),"now":field(event,"at"),"actor":field(event,"actor")});
+    cancel_history_order(&request).is_ok_and(|expected|
         field(&expected["state"],"workflow")==field(next,"workflow") &&
         field(&expected["state"],"orders")==field(next,"orders") &&
         field(&expected["state"],"queue")==field(next,"queue"))
@@ -538,6 +588,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
     }
     match action {
         "delete_queued_order"=>cancel_queued_order(payload),
+        "delete_history_order"=>cancel_history_order(payload),
         "restore_queued_order"=>{
             restore_queued_order(&mut state,payload)?;
             Ok(json!({"state":state,"restored":true}))

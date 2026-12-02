@@ -197,7 +197,7 @@ pub fn workflow_action(
     if !writable(){return Err("Excel 관리 변경 권한이 없습니다.".into())}
     if !matches!(action,
         "record_actual_freight"|"restore_shipment"|"mark_store_sent"|
-        "restore_queued_order"|"delete_queued_order"|
+        "restore_queued_order"|"delete_queued_order"|"delete_history_order"|
         "mark_factory_delivered"|"reopen_unsent_export"){
         return Err("Excel 관리에서 허용되지 않은 업무 변경입니다.".into())
     }

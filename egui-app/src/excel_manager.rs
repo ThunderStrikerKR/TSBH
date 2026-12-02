@@ -554,7 +554,7 @@ impl ExcelManager{
                     self.managed_order=None;self.confirm_delete=false;self.management_changed=true;
                     self.notice=Some(match action{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
-                        "delete_queued_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
+                        "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"매장 발송을 확인했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
@@ -712,7 +712,17 @@ impl ExcelManager{
             .filter(|ship|text(ship,"orderId")==id&&ship["legacyArchived"]!=true).count();
         let items=Self::management_items(order);
         let busy=self.operation.is_some();
-        let writable=entry.is_some()&&!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
+        let writable=!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
+        let queue_writable=writable&&entry.is_some();
+        let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
+            .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
+        let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
+            s["tracking"].as_object().is_some_and(|m|m.values().any(|v|v.as_str().is_some_and(|v|!v.is_empty()))));
+        let has_payment=order["paid"]==true||rows(&state["workflow"]["payments"]).iter().any(|p|
+            rows(&p["allocations"]).iter().any(|a|ship_ids.contains(text(a,"shipmentId"))))||
+            rows(&state["workflow"]["confirmations"]).iter().any(|c|rows(&c["shipmentIds"]).iter().any(|v|v.as_str().is_some_and(|id|ship_ids.contains(id))));
+        let has_export= text(order,"status")=="EXPORTED"||rows(&state["workflow"]["queue"]).iter().any(|q|
+            ship_ids.contains(text(q,"shipmentId"))&&matches!(text(q,"status"),"EXPORTED"|"STORE_SENT"));
         let retail=text(order,"orderType")=="RETAIL";
         let mut action=None;
         let mut close=false;
@@ -722,12 +732,14 @@ impl ExcelManager{
                 ctx,work_area,"excel-queued-order-delete","주문 삭제","주문 삭제",
                 !busy,writable,crate::popup::DeleteBody::Plain,|ui|{
                     ui.label(format!("{} / 택배 {}건",customer,count));
-                    ui.label("입금 확인 또는 출고 승인이 완료된 주문입니다.");
-                    ui.label("주문을 삭제하면 해당 주문의 입금 내역도 삭제되며, 판매량 및 일일 결산 집계에서 제외됩니다.");
+                    ui.label("주문 및 배송 정보가 폐기되며 판매량과 일일 결산에서 제외됩니다.");
+                    if has_tracking{ui.label("등록된 운송장 번호가 폐기됩니다.");}
+                    if has_payment{ui.label("해당 주문의 입금 내역이 폐기됩니다. 입금액 환불은 직접 처리해 주세요.");}
+                    if has_export||has_tracking{ui.label("작성된 Excel 파일은 유지됩니다. 택배 발송 취소는 직접 처리해 주세요.");}
                     ui.label("삭제한 주문은 복구할 수 없습니다.");
                 });
             if decision==crate::popup::ConfirmDecision::Cancel{self.confirm_delete=false;self.error=None;}
-            if decision==crate::popup::ConfirmDecision::Confirm{action=Some("delete_queued_order");}
+            if decision==crate::popup::ConfirmDecision::Confirm{action=Some("delete_history_order");}
         }else{
             let mut request_delete=false;
             let width=560.0_f32.min(work_area.width());
@@ -746,10 +758,10 @@ impl ExcelManager{
                             crate::ui_primitives::section_divider(ui);
                             Self::management_items_table(ui,&id,&items);
                             crate::ui_primitives::section_divider(ui);
-                            if entry.is_none(){ui.label("현재 주문 상태에서는 수정 및 삭제를 지원하지 않습니다.");}
+                            if entry.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
                             if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",
-                                theme::ButtonRole::Standard,writable,width).clicked(){action=Some("mark_store_sent");}
+                                theme::ButtonRole::Standard,queue_writable,width).clicked(){action=Some("mark_store_sent");}
                         });
                         workspace.footer(
                             |left|{
@@ -759,7 +771,7 @@ impl ExcelManager{
                             },
                             |right|{
                                 if crate::button::action(right,"접수 화면으로 되돌리기",
-                                    theme::ButtonRole::Standard,writable&&!retail).clicked(){
+                                    theme::ButtonRole::Standard,queue_writable&&!retail).clicked(){
                                     action=Some("restore_queued_order");
                                 }
                             }
@@ -771,7 +783,12 @@ impl ExcelManager{
             if request_delete{self.confirm_delete=true;self.error=None;}
         }
         if close{self.managed_order=None;self.confirm_delete=false;}
-        if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
+        if action==Some("delete_history_order"){
+            if let Some(revision)=self.result.as_ref().and_then(|s|s.state["revision"].as_u64()){
+                self.task("workflow",ctx.clone(),move|gateway|
+                    gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
+            }
+        }else if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
         crate::floating_notice::sync(ctx,"excel.error","excel.action",crate::floating_notice::Tone::Error,self.error.as_deref());
     }
     pub fn show_page(&mut self,ui:&mut Ui){

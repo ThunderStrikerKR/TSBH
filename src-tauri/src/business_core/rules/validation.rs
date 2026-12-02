@@ -177,6 +177,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
     if let Some(old_state) = before {
         let old_w = field(old_state,"workflow");
         if !old_w.is_null() {
+            let history_delete=super::workflow::exact_history_order_deletion(old_state,state);
             for old in rows(field(old_w,"confirmations")) {
                 let current = find_by_id(field(w,"confirmations"),str_field(old,"id"));
                 let old_ids=rows(field(old,"shipmentIds")).iter()
@@ -210,7 +211,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                         removed.iter().all(|id|find_by_id(field(w,"shipments"),id)
                             .is_some_and(|s|!flag(s,"transferred") &&
                                 !super::workflow_stages::read(s)[3]));
-                    if !allowed {
+                    if !allowed&&!history_delete {
                         return Err("확인 기록은 입금 확인 취소에서만 삭제할 수 있습니다.".into());
                     }
                 } else {
@@ -218,7 +219,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                         find_by_id(field(w,"shipments"),id)
                             .is_some_and(|s|!flag(s,"transferred") &&
                                 !super::workflow_stages::read(s)[3]));
-                    if !allowed {
+                    if !allowed&&!history_delete {
                         return Err("이관 전 입금 확인 취소에서만 기록을 삭제할 수 있습니다.".into());
                     }
                 }
@@ -263,7 +264,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                     }
                 }
                 if has_value(field(old,"delivery")) &&
-                    field(old,"delivery") != field(current,"delivery") {
+                    field(old,"delivery") != field(current,"delivery") && !history_delete {
                     return Err("배송 완료 이력은 보존해야 합니다.".into());
                 }
             }
@@ -278,7 +279,8 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
             }
             for name in ["payments","events","deliveries","sources","changeRequests"] {
                 if !unchanged_records(field(old_w,name),field(w,name)) &&
-                    !(name=="payments" && super::workflow::exact_queued_order_deletion(old_state,state)){
+                    !(name=="payments" && super::workflow::exact_queued_order_deletion(old_state,state)) &&
+                    !(history_delete&&matches!(name,"payments"|"deliveries")){
                     return Err("기존 입금 / 원문 / 배송 / 조작 이력은 변경하거나 삭제할 수 없습니다.".into());
                 }
             }
@@ -324,7 +326,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                             rows(field(e,"snapshots")).iter().any(|q|
                                 field(q,"id")==field(old,"id") &&
                                 field(q,"snapshot")==field(old,"snapshot")));
-                    if !metadata_only && !reopened {
+                    if !metadata_only && !reopened && !history_delete {
                         return Err("이미 전달한 엑셀 / 발송 기록은 보존해야 합니다.".into());
                     }
                 }

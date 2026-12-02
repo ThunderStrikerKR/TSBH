@@ -2061,6 +2061,28 @@ fn queued_order_deletion_removes_only_linked_payment_and_sales(){
     sent["workflow"]["queue"][0]["status"]=json!("EXPORTED");
     assert!(rust("apply_workflow_action",call(&sent,"delete_queued_order","reject")).is_err());
     assert!(rust("apply_workflow_action",call(&sent,"restore_queued_order","reject")).is_err());
+    for status in ["QUEUED","EXPORTED","STORE_SENT"]{
+        let mut completed=saved.clone();
+        completed["workflow"]["queue"][0]["status"]=json!(status);
+        if status!="QUEUED"{
+            completed["workflow"]["shipments"][0]["tracking"]=json!({"FACTORY":"001234567890"});
+            completed["workflow"]["shipments"][0]["delivery"]=json!({"at":"2026-11-26T09:00:00+09:00"});
+            completed["workflow"]["deliveries"]=json!([{"id":"delivery:test","shipmentId":"shipment:synthetic","origin":"FACTORY"}]);
+        }
+        let mut request=call(&completed,"delete_history_order","history-delete");
+        request["value"]=json!({"orderId":completed["orders"][0]["id"]});
+        let deleted=rust("apply_workflow_action",request).unwrap()["state"].clone();
+        rust("validate_workflow",json!({"state":&deleted,"before":&completed})).unwrap();
+        assert_eq!(deleted["workflow"]["queue"][0]["status"],"CANCELLED");
+        assert_eq!(deleted["workflow"]["shipments"][0]["tracking"],json!({}));
+        assert!(deleted["workflow"]["shipments"][0]["delivery"].is_null());
+        assert_eq!(deleted["workflow"]["payments"][0]["amount"],30000);
+        assert_eq!(deleted["workflow"]["shipments"][1],completed["workflow"]["shipments"][1]);
+        assert!(deleted["orders"][0]["deletedAt"].is_string());
+        let mut forged=deleted.clone();
+        forged["workflow"]["payments"][0]["amount"]=json!(1);
+        assert!(rust("validate_workflow",json!({"state":forged,"before":completed})).is_err());
+    }
     let result=rust("apply_workflow_action",call(&saved,"delete_queued_order","delete")).unwrap();
     let next=result["state"].clone();
     assert_eq!(next["workflow"]["payments"][0]["amount"],30000);
