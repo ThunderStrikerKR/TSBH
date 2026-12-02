@@ -605,11 +605,8 @@ impl AutomaticMessageManager {
                     list.label(typography::subsection_heading(category));
                     for (index,def) in TEMPLATES.iter().enumerate()
                         .filter(|(_,def)|def.category==category){
-                        let caption=if self.draft_templates.contains_key(def.id){
-                            "수정됨"
-                        }else{"기본 문구"};
                         if crate::composite_client::management_chooser_row(
-                            list,def.label,caption,index==self.selected
+                            list,def.label,"",index==self.selected
                         ).clicked(){
                             *target=Some(Destination::Template(index));
                         }
@@ -908,6 +905,30 @@ impl AutomaticMessageManager {
 mod message_template_block_tests{
     use super::*;
     fn def(id:&str)->TemplateDef{*TEMPLATES.iter().find(|def|def.id==id).unwrap()}
+    #[test]
+    fn title_only_choice_has_no_status_line_and_keeps_shared_compact_height(){
+        let ctx=crate::ui_test_support::test_context();
+        let mut rects=None;
+        let output=ctx.run(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(600.0,400.0))),
+            ..Default::default()
+        },|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let single=crate::composite_client::management_chooser_row(ui,"상세주소 부족","",true);
+                let double=crate::composite_client::management_chooser_row(ui,"검증 상품","안내문 등록됨",false);
+                rects=Some((single.rect,double.rect));
+            });
+        });
+        let (single,double)=rects.unwrap();
+        assert!((single.height()-theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<0.5);
+        assert!(double.height()>single.height());
+        let labels=crate::ui_test_support::painted_text_rects(&output,"상세주소 부족");
+        assert_eq!(labels.len(),1);
+        assert!((labels[0].0.center().y-single.center().y).abs()<1.0);
+        assert!(crate::ui_test_support::painted_text_rects(&output,"기본 문구").is_empty());
+        assert!(crate::ui_test_support::painted_text_rects(&output,"수정됨").is_empty());
+        assert_eq!(crate::ui_test_support::painted_text_rects(&output,"안내문 등록됨").len(),1);
+    }
     #[test]
     fn every_template_and_existing_unicode_body_roundtrips_losslessly(){
         for template in TEMPLATES{

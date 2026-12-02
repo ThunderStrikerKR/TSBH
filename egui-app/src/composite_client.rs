@@ -11,16 +11,18 @@ use crate::card::paint_reception_client_summary_surface;
 use crate::text_fit::fitted_client_name;
 
 /// Select a row in an editor's left-hand list. This is NOT a table
-/// record: it has a 14pt item title and a separate 12pt state caption,
-/// following the original 48pt message-template chooser hierarchy.
+/// record: a title-only choice uses the shared compact row; a choice
+/// with a state caption retains the 48pt two-line chooser hierarchy.
 /// Painting is confined to the reserved fixed-height rectangle, so hover
 /// and selected styles never change the following row positions.
 pub fn management_chooser_row(
     ui:&mut Ui,title:&str,status:&str,selected:bool
 )->Response{
     let width=ui.available_width().max(1.0);
+    let height=if status.is_empty(){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}
+        else{theme::MANAGEMENT_CHOOSER_ROW_HEIGHT};
     let (rect,response)=ui.shared_allocate_exact_size(
-        Vec2::new(width,theme::MANAGEMENT_CHOOSER_ROW_HEIGHT),Sense::click()
+        Vec2::new(width,height),Sense::click()
     );
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("chooser row",rect,ui.clip_rect());
@@ -35,10 +37,10 @@ pub fn management_chooser_row(
     let primary=typography::management_table_cell_galley(
         ui,title,typography::ManagementTableCellRole::ClientName
     );
-    let secondary=typography::client_table_metadata_galley(
+    let secondary=(!status.is_empty()).then(||typography::client_table_metadata_galley(
         ui,status,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-    );
-    let lines=primary.size().y+secondary.size().y+theme::SPACE_4;
+    ));
+    let lines=primary.size().y+secondary.as_ref().map_or(0.0,|line|line.size().y+theme::SPACE_4);
     let x=rect.left()+theme::SPACE_12;
     let y=rect.center().y-lines/2.0;
     let content_rect=Rect::from_min_max(
@@ -46,10 +48,12 @@ pub fn management_chooser_row(
     );
     let ink=painter.with_shared_clip(content_rect);
     ink.galley(egui::pos2(x,y),primary,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-    ink.galley(
-        egui::pos2(x,y+lines-secondary.size().y),
-        secondary,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-    );
+    if let Some(secondary)=secondary{
+        ink.galley(
+            egui::pos2(x,y+lines-secondary.size().y),
+            secondary,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
+        );
+    }
     if !selected {
         crate::button::paint_button_hover(
             ui,&response,crate::highlight::Geometry::Control
