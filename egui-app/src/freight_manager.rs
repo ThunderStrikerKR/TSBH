@@ -699,7 +699,7 @@ impl ReceptionRateEditor{
         let members=rate_editor_members(&mut manager.rate_members_cache,manager.state.as_ref(),
             (!editor.product).then_some(editor.id.as_str()));
         let mut action=None;
-        let (close,_,_)=FreightManager::render_rate_editor(ctx,area,editor,
+        let (close,_)=FreightManager::render_rate_editor(ctx,area,editor,
             members.as_deref().map(Vec::as_slice).unwrap_or(&[]),enabled,writing,false,&mut action);
         if close{return Some(false);}
         if let Some((kind,data))=action{manager.write(kind,data,ctx.clone());}
@@ -1328,12 +1328,11 @@ impl FreightManager {
             if let Some(editor)=self.rate_editor.as_mut().filter(|_|!confirmation_open){
                 let members=rate_editor_members(&mut self.rate_members_cache,Some(state),
                     (!editor.product).then_some(editor.id.as_str()));
-                let (close,request_delete,request_basis)=Self::render_rate_editor(
+                let (close,request_delete)=Self::render_rate_editor(
                     ctx,area,editor,members.as_deref().map(Vec::as_slice).unwrap_or(&[]),
                     enabled,self.write_receiver.is_some(),true,&mut action);
                 close_editor=close;
                 if request_delete{self.delete_target=Some(editor.id.clone());}
-                if request_basis{self.basis_target=Some(Some(editor.id.clone()));}
             }else if let Some(target)=self.basis_target.as_ref(){
                 let name=target.as_deref().map(|id|group_name(&groups,id));
                 crate::popup::modal_backdrop(ctx,"freight-basis-backdrop",false);
@@ -2275,11 +2274,10 @@ impl FreightManager {
 
     fn render_rate_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut RateEditor,
         members:&[String],enabled:bool,writing:bool,allow_admin:bool,
-        action:&mut Option<(String,Value)>)->(bool,bool,bool){
+        action:&mut Option<(String,Value)>)->(bool,bool){
         let mut close_editor=false;
                 crate::popup::modal_backdrop(ctx,"freight-rate-backdrop",false);
                 let mut request_delete=false;
-                let mut request_basis=false;
                 let window=crate::popup::modal_window(ctx,
                     if editor.product{"기본 운임 설정"}else{"배송 그룹 관리"},
                     if editor.product{"freight-rate-modal"}else{"freight-group-rate-modal"},area);
@@ -2331,10 +2329,6 @@ impl FreightManager {
                                             Err(message)=>editor.error=Some(message),
                                         }
                                     }
-                                    if !editor.product&&allow_admin{
-                                        request_basis=crate::button::action(right,"기준 변경",theme::ButtonRole::Standard,
-                                            enabled&&!editor.dirty()).clicked();
-                                    }
                                 }
                             );
                         });
@@ -2358,7 +2352,7 @@ impl FreightManager {
                     }
                 }
 
-        (close_editor,request_delete,request_basis)
+        (close_editor,request_delete)
     }
 
     fn group_rate_dialog(ui:&mut Ui,editor:&mut RateEditor,names:&[String],enabled:bool,allow_rename:bool){
@@ -2867,6 +2861,20 @@ fn summary(ui:&mut Ui,label:&str,count:usize){
 #[cfg(test)]
 mod rate_toolbar_tests{
     use super::*;
+
+    #[test]
+    fn group_editor_has_no_rate_basis_reset_action(){
+        let source=include_str!("freight_manager.rs");
+        let editor=source.split_once("    fn render_rate_editor(").unwrap().1
+            .split_once("    fn group_rate_dialog(").unwrap().0;
+        assert!(!editor.contains("\"기준 변경\""));
+        assert!(!editor.contains("request_basis"));
+        assert!(editor.contains("\"그룹 삭제\""));
+        assert!(editor.contains("\"변경사항 저장\""));
+        let basis=source.split_once("    fn show_basis_management(").unwrap().1
+            .split_once("    fn show_history(").unwrap().0;
+        assert!(basis.contains("\"전체 운임 기준 변경\""));
+    }
 
     #[test]
     fn freight_group_member_and_fee_tables_share_vertical_edges(){
