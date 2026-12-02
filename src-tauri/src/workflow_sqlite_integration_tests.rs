@@ -2079,7 +2079,10 @@ fn queued_order_deletion_removes_only_linked_payment_and_sales(){
     let settlement=business_core::execute("output","prepare_settlement",json!({
         "state":committed,"date":"2026-11-13","historyRows":history
     })).unwrap();
-    assert_eq!(settlement["summary"]["cashReceived"],Value::Null); // financial rows verified below
+    assert_eq!(settlement["paidCash"],30000);
+    assert_eq!(settlement["allocatedCash"],30000);
+    assert_eq!(settlement["billedKnown"],36300);
+    assert_eq!(settlement["paymentRows"].as_array().unwrap().len(),1);
     assert_eq!(settlement["orderRows"].as_array().unwrap().len(),1);
     let counts=bando_data_access::recommendation_evidence::SaleOrderCounts::at(&committed,
         "synthetic-workflow-client",chrono::NaiveDate::from_ymd_opt(2026,11,13).unwrap());

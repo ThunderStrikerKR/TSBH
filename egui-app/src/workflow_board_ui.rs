@@ -731,7 +731,8 @@ fn group_frame(
             if group.vat_included>0{Some(vat)}else{None},
             Some(stage_name(group.step,group.needs_notice)),
             (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,
-            writable && group.step>0 && !group.transferred,in_preview,stage_emphasis && group.step>=3,None
+            writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
+                && !group.transferred,in_preview,stage_emphasis && group.step>=3,None
         );
         if advance_clicked{event=Some(Event::AdvanceGroup(group.id.clone()));}
         if undo_clicked{event=Some(Event::UndoGroup(group.id.clone()));}

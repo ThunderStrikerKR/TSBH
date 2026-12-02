@@ -84,6 +84,7 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
             "shipmentId":field(ship,"id"),
             "client":super::order_edit::client(order,state),
             "actualFreight": Value::Object(freight),
+            "undoAvailable":stages::read(ship).iter().any(|done|*done),
             "editPermissions":super::order_edit::edit_permissions(state,order,str_field(ship,"recipientId"))
         }))
     }).collect::<Vec<_>>();
@@ -505,11 +506,12 @@ fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,s
         let Some(before)=safe(field(field(baseline,"before"),"total"))else{continue;};
         let basis=str_field(baseline,"id").to_owned();
         let Some(after)=order_charge_total(state,&ids)?else{continue;};
-        if before==after || events.iter().rev().find(|e|
-            str_field(e,"action")=="주문 금액 변경 안내"&&str_field(e,"reason")==basis)
-            .is_some_and(|e|field(e,"after").as_i64()==Some(after)){continue;}
+        let last=events.iter().rev().find(|e|
+            matches!(str_field(e,"action"),"주문 금액 변경 안내"|"주문 금액 확인")&&str_field(e,"reason")==basis);
+        if last.map_or(before==after,|e|field(e,"after").as_i64()==Some(after)){continue;}
         let event_id=format!("{}:amount:{}",required_str(payload,"eventId")?,order_id);
-        append_extra_event(state,payload,&event_id,"주문 금액 변경 안내",&ids,group_id,
+        let action=if before==after{"주문 금액 확인"}else{"주문 금액 변경 안내"};
+        append_extra_event(state,payload,&event_id,action,&ids,group_id,
             json!(before),json!(after),super::terminology::UNASSIGNED_ACTOR,&basis)?;
     }
     Ok(())
@@ -733,8 +735,14 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if ships.iter().any(|i|flag(&state["workflow"]["shipments"][*i],"transferred")) {
                 return Err("엑셀 관리 목록에서 이관 복구를 먼저 진행하세요.".into());
             }
-            let step=group_step(&state,id)?;
+            // Prefix progress may be zero even when another shipment or an
+            // independent later approval remains valid. Undo the highest
+            // valid approval first so those edit locks can always be released.
+            let step=ships.iter().filter_map(|i|stages::read(&state["workflow"]["shipments"][*i])
+                .iter().rposition(|done|*done).map(|i|i as i64+1)).max().unwrap_or(0);
             if step==0 {return Err("첫 단계입니다.".into());}
+            let ships=ships.into_iter().filter(|i|stages::read(&state["workflow"]["shipments"][*i])
+                [(step-1) as usize]).collect::<Vec<_>>();
             if step==4 {
                 // Preserve the original approval as historical evidence.
                 // Existing billing/settlement rules already exclude an
@@ -761,7 +769,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let ship_ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_string()).collect::<Vec<_>>();
             append_event(&mut state,payload,"이전 단계 취소",&ship_ids,
                 json!(step),json!(step-1),id)?;
-            Ok(json!({"state":state,"step":if step==4 {3} else {step-1}}))
+            let current=group_step(&state,id)?;
+            Ok(json!({"state":state,"step":current}))
         }
         "set_shipment_freight" => {
             let ship_id=required_str(payload,"shipmentId")?;

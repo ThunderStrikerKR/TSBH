@@ -710,7 +710,7 @@ impl ExcelManager{
                 ctx,work_area,"excel-queued-order-delete","주문 삭제","주문 삭제",
                 !busy,writable,crate::popup::DeleteBody::Plain,|ui|{
                     ui.label(format!("{} / 택배 {}건",entry.customer(),count));
-                    ui.label("이미 입금 확인이 완료된 주문입니다.");
+                    ui.label("입금 확인 또는 출고 승인이 완료된 주문입니다.");
                     ui.label("주문을 삭제하면 해당 주문의 입금 내역도 삭제되며, 판매량 및 일일 결산 집계에서 제외됩니다.");
                     ui.label("삭제한 주문은 복구할 수 없습니다.");
                     if let Some(error)=self.error.as_deref(){ui.label(typography::caption(error));}

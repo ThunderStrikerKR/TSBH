@@ -370,9 +370,11 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             // Preserve the actual effective VAT choice in the presentation
             // projection even for legacy rows inheriting order.applyVat.
             display_recipient["vatOverride"]=field(native_ship,"vatIncluded").clone();
-            display_recipient["_editPermissions"]=rows(field(&shipment_read,"shipments")).iter()
-                .find(|row|text(row,"shipmentId")==text(ship,"id"))
-                .map(|row|field(row,"editPermissions").clone()).unwrap_or(Value::Null);
+            if let Some(row)=rows(field(&shipment_read,"shipments")).iter()
+                .find(|row|text(row,"shipmentId")==text(ship,"id")){
+                display_recipient["_editPermissions"]=field(row,"editPermissions").clone();
+                display_recipient["_undoAvailable"]=field(row,"undoAvailable").clone();
+            }
             display_shipments.push(ShipmentRow{
                 id:text(ship,"id").to_owned(),
                 order_id:text(ship,"orderId").to_owned(),
