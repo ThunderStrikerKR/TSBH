@@ -51,7 +51,11 @@ with tarfile.open(sys.argv[1], "r:xz") as archive:
         raise RuntimeError("Truncated standard library venv source")
     (destination / "__init__.py").write_bytes(data)
 '@
-    & $Python -I -B -c $code $verifiedSource
+    # Windows PowerShell 5.1 native argument quoting can alter a multiline
+    # -c argument. Use a disposable script file instead.
+    $restoreScript = Join-Path $WorkRoot "restore-venv.py"
+    Set-Content -LiteralPath $restoreScript -Value $code -Encoding Ascii
+    & $Python -I -B $restoreScript $verifiedSource
     if ($LASTEXITCODE -ne 0) { throw "Could not restore the standard library venv module." }
     & $Python -I -B -c "from venv import EnvBuilder; assert callable(EnvBuilder)"
     if ($LASTEXITCODE -ne 0) { throw "Standard library venv import verification failed." }
