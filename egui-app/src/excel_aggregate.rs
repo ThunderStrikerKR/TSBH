@@ -893,6 +893,7 @@ mod tests{
     fn individual_rewrite_retains_other_rows_and_is_idempotent(){
         let f=Fixture::new();
         let path=Path::new(&f.job.path).with_file_name("individual.xlsx");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original=vec![vec!["deleted".to_owned();16],vec!["kept".to_owned();16]];
         fs::write(&path,encode(&original,false).unwrap()).unwrap();
         let rewrite=jobs::IndividualRewrite{path:path.clone(),original:original.clone(),kept:vec![original[1].clone()]};
@@ -905,6 +906,63 @@ mod tests{
         drop(workbook);
         fs::write(&path,encode(&[vec!["changed".to_owned();16]],false).unwrap()).unwrap();
         assert!(rewrite_individual(Path::new(&f.job.path),&rewrite).is_err());
+    }
+    #[test]
+    fn deleted_order_individual_job_survives_database_reopen(){
+        let f=Fixture::new();
+        let db=f.root.join("persistent.sqlite");
+        let mut conn=Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT PRIMARY KEY,version INTEGER);
+            INSERT INTO core_schema VALUES('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,payload TEXT);").unwrap();
+        jobs::initialize(&conn).unwrap();
+        let path=Path::new(&f.job.path).with_file_name("20261127(매장1).xlsx");
+        let removed=vec!["deleted".to_owned();16];let kept=vec!["kept".to_owned();16];
+        let original=vec![removed.clone(),kept.clone()];
+        let state=serde_json::json!({"revision":1,"exports":[{"id":"one","savedPath":path,
+            "orderIds":["gone","keep"],"outputRows":[
+                {"orderId":"gone","shipmentId":"s1","values":removed},
+                {"orderId":"keep","shipmentId":"s2","values":kept}]}]});
+        conn.execute("INSERT INTO app_state VALUES(1,?1)",[state.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_orders VALUES('gone','{}')",[]).unwrap();
+        conn.execute("INSERT INTO excel_aggregate_jobs(business_date,origin,target_path,desired_revision)
+            VALUES (?1,?2,?3,1)",rusqlite::params![f.job.date,f.job.origin,f.job.path]).unwrap();
+        publish(&mut conn,&f.job,&f.root).unwrap();
+        let old_daily=fs::read(&f.job.path).unwrap();
+        let original_bytes=encode(&original,false).unwrap();
+        fs::write(&path,&original_bytes).unwrap();
+        conn.execute("UPDATE core_orders SET payload=?1 WHERE id='gone'",
+            [serde_json::json!({"deletedAt":"2026-11-27"}).to_string()]).unwrap();
+        conn.execute("UPDATE excel_aggregate_jobs SET desired_revision=2",[]).unwrap();
+        let pending=jobs::current(&conn,&f.job).unwrap().unwrap();
+        #[cfg(windows)]
+        let lock={
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()
+        };
+        #[cfg(not(windows))]
+        fs::write(&path,b"invalid workbook").unwrap();
+        let error=publish(&mut conn,&pending,&f.root).unwrap_err();
+        jobs::mark_failed(&conn,&pending,100,&error).unwrap();
+        assert_eq!(jobs::current(&conn,&pending).unwrap().unwrap().saved,1);
+        assert_eq!(fs::read(&f.job.path).unwrap(),old_daily);
+        #[cfg(windows)]
+        {drop(lock);assert_eq!(fs::read(&path).unwrap(),original_bytes);}
+        #[cfg(not(windows))]
+        fs::write(&path,&original_bytes).unwrap();
+        drop(conn);
+        let mut reopened=Connection::open(&db).unwrap();
+        let pending=jobs::jobs(&reopened,1000,false).unwrap();
+        assert_eq!(pending.len(),1);
+        publish(&mut reopened,&pending[0],&f.root).unwrap();
+        assert_eq!(jobs::current(&reopened,&pending[0]).unwrap().unwrap().saved,2);
+        for path in [path,PathBuf::from(&f.job.path)]{
+            let mut book=Xlsx::new(fs::File::open(path).unwrap()).unwrap();
+            let range=book.worksheet_range("로젠택배").unwrap();
+            assert_eq!(range.end(),Some((1,15)));
+            assert_eq!(range.get_value((1,0)),Some(&Data::String("kept".into())));
+        }
     }
     #[test]
     fn same_directory_replacement_preserves_complete_bytes(){
