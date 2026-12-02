@@ -668,16 +668,18 @@ impl AutomaticMessageManager {
     }
     fn general_editor(&mut self,ui:&mut Ui){
         let def=TEMPLATES[self.selected];
-        ui.horizontal(|heading|{
-            heading.label(typography::section_heading(def.label));
-            settings_help::icon(heading,"선택한 자동 메시지");
-            heading.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                if crate::button::action(actions,"기본 문구 복원",ButtonRole::Standard,
-                    !self.busy() && self.draft_templates.contains_key(def.id)
-                ).clicked(){
-                    self.draft_templates.remove(def.id);
-                    self.error=None;
-                }
+        ui.with_layout(Layout::right_to_left(Align::Center),|heading|{
+            let restore=crate::button::action(heading,"기본 문구 복원",ButtonRole::Standard,
+                !self.busy() && self.draft_templates.contains_key(def.id));
+            #[cfg(test)]
+            crate::ui_test_support::record("message header action",restore.rect);
+            if restore.clicked(){
+                self.draft_templates.remove(def.id);
+                self.error=None;
+            }
+            heading.with_layout(Layout::left_to_right(Align::Center),|title|{
+                title.add(crate::ui_primitives::truncated_label(typography::section_heading(def.label)));
+                settings_help::icon(title,"선택한 자동 메시지");
             });
         });
         ui.label(typography::caption(def.description));
@@ -721,15 +723,17 @@ impl AutomaticMessageManager {
             let id=product_id(&product);
             let mut content=self.draft_notices.get(id).and_then(Value::as_str)
                 .unwrap_or("").to_owned();
-            ui.horizontal(|heading|{
-                heading.label(typography::section_heading(product_name(&product)));
-                heading.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                    if crate::button::action(actions,"안내문 삭제",ButtonRole::Standard,
-                        !self.busy() && !content.is_empty()
-                    ).clicked(){
-                        self.draft_notices.remove(id);self.product_cache.invalidate();
-                        content.clear();self.error=None;
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center),|heading|{
+                let remove=crate::button::action(heading,"안내문 삭제",ButtonRole::Standard,
+                    !self.busy() && !content.is_empty());
+                #[cfg(test)]
+                crate::ui_test_support::record("message header action",remove.rect);
+                if remove.clicked(){
+                    self.draft_notices.remove(id);self.product_cache.invalidate();
+                    content.clear();self.error=None;
+                }
+                heading.with_layout(Layout::left_to_right(Align::Center),|title|{
+                    title.add(crate::ui_primitives::truncated_label(typography::section_heading(product_name(&product))));
                 });
             });
             crate::ui_primitives::section_divider(ui);
@@ -937,6 +941,72 @@ impl AutomaticMessageManager {
 mod message_template_block_tests{
     use super::*;
     fn def(id:&str)->TemplateDef{*TEMPLATES.iter().find(|def|def.id==id).unwrap()}
+    #[test]
+    fn both_message_tabs_keep_card_and_footer_bounds_for_all_templates(){
+        use crate::ui_test_support::{test_context,PopupGeometryGateway,TRACE};
+        for (screen,left) in [(egui::vec2(1920.0,1080.0),380.0),
+                              (egui::vec2(1366.0,768.0),320.0),
+                              (egui::vec2(1280.0,720.0),380.0)]{
+            let ctx=test_context();
+            let gateway:Arc<dyn BandoGateway>=Arc::new(PopupGeometryGateway{writable:true});
+            let mut page=AutomaticMessageManager::geometry_fixture(Arc::clone(&gateway),ctx.clone(),0,true);
+            let work=egui::Rect::from_min_max(egui::pos2(left,80.0),egui::pos2(screen.x-6.0,screen.y-6.0));
+            let mut time=0.0;
+            for index in 0..=TEMPLATES.len(){
+                if index==TEMPLATES.len(){
+                    page.section=Section::Provisional;
+                    page.products=vec![json!({"id":"synthetic-message-product","name":"검증 상품: 긴 상품 제목","active":true})];
+                    page.selected_product="synthetic-message-product".into();
+                    page.draft_notices.insert(page.selected_product.clone(),json!("합성 안내 문구"));
+                    page.base_notices=page.draft_notices.clone();
+                }else{
+                    page.selected=index;
+                }
+                let mut samples=Vec::new();
+                for _ in 0..6{
+                    time+=0.1;
+                    TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                    let _=ctx.run(egui::RawInput{
+                        screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,screen)),
+                        time:Some(time),..Default::default()
+                    },|ctx|{
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(work)
+                                .layout(Layout::top_down(Align::Min)),|ui|{
+                                ui.set_clip_rect(work);
+                                ui.set_width(work.width());
+                                let origin=ui.cursor().top();
+                                page.show(ui,Arc::clone(&gateway),origin);
+                            });
+                        });
+                    });
+                    samples=TRACE.with(|trace|trace.borrow_mut().take().unwrap());
+                }
+                let cards=samples.iter().filter(|(role,_)|*role=="section card").map(|(_,r)|*r).collect::<Vec<_>>();
+                assert_eq!(cards.len(),2,"template {index}, screen {screen:?}");
+                let (list,editor)=(cards[0],cards[1]);
+                assert!(work.expand(1.0).contains_rect(list)&&work.expand(1.0).contains_rect(editor),
+                    "cards must fit workspace: {list:?} {editor:?} vs {work:?}");
+                assert!((list.top()-editor.top()).abs()<=1.0);
+                assert!((list.bottom()-editor.bottom()).abs()<=1.0);
+                let fields=samples.iter().find(|(role,_)|*role=="message fields viewport").unwrap().1;
+                let save=samples.iter().find(|(role,_)|*role=="message save button").unwrap().1;
+                assert!(editor.contains_rect(fields)&&editor.contains_rect(save),
+                    "editor {index}: fields/footer overflow");
+                assert!((fields.right()-save.right()).abs()<=1.0,
+                    "footer not aligned to content right edge: {fields:?} {save:?}");
+                assert!(save.top()>=fields.bottom(),"footer overlaps scroll viewport");
+                if let Some((_,header))=samples.iter().find(|(role,_)|*role=="message header action"){
+                    assert!(editor.contains_rect(*header),"header action overflow {header:?}");
+                    assert!(header.right()<=fields.right()+1.0);
+                }
+                if let Some((_,input))=samples.iter().find(|(role,_)|*role=="message template editor"){
+                    assert!(input.left()>=fields.left()-1.0&&input.right()<=fields.right()+1.0,
+                        "template field exceeds viewport: {input:?} vs {fields:?}");
+                }
+            }
+        }
+    }
     #[test]
     fn title_only_choice_has_no_status_line_and_keeps_shared_compact_height(){
         let ctx=crate::ui_test_support::test_context();
