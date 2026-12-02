@@ -64,12 +64,12 @@ jobs:
         shell: powershell
         run: |
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
-          ./scripts/package-windows-egui.ps1 -Full
+          ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $full = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-windows-x64.zip' -File)
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
-          ./scripts/package-windows-egui.ps1
+          ./scripts/package-windows-egui.ps1 -Update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $updates = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64.zip' -File)
           if ($updates.Count -ne 1 -or $updates[0].Length -ge $full[0].Length) { throw 'Expected one smaller ordinary update' }

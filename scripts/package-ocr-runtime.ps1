@@ -6,8 +6,15 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot "ocr-release-trust.ps1")
 if (![Environment]::Is64BitOperatingSystem -or $env:OS -ne "Windows_NT") { throw "Windows x64 required." }
+$inputNames = @('BANDO_OCR_INPUT_DIR','BANDO_OCR_INPUT_MANIFEST','BANDO_OCR_INPUT_SHA256')
+$processInputs = @($inputNames | ForEach-Object { [Environment]::GetEnvironmentVariable($_,'Process') })
+if (@($processInputs | Where-Object { $_ }).Count -eq 0) {
+    foreach ($name in $inputNames) {
+        [Environment]::SetEnvironmentVariable($name,[Environment]::GetEnvironmentVariable($name,'User'),'Process')
+    }
+}
 if (!$env:BANDO_OCR_INPUT_DIR -or !$env:BANDO_OCR_INPUT_MANIFEST -or !$env:BANDO_OCR_INPUT_SHA256) {
-    throw "Approved offline OCR input directory, manifest and SHA256 are required."
+    throw "New OCR preparation requires approved offline inputs. Set BANDO_OCR_INPUT_DIR, BANDO_OCR_INPUT_MANIFEST and BANDO_OCR_INPUT_SHA256 together at Windows User scope. Existing OCR is not a source."
 }
 $inputRoot = (Resolve-Path -LiteralPath $env:BANDO_OCR_INPUT_DIR).Path
 $approval = (Resolve-Path -LiteralPath $env:BANDO_OCR_INPUT_MANIFEST).Path

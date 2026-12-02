@@ -1,5 +1,10 @@
 # Conservative compatibility identity for the native offline OCR bundle.
 # Hash file contents, not the overall application version or commit.
+# v0.8.1 establishes the new full-package reference. Explicit update is
+# retained for verifying a newly approved full reference in acceptance CI.
+function Test-BandoNewOcrBaselineVersion([string]$Version,[bool]$Update) {
+    return ($Version -eq '0.8.1' -and !$Update)
+}
 function Get-BandoOcrFingerprint([string]$RepoRoot) {
     # Compatibility inputs, not the code that copies, audits or zips them.
     # Change the contract only when the runtime/model interface changes.

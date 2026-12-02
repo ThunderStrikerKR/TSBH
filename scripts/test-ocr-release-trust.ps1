@@ -84,6 +84,10 @@ try {
     if (Find-BandoFullOcrBaseline $base ('b'*64)) { throw "Incompatible full baseline was accepted." }
     Assert-ApprovedOcrBaseline $migrationZip $fingerprint $manifest $digest
     Write-Host "[PASS] full image migration and explicit ZIP baseline discovery"
+    if (!(Test-BandoNewOcrBaselineVersion '0.8.1' $false)) { throw "v0.8.1 must default to a fresh full baseline." }
+    if (Test-BandoNewOcrBaselineVersion '0.8.2' $false) { throw "Later versions must use ordinary compatibility selection." }
+    if (Test-BandoNewOcrBaselineVersion '0.8.1' $true) { throw "Explicit acceptance update must verify a new full reference." }
+    Write-Host "[PASS] new baseline version policy"
     $fixtureRepo = Join-Path $base "fingerprint-repo"
     foreach ($relative in @('security/ocr/requirements.lock','src-tauri/resources/ocr/recognize.py','scripts/package-ocr-runtime.ps1')) {
         $filePath = Join-Path $fixtureRepo $relative

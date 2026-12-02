@@ -1,5 +1,6 @@
 param([switch]$Full, [switch]$ImportProductImages, [switch]$Update,
-    [string]$BaselineZip, [string]$ApprovalManifest, [string]$ApprovalSha256)
+    [string]$BaselineZip, [string]$ApprovalManifest, [string]$ApprovalSha256,
+    [string]$PreparedOcrRoot)
 # Explicit native Windows x64 release packaging. Never launches the application or opens a business DB.
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -33,13 +34,23 @@ try {
     $version = $match.Groups[1].Value
     New-Item -ItemType Directory -Path $release -Force | Out-Null
     $ocrFingerprint = Get-BandoOcrFingerprint $repo
+    $newBaseline = Test-BandoNewOcrBaselineVersion $version ([bool]$Update)
+    if ($newBaseline -and $BaselineZip) { throw "v0.8.1 establishes a new OCR baseline. Do not supply a previous ZIP." }
+    if ($newBaseline) {
+        $Full = $true
+        Write-Host "[OCR] v0.8.1: establish a new full OCR baseline. Previous installation and ZIP are not inspected."
+    }
+    if ($PreparedOcrRoot -and !$Full) { throw "Prepared OCR is supported only for an explicit full package." }
     if ($Full -and ($Update -or $BaselineZip)) { throw "Select either -Full or update packaging, not both." }
     $baseline = $null
     if (!$Full) { $baseline = Find-BandoFullOcrBaseline $release $ocrFingerprint $BaselineZip }
     if ($BaselineZip -and !$baseline) { throw "Specified full ZIP is missing required OCR components or its identity is incompatible." }
     $cache = Join-Path $release ("ocr-cache-" + $ocrFingerprint)
-    $configuredRuntime = $env:BANDO_OCR_RUNTIME_DIR
-    if (!$configuredRuntime) { $configuredRuntime = [Environment]::GetEnvironmentVariable('BANDO_OCR_RUNTIME_DIR','User') }
+    $configuredRuntime = $null
+    if (!$newBaseline) {
+        $configuredRuntime = $env:BANDO_OCR_RUNTIME_DIR
+        if (!$configuredRuntime) { $configuredRuntime = [Environment]::GetEnvironmentVariable('BANDO_OCR_RUNTIME_DIR','User') }
+    }
     $referenceRoot = $null
     # An explicitly requested update may verify an existing compatible
     # installed tree instead of a full ZIP. Never create or relabel OCR here.
@@ -64,13 +75,35 @@ try {
     elseif ($referenceRoot) { Write-Host "[OCR] Reusing compatible existing runtime without bundling: $referenceRoot" }
     elseif (!$Full) { Write-Host "[OCR] No compatible full baseline found. Full package selected. Use -Update to require OCR-free packaging." }
     $targetDir = Join-Path $repo "egui-app\target"
+    $ocrSource = $null
+    if ($includeOcr -and ($newBaseline -or $PreparedOcrRoot)) {
+        if ($PreparedOcrRoot) {
+            # Explicit, independently prepared artifact (e.g. acceptance CI).
+            $ocrSource = (Resolve-Path -LiteralPath $PreparedOcrRoot).Path
+        } else {
+            $candidateRelative = "release\ocr-baseline-$version"
+            $ocrSource = Join-Path $repo $candidateRelative
+            if (!(Test-Path -LiteralPath $ocrSource)) {
+                Write-Host "[OCR] Preparing a new candidate from approved offline inputs: $ocrSource"
+                & (Join-Path $PSScriptRoot "package-ocr-runtime.ps1") -TargetDir $candidateRelative
+            } else {
+                Write-Host "[OCR] Resuming the new v$version candidate: $ocrSource"
+            }
+        }
+        if (!(Test-OcrBundle $ocrSource) -or !(Test-BandoOcrIdentity $ocrSource $ocrFingerprint)) {
+            throw "New OCR candidate is incomplete or belongs to different source inputs. Preserve it and prepare a new approved candidate."
+        }
+    }
+    # Approve the newly prepared candidate independently before execution or
+    # publication. Retain it on failure so a second run does not rebuild it.
     $approved = Resolve-BandoOcrApproval $ApprovalManifest $ApprovalSha256
     $approval = $approved.Manifest
     $approvalDigest = $approved.Digest
-    $ocrSource = $null
     if ($includeOcr) {
         # A legacy or different-version cache must never be labeled current.
-        if ($configuredRuntime) {
+        if ($ocrSource) {
+            # The new candidate was selected above, not a legacy installation.
+        } elseif ($configuredRuntime) {
             $ocrSource = (Resolve-Path -LiteralPath $configuredRuntime).Path
             if (!(Test-OcrBundle $ocrSource) -or !(Test-BandoOcrIdentity $ocrSource $ocrFingerprint)) {
                 throw "Explicit OCR runtime is incomplete or incompatible. Rebuild the OCR bundle."
