@@ -4282,7 +4282,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     let mut rows=document.evaluate_rows(search,shared_features.as_ref());
     // Sender classification precedes all recipient composition. The
     // immutable lexical candidates remain available for audit/review.
-    let mut sender_context=sender_context::evaluate(state,client,&rows,geometry,profile);
+    let mut sender_context=sender_context::evaluate(state,client,&rows,geometry,document,profile);
     if let Some(context)=sender_context.as_mut(){
         if !document.incomplete{
             let hypotheses=sender_context::sender_hypotheses(context,&rows,profile);
@@ -6503,6 +6503,25 @@ mod tests {
             assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
             assert_eq!(out["recipients"][0]["items"][0]["quantity"],1);
         }
+    }
+    #[test]
+    fn sender_prepass_single_dealer_address_does_not_override_explicit_recipient_context(){
+        let mut state=state();
+        let dealer="경기도 성남시 분당구 불정로 6";
+        state["clients"]=json!([{"id":"c","name":"가상악기사","address":dealer,
+            "phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let raw=format!("수취인: 김가상\n{dealer}\n709 1개");
+        let same=analyze(&raw,&state,Some(&client)).unwrap();
+        assert_eq!(same["senderContext"]["hypothesisApplied"],false);
+        assert_eq!(same["recipients"][0]["address"],dealer);
+        let recipient="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개";
+        let raw=format!("{dealer}\n\n{recipient}");
+        let separate=analyze(&raw,&state,Some(&client)).unwrap();
+        assert_eq!(separate["senderContext"]["hypothesisApplied"],true);
+        assert_eq!(separate["senderContext"]["competition"]["supportedTypes"],1);
+        assert_eq!(separate["recipients"][0]["address"],"서울특별시 마포구 월드컵로 20");
+        assert_eq!(separate["recipients"][0]["items"][0]["quantity"],1);
     }
     #[test]
     fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){

@@ -3,7 +3,7 @@
 use serde_json::{json,Value};
 use regex::Regex;
 use std::sync::OnceLock;
-use super::{SelectedRecord,SourceGeometry,SourceZone,DocumentSpan,weights};
+use super::{SelectedRecord,SourceGeometry,SourceZone,DocumentSpan,DocumentCandidates,weights};
 pub(super) fn isolated_ranges(rows:&[SelectedRecord<'_,'_>])->Vec<DocumentSpan>{
     let mut ranges=rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender)
         .map(|r|DocumentSpan{start:r.row.line.start,end:r.row.line.start+r.row.line.text.len()})
@@ -108,7 +108,7 @@ fn best_name(value:&str,client:&Value)->Option<(bool,usize,i64)>{
         .min_by_key(|&(_,d,score)|(d,-score))
 }
 pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<'_,'_>],
-    geometry:&SourceGeometry<'_>,profile:weights::Profile)->Option<Value>{
+    geometry:&SourceGeometry<'_>,document:&DocumentCandidates<'_,'_>,profile:weights::Profile)->Option<Value>{
     let ctx=client?;
     let id=ctx["id"].as_str().filter(|s|!s.is_empty())?;
     let mode=ctx["orderType"].as_str().filter(|m|matches!(*m,"AGENCY"|"DEALER"))?;
@@ -158,10 +158,12 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         // content is accounted for. Mixed-owner records remain available.
         let mut covered=Vec::new();
         let mut name_record=false;
+        let mut matched_name=None;
         if name_exact{
             let value=if prefix_match.is_some(){prefix.unwrap_or(name_source)}else{name_source};
             if let Some(at)=line.text.find(value){
                 covered.push((at,at+value.len()));name_record=true;
+                matched_name=Some(DocumentSpan{start:line.start+at,end:line.start+at+value.len()});
             }
         }else if row.contacts.is_empty()&&row.address_candidates.is_empty()&&row.quantities.is_empty()&&
             row.names.iter().any(|n|line.text[n.span.0..n.span.1].trim()==name_source){
@@ -207,8 +209,17 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         // independent order candidate, not part of the dealer identity.
         let independent_quantity=row.quantities.iter().any(|q|
             !covered.iter().any(|&(a,b)|a<=q.start&&q.end<=b));
+        // An exact registered model/alias and a dealer name occupying
+        // the same written source are competing material roles. Never
+        // discard that source just because the dealer name also matches.
+        let product_conflict=matched_name.is_some_and(|span|{
+            let first=document.occurrences.partition_point(|c|c.span.start<span.start);
+            document.occurrences[first..].iter().take_while(|c|c.span.start==span.start)
+                .any(|c|c.span==span&&matches!(c.kind,"registered"|"alias"))
+        });
         let eligible=!selection.unresolved&&selection.zone==SourceZone::Unspecified&&
-            !row.ignored&&row.note.is_none()&&!row.dispatch&&!independent_quantity&&complete;
+            !row.ignored&&row.note.is_none()&&!row.dispatch&&!independent_quantity&&
+            !product_conflict&&complete;
         let scores=comparable.map(|v|v.unwrap_or(0));
         if name_exact||!addresses.is_empty()||!contacts.is_empty()||name.is_some_and(|(_,d,_)|d<=1){
             evidence.push(json!({"record":i,"start":geometry.utf16(line.start),
@@ -219,7 +230,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
                 "similarityFeatures":scores,"comparableFeatures":comparable,
                 "addressContradiction":contradiction,"weightedEvidence":profile.dealer_match_score(scores),
                 "addresses":addresses,"contactMatches":contacts,"addressCore":addr,
-                "contactExact":contact_exact,"coveredByDealerFields":eligible,
+                "contactExact":contact_exact,"coveredByDealerFields":eligible,"productConflict":product_conflict,
                 "coveredFieldSpans":covered.iter().map(|&(a,b)|json!({"start":geometry.utf16(line.start+a),
                     "end":geometry.utf16(line.start+b)})).collect::<Vec<_>>(),
                 "direction":if mode=="AGENCY"{"sender"}else{"recipient"}}));
@@ -249,9 +260,9 @@ fn compare_block(records:&[&Value],profile:weights::Profile)->(i64,i64,usize){
 }
 // Derive the independent destination evidence from the common row pool,
 // before recipient composition. No tentative recipient assignment is used.
-fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],indices:&[usize],
+fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
     profile:weights::Profile)->Option<i64>{
-    let outside=|i:usize|!indices.contains(&i)&&!eligible[i]&&!rows[i].unresolved&&
+    let outside=|i:usize|!eligible[i]&&!rows[i].unresolved&&
         !matches!(rows[i].zone,SourceZone::Sender|SourceZone::Common);
     let mut best=None;
     for (i,selection) in rows.iter().enumerate(){
@@ -262,7 +273,12 @@ fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],indice
             // Explicitly written destination identity is independent.
             best=Some(best.unwrap_or(0).max(weights::SCALE));
         }
-        if row.names.is_empty()||!row.quantities.is_empty(){continue;}
+        // A lexical name alternative inside an address or a phone
+        // is not independent proof of a destination identity.
+        let independent_name=row.names.iter().any(|n|
+            !row.address_candidates.iter().any(|a|n.span.0<a.span.1&&a.span.0<n.span.1)&&
+            !row.contacts.iter().any(|c|n.span.0<c.span.1&&c.span.0<n.span.1));
+        if !independent_name||!row.quantities.is_empty(){continue;}
         for (j,other) in rows.iter().enumerate(){
             if !outside(j){continue;}
             let other=other.row;
@@ -294,6 +310,10 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
     }
     let eligible=indexed.iter().map(|r|r.is_some_and(|r|r["coveredByDealerFields"]==true))
         .collect::<Vec<_>>();
+    // Outside evidence excludes every potential dealer record, so it
+    // is invariant across these sender subextent hypotheses.
+    if !eligible.iter().any(|v|*v){return Vec::new();}
+    let destination=independent_destination(rows,&eligible,profile);
     let mut hypotheses=Vec::new();
     let mut start=0;
     while start<rows.len(){
@@ -308,12 +328,20 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
             for i in a..end{
                 block.push(indexed[i].unwrap());indices.push(i);
                 let (sender,opposition,supported)=compare_block(&block,profile);
-                let destination=independent_destination(rows,&eligible,&indices,profile);
                 let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
+                // A dealer address/contact may also be the explicitly
+                // labelled recipient's address/contact. Preserve that
+                // source relation in the same written paragraph unless
+                // a separate dealer name anchors this competing extent.
+                let explicit_recipient_conflict=!block.iter().any(|r|r["nameExact"]==true)&&
+                    rows[..a].iter().rev().take_while(|r|
+                        r.row.line.paragraph==rows[a].row.line.paragraph)
+                    .any(|r|r.zone==SourceZone::Recipient&&r.row.explicit_name.is_some());
                 hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
                     "opposingEvidence":opposition,"supportedTypes":supported,
                     "margin":sender-opposition,"independentDestinationEvidence":destination,
-                    "sourceCompatible":!contradiction,"probabilityCalibrated":false})));
+                    "sourceCompatible":!contradiction&&!explicit_recipient_conflict,
+                    "explicitRecipientConflict":explicit_recipient_conflict,"probabilityCalibrated":false})));
             }
         }
         start=end;
