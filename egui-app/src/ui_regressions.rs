@@ -2292,10 +2292,11 @@ pub(crate) mod general_screen_geometry_tests {
     }
 
     #[test]
-    fn docked_goods_table_uses_full_inner_width_without_scrollbar(){
+    fn docked_goods_table_reserves_rail_with_or_without_scrollbar(){
         let ctx=test_context();
         let screen=Vec2::new(900.0,700.0);
         let work=Rect::from_min_max(egui::pos2(24.0,24.0),egui::pos2(876.0,676.0));
+        let mut baseline=None;
         for overflow in [false,true,false]{
             let mut measured=None;
             for _ in 0..12{
@@ -2313,9 +2314,14 @@ pub(crate) mod general_screen_geometry_tests {
             }
             let (body,header,rail)=measured.expect("goods header not rendered");
             assert!((header.left()-body.left()).abs()<=0.5);
-            let expected=body.right()-if overflow{rail}else{0.0};
+            let expected=body.right()-rail;
             assert!((header.right()-expected).abs()<=1.0,
-                "unexpected right gutter: overflow={overflow}, body={body:?}, header={header:?}, rail={rail}");
+                "reserved rail mismatch: overflow={overflow}, body={body:?}, header={header:?}, rail={rail}");
+            if let Some(previous)=baseline{
+                assert_layout_rects_invariant(&[("goods table header",previous)],&[("goods table header",header)]);
+            }else{
+                baseline=Some(header);
+            }
         }
     }
 

@@ -354,14 +354,16 @@ pub(crate) fn reception_docked_goods_scroll(
     reception_goods_viewport(ui,height,|area|{
         let minimum=theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+
             if editable_columns{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
-        // The native solid scrollbar already subtracts its occupied width
-        // from the scroll content viewport when visible. Reserving it here
-        // again leaves an empty right gutter even when no rail is needed.
+        // Reserve the shared rail once against the outer viewport, whether
+        // visible or hidden. Header, rows and freight controls must not
+        // change horizontal coordinates when vertical overflow changes.
+        let width=management_table_data_width(
+            area.available_width(),area.spacing().scroll.allocated_width(),minimum
+        );
         scroll_area(ScrollAxes::Both)
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .id_salt(id_salt).max_height(height).auto_shrink([false,false])
             .show(area,|items|{
-                let width=management_table_data_width(items.available_width(),0.0,minimum);
                 reception_items_body(items,width,true);
                 content(items);
             });
