@@ -61,6 +61,17 @@ jobs:
         with:
           workspaces: egui-app -> target
       # cargo test compiles the current application; the independent quick compile gate remains.
+      - name: Verify order history row expansion and explicit detail action
+        shell: pwsh
+        run: |
+          $name = 'order_history_manager::tests::order_row_and_detail_button_route_to_distinct_actions'
+          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($listed | Where-Object { $_ -eq "${name}: test" })) { throw "Missing regression $name" }
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui approval_time_preserves_legacy_date_and_orders_same_day_confirmations -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify protected automatic message variables and native editing
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui message_template_block_tests -- --nocapture
       - name: Verify operating DB launch safeguards
