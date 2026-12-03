@@ -60,7 +60,10 @@ def inventory(root, output):
     # Do not overwrite an existing review record, even if the tree changed.
     data = (json.dumps(document, indent=2) + "\n").encode("utf-8")
     if output.exists():
-        if not regular(output) or output.read_bytes() != data:
+        # Rust and Python may serialize JSON keys in different orders.
+        # Compare the complete document, including exact paths and hashes,
+        # without modifying the original review record or its digest.
+        if not regular(output) or json.loads(output.read_text(encoding="utf-8-sig")) != document:
             raise ValueError("Existing candidate inventory differs. Preserve it and review a new candidate.")
     else:
         with output.open("xb") as stream:
@@ -181,6 +184,13 @@ def self_test():
         manifest = base / "candidate.json"
         inventory(target, manifest)
         inventory(target, manifest)
+        # Rust serde_json orders object keys differently by default.
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        reordered = json.dumps(original, sort_keys=True, indent=2) + "\n"
+        manifest.write_text(reordered, encoding="utf-8")
+        before = manifest.read_bytes()
+        inventory(target, manifest)
+        assert manifest.read_bytes() == before
         (target / "inference.json").write_bytes(b"changed")
         try:
             inventory(target, manifest)

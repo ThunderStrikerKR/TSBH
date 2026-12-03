@@ -1,6 +1,12 @@
 # BANDO HUB v0.8.2 Windows 배포
 
 
+
+## 215차 후보 수집 동등성 후속 감사
+
+- 기준 ed58295의 Windows 패키징 계약 32개 성공(144229114055), RustSec 및 Python/metadata/bootstrap CI 성공. 네트워크 수집과 승인 Full/Update 미검증.
+- F01: legacy Python inventory는 동일 JSON 문서의 의미를 비교하며 키 순서/공백 차이로 Rust 후보를 거부하지 않는다. 기록 원본 및 독립 해시는 변경하지 않는다. F02: 후보 재사용의 경로 표기까지 원본 목록과 대조. 일반 Windows 승인 검사의 대소문자 정책은 변경하지 않는다. F03: 네 다운로드 출처/크기/SHA256 형식과 보존된 Python/pip 파일의 바이트, wheelhouse 존재/일반 wheel 파일을 재검증한다. TAR 원본은 보존하지 않으므로 기록된 모델 TAR 해시는 출처 검토 자료일 뿐 검증된 출처 증거가 아니다. 합성 정상 재사용/변조/경로 변경/누락 및 JSON 호환 회귀 추가. 기존 독립 승인, pip, OCR 추론 계약 유지. 신규 CI 및 공식 TAR 수집은 OPEN.
+
 ## 215차 OCR 후보 수집 Rust 이전
 
 - `-PrepareOcrInputs`는 `acquisition.rs`에서 후보 다운로드, 출처 및 SHA256 기록, 모델 TAR 추출, review 목록 생성 및 재사용을 담당한다. 기존 후보 이름과 schemaVersion 1을 유지하며, Python 생성 기존 후보도 파일 목록 및 해시로 재검사한다. 후보 해시는 독립 승인으로 간주하지 않는다.

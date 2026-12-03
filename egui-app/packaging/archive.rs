@@ -148,7 +148,7 @@ pub fn copy_tree(root:&Path,dest:&Path)->Result<()>{
         }
     }Ok(())
 }
-pub struct Inventory{expected:BTreeMap<String,String>,manifest:PathBuf}
+pub struct Inventory{expected:BTreeMap<String,String>,recorded_names:BTreeSet<String>,manifest:PathBuf}
 impl Inventory{
     pub fn load(path:&Path,digest:&str)->Result<Self>{
         Self::load_for(path,digest,OCR_ROOTS,&required())
@@ -167,13 +167,15 @@ impl Inventory{
         let v:serde_json::Value=serde_json::from_slice(raw.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(&raw))?;
         if v["schemaVersion"]!=1{return fail("Invalid approval schema");}
         let mut expected=BTreeMap::new();
+        let mut recorded_names=BTreeSet::new();
         for e in v["files"].as_array().ok_or("Invalid approved files")?{
             let name=e["path"].as_str().ok_or("Missing path")?;
             let hash=e["sha256"].as_str().ok_or("Missing hash")?;
             if !allowed_in(name,false,roots)||!valid_hash(hash)||expected.insert(name.to_lowercase(),hash.to_lowercase()).is_some(){return fail("Invalid or duplicate approved path");}
+            recorded_names.insert(name.to_owned());
         }
         if required.iter().any(|p|!expected.contains_key(&p.to_lowercase())){return fail("Required OCR component missing from inventory");}
-        Ok(Self{expected,manifest:fs::canonicalize(path)?})
+        Ok(Self{expected,recorded_names,manifest:fs::canonicalize(path)?})
     }
     /// Bind early metadata parsing to the same independently approved bytes
     /// subsequently checked by the complete inventory verification.
@@ -213,17 +215,23 @@ impl Inventory{
         Ok(())
     }
     pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
-        self.verify_tree_for(root,OCR_ROOTS)?;
+        self.verify_tree_for(root,OCR_ROOTS,false)?;
         if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}
         Ok(())
     }
-    pub fn verify_inputs(&self,root:&Path)->Result<()>{self.verify_tree_for(root,INPUT_ROOTS)}
-    fn verify_tree_for(&self,root:&Path,roots:&[&str])->Result<()>{
+    pub fn verify_inputs(&self,root:&Path)->Result<()>{self.verify_tree_for(root,INPUT_ROOTS,false)}
+    // A candidate review is a record of the original spelling as well as
+    // the bytes. Do not change Windows case-insensitive approval semantics.
+    pub fn verify_input_review(&self,root:&Path)->Result<()>{self.verify_tree_for(root,INPUT_ROOTS,true)}
+    fn verify_tree_for(&self,root:&Path,roots:&[&str],exact_names:bool)->Result<()>{
         if self.manifest.starts_with(fs::canonicalize(root)?){return fail("Approval manifest must be outside OCR tree");}
         let mut seen=BTreeMap::new();
         for (name,path,dir) in walk(root)?{
             if !allowed_in(&name,dir,roots){return fail(format!("Blocked OCR path: {name}"));}
-            if !dir{seen.insert(name.to_lowercase(),hash_file(&path)?);}
+            if !dir{
+                if exact_names&&!self.recorded_names.contains(&name){return fail("Candidate review path spelling differs");}
+                seen.insert(name.to_lowercase(),hash_file(&path)?);
+            }
         }
         if seen!=self.expected{return fail("Approved OCR tree differs from inventory");}
         Ok(())

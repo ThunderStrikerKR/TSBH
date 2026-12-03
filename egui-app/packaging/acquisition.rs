@@ -105,15 +105,51 @@ fn report(manifest:&Path,provenance:&Path)->Result<()>{
     println!("[CANDIDATE ONLY] {}\n[CANDIDATE SHA256] {}\n[SOURCE REVIEW] {}",manifest.display(),archive::hash_file(manifest)?,provenance.display());
     println!("Review provenance and bytes independently. This is NOT an approval.");Ok(())
 }
+fn candidate_sources()->Vec<String>{
+    [PYTHON_URL.to_owned(),PIP_URL.to_owned()].into_iter()
+        .chain(MODELS.map(|name|format!("{MODEL_BASE}{name}_infer.tar"))).collect()
+}
+fn verify_source_record(record:&Value,root:&Path,lock_hash:&str)->Result<()>{
+    if record["status"]!="CANDIDATE_NOT_APPROVED"||record["requirementsSha256"]!=lock_hash||record["wheelSource"]!="https://pypi.org/simple"{
+        return fail("Previous candidate belongs to different inputs");
+    }
+    let expected=candidate_sources();
+    let downloads=record["downloads"].as_array().ok_or("Missing candidate download records")?;
+    if downloads.len()!=expected.len(){return fail("Unexpected candidate download count");}
+    for (i,(row,url)) in downloads.iter().zip(&expected).enumerate(){
+        let digest=row["sha256"].as_str().ok_or("Missing download digest")?;
+        let bytes=row["bytes"].as_u64().ok_or("Missing download size")?;
+        if row["url"].as_str()!=Some(url.as_str())||digest.len()!=64||!digest.bytes().all(|b|b.is_ascii_hexdigit())||bytes==0||bytes>MAX_DOWNLOAD{
+            return fail("Invalid candidate download record");
+        }
+        // Original model TARs are not retained; their recorded digests are
+        // provenance claims for independent review, not proof of origin.
+        if i<2{
+            let path=root.join(if i==0{"python-embed.zip"}else{"pip.pyz"});
+            if archive::regular(&path)?.len()!=bytes||!archive::hash_file(&path)?.eq_ignore_ascii_case(digest){
+                return fail("Retained download differs from source record");
+            }
+        }
+    }
+    let wheels=root.join("wheels");archive::directory(&wheels)?;
+    let mut count=0;
+    for item in fs::read_dir(wheels)?{
+        let item=item?;let name=item.file_name();
+        if !name.to_str().is_some_and(|n|n.ends_with(".whl"))||archive::regular(&item.path())?.len()==0{return fail("Invalid candidate wheel file");}
+        count+=1;
+    }
+    if count==0{return fail("Candidate wheelhouse is empty");}
+    Ok(())
+}
 fn resume(root:&Path,manifest:&Path,provenance:&Path,lock_hash:&str)->Result<bool>{
     let present=[root,manifest,provenance].map(|p|fs::symlink_metadata(p).is_ok());
     if !present.iter().any(|v|*v){return Ok(false);}
     if !present.iter().all(|v|*v){return fail("Incomplete previous candidate. Preserve it for review.");}
     archive::regular(provenance)?;
     let record=super::read_json(provenance)?;
-    if record["status"]!="CANDIDATE_NOT_APPROVED"||record["requirementsSha256"]!=lock_hash{return fail("Previous candidate belongs to different inputs");}
+    verify_source_record(&record,root,lock_hash)?;
     let review=archive::Inventory::load_inputs(manifest,&archive::hash_file(manifest)?)?;
-    review.verify_inputs(root)?;
+    review.verify_input_review(root)?;
     if archive::hash_file(&root.join("requirements.lock"))?!=lock_hash{return fail("Candidate requirements differ from current lock");}
     report(manifest,provenance)?;Ok(true)
 }
@@ -146,9 +182,11 @@ pub fn prepare(repo:&Path,scratch:&Path,root:&Path,manifest:&Path)->Result<()>{
     let review=scratch.join("inputs.candidate.json");
     let source_record=scratch.join("inputs.sources.json");
     write_record(&review,&json!({"schemaVersion":1,"files":entries}))?;
-    write_record(&source_record,&json!({"status":"CANDIDATE_NOT_APPROVED","downloads":sources,"wheelSource":"https://pypi.org/simple","requirementsSha256":lock_hash}))?;
+    let source_value=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":sources,"wheelSource":"https://pypi.org/simple","requirementsSha256":lock_hash});
+    verify_source_record(&source_value,&tree,&lock_hash)?;
+    write_record(&source_record,&source_value)?;
     let inventory=archive::Inventory::load_inputs(&review,&archive::hash_file(&review)?)?;
-    inventory.verify_inputs(&tree)?;
+    inventory.verify_input_review(&tree)?;
     if archive::hash_file(&lock)?!=lock_hash||archive::hash_file(&tree.join("requirements.lock"))?!=lock_hash{return fail("Requirements changed during candidate preparation");}
     archive::publish_new_tree(&tree,root)?;
     copy_file(&source_record,&provenance)?;
@@ -193,6 +231,38 @@ mod tests{
         let mut encoder=flate2::write::GzEncoder::new(fs::File::create(&gzip).unwrap(),flate2::Compression::fast());
         encoder.write_all(&data).unwrap();encoder.finish().unwrap();
         extract_model(&gzip,&s.0.join("gzip")).unwrap();
+    }
+    #[test]fn complete_candidate_resume_checks_sources_paths_and_bytes(){
+        let s=Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("inputs");fs::create_dir(&root).unwrap();
+        let manifest=s.0.join("manifest.json");let provenance=s.0.join("sources.json");
+        let mut names=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
+        for model in MODELS{for name in REQUIRED{names.push(format!("models/{model}/{name}"));}}
+        for name in names{
+            let path=root.join(name);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(path,b"fixture").unwrap();
+        }
+        let hash=archive::hash_bytes(b"fixture");
+        let entries=archive::tree_hashes(&root).unwrap().into_iter().map(|(path,sha256)|json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+        write_record(&manifest,&json!({"schemaVersion":1,"files":entries})).unwrap();
+        let downloads=candidate_sources().into_iter().map(|url|json!({"url":url,"sha256":hash,"bytes":7})).collect::<Vec<_>>();
+        let record=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":downloads,"wheelSource":"https://pypi.org/simple","requirementsSha256":hash});
+        write_record(&provenance,&record).unwrap();
+        let before=fs::read(&manifest).unwrap();
+        assert!(resume(&root,&manifest,&provenance,&hash).unwrap());
+        assert!(resume(&root,&manifest,&provenance,&"b".repeat(64)).is_err());
+        assert_eq!(fs::read(&manifest).unwrap(),before);
+        let mut wrong=record.clone();wrong["downloads"][2]["url"]=json!("https://example.invalid/model.tar");
+        assert!(verify_source_record(&wrong,&root,&hash).is_err());
+        let mut wrong=record.clone();wrong["downloads"][0]["sha256"]=json!("a".repeat(64));
+        assert!(verify_source_record(&wrong,&root,&hash).is_err());
+        fs::write(root.join("pip.pyz"),b"altered").unwrap();
+        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
+        fs::write(root.join("pip.pyz"),b"fixture").unwrap();
+        fs::rename(root.join("wheels/sample.whl"),root.join("wheels/temporary.whl")).unwrap();
+        fs::rename(root.join("wheels/temporary.whl"),root.join("wheels/SAMPLE.whl")).unwrap();
+        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
+        fs::remove_file(root.join("wheels/SAMPLE.whl")).unwrap();
+        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
     }
     #[test]fn candidate_records_are_non_overwriting(){
         let s=Scratch::new(&std::env::temp_dir()).unwrap();
