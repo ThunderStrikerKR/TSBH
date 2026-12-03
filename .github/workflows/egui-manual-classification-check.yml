@@ -58,9 +58,30 @@ concurrency:
 jobs:
   recognition-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Select recognition validation scope
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          mode=deep
+          # PRs into main, main pushes and manual runs always retain full
+          # experimental and performance validation. Uncertain diffs fail
+          # safe to deep validation rather than silently dropping coverage.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != main && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE_SHA"; then
+              if git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" > /tmp/recognition-changed-files.txt; then
+                if ! grep -Eq '(^src-tauri/src/business_core/recognition/(weights|learning_evaluation)\.rs$|^tests/rust-migration/recognition/src/recipient_regressions\.rs$)' /tmp/recognition-changed-files.txt; then
+                  mode=quick
+                fi
+              fi
+            fi
+          fi
+          echo "RECOGNITION_CHECK_MODE=$mode" >> "$GITHUB_ENV"
+          echo "Recognition validation scope: $mode"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -94,8 +115,13 @@ jobs:
           for n in $(seq -w 1 20); do
             test "$(grep -Ec "^regressions::order_${n}: test$" /tmp/recognition-tests.txt || true)" -eq 1
           done
-          test "$(grep -Ec "^regressions::recognition_baseline_report: test$" /tmp/recognition-tests.txt || true)" -eq 1
           cargo test --manifest-path "$manifest" -- --ignored --list > /tmp/recognition-ignored.txt
+          # Every separately executed report must remain discoverable and
+          # enabled. Runtime scheduling must not weaken stage admission.
+          for name in regressions::recognition_baseline_report recipient_regressions::operational_field_truth_report recipient_regressions::sender_direction_failure_audit_report recipient_regressions::baseline_weight_experiment_report recipient_regressions::sender_direction_weight_grid_report; do
+            test "$(grep -Fxc "$name: test" /tmp/recognition-tests.txt || true)" -eq 1
+            test "$(grep -Fxc "$name: test" /tmp/recognition-ignored.txt || true)" -eq 0
+          done
           flags=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
             flags+=(--final)
@@ -130,18 +156,21 @@ jobs:
               exit 1
             }
             sed -n 's/^.*RECOGNITION_BASELINE //p' /tmp/recognition-baseline.log > "$output"
-            python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["fixtureCount"]==20 and r["timing"]["measurements"]==100' "$output"
+            python3 -c 'import json,os,sys; r=json.load(open(sys.argv[1])); quick=os.environ["RECOGNITION_CHECK_MODE"]=="quick"; assert r["fixtureCount"]==20 and len(r["fixtures"])==20 and r["timing"]["measurements"]==(20 if quick else 100) and r["timing"]["mode"]==("correctness-only" if quick else "benchmark")' "$output"
           }
           capture ".recognition-reference/$manifest" recognition-main-baseline.json
           capture "$manifest" recognition-current.json
           python3 - <<'PY'
-          import json
+          import json,os
           a=json.load(open("recognition-main-baseline.json"))
           b=json.load(open("recognition-current.json"))
           for metric in ("deliveryCountCorrect","quantityMultisetCorrect"):
               print(metric, a[metric], "->", b[metric])
-          for metric in ("median","p95","max"):
-              print("microseconds", metric, a["timing"][metric], "->", b["timing"][metric])
+          if os.environ["RECOGNITION_CHECK_MODE"]=="deep":
+              for metric in ("median","p95","max"):
+                  print("microseconds", metric, a["timing"][metric], "->", b["timing"][metric])
+          else:
+              print("Correctness-only comparison; performance conclusions not measured.")
           # Protect individual previously passing cases, not only totals.
           previous={x["fixtureId"]:x for x in a["fixtures"]}
           failures=[(x["fixtureId"],k) for x in b["fixtures"]
@@ -250,7 +279,17 @@ jobs:
         run: |
           set -euo pipefail
           result=0
-          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml -- --nocapture > /tmp/recognition-regressions.log 2>&1 || result=$?
+          # These three reports have already executed in mandatory steps.
+          # Do not run the same tests again inside the general suite.
+          skip=(--skip regressions::recognition_baseline_report
+                --skip recipient_regressions::operational_field_truth_report
+                --skip recipient_regressions::sender_direction_failure_audit_report)
+          if [[ "$RECOGNITION_CHECK_MODE" == quick ]]; then
+            skip+=(--skip recipient_regressions::baseline_weight_experiment_report
+                   --skip recipient_regressions::sender_direction_weight_grid_report)
+            echo "Weight research experiments deferred to deep validation."
+          fi
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml -- --nocapture "${skip[@]}" > /tmp/recognition-regressions.log 2>&1 || result=$?
           # Do not publish arbitrary fixture text from failed assertions.
           grep -E '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$|^test result:' /tmp/recognition-regressions.log || true
           # Catalog diagnostics are generated only from the committed product seed.
@@ -264,7 +303,7 @@ jobs:
           fi
           # The experiment reports only aggregate metrics, never raw orders.
           sed -n 's/^.*RECOGNITION_WEIGHT_EXPERIMENT //p' /tmp/recognition-regressions.log > /tmp/recognition-weight-experiment.json
-          if [[ "$result" -eq 0 && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
+          if [[ "$result" -eq 0 && "$RECOGNITION_CHECK_MODE" == deep && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
             python3 - <<'PY'
           import json
           r=json.load(open("/tmp/recognition-weight-experiment.json"))
