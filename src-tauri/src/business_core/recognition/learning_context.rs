@@ -221,12 +221,22 @@ fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact
             client_verified:client_verified(fact)});
     }
 }
-fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Vec<RepeatObservation>{
-    let frozen=rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>();
-    let Some(slots)=structure["slots"].as_array()else{return Vec::new();};
+// One source-evidence decision for repeat, order and distance. A local
+// unresolved occurrence splits repeat regions but cannot erase verified
+// non-overlapping endpoints of a relative order/distance observation.
+struct StructuralEvidence{
+    regions:Vec<Vec<VerifiedRoleSlot>>,
+    dependent:BTreeSet<usize>,
+    complete:bool,
+}
+impl Default for StructuralEvidence{
+    fn default()->Self{Self{regions:Vec::new(),dependent:BTreeSet::new(),complete:true}}
+}
+fn verified_structure(structure:&Value,types:&[&Value],client:Option<&str>)->Option<StructuralEvidence>{
+    let slots=structure["slots"].as_array()?;
     let mut by_start=BTreeMap::<usize,Vec<&Value>>::new();
     for &o in types{
-        let Some(start)=span_start(o).and_then(|s|usize::try_from(s).ok())else{return Vec::new();};
+        let start=span_start(o).and_then(|s|usize::try_from(s).ok())?;
         by_start.entry(start).or_default().push(o);
     }
     let positions=slots.iter().map(|s|Some((
@@ -234,43 +244,8 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
         usize::try_from(s["paragraph"].as_u64()?).ok()?,
         u16::try_from(s["roles"].as_u64()?).ok()?
     ))).collect::<Option<Vec<_>>>();
-    let mut observations=Vec::new();
-    let Some(positions)=positions else{
-        // Older snapshots do not contain the full lexical role mask.
-        // They can prove unchanged frozen tokens only, never a new or
-        // removed run. Every observed core occurrence within the original
-        // extent must agree; a corrected interior count cannot be hidden.
-        let structural=structure["structuralSlots"].as_array().unwrap_or(slots);
-        for fact in frozen{
-            let tokens=structural.iter().filter(|s|s["start"].as_u64().is_some_and(|v|
-                fact.start as u64<=v&&v<(fact.end as u64))&&
-                s["roles"].as_u64().is_some_and(|v|v&31!=0)).collect::<Vec<_>>();
-            if tokens.len()!=fact.period*fact.cycles+fact.remainder{continue;}
-            let verified=|o:&&Value|eligible(o)&&o["outcome"]=="unchanged_observed"&&
-                one(o,"initialCandidates").is_some()&&one(o,"initialCandidates")==one(o,"finalCandidates");
-            if !by_start.range(fact.start..fact.end).all(|(_,os)|os.iter().all(|o|{
-                let core=["initialCandidates","finalCandidates"].iter().any(|key|
-                    rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0)));
-                !core||verified(o)
-            })){continue;}
-            if !tokens.iter().all(|s|{
-                let Some(os)=s["start"].as_u64().and_then(|v|usize::try_from(v).ok())
-                    .and_then(|v|by_start.get(&v))else{return false;};
-                let mut mask=0u64;
-                for o in os{
-                    let Some(k)=one(o,"finalCandidates")else{return false;};
-                    let bit=u64::from(super::features::learning_role(k));
-                    if bit==0{continue;}
-                    if !verified(o)||mask&bit!=0{return false;}
-                    mask|=bit;
-                }
-                Some(mask)==s["roles"].as_u64().map(|v|v&31)
-            }){continue;}
-            observations.push(RepeatObservation{fact,transition:RepeatTransition::Unchanged,client_verified:true});
-        }
-        return observations;
-    };
-    if !positions.windows(2).all(|w|w[0].0<w[1].0&&w[0].1<=w[1].1){return observations;}
+    let positions=positions?;
+    if !positions.windows(2).all(|w|w[0].0<w[1].0&&w[0].1<=w[1].1){return None;}
     // An observation without a frozen lexical position is a local
     // barrier, not a reason to discard independently verified runs in
     // the rest of the document. No role or paragraph is invented for it.
@@ -299,6 +274,7 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
             number(&o["source"],"end").is_some_and(|b|end<=b&&b<=parent_end)
     };
     let positions=positions.into_iter().collect::<Vec<_>>();
+    let mut result=StructuralEvidence::default();
     let mut region=Vec::<VerifiedRoleSlot>::new();
     let mut blocked_until=0;
     let ends=rows(&structure["structuralSlots"]).filter_map(|s|Some((
@@ -327,6 +303,7 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
                 one(o,"initialCandidates").is_some_and(|k|nested.is_some_and(|ns|ns.iter().any(|n|
                     n["role"].as_u64()==Some(u64::from(super::features::learning_role(k)))&&
                     number(n,"end")==number(&o["source"],"end"))))){
+            result.dependent.insert(start);
             continue;
         }
         let slot=(||{
@@ -376,21 +353,84 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
             while region.last().is_some_and(|s|s.end>start){
                 extent=extent.max(region.pop().unwrap().end);
             }
-            classify_repeat_region(&region,&frozen,&mut observations);
-            region.clear();
+            result.complete=false;
+            if !region.is_empty(){result.regions.push(std::mem::take(&mut region));}
             blocked_until=blocked_until.max(extent);
         }else if let Some(slot)=slot{
             region.push(slot);
         }
     }
-    classify_repeat_region(&region,&frozen,&mut observations);
+    if !region.is_empty(){result.regions.push(region);}
+    Some(result)
+}
+#[cfg(test)]
+fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Vec<RepeatObservation>{
+    let verified=verified_structure(structure,types,client);
+    repeat_observations_from(structure,types,verified.as_ref())
+}
+fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&StructuralEvidence>)->Vec<RepeatObservation>{
+    let frozen=rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>();
+    let mut observations=Vec::new();
+    if let Some(verified)=verified{
+        for region in &verified.regions{classify_repeat_region(region,&frozen,&mut observations);}
+        return observations;
+    }
+    // Missing modern provenance is not permission to fall back to legacy.
+    if structure["structuralSourceVersion"]==1{return observations;}
+    let Some(slots)=structure["slots"].as_array()else{return Vec::new();};
+    let mut by_start=BTreeMap::<usize,Vec<&Value>>::new();
+    for &o in types{
+        let Some(start)=span_start(o).and_then(|s|usize::try_from(s).ok())else{return Vec::new();};
+        by_start.entry(start).or_default().push(o);
+    }
+    let positions=slots.iter().map(|s|Some((
+        usize::try_from(s["start"].as_u64()?).ok()?,
+        usize::try_from(s["paragraph"].as_u64()?).ok()?,
+        u16::try_from(s["roles"].as_u64()?).ok()?
+    ))).collect::<Option<Vec<_>>>();
+    let Some(positions)=positions else{
+        // Older snapshots do not contain the full lexical role mask.
+        // They can prove unchanged frozen tokens only, never a new or
+        // removed run. Every observed core occurrence within the original
+        // extent must agree; a corrected interior count cannot be hidden.
+        let structural=structure["structuralSlots"].as_array().unwrap_or(slots);
+        for fact in frozen{
+            let tokens=structural.iter().filter(|s|s["start"].as_u64().is_some_and(|v|
+                fact.start as u64<=v&&v<(fact.end as u64))&&
+                s["roles"].as_u64().is_some_and(|v|v&31!=0)).collect::<Vec<_>>();
+            if tokens.len()!=fact.period*fact.cycles+fact.remainder{continue;}
+            let verified=|o:&&Value|eligible(o)&&o["outcome"]=="unchanged_observed"&&
+                one(o,"initialCandidates").is_some()&&one(o,"initialCandidates")==one(o,"finalCandidates");
+            if !by_start.range(fact.start..fact.end).all(|(_,os)|os.iter().all(|o|{
+                let core=["initialCandidates","finalCandidates"].iter().any(|key|
+                    rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0)));
+                !core||verified(o)
+            })){continue;}
+            if !tokens.iter().all(|s|{
+                let Some(os)=s["start"].as_u64().and_then(|v|usize::try_from(v).ok())
+                    .and_then(|v|by_start.get(&v))else{return false;};
+                let mut mask=0u64;
+                for o in os{
+                    let Some(k)=one(o,"finalCandidates")else{return false;};
+                    let bit=u64::from(super::features::learning_role(k));
+                    if bit==0{continue;}
+                    if !verified(o)||mask&bit!=0{return false;}
+                    mask|=bit;
+                }
+                Some(mask)==s["roles"].as_u64().map(|v|v&31)
+            }){continue;}
+            observations.push(RepeatObservation{fact,transition:RepeatTransition::Unchanged,client_verified:true});
+        }
+        return observations;
+    };
     observations
 }
+
 fn add_repeat_observations(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
-    types:&[&Value],client:Option<&str>){
+    types:&[&Value],client:Option<&str>,verified:Option<&StructuralEvidence>){
     // The only writer of repeat counters. Each source occurrence has
     // one classified outcome; no late suppression of already cast votes.
-    for observation in repeat_observations(structure,types,client){
+    for observation in repeat_observations_from(structure,types,verified){
         let scoped=client.filter(|_|observation.client_verified);
         for scoped in std::iter::once(None).chain(scoped.into_iter().map(Some)){
             let key=json!({"pattern":p,"task":"repeat","feature":Value::Null,"client":scoped}).to_string();
@@ -422,29 +462,51 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
     let mut types=rows(&compared["observations"]).filter(|o|o["task"]=="type")
         .collect::<Vec<_>>();
     types.sort_by_key(|o|span_start(o).unwrap_or(u64::MAX));
+    let verified=verified_structure(structure,&types,client);
+    add_repeat_observations(groups,p,structure,&types,client,verified.as_ref());
+    let independent=verified.as_ref().map(|v|v.regions.iter().flatten()
+        .map(|slot|slot.start as u64).collect::<BTreeSet<_>>());
+    // A malformed modern projection is not a legacy projection.
+    if verified.is_none()&&(structure["structuralSourceVersion"]==1||
+        rows(&structure["slots"]).all(|s|s["roles"].is_number())){return;}
     let explicit=|o:&Value|o["outcome"]=="explicit_correction_observed";
     let client_for=|o:&Value|client.filter(|id|!explicit(o)||
         (o["auditClientId"].as_str()==Some(*id)&&o["auditClientSelection"]=="MANUAL"));
-    if !types.is_empty()&&types.iter().all(|o|eligible(o)&&one(o,"initialCandidates").is_some()
-        &&one(o,"finalCandidates").is_some()&&span_start(o).is_some_and(|s|slots.contains_key(&s))){
-        let initial=types.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
-        let final_order=types.iter().filter_map(|o|one(o,"finalCandidates")).collect::<Vec<_>>();
-        if let Some(o)=evidence(json!(initial),json!(final_order),types.iter().any(|o|explicit(o))){
-            let scoped=client.filter(|_|types.iter().all(|o|client_for(o).is_some()));
+    let relevant=types.iter().copied().filter(|o|!verified.as_ref().is_some_and(|v|
+        span_start(o).and_then(|s|usize::try_from(s).ok()).is_some_and(|s|v.dependent.contains(&s))))
+        .collect::<Vec<_>>();
+    let valid=|o:&Value|{
+        if !eligible(o)||one(o,"initialCandidates").is_none()||one(o,"finalCandidates").is_none(){return false;}
+        let Some(start)=span_start(o).filter(|s|slots.contains_key(s))else{return false;};
+        // Preserve independent unchanged notes for literal order only.
+        // A note may not bypass a competing core role or source overlap.
+        let note=one(o,"initialCandidates")==Some("note")&&one(o,"finalCandidates")==Some("note")&&
+            rows(&structure["slots"]).any(|s|s["start"].as_u64()==Some(start)&&
+                s["roles"].as_u64().is_some_and(|m|m&31==0&&m&32!=0))&&
+            o["source"]["end"].as_u64().is_some_and(|end|end>start&&
+                types.iter().filter(|other|!std::ptr::eq(**other,o)).all(|other|
+                    span_start(other).zip(other["source"]["end"].as_u64()).is_some_and(|(a,b)|b<=start||a>=end)));
+        independent.as_ref().is_none_or(|starts|starts.contains(&start)||note)
+    };
+    if !relevant.is_empty()&&verified.as_ref().is_none_or(|v|v.complete)&&relevant.iter().all(|o|valid(o)){
+        let initial=relevant.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
+        let final_order=relevant.iter().filter_map(|o|one(o,"finalCandidates")).collect::<Vec<_>>();
+        if let Some(o)=evidence(json!(initial),json!(final_order),relevant.iter().any(|o|explicit(o))){
+            let scoped=client.filter(|_|relevant.iter().all(|o|client_for(o).is_some()));
+            // Preserve literal order separately from the shared canonical
+            // pattern key. Quantity/line count never creates a new key here.
             add(groups,p,"whole_order",&Value::Null,&o,scoped);
         }
     }
-    add_repeat_observations(groups,p,structure,&types,client);
-    // The most recent verified occurrence of each role is sufficient to
-    // record partial order and exact signed distance distributions without
-    // materializing all pairs. An unresolved same-role observation breaks
-    // that role's chain rather than becoming a weak vote.
+    // Most recent VERIFIED occurrence of each role, not an adjacency
+    // assertion. Missing/unresolved roles cast no vote and do not erase
+    // other independent endpoints. Original coordinates are not compacted.
     let mut last=BTreeMap::<String,&Value>::new();
-    for o in types{
-        let Some(role)=one(o,"finalCandidates")else{last.clear();continue;};
-        let Some(start)=span_start(o)else{last.clear();continue;};
-        let Some(&target)=slots.get(&start)else{last.clear();continue;};
-        if !eligible(o){last.remove(role);continue;}
+    for o in relevant{
+        if !valid(o){continue;}
+        let Some(role)=one(o,"finalCandidates")else{continue;};
+        let Some(start)=span_start(o)else{continue;};
+        let Some(&target)=slots.get(&start)else{continue;};
         for prior in last.values(){
             let Some(&origin)=span_start(prior).and_then(|s|slots.get(&s))else{continue;};
             let old=json!([one(prior,"initialCandidates"),one(o,"initialCandidates")]);
@@ -639,7 +701,9 @@ mod tests{
         assert!(facts.iter().any(|o|o.fact.start==0&&matches!(o.transition,RepeatTransition::Removed)));
         assert!(facts.iter().any(|o|o.fact.start==18&&matches!(o.transition,RepeatTransition::Unchanged)));
         assert!(!facts.iter().any(|o|o.fact.start==0&&matches!(o.transition,RepeatTransition::Unchanged)));
-        let mut groups=BTreeMap::new();add_repeat_observations(&mut groups,&p,&structure,&types,None);
+        let mut groups=BTreeMap::new();
+        let verified=verified_structure(&structure,&types,None);
+        add_repeat_observations(&mut groups,&p,&structure,&types,None,verified.as_ref());
         let counts=groups.values().next().unwrap();
         assert_eq!(counts.negative.get("[2,2,0]"),Some(&1));
         assert_eq!(counts.weak.get("[2,2,0]"),Some(&1));
@@ -664,6 +728,45 @@ mod tests{
         let facts=repeat_observations(&structure,&types,None);
         assert_eq!(facts.len(),2);
         assert!(facts.iter().any(|o|o.fact.start==18&&matches!(o.transition,RepeatTransition::Unchanged)));
+    }
+    #[test]
+    fn independent_order_and_distance_survive_unassigned_nested_and_unresolved_sources(){
+        let p=json!({"version":3,"roles":[1,4,2,8]});
+        let structure=json!({"structuralSourceVersion":1,"slots":[
+            {"start":0,"line":0,"scalar":0,"paragraph":0,"roles":1,"structuralSource":{"independentRoles":1}},
+            {"start":3,"line":1,"scalar":3,"paragraph":0,"roles":4,"structuralSource":{"independentRoles":4}},
+            {"start":5,"line":1,"scalar":5,"paragraph":0,"roles":4,"structuralSource":{"independentRoles":0,
+                "nested":[{"end":9,"role":4,"parentStart":3,"parentEnd":10}]}},
+            {"start":12,"line":2,"scalar":12,"paragraph":0,"roles":2,"structuralSource":{"independentRoles":2}},
+            {"start":20,"line":3,"scalar":20,"paragraph":0,"roles":8,"structuralSource":{"independentRoles":8}}],
+            "structuralSlots":[{"start":0,"end":2,"roles":1},{"start":3,"end":10,"roles":4},
+                {"start":12,"end":18,"roles":2},{"start":20,"end":23,"roles":8}],"repeats":[]});
+        let obs=|start:u64,end:u64,kind:&str,verified:bool|json!({"task":"type","source":{"start":start,"end":end},
+            "initialCandidates":[kind],"finalCandidates":if verified{json!([kind])}else{Value::Null},
+            "eligibleForCandidateLearning":verified,"outcome":if verified{"unchanged_observed"}else{"unresolved_evidence"}});
+        let mut compared=json!({"observations":[obs(0,2,"name",true),obs(3,10,"address",true),
+            obs(5,9,"address",false),obs(12,18,"phone",true),obs(20,23,"product",true)]});
+        let run=|compared:&Value|{
+            let mut groups=BTreeMap::new();
+            structural_groups(&mut groups,&p,&structure,compared,None);
+            groups.into_iter().map(|(k,v)|(serde_json::from_str::<Value>(&k).unwrap()["task"].as_str().unwrap().to_owned(),v))
+                .collect::<BTreeMap<_,_>>()
+        };
+        let counts=run(&compared);
+        assert_eq!(counts["whole_order"].weak.get(r#"["name","address","phone","product"]"#),Some(&1));
+        assert_eq!(counts["partial_order"].weak.get(r#"["address","product"]"#),Some(&1));
+        compared["observations"][3]=obs(12,18,"phone",false);
+        let counts=run(&compared);
+        assert!(!counts.contains_key("whole_order"));
+        assert_eq!(counts["partial_order"].weak.get(r#"["address","product"]"#),Some(&1));
+        assert_eq!(counts["character_distance"].weak.get(r#"[["address","product"],17]"#),Some(&1));
+        assert!(!counts["partial_order"].weak.keys().any(|k|k.contains("phone")));
+        // A separately assigned nested range is not redundant. Neither
+        // overlapping address may be promoted into a relative fact.
+        compared["observations"][2]=obs(5,9,"address",true);
+        let counts=run(&compared);
+        assert!(!counts["partial_order"].weak.keys().any(|k|k.contains("address")));
+        assert_eq!(counts["partial_order"].weak.get(r#"["name","product"]"#),Some(&1));
     }
     #[test]
     fn pattern_b_is_invariant_under_pattern_a_growth(){
