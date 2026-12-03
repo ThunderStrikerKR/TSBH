@@ -4003,17 +4003,21 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 // Its own dominated occurrences can surround the pair;
                 // a foreign or unresolved token always ends the group.
                 let (first,second,next)=if let Some(owner)=anchor_item(run[cursor]){
-                    let mut members=Vec::with_capacity(2);
+                    let mut members=[None;2];
+                    let mut count=0;
                     let mut next=cursor;
                     while next<run.len()&&anchor_item(run[next])==Some(owner){
                         let token=run[next];
                         if token.1||confirmed_direct[owner]==Some(token.2){
-                            members.push(token);
+                            let Some(slot)=members.get_mut(count)else{valid=false;break;};
+                            *slot=Some(token);
+                            count+=1;
                         }
                         next+=1;
                     }
-                    let [first,second]=members.as_slice()else{valid=false;break;};
-                    (*first,*second,next)
+                    if !valid{break;}
+                    let [Some(first),Some(second)]=members else{valid=false;break;};
+                    (first,second,next)
                 }else{
                     let Some(second)=run.get(cursor+1).copied()else{valid=false;break;};
                     if anchor_item(second).is_some(){valid=false;break;}
@@ -8552,7 +8556,7 @@ mod tests {
         let hits=vec![
             ProductHit{evidence:0,source_start:events[0].start,line:events[0].line,raw:"709".into(),decision:Value::Null,
                 identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],common:false,each:false},
-            ProductHit{evidence:2,source_start:events[2].start,line:events[2].line,raw:"GT-1 가방 포함 2개 수량: 4개".into(),
+            ProductHit{evidence:2,source_start:events[2].start,line:events[2].line,raw:geometry.lines[events[2].line].text.into(),
                 decision:Value::Null,identity_candidates:Arc::default(),common:false,each:false,
                 quantities:vec![3,4],quantity_roles:vec![
                     QuantityRoleAlternatives{source:3,order:vec![0],configuration:vec![1],declared_order:false},
