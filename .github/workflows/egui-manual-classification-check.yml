@@ -233,6 +233,24 @@ jobs:
           assert r["realFixtureCount"] == 18 and len(r["profiles"]) == 4
           print("RECOGNITION_WEIGHT_EXPERIMENT",json.dumps(r,ensure_ascii=True))
           PY
+            sed -n 's/^.*SENDER_DIRECTION_GRID //p' /tmp/recognition-regressions.log > /tmp/sender-direction-grid.json
+            python3 - <<'PY'
+          import json
+          r=json.load(open("/tmp/sender-direction-grid.json"))
+          assert r["annotatedOrders"]==18 and r["syntheticCases"]==8 and len(r["profiles"])==27
+          assert r["approved"] is False
+          # Rebuild the aggregate-only output from allowed numeric fields.
+          def metric(x):
+              return {k: int(x[k]) for k in ("correct","total")}
+          out={"schemaVersion":1,"active":[int(v) for v in r["active"]],
+               "annotatedOrders":18,"syntheticCases":8,"approved":False,
+               "profiles":[{"points":[int(v) for v in p["points"]],
+                            "augmentedOrders":metric(p["augmentedOrders"]),
+                            "synthetic":metric(p["synthetic"]),
+                            "preservesBaseline":p["preservesBaseline"] is True} for p in r["profiles"]],
+               "bestPreservingCandidates":[[int(v) for v in p] for p in r["bestPreservingCandidates"]]}
+          print("SENDER_DIRECTION_GRID",json.dumps(out,ensure_ascii=True))
+          PY
           fi
           exit "$result"
   manual-classification:

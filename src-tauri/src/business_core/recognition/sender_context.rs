@@ -360,7 +360,7 @@ fn ranges_for(rows:&[SelectedRecord<'_,'_>],mut included:impl FnMut(usize)->bool
 fn pattern_prior(orders:[Option<bool>;2],profile:weights::Profile)->i64{
     // One initial layout preference, not a fixed direction bonus for
     // every field. Unknown and conflicting layouts are not confirmed.
-    profile.observed_direction(orders.contains(&Some(true))&&!orders.contains(&Some(false)))
+    profile.sender_direction_points(0)*i64::from(orders.contains(&Some(true))&&!orders.contains(&Some(false)))
 }
 fn relation_at(geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
     from:usize,to:usize,profile:weights::Profile)->super::DeliveryRelationEvidence{
@@ -451,7 +451,8 @@ fn owner_support(geometry:&SourceGeometry<'_>,shared:Option<&super::features::Do
         }).max_by_key(|&(local,affinity)|super::address_chain_support(profile,direct.evidence,
             local.evidence,super::AddressAffinity::Observed(affinity.evidence)))}else{None};
         OwnerSupport{direct:Some(direct),chain,
-            direction:profile.observed_direction(name!=at&&order==Some(name<at))}
+            direction:profile.sender_direction_points(if contact{2}else{1})*
+                i64::from(name!=at&&order==Some(name<at))}
     }).max_by_key(|s|configuration_support(&[*s],profile)).unwrap_or_default()
 }
 fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],

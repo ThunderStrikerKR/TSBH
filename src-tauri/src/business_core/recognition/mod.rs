@@ -149,6 +149,19 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             .ok_or("unknown experimental profile")?;
         return analyze_with_profile(raw,&state,payload.get("client"),false,profile,true);
     }
+    #[cfg(test)]
+    if operation=="analyze_sender_direction_trial"{
+        let raw=required_string(&payload,"raw")?;
+        let state=reception_state(required_state(&payload)?)?;
+        let values=payload["points"].as_array().filter(|v|v.len()==3)
+            .ok_or("three direction trial points required")?;
+        let mut points=[0;3];
+        for (i,v) in values.iter().enumerate(){
+            points[i]=v.as_i64().filter(|p|(0..=4000).contains(p)).ok_or("invalid direction trial point")?;
+        }
+        let profile=weights::Profile{sender_direction_trial:Some(points),..weights::BASELINE};
+        return analyze_with_profile(raw,&state,payload.get("client"),false,profile,false);
+    }
     match operation {
         "analyze_order" => {
             let raw = required_string(&payload, "raw")?;

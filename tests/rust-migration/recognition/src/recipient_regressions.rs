@@ -205,6 +205,11 @@ fn operational_field_truth_report(){
 // Keep exactly the same independent expectations for every profile and
 // the pinned-main measurement. The experiment operation is test-only.
 fn operational_field_truth(profile:Option<&str>)->Vec<Value>{
+    operational_field_truth_view(profile,None)
+}
+// The original independent annotations and check conditions are shared.
+// Only the diagnostic view adds a known synthetic sender to each order.
+fn operational_field_truth_view(profile:Option<&str>,sender_trial:Option<[i64;3]>)->Vec<Value>{
     struct Row<'a>{
         name:&'a str, address:&'a str, contacts:&'a [&'a str],
         items:&'a [(Option<&'a str>,Option<i64>)],
@@ -232,8 +237,16 @@ fn operational_field_truth(profile:Option<&str>)->Vec<Value>{
         vec![Row{name:"이가상",address:"동탄역로 196",contacts:&["010-1234-5678"],items:&[(Some("sku:bando-site-48:bando-48-P00000BV000C"),Some(1))]}],
     ];
     let fixtures=original_samples();
-    let state=seed();
-    let client=recipient_client();
+    let mut state=seed();
+    let mut client=recipient_client();
+    if sender_trial.is_some(){
+        client["id"]=json!("ci-direction-sender");
+        client["orderType"]=json!("AGENCY");
+        client["name"]=json!("가상방향성악기사");
+        client["address"]=json!("강원특별자치도 원주시 가상검증로 876");
+        client["phone"]=json!("033-987-6543");
+        state["clients"]=json!([client.clone()]);
+    }
     let mut results=Vec::new();
     assert_eq!(truth.len(),18);
     for (i,expected) in truth.iter().enumerate(){
@@ -249,9 +262,14 @@ fn operational_field_truth(profile:Option<&str>)->Vec<Value>{
                 if let Some(id)=id{assert!(state["products"].as_array().unwrap().iter().any(|p|p["id"]==*id),"fixture {} catalog identity",i+1);}
             }
         }
+        let injected=format!("{}\n{}\n{}",client["name"].as_str().unwrap_or(""),
+            client["address"].as_str().unwrap_or(""),client["phone"].as_str().unwrap_or(""));
+        let augmented=if i%2==0{format!("{injected}\n\n{raw}")}else{format!("{raw}\n\n{injected}")};
+        let raw=if sender_trial.is_some(){augmented.as_str()}else{raw};
         let parsed=recognition::execute(
-            if profile.is_some(){"analyze_order_weight_experiment"}else{"analyze_order"},
-            json!({"raw":raw,"state":state,"client":client,"profile":profile}))
+            if sender_trial.is_some(){"analyze_sender_direction_trial"}
+            else if profile.is_some(){"analyze_order_weight_experiment"}else{"analyze_order"},
+            json!({"raw":raw,"state":state,"client":client,"profile":profile,"points":sender_trial}))
             .unwrap_or_else(|_|panic!("field evaluation failed at fixture {}",i+1));
         let rows=parsed["recipients"].as_array().unwrap();
         let units=raw.encode_utf16().collect::<Vec<_>>();
@@ -292,6 +310,22 @@ fn operational_field_truth(profile:Option<&str>)->Vec<Value>{
             "sourceLinks":links,"recipients":checks});
         if profile.is_some(){
             result["weightExperiment"]=parsed["weightExperiment"].clone();
+        }
+        if sender_trial.is_some(){
+            let start=if i%2==0{0}else{raw.len()-injected.len()};
+            let mut cursor=raw[..start].encode_utf16().count();
+            let expected=injected.lines().map(|line|{
+                let end=cursor+line.encode_utf16().count();
+                let span=json!({"start":cursor,"end":end});
+                cursor=end+1;
+                span
+            }).collect::<Vec<_>>();
+            result["senderTruth"]=json!({
+                "name":parsed["senderReview"]["fields"]["name"]==client["name"],
+                "address":parsed["senderReview"]["fields"]["address"]==client["address"],
+                "phone":parsed["senderReview"]["fields"]["phone"]==client["phone"],
+                "spans":parsed["senderIsolationSpans"]==json!(expected)
+            });
         }
         results.push(result);
     }
@@ -476,4 +510,89 @@ fn baseline_weight_experiment_report(){
         "syntheticHoldout":held,"activeProfile":"baseline-v1","approved":false,
         "approvalBlocker":"real independent unseen-pattern evidence and full field truth are insufficient"
     }));
+}
+
+// Diagnostic only. Compare the same truth annotations and independently
+// specified synthetic sender edge cases. No candidate is promoted here.
+fn direction_sender_cases(points:[i64;3])->Vec<Value>{
+    let mut state=seed();
+    let mut client=recipient_client();
+    client["id"]=json!("ci-direction-sender");
+    client["orderType"]=json!("AGENCY");
+    client["name"]=json!("가상방향성악기사");
+    client["address"]=json!("강원특별자치도 원주시 가상검증로 876");
+    client["phone"]=json!("033-987-6543");
+    state["clients"]=json!([client.clone()]);
+    let dealer="가상방향성악기사\n강원특별자치도 원주시 가상검증로 876\n033-987-6543";
+    let address="서울특별시 마포구 월드컵로 20";
+    let cases=[
+        (format!("{dealer}\n수취인: 김가상\n{address}\nBD 950 1개"),true,address,""),
+        (format!("{dealer}\n수취인: 김가상\n{address}\n010-2345-6789\nBD 950 1개"),true,address,"010-2345-6789"),
+        (format!("{dealer}\n{address}\n010-2345-6789\n수취인: 김가상\nBD 950 1개"),true,address,"010-2345-6789"),
+        (format!("수취인: 김가상\n{address}\n010-2345-6789\nBD 950 1개\n\n{dealer}"),true,address,"010-2345-6789"),
+        (format!("수취인: 김가상\n{address}\nBD 950 1개\n\n{dealer}"),true,address,""),
+        (format!("{dealer}\n김가상\n010-2345-6789\n{address}\nBD 950 1개"),true,address,"010-2345-6789"),
+        (format!("수취인: 김가상 연락처: 033-987-6543\n{address}\nBD 950 1개"),false,address,"033-987-6543"),
+        ("수취인: 김가상\n강원특별자치도 원주시 가상검증로 876\nBD 950 1개".to_owned(),false,"강원특별자치도 원주시 가상검증로 876",""),
+    ];
+    cases.into_iter().enumerate().map(|(i,(raw,has_sender,address,contact))|{
+        let out=recognition::execute("analyze_sender_direction_trial",json!({
+            "raw":raw,"state":state,"client":client,"points":points})).expect("direction trial");
+        let row=&out["recipients"][0];
+        let sender_ok=if has_sender{
+            out["senderReview"]["fields"]["name"]==client["name"]&&
+            out["senderReview"]["fields"]["address"]==client["address"]&&
+            out["senderReview"]["fields"]["phone"]==client["phone"]&&
+            out["senderIsolationSpans"].as_array().is_some_and(|s|s.len()==3)
+        }else{out["senderIsolationSpans"].is_null()};
+        let contacts=[row["phone"].as_str().unwrap_or(""),row["mobile"].as_str().unwrap_or("")]
+            .into_iter().filter(|v|!v.is_empty()).collect::<Vec<_>>();
+        json!({"case":i+1,"sender":sender_ok,"count":out["recipients"].as_array().is_some_and(|r|r.len()==1),
+            "name":row["name"]=="김가상","address":row["address"]==address,
+            "contact":if contact.is_empty(){contacts.is_empty()}else{contacts==vec![contact]},
+            "sku":row["items"][0]["productId"]=="bando-site-290","quantity":row["items"][0]["quantity"]==1})
+    }).collect()
+}
+#[test]
+fn sender_direction_weight_grid_report(){
+    // Prior and observed direction are independent axes. Include the
+    // empirical candidates, zero and the active baseline; use the same
+    // distance, paragraph, dealer match and other coefficients.
+    let mut trials=vec![[1000,1000,1000]];
+    for prior in [0,632,1000]{
+        for address in [0,632,1000]{
+            for contact in [0,947,1000]{
+                let p=[prior,address,contact];
+                if !trials.contains(&p){trials.push(p);}
+            }
+        }
+    }
+    let real=trials.iter().map(|&p|operational_field_truth_view(None,Some(p))).collect::<Vec<_>>();
+    let synthetic=trials.iter().map(|&p|direction_sender_cases(p)).collect::<Vec<_>>();
+    let metrics=|rows:&[Value]|{
+        let mut a=Accuracy::default();
+        for row in rows{a.add(checks(row));}
+        a
+    };
+    let mut report=Vec::new();
+    let mut best=(0usize,0usize);
+    let mut winners=Vec::new();
+    for (i,&points) in trials.iter().enumerate(){
+        let a=metrics(&real[i]);
+        let b=metrics(&synthetic[i]);
+        let preserves=real[0].iter().zip(&real[i]).all(|(a,b)|preserves_checks(a,b))
+            &&synthetic[0].iter().zip(&synthetic[i]).all(|(a,b)|preserves_checks(a,b));
+        let score=(a.correct,b.correct);
+        if preserves{
+            if score>best{best=score;winners.clear();}
+            if score==best{winners.push(points);}
+        }
+        report.push(json!({"points":points,"augmentedOrders":a.json(),"synthetic":b.json(),"preservesBaseline":preserves}));
+    }
+    // Existing fixture annotations are independent, but injected senders
+    // and challenge cases are synthetic. This is a finite-grid comparison,
+    // not a validated optimum or an operating-weight approval.
+    println!("SENDER_DIRECTION_GRID {}",json!({"schemaVersion":1,"active":[1000,1000,1000],
+        "annotatedOrders":18,"syntheticCases":8,"profiles":report,"bestPreservingCandidates":winners,
+        "approved":false}));
 }

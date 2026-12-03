@@ -24,11 +24,17 @@ pub(super) struct Profile{
     // Name, address and contact match coefficients. Keep unit weights
     // until sender/recipient correction labels support optimization.
     pub(super) dealer_match:[i64;3],
+    // Test-only independent points: layout prior, address direction,
+    // contact direction. No persistent or production profile changes.
+    #[cfg(test)]
+    pub(super) sender_direction_trial:Option<[i64;3]>,
 }
 pub(super) const BASELINE:Profile=Profile{id:"baseline-v1",version:1,decay:Decay::Reciprocal,
     direction:1,distance:1,paragraph:0,repetition:0,type_priority:1,type_length:0,
     type_adjustments:[0;7],sku_length:1,sku_option:1,quantity_distance:1,quantity_local:1,
-    dealer_match:[1;3]};
+    dealer_match:[1;3],
+    #[cfg(test)]
+    sender_direction_trial:None};
 impl Profile{
     // The actual production relation calculation, shared by every
     // delivery/item owner and the existing profile unit check.
@@ -38,6 +44,12 @@ impl Profile{
     }
     pub(super) fn observed_direction(self,preferred:bool)->i64{
         self.direction*flag(preferred)
+    }
+    pub(super) fn sender_direction_points(self,role:usize)->i64{
+        #[cfg(test)]
+        if let Some(points)=self.sender_direction_trial{return points[role];}
+        let _=role;
+        self.direction*SCALE
     }
     pub(super) fn name(self,priority:u8,length:usize,line_length:usize)->i64{
         // Proposal insertion order is not a written document feature.
