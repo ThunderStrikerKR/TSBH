@@ -151,8 +151,30 @@ fn phone_cursor_before_edit(ui:&Ui)->Option<(egui::Id,egui::text::CCursorRange)>
     Some((id,state.cursor.char_range()?))
 }
 
+/// Undo/redo restores a native text-and-selection snapshot. Reformatting
+/// a restored legacy draft would change that snapshot and invalidate redo.
+fn phone_history_shortcut_only(ui:&Ui)->bool{
+    ui.input(|input|{
+        let mut history=false;
+        for event in &input.events{
+            match event{
+                egui::Event::Key{key,pressed:true,modifiers,..}
+                    if (*key==egui::Key::Z && modifiers.matches_logically(egui::Modifiers::COMMAND))
+                    || ((*key==egui::Key::Y && modifiers.matches_logically(egui::Modifiers::COMMAND))
+                        || (*key==egui::Key::Z && modifiers.matches_logically(egui::Modifiers::SHIFT|egui::Modifiers::COMMAND)))=>{
+                    history=true;
+                }
+                egui::Event::Key{pressed:true,..}|egui::Event::Text(_)|egui::Event::Paste(_)
+                    |egui::Event::Cut|egui::Event::Ime(_)=>return false,
+                _=>{}
+            }
+        }
+        history
+    })
+}
+
 fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Option<(egui::Id,egui::text::CCursorRange)>,response:&Response){
-    if !response.changed(){return;}
+    if !response.changed()||phone_history_shortcut_only(ui){return;}
     let deletion=ui.input(|input|{
         let mut keys=input.events.iter().filter_map(|event|match event{
             egui::Event::Key{key,pressed:true,modifiers,..}
@@ -338,6 +360,61 @@ mod phone_format_tests{
                 select_phone(&ctx,id,3,4);
                 render_phone(&ctx,&mut value,vec![key_event(key)],inline);
                 assert_eq!(value,"010-5555-1234","{key:?} must not delete an unselected digit");
+            }
+        }
+    }
+    fn phone_history_event(key:egui::Key,shift:bool)->egui::Event{
+        egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,
+            modifiers:egui::Modifiers{ctrl:true,command:true,shift,..Default::default()}}
+    }
+    #[test]
+    fn native_phone_undo_redo_preserves_original_and_formatted_paste(){
+        for inline in [false,true]{
+            // A legacy draft can be stored without hyphens. Undo must
+            // restore that exact snapshot so native redo remains available.
+            for original in ["","021111111","02-111-1111"]{
+                for (redo,shift) in [(egui::Key::Y,false),(egui::Key::Z,true)]{
+                    let ctx=crate::ui_test_support::test_context();
+                    let mut value=original.to_owned();
+                    let id=render_phone(&ctx,&mut value,vec![],inline);
+                    select_phone(&ctx,id,0,value.len());
+                    render_phone(&ctx,&mut value,vec![],inline);
+                    render_phone(&ctx,&mut value,vec![egui::Event::Paste("010 0000 0000".into())],inline);
+                    assert_eq!(value,"010-0000-0000");
+                    render_phone(&ctx,&mut value,vec![phone_history_event(egui::Key::Z,false)],inline);
+                    assert_eq!(value,original,"undo must preserve the original text");
+                    render_phone(&ctx,&mut value,vec![phone_history_event(redo,shift)],inline);
+                    assert_eq!(value,"010-0000-0000","redo must restore the formatted paste");
+                }
+            }
+        }
+    }
+    #[test]
+    fn native_phone_undo_redo_preserves_boundary_delete_and_middle_edit(){
+        for inline in [false,true]{
+            for (start,end,event,expected) in [
+                (8,8,key_event(egui::Key::Delete),"010-5555-234"),
+                (9,9,key_event(egui::Key::Backspace),"010-5551-234"),
+                (5,6,egui::Event::Text("9".into()),"010-5955-1234"),
+            ]{
+                let ctx=crate::ui_test_support::test_context();
+                let original="010-5555-1234";
+                let mut value=original.to_owned();
+                let id=render_phone(&ctx,&mut value,vec![],inline);
+                select_phone(&ctx,id,start,end);
+                render_phone(&ctx,&mut value,vec![],inline);
+                render_phone(&ctx,&mut value,vec![event],inline);
+                assert_eq!(value,expected);
+                let edited_cursor=egui::TextEdit::load_state(&ctx,id).unwrap().cursor.char_range().unwrap();
+                render_phone(&ctx,&mut value,vec![phone_history_event(egui::Key::Z,false)],inline);
+                assert_eq!(value,original);
+                let restored=egui::TextEdit::load_state(&ctx,id).unwrap().cursor.char_range().unwrap();
+                assert_eq!((restored.secondary.index,restored.primary.index),(start,end));
+                render_phone(&ctx,&mut value,vec![phone_history_event(egui::Key::Y,false)],inline);
+                assert_eq!(value,expected);
+                let restored=egui::TextEdit::load_state(&ctx,id).unwrap().cursor.char_range().unwrap();
+                assert_eq!((restored.secondary.index,restored.primary.index),
+                    (edited_cursor.secondary.index,edited_cursor.primary.index));
             }
         }
     }
