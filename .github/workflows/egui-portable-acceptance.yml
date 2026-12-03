@@ -9,7 +9,7 @@ on:
         options:
           - legacy
           - rust-candidate
-        default: legacy
+        default: rust-candidate
       approved_runtime_run_id:
         description: 'Run ID containing independently approved-ocr-runtime artifact (public components only)'
         required: true
@@ -73,7 +73,7 @@ jobs:
         run: |
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
           if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            cargo run --release --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
+            & ./PACKAGE_WINDOWS_EGUI.cmd -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           } else {
             ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           }
@@ -82,7 +82,7 @@ jobs:
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
           if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            cargo run --release --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- -Update
+            & ./PACKAGE_WINDOWS_EGUI.cmd -Update
           } else {
             ./scripts/package-windows-egui.ps1 -Update
           }

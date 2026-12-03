@@ -2,7 +2,13 @@
 setlocal
 cd /d "%~dp0"
 title BANDO HUB - Windows Release Packaging
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\package-windows-egui.ps1" %*
+where cargo.exe >nul 2>nul
+if errorlevel 1 (
+  echo [ERROR] Rust Cargo was not found in PATH.
+  if /I not "%GITHUB_ACTIONS%"=="true" pause
+  exit /b 1
+)
+cargo run --release --locked --manifest-path "%~dp0egui-app\packaging\Cargo.toml" --bin bando-packager -- %*
 set "RESULT=%ERRORLEVEL%"
 if not "%RESULT%"=="0" echo [ERROR] Packaging failed. Previous ZIP preserved.
 if /I not "%GITHUB_ACTIONS%"=="true" pause
