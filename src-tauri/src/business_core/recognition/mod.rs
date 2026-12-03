@@ -5327,13 +5327,19 @@ struct RecordComposition{
     // The boundary comparator must not mistake a provisional whole-row
     // owner for an explicit recipient membership constraint.
     local_delivery_links:BTreeMap<(u64,u64,u64),(u64,u64)>,
-    independent_products:BoundaryRelations,
+    // Identity proof and whether the common plan already protects its
+    // count. A counted order must not vote again as a new product fact.
+    independent_products:BTreeMap<(u64,u64,String,String),bool>,
 }
 impl RecordComposition{
     fn relationships(&self)->BoundaryRelations{
-        let mut relations=boundary_relationships(&self.output);
-        relations.extend(self.independent_products.iter().cloned());
-        relations
+        boundary_relationships(&self.output)
+    }
+    fn preserves_uncounted_products(&self,next:&Self,corrections:&HashMap<String,String>)->bool{
+        self.independent_products.iter().all(|((a,b,owner,id),counted)|{
+            *counted||next.independent_products.contains_key(&(
+                *a,*b,corrections.get(owner).unwrap_or(owner).clone(),id.clone()))
+        })
     }
 }
 // Compare all evaluated views with the same relation contract.
@@ -5396,7 +5402,7 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     let prior=corrected.len();
     corrected.retain(|r|!remove(r));
     let explained_relation=corrected.len()<prior;
-    let preserves=corrected.is_subset(next_relations);
+    let preserves=corrected.is_subset(next_relations)&&base.preserves_uncounted_products(next,&corrections);
     let new_boundary_relation=next_relations.difference(&corrected).any(|r|r.0!="name"&&
         affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
     let viable=preserves&&!configuration_conflict&&
@@ -5633,7 +5639,8 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             let expected=local[i].2.iter().filter(|r|r.0!="item"||
                 !r.5.is_some_and(|q|contested.contains(&((r.1,r.2),q))))
                 .cloned().collect::<BoundaryRelations>();
-            let preserves=candidate_relations==expected;
+            let preserves=candidate_relations==expected&&local[i].1.preserves_uncounted_products(
+                &candidate,&HashMap::new());
             if include_trace{comparisons.push(json!({
                 "kind":"recordCompositionCommonRelations","startByte":whole.line.start,
                 "partition":p,"deferredFragments":choice.deferred.len(),
@@ -5697,7 +5704,8 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                         let relations=view.relationships();
                         // Re-evaluation must establish precisely the
                         // common independent facts, not invent a new one.
-                        let preserves=relations==local[first].2;
+                        let preserves=relations==local[first].2&&maximal.iter().all(|&i|
+                            local[i].1.preserves_uncounted_products(&view,&HashMap::new()));
                         if include_trace{
                             comparisons.push(json!({"kind":"recordCompositionCommonRelations",
                                 "startByte":whole.line.start,"partition":choice.partition,
@@ -6333,7 +6341,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         if experiment{empty["weightExperiment"]=json!({"profile":profile.id,"version":profile.version,
             "pattern":null,"complete":!document.incomplete});}
         return Ok(RecordComposition{output:empty,item_relations:RecordItemRelations::default(),
-            local_delivery_links:BTreeMap::new(),independent_products:BoundaryRelations::new()});
+            local_delivery_links:BTreeMap::new(),independent_products:BTreeMap::new()});
     }
     let reverse_roles=competing_product_roles(raw,&events,&product_hits,&search,include_trace,profile);
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
@@ -6845,7 +6853,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             "complete":shared_features.is_some()});
     }
     let mut local_delivery_links=BTreeMap::new();
-    let mut independent_products=BoundaryRelations::new();
+    let mut independent_products=BTreeMap::new();
     if !document.boundary_lines.is_empty(){
         // The graph has already evaluated independent membership.
         // Record source extents only; do not re-run ownership scoring.
@@ -6869,15 +6877,21 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                     }
                 }
                 if e.kind!="product"{continue;}
-                let Some(hit)=product_hits.iter().find(|h|h.evidence==source)else{continue;};
+                let Some((hit_index,hit))=product_hits.iter().enumerate().find(|(_,h)|h.evidence==source)else{continue;};
                 let Some(id)=hit.decision["productId"].as_str().filter(|s|!s.is_empty())else{continue;};
-                if !hit.identity_candidates.iter().any(|c|c.product_id==id&&matches!(c.relation_status,
+                let counted=attachments[hit_index].iter().any(|&(row,item)|
+                    row==recipient&&quantity_links[row][item].is_some());
+                let Some(row)=result["recipients"].get(recipient)else{continue;};
+                let owner=boundary_owner_key(row);
+                // Keep identity proof coordinates, not a display envelope
+                // or a provisional option value. Quantity status comes
+                // from the same item plan, not a second decision.
+                for c in hit.identity_candidates.iter().filter(|c|c.product_id==id&&matches!(c.relation_status,
                     model::IdentityRelationStatus::IndependentLiteral|model::IdentityRelationStatus::IndependentAlias|
-                    model::IdentityRelationStatus::IndependentSemantic)){continue;}
-                if let Some(row)=result["recipients"].get(recipient){
-                    independent_products.insert(("product".to_owned(),geometry.utf16(e.start) as u64,
-                        geometry.utf16(e.end) as u64,boundary_owner_key(row),
-                        format!("{id}:{}",hit.decision["variantId"]),None));
+                    model::IdentityRelationStatus::IndependentSemantic)){
+                    let key=(geometry.utf16(hit.source_start+c.span.0) as u64,
+                        geometry.utf16(hit.source_start+c.span.1) as u64,owner.clone(),id.to_owned());
+                    independent_products.entry(key).and_modify(|v|*v|=counted).or_insert(counted);
                 }
             }
         }
@@ -8180,6 +8194,10 @@ mod tests {
             assert!(doc.partitions[0].iter().any(|p|p.rows.len()==2));
             let out=blind_spot_analysis(&raw,&catalog);
             let rows=out["recipients"].as_array().unwrap();
+            if rows.len()!=2{
+                println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC delimited_result={}",rows.len());
+                boundary_test_diagnostics(&out);
+            }
             assert_eq!(rows.len(),2,"{separator}");
             for (row,name,address,mobile) in [
                 (&rows[0],"김가상","서울특별시 마포구 월드컵로 20","010-2345-6789"),
@@ -9474,6 +9492,11 @@ mod tests {
                 assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
                 assert_eq!(rows[0]["mobile"],"010-1234-5678");
                 let items=rows[0]["items"].as_array().unwrap();
+                if items.len()!=1+usize::from(independent||extra){
+                    println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC order_count={},{},{},{}",
+                        u8::from(registered),u8::from(independent),u8::from(extra),items.len());
+                    boundary_test_diagnostics(&out);
+                }
                 assert_eq!(items.len(),1+usize::from(independent||extra),"independent orders only: {body}");
                 let gt=items.iter().find(|i|i["productId"]=="pgt").expect("GT identity");
                 assert_eq!(gt["quantity"],4);assert_eq!(gt["quantityConfirmed"],true);

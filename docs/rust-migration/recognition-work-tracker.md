@@ -687,3 +687,11 @@
 - 보존: 누락 조합 없는 명시 경계 후보 수집, 중복 배송정보 검사 삭제, 별도 축소 패턴 삭제, 공통 힌트 범위 축소, 독립 상품 관계 보호 목적. 다만 후속 회귀에서 확인되지 않은 출력 개선까지 검증 완료로 간주하지 않는다.
 - CI 47192413747 최종 recognition-core 144561213234 failure / Windows manual-classification 144561212438 success. native 308 passed / 2 failed / 3 ignored / 5 filtered / 106.93s. 실패 1: b05_d02_registered_configuration_role_competes_without_count_threshold, mod.rs:9477, 독립 주문 품목 수 assertion. 실패 2: delimited_delivery_fields_share_the_existing_partition_evaluator, mod.rs:8183, 동일 행 수취인 2명 assertion. 직전 f3ac4e5 CI 47190820638 양쪽 success였으므로 이번 변경에서 검증된 정상 범위의 회귀가 발생함. 결과값/실패 입력 변형 및 단독 원인 미확인. 독립 상품 관계 추가가 B05 경쟁을 막는지, 새 경계 비교의 초기 view 의존이 복수 수취인 확정을 막는지 우선 검증하되 추정 원인을 확정하지 않는다. 두 검사 및 이전 정상 정답 유지. B05 자체 전체 재개 대신 상위 경계 변경에 의해 재발한 결함을 범위로 한정해 복구하고 재검증. 기존 B05 종결 기록은 역사적 기준으로 보존하며 현 HEAD에서 B05 검증 유지 주장은 보류.
 - 이번 승인 범위는 기록 보강만. 운영 소스/테스트/기대값/가중치/학습 저장/main 불변. 25책임/78 ID/12조건 유지. A02/A04/B02 미종결, 신규 수정·재빌드 미실시. 다음 구현은 실패한 2건의 원인 분리 및 잔여 공통 구조를 함께 검토하고 입증된 결함만 수정한다.
+
+
+### 217차 — 회귀 원인 분리: 독립 상품 보호의 중복 관계 제거
+
+- 최신 CI 47192413747 최종 실패 2건, 308/2/3 ignored/5 filtered, 독립 field truth 179/179(sourceLinks18/18 포함), Windows success. f3ac4e5 정상 대비 2a47b87 변경 대조. 기존 B05 정답/동일 행 복수 수취인 정답 유지.
+- 확인된 구조 문제: RecordComposition::relationships가 기존 item/count 관계와 별도로 independent_products를 같은 BoundaryRelations 집합에 추가하여 counted 주문을 별도 product 관계로 다시 보호/신규 관계 비교한다. B05 구성 상충 해소는 item/count 쌍만 제거하는 계약이므로 별도 product tuple이 구성 후보의 정상 보류를 차단할 수 있음. 이번 회귀의 단독 원인인지는 신규 CI 전 미확정.
+- 변경: 기존 B05 경계/구성 비교의 관계 집합은 원래 item/count 및 배송 관계만 사용. 공통 composition independent links와 동일 ItemQuantityPlan의 수량 확정 상태, 독립 identity 후보의 원문 좌표로 수량 없는 독립 상품 보호를 분리하여 기록. counted 관계는 기존 계약만 적용하며 중복 신규 관계/보호 금지. uncounted identity는 새 view의 동일 독립 identity(수량 확정 여부 무관)와 귀속으로 보존을 확인. 출력 범위/잠정 variant 문자열을 보호 근거로 삼지 않음. 기존 공통 구성 보류 비교에도 같은 보존 조건 사용. 새 SKU 결정·가중치·정답 없음.
+- 두 실패 검사에 실패시에만 기존 synthetic numeric diagnostics를 연결(상품 등록/독립/추가 여부와 품목 수, 수취인 수, 관계 좌표 및 비교 결과). 신규 정답/개별 사례 보정 없음. 동일 행 복수 수취인 실패의 단독 원인 및 전체 R01/R03/R04/R05/R06 개선은 미확정. 최초 결과 후속 교정(local_delivery_links) 경로의 한계는 남아 있으므로 더 많은 교정 조건을 추가하지 않음. 비구분 혼합 필드 및 공통 지시 경쟁 전체 미종결. 다음 CI 결과와 후보별 비교 근거로 원인 분리. A02/A04/B02 미종결, B05 역사적 CLOSED 유지/현 HEAD 회귀 검증 보류, 25책임/78 ID/12조건 유지, main/학습 저장/기존 정답 불변.
