@@ -703,3 +703,10 @@
 - 확인된 잔여 구조: 이전 !active.all의 조건은 등록 상품/옵션 후보 일부가 동일 공통 문구를 설명하는 상황에서도 공통 배분으로 확정. local_product_owner는 품목 범위 판단과 달리 전체 행의 추정 Common zone을 명시 구역처럼 제외. 두 판단의 책임을 기존 위치 근거·활성 상품/구성 후보와 field selection으로부터 도출하는 ItemScope(Individual/Common/Competing)로 통일. 명시 공통 표제어/기존 비상충 힌트 문법 유지, 별도 검색·패턴·가중치 없음. 일부 후보가 경쟁하면 개별/공통 양쪽 자동 귀속을 보류하고 상품 및 직접 수량 원문/claim 유지(다른 품목에 수량 강제 배분 금지). 다른 독립 품목은 그대로 평가. 행 추정 공통 힌트만으로 품목의 명시 수취인 연결을 차단하지 않음.
 - 기존 모든 ProductHit 소비 경로에서 동일 scope 상태 사용. 공통/상충 scope를 개별 배송 반복 근거 및 독립 수량 관계 추론에 사용하지 않음; 실제 공통 scope만 기존 공통 상속. 기존 검사 기대값 불변, 내부 테스트 fixture 초기화 타입만 변경. 활성 후보 순서 변형, 명시 공통 보호, 경쟁 scope의 비귀속/직접 수량 claim 검사 추가. 신규 CI 전 정상 동작/무결성 주장 금지.
 - 본 변경은 R05의 확인된 부분에 한정. 상충하는 비상품 역할 재경쟁, 비구분 배송 경계, R01/R03/R04/R06 잔여 및 두 기존 회귀의 최종 해결은 미종결. 현재 CI 결과 없이 새 귀속 교정/축소 패턴/후속 예외 추가 금지. B05 역사적 CLOSED 및 25책임/78 ID/12조건, 기존 가중치/학습 저장/main 유지.
+
+
+### 217차 — 동일 행 복수 수취인 회귀의 원문 연락처 역할 비교 정정
+
+- 1a45af8 CI 47197489186 recognition-core 309 passed / 1 failed / 3 ignored / 5 filtered, 81.01s. B05 b05_d02_registered_configuration_role_competes_without_count_threshold 통과로 이전 회귀 복구 확인. 독립 field truth 179/179 및 sourceLinks18/18 유지. Windows 후처리 시점 조회(최종 미확인).
+- 잔여 delimited_delivery_fields_share_the_existing_partition_evaluator 실패 진단: base 1 recipient/3 relations, next 2 recipients/6 relations, correctedOwners0/lost1/new4/viable0. base 첫 이름과 두 연락처(22..35,59..72), next 두 이름(0..3,37..40)·주소(4..21,41..58)·각 연락처 정확 좌표. 분할 후보 수집/내용 자체가 실패한 것이 아니라 후속 관계 보존 판정에 의해 탈락. 소스에서 두번째 mobile을 편집 phone 슬롯에 보존하는 effective_field 규칙, boundary_relationships가 그 표시 슬롯을 관계 종류로 비교하는 불일치를 확인. 원문 역할과 표시 슬롯의 혼동 제거: 기존 경계 비교의 phone/mobile 관계를 같은 contact 역할로 통일. 원문 좌표/문자열/귀속은 그대로 비교, UI의 두 연락처 슬롯/전화번호 정규화/실제 출력은 변경하지 않음. 새 귀속 보정이나 상품별 예외 추가 없음. 동일 원문 역할의 표시 슬롯 독립성 단위 검사 추가, 기존 복수 수취인 회귀 정답 유지.
+- R05 변경 2e921b8과 함께 신규 CI로 검증. contact 역할 통일이 관측된 lost1을 해소하는지는 CI 전 미확정. R01/R03/R04/R06 잔여 공통 구조와 비구분 배송 경계/비상품 정보 유형 전체 공동 경쟁 미종결. 기존 B05 역사적 CLOSED, 25책임/78 ID/12조건 유지. 기존 검사 기대값, 가중치, 학습 저장, main 변경 없음.

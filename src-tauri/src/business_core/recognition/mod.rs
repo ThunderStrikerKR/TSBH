@@ -5130,10 +5130,18 @@ fn boundary_relationships(out:&Value)->BoundaryRelations{
         let mut supported=false;
         for source in row["sources"].as_array().into_iter().flatten(){
             let field=source["field"].as_str().unwrap_or("");
-            if !matches!(field,"address"|"phone"|"mobile"|"note"){continue;}
+            // The two editable contact slots are presentation fields.
+            // Both describe the same original contact role, including
+            // a second mobile number projected into the phone slot.
+            // Compare identity by source extent and value, never slot.
+            let role=match field{
+                "phone"|"mobile"=>"contact",
+                "address"|"note"=>field,
+                _=>continue,
+            };
             if let Some((a,b))=source["start"].as_u64().zip(source["end"].as_u64()){
                 supported=true;
-                relations.insert((field.to_owned(),a,b,owner.clone(),
+                relations.insert((role.to_owned(),a,b,owner.clone(),
                     source["text"].as_str().unwrap_or("").to_owned(),None));
             }
         }
@@ -5421,7 +5429,7 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     let mut relocated=0usize;
     let mut replacements=Vec::new();
     for old in &corrected{
-        if !matches!(old.0.as_str(),"address"|"phone"|"mobile")||next_relations.contains(old)||
+        if !matches!(old.0.as_str(),"address"|"contact")||next_relations.contains(old)||
             !affected.iter().any(|&(a,b)|a<=old.1&&old.2<=b){continue;}
         let Some(previous)=base.output["recipients"].as_array().into_iter().flatten()
             .find(|row|boundary_owner_key(row)==old.3)else{continue;};
@@ -8213,6 +8221,21 @@ mod tests {
             let selected=doc.evaluate_rows(&search,shared.as_ref());
             assert_eq!(selected.len(),1,"a lexical separator is only a competing extent");
         }
+    }
+    #[test]
+    fn boundary_contact_relationship_identity_does_not_depend_on_editable_slot(){
+        let view=|slot:&str,owner:&str|json!({"recipients":[{
+            "name":owner,"evidence":{"start":0,"end":3},
+            "sources":[{"field":slot,"start":4,"end":17,"text":"010-2345-6789"}],
+            "items":[]
+        }]});
+        let mobile=view("mobile","김가상");
+        let phone=view("phone","김가상");
+        assert_eq!(boundary_relationships(&mobile),boundary_relationships(&phone));
+        assert_ne!(boundary_relationships(&mobile),boundary_relationships(&view("phone","이가상")));
+        let mut changed=phone.clone();
+        changed["recipients"][0]["sources"][0]["text"]=json!("010-2345-6780");
+        assert_ne!(boundary_relationships(&mobile),boundary_relationships(&changed));
     }
     #[test]
     fn delimited_delivery_fields_share_the_existing_partition_evaluator(){
