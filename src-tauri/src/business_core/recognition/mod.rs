@@ -1574,10 +1574,24 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                             .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
                     })
             };
+            // Explicitly separated continuation and independent orders
+            // describe distinct roles. A detail is not a new destination.
+            let explicit_detail_partition=|partition:&RecordPartition|{
+                partition.rows.len()>1&&self.rows[partition.rows[0]].address_detail&&
+                    partition.rows[1..].iter().all(|&i|{
+                        let r=&self.rows[i];
+                        supported(r)&&r.explicit_zone.is_none()&&r.raw_address.is_none()
+                            &&r.contacts.is_empty()&&!r.address_detail&&!r.common_hint
+                    })&&partition.rows.windows(2).all(|pair|{
+                        let (a,b)=(span(pair[0]),span(pair[1]));
+                        a.end<=b.start&&search.source.and_then(|raw|raw.get(a.end..b.start))
+                            .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
+                    })
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
-                    let explicit_clauses=explicit_product_partition(partition);
+                    let explicit_clauses=explicit_product_partition(partition)||explicit_detail_partition(partition);
                     let evidence=partition.rows.windows(2).filter_map(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
@@ -1845,6 +1859,37 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
             group.push(RecordPartition{rows:field_ids,configuration_layout:false,configuration_claims:vec![]});
+        }
+        // Preserve explicitly delimited continuation and order clauses
+        // in the existing partition pool, including the original full row.
+        if !sender_only&&text.starts_with("  ")&&!quantities.is_empty()&&!text.contains('|'){
+            static DETAIL_SEPARATORS:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+            let separators=DETAIL_SEPARATORS.get_or_init(||Regex::new(r"[;；]|\s/\s").expect("detail separator"));
+            let mut begin=0;
+            let mut clauses=Vec::new();
+            for (end,next) in separators.find_iter(text).map(|m|(m.start(),m.end()))
+                .chain(std::iter::once((text.len(),text.len()))){
+                let part=&text[begin..end];
+                if part.trim().is_empty(){clauses.clear();break;}
+                let start=if clauses.is_empty(){begin}else{begin+part.len()-part.trim_start().len()};
+                let end=begin+part.trim_end().len();
+                clauses.push((start,end));
+                begin=next;
+            }
+            if clauses.len()>1&&detail.is_match(&text[clauses[0].0..clauses[0].1])
+                &&!quantities.iter().any(|q|q.start<clauses[0].1)
+                &&clauses[1..].iter().all(|&(a,b)|quantities.iter()
+                    .filter(|q|a<=q.start&&q.end<=b).count()==1){
+                let ids=clauses.into_iter().map(|(a,b)|{
+                    let part=record_slice(&line,a,b);
+                    let qs=search.quantities(part.text);
+                    let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
+                    insert_record(&mut records,&mut seen,(part,qs,local))
+                }).collect::<Vec<_>>();
+                if !group.iter().any(|p|p.rows==ids){
+                    group.push(RecordPartition{rows:ids,configuration_layout:false,configuration_claims:vec![]});
+                }
+            }
         }
         partitions.push(group);
         if quantities.len()>1&&!text.contains('|'){
@@ -7999,6 +8044,24 @@ mod tests {
         assert!(names.iter().any(|c|c["text"]=="이가상"));
         assert!(names.iter().all(|c|c["recipientId"].is_null()&&
             out["unassigned"].as_array().unwrap().contains(&c["id"])));
+    }
+    #[test]
+    fn explicit_order_clause_is_not_consumed_by_address_continuation(){
+        let catalog=state();
+        for separator in [" / ","; ","； "]{
+            let raw=format!("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n  2층 203호{separator}709 1개\n010-2345-6789");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1,"{separator}");
+            assert_eq!(rows[0]["name"],"김가상");
+            assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20 2층 203호");
+            assert_eq!(rows[0]["mobile"],"010-2345-6789");
+            let items=rows[0]["items"].as_array().unwrap();
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["productId"],"p709");
+            assert_eq!(items[0]["quantity"],1);
+            assert_eq!(items[0]["quantityConfirmed"],true);
+        }
     }
     #[test]
     fn competing_addresses_across_rows_remain_unassigned(){
