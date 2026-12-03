@@ -3973,6 +3973,19 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     let anchor_owners=confirmed_direct.iter().enumerate()
         .filter_map(|(item,&source)|source.map(|source|(source,item)))
         .collect::<HashMap<_,_>>();
+    // A dominated source may appear before, inside or after its
+    // independently confirmed pair. It belongs to that pair only
+    // when the original events are contiguous in the same paragraph.
+    // Unresolved roles never enter an anchored group.
+    let anchor_item=|token:(usize,bool,usize)|{
+        if token.1{
+            confirmed_direct[token.2].map(|_|token.2)
+        }else{
+            anchor_owners.get(&token.2).copied().or_else(||
+                dominated_owner.get(&token.2).copied()
+                    .filter(|&item|confirmed_direct[item].is_some()))
+        }
+    };
     let mut pairs=HashMap::new();
     for (_,mut block) in blocks{
         block.sort_unstable();
@@ -3980,34 +3993,38 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
             blocked_items.contains(&index)
         }else{blocked_counts.contains(&index)}){
             if run.len()<4{continue;}
-            let product_first=run[0].1;
+            let mut direction=None;
             let mut local=Vec::new();
             let mut cursor=0;
             let mut valid=true;
             while cursor<run.len(){
-                let first=run[cursor];
-                if first.1!=product_first{valid=false;break;}
-                // An anchored pair may contain its own dominated role
-                // occurrences. Consume them only *inside that same
-                // independently established pair*, preserving their
-                // positions. No skipping across unrelated products,
-                // other quantities, or unresolved roles is allowed.
-                let anchor=if first.1{
-                    confirmed_direct[first.2].map(|q|(first.2,q))
-                }else{
-                    anchor_owners.get(&first.2).map(|&item|(item,first.2))
-                };
-                let mut next=cursor+1;
-                if let Some((item,_))=anchor{
-                    while next<run.len()&&!run[next].1&&
-                        dominated_owner.get(&run[next].2)==Some(&item){
+                // Consume one complete anchored pair as a single
+                // observed relation, without deleting any source event.
+                // Its own dominated occurrences can surround the pair;
+                // a foreign or unresolved token always ends the group.
+                let (first,second,next)=if let Some(owner)=anchor_item(run[cursor]){
+                    let mut members=Vec::with_capacity(2);
+                    let mut next=cursor;
+                    while next<run.len()&&anchor_item(run[next])==Some(owner){
+                        let token=run[next];
+                        if token.1||confirmed_direct[owner]==Some(token.2){
+                            members.push(token);
+                        }
                         next+=1;
                     }
+                    let [first,second]=members.as_slice()else{valid=false;break;};
+                    (*first,*second,next)
+                }else{
+                    let Some(second)=run.get(cursor+1).copied()else{valid=false;break;};
+                    if anchor_item(second).is_some(){valid=false;break;}
+                    (run[cursor],second,cursor+2)
+                };
+                if first.1==second.1||first.0>=second.0||
+                    direction.is_some_and(|d|d!=first.1){
+                    valid=false;break;
                 }
-                let Some(second)=run.get(next).copied()else{valid=false;break;};
-                if second.1==product_first||first.0>=second.0{valid=false;break;}
-                let (item,source)=if product_first{(first.2,second.2)}else{(second.2,first.2)};
-                if next>cursor+1&&anchor!=Some((item,source)){valid=false;break;}
+                direction=Some(first.1);
+                let (item,source)=if first.1{(first.2,second.2)}else{(second.2,first.2)};
                 let hit=&hits[planned[item]];
                 let p=&events[hit.evidence];
                 let q=&events[source];
@@ -4019,7 +4036,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                     valid=false;break;
                 }
                 local.push((item,source));
-                cursor=next+1;
+                cursor=next;
             }
             if valid&&local.len()>=2{pairs.extend(local);}
         }
@@ -8514,7 +8531,15 @@ mod tests {
         // observed product/count pair for the first item. No missing
         // slot is filled from an unused number. Both order directions
         // have already been approved for repeated written relations.
-        let raw="709\n3개\nGT-1 가방 포함 2개 수량: 4개";
+        for raw in [
+            "709\n3개\nGT-1 가방 포함 2개 수량: 4개",
+            "GT-1 가방 포함 2개 수량: 4개\n709\n3개",
+            "GT-1 수량: 4개 가방 포함 2개\n709\n3개",
+            "709\n3개\nGT-1 수량: 4개 가방 포함 2개",
+            "3개\n709\n수량: 4개 가방 포함 2개 GT-1",
+            "가방 포함 2개 수량: 4개 GT-1\n3개\n709",
+            "수량: 4개 GT-1 가방 포함 2개\n3개\n709",
+        ]{
         let geometry=SourceGeometry::new(raw);
         let make=|kind:&'static str,value:&str,token:&str|{
             let start=raw.find(token).unwrap();
@@ -8525,9 +8550,9 @@ mod tests {
         let events=vec![make("product","709","709"),make("quantity","3","3개"),
             make("product","GT-1","GT-1"),make("quantity","2","2개"),make("quantity","4","4개")];
         let hits=vec![
-            ProductHit{evidence:0,source_start:0,line:0,raw:"709".into(),decision:Value::Null,
+            ProductHit{evidence:0,source_start:events[0].start,line:events[0].line,raw:"709".into(),decision:Value::Null,
                 identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],common:false,each:false},
-            ProductHit{evidence:2,source_start:events[2].start,line:2,raw:"GT-1 가방 포함 2개 수량: 4개".into(),
+            ProductHit{evidence:2,source_start:events[2].start,line:events[2].line,raw:"GT-1 가방 포함 2개 수량: 4개".into(),
                 decision:Value::Null,identity_candidates:Arc::default(),common:false,each:false,
                 quantities:vec![3,4],quantity_roles:vec![
                     QuantityRoleAlternatives{source:3,order:vec![0],configuration:vec![1],declared_order:false},
@@ -8535,11 +8560,48 @@ mod tests {
                 ]}
         ];
         let claims=direct_quantity_claims(&hits,events.len());
-        let mut trace=Some(Vec::new());
-        let links=evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[1],0,
-            &mut trace,&geometry,None,weights::BASELINE,&mut HashMap::new());
-        assert_eq!(links[1],Some(4),"D02 declared count");
-        assert_eq!(links[0],Some(1),"D02 independent preceding detached relationship");
+        for profile in weights::EXPERIMENTS{
+            let mut trace=Some(Vec::new());
+            let links=evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[1],0,
+                &mut trace,&geometry,None,profile,&mut HashMap::new());
+            assert_eq!(links[1],Some(4),"D02 declared count: {raw}");
+            assert_eq!(links[0],Some(1),"D02 independent detached relationship: {raw}");
+        }
+        }
+    }
+    #[test]
+    fn b05_d02_unresolved_item_is_a_local_boundary_in_both_directions(){
+        for raw in [
+            "가\n1개\n나\n2개\n다 3개 6개\n라\n4개\n마\n5개",
+            "1개\n가\n2개\n나\n3개 다 6개\n4개\n라\n5개\n마",
+        ]{
+            let geometry=SourceGeometry::new(raw);
+            let make=|kind:&'static str,value:&str,token:&str|{
+                let start=raw.find(token).unwrap();
+                let pos=features::position(&geometry,start);
+                Evidence{kind,value:value.into(),start,end:start+token.len(),
+                    line:pos.line,paragraph:pos.paragraph,reason:"test",recipient:None,item_id:None}
+            };
+            let events=vec![make("product","가","가"),make("quantity","1","1개"),
+                make("product","나","나"),make("quantity","2","2개"),
+                make("product","다","다"),make("quantity","3","3개"),
+                make("quantity","6","6개"),make("product","라","라"),
+                make("quantity","4","4개"),make("product","마","마"),
+                make("quantity","5","5개")];
+            let hits=[0usize,2,4,7,9].into_iter().map(|evidence|ProductHit{
+                evidence,source_start:events[evidence].start,line:events[evidence].line,
+                raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),
+                quantity_roles:if evidence==4{vec![QuantityRoleAlternatives{source:5,
+                    order:vec![0],configuration:vec![1],declared_order:false}]}else{vec![]},
+                quantities:if evidence==4{vec![5,6]}else{vec![]},common:false,each:false
+            }).collect::<Vec<_>>();
+            let claims=direct_quantity_claims(&hits,events.len());
+            for profile in weights::EXPERIMENTS{
+                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1,2,3,4],&events,&claims,
+                    &[1,3,8,10],0,&mut None,&geometry,None,profile,&mut HashMap::new()),
+                    vec![Some(1),Some(3),None,Some(8),Some(10)],"{raw}");
+            }
+        }
     }
     #[test]
     fn b05_d02_declared_anchor_preserves_detached_count_in_full_analysis(){
@@ -8549,8 +8611,12 @@ mod tests {
             {"id":"vblack","color":"Black","option":"가방 포함 2개"},
             {"id":"vwhite","color":"White","option":"가방 포함"}
         ]);
-        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709\n3개\nGT-1 가방 포함 2개 수량: 4개";
-        let out=blind_spot_analysis(raw,&catalog);
+        for body in ["709\n3개\nGT-1 가방 포함 2개 수량: 4개",
+            "GT-1 가방 포함 2개 수량: 4개\n709\n3개",
+            "GT-1 수량: 4개 가방 포함 2개\n709\n3개",
+            "709\n3개\nGT-1 수량: 4개 가방 포함 2개"]{
+        let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+        let out=blind_spot_analysis(&raw,&catalog);
         let rows=out["recipients"].as_array().unwrap();
         assert_eq!(rows.len(),1,"D02 delivery");
         let items=rows[0]["items"].as_array().unwrap();
@@ -8563,7 +8629,8 @@ mod tests {
                 s["field"]=="quantity"&&s["text"]==source));
         }
         assert!(out["candidates"].as_array().unwrap().iter().any(|s|
-            s["kind"]=="quantity"&&s["text"]=="2개"&&s["recipientId"].is_null()));
+            s["kind"]=="quantity"&&s["text"]=="2개"&&s["recipientId"].is_null()),"{body}");
+        }
     }
     #[test]
     fn b05_d03_unlabelled_count_after_repeated_identity_has_independent_source(){
