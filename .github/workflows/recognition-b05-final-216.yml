@@ -1,0 +1,96 @@
+name: Recognition B05 final paired benchmark 216
+on:
+  push:
+    branches: ['benchmark/recognition-216']
+    paths: ['.github/workflows/recognition-b05-final-216.yml']
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      RECOGNITION_CHECK_MODE: deep
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin revisions and verify identical benchmark inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-b05-final-216"
+          mkdir -p "$root"
+          for pair in 'a:d8d6a5b5cd09d63915888befebc596e712762d8f' 'b:8110cbd32b50badb8dca0eb73577741af3bc8cef' 'c:9877fcd4b0a5cba81fca8269c0a3681c49a0dbe0'; do
+            name="${pair%%:*}"
+            sha="${pair#*:}"
+            git fetch --no-tags --depth=1 origin "$sha"
+            git worktree add --detach "$root/$name" "$sha"
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$sha"
+          done
+          for name in a b; do
+            for path in tests/rust-migration/recognition/Cargo.toml tests/rust-migration/recognition/src/lib.rs tests/rust-migration/recognition/operational-order-samples.json src-tauri/resources/state-seed.json; do
+              cmp "$root/$name/$path" "$root/c/$path" || { echo "Benchmark input differs: $path"; exit 1; }
+            done
+          done
+          rustc -V
+          cargo -V
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):' || true
+      - name: Resolve shared dependencies and prebuild all revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-b05-final-216"
+          rel=tests/rust-migration/recognition
+          cargo generate-lockfile --manifest-path "$root/c/$rel/Cargo.toml" > "$root/lock.log" 2>&1 || { echo "Dependency resolution failed"; exit 1; }
+          for name in a b c; do
+            if [[ "$name" != c ]]; then cp "$root/c/$rel/Cargo.lock" "$root/$name/$rel/Cargo.lock"; fi
+            CARGO_TARGET_DIR="$root/target-$name" cargo test --release --locked --manifest-path "$root/$name/$rel/Cargo.toml" --lib --no-run --message-format=json > "$root/build-$name.json" 2> "$root/build-$name.log" || { echo "Prebuild failed: $name"; exit 1; }
+            python3 - "$root" "$name" <<'PY'
+          import json,pathlib,sys
+          root=pathlib.Path(sys.argv[1]); name=sys.argv[2]
+          entries=[json.loads(l) for l in (root/f'build-{name}.json').read_text().splitlines()]
+          bins=[e['executable'] for e in entries if e.get('reason')=='compiler-artifact' and e.get('profile',{}).get('test') and e.get('executable')]
+          assert len(bins)==1,bins
+          (root/f'bin-{name}').write_text(bins[0])
+          PY
+          done
+      - name: Measure sequential balanced rounds on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-b05-final-216"
+          rel=tests/rust-migration/recognition
+          i=0
+          for name in a b c c b a b a c c a b; do
+            i=$((i+1))
+            bin="$(cat "$root/bin-$name")"
+            (cd "$root/$name/$rel"; /usr/bin/time -f '%M' -o "$root/$name-$i.rss" "$bin" regressions::recognition_baseline_report --exact --nocapture --test-threads=1) > "$root/run-$i.log" 2>&1 || { echo "Measurement failed: $name round $i"; exit 1; }
+            sed -n 's/^.*RECOGNITION_BASELINE //p' "$root/run-$i.log" > "$root/$name-$i.json"
+          done
+          python3 - "$root" <<'PY'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          groups={}
+          for key in 'abc':
+              runs=[json.loads(p.read_text()) for p in sorted(root.glob(f'{key}-*.json'))]
+              assert len(runs)==4
+              for r in runs:
+                  assert r['fixtureCount']==20 and len(r['fixtures'])==20
+                  assert r['timing']['measurements']==100 and r['timing']['mode']=='benchmark'
+                  assert r['timing']['warmupPerFixture']==1
+                  assert r['deliveryCountCorrect']==20 and r['quantityMultisetCorrect']==20
+              assert all(r['fixtures']==runs[0]['fixtures'] for r in runs), f'Projection differs between rounds: {key}'
+              groups[key]=runs
+          report={'unit':'microseconds','build':'release','roundOrder':'abccb abaccab'.replace(' ',''),'fixtures':20,'measuredPerRevision':400,'memoryMeasured':True,'memoryUnit':'KiB peak RSS of test process','revisions':{}}
+          for k,runs in groups.items():
+              report['revisions'][k]={'rounds':[{m:r['timing'][m] for m in ('median','p95','max')} for r in runs], 'peakRssKiB':[int(p.read_text()) for p in sorted(root.glob(f'{k}-*.rss'))]}
+          report['projectionEqualAB']=groups['a'][0]['fixtures']==groups['b'][0]['fixtures']
+          report['projectionEqualAC']=groups['a'][0]['fixtures']==groups['c'][0]['fixtures']
+          report['projectionEqualBC']=groups['b'][0]['fixtures']==groups['c'][0]['fixtures']
+          print('B05_FINAL_216 '+json.dumps(report,sort_keys=True))
+          assert report['projectionEqualAB'] and report['projectionEqualBC'], 'Benchmark output projection changed'
+          PY
