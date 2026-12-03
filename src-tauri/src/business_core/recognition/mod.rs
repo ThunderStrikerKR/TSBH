@@ -8399,6 +8399,118 @@ mod tests {
         assert!(evaluate_product_relations(raw,&scoped,false,weights::BASELINE).relations.iter()
             .all(|c|c.configuration.is_empty()));
     }
+    // B05 214차 D01-D04: challenge the current passing implementation
+    // with synthetic business-level cases, before changing production.
+    #[test]
+    fn b05_d01_same_model_recommendations_do_not_decide_configuration_or_count(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vgt","color":"Black","option":"가방 포함 2개"}
+        ]);
+        let other=json!({"id":"pgt-other","code":"GT-1","name":"GT-1 / 기타 스탠드",
+            "category":"기타","origin":"FACTORY","active":true,
+            "variants":[{"id":"vgt-other","color":"Black","option":"가방 포함"}]});
+        catalog["products"].as_array_mut().unwrap().push(other);
+        for row in ["GT-1 가방 포함 2개 수량: 3개","GT-1 가방 포함 2개"]{
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{row}");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1,"D01 recipient");
+            let items=rows[0]["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"D01 item");
+            let item=&items[0];
+            assert!(item["productId"].is_null(),"D01 no independent identity");
+            assert!(item["variantId"].is_null(),"D01 no independent variant");
+            let ids=item["productCandidates"].as_array().unwrap();
+            for id in ["pgt","pgt-other"]{
+                assert!(ids.iter().any(|c|c["productId"]==id),"D01 retain both identities");
+            }
+            let expected=if row.contains("수량:"){Some(3)}else{None};
+            assert_eq!(item["quantity"].as_i64(),expected,"D01 quantity");
+            assert_eq!(item["quantityConfirmed"],expected.is_some(),"D01 confirmation");
+        }
+    }
+    #[test]
+    fn b05_d02_resolved_order_anchor_keeps_independent_adjacent_detached_pair(){
+        // The second item's declared count is independently established.
+        // The alternative configurational number must not erase the
+        // observed product/count pair for the first item. No missing
+        // slot is filled from an unused number. Both order directions
+        // have already been approved for repeated written relations.
+        let raw="709\n3개\nGT-1 가방 포함 2개 수량: 4개";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str,token:&str|{
+            let start=raw.find(token).unwrap();
+            let pos=features::position(&geometry,start);
+            Evidence{kind,value:value.into(),start,end:start+token.len(),
+                line:pos.line,paragraph:pos.paragraph,reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","709","709"),make("quantity","3","3개"),
+            make("product","GT-1","GT-1"),make("quantity","2","2개"),make("quantity","4","4개")];
+        let hits=vec![
+            ProductHit{evidence:0,source_start:0,line:0,raw:"709".into(),decision:Value::Null,
+                identity_candidates:vec![],quantity_roles:vec![],quantities:vec![],common:false,each:false},
+            ProductHit{evidence:2,source_start:events[2].start,line:2,raw:"GT-1 가방 포함 2개 수량: 4개".into(),
+                decision:Value::Null,identity_candidates:vec![],common:false,each:false,
+                quantities:vec![3,4],quantity_roles:vec![
+                    QuantityRoleAlternatives{source:3,order:vec![0],configuration:vec![1],declared_order:false},
+                    QuantityRoleAlternatives{source:4,order:vec![0,1],configuration:vec![],declared_order:true}
+                ]}
+        ];
+        let claims=direct_quantity_claims(&hits,events.len());
+        let mut trace=Some(Vec::new());
+        let links=evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[1],0,
+            &mut trace,&geometry,None,weights::BASELINE,&mut HashMap::new());
+        assert_eq!(links[1],Some(4),"D02 declared count");
+        assert_eq!(links[0],Some(1),"D02 independent preceding detached relationship");
+    }
+    #[test]
+    fn b05_d03_unlabelled_count_after_repeated_identity_has_independent_source(){
+        let mut catalog=state();
+        catalog["aliases"]=json!([{"id":"same-sku-alias","text":"가상스탠드","productId":"pgt"}]);
+        for row in ["가상스탠드 GT-1 블랙 3개","GT-1 블랙 가상스탠드 3개"]{
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{row}");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let items=out["recipients"][0]["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"D03 repeated description of same identity");
+            let item=&items[0];
+            assert_eq!(item["productId"],"pgt","D03 identity");
+            assert_eq!(item["quantity"],3,"D03 count without label");
+            assert_eq!(item["quantityConfirmed"],true,"D03 confirmed");
+            let sources=item["sources"].as_array().unwrap();
+            let q=sources.iter().find(|x|x["field"]=="quantity").unwrap();
+            assert_eq!(q["text"],"3개","D03 quantity source");
+            let products=sources.iter().filter(|x|x["field"]=="product").collect::<Vec<_>>();
+            assert!(!products.is_empty(),"D03 product source");
+            assert!(products.iter().all(|p|p["end"].as_u64().unwrap()<=q["start"].as_u64().unwrap()||
+                q["end"].as_u64().unwrap()<=p["start"].as_u64().unwrap()),"D03 independent extents");
+        }
+    }
+    #[test]
+    fn b05_d04_configuration_occurrence_cannot_consume_declared_delivery_note(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+            {"id":"vwhite","color":"White","option":"가방 포함"}
+        ]);
+        for body in ["GT-1 3개\n메모: 가방 포함 2개","메모: 가방 포함 2개\nGT-1 3개"]{
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1,"D04 recipient");
+            let row=&rows[0];
+            assert_eq!(row["note"],"가방 포함 2개","D04 declared note");
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"D04 item");
+            assert_eq!(items[0]["productId"],"pgt","D04 identity");
+            assert_eq!(items[0]["quantity"],3,"D04 order quantity");
+            assert_eq!(items[0]["quantityConfirmed"],true);
+            assert!(items[0]["sources"].as_array().unwrap().iter().any(|s|
+                s["field"]=="quantity"&&s["text"]=="3개"),"D04 independent source");
+        }
+    }
     #[test]
     fn independently_declared_order_quantity_survives_variant_role_conflict(){
         let mut catalog=state();
