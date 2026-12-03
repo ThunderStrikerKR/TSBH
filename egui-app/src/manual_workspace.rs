@@ -2594,7 +2594,7 @@ impl ManualWorkspace {
                                                                 Some(code=="020"),
                                                                 remote_ready.then_some(remote),
                                                                 true,can_mutate,can_mutate,can_mutate,true,
-                                                                crate::indexed_freight_exempt(quote_index.as_deref(),row)
+                                                                (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL")
                                                             );
                                                             if freight.amount_clicked {
                                                                 self.queue_cell_selection(
@@ -2606,7 +2606,7 @@ impl ManualWorkspace {
                                                             }
                                                             if self.selected_item.is_none() &&
                                                                 self.selected_field=="shippingCharge" && code!="020" &&
-                                                                !crate::indexed_freight_exempt(quote_index.as_deref(),row) &&
+                                                                (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
                                                                 self.cell_editor_open() {
                                                                 if let Some(rect)=freight.amount_rect {
                                                                     let (_,navigation,finished)=

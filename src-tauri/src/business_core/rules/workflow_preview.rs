@@ -105,6 +105,9 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(ship,"charges"),origin)),recipient,ship,order);
                 let (amount,reason)=super::shipping::billing_charge(applied,excluded,freight_code);
+                let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
+                    "DIRECT_EXEMPT"
+                }else{reason};
                 display_charges.insert(origin.to_string(),json!(amount));
                 billing_reasons.insert(origin.to_string(),json!(reason));
             }

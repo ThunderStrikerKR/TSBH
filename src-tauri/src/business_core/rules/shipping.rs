@@ -378,6 +378,9 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
     let mut charges=Vec::new();
     for bundle in bundles{
         let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt,str_field(bundle,"freightCode"));
+        let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
+            "DIRECT_EXEMPT"
+        }else{reason};
         bundle["billableCharge"]=json!(amount);
         bundle["billingReason"]=json!(reason);
         charges.push(amount);

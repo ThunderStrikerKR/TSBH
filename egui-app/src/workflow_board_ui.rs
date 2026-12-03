@@ -990,7 +990,7 @@ fn pending_frame(
                             quote.and_then(|q|crate::quoted_freight_line(q,recipient_id,Some(origin)))
                                 .map(|line|crate::display_format::display_freight(
                                     line.get("billableCharge").unwrap_or(&line["appliedCharge"]).as_i64(),
-                                    line["billingReason"].as_str()==Some("EXEMPT"),false)))
+                                    matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")),false)))
                             .collect::<Vec<_>>();
                         if values.is_empty(){"—".to_owned()}
                         else if values.iter().all(|v|v=="면제"){"면제".to_owned()}
@@ -1369,7 +1369,8 @@ mod pending_matching_tests {
         use serde_json::json;
         assert_eq!(pending_button_text(false,false),Some("거래처 확인"));
         assert_eq!(pending_button_text(true,false),Some("주문 확인 완료"));
-        assert_eq!(pending_button_text(true,true),None);
+        assert_eq!(pending_button_text(true,true),Some("주문 확인 완료"));
+        assert_eq!(pending_button_text(false,true),Some("주문 확인 완료"));
         let yes=json!({"vatOverride":true});
         let no=json!({"vatOverride":false});
         let unknown=json!({"vatOverride":null});

@@ -809,7 +809,7 @@ pub(crate) fn indexed_quote(quote:&serde_json::Value)->Arc<QuoteDisplayIndex>{
 fn clear_quote_display_cache(){QUOTE_DISPLAY_CACHE.with(|cache|cache.borrow_mut().clear());}
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
-        .is_some_and(|line|line["billingReason"].as_str()==Some("EXEMPT"))
+        .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
     if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
@@ -4590,9 +4590,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_receiver = Some(receiver);
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
-                let mut analysis=reception_service::analyze_raw_for_type(
-                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,retail
-                )?;
+                let mut analysis=if retail{reception_service::analyze_raw_for_type(
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,true
+                )?}else{reception_service::analyze_raw(
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id
+                )?};
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
                     // not a fresh UI parser. The source must still be exact.
@@ -8075,7 +8077,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 contents,label,amount,Some(ship.collect),remote,
                                                 origin.as_str()=="FACTORY",amount_editable,
-                                                controls_editable,controls_editable,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight)
+                                                controls_editable,controls_editable,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment())
                                             );
                                             if freight_actions.amount_clicked{
                                                 workflow_freight_open=Some((
@@ -8954,7 +8956,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             items_ui,"운임",line_fee,cod,remote,
                                             true,editable,editable,editable,true,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
-                                                self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target))
+                                                self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
+                                                self.order_type==OrderType::Retail)
                                         );
                                         if freight_actions.amount_clicked{
                                             inline_open=Some((
