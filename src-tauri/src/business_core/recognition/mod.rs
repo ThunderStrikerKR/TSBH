@@ -463,6 +463,31 @@ fn trim_span(text:&str,start:usize,end:usize)->Option<(usize,usize)>{
     let end=start+field.trim_end().len();
     (begin<end).then_some((begin,end))
 }
+// Shared lexical sender labels. A name heading starts a sender group;
+// an address heading only supplies a sender-zone hint.
+const SENDER_NAME_LABEL:&str=r"송하인(?:명)?|보내는\s*(?:분|사람)";
+const SENDER_ADDRESS_LABEL:&str=r"보내는\s*곳";
+fn sender_label()->&'static Regex{
+    static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    RE.get_or_init(||Regex::new(&format!(
+        r"^\s*(?:(?P<name>{SENDER_NAME_LABEL})|(?P<address>{SENDER_ADDRESS_LABEL}))\s*[:：]\s*"))
+        .expect("sender heading"))
+}
+fn sender_name_label()->&'static Regex{
+    static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    RE.get_or_init(||Regex::new(&format!(r"^\s*(?:{SENDER_NAME_LABEL}|상호|이름)\s*[:：]\s*"))
+        .expect("sender name label"))
+}
+#[derive(Clone,Copy,Debug)]
+struct SenderHeading{
+    span:(usize,usize),
+    name:bool,
+}
+fn sender_heading(text:&str)->Option<SenderHeading>{
+    let c=sender_label().captures(text)?;
+    let m=c.get(0)?;
+    Some(SenderHeading{span:(m.start(),m.end()),name:c.name("name").is_some()})
+}
 fn recipient_label()->Regex {
     Regex::new(r"^\s*(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee))(?:(?:\s*[:：]\s*|\s+)|$)")
         .expect("recipient field label")
@@ -527,7 +552,7 @@ fn non_recipient_field_prefix(text:&str)->bool{
         "민판"|"무타공"|"비타공"|"선불"|"착불"|"택배"|"반도"|"반도스탠드")
     || is_money_or_header(text)
     || recipient_label().is_match(text)
-    || Regex::new(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|보내는\s*(?:분|사람|곳)|송하인(?:명)?|발주처|수주처)(?:\s*[:：]|\s+|$)")
+    || Regex::new(&format!(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|발주처|수주처)(?:\s*[:：]|\s+|$)"))
         .expect("other field label").is_match(text)
     || Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))")
         .expect("document instruction prefix").is_match(text)
@@ -1162,6 +1187,14 @@ fn collect_address_candidates(line:&str,raw_start:Option<usize>,legacy_start:Opt
     }
     candidates
 }
+// A typed candidate is collected before ownership selection. It is
+// projected only if the corresponding record wins the sender zone.
+#[derive(Clone,Debug)]
+struct SenderFieldCandidate{
+    kind:&'static str,
+    span:(usize,usize),
+    value:String,
+}
 struct LineCandidates<'a>{
     line:RecordSlice<'a>,
     raw_address:Option<usize>,
@@ -1172,6 +1205,10 @@ struct LineCandidates<'a>{
     after_label:bool,
     zone:SourceZone,
     explicit_zone:Option<SourceZone>,
+    sender_heading:Option<SenderHeading>,
+    sender_name:Option<(usize,usize)>,
+    sender_name_label:Option<(usize,usize)>,
+    sender_fields:Vec<SenderFieldCandidate>,
     common_hint:bool,
     names:Vec<NameProposal>,
     contact_spans:Vec<(usize,usize)>,
@@ -1571,7 +1608,8 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
 fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Regex,
     search:&mut ProductSearch<'a,'s>,sender_only:bool)->DocumentCandidates<'a,'s>{
     search.source=Some(geometry.raw);
-    let sender=Regex::new(r"^(?:보내는\s*(?:분|사람|곳)|송하인(?:명)?)\s*[:：]").expect("sender prefix");
+    let sender=sender_label();
+    let sender_name_pattern=sender_name_label();
     let note_label=Regex::new(
         r"^\s*\(?(?:배송\s*)?(?:메세지|메시지|요청(?:사항)?|메모)(?:\s*[:：]\s*|\s+)(.*)$"
     ).expect("note");
@@ -1579,7 +1617,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
     let mut records=Vec::new();
     let mut seen=HashMap::new();
     let mut partitions=Vec::new();
-    let field_marker=Regex::new(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee)|송하인(?:명)?|보내는\s*(?:분|사람|곳)|공통(?:상품|품목)?)\s*[:：]").expect("zone marker");
+    let field_marker=Regex::new(&format!(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee)|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|공통(?:상품|품목)?)\s*[:：]")).expect("zone marker");
     // Use one physical-line pass. Reuse each discovered quantity when a
     // bare product row is split; explicit recipient records are scanned
     // only within their original slices.
@@ -1687,7 +1725,10 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                 value:format!("{}-{}-{}",&c[1],&c[2],&c[3])});
         }
         let text=line.text.trim();
-        let explicit_zone=if sender.is_match(text){Some(SourceZone::Sender)}
+        let sender_heading=sender_heading(line.text);
+        let sender_name_label=sender_name_pattern.find(line.text).map(|m|(m.start(),m.end()));
+        let sender_name=sender_name_label.and_then(|_|explicit_recipient_span(line.text,sender_name_pattern,phone));
+        let explicit_zone=if sender_heading.is_some(){Some(SourceZone::Sender)}
             else if label.find(line.text).is_some_and(|m|m.as_str().contains([':', '：'])){Some(SourceZone::Recipient)}
             else if field_marker.find(text).is_some_and(|m|m.start()==0&&m.as_str().starts_with("공통")){Some(SourceZone::Common)}
             else{None};
@@ -1706,7 +1747,8 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         let labelled_postcode=postcode::labelled_line(text).is_some();
         let postal_span=address_postcode_span(line.text,address);
         LineCandidates{line,raw_address,address,explicit_name,label_only,near_delivery:false,
-            after_label:false,zone,explicit_zone,common_hint,names:vec![],contact_spans,contacts,quantities,
+            after_label:false,zone,explicit_zone,sender_heading,sender_name,sender_name_label,
+            sender_fields:vec![],common_hint,names:vec![],contact_spans,contacts,quantities,
             address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false}
     }).collect::<Vec<_>>();
@@ -1717,7 +1759,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         let text=line.text;
         let alternatives=recipient_proposals(text,row.address,row.contact_spans.first().map(|s|s.0),near_delivery,search);
         // Explicit labels are an evidence tier, not a truncated candidate list.
-        let mut names=if let Some(span)=row.explicit_name.or_else(||sender_only.then(||explicit_recipient_span(text,&sender,phone)).flatten()){
+        let mut names=if let Some(span)=row.explicit_name.or_else(||sender_only.then_some(row.sender_name).flatten()){
             vec![NameProposal{span,requirement:NameRequirement::Structural}]
         }else if after_label&&row.address.is_none()&&row.contact_spans.is_empty()&&!other_recipient_field(text.trim()){
             trim_span(text,0,text.len()).into_iter().map(|span|NameProposal{span,requirement:NameRequirement::Structural}).collect()
@@ -1741,6 +1783,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             // Same raw candidate discovery, no recipient composition or
             // material slicing. Final discovery uses only projected text.
             row.names=names;
+            row.sender_fields=sender_context::collect_sender_field_candidates(row);
             continue;
         }
         let mut slices=HashMap::new();
@@ -4306,9 +4349,7 @@ fn sender_spans_json(geometry:&SourceGeometry<'_>,spans:&[DocumentSpan])->Value{
         "end":geometry.utf16(s.end)})).collect::<Vec<_>>())
 }
 fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize>,
-    context:Option<&Value>)->Vec<ConfirmedSenderGroup>{
-    let name_heading=Regex::new(r"^\s*(?:송하인(?:명)?|보내는\s*(?:분|사람))\s*[:：]")
-        .expect("sender name heading");
+    context:Option<&Value>,geometry:&SourceGeometry<'_>)->Vec<ConfirmedSenderGroup>{
     let mut groups=Vec::new();
     let mut i=0;
     while i<rows.len(){
@@ -4318,7 +4359,7 @@ fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize
         i+=1;
         while i<rows.len()&&!rows[i].unresolved&&rows[i].zone==SourceZone::Sender
             &&inferred.contains(&i)==dealer
-            &&!name_heading.is_match(rows[i].row.line.text){
+            &&!rows[i].row.sender_heading.is_some_and(|h|h.name){
             i+=1;
         }
         let group=&rows[start..i];
@@ -4327,9 +4368,8 @@ fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize
                 .filter(|r|r["record"].as_u64().is_some_and(|n|start<=n as usize&&(n as usize)<i))
                 .flat_map(|r|r["matchedFields"].as_array().into_iter().flatten().cloned())
                 .collect::<Vec<_>>()
-        }else{Vec::new()};
-        let fields=if dealer{sender_context::project_matched_fields(&field_evidence)}
-            else{sender_context::sender_fields(group)};
+        }else{sender_context::project_explicit_evidence(group,geometry)};
+        let fields=sender_context::project_matched_fields(&field_evidence);
         // Explicit ownership is confirmed only by the already evaluated
         // dealer evidence within THIS group, not a different sender group.
         let records=context.and_then(|c|c["records"].as_array()).into_iter().flatten()
@@ -4363,6 +4403,7 @@ fn sender_dispatch(groups:&[ConfirmedSenderGroup])->Value{
 struct SenderPreparation{
     groups:Vec<ConfirmedSenderGroup>,
     spans:Vec<DocumentSpan>,
+    headings:Vec<DocumentSpan>,
     fields:Value,
     context:Option<Value>,
     audit:Vec<Value>,
@@ -4372,7 +4413,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
         c["id"].as_str().is_some_and(|id|!id.is_empty()));
     if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
-        return SenderPreparation{groups:Vec::new(),spans:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
+        return SenderPreparation{groups:Vec::new(),spans:Vec::new(),headings:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
     }
     let geometry=SourceGeometry::new(raw);
     let mut search=ProductSearch::new(state,client_id(client));
@@ -4447,7 +4488,10 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
             if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
         }
     }
-    let groups=confirmed_sender_groups(&rows,&inferred,sender_context.as_ref());
+    let groups=confirmed_sender_groups(&rows,&inferred,sender_context.as_ref(),&geometry);
+    let headings=rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender)
+        .filter_map(|r|r.row.sender_heading.map(|h|DocumentSpan::in_record(&r.row.line,h.span)))
+        .collect::<Vec<_>>();
     let mut spans=groups.iter().flat_map(|g|g.spans.iter().copied()).collect::<Vec<_>>();
     spans.sort_unstable();
     let mut merged:Vec<DocumentSpan>=Vec::new();
@@ -4470,7 +4514,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
         json!({"kind":"sourceCandidate","family":c.kind,"startByte":c.span.start,
             "endByte":c.span.end,"productId":c.product,"projectedSpan":false,
             "disposition":"isolated_sender"})).collect()}else{Vec::new()};
-    SenderPreparation{groups,spans,fields,context:sender_context,audit}
+    SenderPreparation{groups,spans,headings,fields,context:sender_context,audit}
 }
 fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool)->Result<Value,String>{
@@ -4502,15 +4546,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
         // recipient zone machine as a sender heading. Remove only the
         // label, preserving all material and original coordinates.
         projection_spans.clear();
-        let marker=Regex::new(r"^\s*(?:송하인(?:명)?|보내는\s*(?:분|사람|곳))\s*[:：]\s*")
-            .expect("released sender label");
-        for s in &prepared.spans{
-            if let Some(label)=marker.find(s.text(raw)){
-                if label.end()<s.end-s.start{
-                    projection_spans.push(DocumentSpan{start:s.start,end:s.start+label.end()});
-                }else{projection_spans.push(*s);}
-            }
-        }
+        projection_spans.extend(prepared.headings.iter().copied());
         prepared.spans.clear();
         prepared.audit.clear();
         if let Some(context)=prepared.context.as_mut(){
@@ -6689,6 +6725,28 @@ mod tests {
         assert_eq!(out["recipients"].as_array().unwrap().len(),1);
         assert_eq!(out["recipients"][0]["name"],"김가상");
         assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn explicit_sender_compact_heading_uses_shared_field_evidence(){
+        let state=state();
+        for label in ["송하인","송하인명","보내는 분","보내는분","보내는 사람","보내는사람"]{
+            let raw=format!("{label}： 가상악기사 연락처: 02-1234-5678\n보내는곳: 서울특별시 마포구 월드컵로 20\n  가상빌딩 3층\n수취인: 김가상\n010-2345-6789\n709 1개");
+            let out=analyze(&raw,&state,None).unwrap();
+            let g=&out["senderReview"]["groups"][0];
+            assert_eq!(g["fields"]["name"],"가상악기사","{label}");
+            assert_eq!(g["fields"]["phone"],"02-1234-5678","{label}");
+            assert_eq!(g["fields"]["address"],"서울특별시 마포구 월드컵로 20 가상빌딩 3층","{label}");
+            let units=raw.encode_utf16().collect::<Vec<_>>();
+            for fact in g["fieldEvidence"].as_array().unwrap(){
+                let a=fact["start"].as_u64().unwrap() as usize;
+                let b=fact["end"].as_u64().unwrap() as usize;
+                assert!(a<b&&b<=units.len());
+                assert_eq!(String::from_utf16(&units[a..b]).unwrap(),fact["text"].as_str().unwrap());
+                assert!(g["spans"].as_array().unwrap().iter().any(|s|
+                    s["start"].as_u64().unwrap()<=a as u64&&b as u64<=s["end"].as_u64().unwrap()));
+            }
+            assert_eq!(out["recipients"][0]["name"],"김가상");
+        }
     }
     #[test]
     fn sender_candidates_survive_discovery_without_leaking_into_recipient_projection(){
