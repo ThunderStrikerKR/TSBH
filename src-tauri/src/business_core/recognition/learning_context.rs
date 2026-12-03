@@ -277,44 +277,62 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
     let mut positions=positions.into_iter().map(|(start,paragraph,mask)|
         (start,Some((paragraph,mask)))).collect::<BTreeMap<_,_>>();
     for &start in by_start.keys(){positions.entry(start).or_insert(None);}
-    // Resolve original structural source ancestry before constructing
-    // the verified role sequence. The common projection has already
-    // distinguished independent tokens from nested same-role candidates.
-    // Only an unassigned alternative contained by a verified parent
-    // is redundant. A separately assigned/corrected interior source
-    // remains an independent verification boundary.
-    let nested=super::features::frozen_nested_role_parents(structure);
-    let dependent=|start:usize|->bool{
-        let Some(&(parent,limit,bit))=nested.get(&start)else{return false;};
-        let Some([o])=by_start.get(&parent).map(Vec::as_slice)else{return false;};
-        if !eligible(o)||one(o,"initialCandidates")
-            .is_none_or(|k|super::features::learning_role(k)!=bit){return false;}
-        let Some(end)=o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok())else{return false;};
-        if start>=end||end>limit{return false;}
-        by_start.get(&start).is_none_or(|os|os.iter().all(|o|{
-            o["outcome"]=="unresolved_evidence"&&o["eligibleForCandidateLearning"]!=true&&
-                one(o,"initialCandidates").is_some_and(|k|super::features::learning_role(k)==bit)&&
-                (o["finalCandidates"].is_null()||o["finalCandidates"].as_array().is_some_and(Vec::is_empty))&&
-                o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok())
-                    .is_some_and(|b|start<b&&b<=end)
-        }))
+    // The common normalization pass supplies per-role provenance.
+    // Legacy snapshots do not prove ancestry; never invent it from
+    // merged token extents. Independent observations remain verifiable.
+    let provenance=structure["structuralSourceVersion"]==1;
+    let sources=slots.iter().filter_map(|s|Some((
+        usize::try_from(s["start"].as_u64()?).ok()?,&s["structuralSource"]
+    ))).collect::<BTreeMap<_,_>>();
+    let number=|v:&Value,key:&str|v[key].as_u64().and_then(|n|usize::try_from(n).ok());
+    let has_core_observation=|o:&Value|{
+        ["initialCandidates","finalCandidates"].iter().any(|key|
+            rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0)))
     };
-    let positions=positions.into_iter().filter(|(start,_)|!dependent(*start)).collect::<Vec<_>>();
+    let verified_parent=|nested:&Value,start:usize|->bool{
+        let (Some(parent),Some(parent_end),Some(end),Some(bit))=(
+            number(nested,"parentStart"),number(nested,"parentEnd"),number(nested,"end"),
+            nested["role"].as_u64().and_then(|v|u16::try_from(v).ok()))else{return false;};
+        if parent>=start||start>=end||end>parent_end{return false;}
+        let Some([o])=by_start.get(&parent).map(Vec::as_slice)else{return false;};
+        eligible(o)&&one(o,"initialCandidates").is_some_and(|k|super::features::learning_role(k)==bit)&&
+            number(&o["source"],"end").is_some_and(|b|end<=b&&b<=parent_end)
+    };
+    let positions=positions.into_iter().collect::<Vec<_>>();
     let mut region=Vec::<VerifiedRoleSlot>::new();
     let mut blocked_until=0;
     let ends=rows(&structure["structuralSlots"]).filter_map(|s|Some((
         usize::try_from(s["start"].as_u64()?).ok()?,usize::try_from(s["end"].as_u64()?).ok()?
     ))).collect::<BTreeMap<_,_>>();
-    for (i,&(start,meta)) in positions.iter().enumerate(){
+    for (start,meta) in positions{
         let os=by_start.get(&start).map(Vec::as_slice).unwrap_or(&[]);
-        let structural=meta.is_none()||meta.is_some_and(|(_,mask)|mask&31!=0)||os.iter().any(|o|
-            ["initialCandidates","finalCandidates"].iter().any(|key|
-                rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0))));
+        let observed_core=os.iter().any(|o|has_core_observation(o));
+        let source=sources.get(&start).copied().filter(|_|provenance);
+        let independent=source.and_then(|s|s["independentRoles"].as_u64());
+        let nested=source.and_then(|s|s["nested"].as_array());
+        // This is a read of recorded normalization, not a new candidate
+        // classification. Auxiliary data cannot be a structural boundary
+        // unless it carries an independently observed core role.
+        let structural=meta.is_none()||meta.is_some_and(|(_,mask)|mask&31!=0)||observed_core;
         if !structural{continue;}
+        // A source recorded as nested-only is accounted for by its own
+        // original parent evidence, provided no separate assignment or
+        // correction competes with that parent. Each exact nested
+        // extent is checked; folded quantity retains its independent bit.
+        if independent==Some(0)&&nested.is_some_and(|ns|!ns.is_empty()&&
+            ns.iter().all(|n|verified_parent(n,start)))&&
+            os.iter().all(|o|o["outcome"]=="unresolved_evidence"&&
+                o["eligibleForCandidateLearning"]!=true&&
+                (o["finalCandidates"].is_null()||o["finalCandidates"].as_array().is_some_and(Vec::is_empty))&&
+                one(o,"initialCandidates").is_some_and(|k|nested.is_some_and(|ns|ns.iter().any(|n|
+                    n["role"].as_u64()==Some(u64::from(super::features::learning_role(k)))&&
+                    number(n,"end")==number(&o["source"],"end"))))){
+            continue;
+        }
         let slot=(||{
             let (paragraph,mask)=meta?;
             let [o]=os else{return None;};
-            if !eligible(o)||start<blocked_until{return None;}
+            if !eligible(o){return None;}
             let old=one(o,"initialCandidates")?;
             let new=one(o,"finalCandidates")?;
             let before=super::features::learning_role(old);
@@ -322,24 +340,41 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
             let corrected=o["outcome"]=="explicit_correction_observed";
             if (before==0&&old!="note")||(after==0&&new!="note")||
                 mask&31!=before||(before==0&&mask&32==0){return None;}
+            // A new projection may not promote a dependent lexical
+            // alternative into an independent old structural token.
+            if provenance&&before!=0&&independent.is_none_or(|bits|bits&u64::from(before)==0){
+                return None;
+            }
             if corrected{
                 if old==new||one(o,"negativeCandidates")!=Some(old)||one(o,"positiveCandidates")!=Some(new){return None;}
             }else if old!=new{return None;}
-            let end=usize::try_from(o["source"]["end"].as_u64()?).ok()?;
-            if end<=start||positions.get(i+1).is_some_and(|next|end>next.0){return None;}
+            let end=number(&o["source"],"end")?;
+            if end<=start{return None;}
             Some(VerifiedRoleSlot{start,end,paragraph,before,after,corrected,
                 client_verified:!corrected||(o["auditClientId"].as_str()==client&&o["auditClientSelection"]=="MANUAL")})
         })();
-        if let Some(slot)=slot{region.push(slot);}
-        else{
+        // Only independent structural evidence or an unresolved core
+        // observation can compete for source extent. Resolve overlap
+        // before emitting a region, including the earlier participating
+        // occurrence; raw next-slot positions never veto a verified span.
+        let mut extent=slot.map_or(start,|s|s.end);
+        for o in os{
+            if let Some(end)=number(&o["source"],"end"){extent=extent.max(end);}
+        }
+        if slot.is_none(){
+            if let Some(&end)=ends.get(&start){extent=extent.max(end);}
+            if let Some(ns)=nested{for n in ns{if let Some(end)=number(n,"end"){extent=extent.max(end);}}}
+        }
+        let overlaps=region.last().is_some_and(|s|s.end>start);
+        if slot.is_none()||start<blocked_until||overlaps{
+            while region.last().is_some_and(|s|s.end>start){
+                extent=extent.max(region.pop().unwrap().end);
+            }
             classify_repeat_region(&region,&frozen,&mut observations);
             region.clear();
-            for o in os{
-                if let Some(end)=o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok()){
-                    blocked_until=blocked_until.max(end);
-                }
-            }
-            if let Some(&end)=ends.get(&start){blocked_until=blocked_until.max(end);}
+            blocked_until=blocked_until.max(extent);
+        }else if let Some(slot)=slot{
+            region.push(slot);
         }
     }
     classify_repeat_region(&region,&frozen,&mut observations);

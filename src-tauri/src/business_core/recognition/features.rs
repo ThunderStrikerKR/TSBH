@@ -30,47 +30,6 @@ pub(super) fn learning_role(kind:&str)->u16{
     if kind=="product"{PRODUCT}else{role(kind)&CORE}
 }
 
-// Read the already normalized structural projection, not another
-// lexical normalization algorithm. A slot without its own structural
-// token can be a nested alternative of a single same-role token.
-// A merged quantity has a different role and is never hidden here.
-// Return only source ancestry proved by the frozen common feature view.
-pub(super) fn frozen_nested_role_parents(structure:&serde_json::Value)
-    ->std::collections::BTreeMap<usize,(usize,usize,u16)>{
-    use std::collections::BTreeMap;
-    let mut result=BTreeMap::new();
-    let Some(slots)=structure["slots"].as_array()else{return result;};
-    let Some(structural)=structure["structuralSlots"].as_array()else{return result;};
-    let number=|v:&serde_json::Value,key:&str|usize::try_from(v[key].as_u64()?).ok();
-    let positions=slots.iter().filter_map(|v|Some((number(v,"start")?,(
-        number(v,"line")?,u16::try_from(v["roles"].as_u64()?).ok()?))))
-        .collect::<BTreeMap<_,_>>();
-    let tokens=structural.iter().map(|v|Some((
-        number(v,"start")?,number(v,"end")?,u16::try_from(v["roles"].as_u64()?).ok()?
-    ))).collect::<Option<Vec<_>>>();
-    let Some(tokens)=tokens else{return result;};
-    if !tokens.iter().all(|&(a,b,_)|a<b)||
-        !tokens.windows(2).all(|w|w[0].0<w[1].0){return result;}
-    // Prefix maxima detect competing overlapping structural tokens
-    // without rescanning all preceding candidates for each lexical slot.
-    let mut maximum=0usize;
-    let prior_end=tokens.iter().map(|&(_,end,_)|{
-        let prior=maximum;maximum=maximum.max(end);prior
-    }).collect::<Vec<_>>();
-    for (&start,&(line,roles)) in &positions{
-        let bit=roles&CORE;
-        if bit.count_ones()!=1||roles&NOTE!=0{continue;}
-        let Some(i)=tokens.partition_point(|t|t.0<=start).checked_sub(1)else{continue;};
-        let (a,b,mask)=tokens[i];
-        if a>=start||start>=b||prior_end[i]>start||mask!=bit{continue;}
-        if positions.get(&a).is_some_and(|&(parent_line,parent_roles)|
-            parent_line==line&&parent_roles&CORE==bit&&parent_roles&NOTE==0){
-            result.insert(start,(a,b,bit));
-        }
-    }
-    result
-}
-
 // Relative target identity inside a frozen document, not an absolute
 // offset or generated item ID. The nearest target retains the old label.
 pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:(usize,usize),
@@ -178,6 +137,7 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
      pub(super) occurrences:&'g [DocumentOccurrence<'s>],
     pub(super) slots:Vec<FeatureSlot>,
     structural:Vec<Token>,
+    structural_sources:Vec<StructuralSourceSlot>,
     pub(super) repeats:Vec<Repeat>,
     pub(super) local:Vec<LocalStructure>,
     pub(super) pattern:PatternIdentity,
@@ -231,7 +191,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             slots.push(FeatureSlot{span,line:pos.line,paragraph:pos.paragraph,roles,candidates:begin..end});
             begin=end;
         }
-        let structural=structural_tokens(&slots,occurrences);
+        let (structural,structural_sources)=structural_tokens(&slots,occurrences);
         let repeats=find_repeats(&structural);
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_hypotheses(&grouped);
@@ -258,7 +218,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
+        Some(Self{geometry,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role})
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
@@ -453,10 +413,16 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     // so the frozen observation/audit ledger can join them exactly.
     pub(super) fn learning_projection(&self)->serde_json::Value{
         use serde_json::json;
-        let slots=self.slots.iter().filter(|s|s.roles!=0).map(|s|{
+        let slots=self.slots.iter().zip(&self.structural_sources).filter(|(s,_)|s.roles!=0).map(|(s,source)|{
             let p=position(self.geometry,s.span.start);
+            let nested=source.nested.iter().map(|&(span,role,parent)|json!({
+                "end":self.geometry.utf16(span.end),"role":role,
+                "parentStart":self.geometry.utf16(parent.start),"parentEnd":self.geometry.utf16(parent.end)
+            })).collect::<Vec<_>>();
             json!({"start":p.utf16,"scalar":p.scalar,"line":p.line,
-                "paragraph":p.paragraph,"roles":s.roles})
+                "paragraph":p.paragraph,"roles":s.roles,"structuralSource":{
+                    "independentRoles":source.independent_roles,"foldedQuantity":source.folded_quantity,
+                    "nested":nested}})
         }).collect::<Vec<_>>();
         let structural_slots=self.structural.iter().map(|t|json!({
             "start":self.geometry.utf16(t.span.start),"end":self.geometry.utf16(t.span.end),
@@ -467,7 +433,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             "period":r.period,"cycles":r.cycles,"remainder":r.remainder
         })).collect::<Vec<_>>();
         json!({"schemaVersion":2,"pattern":{"version":self.pattern.version,"roles":self.pattern.roles},
-            "slots":slots,"structuralSlots":structural_slots,"repeats":repeats,"order":self.structural_order().collect::<Vec<_>>()})
+            "structuralSourceVersion":1,"slots":slots,"structuralSlots":structural_slots,"repeats":repeats,"order":self.structural_order().collect::<Vec<_>>()})
     }
     pub(super) fn structural_order(&self)->impl Iterator<Item=u16>+'_{
         self.structural.iter().map(|t|t.roles)
@@ -676,48 +642,70 @@ fn observed_delivery_order(tokens:&[Token],field:u16)->Option<bool>{
     }
     match (before,after){(false,true)=>Some(true),(true,false)=>Some(false),_=>None}
 }
-fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
+// Provenance is captured at the decision that normalizes each role.
+// It is not inferred from the final token extent (which can also contain
+// a folded quantity or other roles). Non-core-only slots have neither
+// independent roles nor nested core sources.
+#[derive(Default)]
+struct StructuralSourceSlot{
+    independent_roles:u16,
+    folded_quantity:bool,
+    nested:Vec<(DocumentSpan,u16,DocumentSpan)>,
+}
+fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
+    ->(Vec<Token>,Vec<StructuralSourceSlot>){
     let mut tokens:Vec<Token>=Vec::new();
-    let mut role_end=[0usize;5];
+    let mut sources=Vec::with_capacity(slots.len());
+    let mut role_parent:[Option<DocumentSpan>;5]=[None;5];
     let mut last_line=None;
     for slot in slots{
-        if last_line!=Some(slot.line){role_end=[0;5];last_line=Some(slot.line);}
-        let mut roles=0;
+        if last_line!=Some(slot.line){role_parent=[None;5];last_line=Some(slot.line);}
+        let mut source=StructuralSourceSlot::default();
         let mut end=slot.span.start;
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
             if r==0||c.span.end<=c.span.start{continue;}
             let bit=r.trailing_zeros() as usize;
-            // Nested suffixes of the same role are alternatives within
-            // one source field, not an additional written field.
-            if c.span.start>=role_end[bit]||c.span.end>role_end[bit]{
-                roles|=r;
+            // Exactly the original normalization predicate, recording
+            // the actual prior role extent rather than a token guess.
+            if let Some(parent)=role_parent[bit].filter(|p|
+                c.span.start<p.end&&c.span.end<=p.end){
+                source.nested.push((c.span,r,parent));
+            }else{
+                source.independent_roles|=r;
                 end=end.max(c.span.end);
             }
         }
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
             if r!=0{
-                let bit=r.trailing_zeros() as usize;role_end[bit]=role_end[bit].max(c.span.end);
+                let bit=r.trailing_zeros() as usize;
+                if role_parent[bit].is_none_or(|p|c.span.end>p.end){
+                    role_parent[bit]=Some(c.span);
+                }
             }
         }
-        if roles==0{continue;}
-        append_structural_token(&mut tokens,Token{roles,span:DocumentSpan{start:slot.span.start,end},paragraph:slot.paragraph});
+        source.nested.sort_unstable();source.nested.dedup();
+        if source.independent_roles!=0{
+            source.folded_quantity=append_structural_token(&mut tokens,Token{
+                roles:source.independent_roles,span:DocumentSpan{start:slot.span.start,end},paragraph:slot.paragraph});
+        }
+        sources.push(source);
     }
-    tokens
+    (tokens,sources)
 }
 // Shared optional quantity normalization. Learning supplies only already
 // verified, disjoint source occurrences; discovery retains its nested
 // candidate collection above.
-fn append_structural_token(tokens:&mut Vec<Token>,token:Token){
+fn append_structural_token(tokens:&mut Vec<Token>,token:Token)->bool{
     if token.roles==QUANTITY{
         if let Some(previous)=tokens.last_mut(){
             if previous.roles==PRODUCT&&previous.paragraph==token.paragraph{
-                previous.span.end=previous.span.end.max(token.span.end);return;
+                previous.span.end=previous.span.end.max(token.span.end);return true;
             }
         }
     }
-    tokens.push(token);
+    tokens.push(token);false
 }
 // Coordinates here are frozen UTF-16 source offsets, not synthetic
 // sequence indices or new candidate discoveries. The common repeat
@@ -875,7 +863,10 @@ mod tests{
         let structure=features.learning_projection();
         assert_eq!(structure["slots"].as_array().unwrap().len(),6);
         assert_eq!(structure["structuralSlots"].as_array().unwrap().len(),4);
-        assert_eq!(frozen_nested_role_parents(&structure).len(),2);
+        assert_eq!(structure["structuralSourceVersion"],1);
+        assert_eq!(structure["slots"][2]["structuralSource"]["independentRoles"],0);
+        assert_eq!(structure["slots"][2]["structuralSource"]["nested"][0]["parentStart"],2);
+        assert_eq!(structure["slots"][5]["structuralSource"]["nested"][0]["role"],ADDRESS);
         assert_eq!(structure["repeats"][0]["period"],2);
         let first=json!({"recipients":recipients,"candidates":candidates,"documentStructure":structure});
         let mut order=json!({"id":"nested","learningActive":true,"confirmedAt":"2026-01-01T00:00:00Z",
@@ -897,9 +888,33 @@ mod tests{
         assert!(repeat(&order).is_none());
         // A different core role at the nested start is a competitor,
         // even when the original token covers its coordinates.
-        let mut competing=structure.clone();
-        competing["slots"][2]["roles"]=json!(ADDRESS|PRODUCT);
-        assert_eq!(frozen_nested_role_parents(&competing).len(),1);
+        let mut competing_occurrences=document.occurrences.clone();
+        let start=raw.find("DEF").unwrap();
+        competing_occurrences.push(DocumentOccurrence{span:DocumentSpan{start,end:start+3},
+            kind:"registered",product:Some("p"),alias:None});
+        competing_occurrences.sort_unstable();
+        let competing_document=DocumentCandidates{rows:vec![],partitions:vec![],
+            boundary_lines:Default::default(),occurrences:competing_occurrences,incomplete:false};
+        let competing=DocumentFeatures::build(&geometry,&competing_document).unwrap().learning_projection();
+        assert_eq!(competing["slots"][2]["structuralSource"]["independentRoles"],PRODUCT);
+        assert_eq!(competing["slots"][2]["structuralSource"]["nested"][0]["role"],ADDRESS);
+        // Independent non-core hints inside a verified address are not
+        // structural boundaries. They must not break the repeat.
+        let mut auxiliary_occurrences=document.occurrences.clone();
+        for word in ["BC","HI"]{
+            let start=raw.find(word).unwrap();
+            auxiliary_occurrences.push(DocumentOccurrence{span:DocumentSpan{start,end:start+word.len()},
+                kind:"color_hint",product:None,alias:None});
+        }
+        auxiliary_occurrences.sort_unstable();
+        let auxiliary_document=DocumentCandidates{rows:vec![],partitions:vec![],
+            boundary_lines:Default::default(),occurrences:auxiliary_occurrences,incomplete:false};
+        let auxiliary=DocumentFeatures::build(&geometry,&auxiliary_document).unwrap().learning_projection();
+        assert_eq!(auxiliary["structuralSlots"],structure["structuralSlots"]);
+        assert_eq!(auxiliary["repeats"],structure["repeats"]);
+        order["confirmationSnapshot"]["recipients"]=recipients.clone();
+        order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=auxiliary;
+        assert_eq!(repeat(&order).unwrap()["counts"]["weakCandidates"]["[2,2,0]"],1);
     }
     #[test]
     fn exact_and_incomplete_repetition_preserve_source_boundaries(){
