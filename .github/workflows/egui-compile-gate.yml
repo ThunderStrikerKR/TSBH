@@ -149,7 +149,10 @@ jobs:
           $output = cmd.exe /d /c 'PACKAGE_WINDOWS_EGUI.cmd -Full -Update' 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
-          if ($code -eq 0 -or !$output.Contains('Conflicting Full/Update/PreparedOcrRoot options')) { throw 'Rust CMD failed to propagate invalid option rejection.' }
+          if ($code -ne 1 -or !$output.Contains('Conflicting Full/Update/PreparedOcrRoot options')) { throw 'Rust CMD failed to propagate invalid option rejection.' }
+          Write-Host 'PASS: Rust CMD dispatch and expected rejection exit code 1.'
+          # GitHub pwsh wrapper otherwise exits with the last native exit code.
+          exit 0
       - name: Compile current Windows egui source
         id: compile_source
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
