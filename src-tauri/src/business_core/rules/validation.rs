@@ -535,6 +535,13 @@ fn snapshot_sender(order:&Value,state:&Value)->Value{
         return super::reconciliation::company_client(state);
     }
     let client=find_by_id(field(state,"clients"),str_field(order,"clientId"));
+    // New group-scoped decisions must be validated against the same
+    // resolver used to produce the first immutable sender snapshot.
+    if order.pointer("/senderReview/dispatch").is_some_and(Value::is_object){
+        let base=order.get("clientSnapshot").filter(|v|!v.is_null()).or(client)
+            .unwrap_or(&Value::Null);
+        if let Some(sender)=super::reconciliation::recognized_sender(order,base){return sender;}
+    }
     let raw=field(order,"analysisRaw").as_str()
         .unwrap_or_else(||str_field(order,"raw"));
     client.and_then(|base|super::reconciliation::explicit_sender(raw,base))
