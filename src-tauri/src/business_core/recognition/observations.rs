@@ -1238,6 +1238,66 @@ mod tests{
         assert_eq!(repeat["counts"]["explicitPositiveCandidates"]["[2,2,0]"],1);
         assert_eq!(repeat["counts"]["weakUnchangedCount"],0);
         assert_eq!(repeat["counts"]["independentOrders"],1);
+        // Discovery has a competing product and quantity candidate at
+        // the same original source. The initial selected assignment is
+        // still quantity, and only the verified audit selects product.
+        // Build the mask and per-role provenance with the common engine,
+        // not by inventing a selected role in the learning projection.
+        use super::super::{DocumentCandidates,DocumentOccurrence,DocumentSpan,SourceGeometry};
+        let geometry=SourceGeometry::new(raw);
+        let mut occurrences=vec![];
+        for (word,kind,product) in [
+            ("가","name",None),("709","registered",Some("p709")),
+            ("나","name",None),("710","quantity",None),("710","registered",Some("new"))]{
+            let start=raw.find(word).unwrap();
+            occurrences.push(DocumentOccurrence{span:DocumentSpan{start,end:start+word.len()},
+                kind,product,alias:None});
+        }
+        occurrences.sort_unstable();
+        let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),
+            occurrences,incomplete:false};
+        let structure=super::super::features::DocumentFeatures::build(&geometry,&document)
+            .unwrap().learning_projection();
+        let last=structure["slots"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["roles"],24);
+        assert_eq!(last["structuralSource"]["independentRoles"],24);
+        let mut competing=p.clone();
+        competing["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=structure;
+        competing["recognitionAuditEvents"][0]["initialAnalysis"]=
+            competing["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+        let check=|order:&Value|{
+            let report=super::super::learning_context::summarize_confirmation(order).unwrap();
+            rows(&report["fieldContextStatistics"]).find(|r|
+                serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="repeat").cloned()
+        };
+        let compared=compare(&competing).unwrap();
+        assert_eq!(compared["auditCoverage"],"verified_manifest");
+        assert!(rows(&compared["observations"]).any(|o|o["task"]=="type"&&
+            o["initialCandidates"]==json!(["quantity"])&&o["finalCandidates"]==json!(["product"])&&
+            o["outcome"]=="explicit_correction_observed"&&o["eligibleForCandidateLearning"]==true));
+        let repeat=check(&competing).unwrap();
+        assert_eq!(repeat["counts"]["explicitPositiveCandidates"]["[2,2,0]"],1);
+        assert_eq!(repeat["counts"]["weakUnchangedCount"],0);
+        assert_eq!(repeat["counts"]["independentOrders"],1);
+        let mut missing=competing.clone();missing["recognitionAuditEvents"]=json!([]);
+        assert!(check(&missing).is_none());
+        // Membership is still mandatory. A projection without the
+        // original observed role cannot be rescued by a correction.
+        let mut wrong=competing.clone();
+        wrong["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["slots"][3]["roles"]=json!(8);
+        wrong["recognitionAuditEvents"][0]["initialAnalysis"]=
+            wrong["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+        assert!(check(&wrong).is_none());
+        // An unresolved same-source competitor in the initial selected
+        // candidates cannot be promoted to eligible evidence by a mask.
+        let mut unresolved=competing.clone();
+        let mut alternative=unresolved["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["candidates"][3].clone();
+        alternative["kind"]=json!("product");
+        unresolved["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["candidates"]
+            .as_array_mut().unwrap().push(alternative);
+        unresolved["recognitionAuditEvents"][0]["initialAnalysis"]=
+            unresolved["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+        assert!(check(&unresolved).is_none());
         p["recognitionAuditEvents"]=json!([]);
         assert!(rows(&super::super::learning_context::summarize_confirmation(&p).unwrap()
             ["fieldContextStatistics"]).next().is_none());

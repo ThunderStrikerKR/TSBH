@@ -912,7 +912,7 @@ mod tests{
         let auxiliary=DocumentFeatures::build(&geometry,&auxiliary_document).unwrap().learning_projection();
         assert_eq!(auxiliary["structuralSlots"],structure["structuralSlots"]);
         assert_eq!(auxiliary["repeats"],structure["repeats"]);
-        order["confirmationSnapshot"]["recipients"]=recipients.clone();
+        order["confirmationSnapshot"]["recipients"]=Value::Array(recipients.clone());
         order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=auxiliary;
         assert_eq!(repeat(&order).unwrap()["counts"]["weakCandidates"]["[2,2,0]"],1);
     }

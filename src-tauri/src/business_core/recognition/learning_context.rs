@@ -338,8 +338,14 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
             let before=super::features::learning_role(old);
             let after=super::features::learning_role(new);
             let corrected=o["outcome"]=="explicit_correction_observed";
+            // A lexical mask lists alternatives, not selected facts.
+            // The observation has already proved the unique original
+            // source assignment and (if changed) its audit chain.
+            // Require the observed old role to belong to the frozen
+            // candidates, not every lexical alternative to equal it.
+            // No final role is selected from an unresolved mask here.
             if (before==0&&old!="note")||(after==0&&new!="note")||
-                mask&31!=before||(before==0&&mask&32==0){return None;}
+                (before!=0&&mask&before==0)||(before==0&&mask&32==0){return None;}
             // A new projection may not promote a dependent lexical
             // alternative into an independent old structural token.
             if provenance&&before!=0&&independent.is_none_or(|bits|bits&u64::from(before)==0){
