@@ -3,6 +3,13 @@ name: Windows egui portable OCR acceptance
 on:
   workflow_dispatch:
     inputs:
+      packaging_engine:
+        description: 'Packaging engine for isolated acceptance'
+        type: choice
+        options:
+          - legacy
+          - rust-candidate
+        default: legacy
       approved_runtime_run_id:
         description: 'Run ID containing independently approved-ocr-runtime artifact (public components only)'
         required: true
@@ -25,6 +32,7 @@ jobs:
     env:
       BANDO_OCR_APPROVAL_SHA256: ${{ inputs.approved_manifest_sha256 }}
       APPROVED_RUNTIME_RUN_ID: ${{ inputs.approved_runtime_run_id }}
+      BANDO_PACKAGING_ENGINE: ${{ inputs.packaging_engine }}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -64,12 +72,20 @@ jobs:
         shell: powershell
         run: |
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
-          ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
+          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
+            cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
+          } else {
+            ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $full = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-windows-x64.zip' -File)
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
-          ./scripts/package-windows-egui.ps1 -Update
+          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
+            cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Update
+          } else {
+            ./scripts/package-windows-egui.ps1 -Update
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $updates = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64.zip' -File)
           if ($updates.Count -ne 1 -or $updates[0].Length -ge $full[0].Length) { throw 'Expected one smaller ordinary update' }

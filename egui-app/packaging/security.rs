@@ -6,7 +6,7 @@ pub fn env_value(repo:&Path,name:&str)->Result<Option<String>>{
     // Compatibility with the existing Windows user-scoped configuration.
     // This helper only reads environment values; it cannot decide trust.
     if !cfg!(windows){return Ok(None);}
-    let text=capture(Command::new("powershell.exe").current_dir(repo).args(["-NoProfile","-NonInteractive","-File"]).arg(repo.join("scripts/packaging-user-env.ps1")).arg(name))?;
+    let text=capture(Command::new("powershell.exe").current_dir(repo).args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"]).arg(repo.join("scripts/packaging-user-env.ps1")).arg(name))?;
     Ok((!text.is_empty()).then_some(text))
 }
 pub fn approval(o:&Options,repo:&Path)->Result<(PathBuf,String)>{
@@ -61,14 +61,14 @@ fn verify_jobs(v:&Value,sha:&str,attempt:u64,names:&[&str])->Result<()>{
     }
     Ok(())
 }
-pub fn dependency_check(repo:&Path,scratch:&Path,source:&Path,baseline:bool,audit:bool)->Result<()>{
+pub fn full_dependency_audit(repo:&Path,scratch:&Path,source:&Path)->Result<()>{
     // Keep the existing hash-pinned CPython bootstrap and Python dependency
     // validators until their independent replacement is proven.
     archive::directory(scratch)?;
     let mut cmd=Command::new("powershell.exe");
     cmd.current_dir(repo).args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
         .arg(repo.join("scripts/packaging-dependency-bridge.ps1")).arg("-WorkRoot").arg(scratch.join("tools")).arg("-Source").arg(source);
-    if baseline{cmd.arg("-Baseline");}if audit{cmd.arg("-Audit");}
+    cmd.arg("-Audit");
     run(&mut cmd)
 }
 #[cfg(test)]

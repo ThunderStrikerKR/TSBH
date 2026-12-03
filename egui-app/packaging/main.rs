@@ -1,5 +1,6 @@
 //! Native release candidate. The application binary never links this module.
 mod archive;
+mod metadata;
 mod policy;
 mod security;
 use std::{env,fs,io,path::{Path,PathBuf},process::{Command,ExitCode}};
@@ -62,15 +63,16 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
             inventory.verify_tree(root,&fingerprint)?;
             archive::copy_tree(root,&stage.join("ocr"))?;
             inventory.verify_tree(&stage.join("ocr"),&fingerprint)?;
-            security::dependency_check(repo,&scratch.0,&stage.join("ocr"),false,true)?;
+            metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),&stage.join("ocr"))?;
+            security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr"))?;
         }
         policy::Source::Baseline(zip)=>{
             inventory.verify_baseline(zip,&fingerprint)?;
-            security::dependency_check(repo,&scratch.0,zip,true,false)?;
+            metadata::verify_zip(&repo.join("security/ocr/requirements.lock"),zip)?;
         }
         policy::Source::Existing(root)=>{
             inventory.verify_tree(root,&fingerprint)?;
-            security::dependency_check(repo,&scratch.0,root,false,false)?;
+            metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),root)?;
         }
     }
     let mut cargo=Command::new("cargo");

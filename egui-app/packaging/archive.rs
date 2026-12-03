@@ -1,4 +1,4 @@
-use super::{Result,fail,read_json,copy_file};
+use super::{Result,fail,copy_file};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::{self,Read,Write},path::{Path,PathBuf}};
 use sha2::{Digest,Sha256};
 use zip::{ZipArchive,ZipWriter,CompressionMethod,write::SimpleFileOptions};
@@ -69,7 +69,8 @@ pub fn safe_relative(s:&str)->bool{
 fn allowed(s:&str,dir:bool)->bool{
     if !safe_relative(s){return false;}
     if !matches!(s.split('/').next().unwrap_or(""),"runtime"|"models"|"bundle-info.json"|"ocr-build-fingerprint.txt"|"bando-runtime-id.txt"){return false;}
-    let blocked=regex::Regex::new(r"(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$").expect("constant regex");
+    static BLOCKED:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+    let blocked=BLOCKED.get_or_init(||regex::Regex::new(r"(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$").expect("constant regex"));
     let parts:Vec<_>=s.split('/').collect();
     for (i,p) in parts.iter().enumerate(){if blocked.is_match(p)&&!(i+1==parts.len()&&!dir&&FIXTURES.contains(&s)){return false;}}
     true
@@ -102,8 +103,10 @@ pub fn copy_tree(root:&Path,dest:&Path)->Result<()>{
 pub struct Inventory{expected:BTreeMap<String,String>,manifest:PathBuf}
 impl Inventory{
     pub fn load(path:&Path,digest:&str)->Result<Self>{
-        if !valid_hash(digest)||!hash_file(path)?.eq_ignore_ascii_case(digest){return fail("Independent approval SHA256 mismatch");}
-        let v=read_json(path)?;
+        regular(path)?;
+        let raw=fs::read(path)?;
+        if !valid_hash(digest)||!hash_bytes(&raw).eq_ignore_ascii_case(digest){return fail("Independent approval SHA256 mismatch");}
+        let v:serde_json::Value=serde_json::from_slice(raw.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(&raw))?;
         if v["schemaVersion"]!=1{return fail("Invalid approval schema");}
         let mut expected=BTreeMap::new();
         for e in v["files"].as_array().ok_or("Invalid approved files")?{
@@ -176,7 +179,16 @@ pub fn extract(path:&Path,dest:&Path)->Result<()>{
 }
 pub fn publish(candidate:&Path,dest:&Path)->Result<()>{
     regular(candidate)?;
-    if !dest.exists(){fs::rename(candidate,dest)?;return Ok(());}
+    if !dest.exists(){
+        #[cfg(windows)]{
+            use std::os::windows::ffi::OsStrExt;
+            let wide=|p:&Path|p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+            let (a,b)=(wide(candidate),wide(dest));
+            if unsafe{windows_sys::Win32::Storage::FileSystem::MoveFileW(a.as_ptr(),b.as_ptr())}==0{return Err(io::Error::last_os_error().into());}
+        }
+        #[cfg(not(windows))]{fs::hard_link(candidate,dest)?;fs::remove_file(candidate)?;}
+        return Ok(());
+    }
     regular(dest)?;
     let backup=dest.with_extension(format!("zip.{}.bak",uuid::Uuid::new_v4()));
     #[cfg(windows)]{
@@ -194,5 +206,40 @@ mod tests{
     use super::*;
     #[test]fn path_policy(){for p in ["../a","a/../b","a\\b","C:/a","a//b","a/CON","a.","a "]{assert!(!safe_relative(p),"{p}");}assert!(allowed("runtime/python.exe",false));assert!(!allowed("runtime/.env",false));assert!(!allowed("runtime/customer.db",false));assert!(!allowed("runtime/test.csv",false));assert!(allowed(FIXTURES[0],false));assert!(!allowed(FIXTURES[0],true));}
     #[test]fn zip_roundtrip(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let root=s.0.join("source");fs::create_dir(&root).unwrap();fs::write(root.join(".hidden"),b"sample").unwrap();fs::write(root.join("BANDO-HUB.exe"),b"synthetic").unwrap();let zip=s.0.join("test.zip");write_zip(&root,&zip).unwrap();let out=s.0.join("out");extract(&zip,&out).unwrap();assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&out).unwrap());}
+    #[test]fn inventory_rejects_modified_missing_and_extra_files(){
+        let scratch=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=scratch.0.join("ocr");fs::create_dir(&root).unwrap();
+        let fingerprint="a".repeat(64);
+        let mut entries=Vec::new();
+        for name in required(){
+            let path=root.join(&name);fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes=if name=="bando-runtime-id.txt"{fingerprint.as_bytes()}else{b"synthetic"};
+            fs::write(path,bytes).unwrap();
+            entries.push(serde_json::json!({"path":name,"sha256":hash_bytes(bytes)}));
+        }
+        let manifest=scratch.0.join("approval.json");
+        crate::write_json(&manifest,&serde_json::json!({"schemaVersion":1,"files":entries})).unwrap();
+        let digest=hash_file(&manifest).unwrap();
+        let approved=Inventory::load(&manifest,&digest).unwrap();
+        approved.verify_tree(&root,&fingerprint).unwrap();
+        fs::write(root.join("runtime/unapproved"),b"extra").unwrap();
+        assert!(approved.verify_tree(&root,&fingerprint).is_err());
+        fs::remove_file(root.join("runtime/unapproved")).unwrap();
+        fs::write(root.join("runtime/python.exe"),b"modified").unwrap();
+        assert!(approved.verify_tree(&root,&fingerprint).is_err());
+        fs::remove_file(root.join("runtime/python.exe")).unwrap();
+        assert!(approved.verify_tree(&root,&fingerprint).is_err());
+        assert!(Inventory::load(&manifest,&"b".repeat(64)).is_err());
+    }
+    #[cfg(windows)]
+    #[test]fn publish_preserves_previous_zip(){
+        let scratch=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let target=scratch.0.join("BANDO-HUB.zip");let candidate=scratch.0.join("candidate.zip");
+        fs::write(&target,b"old").unwrap();fs::write(&candidate,b"new").unwrap();
+        publish(&candidate,&target).unwrap();assert_eq!(fs::read(&target).unwrap(),b"new");
+        let backup=fs::read_dir(&scratch.0).unwrap().filter_map(|x|x.ok()).find(|e|e.file_name().to_string_lossy().ends_with(".bak")).unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(),b"old");
+        assert!(publish(&candidate,&target).is_err());assert_eq!(fs::read(&target).unwrap(),b"new");
+    }
     #[test]fn reject_traversal(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let zip=s.0.join("bad.zip");let mut w=ZipWriter::new(fs::File::create(&zip).unwrap());w.start_file("../escape",SimpleFileOptions::default()).unwrap();w.write_all(b"x").unwrap();w.finish().unwrap();assert!(extract(&zip,&s.0.join("out")).is_err());assert!(!s.0.join("escape").exists());}
 }
