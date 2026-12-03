@@ -3,6 +3,18 @@
 
 
 
+
+## 215차 독립 승인 OCR 전달 절차
+
+기존 공식 모델 네트워크 검사에는 후보 manifest/provenance만 남았고 `approved-ocr-runtime` 생성 경로가 없었다. 새 네트워크 실행은 격리 runner의 공개 upstream 입력만 `unapproved-ocr-inputs`로 보존한다. 후보 목록과 출처 기록을 독립적으로 검토하여 입력 승인 SHA256을 확보해야 한다. 해시 계산 자체가 승인은 아니다.
+
+1. 성공한 OCR candidate network compatibility run의 `unapproved-ocr-inputs`를 확보하여 `inputs/`, `candidate.json`, `sources.json` 검토. Python/pip, 모델 및 고정 wheel의 출처와 바이트를 확인한다. 운영 데이터나 로컬 설치 파일은 업로드하지 않는다.
+2. OCR independent approval transfer 수동 실행에서 `stage=assemble`, 위 run ID와 독립 검토된 입력 manifest SHA256을 입력한다. 승인된 입력만 오프라인 조립한다. 결과 `unapproved-ocr-runtime`는 미승인이다.
+3. 출력 runtime의 파일과 설치 출처, 의존성, fingerprint를 별도로 검토한다. 같은 workflow에서 `stage=register`, assemble run ID와 독립 검토된 runtime manifest SHA256을 제공한다. 소스 workflow, 저장소, main, 성공 여부 및 파일 전체 해시를 검증한다. 등록 단계는 OCR 실행 없이 승인된 manifest 원본을 `approval.json`으로 전달한다.
+4. Windows egui portable OCR acceptance에서 `packaging_engine=compare`, register run ID, 동일 독립 runtime manifest SHA256을 입력한다. 두 엔진의 승인 Full/Update, OCR/설치 검증 및 시간 기록을 확인한다. maintenance와 실패 보존 증거도 폐기 전 확인한다.
+
+아티팩트 보존 기간은 7일. 후보를 자동 승인하는 분기, 보안 CI 생략, 검토 해시 자동 전달은 없음. 이 절의 workflow 구현은 검토자 승인을 대신하지 않는다. 연결 도구는 workflow_dispatch 실행을 지원하지 않으며, 수동 단계는 독립 검토 및 실행 권한 확보 후 진행한다.
+
 ## 215차 R03~R07 검증 경로 및 폐기 조건
 
 - R03: 공식 모델 2종 및 고정 wheel 후보를 Windows의 기존 Rust CMD로 수집하고 재사용 시 리뷰 기록 보존을 검사하는 `ocr-candidate-network.yml` 추가. 별도의 신뢰된 Python으로 동일 URL의 TAR를 다시 내려받아 원본 SHA256/크기 및 모델 파일 3종 해시를 legacy 추출 결과와 비교한다. 결과는 미승인 후보 리뷰 기록만 업로드한다. 모델 파일 형식/네트워크 호환 판정은 새 CI 완료 후 가능하다.

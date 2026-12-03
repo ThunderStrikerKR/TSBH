@@ -53,6 +53,29 @@ jobs:
         run: |
           python -I -B scripts/compare-ocr-candidate-models.py $env:CANDIDATE_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Stage public candidate inputs for independent review
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'ocr-input-review'
+          New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath $env:CANDIDATE_ROOT -Destination (Join-Path $stage 'inputs') -Recurse -ErrorAction Stop
+          Copy-Item -LiteralPath "$env:CANDIDATE_ROOT.candidate.json" -Destination (Join-Path $stage 'candidate.json') -ErrorAction Stop
+          Copy-Item -LiteralPath "$env:CANDIDATE_ROOT.sources.json" -Destination (Join-Path $stage 'sources.json') -ErrorAction Stop
+          . ./scripts/ocr-release-trust.ps1
+          # Transfer consistency only, NOT independent approval. All bytes are
+          # from the clean CI candidate collector, not local/operating data.
+          $manifest = Join-Path $stage 'candidate.json'
+          $transferHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+          Assert-ApprovedTree (Join-Path $stage 'inputs') $manifest $transferHash @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+      - name: Upload public unapproved input candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-ocr-inputs
+          path: ${{ runner.temp }}/ocr-input-review/
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve candidate review records only (never an approval artifact)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

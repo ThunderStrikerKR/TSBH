@@ -1,0 +1,149 @@
+name: OCR independent approval transfer
+# Separate human-reviewed transitions. A generated manifest is never approval.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'Assemble reviewed inputs, or register independently reviewed runtime'
+        type: choice
+        options:
+          - assemble
+          - register
+        required: true
+      source_run_id:
+        description: 'Successful candidate source workflow run ID'
+        type: string
+        required: true
+      independent_manifest_sha256:
+        description: 'SHA256 obtained from an independent review of the source manifest, not a collector log'
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ocr-approval-transfer-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  transfer:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      REVIEW_STAGE: ${{ inputs.stage }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      REVIEWED_SHA256: ${{ inputs.independent_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate source workflow and independent review reference
+        id: source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:SOURCE_RUN_ID -notmatch '^[0-9]+$' -or $env:REVIEWED_SHA256 -notmatch '^[0-9a-fA-F]{64}$') {
+            throw 'A source run ID and independently reviewed manifest digest are required'
+          }
+          if ($env:REVIEW_STAGE -eq 'assemble') {
+            $expectedWorkflow = '.github/workflows/ocr-candidate-network.yml'
+            $artifact = 'unapproved-ocr-inputs'
+          } elseif ($env:REVIEW_STAGE -eq 'register') {
+            $expectedWorkflow = '.github/workflows/ocr-approval-transfer.yml'
+            $artifact = 'unapproved-ocr-runtime'
+          } else { throw 'Unknown approval stage' }
+          $uri = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:SOURCE_RUN_ID"
+          $run = Invoke-RestMethod -Uri $uri -Headers @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = 'application/vnd.github+json'
+          }
+          if ($run.path -ne $expectedWorkflow -or $run.head_branch -ne 'main' -or
+              $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
+            throw 'Source is not a successful trusted-repository candidate workflow'
+          }
+          "artifact=$artifact" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/reviewed-source
+      - name: Verify independently reviewed inputs before assembly
+        if: inputs.stage == 'assemble'
+        shell: pwsh
+        run: |
+          . ./scripts/ocr-release-trust.ps1
+          $root = Join-Path $env:RUNNER_TEMP 'reviewed-source'
+          $inputs = Join-Path $root 'inputs'
+          $manifest = Join-Path $root 'candidate.json'
+          Assert-ApprovedTree $inputs $manifest $env:REVIEWED_SHA256 @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+          if ((Get-FileHash -LiteralPath (Join-Path $inputs 'requirements.lock') -Algorithm SHA256).Hash -ne
+              (Get-FileHash -LiteralPath security/ocr/requirements.lock -Algorithm SHA256).Hash) {
+            throw 'Reviewed input lock differs from current committed lock'
+          }
+          "BANDO_OCR_INPUT_DIR=$inputs" >> $env:GITHUB_ENV
+          "BANDO_OCR_INPUT_MANIFEST=$manifest" >> $env:GITHUB_ENV
+          "BANDO_OCR_INPUT_SHA256=$env:REVIEWED_SHA256" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        if: inputs.stage == 'assemble'
+      - name: Assemble only the independently reviewed offline inputs
+        if: inputs.stage == 'assemble'
+        shell: pwsh
+        run: |
+          & ./PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrRuntime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $candidates = @(Get-ChildItem -LiteralPath release -Directory -Filter 'ocr-baseline-*')
+          if ($candidates.Count -ne 1) { throw 'Expected one runtime candidate' }
+          $candidate = $candidates[0].FullName
+          $stage = Join-Path $env:RUNNER_TEMP 'runtime-review'
+          New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath $candidate -Destination (Join-Path $stage 'ocr') -Recurse -ErrorAction Stop
+          Copy-Item -LiteralPath "$candidate.candidate.json" -Destination (Join-Path $stage 'candidate.json') -ErrorAction Stop
+          . ./scripts/ocr-release-trust.ps1
+          $manifest = Join-Path $stage 'candidate.json'
+          $transferHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
+          # Check transport integrity only. Output remains explicitly unapproved.
+          Assert-ApprovedOcr (Join-Path $stage 'ocr') $manifest $transferHash
+          Write-Host 'Runtime candidate created. Independent runtime review is required before register.'
+      - name: Upload runtime candidate for independent review
+        if: inputs.stage == 'assemble'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-ocr-runtime
+          path: ${{ runner.temp }}/runtime-review/
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Register separately reviewed runtime without executing it
+        if: inputs.stage == 'register'
+        shell: pwsh
+        run: |
+          . ./scripts/ocr-release-trust.ps1
+          . ./scripts/ocr-package-identity.ps1
+          $root = Join-Path $env:RUNNER_TEMP 'reviewed-source'
+          $ocr = Join-Path $root 'ocr'
+          $manifest = Join-Path $root 'candidate.json'
+          Assert-ApprovedOcr $ocr $manifest $env:REVIEWED_SHA256
+          $fingerprint = Get-BandoOcrFingerprint (Get-Location).Path
+          if (!(Test-BandoOcrIdentity $ocr $fingerprint)) {
+            throw 'Reviewed runtime is incompatible with the current OCR contract'
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'approved-runtime'
+          New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath $ocr -Destination (Join-Path $stage 'ocr') -Recurse -ErrorAction Stop
+          Copy-Item -LiteralPath $manifest -Destination (Join-Path $stage 'approval.json') -ErrorAction Stop
+          Assert-ApprovedOcr (Join-Path $stage 'ocr') (Join-Path $stage 'approval.json') $env:REVIEWED_SHA256
+          Write-Host 'Reviewed public runtime registered. Portable acceptance remains required.'
+      - name: Upload independently reviewed runtime
+        if: inputs.stage == 'register'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: approved-ocr-runtime
+          path: ${{ runner.temp }}/approved-runtime/
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
