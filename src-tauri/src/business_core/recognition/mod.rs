@@ -1093,10 +1093,61 @@ fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity])
     }
     Some(records)
 }
+// A complete registered configuration can span a lexical item boundary
+// or occupy a whole following fragment. Preserve the adjacent item
+// layout as an alternative, using the existing collected occurrences.
+// This does not suppress the original split or force any SKU.
+fn configuration_record_layout<'a>(line:&RecordSlice<'a>,
+    parts:&[(RecordSlice<'a>,Vec<quantity::Quantity>)],quantities:&[quantity::Quantity],
+    pool:&model::ProductHypotheses<'_>)->Option<Vec<(RecordSlice<'a>,Vec<quantity::Quantity>)>>{
+    let (identities,configs)=model::quantity_role_spans(line.text,pool);
+    if configs.is_empty(){return None;}
+    let contains=|outer:(usize,usize),inner:(usize,usize)|
+        outer.0<=inner.0&&inner.1<=outer.1;
+    let extents=parts.iter().map(|(p,_)|{
+        let a=p.start-line.start;(a,a+p.text.len())
+    }).collect::<Vec<_>>();
+    let has_identity=|span|identities.iter().any(|&id|contains(span,id));
+    let mut join=vec![false;parts.len()-1];
+    for (i,&fragment) in extents.iter().enumerate(){
+        if !configs.iter().any(|&c|contains(c,fragment)){continue;}
+        // An explicitly delimited record remains an independent
+        // alternative; do not merge across a written separator.
+        let adjacent=|a:(usize,usize),b:(usize,usize)|
+            line.text[a.1..b.0].chars().all(char::is_whitespace);
+        let left=i>0&&has_identity(extents[i-1])&&adjacent(extents[i-1],fragment);
+        let right=i+1<extents.len()&&has_identity(extents[i+1])&&adjacent(fragment,extents[i+1]);
+        if left&&!right{join[i-1]=true;}
+        else if right&&!left{join[i]=true;}
+        else if left&&right{
+            // A complete option immediately following an independently
+            // declared count supplies a bounded left relation. Both
+            // written layouts still compete in the same evaluator.
+            let (p,qs)=&parts[i-1];
+            if qs.iter().any(|q|declared_order_quantity(p.text,q)){join[i-1]=true;}
+        }
+    }
+    if !join.iter().any(|&v|v){return None;}
+    let mut grouped=Vec::new();
+    let mut begin=0;
+    for i in 0..extents.len(){
+        if i<join.len()&&join[i]{continue;}
+        let a=extents[begin].0;
+        let b=extents[i].1;
+        let qs=quantities.iter().filter(|q|a<=q.start&&q.end<=b)
+            .map(|q|quantity::Quantity{value:q.value,start:q.start-a,end:q.end-a}).collect();
+        grouped.push((record_slice(line,a,b),qs));
+        begin=i+1;
+    }
+    (grouped.len()>1&&grouped.len()<parts.len()).then_some(grouped)
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 enum SourceZone{Unspecified,Recipient,Sender,Common}
 struct RecordPartition{
     rows:Vec<usize>,
+    // A complete product partition can retain a multi-number item
+    // when its collected configuration competes with a split fragment.
+    configuration_layout:bool,
 }
 // The selected record and its resolved zone. Inherited sender context is
 // resolved from preceding selected headings, not rejected hypotheses.
@@ -1581,7 +1632,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             // This is only the alternative view; it must still win on
             // actual delivery/item relations against the original view.
             let product_clause=explicit_product_partition(best)||
-                forced_hypothesis&&product_partition_hypothesis(best);
+                forced_hypothesis&&(product_partition_hypothesis(best)||best.configuration_layout);
             for &i in &best.rows{
                 let row=&self.rows[i];
                 if row.explicit_zone==Some(SourceZone::Sender){sender_active=Some(true);}
@@ -1712,19 +1763,35 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             else{SourceZone::Unspecified};
         let quantities=search.quantities(text);
         let whole=insert_record(&mut records,&mut seen,(line.clone(),quantities.clone(),zone));
-        let mut group=vec![RecordPartition{rows:vec![whole]}];
+        let mut group=vec![RecordPartition{rows:vec![whole],configuration_layout:false}];
         if let Some(parts)=recipient_records(&line,label,phone){
             let ids=parts.into_iter().map(|part|{
                 let qs=search.quantities(part.text);
                 insert_record(&mut records,&mut seen,(part,qs,SourceZone::Recipient))
             }).collect();
-            group.push(RecordPartition{rows:ids});
+            group.push(RecordPartition{rows:ids,configuration_layout:false});
         }
         if let Some(parts)=product_records(&line,&quantities){
+            // Retain both the lexical split and a local configuration
+            // grouping hypothesis. Collection does not choose its role.
+            // No Cartesian combinations: at most one additional complete
+            // layout, composed of independently adjacent fragments.
+            let grouped=if !sender_only&&zone==SourceZone::Unspecified&&parts.len()>2{
+                search.prepare(text);
+                search.probes.get(text).and_then(|p|
+                    configuration_record_layout(&line,&parts,&quantities,&p.hypotheses))
+            }else{None};
             let ids=parts.into_iter().map(|(part,qs)|
                 {let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
                     insert_record(&mut records,&mut seen,(part,qs,local))}).collect();
-            group.push(RecordPartition{rows:ids});
+            group.push(RecordPartition{rows:ids,configuration_layout:false});
+            if let Some(parts)=grouped{
+                let ids=parts.into_iter().map(|(part,qs)|{
+                    let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
+                    insert_record(&mut records,&mut seen,(part,qs,local))
+                }).collect();
+                group.push(RecordPartition{rows:ids,configuration_layout:true});
+            }
         }
         let markers=field_marker.find_iter(text).filter(|m|m.start()==0
             ||text[..m.start()].chars().next_back().is_some_and(|c|c.is_whitespace()||matches!(c,';'|'；'|'|'|'/')))
@@ -1760,7 +1827,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             &&!text.contains('|')&&!is_money_or_header(text)
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
-            group.push(RecordPartition{rows:field_ids});
+            group.push(RecordPartition{rows:field_ids,configuration_layout:false});
         }
         partitions.push(group);
         if quantities.len()>1&&!text.contains('|'){
@@ -8745,6 +8812,34 @@ mod tests {
                 assert!(candidates.iter().any(|c|c["productId"]==id));
             }
             let other=items.iter().find(|i|i["productId"]=="p709").expect("independent item");
+            assert_eq!(other["quantity"],3);
+            assert_eq!(other["quantityConfirmed"],true);
+            assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+                c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
+        }
+    }
+    #[test]
+    fn b05_d02_configuration_layout_preserves_independent_same_line_item(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+            {"id":"vwhite","color":"White","option":"가방 포함"}
+        ]);
+        for body in ["GT-1 수량: 4개 가방 포함 2개 709 3개",
+            "GT-1 수량: 4개 가방 포함 2개 미등록 3개"]{
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1);
+            let items=rows[0]["items"].as_array().unwrap();
+            assert_eq!(items.len(),2,"independent item must survive configuration competition");
+            let gt=items.iter().find(|i|i["productId"]=="pgt").expect("GT identity");
+            assert_eq!(gt["quantity"],4);
+            assert_eq!(gt["quantityConfirmed"],true);
+            let other=items.iter().find(|i|i["productId"]!="pgt").expect("independent item");
+            if body.contains("709"){assert_eq!(other["productId"],"p709");}
+            else{assert!(other["productId"].is_null());}
             assert_eq!(other["quantity"],3);
             assert_eq!(other["quantityConfirmed"],true);
             assert!(out["candidates"].as_array().unwrap().iter().any(|c|
