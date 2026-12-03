@@ -1,5 +1,12 @@
 # BANDO HUB v0.8.2 Windows 배포
 
+
+## 215차 OCR 후보 수집 Rust 이전
+
+- `-PrepareOcrInputs`는 `acquisition.rs`에서 후보 다운로드, 출처 및 SHA256 기록, 모델 TAR 추출, review 목록 생성 및 재사용을 담당한다. 기존 후보 이름과 schemaVersion 1을 유지하며, Python 생성 기존 후보도 파일 목록 및 해시로 재검사한다. 후보 해시는 독립 승인으로 간주하지 않는다.
+- HTTPS 동일 호스트/포트 리다이렉트만 제한적으로 허용, 파일별 256MiB 다운로드 제한, 모델별 128MiB 및 전체 TAR 해제 512MiB 제한. 고정 모델 파일 3종만 생성한다. 일반 TAR/gzip TAR를 지원하고 GNU/PAX 확장 헤더, bzip2/xz는 실패 처리한다. 공식 모델 배포 파일 형식과 네트워크 실행은 별도 확인 필요. 해시 고정 도구 Python의 pip wheel 다운로드 및 별도 승인 후 offline 설치, pip-audit, OCR 추론은 유지.
+- `prepare-ocr-inputs.py`는 legacy 비교·복구 및 독립 검사에 남겨 둔다. 신규 tar 의존성과 lock은 Windows/Linux Cargo --locked 및 RustSec로 확인해야 한다. 후보 수집의 네트워크 실행 및 Full/Update acceptance는 아직 OPEN.
+
 ## 215차 현행 규격 및 폐기 상태 (v0.8.2)
 
 이 절이 아래 누적 이력의 과거 실행 안내보다 우선한다. `PACKAGE_WINDOWS_EGUI.cmd`는 독립 Rust 패키징 crate를 호출하며 Cargo가 필요하다. `DEV_WINDOWS_EGUI.cmd`는 변경하지 않는다. 일반 Update는 Python 실행 없이 승인된 OCR 참조의 파일 해시와 wheel metadata를 검증한다. Full은 독립 승인, Python 교차 검증 및 hash-locked pip-audit, 추출 후 OCR 추론을 유지한다. 자동 legacy fallback은 없다.

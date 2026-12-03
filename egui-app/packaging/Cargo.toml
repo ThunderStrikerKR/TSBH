@@ -16,6 +16,8 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["blockin
 url = "=2.5.9"
 zip = { version = "=9.8.2", default-features = false, features = ["deflate"] }
 sha2 = "=0.10.9"
+tar = { version = "=0.4.46", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]

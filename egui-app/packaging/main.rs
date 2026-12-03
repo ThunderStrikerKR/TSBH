@@ -5,6 +5,7 @@ mod policy;
 mod security;
 mod python_tools;
 mod preparation;
+mod acquisition;
 mod images;
 use std::{env,fs,io,path::{Path,PathBuf},process::{Command,ExitCode}};
 use serde_json::{json,Value};

@@ -1,5 +1,5 @@
 //! Candidate-only input acquisition and independently approved offline assembly.
-use super::{Result,fail,archive,policy,python_tools,security,metadata,run,write_json,Scratch};
+use super::{Result,fail,archive,policy,security,metadata,run,write_json,Scratch};
 use std::{fs,io::Write,path::{Path,PathBuf},process::Command};
 use serde_json::json;
 fn candidate_paths(release:&Path,version:&str)->(PathBuf,PathBuf,PathBuf,PathBuf){
@@ -53,11 +53,7 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     let (input,input_manifest,target,output_manifest)=candidate_paths(&release,version);
     let scratch=Scratch::new(&release)?;
     if o.prepare_inputs{
-        // Acquisition is intentionally the existing audited Python helper.
-        // It downloads candidates; it does not approve or run their bytes.
-        let python=python_tools::prepare(repo,&scratch.0,false)?;
-        return run(Command::new(&python).current_dir(&scratch.0).args(["-I","-B"])
-            .arg(repo.join("scripts/prepare-ocr-inputs.py")).arg("prepare").arg(&input));
+        return super::timed("OCR candidate input acquisition",||super::acquisition::prepare(repo,&scratch.0,&input,&input_manifest));
     }
     if resume_candidate(repo,&target,&output_manifest)?{return Ok(());}
     let (root,manifest,digest)=approval(o,&input,&input_manifest)?;
