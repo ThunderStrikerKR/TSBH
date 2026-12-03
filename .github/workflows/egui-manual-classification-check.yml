@@ -453,6 +453,7 @@ jobs:
           $manifest = "egui-app/Cargo.toml"
           $required = @(
             "grouped_sender_dispatch_never_mixes_unrelated_dealer_identity",
+            "sender_handoff_uses_frozen_decision_and_never_reparses_at_export",
             "recognized_sender_wins_over_dealer_and_released_sender_does_not_reappear",
             "generated_senders_use_official_name_and_preserve_legacy_signature",
             "independent_sender_export_does_not_fill_missing_contact_from_dealer",
