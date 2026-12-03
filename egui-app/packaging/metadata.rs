@@ -88,7 +88,7 @@ fn zip_inventory(path:&Path)->Result<Inventory>{
     let mut folders=BTreeSet::new();let mut processed=BTreeSet::new();let mut out=Inventory::new();
     for i in 0..zip.len(){
         let mut e=zip.by_index(i)?;
-        let name=e.name().to_owned();
+        let name=e.name()?.into_owned();
         let Some(relative)=name.strip_prefix(ZIP_SITE)else{continue;};
         let mut parts=relative.split('/');
         let folder=parts.next().unwrap_or("");let lower=folder.to_ascii_lowercase();

@@ -133,7 +133,7 @@ impl Inventory{
         let mut seen=BTreeMap::new();let mut stamp=None;
         for i in 0..zip.len(){
             let mut entry=zip.by_index(i)?;
-            let name=entry.name().to_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
+            let name=entry.name()?.into_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
             let dir=entry.is_dir();let relative=name[4..].trim_end_matches('/');
             if relative.is_empty()&&dir{continue;}
             if !allowed(relative,dir)||entry.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe baseline entry");}
@@ -169,7 +169,7 @@ pub fn write_zip(root:&Path,path:&Path)->Result<()>{
 pub fn extract(path:&Path,dest:&Path)->Result<()>{
     regular(path)?;fs::create_dir(dest)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;let mut seen=BTreeSet::new();
     for i in 0..zip.len(){
-        let mut e=zip.by_index(i)?;let name=e.name().trim_end_matches('/').to_owned();
+        let mut e=zip.by_index(i)?;let name=e.name()?.trim_end_matches('/').to_owned();
         if !safe_relative(&name)||!seen.insert(name.to_lowercase())||e.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe or duplicate archive entry");}
         let p=dest.join(name);
         if e.is_dir(){if e.size()!=0{return fail("Nonempty archive directory");}fs::create_dir_all(&p)?;}
