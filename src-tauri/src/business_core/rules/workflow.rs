@@ -115,7 +115,7 @@ pub(super) fn billable_fee_total(ship:&Value,row:&Value,order:&Value,client:&Val
     super::shipping::billing_charge(fee_total(ship,row,order),
         flag(client,"shippingFeeExcluded")&&!flag(row,"quickDelivery"),shipment_freight_code(order,row)).0
 }
-fn frozen_snapshot<'a>(state: &'a Value, ship: &Value) -> Option<&'a Value> {
+fn frozen_snapshot<'a>(state: &'a Value, ship: &'a Value) -> Option<&'a Value> {
     if !flag(ship,"transferred") || has_value(field(ship,"latestRecipient")) {return None;}
     if field(ship,"quickSnapshot").is_object(){return Some(field(ship,"quickSnapshot"));}
     rows(field(field(state,"workflow"),"queue")).iter()
@@ -444,6 +444,7 @@ fn cancel_order_scope(payload:&Value,before:&Value,oi:usize,ships:Vec<usize>,que
         set(ship,"legacyArchived",json!(true))?;
         if history{
             set(ship,"tracking",json!({}))?;
+            if let Some(map)=ship.as_object_mut(){for key in ["quickDriverPhone","quickDriverPhoneUpdatedAt","quickDispatchedAt"]{map.remove(key);}}
             if ship.get("delivery").is_some(){set(ship,"delivery",Value::Null)?;}
         }
         if !retail{
@@ -1922,5 +1923,26 @@ mod undo_approval_history_tests{
         assert_eq!(state["workflow"]["events"].as_array().unwrap().len(),1);
         invalidate_cancelled_approvals(&mut state,&json!({"eventId":"undo2","now":"2026-11-27"}),"g2",&["b".into()]).unwrap();
         assert_eq!(state["workflow"]["events"][1]["shipmentIds"],json!(["b"]));
+    }
+}
+
+#[cfg(test)]
+mod quick_delivery_workflow_tests{
+    use super::*;
+    #[test]
+    fn quick_frozen_snapshot_preserves_bill_without_excel_queue(){
+        let ship=json!({"id":"s","transferred":true,"quickSnapshot":{"total":75000,"shipping":25000}});
+        let state=json!({"workflow":{"queue":[]}});
+        assert_eq!(frozen_snapshot(&state,&ship).unwrap()["total"],75000);
+        let mut restored=ship.clone();restored["transferred"]=json!(false);
+        assert!(frozen_snapshot(&state,&restored).is_none());
+    }
+    #[test]
+    fn quick_collect_still_tracks_the_manual_fee_without_billing_it(){
+        let row=json!({"quickDelivery":true,"freightCode":"020","items":[{"origin":"FACTORY"}]});
+        let ship=json!({"charges":{"FACTORY":25000}});
+        let order=json!({});
+        assert_eq!(fee_total(&ship,&row,&order),Some(0));
+        assert_eq!(freight_effect(&ship,&row,&order).unwrap()["amounts"]["FACTORY"],25000);
     }
 }

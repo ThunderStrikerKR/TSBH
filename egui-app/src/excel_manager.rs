@@ -718,7 +718,8 @@ impl ExcelManager{
         let quick_pending=rows(&state["workflow"]["shipments"]).iter().find(|s|
             text(s,"orderId")==id && s["transferred"]==true && s["legacyArchived"]!=true &&
             s["quickSnapshot"].is_object() && text(s,"quickDriverPhone").is_empty());
-        let queue_writable=writable&&(entry.is_some()||quick_pending.is_some());
+        let quick_sent=rows(&state["workflow"]["shipments"]).iter().any(|s|text(s,"orderId")==id && s["legacyArchived"]!=true && !text(s,"quickDriverPhone").is_empty());
+        let queue_writable=writable&&!quick_sent&&(entry.is_some()||quick_pending.is_some());
         let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
             .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
         let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
@@ -739,6 +740,7 @@ impl ExcelManager{
                     ui.label(format!("{} / 택배 {}건",customer,count));
                     ui.label("주문 및 배송 정보가 폐기되며 판매량과 일일 결산에서 제외됩니다.");
                     if has_tracking{ui.label("등록된 운송장 번호가 폐기됩니다.");}
+                    if quick_sent{ui.label("등록된 퀵 기사 전화번호가 폐기됩니다. 퀵 발송 취소는 직접 처리해 주세요.");}
                     if has_payment{ui.label("해당 주문의 입금 내역이 폐기됩니다. 입금액 환불은 직접 처리해 주세요.");}
                     if has_export||has_tracking{
                         ui.label("작성된 발송 및 취합 Excel에서 해당 주문 행을 삭제합니다.");

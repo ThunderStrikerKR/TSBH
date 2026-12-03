@@ -512,6 +512,24 @@ mod automatic_preview_cache_tests{
         })
     }
     #[test]
+    fn quick_notice_displays_manual_fee_and_collect_excludes_it_from_billing(){
+        let mut p=fixture();
+        p["state"]["orders"][0]["recipients"][0]["quickDelivery"]=json!(true);
+        p["state"]["orders"][0]["recipients"][0]["freightCode"]=json!("010");
+        p["state"]["workflow"]["shipments"][0]["charges"]["FACTORY"]=json!(25000);
+        let prepaid=payment_notice(&p).unwrap();
+        assert!(string(&prepaid,"payment").contains("퀵 운임 : 25,000원"));
+        assert!(string(&prepaid,"payment").contains("합계 : 38,500원"));
+        p["state"]["orders"][0]["recipients"][0]["freightCode"]=json!("020");
+        let collect=payment_notice(&p).unwrap();
+        assert!(string(&collect,"payment").contains("퀵 운임 : 착불 (25,000원)"));
+        assert!(string(&collect,"payment").contains("합계 : 11,000원"));
+        p["state"]["orders"][0]["recipients"][0]["quickDelivery"]=json!(false);
+        let parcel=payment_notice(&p).unwrap();
+        assert!(string(&parcel,"payment").contains("운임 : 착불"));
+        assert!(!string(&parcel,"payment").contains("퀵 운임"));
+    }
+    #[test]
     fn automatic_preview_cache_link_variants_preserve_payment_signature(){
         let mut p=fixture();
         let url="https://bandostand.com/product/test/123/";

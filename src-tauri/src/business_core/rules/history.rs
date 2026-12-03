@@ -418,6 +418,22 @@ mod tests {
         assert_eq!(rows[0]["status"],"엑셀 추출 완료");
         assert_eq!(rows[0]["total"],Value::Null);
     }
+    #[test]
+    fn quick_history_uses_driver_registration_and_keeps_parcel_tracking_separate(){
+        let mut state=json!({"orders":[{"id":"o","recipients":[{"id":"r","quickDelivery":true}]}],
+            "workflow":{"shipments":[{"id":"s","orderId":"o","recipientId":"r","transferred":true}],"queue":[],"groups":[]}});
+        assert_eq!(status(&state,"o"),"퀵 발송 대기");
+        state["workflow"]["shipments"][0]["quickDriverPhone"]=json!("010-0000-0000");
+        assert_eq!(status(&state,"o"),"퀵 발송 완료");
+        assert!(tracking_message(&state,"o",&json!([])).is_empty());
+        state["orders"][0]["recipients"].as_array_mut().unwrap().push(json!({"id":"r2"}));
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({"id":"s2","orderId":"o","recipientId":"r2","transferred":true,"tracking":{"STORE":"123456789"}}));
+        state["workflow"]["queue"]=json!([{"shipmentId":"s2","origin":"STORE","status":"QUEUED"}]);
+        assert_eq!(status(&state,"o"),"엑셀 추출 대기");
+        state["workflow"]["queue"][0]["status"]=json!("STORE_SENT");
+        assert_eq!(status(&state,"o"),"엑셀 추출 완료");
+        assert!(tracking_message(&state,"o",&json!([])).contains("123456789"));
+    }
     #[test] fn factory_reply_completes_only_with_applied_matching_tracking(){
         let state=json!({"orders":[{"id":"o1","clientId":"c1","raw":"709","createdAt":"2026-11-13",
             "recipients":[{"id":"r1","items":[] }]}],

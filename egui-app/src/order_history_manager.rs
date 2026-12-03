@@ -696,9 +696,16 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             let products=history_detail_products(snapshot,order_index,
                 recipient_index,shipment_index);
             let (freight,tracking)=history_shipment_logistics(shipment);
-            let freight_label=if freight=="운임 미확인"{freight.clone()}
-                else{format!("운임 {freight}")};
             let quick=shipment.is_some_and(|s|is_quick_history_shipment(s,recipient));
+            let freight_label=if quick{
+                let amount=shipment.and_then(|s|s["charges"].as_object())
+                    .and_then(|m|m.values().try_fold(0_i64,|sum,v|sum.checked_add(v.as_i64()?)));
+                let collect=field(display_recipient,"freightCode")=="020";
+                match amount{
+                    Some(n)=>format!("퀵 운임 {}{}",if collect{"착불 "}else{""},crate::display_format::display_won(n)),
+                    None=>"퀵 운임 미확인".to_owned()
+                }
+            }else if freight=="운임 미확인"{freight.clone()}else{format!("운임 {freight}")};
             let tracking_label=if quick{
                 let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
                 if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}
