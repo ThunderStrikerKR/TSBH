@@ -224,6 +224,7 @@ fn apply(payload:&Value)->Result<Value,String>{
         str_field(previous,"status")=="EXPORTED" ||
         (field(previous,"analysisRaw").as_str()==Some(raw) &&
          field(previous,"analysisClientId").as_str()==Some(client_id)&&
+         previous.get("senderReview").is_some()&&
          field(previous,"senderReview")==field(evidence,"senderReview")) {
         return Ok(json!({"order":previous}));
     }
