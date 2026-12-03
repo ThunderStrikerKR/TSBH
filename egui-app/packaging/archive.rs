@@ -1,0 +1,198 @@
+use super::{Result,fail,read_json,copy_file};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{self,Read,Write},path::{Path,PathBuf}};
+use sha2::{Digest,Sha256};
+use zip::{ZipArchive,ZipWriter,CompressionMethod,write::SimpleFileOptions};
+const FIXTURES:&[&str]=&[
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arccos.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arccosh.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arcsin.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arcsinh.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arctan.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-arctanh.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cbrt.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cos.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-cosh.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-exp.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-exp2.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-expm1.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log10.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log1p.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-log2.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-sin.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-sinh.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-tan.csv",
+    "runtime/Lib/site-packages/numpy/_core/tests/data/umath-validation-set-tanh.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/mt19937-testset-1.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/mt19937-testset-2.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/pcg64dxsm-testset-1.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/pcg64dxsm-testset-2.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/pcg64-testset-1.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/pcg64-testset-2.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/philox-testset-1.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/philox-testset-2.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/sfc64-testset-1.csv",
+    "runtime/Lib/site-packages/numpy/random/tests/data/sfc64-testset-2.csv",
+];
+fn reparse(m:&fs::Metadata)->bool{
+    #[cfg(windows)]{use std::os::windows::fs::MetadataExt;m.file_attributes()&0x400!=0||m.file_type().is_symlink()}
+    #[cfg(not(windows))]{m.file_type().is_symlink()}
+}
+pub fn regular(path:&Path)->Result<fs::Metadata>{
+    let m=fs::symlink_metadata(path)?;if !m.is_file()||reparse(&m){return fail(format!("Not a regular file: {}",path.display()));}Ok(m)
+}
+pub fn directory(path:&Path)->Result<()>{
+    let full=if path.is_absolute(){path.to_owned()}else{std::env::current_dir()?.join(path)};
+    for p in full.ancestors(){
+        if p.as_os_str().is_empty(){continue;}
+        let m=fs::symlink_metadata(p)?;
+        if !m.is_dir()||reparse(&m){return fail(format!("Unsafe directory: {}",p.display()));}
+    }
+    Ok(())
+}
+pub fn hash_bytes(data:&[u8])->String{format!("{:x}",Sha256::digest(data))}
+fn hash_reader(mut reader:impl Read)->Result<String>{
+    let mut h=Sha256::new();let mut buf=[0u8;65536];
+    loop{let n=reader.read(&mut buf)?;if n==0{break;}h.update(&buf[..n]);}
+    Ok(format!("{:x}",h.finalize()))
+}
+pub fn hash_file(path:&Path)->Result<String>{regular(path)?;hash_reader(fs::File::open(path)?)}
+fn valid_hash(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())}
+pub fn safe_relative(s:&str)->bool{
+    !s.is_empty()&&s.split('/').all(|p|{
+        let stem=p.split('.').next().unwrap_or("").to_ascii_uppercase();
+        !p.is_empty()&&p!="."&&p!=".."&&!p.ends_with(['.',' '])&&
+        !p.chars().any(|c|c.is_control()||"\\:<>\"|?*".contains(c))&&
+        !matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
+    })
+}
+fn allowed(s:&str,dir:bool)->bool{
+    if !safe_relative(s){return false;}
+    if !matches!(s.split('/').next().unwrap_or(""),"runtime"|"models"|"bundle-info.json"|"ocr-build-fingerprint.txt"|"bando-runtime-id.txt"){return false;}
+    let blocked=regex::Regex::new(r"(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$").expect("constant regex");
+    let parts:Vec<_>=s.split('/').collect();
+    for (i,p) in parts.iter().enumerate(){if blocked.is_match(p)&&!(i+1==parts.len()&&!dir&&FIXTURES.contains(&s)){return false;}}
+    true
+}
+pub fn required()->Vec<String>{
+    let mut v=vec!["runtime/python.exe".to_owned(),"bundle-info.json".into(),"bando-runtime-id.txt".into()];
+    for model in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{for f in ["inference.json","inference.pdiparams","inference.yml"]{v.push(format!("models/{model}/{f}"));}}
+    v
+}
+fn walk(root:&Path)->Result<Vec<(String,PathBuf,bool)>>{
+    directory(root)?;let mut out=Vec::new();let mut pending=vec![root.to_owned()];let mut seen=BTreeSet::new();
+    while let Some(dir)=pending.pop(){
+        for entry in fs::read_dir(dir)?{
+            let path=entry?.path();let m=fs::symlink_metadata(&path)?;
+            if reparse(&m)||!m.is_dir()&&!m.is_file(){return fail("Nonregular tree entry");}
+            let relative=path.strip_prefix(root)?.to_str().ok_or("Non-Unicode package path")?.replace('\\',"/");
+            if !safe_relative(&relative)||!seen.insert(relative.to_lowercase()){return fail("Unsafe or duplicate tree path");}
+            if m.is_dir(){pending.push(path.clone());}
+            out.push((relative,path,m.is_dir()));
+        }
+    }
+    out.sort_by(|a,b|a.0.cmp(&b.0));Ok(out)
+}
+pub fn tree_hashes(root:&Path)->Result<BTreeMap<String,String>>{
+    let mut out=BTreeMap::new();for (name,path,dir) in walk(root)?{if !dir{out.insert(name,hash_file(&path)?);}}Ok(out)
+}
+pub fn copy_tree(root:&Path,dest:&Path)->Result<()>{
+    fs::create_dir(dest)?;for (name,path,dir) in walk(root)?{let target=dest.join(name);if dir{fs::create_dir(&target)?;}else{copy_file(&path,&target)?;}}Ok(())
+}
+pub struct Inventory{expected:BTreeMap<String,String>,manifest:PathBuf}
+impl Inventory{
+    pub fn load(path:&Path,digest:&str)->Result<Self>{
+        if !valid_hash(digest)||!hash_file(path)?.eq_ignore_ascii_case(digest){return fail("Independent approval SHA256 mismatch");}
+        let v=read_json(path)?;
+        if v["schemaVersion"]!=1{return fail("Invalid approval schema");}
+        let mut expected=BTreeMap::new();
+        for e in v["files"].as_array().ok_or("Invalid approved files")?{
+            let name=e["path"].as_str().ok_or("Missing path")?;
+            let hash=e["sha256"].as_str().ok_or("Missing hash")?;
+            if !allowed(name,false)||!valid_hash(hash)||expected.insert(name.to_lowercase(),hash.to_lowercase()).is_some(){return fail("Invalid or duplicate approved path");}
+        }
+        if required().iter().any(|p|!expected.contains_key(&p.to_lowercase())){return fail("Required OCR component missing from inventory");}
+        Ok(Self{expected,manifest:fs::canonicalize(path)?})
+    }
+    pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
+        if self.manifest.starts_with(fs::canonicalize(root)?){return fail("Approval manifest must be outside OCR tree");}
+        let mut seen=BTreeMap::new();
+        for (name,path,dir) in walk(root)?{
+            if !allowed(&name,dir){return fail(format!("Blocked OCR path: {name}"));}
+            if !dir{seen.insert(name.to_lowercase(),hash_file(&path)?);}
+        }
+        if seen!=self.expected{return fail("Approved OCR tree differs from inventory");}
+        if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}
+        Ok(())
+    }
+    pub fn verify_baseline(&self,path:&Path,fingerprint:&str)->Result<()>{
+        regular(path)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;
+        let mut seen=BTreeMap::new();let mut stamp=None;
+        for i in 0..zip.len(){
+            let mut entry=zip.by_index(i)?;
+            let name=entry.name().to_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
+            let dir=entry.is_dir();let relative=name[4..].trim_end_matches('/');
+            if relative.is_empty()&&dir{continue;}
+            if !allowed(relative,dir)||entry.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe baseline entry");}
+            if dir{if entry.size()!=0{return fail("Nonempty directory entry");}continue;}
+            let hash=if relative=="bando-runtime-id.txt"{
+                if entry.size()>128{return fail("Oversized OCR identity");}
+                let mut data=Vec::new();entry.read_to_end(&mut data)?;
+                stamp=Some(String::from_utf8(data.clone())?);hash_bytes(&data)
+            }else{hash_reader(&mut entry)?};
+            if seen.insert(relative.to_lowercase(),hash).is_some(){return fail("Duplicate baseline entry");}
+        }
+        if seen!=self.expected||stamp.as_deref().map(str::trim)!=Some(fingerprint){return fail("Approved baseline differs from inventory");}
+        Ok(())
+    }
+}
+pub fn baseline_compatible(path:&Path,fingerprint:&str)->Result<bool>{
+    regular(path)?;let mut a=ZipArchive::new(fs::File::open(path)?)?;
+    let mut required:Vec<_>=required().into_iter().map(|p|format!("ocr/{p}")).collect();
+    required.extend(["ocr-required-id.txt","build-info.json","BANDO-HUB.exe"].into_iter().map(str::to_owned));
+    for p in required{if !a.by_name(&p).is_ok_and(|e|e.size()>0){return Ok(false);}}
+    let mut e=a.by_name("ocr/bando-runtime-id.txt")?;
+    if e.size()>128{return Ok(false);}
+    let mut s=String::new();e.read_to_string(&mut s)?;Ok(s.trim()==fingerprint)
+}
+pub fn write_zip(root:&Path,path:&Path)->Result<()>{
+    let mut zip=ZipWriter::new(fs::OpenOptions::new().write(true).create_new(true).open(path)?);
+    let opts=SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
+    for (name,p,dir) in walk(root)?{
+        if dir{zip.add_directory(format!("{name}/"),opts)?;}else{zip.start_file(name,opts)?;io::copy(&mut fs::File::open(p)?,&mut zip)?;}
+    }
+    zip.finish()?.sync_all()?;Ok(())
+}
+pub fn extract(path:&Path,dest:&Path)->Result<()>{
+    regular(path)?;fs::create_dir(dest)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;let mut seen=BTreeSet::new();
+    for i in 0..zip.len(){
+        let mut e=zip.by_index(i)?;let name=e.name().trim_end_matches('/').to_owned();
+        if !safe_relative(&name)||!seen.insert(name.to_lowercase())||e.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe or duplicate archive entry");}
+        let p=dest.join(name);
+        if e.is_dir(){if e.size()!=0{return fail("Nonempty archive directory");}fs::create_dir_all(&p)?;}
+        else{fs::create_dir_all(p.parent().ok_or("Missing parent")?)?;let mut out=fs::OpenOptions::new().write(true).create_new(true).open(p)?;io::copy(&mut e,&mut out)?;out.flush()?;}
+    }
+    Ok(())
+}
+pub fn publish(candidate:&Path,dest:&Path)->Result<()>{
+    regular(candidate)?;
+    if !dest.exists(){fs::rename(candidate,dest)?;return Ok(());}
+    regular(dest)?;
+    let backup=dest.with_extension(format!("zip.{}.bak",uuid::Uuid::new_v4()));
+    #[cfg(windows)]{
+        use std::os::windows::ffi::OsStrExt;
+        let wide=|p:&Path|p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+        let (a,b,c)=(wide(dest),wide(candidate),wide(&backup));
+        let ok=unsafe{windows_sys::Win32::Storage::FileSystem::ReplaceFileW(a.as_ptr(),b.as_ptr(),c.as_ptr(),0,std::ptr::null(),std::ptr::null())};
+        if ok==0{return Err(io::Error::last_os_error().into());}
+    }
+    #[cfg(not(windows))]{let _=backup;return fail("Atomic Windows replacement requires Windows");}
+    #[cfg(windows)]{Ok(())}
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn path_policy(){for p in ["../a","a/../b","a\\b","C:/a","a//b","a/CON","a.","a "]{assert!(!safe_relative(p),"{p}");}assert!(allowed("runtime/python.exe",false));assert!(!allowed("runtime/.env",false));assert!(!allowed("runtime/customer.db",false));assert!(!allowed("runtime/test.csv",false));assert!(allowed(FIXTURES[0],false));assert!(!allowed(FIXTURES[0],true));}
+    #[test]fn zip_roundtrip(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let root=s.0.join("source");fs::create_dir(&root).unwrap();fs::write(root.join(".hidden"),b"sample").unwrap();fs::write(root.join("BANDO-HUB.exe"),b"synthetic").unwrap();let zip=s.0.join("test.zip");write_zip(&root,&zip).unwrap();let out=s.0.join("out");extract(&zip,&out).unwrap();assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&out).unwrap());}
+    #[test]fn reject_traversal(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let zip=s.0.join("bad.zip");let mut w=ZipWriter::new(fs::File::create(&zip).unwrap());w.start_file("../escape",SimpleFileOptions::default()).unwrap();w.write_all(b"x").unwrap();w.finish().unwrap();assert!(extract(&zip,&s.0.join("out")).is_err());assert!(!s.0.join("escape").exists());}
+}

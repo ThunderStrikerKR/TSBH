@@ -79,3 +79,9 @@ v0.8.1의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택
 5. 설정 버전, 접수, 상품/거래처 수정, 엑셀 송장 출력 및 회신, OCR, 주문 내역 및 일일 결산을 점검한다. 기존 DB에 자동 색상 정리 경로가 있으므로 업그레이드 전 백업은 필수다.
 
 빌드와 OCR 검증 성공 여부는 Windows에서 실제 패키징 실행 후 판정한다. 운영 배포 승인 및 UI 실화면 검증은 별도이며 이 문서는 합격 증거가 아니다.
+
+## 213차 Rust 패키징 이전 후보 (검증 중)
+
+- 기존 운영 CMD는 유지. 현행 v0.8.2 Full/Update의 Rust 후보는 `cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Update` 또는 `-Full -PreparedOcrRoot <승인 경로>`로 실행한다. 승인 환경변수 및 명시 옵션은 종전 계약 유지. 실행은 Windows x64, 정확한 소스 CI 및 독립 승인 자료가 필요하며 검증 후 ZIP을 생성하므로 테스트 목적은 승인된 격리 환경으로 제한한다.
+- 패키징은 별도 bin이며 고객 EXE에 포함되지 않는다. 기존 의존성과 Cargo.lock 사용. Rust가 옵션/버전/호환 식별자/기준 ZIP 및 OCR 선택, 파일/해시/CI 검증, Release 빌드, 파일 구성, ZIP 생성·추출 검증, Windows 원자 교체/백업과 임시 작업 정리를 담당한다. PowerShell의 사용자 환경변수 조회 및 hash-pinned CPython 준비, Python 의존성 검증/감사 및 OCR 추론은 유지. v0.8.1 신규 OCR 후보 준비는 종전 스크립트로만 수행한다.
+- 기존 CMD, 스크립트, 수동 승인 OCR acceptance 및 업무 엔진은 삭제/변경하지 않는다. 후보의 CI, 기존 스크립트와 동일한 승인 자료를 이용한 Full/Update 대조 및 이전 ZIP 보존 검증 전 기본 경로 전환 금지. 병합만으로 배포 승인 아님. Windows 패키징 검증 전 OPEN.
