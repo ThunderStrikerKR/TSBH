@@ -1697,25 +1697,6 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false}
     }).collect::<Vec<_>>();
-    if sender_only{
-        // Shared source-local lexical alternatives only: no recipient
-        // neighborhood context, ownership, or product-slice decisions.
-        for row in &mut rows{
-            let text=row.line.text;
-            let mut names=recipient_proposals(text,row.address,row.contact_spans.first().map(|s|s.0),false,search);
-            if let Some(span)=row.explicit_name.or_else(||explicit_recipient_span(text,&sender,phone)){
-                if !names.iter().any(|n|n.span==span){
-                    names.push(NameProposal{span,requirement:NameRequirement::Structural});
-                }
-            }
-            search.prepare(text);
-            for proposal in &names{
-                if let Some(probe)=proposal.probe(text){search.prepare(probe);}
-            }
-            row.names=names;
-        }
-        return DocumentCandidates::new(geometry,rows,partitions,search);
-    }
     let contexts=physical_line_contexts(geometry,&rows);
     for row in &mut rows{
         let line=&row.line;
@@ -1723,7 +1704,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         let text=line.text;
         let alternatives=recipient_proposals(text,row.address,row.contact_spans.first().map(|s|s.0),near_delivery,search);
         // Explicit labels are an evidence tier, not a truncated candidate list.
-        let mut names=if let Some(span)=row.explicit_name{
+        let mut names=if let Some(span)=row.explicit_name.or_else(||sender_only.then(||explicit_recipient_span(text,&sender,phone)).flatten()){
             vec![NameProposal{span,requirement:NameRequirement::Structural}]
         }else if after_label&&row.address.is_none()&&row.contact_spans.is_empty()&&!other_recipient_field(text.trim()){
             trim_span(text,0,text.len()).into_iter().map(|span|NameProposal{span,requirement:NameRequirement::Structural}).collect()
@@ -1740,6 +1721,14 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         search.prepare(line.text);
         for proposal in &names{
             if let Some(probe)=proposal.probe(text){search.prepare(probe);}
+        }
+        row.near_delivery=near_delivery;
+        row.after_label=after_label;
+        if sender_only{
+            // Same raw candidate discovery, no recipient composition or
+            // material slicing. Final discovery uses only projected text.
+            row.names=names;
+            continue;
         }
         let mut slices=HashMap::new();
         // Exclude the address-associated postal marker from the item
@@ -1759,8 +1748,6 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             let has_quantity=!search.quantities(prefix).is_empty();
             row.model_before_address=ts_semantics::model_before_address(prefix,known,has_quantity);
         }
-        row.near_delivery=near_delivery;
-        row.after_label=after_label;
         row.names=names;
         row.product_slices=slices;
     }
@@ -6608,6 +6595,20 @@ mod tests {
         assert_eq!(restored["senderIsolationSpans"],first["senderIsolationSpans"]);
         review["spans"]=json!([]);
         assert!(analyze_with_sender_review(raw,&state,Some(&client),false,weights::BASELINE,false,Some(&review)).is_err());
+    }
+    #[test]
+    fn sender_and_recipient_candidate_discovery_share_neighborhood_names(){
+        let state=state();
+        let raw="가상청소년문화예술진흥재단\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let geometry=SourceGeometry::new(raw);
+        let mut left=ProductSearch::new(&state,"");
+        let mut right=ProductSearch::new(&state,"");
+        let pre=collect_document_view(&geometry,&phone_regex(),&recipient_label(),&mut left,true);
+        let final_view=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut right);
+        let names=|d:&DocumentCandidates<'_,'_>|d.occurrences.iter().filter(|c|c.kind=="name")
+            .map(|c|c.span).collect::<Vec<_>>();
+        assert_eq!(names(&pre),names(&final_view));
+        assert!(names(&pre).iter().any(|s|s.text(raw)=="가상청소년문화예술진흥재단"));
     }
     #[test]
     fn sender_prepass_preserves_missing_contact_and_reverse_written_recipient_order(){

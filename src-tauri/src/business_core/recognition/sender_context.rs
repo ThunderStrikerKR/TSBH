@@ -374,21 +374,85 @@ fn name_offsets(row:&super::LineCandidates<'_>)->Vec<usize>{
         &&!row.contacts.iter().any(|c|n.span.0<c.span.1&&c.span.0<n.span.1))
         .map(|n|row.line.start+n.span.0).collect()
 }
+// Preserve the source identity of each selected relation until the
+// configuration is scored. Paragraph and cycle are observations, not
+// independent votes for every edge within the same block.
+#[derive(Clone,Copy)]
+struct RelationVote{
+    from:usize,to:usize,evidence:super::DeliveryRelationEvidence,
+    paragraph:Option<usize>,
+}
+impl RelationVote{
+    fn new(geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
+        from:usize,to:usize,profile:weights::Profile)->Self{
+        let evidence=relation_at(geometry,shared,from,to,profile);
+        let paragraph=evidence.paragraph.then(||super::features::position(geometry,from).paragraph);
+        Self{from,to,evidence,paragraph}
+    }
+    fn edge(self)->(usize,usize){(self.from.min(self.to),self.from.max(self.to))}
+}
+#[derive(Clone,Copy,Default)]
+struct OwnerSupport{
+    direct:Option<RelationVote>,
+    chain:Option<(RelationVote,RelationVote)>,
+    direction:i64,
+}
+#[derive(Default)]
+struct UsedRelations{
+    edges:std::collections::BTreeSet<(usize,usize)>,
+    paragraphs:std::collections::BTreeSet<usize>,
+    cycles:std::collections::BTreeSet<(usize,usize)>,
+}
+impl UsedRelations{
+    fn remaining(&self,v:RelationVote)->super::DeliveryRelationEvidence{
+        let mut e=v.evidence;
+        if self.edges.contains(&v.edge()){e.distance=0;}
+        e.paragraph=v.paragraph.is_some_and(|p|!self.paragraphs.contains(&p));
+        e.cycle=e.cycle.filter(|c|!self.cycles.contains(c));
+        e
+    }
+    fn consume(&mut self,v:RelationVote){
+        self.edges.insert(v.edge());
+        if let Some(p)=v.paragraph{self.paragraphs.insert(p);}
+        if let Some(c)=v.evidence.cycle{self.cycles.insert(c);}
+    }
+}
+// All direct evidence is counted first. A chain contributes only its
+// distinct local edge, bounded by the affinity of the address to the
+// proposed owner. The affinity is a bound, not another additive vote.
+fn configuration_support(roles:&[OwnerSupport],profile:weights::Profile)->i64{
+    let mut used=UsedRelations::default();
+    let mut score=0;
+    for support in roles{
+        if let Some(direct)=support.direct{
+            score+=used.remaining(direct).score(profile)+support.direction;
+            used.consume(direct);
+        }
+    }
+    for support in roles{
+        if let Some((local,affinity))=support.chain{
+            let direct=support.direct.map(|d|d.evidence).unwrap_or_default();
+            let bound=affinity.evidence.without_shared_structure(direct).score(profile);
+            score+=used.remaining(local).score(profile).min(bound);
+            used.consume(local);
+        }
+    }
+    score
+}
 fn owner_support(geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
     names:&[usize],addresses:&[usize],at:usize,contact:bool,order:Option<bool>,
-    profile:weights::Profile)->i64{
-    // Same direct and independent address-chain calculation for either
-    // side. A name candidate remains an alternative, not an assigned owner.
+    profile:weights::Profile)->OwnerSupport{
     names.iter().map(|&name|{
-        let direct=relation_at(geometry,shared,name,at,profile);
+        let direct=RelationVote::new(geometry,shared,name,at,profile);
         let chain=if contact{addresses.iter().filter(|&&a|a!=at&&a!=name).map(|&a|{
-            let local=relation_at(geometry,shared,at,a,profile);
-            let affinity=relation_at(geometry,shared,name,a,profile);
-            super::address_chain_support(profile,direct,local,super::AddressAffinity::Observed(affinity))
-        }).max().unwrap_or(0)}else{0};
-        direct.score(profile)+chain+
-            profile.observed_direction(name!=at&&order==Some(name<at))
-    }).max().unwrap_or(0)
+            let local=RelationVote::new(geometry,shared,at,a,profile);
+            let affinity=RelationVote::new(geometry,shared,name,a,profile);
+            (local,affinity)
+        }).max_by_key(|&(local,affinity)|super::address_chain_support(profile,direct.evidence,
+            local.evidence,super::AddressAffinity::Observed(affinity.evidence)))}else{None};
+        OwnerSupport{direct:Some(direct),chain,
+            direction:profile.observed_direction(name!=at&&order==Some(name<at))}
+    }).max_by_key(|s|configuration_support(&[*s],profile)).unwrap_or_default()
 }
 fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
     indices:&[usize],eligible:&[bool],geometry:&SourceGeometry<'_>,
@@ -421,7 +485,7 @@ fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
     }
     // Bound contributions by written role, not the number of duplicate
     // lexical proposals. Each side evaluates the same disputed coordinates.
-    let mut sender=[0;2];let mut recipient=[0;2];
+    let mut sender=[OwnerSupport::default();2];let mut recipient=[OwnerSupport::default();2];
     for &i in indices{
         let Some(e)=indexed[i]else{continue;};
         let row=rows[i].row;
@@ -435,13 +499,15 @@ fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
                 // One comparative relationship per role: pick the most
                 // strongly supported source comparison without counting
                 // alternate spans as additional observations.
-                if ss.max(rs)>sender[role].max(recipient[role]){
+                let strength=|a:OwnerSupport,b:OwnerSupport|
+                    configuration_support(&[a],profile).max(configuration_support(&[b],profile));
+                if strength(ss,rs)>strength(sender[role],recipient[role]){
                     sender[role]=ss;recipient[role]=rs;
                 }
             }
         }
     }
-    (sender.into_iter().sum(),recipient.into_iter().sum())
+    (configuration_support(&sender,profile),configuration_support(&recipient,profile))
 }
 pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
     geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
@@ -518,6 +584,19 @@ pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn configuration_scores_shared_paragraph_cycle_and_source_edges_once(){
+        let vote=|from,to,distance|RelationVote{from,to,paragraph:Some(0),
+            evidence:super::super::DeliveryRelationEvidence{distance,paragraph:true,cycle:Some((0,0))}};
+        let name_address=vote(0,10,800);
+        let name_contact=vote(0,20,600);
+        let address_contact=vote(10,20,700);
+        let a=OwnerSupport{direct:Some(name_address),chain:None,direction:0};
+        let c=OwnerSupport{direct:Some(name_contact),chain:Some((address_contact,name_address)),direction:0};
+        assert_eq!(configuration_support(&[a,c],weights::BASELINE),4100);
+        assert_eq!(configuration_support(&[c,a],weights::BASELINE),4100);
+        assert_eq!(configuration_support(&[a,a],weights::BASELINE),2800);
+    }
     #[test]
     fn address_evidence_distinguishes_typos_missing_and_conflicting_numbers(){
         let master="서울특별시 종로구 삼일대로 428 2층";
