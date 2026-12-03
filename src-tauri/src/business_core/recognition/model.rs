@@ -739,7 +739,7 @@ pub(super) struct ProductHypotheses<'a>{
     registered_model:bool,
     model_spans:Vec<(usize,usize)>,
     context:Option<String>,
-    configuration_context:Option<String>,
+    configuration_occurrences:HashMap<(&'a str,&'a str),Vec<(usize,usize)>>,
     branded:Vec<&'a Value>,
     known_brand:bool,
 }
@@ -799,7 +799,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let mut cache=TermMatches::new();
     let mut family=Vec::new();
     let names=ps.iter().zip(&catalog.terms).flat_map(|(&p,terms)|
-        evidence(text,p,terms,&verified,&mut family,&mut cache)).collect();
+        evidence(text,p,terms,&verified,&mut family,&mut cache)).collect::<Vec<_>>();
     let aliases=alias_entries(text,state,client_id,&catalog.by_id,&mut cache);
     let lead_spans=ps.iter().filter_map(|p|
         all_terms(text,lead(p),true,&mut cache).first().copied()
@@ -807,7 +807,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let color_hints=code_color_hints(text,catalog.models(),&mut cache);
     let color_codes=color_hints.iter().flat_map(|h|
         catalog.model_index.get(&model_key(&h.base)).into_iter().flatten().copied()
-        .map(move |p|Entry{p,priority:2,span:h.span})).collect();
+        .map(move |p|Entry{p,priority:2,span:h.span})).collect::<Vec<_>>();
     let (semantic,semantic_allowed)=conductor_semantic_entries(text,ps);
     let mut lexical=Vec::new();
     static OPTIONS:OnceLock<Regex>=OnceLock::new();
@@ -830,7 +830,20 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let branded=ps.iter().copied().filter(|p|
         brand_matches(text,&brand_words(state,p))).collect();
     let known_brand=known_brand(text,state);
-    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_context:None,branded,known_brand}
+    let mut configuration_occurrences=HashMap::new();
+    let mut seen=HashSet::new();
+    for p in names.iter().chain(&family).chain(&color_codes).chain(&semantic).map(|e|e.p)
+        .chain(aliases.iter().map(|a|a.product)){
+        let id=str_field(p,"id");
+        if !seen.insert(id)||str_field(p,"sellingUnit")!="2개 구성"{continue;}
+        for variant in variants(p){
+            let spans=variant_configuration_spans(text,p,variant,&mut cache);
+            if !spans.is_empty(){
+                configuration_occurrences.insert((id,str_field(variant,"id")),spans);
+            }
+        }
+    }
+    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,branded,known_brand}
 }
 // Borrow every currently discovered positioned identity. The document
 // supplies its absolute source offset; no regex or SKU evaluation here.
@@ -855,8 +868,7 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // Source-role constraints shared by product and quantity evaluation.
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
-pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
-    let text=pool.configuration_context.as_deref().or(pool.context.as_deref()).unwrap_or(text);
+pub(super) fn quantity_role_spans(_text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
     let mut identities=Vec::new();
     let mut products=HashMap::<&str,&Value>::new();
     for entry in pool.names.iter().filter(|e|e.priority>=2)
@@ -871,11 +883,9 @@ pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(
     // A bare numeric option is not enough to classify an order number.
     // Use the existing sale-unit metadata and an actual, complete
     // configuration phrase at its own position, for every variant.
-    let mut configuration=Vec::new();
-    let mut cache=TermMatches::new();
-    for p in products.values(){
-        configuration.extend(configuration_spans(text,p,&mut cache));
-    }
+    let mut configuration=pool.configuration_occurrences.iter()
+        .filter(|((id,_),_)|products.contains_key(id))
+        .flat_map(|(_,spans)|spans.iter().copied()).collect::<Vec<_>>();
     identities.sort_unstable();identities.dedup();
     configuration.sort_unstable();configuration.dedup();
     (identities,configuration)
@@ -890,24 +900,14 @@ fn variant_configuration_spans(text:&str,p:&Value,variant:&Value,cache:&mut Term
     let mut out=all_terms(text,option,false,cache).to_vec();
     out.sort_unstable();out.dedup();out
 }
-fn configuration_spans(text:&str,p:&Value,cache:&mut TermMatches)->Vec<(usize,usize)>{
-    let mut out=variants(p).into_iter().flat_map(|v|
-        variant_configuration_spans(text,p,v,cache)).collect::<Vec<_>>();
-    out.sort_unstable();out.dedup();out
-}
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
 // A rejected representative cannot veto another eligible occurrence.
 // Returning None means every positioned identity is in conflict, not
 // a new unknown product. No rank, selected SKU or display list is used.
-#[cfg(test)]
 pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
-    permits:impl Fn((usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
-    source_scope_with_configuration(text,pool,state,&permits,&permits)
-}
-pub(super) fn source_scope_with_configuration<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
-    permits:impl Fn((usize,usize))->bool,
-    permits_configuration:impl Fn((usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
+    permits_role:impl Fn(&'static str,(usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
+    let permits=|span|permits_role("product",span);
     let mut any=false;
     let mut excluded=false;
     visit_occurrences(pool,|_,_,_,span|{any=true;excluded|=!permits(span);});
@@ -919,22 +919,18 @@ pub(super) fn source_scope_with_configuration<'a>(text:&str,pool:&ProductHypothe
     // This string is evaluation context only; original source offsets,
     // evidence text and user-facing values still refer to text.
     let mut context=None::<String>;
-    let mut configuration_context=None::<String>;
-    let mut distinct_configuration=false;
     for (start,ch) in text.char_indices(){
         let end=start+ch.len_utf8();
-        let identity=permits((start,end));
-        let configuration=permits_configuration((start,end));
-        distinct_configuration|=identity!=configuration;
-        let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
-        if !identity{
+        if !permits((start,end)){
+            let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
             context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
         }
-        if !configuration{
-            configuration_context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
-        }
     }
-    if !excluded&&context.is_none()&&!distinct_configuration{return Some(None);}
+    // Configuration is a positioned lexical candidate, not a second
+    // textual analysis. Test its own role against the common graph.
+    excluded|=pool.configuration_occurrences.values().flatten()
+        .any(|&span|!permits_role("configuration",span));
+    if !excluded&&context.is_none(){return Some(None);}
     let mut scoped=pool.clone();
     scoped.names.retain(|e|permits(e.span));
     scoped.family.retain(|e|permits(e.span));
@@ -959,11 +955,10 @@ pub(super) fn source_scope_with_configuration<'a>(text:&str,pool:&ProductHypothe
         scoped.semantic_allowed=!scoped.semantic.is_empty()&&
             !semantic_competing_code(context);
     }
-    scoped.configuration_context=if distinct_configuration{
-        // Some(original) is intentional when only quantity roles were
-        // masked in the identity view.
-        Some(configuration_context.unwrap_or_else(||text.to_owned()))
-    }else{None};
+    scoped.configuration_occurrences.retain(|_,spans|{
+        spans.retain(|&span|permits_role("configuration",span));
+        !spans.is_empty()
+    });
     scoped.context=context;
     if any&&scoped.names.is_empty()&&scoped.family.is_empty()&&scoped.color_codes.is_empty()&&
         scoped.semantic.is_empty()&&scoped.aliases.is_empty(){return None;}
@@ -997,7 +992,6 @@ fn explicit_color<'a>(words:&'a [(String,(usize,usize))],hints:&[&'a ColorHint])
 pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,trace:bool,profile:Profile)->Decision{
     let source=text;
     let text=hypotheses.context.as_deref().unwrap_or(source);
-    let configuration_text=hypotheses.configuration_context.as_deref().unwrap_or(text);
     let ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
     let holes_missing=no_holes(text);
@@ -1093,24 +1087,33 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let alias_selected=if alias_matches.len()==1{
         Some((*alias_matches[0]).clone())
     }else{None};
-    let mut chosen = if independent_models{None}
-        else if color_matched.len()==1 {color_matched.first().cloned()}
-        else if !color_conflict {
-            // A scoped alias can distinguish already color-compatible
-            // competing sale units. It cannot substitute an incompatible
-            // identity when the requested color is explicit.
+    let proof_kind=|entry:&Entry<'_>|{
+        if semantic_name{Some(IdentityRelationStatus::IndependentSemantic)}
+        else if entry.priority>=2{Some(IdentityRelationStatus::IndependentLiteral)}
+        else if scoped_ids.contains(str_field(entry.p,"id")){
+            Some(IdentityRelationStatus::IndependentAlias)
+        }else{None}
+    };
+    // A unique independently compatible identity or a unique scoped
+    // alias intersection is the existing evidence rule. This proposal
+    // is not a displayed recommendation or a quantity-driven winner.
+    let tentative=if independent_models{None}
+        else if color_matched.len()==1{color_matched.first().cloned()}
+        else if !color_conflict{
             alias_selected.filter(|e|configuration_compatible(e.p,proof,verified,explicit.as_deref()))
         }else{None};
+    let mut identity_proof=tentative.as_ref().and_then(|e|
+        proof_kind(e).map(|reason|(e.clone(),reason)));
     let exact: Vec<_> = if independent_models {code_entries.clone()}
         else if let Some(ref color) = explicit {
         code_entries.iter().filter(|e|configuration_compatible(e.p,proof,verified,Some(color)))
             .cloned().collect()
-    } else if let Some(ref pick) = chosen {
+    } else if let Some(ref pick) = tentative {
         code_entries.iter().filter(|e| str_field(e.p,"id") == str_field(pick.p,"id"))
             .cloned().collect()
     } else { code_entries.clone() };
     let registration_error=|a:&AliasEntry<'_>|{
-        exact.len()==1&&chosen.as_ref().is_some_and(|e|e.priority>=2)&&
+        exact.len()==1&&tentative.as_ref().is_some_and(|e|e.priority>=2)&&
             str_field(a.product,"id")!=str_field(exact[0].p,"id")&&
             a.spans.iter().any(|&(start,end)|exact[0].span.0<=start&&end<=exact[0].span.1)&&
             model_names(exact[0].p).iter().any(|name|
@@ -1124,7 +1127,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             .any(|a| !exact.iter().any(|e| str_field(e.p,"id") == str_field(a.product,"id"))&&
                 !registration_error(a)))
         || (exact.is_empty() && scoped_ids.len()>1);
-    let category_mismatch = chosen.as_ref().map_or(false, |pick| {
+    let category_mismatch = tentative.as_ref().map_or(false, |pick| {
         let declared = category(text);
         let item_type = category(&format!("{} {} {}",str_field(pick.p,"category"),
             str_field(pick.p,"subtitle"),str_field(pick.p,"name")));
@@ -1139,15 +1142,9 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
                 p, priority: 0, span: lead_spans.get(str_field(p,"id")).copied().unwrap_or((0,text.len()))
             }).collect::<Vec<_>>()
     } else if category_mismatch { exact.clone() } else { entries };
-    if alias_conflict || category_mismatch || broad || branded_category { chosen = None; }
-    if broad { available.clear(); }
-    // A descriptive fragment alone is a recommendation, not a
-    // registered identity assertion. The established vocabulary-level
-    // semantic rule and explicit registered aliases remain eligible.
-    if chosen.as_ref().is_some_and(|e|e.priority<2&&!semantic_name&&
-        !scoped_ids.contains(str_field(e.p,"id"))){
-        chosen=None;
-    }
+    if alias_conflict||category_mismatch||broad||branded_category{identity_proof=None;}
+    if broad{available.clear();}
+    let chosen=identity_proof.as_ref().map(|(entry,_)|entry);
     let recommendation_only=chosen.is_none()&&available.len()==1&&
         available[0].priority<2&&!semantic_name&&!scoped_ids.contains(str_field(available[0].p,"id"))&&
         !alias_conflict&&!category_mismatch&&!broad&&!branded_category;
@@ -1208,25 +1205,14 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else { (None,None,source.trim().to_owned(),"FACTORY".to_owned()) };
     let span = chosen.as_ref().map(|e|e.span)
         .or_else(|| available.first().map(|e|e.span));
-    // Only the existing independently verified identity rules constrain
-    // a role. strongest() never removes an identity merely for its score.
-    // A descriptive recommendation has no such authority.
-    let independent_identity=chosen.as_ref().and_then(|entry|{
-        let status=match kind{
-            "NAME"=>IdentityRelationStatus::IndependentLiteral,
-            "CLIENT_ALIAS"|"COMMON_ALIAS"=>IdentityRelationStatus::IndependentAlias,
-            "SEMANTIC_NAME"=>IdentityRelationStatus::IndependentSemantic,
-            _=>return None,
-        };
-        Some((str_field(entry.p,"id"),status))
-    });
+    let independent_identity=identity_proof.as_ref().map(|(entry,reason)|
+        (str_field(entry.p,"id"),*reason));
     // Identity evaluation uses the existing independent literal,
     // color, option and alias constraints. Keep the evaluated candidates
     // even when those constraints identify one product. Only independent
     // source proof, not delivery completeness or a count score, can
     // constrain the applicable identity. Distinct coordinates survive.
     let mut relation_candidates=Vec::new();
-    let mut relation_cache=TermMatches::new();
     // Index positioned identities once; never scan the catalog
     // occurrence pool again for every candidate. Weak name fragments
     // may be a displayed recommendation but not extra written items.
@@ -1273,7 +1259,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             else{eligible.into_iter().map(|v|{
                 let variant=str_field(v,"id");
                 ((!variant.is_empty()).then(||variant.to_owned()),
-                    variant_configuration_spans(configuration_text,entry.p,v,&mut relation_cache))
+                    hypotheses.configuration_occurrences.get(&(id,variant)).cloned().unwrap_or_default())
             }).collect::<Vec<_>>()}
         };
         // Same-identity nested spelling spans describe one occurrence.
@@ -1512,7 +1498,7 @@ mod option_boundary_tests {
             let raw="가상브랜드 가방 포함 화이트 GT-1 가방 미포함";
             let pool=collect(raw,&state,"");
             let at=raw.find("GT-1").unwrap();
-            let scope=source_scope(raw,&pool,&state,|(a,_)|a>=at).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
             let d=evaluate_with_profile(raw,&scope,false,profile);
             assert_eq!(d.product_id.as_deref(),Some("plain"));
             assert_eq!(d.span,Some((at,at+4)));
@@ -1520,7 +1506,7 @@ mod option_boundary_tests {
             let raw="민판 709";
             let pool=collect(raw,&state,"");
             let at=raw.find("709").unwrap();
-            let scope=source_scope(raw,&pool,&state,|(a,_)|a>=at).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scope,false,profile).product_id.as_deref(),Some("holes"));
         }
     }
@@ -1534,14 +1520,14 @@ mod option_boundary_tests {
         let pool=collect(raw,&state,"");
         for profile in super::super::weights::EXPERIMENTS{
             assert!(evaluate_with_profile(raw,&pool,false,profile).product_id.is_none());
-            let scoped=source_scope(raw,&pool,&state,|(a,_)|a>=5).unwrap().unwrap();
+            let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scoped,false,profile).product_id.as_deref(),Some("b"));
-            assert!(source_scope(raw,&pool,&state,|_|false).is_none());
-            assert!(source_scope(raw,&pool,&state,|_|true).unwrap().is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|false).is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|true).unwrap().is_none());
         }
         let raw="GT-1 가상별칭";
         let pool=collect(raw,&state,"");
-        let scoped=source_scope(raw,&pool,&state,|(a,_)|a>=5).unwrap().unwrap();
+        let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
         assert_eq!(evaluate(raw,&scoped).product_id.as_deref(),Some("b"));
     }
     #[test]
