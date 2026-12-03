@@ -132,9 +132,11 @@ struct ProductHit {
     line: usize,
     raw: String,
     decision: Value,
-    // Absolute byte positions of independently possible product occurrences.
-    // A display recommendation is never the only ownership coordinate.
+    // Exact source alternatives; never a fabricated enclosing span.
     relation_spans:Vec<(usize,usize)>,
+    // A possible direct count competes for this source but is not
+    // independently established under every applicable identity.
+    conditional_quantities:Vec<usize>,
     quantities: Vec<usize>,
     common: bool,
     each: bool,
@@ -665,7 +667,13 @@ struct ProductProbe<'s>{
 #[derive(Clone)]
 struct EvaluatedProduct{
     decision:Value,
-    relation_spans:Vec<(usize,usize)>,
+    relations:Vec<model::ProductRelationCandidate>,
+}
+impl EvaluatedProduct{
+    fn spans(&self,offset:usize)->Vec<(usize,usize)>{
+        let mut spans=self.relations.iter().map(|c|(offset+c.span.0,offset+c.span.1)).collect::<Vec<_>>();
+        spans.sort_unstable();spans.dedup();spans
+    }
 }
 struct ProductSearch<'a,'s>{
     state:&'s Value,
@@ -750,7 +758,7 @@ impl<'a,'s> ProductSearch<'a,'s>{
 }
 fn evaluate_product_relations(text:&str,pool:&model::ProductHypotheses<'_>,trace:bool,profile:weights::Profile)->EvaluatedProduct{
     let decision=model::evaluate_with_profile(text,pool,trace,profile);
-    EvaluatedProduct{decision:model::decision_json(&decision),relation_spans:decision.relation_spans}
+    EvaluatedProduct{decision:model::decision_json(&decision),relations:decision.relation_candidates}
 }
 #[cfg(test)]
 fn evaluate_product_probe(text:&str,pool:&model::ProductHypotheses<'_>,trace:bool,profile:weights::Profile)->Value{
@@ -2568,14 +2576,15 @@ fn document_product_direction(anchors:&[usize],events:&[Evidence],hits:&[Product
     resolved_direction:Option<bool>)->(Option<bool>,&'static str){
     let mut directions=vec![0u8;anchors.len()];
     for (hit,owner) in hits.iter().zip(local){
-        if hit.relation_spans.len()>1{continue;}
         if let Some((idx,_))=*owner{
             // Name-relative order cannot be inferred from an address
             // used as the representative of a nameless delivery block.
             if events[anchors[idx]].kind!="name"{continue;}
             let product=events[hit.evidence].start;
             let anchor=events[anchors[idx]].start;
-            if product!=anchor{directions[idx]|=if product<anchor{1}else{2};}
+            let before=product<anchor&&hit.relation_spans.iter().all(|&(a,_)|a<anchor);
+            let after=product>anchor&&hit.relation_spans.iter().all(|&(a,_)|a>anchor);
+            if before{directions[idx]|=1;}else if after{directions[idx]|=2;}
         }
     }
     let leading=directions.iter().filter(|&&d|d==1).count();
@@ -2623,10 +2632,16 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         return OwnerAssessment::default();
     }
     let direct_relation=|a:usize,b:usize|{
-        let r=features.map_or_else(||features::relation(geometry,events[b].start,events[a].start),
-            |f|f.between(events[b].start,events[a].start));
-        let direct=delivery_relation_evidence(profile,&r,
-            delivery_cycle_identity(&delivery_index.cycles,events,b,a,features));
+        let position=if b==evidence_index{offset}else{events[b].start};
+        let r=features.map_or_else(||features::relation(geometry,position,events[a].start),
+            |f|f.between(position,events[a].start));
+        let cycle=match (delivery_index.cycles.get(b).copied().flatten(),
+            delivery_index.cycles.get(a).copied().flatten()){
+            (Some(x),Some(y))=>(x==y).then_some((usize::MAX,x)),
+            _=>features.and_then(|f|f.delivery_repeat_relation(position,events[a].start))
+                .and_then(|(id,x,y)|(x==y).then_some((id,x))),
+        };
+        let direct=delivery_relation_evidence(profile,&r,cycle);
         (direct,r)
     };
     let candidates=anchors.iter().enumerate().map(|(i,&a)|{
@@ -2822,31 +2837,30 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
                 document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index,
                 geometry,shared_features,trace,profile);
         }
-        let mut consensus:Option<OwnerAssessment>=None;
-        let mut alternative=events.to_vec();
-        for &(start,end) in &hit.relation_spans{
-            alternative[hit.evidence].start=start;
-            alternative[hit.evidence].end=end;
-            let index=DeliveryOwnerIndex::build(anchors,&alternative,rows,geometry,shared_features,
-                cycles,Some(representatives),profile);
-            let local=local_product_owner(anchors,&alternative,hit,rows,&owners,&conflict,
-                &index.cycles,shared_features);
-            let next=assess_product_owner(anchors,&alternative,start,document_leading,local,
-                direction_evidence,hit.evidence,&index,geometry,shared_features,&mut None,profile);
-            if let Some(current)=consensus.as_mut(){
-                if current.selected!=next.selected{current.selected=None;}
-                if current.recommended!=next.recommended{current.recommended=None;}
-                current.separating.retain(|i|next.separating.contains(i));
-                current.constrained&=next.constrained;
-                // Scores are not an extra vote across rival coordinates.
-                if current.scores!=next.scores{current.scores.clear();}
-            }else{consensus=Some(next);}
+        let mut assessments=hit.relation_spans.iter().map(|&(start,end)|{
+            let local=local_owner.filter(|&(_,reason)|{
+                if reason=="explicit_selected_recipient_record"{
+                    rows.iter().any(|row|row.row.explicit_name.is_some()&&
+                        row.row.line.start<=start&&end<=row.row.line.start+row.row.line.text.len())
+                }else{true}
+            });
+            assess_product_owner(anchors,events,start,document_leading,local,direction_evidence,
+                hit.evidence,&delivery_index,geometry,shared_features,&mut None,profile)
+        });
+        let mut common=assessments.next().unwrap_or_default();
+        for rival in assessments{
+            if common.selected!=rival.selected{common.selected=None;}
+            if common.recommended!=rival.recommended{common.recommended=None;}
+            common.separating.retain(|owner|rival.separating.contains(owner));
+            common.constrained&=rival.constrained;
+            // Keep a lower bound for the same owner, not an additional
+            // vote for each candidate or an invented aggregate score.
+            for (score,other) in common.scores.iter_mut().zip(rival.scores){*score=(*score).min(other);}
         }
-        let result=consensus.unwrap_or_default();
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"productPositionCompetition",
             "startByte":events[hit.evidence].start,"endByte":events[hit.evidence].end,
-            "candidateCount":hit.relation_spans.len(),"selected":result.selected}));}
-        result
+            "candidateCount":hit.relation_spans.len(),"selected":common.selected}));}
+        common
     }).collect::<Vec<_>>();
     let product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
     let detached_owners=detached_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
@@ -3270,6 +3284,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
             registered|=matches!(kind,"registered"|"alias"));
         if !registered{continue;}
         let evaluated=evaluate_product_relations(term,&probe.hypotheses,trace,profile);
+        let relation_spans=evaluated.spans(name.start);
         let decision=evaluated.decision;
         // Product identity and source role are separate decisions. A
         // registered occurrence with unresolved SKU candidates must
@@ -3295,8 +3310,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
         evidence.start=name.start+a;evidence.end=name.start+b;
         evidence.reason="배송·수량 공동 평가에서 선택된 상품";
         let hit=ProductHit{evidence:source,source_start:name.start,line:name.line,
-            raw:term.to_owned(),decision,relation_spans:evaluated.relation_spans.into_iter()
-                .map(|(a,b)|(name.start+a,name.start+b)).collect(),
+            raw:term.to_owned(),decision,relation_spans,conditional_quantities:vec![],
             quantities:vec![],common:false,each:false};
         result.push((source,evidence,hit));
     }
@@ -3856,11 +3870,11 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
     base
 }
-fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
+fn quantity_score(position:usize,quantity:&Evidence,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->(i64,Option<bool>){
-    let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
-        |f|f.between(product.start,quantity.start));
-    let repeat=features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start));
+    let relation=features.map_or_else(||features::relation(geometry,position,quantity.start),
+        |f|f.between(position,quantity.start));
+    let repeat=features.and_then(|f|f.same_repeat_cycle(position,quantity.start));
     let score=profile.quantity_link(effective_line_distance(&relation),
         relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,repeat);
     (score,repeat)
@@ -3887,13 +3901,21 @@ fn direct_quantity_claims(hits:&[ProductHit],event_count:usize)->Vec<usize>{
 // competes even with items already supported by direct quantities.
 #[derive(Clone,Copy)]
 struct QuantityEdge{
-    source:usize,item:usize,direct:bool,supported:bool,score:i64,
+    source:usize,item:usize,direct:bool,supported:bool,possible:bool,score:i64,max_score:i64,
 }
-fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize){
-    match *best{
-        Some((previous,_)) if previous>score=>{},
-        Some((previous,_)) if previous==score=>*best=Some((score,None)),
-        _=>*best=Some((score,Some(candidate))),
+// A candidate's worst applicable score must exceed every competing
+// edge's best applicable score before it is a unique recommendation.
+#[derive(Clone,Copy,Default)]
+struct QuantityBest{first:Option<(i64,usize)>,second:Option<i64>}
+impl QuantityBest{
+    fn add(&mut self,score:i64,candidate:usize){
+        if self.first.is_none_or(|(best,_)|score>best){
+            self.second=self.first.map(|(best,_)|best);
+            self.first=Some((score,candidate));
+        }else if self.second.is_none_or(|other|score>other){self.second=Some(score);}
+    }
+    fn beats(&self,score:i64,candidate:usize)->bool{
+        self.first.is_some_and(|(_,id)|id==candidate)&&self.second.is_none_or(|other|score>other)
     }
 }
 // Compare a repeated written product/quantity relation with the broad
@@ -3920,6 +3942,14 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     for (_,mut block) in blocks{
         if block.len()<4||block.len()%2!=0{continue;}
         block.sort_unstable();
+        // A repeated relation is independent only when every candidate
+        // coordinate preserves the same written order within this block.
+        let stable=block.iter().enumerate().all(|(i,&(_,is_product,item))|{
+            if !is_product{return true;}
+            hits[planned[item]].relation_spans.iter().all(|&(start,_)|
+                (i==0||block[i-1].0<start)&&(i+1==block.len()||start<block[i+1].0))
+        });
+        if !stable{continue;}
         let product_first=block[0].1;
         let mut local=Vec::new();
         let valid=block.chunks_exact(2).all(|pair|{
@@ -3931,6 +3961,8 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
             let p=&events[hit.evidence];
             let q=&events[source];
             if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
+                hit.conditional_quantities.contains(&source)||
+                hit.relation_spans.iter().any(|&span|FieldTypeCandidate::overlaps(span,(q.start,q.end)))||
                 FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
                 (!hit.quantities.is_empty()&&
                     (hit.quantities.iter().any(|&i|i!=source)||claims[source]!=1))||
@@ -3945,47 +3977,6 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     pairs
 }
 fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
-    claims:&[usize],standalone:&[usize],recipient:usize,
-    trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
-    scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->Vec<Option<usize>>{
-    let disputed=planned.iter().copied().filter(|&h|hits[h].relation_spans.len()>1).collect::<Vec<_>>();
-    if disputed.is_empty(){
-        return evaluate_quantity_at_positions(hits,planned,events,claims,standalone,recipient,trace,
-            geometry,features,profile,scores);
-    }
-    // No rank-first coordinate. Use the same existing edge evaluator at
-    // each distinct position; a relationship must survive the competing
-    // positions. Multiple disputed items remain conservatively unresolved
-    // for detached counts instead of enumerating a Cartesian product.
-    let mut positioned=events.to_vec();
-    for &h in &disputed{
-        let (a,b)=hits[h].relation_spans[0];
-        positioned[hits[h].evidence].start=a;positioned[hits[h].evidence].end=b;
-    }
-    let mut selected=evaluate_quantity_at_positions(hits,planned,&positioned,claims,standalone,recipient,
-        &mut None,geometry,features,profile,&mut HashMap::new());
-    for &h in &disputed{
-        let index=hits[h].evidence;
-        let original=(positioned[index].start,positioned[index].end);
-        for &(a,b) in &hits[h].relation_spans[1..]{
-            positioned[index].start=a;positioned[index].end=b;
-            let next=evaluate_quantity_at_positions(hits,planned,&positioned,claims,standalone,recipient,
-                &mut None,geometry,features,profile,&mut HashMap::new());
-            for (old,new) in selected.iter_mut().zip(next){if *old!=new{*old=None;}}
-        }
-        positioned[index].start=original.0;positioned[index].end=original.1;
-    }
-    if disputed.len()>1{
-        for (item,source) in selected.iter_mut().enumerate(){
-            if source.is_some_and(|q|!hits[planned[item]].quantities.contains(&q)){*source=None;}
-        }
-    }
-    if let Some(log)=trace.as_mut(){log.push(json!({"kind":"quantityPositionCompetition",
-        "recipient":recipient,"disputedItems":disputed.len(),"confirmedLinks":selected.iter().flatten().count()}));}
-    selected
-}
-fn evaluate_quantity_at_positions(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
     claims:&[usize],standalone:&[usize],recipient:usize,
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
@@ -4012,34 +4003,45 @@ fn evaluate_quantity_at_positions(hits:&[ProductHit],planned:&[usize],events:&[E
                 }
                 continue;
             }
-            let (score,repeat)=*scores.entry((hit.evidence,source)).or_insert_with(||
-                quantity_score(product,quantity,geometry,features,profile));
-            // A unique remaining pair is not source relationship evidence.
-            // The original pair must have a direct, local or repeated
-            // relation regardless of how many other candidates survive.
-            let supported=is_direct||repeat!=Some(false)&&
+            let (base_score,repeat)=*scores.entry((hit.evidence,source)).or_insert_with(||
+                quantity_score(product.start,quantity,geometry,features,profile));
+            let support=|repeat|is_direct||repeat!=Some(false)&&
                 (product.paragraph==quantity.paragraph||repeat==Some(true));
-            edges.push(QuantityEdge{source,item,direct:is_direct,supported,score});
+            let mut score=base_score;let mut max_score=base_score;
+            let mut possible=support(repeat);let mut supported=possible;
+            if hit.relation_spans.len()>1{
+                // The edge score is evaluated at each distinct original
+                // position, not by replaying the ownership/quantity graph.
+                score=i64::MAX;max_score=i64::MIN;possible=false;supported=true;
+                for &(position,_) in &hit.relation_spans{
+                    let (value,repeat)=if position==product.start{(base_score,repeat)}
+                        else{quantity_score(position,quantity,geometry,features,profile)};
+                    score=score.min(value);max_score=max_score.max(value);
+                    possible|=support(repeat);supported&=support(repeat);
+                }
+            }
+            if hit.conditional_quantities.contains(&source){supported=false;}
+            edges.push(QuantityEdge{source,item,direct:is_direct,supported,possible,score,max_score});
         }
     }
     // Direct and detached relationships use the same edge evaluation.
     // Explicit relationships are constraints, not an extra numeric weight.
     // Keep detached edges of directly linked items as rivals so missing
     // quantities cannot steal a source from its actual item.
-    let mut direct_best=vec![None;planned.len()];
-    let mut detached_best=vec![None;planned.len()];
+    let mut direct_best=vec![QuantityBest::default();planned.len()];
+    let mut detached_best=vec![QuantityBest::default();planned.len()];
     let mut direct_count=vec![0usize;planned.len()];
     let mut detached_count=vec![0usize;planned.len()];
-    let mut source_best=HashMap::<usize,Option<(i64,Option<usize>)>>::new();
+    let mut source_best=HashMap::<usize,QuantityBest>::new();
     let mut source_count=HashMap::<usize,usize>::new();
     for edge in &edges{
         if edge.direct{
             direct_count[edge.item]+=1;
-            update_quantity_best(&mut direct_best[edge.item],edge.score,edge.source);
+            direct_best[edge.item].add(edge.max_score,edge.source);
         }else{
-            update_quantity_best(&mut detached_best[edge.item],edge.score,edge.source);
-            update_quantity_best(source_best.entry(edge.source).or_default(),edge.score,edge.item);
-            if edge.supported{
+            detached_best[edge.item].add(edge.max_score,edge.source);
+            source_best.entry(edge.source).or_default().add(edge.max_score,edge.item);
+            if edge.possible{
                 detached_count[edge.item]+=1;
                 *source_count.entry(edge.source).or_default()+=1;
             }
@@ -4050,14 +4052,14 @@ fn evaluate_quantity_at_positions(hits:&[ProductHit],planned:&[usize],events:&[E
     for edge in edges{
         let hit=&hits[planned[edge.item]];
         let recommended=if edge.direct{
-            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)
+            direct_best[edge.item].beats(edge.score,edge.source)
         }else{
-            detached_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)&&
-                source_best.get(&edge.source).copied().flatten().and_then(|(_,i)|i)==Some(edge.item)
+            detached_best[edge.item].beats(edge.score,edge.source)&&
+                source_best.get(&edge.source).is_some_and(|best|best.beats(edge.score,edge.item))
         };
         let repeated=repeated_pairs.get(&edge.item)==Some(&edge.source);
         let confirmed=if edge.direct{
-            recommended&&direct_count[edge.item]==1&&claims[edge.source]==1
+            edge.supported&&recommended&&direct_count[edge.item]==1&&claims[edge.source]==1
         }else{
             (hit.quantities.is_empty()||(hit.common&&!hit.each))&&
                 direct_count[edge.item]==0&&edge.supported&&
@@ -5404,13 +5406,10 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         let evaluated=if let Some(ref pool)=scope{
             evaluate_product_relations(skip_until,pool,include_trace,profile)
         }else{search.evaluation(skip_until)};
-        let matched=evaluated.decision;
-        let confirmed=matched["productId"].as_str();
+        let relation_spans=evaluated.spans(line.start+slice.offset);
         let pool=scope.as_ref().or_else(||search.probes.get(skip_until).map(|p|&p.hypotheses));
         let (identity_spans,configuration_spans)=pool
-            .map(|p|model::quantity_role_spans_for_identity(skip_until,p,confirmed)).unwrap_or_default();
-        let relation_spans=evaluated.relation_spans.into_iter()
-            .map(|(a,b)|(line.start+slice.offset+a,line.start+slice.offset+b)).collect::<Vec<_>>();
+            .map(|p|model::quantity_role_spans(skip_until,p)).unwrap_or_default();
         let (quantity_values,mut competing_quantities)=if trimmed.contains('|'){
             let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
             let header_quantity=geometry.lines[..line.number].iter().rev()
@@ -5422,12 +5421,31 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 });
             select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,&identity_spans)
         }else{(slice.quantities.clone(),Vec::new())};
+        // Identity/model digits and explicit configuration grammar retain
+        // their existing source-role constraint. Catalog configuration is
+        // evaluated for each surviving identity, never unioned into every
+        // other identity's order count.
+        let mut conditional=Vec::new();
         let quantity_values=quantity_values.into_iter().filter(|q|{
-            if quantity_role_conflict(trimmed,q,&identity_spans,&configuration_spans){
+            if quantity_role_conflict(trimmed,q,&identity_spans,&[]){
                 competing_quantities.push(q.clone());
-                false
-            }else{true}
+                return false;
+            }
+            let mut conflicts=evaluated.relations.iter().map(|candidate|
+                quantity_role_conflict(trimmed,q,&[],&candidate.configuration)).peekable();
+            if conflicts.peek().is_none(){
+                if quantity_role_conflict(trimmed,q,&[],&configuration_spans){
+                    competing_quantities.push(q.clone());return false;
+                }
+                return true;
+            }
+            let mut allowed=false;let mut blocked=false;
+            for conflict in conflicts{allowed|=!conflict;blocked|=conflict;}
+            if !allowed{competing_quantities.push(q.clone());return false;}
+            if blocked{conditional.push((q.start,q.end));}
+            true
         }).collect::<Vec<_>>();
+        let matched=evaluated.decision;
         // A number whose role competes with a product/configuration
         // remains a source candidate but is not a free detached count.
         // It cannot later be consumed by a different shipment.
@@ -5438,12 +5456,10 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         let offset=slice.offset;
         let term_span = matched.get("evidence").and_then(Value::as_object)
             .and_then(|o| Some((o.get("start")?.as_u64()? as usize,o.get("end")?.as_u64()? as usize)));
-        // A disputed identity with distinct coordinates represents the
-        // written item envelope, not the first ranked SKU. Its individual
-        // coordinates remain available to the owner/count evaluators.
-        let (p_start,p_end) = if confirmed.is_none()&&relation_spans.len()>1{
-            (relation_spans.iter().map(|s|s.0).min().unwrap()-line.start-offset,
-             relation_spans.iter().map(|s|s.1).max().unwrap()-line.start-offset)
+        // Use an exact, deterministic coordinate for the unresolved item
+        // representation. Its rivals stay separate, not a widened span.
+        let (p_start,p_end) = if matched["productId"].is_null()&&relation_spans.len()>1{
+            let (a,b)=relation_spans[0];(a-line.start-offset,b-line.start-offset)
         }else{term_span.unwrap_or((0,skip_until.len()))};
         // model spans are byte offsets inside this Rust module.
         let p_start = p_start.min(skip_until.len());
@@ -5459,12 +5475,17 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             continue;
         }
         let mut quantity_indexes = Vec::new();
+        let mut conditional_quantities=Vec::new();
         for q in quantity_values {
             if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
             debug_assert!(document.contains_span("quantity",
                 DocumentSpan::in_record(line,(offset+q.start,offset+q.end))));
-            quantity_indexes.push(add_match(&mut events, line, offset+q.start,offset+q.end,
-                "quantity",q.value.to_string(),"상품 행에 명시된 수량"));
+            let disputed=conditional.contains(&(q.start,q.end));
+            let source=add_match(&mut events,line,offset+q.start,offset+q.end,
+                "quantity",q.value.to_string(),if disputed{"상품 구성과 주문 수량 상충; 확인 필요"}
+                    else{"상품 행에 명시된 수량"});
+            quantity_indexes.push(source);
+            if disputed{conditional_quantities.push(source);}
         }
         // The matching slice excludes recipient text, but preserve the
         // historical product raw line for reanalysis and manual identity.
@@ -5474,7 +5495,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         product_hits.push(ProductHit {
             evidence:product_evidence,source_start:line.start+offset,
             line:line.number,raw:original_product_line.to_owned(),
-            decision:matched,relation_spans,quantities:quantity_indexes,
+            decision:matched,relation_spans,conditional_quantities,quantities:quantity_indexes,
             common:selection.zone==SourceZone::Common||common_item_hint(trimmed),
             // order-evidence.ts:358-368: a common total is not a
             // per-recipient quantity without explicit 'each' evidence.
@@ -6012,6 +6033,19 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             }
         }
     }
+    for hit in &product_hits{
+        if hit.relation_spans.len()<=1||!hit.decision["productId"].is_null(){continue;}
+        let representative=events[hit.evidence].clone();
+        for &(start,end) in &hit.relation_spans{
+            if (start,end)==(representative.start,representative.end){continue;}
+            let mut alternative=representative.clone();
+            alternative.start=start;alternative.end=end;
+            alternative.value=raw[start..end].to_owned();
+            alternative.recipient=None;alternative.item_id=None;
+            alternative.reason="상품 원문 후보 상충; 확인 필요";
+            add_evidence(&mut events,alternative);
+        }
+    }
     for e in deferred{add_evidence(&mut events,e);}
     if manual_document{
         for e in &mut events{e.reason=MANUAL_DOCUMENT_REASON;}
@@ -6485,7 +6519,7 @@ mod tests {
                 end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}
         ];
         let hit=ProductHit{evidence:0,source_start:0,line:0,raw:"709".into(),
-            decision:Value::Null,relation_spans:vec![],quantities:vec![],common:false,each:false};
+            decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],quantities:vec![],common:false,each:false};
         for profile in weights::EXPERIMENTS{
             assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&[1],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![None]);
@@ -6502,7 +6536,7 @@ mod tests {
                 end:raw.len(),line:1,paragraph:0,reason:"test",recipient:None,item_id:None}
         ];
         let hit=|evidence,common|ProductHit{evidence,source_start:events[evidence].start,
-            line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,relation_spans:vec![],
+            line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],
             quantities:vec![],common,each:false};
         for order in [false,true]{
             let (hits,owners,common)=if order{
@@ -7775,7 +7809,7 @@ mod tests {
         let events=vec![make("product",0,3,"가"),make("product",4,7,"나"),
             make("quantity",8,9,"2")];
         let make_hit=|evidence,common,each|ProductHit{evidence,source_start:0,line:0,
-            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],quantities:vec![2],common,each};
+            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],quantities:vec![2],common,each};
         let first=make_hit(0,false,false);
         let second=make_hit(1,false,false);
         for hits in [vec![first.clone(),second.clone()],vec![second,first.clone()]]{
@@ -7809,7 +7843,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
         let hit=|evidence,quantities|ProductHit{evidence,source_start:0,line:0,
-            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],quantities,common:false,each:false};
+            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],quantities,common:false,each:false};
         let hits=vec![hit(0,vec![2]),hit(1,vec![])];
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
@@ -7854,7 +7888,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
         let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,line:events[evidence].line,
-            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],quantities:vec![],common:false,each:false};
+            raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],quantities:vec![],common:false,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
             let mut scores=HashMap::new();
@@ -7932,7 +7966,7 @@ mod tests {
         };
         let events=vec![make("product","가"),make("product","나"),make("quantity","3")];
         let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,
-            line:events[evidence].line,raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],
+            line:events[evidence].line,raw:raw.to_owned(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],
             quantities:vec![],common:false,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
@@ -8118,30 +8152,54 @@ mod tests {
         assert!(seen);
     }
     #[test]
-    fn independently_confirmed_identity_does_not_inherit_other_product_configuration(){
-        let raw="GT-1 가방 포함 3개";
+    fn quantity_rank_compares_candidate_ranges_not_representative_winners(){
+        let mut best=QuantityBest::default();
+        best.add(90,0);best.add(70,1);
+        assert!(!best.beats(60,0));
+        assert!(best.beats(80,0));
+        let mut tied=QuantityBest::default();tied.add(90,0);tied.add(90,1);
+        assert!(!tied.beats(90,0));assert!(!tied.beats(90,1));
+    }
+    #[test]
+    fn disputed_item_counts_do_not_clear_an_independent_direct_count(){
+        let raw="GT-1 709 2개\nGT-1 709 3개\n709 4개";
+        let geometry=SourceGeometry::new(raw);
+        let mut events=Vec::new();
+        for (i,line) in raw.lines().enumerate(){
+            let start=raw.lines().take(i).map(|l|l.len()+1).sum::<usize>();
+            let end=line.find(' ').unwrap();
+            let at=line.rfind(' ').unwrap()+1;
+            for (kind,a,b,value) in [("product",0,end,line[..end].to_owned()),
+                ("quantity",at,line.len(),(i+2).to_string())]{
+                events.push(Evidence{kind,value,start:start+a,end:start+b,line:i,paragraph:0,
+                    reason:"test",recipient:None,item_id:None});
+            }
+        }
+        let hits=(0..3).map(|i|{
+            let e=&events[i*2];
+            ProductHit{evidence:i*2,source_start:e.start,line:i,raw:e.value.clone(),
+                decision:Value::Null,relation_spans:if i<2{vec![(e.start,e.end),(e.end+1,e.end+4)]}else{vec![]},
+                conditional_quantities:if i<2{vec![i*2+1]}else{vec![]},
+                quantities:vec![i*2+1],common:false,each:false}
+        }).collect::<Vec<_>>();
+        let claims=direct_quantity_claims(&hits,events.len());
+        for profile in weights::EXPERIMENTS{
+            let links=evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&[],0,
+                &mut None,&geometry,None,profile,&mut HashMap::new());
+            assert_eq!(links,vec![None,None,Some(5)]);
+        }
+    }
+    #[test]
+    fn ambiguous_identities_keep_separate_catalog_configuration_evidence(){
+        let raw="GT-1 709 가방 포함 3개";
         let mut catalog=state();
         catalog["products"][0]["sellingUnit"]=json!("2개 구성");
         catalog["products"][0]["variants"]=json!([{"id":"v709","color":"Black","option":"가방 포함 3개"}]);
-        catalog["aliases"]=json!([{"id":"other","text":"가방 포함","productId":"p709"}]);
-        let pool=model::collect(raw,&catalog,"");
-        let (_,all)=model::quantity_role_spans(raw,&pool);
-        let (_,local)=model::quantity_role_spans_for_identity(raw,&pool,Some("pgt"));
-        assert!(!all.is_empty());
-        assert!(local.is_empty());
-        let q=quantity::extract(raw);
-        assert_eq!(q.len(),1);
-        assert!(!quantity_role_conflict(raw,&q[0],&[],&local));
-    }
-    #[test]
-    fn unresolved_product_positions_are_not_display_rank_coordinates(){
-        let catalog=state();
-        let raw="GT-1 709";
         let pool=model::collect(raw,&catalog,"");
         let evaluated=evaluate_product_relations(raw,&pool,false,weights::BASELINE);
         assert!(evaluated.decision["productId"].is_null());
-        assert!(evaluated.relation_spans.contains(&(0,4)));
-        assert!(evaluated.relation_spans.contains(&(5,8)));
+        assert!(evaluated.relations.iter().any(|c|c.product_id=="p709"&&!c.configuration.is_empty()));
+        assert!(evaluated.relations.iter().any(|c|c.product_id=="pgt"&&c.configuration.is_empty()));
     }
     #[test]
     fn quantity_role_conflict_is_positional_not_a_selected_variant_default(){
@@ -8731,7 +8789,7 @@ mod tests {
             let events=vec![make("product","가"),make("product","나"),
                 make("quantity","2"),make("quantity","3")];
             let hits=(0..2).map(|evidence|ProductHit{evidence,source_start:events[evidence].start,
-                line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,relation_spans:vec![],
+                line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,relation_spans:vec![],conditional_quantities:vec![],
                 quantities:vec![],common:false,each:false}).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
             for profile in weights::EXPERIMENTS{

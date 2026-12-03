@@ -20,7 +20,13 @@ pub(crate) struct Decision {
     pub(crate) alias_id: Option<String>,
     pub(crate) span: Option<(usize, usize)>,
     trace: Option<Vec<Value>>,
-    pub(super) relation_spans: Vec<(usize,usize)>,
+    pub(super) relation_candidates: Vec<ProductRelationCandidate>,
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(super) struct ProductRelationCandidate{
+    pub(super) product_id:String,
+    pub(super) span:(usize,usize),
+    pub(super) configuration:Vec<(usize,usize)>,
 }
 
 fn str_field<'a>(v: &'a Value, name: &str) -> &'a str {
@@ -825,13 +831,6 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
 pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
-    quantity_role_spans_for_identity(text,pool,None)
-}
-// Only independently confirmed identity may narrow configuration evidence.
-// Keep every written model/alias span as a competing numeric identity;
-// a different product's option cannot consume the confirmed item's count.
-pub(super) fn quantity_role_spans_for_identity(text:&str,pool:&ProductHypotheses<'_>,
-    confirmed:Option<&str>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
     let text=pool.context.as_deref().unwrap_or(text);
     let mut identities=Vec::new();
     let mut products=HashMap::<&str,&Value>::new();
@@ -850,18 +849,22 @@ pub(super) fn quantity_role_spans_for_identity(text:&str,pool:&ProductHypotheses
     let mut configuration=Vec::new();
     let mut cache=TermMatches::new();
     for p in products.values(){
-        if confirmed.is_some_and(|id|str_field(p,"id")!=id){continue;}
-        if str_field(p,"sellingUnit")!="2개 구성"{continue;}
-        for variant in variants(p){
-            let option=str_field(variant,"option").trim();
-            let counts=super::quantity::extract(option);
-            if counts.is_empty()||counts.iter().any(|q|q.start==0&&q.end==option.len()){continue;}
-            configuration.extend_from_slice(all_terms(text,option,false,&mut cache));
-        }
+        configuration.extend(configuration_spans(text,p,&mut cache));
     }
     identities.sort_unstable();identities.dedup();
     configuration.sort_unstable();configuration.dedup();
     (identities,configuration)
+}
+fn configuration_spans(text:&str,p:&Value,cache:&mut TermMatches)->Vec<(usize,usize)>{
+    let mut out=Vec::new();
+    if str_field(p,"sellingUnit")!="2개 구성"{return out;}
+    for variant in variants(p){
+        let option=str_field(variant,"option").trim();
+        let counts=super::quantity::extract(option);
+        if counts.is_empty()||counts.iter().any(|q|q.start==0&&q.end==option.len()){continue;}
+        out.extend_from_slice(all_terms(text,option,false,cache));
+    }
+    out.sort_unstable();out.dedup();out
 }
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
@@ -1157,17 +1160,47 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else { (None,None,source.trim().to_owned(),"FACTORY".to_owned()) };
     let span = chosen.as_ref().map(|e|e.span)
         .or_else(|| available.first().map(|e|e.span));
-    // Do not use the rank-ordered, capped display list as the relationship
-    // hypothesis pool. Recover positioned occurrences for surviving identities.
-    let mut relation_spans=Vec::new();
-    if let Some(ref e)=chosen{relation_spans.push(e.span);}
-    else{
-        let ids=available.iter().map(|e|str_field(e.p,"id")).collect::<HashSet<_>>();
-        visit_occurrences(hypotheses,|_,id,_,span|{
-            if ids.contains(id)&&span.0<span.1{relation_spans.push(span);}
-        });
-        relation_spans.sort_unstable();relation_spans.dedup();
+    // A uniquely established literal/configuration/alias identity is a
+    // catalog fact, not a score-based winner of a quantity relationship.
+    // Unresolved identities keep their own configuration and coordinates.
+    let mut relation_candidates=Vec::new();
+    let mut relation_cache=TermMatches::new();
+    let mut seen_relations=HashSet::new();
+    let relation_entries=if let Some(ref entry)=chosen{
+        vec![entry]
+    }else{available.iter().collect::<Vec<_>>()};
+    for entry in relation_entries{
+        let id=str_field(entry.p,"id");
+        let configuration=configuration_spans(text,entry.p,&mut relation_cache);
+        if seen_relations.insert((id,entry.span))&&entry.span.0<entry.span.1{
+            relation_candidates.push(ProductRelationCandidate{product_id:id.to_owned(),span:entry.span,
+                configuration:configuration.clone()});
+        }
+        // Preserve separate literal occurrences of an unresolved identity;
+        // weaker substrings of that same occurrence are not extra items.
+        if chosen.is_none(){
+            for other in hypotheses.names.iter().filter(|e|e.priority>=2)
+                .chain(hypotheses.family.iter()).chain(hypotheses.color_codes.iter()){
+                if str_field(other.p,"id")!=id||
+                    (other.span.0<entry.span.1&&entry.span.0<other.span.1){continue;}
+                if other.span.0<other.span.1&&seen_relations.insert((id,other.span)){
+                    relation_candidates.push(ProductRelationCandidate{product_id:id.to_owned(),
+                        span:other.span,configuration:configuration.clone()});
+                }
+            }
+            for alias in &hypotheses.aliases{
+                if str_field(alias.product,"id")!=id{continue;}
+                for &candidate in &alias.spans{
+                    if candidate.0<entry.span.1&&entry.span.0<candidate.1{continue;}
+                    if candidate.0<candidate.1&&seen_relations.insert((id,candidate)){
+                        relation_candidates.push(ProductRelationCandidate{product_id:id.to_owned(),
+                            span:candidate,configuration:configuration.clone()});
+                    }
+                }
+            }
+        }
     }
+    relation_candidates.sort_by(|a,b|a.span.cmp(&b.span).then(a.product_id.cmp(&b.product_id)));
     // Diagnostic evidence is produced only on request; it does not
     // change ranking or expose new default fields in the existing UI.
     let candidate_trace=trace.then(||{
@@ -1215,7 +1248,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             .unwrap_or_else(|| span.map(|(a,b)| source[a..b].to_owned())
                 .unwrap_or_else(|| source.to_owned())),
         reason, candidates, alias_id: first_alias.map(|a|str_field(a,"id").to_owned()),
-        span,trace:candidate_trace,relation_spans,
+        span,trace:candidate_trace,relation_candidates,
     }
 }
 pub(crate) fn decision_json(decision: &Decision) -> Value {
