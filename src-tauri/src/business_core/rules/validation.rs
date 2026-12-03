@@ -47,7 +47,11 @@ fn shipment_for<'a>(state: &'a Value, ship: &Value) -> Result<(&'a Value,&'a Val
 // Shared semantic validation for one shipment; the general writer still
 // checks all shipments, whereas factory replies check only their targets.
 fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
-    let (order,_recipient) = shipment_for(state,s)?;
+    let (order,recipient) = shipment_for(state,s)?;
+    if !str_field(s,"quickDriverPhone").trim().is_empty() &&
+        (!flag(recipient,"quickDelivery") || !flag(s,"transferred")){
+        return Err("처리 완료된 퀵 배송 건에만 기사 전화번호를 저장할 수 있습니다.".into());
+    }
     let group = find_by_id(field(w,"groups"),str_field(s,"groupId"));
     let step = field(s,"step").as_i64();
     if str_field(order,"orderType") == "RETAIL" {
@@ -156,8 +160,26 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
         }
     }
     for q in rows(field(w,"queue")) {
-        if !array_has(field(w,"shipments"),str_field(q,"shipmentId")) {
-            return Err("엑셀 관리 배송 연결 오류".into());
+        let ship=find_by_id(field(w,"shipments"),str_field(q,"shipmentId"))
+            .ok_or("엑셀 관리 배송 연결 오류")?;
+        if str_field(q,"status")!="CANCELLED" && !flag(ship,"legacyArchived") {
+            let quick=flag(field(field(q,"snapshot"),"recipient"),"quickDelivery") ||
+                flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") ||
+                shipment_for(state,ship).is_ok_and(|(_,r)|flag(r,"quickDelivery"));
+            if quick {
+                // Existing legacy rows are not silently migrated or allowed to change.
+                // Cancellation is permitted; new live quick queue entries are forbidden.
+                let unchanged_legacy=before.is_some_and(|old|{
+                    let old_w=field(old,"workflow");
+                    find_by_id(field(old_w,"queue"),str_field(q,"id"))==Some(q) &&
+                    find_by_id(field(old_w,"shipments"),str_field(ship,"id"))
+                        .is_some_and(|old_ship|
+                            flag(field(field(q,"snapshot"),"recipient"),"quickDelivery") ||
+                            flag(field(field(old_ship,"quickSnapshot"),"recipient"),"quickDelivery") ||
+                            shipment_for(prior_core.unwrap_or(old),old_ship).is_ok_and(|(_,r)|flag(r,"quickDelivery")))
+                });
+                if !unchanged_legacy{return Err("퀵 배송은 택배 엑셀 대기열에 등록할 수 없습니다.".into());}
+            }
         }
     }
     let mut delivered = HashSet::new();
@@ -746,4 +768,29 @@ fn factory_scope_ignores_unchanged_unrelated_faults_but_protects_reply_targets()
     let mut missing_next=new.clone();
     missing_next["orders"]=serde_json::json!([]);
     assert!(validate_factory_transition(&missing_next,&missing_link).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn quick_workflow_integrity_does_not_require_dispatch_timestamp(){
+    let mut state=serde_json::json!({
+        "orders":[{"id":"o","clientId":"c","recipients":[{"id":"r","quickDelivery":true}]}],
+        "clients":[{"id":"c"}],
+        "workflow":{"sources":[{"id":"src","orderId":"o"}],"groups":[{"id":"g","sourceId":"src","dealerId":"c"}],
+            "shipments":[{"id":"s","sourceId":"src","groupId":"g","orderId":"o","recipientId":"r","step":4,"transferred":true,
+                "quickDriverPhone":"010-0000-0000"}],"queue":[]}
+    });
+    assert!(validate(&state,None).is_ok());
+    state["workflow"]["shipments"][0]["transferred"]=serde_json::json!(false);
+    assert!(validate(&state,None).is_err());
+    state["workflow"]["shipments"][0]["transferred"]=serde_json::json!(true);
+    state["orders"][0]["recipients"][0]["quickDelivery"]=serde_json::json!(false);
+    assert!(validate(&state,None).is_err());
+    state["orders"][0]["recipients"][0]["quickDelivery"]=serde_json::json!(true);
+    let before=state.clone();
+    state["workflow"]["queue"]=serde_json::json!([{"id":"q","shipmentId":"s","origin":"STORE","status":"QUEUED"}]);
+    assert!(validate(&state,Some(&before)).is_err());
+    assert!(validate(&state,Some(&state)).is_ok());
+    state["workflow"]["queue"][0]["status"]=serde_json::json!("CANCELLED");
+    assert!(validate(&state,Some(&before)).is_ok());
 }

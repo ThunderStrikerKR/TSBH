@@ -254,13 +254,13 @@ fn append_event(state:&mut Value,payload:&Value,action:&str,ids:&[String],
     if !["실제 출고 운임 입력","매장 발송 확인"].contains(&action) {
         set(&mut event,"groupId",json!(group_id))?;
     }
-    if !["처리완료 / 엑셀 관리 목록 이관","실제 입금 기록",
-        "엑셀 이관 복구","매장 발송 확인",
+    if !["처리완료 / 엑셀 관리 목록 이관","처리완료 / 퀵 발송 대기","처리완료 / 엑셀 관리 목록 이관 및 퀵 발송 대기","실제 입금 기록",
+        "엑셀 이관 복구","퀵 배송 접수 복귀","매장 발송 확인",
         "전달 후 변경 요청 기록","묶음 입금 계좌 변경",
         "실제 배송 완료 / 운임 검증"].contains(&action) {
         set(&mut event,"before",before)?;
     }
-    if !["엑셀 이관 복구","매장 발송 확인"].contains(&action) {
+    if !["엑셀 이관 복구","퀵 배송 접수 복귀","매장 발송 확인"].contains(&action) {
         set(&mut event,"after",after)?;
     }
     if action=="이전 단계 취소" {
@@ -1058,6 +1058,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 else {str_field(payload,"actor")}.to_string();
             let now=required_str(payload,"now")?.to_string();
             let mut entries=Vec::new();
+            let mut quick_count=0;
             let ids=ships.iter().map(|si|str_field(&state["workflow"]["shipments"][*si],"id")
                 .to_string()).collect::<Vec<_>>();
             for si in ships {
@@ -1082,6 +1083,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
                 let freight_code=shipment_freight_code(&order,&row).to_string();
                 if flag(&row,"quickDelivery"){
+                    quick_count+=1;
                     let snapshot=json!({"recipient":row,"sender":sender,
                         "freightCode":freight_code,"total":field(&totals,"total"),
                         "vat":field(&totals,"vat"),"subtotal":field(&totals,"subtotal"),
@@ -1120,7 +1122,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
                 set(&mut state["workflow"]["shipments"][si],"transferred",json!(true))?;
             }
-            append_event(&mut state,payload,"처리완료 / 엑셀 관리 목록 이관",&ids,
+            let event=if quick_count==0{"처리완료 / 엑셀 관리 목록 이관"}
+                else if entries.is_empty(){"처리완료 / 퀵 발송 대기"}
+                else{"처리완료 / 엑셀 관리 목록 이관 및 퀵 발송 대기"};
+            append_event(&mut state,payload,event,&ids,
                 Value::Null,json!({"entries":entries}),group_id)?;
             Ok(json!({"state":state,"entries":entries}))
         }
@@ -1317,7 +1322,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
         }
         "restore_shipment" => {
             let id=required_str(payload,"shipmentId")?;
-            let (si,_oi,_ri)=shipment_indices(&state,id)?;
+            let (si,oi,ri)=shipment_indices(&state,id)?;
+            let quick=flag(&state["orders"][oi]["recipients"][ri],"quickDelivery");
             if !flag(&state["workflow"]["shipments"][si],"transferred") {
                 return Err("이관된 배송 건을 선택하세요.".into());
             }
@@ -1334,7 +1340,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             for (i,_) in affected {set(&mut state["workflow"]["queue"][i],"status",json!("CANCELLED"))?;}
             set(&mut state["workflow"]["shipments"][si],"transferred",json!(false))?;
             if let Some(map)=state["workflow"]["shipments"][si].as_object_mut(){map.remove("quickSnapshot");}
-            append_event(&mut state,payload,"엑셀 이관 복구",&[id.to_string()],
+            append_event(&mut state,payload,if quick{"퀵 배송 접수 복귀"}else{"엑셀 이관 복구"},&[id.to_string()],
                 Value::Null,Value::Null,&group_id)?;
             Ok(json!({"state":state,"restored":true}))
         }
