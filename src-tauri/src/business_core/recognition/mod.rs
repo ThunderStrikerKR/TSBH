@@ -4370,16 +4370,16 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let geometry=SourceGeometry::new(raw);
     let spans=json!(prepared.spans.iter().map(|s|json!({"start":geometry.utf16(s.start),
         "end":geometry.utf16(s.end)})).collect::<Vec<_>>());
-    let client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
+    let review_client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
     let mode=client.and_then(|c|c["orderType"].as_str()).unwrap_or("");
     let scoped=review.filter(|r|r["sourceRaw"].as_str()==Some(raw)&&
-        r["clientId"].as_str()==Some(client_id)&&r["orderType"].as_str()==Some(mode));
+        r["clientId"].as_str()==Some(review_client_id)&&r["orderType"].as_str()==Some(mode));
     if scoped.is_some_and(|r|r["spans"]!=spans){
         return Err("송하인 후보가 변경되었습니다. 발주서를 다시 분석해 주세요.".into());
     }
     let released=scoped.is_some_and(|r|r["released"]==true);
     let notice=(!prepared.spans.is_empty()).then(||json!({
-        "sourceRaw":raw,"clientId":client_id,"orderType":mode,"spans":spans,
+        "sourceRaw":raw,"clientId":review_client_id,"orderType":mode,"spans":spans,
         "released":released,"fields":prepared.fields,
         "lines":prepared.spans.iter().map(|s|s.text(raw)).collect::<Vec<_>>()
     }));
