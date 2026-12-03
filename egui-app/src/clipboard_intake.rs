@@ -13,15 +13,17 @@ pub enum OrderType {
     #[default]
     Agency,
     Dealer,
+    Retail,
 }
 impl OrderType {
     pub const fn as_str(self) -> &'static str {
-        match self { Self::Agency => "AGENCY", Self::Dealer => "DEALER" }
+        match self { Self::Agency => "AGENCY", Self::Dealer => "DEALER", Self::Retail => "RETAIL" }
     }
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
             "AGENCY" => Ok(Self::Agency),
             "DEALER" => Ok(Self::Dealer),
+            "RETAIL" => Ok(Self::Retail),
             _ => Err("저장된 접수 유형이 올바르지 않습니다.".into()),
         }
     }

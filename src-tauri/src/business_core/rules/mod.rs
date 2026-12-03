@@ -160,6 +160,7 @@ mod manual_structure;
 mod message_template_validation;
 mod catalog_item;
 mod retail_operations;
+mod direct_shipment_policy;
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;

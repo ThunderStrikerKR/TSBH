@@ -333,6 +333,9 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             bundles.push(bundle);
         }
     }
+    if super::direct_shipment_policy::enabled(order) {
+        super::direct_shipment_policy::apply_base_freight(order,&mut bundles)?;
+    }
     let total = if bundles.is_empty() || bundles.iter()
         .any(|b| !has_value(field(b,"recommendation"))) {
         None
@@ -370,7 +373,7 @@ pub(super) fn billing_charge(applied:Option<i64>,exempt:bool,code:&str)->(Option
 
 pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&Value)->Result<Value,String>{
     let mut quote=reception_recommend(order,state)?;
-    let exempt=flag(client,"shippingFeeExcluded");
+    let exempt=!super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded");
     let bundles=quote["bundles"].as_array_mut().ok_or("배송 운임 목록 오류")?;
     let mut charges=Vec::new();
     for bundle in bundles{
