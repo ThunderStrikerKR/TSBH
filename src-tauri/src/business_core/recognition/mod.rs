@@ -4291,10 +4291,12 @@ struct ConfirmedSenderGroup{
     origin:&'static str,
     spans:Vec<DocumentSpan>,
     fields:Value,
+    field_evidence:Vec<Value>,
 }
 impl ConfirmedSenderGroup{
     fn as_json(&self,geometry:&SourceGeometry<'_>)->Value{
         json!({"origin":self.origin,"fields":self.fields,
+            "fieldEvidence":self.field_evidence,
             "spans":sender_spans_json(geometry,&self.spans)})
     }
 }
@@ -4302,8 +4304,8 @@ fn sender_spans_json(geometry:&SourceGeometry<'_>,spans:&[DocumentSpan])->Value{
     json!(spans.iter().map(|s|json!({"start":geometry.utf16(s.start),
         "end":geometry.utf16(s.end)})).collect::<Vec<_>>())
 }
-fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize>)
-    ->Vec<ConfirmedSenderGroup>{
+fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize>,
+    context:Option<&Value>)->Vec<ConfirmedSenderGroup>{
     let name_heading=Regex::new(r"^\s*(?:송하인(?:명)?|보내는\s*(?:분|사람))\s*[:：]")
         .expect("sender name heading");
     let mut groups=Vec::new();
@@ -4319,10 +4321,18 @@ fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize
             i+=1;
         }
         let group=&rows[start..i];
+        let field_evidence=if dealer{
+            context.and_then(|c|c["records"].as_array()).into_iter().flatten()
+                .filter(|r|r["record"].as_u64().is_some_and(|n|start<=n as usize&&(n as usize)<i))
+                .flat_map(|r|r["matchedFields"].as_array().into_iter().flatten().cloned())
+                .collect::<Vec<_>>()
+        }else{Vec::new()};
+        let fields=if dealer{sender_context::project_matched_fields(&field_evidence)}
+            else{sender_context::sender_fields(group)};
         groups.push(ConfirmedSenderGroup{
             origin:if dealer{"registeredDealer"}else{"explicitSender"},
             spans:sender_context::isolated_ranges(group),
-            fields:sender_context::sender_fields(group),
+            fields,field_evidence,
         });
     }
     groups
@@ -4414,7 +4424,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
             if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
         }
     }
-    let groups=confirmed_sender_groups(&rows,&inferred);
+    let groups=confirmed_sender_groups(&rows,&inferred,sender_context.as_ref());
     let mut spans=groups.iter().flat_map(|g|g.spans.iter().copied()).collect::<Vec<_>>();
     spans.sort_unstable();
     let mut merged:Vec<DocumentSpan>=Vec::new();
@@ -6745,6 +6755,18 @@ mod tests {
         assert_eq!(out["senderContext"]["evaluatedHypotheses"],1);
         assert_eq!(out["senderContext"]["classifiedSenderSpans"],out["senderIsolationSpans"]);
         assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
+        let group=&out["senderReview"]["groups"][0];
+        assert_eq!(group["origin"],"registeredDealer");
+        let facts=group["fieldEvidence"].as_array().unwrap();
+        assert_eq!(facts.len(),3);
+        assert_eq!(sender_context::project_matched_fields(facts),group["fields"]);
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        for fact in facts{
+            let a=fact["start"].as_u64().unwrap() as usize;
+            let b=fact["end"].as_u64().unwrap() as usize;
+            assert!(a<b);
+            assert_eq!(String::from_utf16(&units[a..b]).unwrap(),fact["value"].as_str().unwrap());
+        }
         assert_eq!(out["senderReview"]["fields"]["phone"],"02-123-4567");
         assert!(out["recipients"].as_array().unwrap().iter().all(|r|
             r["phone"]!="02-123-4567"&&r["mobile"]!="02-123-4567"));
