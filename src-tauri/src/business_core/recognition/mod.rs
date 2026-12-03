@@ -1341,6 +1341,7 @@ struct DocumentOccurrence<'s>{
 struct DocumentCandidates<'a,'s>{
     rows:Vec<LineCandidates<'a>>,
     partitions:Vec<Vec<RecordPartition>>,
+    boundary_lines:HashSet<usize>,
     occurrences:Vec<DocumentOccurrence<'s>>,
     incomplete:bool,
 }
@@ -1423,7 +1424,9 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             if cursor<end{add_unknown(geometry.raw,cursor,end,&mut occurrences);}
             i=j;
         }
-        Self{rows,partitions,occurrences:occurrences.into_iter().collect(),incomplete:search.truncated}
+        let boundary_lines=partitions.iter().filter(|g|g.len()>1)
+            .map(|g|rows[g[0].rows[0]].line.number).collect();
+        Self{rows,partitions,boundary_lines,occurrences:occurrences.into_iter().collect(),incomplete:search.truncated}
     }
     // Choose a complete record partition after discovery from the same
     // row pool that supplied the common features. Do not emit overlapping
@@ -6105,10 +6108,12 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         &product_hits,&events,recipients.len(),&product_owners,&detached_owners,
         &mut trace,&geometry,shared_features.as_ref(),profile,&mut HashMap::new());
     // Only items on competing boundary lines need this view of the plan.
-    let boundary_lines=document.partitions.iter().filter(|g|g.len()>1)
-        .map(|g|document.rows[g[0].rows[0]].line.number).collect::<HashSet<_>>();
-    let item_relations=RecordItemRelations::from_plan(&product_hits,&events,
-        &attachments,&quantity_links,&boundary_lines);
+    let item_relations=if document.incomplete||shared_features.is_none(){
+        RecordItemRelations::default()
+    }else{
+        RecordItemRelations::from_plan(&product_hits,&events,
+            &attachments,&quantity_links,&document.boundary_lines)
+    };
     for (hit_index,hit) in product_hits.iter().enumerate() {
         let attach_to=&attachments[hit_index];
         if attach_to.is_empty()&&!hit.common{
@@ -8709,6 +8714,41 @@ mod tests {
         }
         assert!(out["candidates"].as_array().unwrap().iter().any(|s|
             s["kind"]=="quantity"&&s["text"]=="2개"&&s["recipientId"].is_null()),"{body}");
+        }
+    }
+    #[test]
+    fn b05_d02_boundary_competition_does_not_require_confirmed_sku(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+            {"id":"vwhite","color":"White","option":"가방 포함"}
+        ]);
+        catalog["products"].as_array_mut().unwrap().push(json!({
+            "id":"pgt-other","code":"GT-1","name":"GT-1 / 기타 스탠드",
+            "category":"기타","origin":"FACTORY","active":true,
+            "variants":[{"id":"vgt-other","color":"Black","option":"가방 포함"}]
+        }));
+        for body in ["GT-1 수량: 4개 가방 포함 2개\n709\n3개",
+            "709\n3개\nGT-1 수량: 4개 가방 포함 2개"]{
+            let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1);
+            let items=rows[0]["items"].as_array().unwrap();
+            assert_eq!(items.len(),2,"unresolved identity must not split its option");
+            let gt=items.iter().find(|i|i["productId"].is_null()).expect("unresolved GT-1");
+            assert_eq!(gt["quantity"],4);
+            assert_eq!(gt["quantityConfirmed"],true);
+            let candidates=gt["productCandidates"].as_array().unwrap();
+            for id in ["pgt","pgt-other"]{
+                assert!(candidates.iter().any(|c|c["productId"]==id));
+            }
+            let other=items.iter().find(|i|i["productId"]=="p709").expect("independent item");
+            assert_eq!(other["quantity"],3);
+            assert_eq!(other["quantityConfirmed"],true);
+            assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+                c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
         }
     }
     #[test]
