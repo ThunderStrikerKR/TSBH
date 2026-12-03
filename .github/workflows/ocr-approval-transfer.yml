@@ -5,6 +5,26 @@ on:
     branches: [main]
     paths:
       - security/ocr/reviewed-input-request.json
+  workflow_call:
+    inputs:
+      stage:
+        type: string
+        required: true
+      source_run_id:
+        type: string
+        required: true
+      independent_manifest_sha256:
+        type: string
+        required: true
+      source_commit:
+        type: string
+        required: true
+      artifact_id:
+        type: string
+        required: true
+      artifact_sha256:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       stage:
@@ -34,15 +54,18 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      REVIEW_STAGE: ${{ github.event_name == 'push' && 'assemble' || inputs.stage }}
+      REVIEW_STAGE: ${{ inputs.stage || 'assemble' }}
       SOURCE_RUN_ID: ${{ inputs.source_run_id }}
       REVIEWED_SHA256: ${{ inputs.independent_manifest_sha256 }}
+      REVIEW_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      REVIEW_ARTIFACT_ID: ${{ inputs.artifact_id }}
+      REVIEW_ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Read committed independent input review request
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && !inputs.stage
         shell: pwsh
         run: |
           $record = Get-Content -LiteralPath security/ocr/reviewed-input-request.json -Raw | ConvertFrom-Json
@@ -86,7 +109,10 @@ jobs:
               $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
             throw 'Source is not a successful trusted-repository candidate workflow'
           }
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -or $env:REVIEW_SOURCE_COMMIT) {
+            if ($env:REVIEW_SOURCE_COMMIT -notmatch '^[0-9a-f]{40}$' -or
+                $env:REVIEW_ARTIFACT_ID -notmatch '^[0-9]+$' -or
+                $env:REVIEW_ARTIFACT_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Explicit reviewed artifact identity required' }
             if ($run.head_sha -cne $env:REVIEW_SOURCE_COMMIT) { throw 'Reviewed source commit mismatch' }
             $artifacts = Invoke-RestMethod -Uri "$uri/artifacts?per_page=100" -Headers @{
               Authorization = "Bearer $env:GH_TOKEN"

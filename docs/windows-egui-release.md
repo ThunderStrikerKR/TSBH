@@ -4,6 +4,11 @@
 
 
 
+## 215차 source-only 런타임 독립 검토 및 양 엔진 비교 실행
+
+- export run 47216830081 분할 3개를 독립 다운로드해 원본 ZIP SHA256 2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4, manifest 03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5 및 전체 14682개 파일의 해시/정확한 경로/누락/중복 검사 완료. 기존 후보도 재결합·해시 확인, 9758개 pyc만 삭제, 추가 0개, 14595개 동일, 63개 RECORD는 pyc 행 제거 및 wrapper hash 갱신, 24개 wrapper는 이전 검토와 stub/스크립트 동일·임시 Python 경로만 달라짐. 입력 artifact와 고정 lock·pip·CPython·wheel·모델 전수 대조: 원본 일치 14466개, 생성 RECORD/INSTALLER/REQUESTED/wrapper 213개, 설정 3개. RECORD 파일별 hash/size 대조 완료. CLI wrapper 임시 경로는 별도 이식성 한계이며 OCR recognize.py 구동 결과는 acceptance 전 미확정.
+- 사용자 일괄 진행 지시에 따라 이 특정 후보에만 독립 검토 요청 `security/ocr/reviewed-runtime-request.json`을 등록. 기존 register/portable acceptance를 재사용 호출하고 register 성공과 해당 비교 commit의 security CI 성공을 모두 기다린 후 compare를 실행한다. 기존 수동 입력과 assembly push 경로 보존. 후보 생성자가 approval SHA를 만들어 실행하는 구조 아님. 승인된 런타임 등록/양 엔진 Full/Update/maintenance/오류 보존/성능 비교는 신규 CI 결과 확인 전 미완료. 배포 및 legacy 삭제는 자동 수행하지 않는다.
+
 ## 215차 source-only 런타임 조립 결과 및 독립 검토 전달
 
 - source `c49f060` / run 47216031137: 기존 독립 검토 입력에서 no-compile 런타임 조립 및 site-packages standalone pyc 거부 검사, 미승인 후보 업로드 성공. artifact 15779512439 / 757470721 bytes / SHA256 2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4. 기존 921184796-byte 후보보다 163714075 bytes 작다. 이는 무압축 artifact ZIP 크기 차이이며 Full 배포 압축 크기/속도/실행 효과는 아직 미검증.

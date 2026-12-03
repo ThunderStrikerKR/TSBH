@@ -1,0 +1,92 @@
+name: Independently reviewed OCR portable comparison
+# Only an explicitly committed independent review can initiate registration.
+# No generated manifest authorizes itself. No release publication.
+on:
+  push:
+    branches: [main]
+    paths:
+      - security/ocr/reviewed-runtime-request.json
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    outputs:
+      source_run: ${{ steps.review.outputs.source_run }}
+      source_commit: ${{ steps.review.outputs.source_commit }}
+      artifact_id: ${{ steps.review.outputs.artifact_id }}
+      artifact_sha: ${{ steps.review.outputs.artifact_sha }}
+      manifest_sha: ${{ steps.review.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate explicit independent review request
+        id: review
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          r = json.loads(pathlib.Path("security/ocr/reviewed-runtime-request.json").read_text())
+          assert r["schemaVersion"] == 1
+          assert r["purpose"] == "REGISTER_INDEPENDENTLY_REVIEWED_RUNTIME_FOR_PORTABLE_ACCEPTANCE"
+          assert r["reviewEvidence"]["standalonePyc"] == 0
+          fields = {"source_run": ("sourceRunId", r"[0-9]+"), "source_commit": ("sourceCommit", r"[0-9a-f]{40}"),
+                    "artifact_id": ("artifactId", r"[0-9]+"), "artifact_sha": ("artifactSha256", r"[0-9a-f]{64}"),
+                    "manifest_sha": ("manifestSha256", r"[0-9a-f]{64}")}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              for key, (field, pattern) in fields.items():
+                  assert isinstance(r[field], str) and re.fullmatch(pattern, r[field])
+                  print(f"{key}={r[field]}", file=out)
+          PY
+  register:
+    needs: review
+    uses: ./.github/workflows/ocr-approval-transfer.yml
+    with:
+      stage: register
+      source_run_id: ${{ needs.review.outputs.source_run }}
+      independent_manifest_sha256: ${{ needs.review.outputs.manifest_sha }}
+      source_commit: ${{ needs.review.outputs.source_commit }}
+      artifact_id: ${{ needs.review.outputs.artifact_id }}
+      artifact_sha256: ${{ needs.review.outputs.artifact_sha }}
+  exact-security-ci:
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require successful security CI for exact comparison commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+          repo, sha = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_SHA"]
+          paths = {".github/workflows/security-gitleaks.yml", ".github/workflows/security-dependency-audit.yml"}
+          url = f"https://api.github.com/repos/{repo}/actions/runs?head_sha={sha}&per_page=100"
+          for attempt in range(75):
+              req = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json", "User-Agent": "BANDO-HUB-exact-CI"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = json.load(response)
+              assert data["total_count"] == len(data["workflow_runs"])
+              selected = {}
+              for run in sorted(data["workflow_runs"], key=lambda x: x["id"]):
+                  if run["path"] in paths and run["head_sha"] == sha and run["head_repository"]["full_name"] == repo and run["event"] in ("push", "workflow_dispatch"):
+                      selected[run["path"]] = run
+              if any(r["status"] == "completed" and r["conclusion"] != "success" for r in selected.values()):
+                  raise SystemExit("Exact-commit security CI failed or was cancelled")
+              if set(selected) == paths and all(r["status"] == "completed" and r["conclusion"] == "success" for r in selected.values()):
+                  print("Exact-commit security CI passed", sha, [r["id"] for r in selected.values()])
+                  break
+              time.sleep(20)
+          else:
+              raise SystemExit("Exact-commit security CI did not complete")
+          PY
+  compare:
+    needs: [review, register, exact-security-ci]
+    uses: ./.github/workflows/egui-portable-acceptance.yml
+    with:
+      packaging_engine: compare
+      approved_runtime_run_id: ${{ github.run_id }}
+      approved_manifest_sha256: ${{ needs.review.outputs.manifest_sha }}

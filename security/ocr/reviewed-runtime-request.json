@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "purpose": "REGISTER_INDEPENDENTLY_REVIEWED_RUNTIME_FOR_PORTABLE_ACCEPTANCE",
+  "sourceRunId": "47216031137",
+  "sourceCommit": "c49f060c09b93c51a7273d96edcf16e4ae8499c0",
+  "artifactId": "15779512439",
+  "artifactSha256": "2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4",
+  "artifactBytes": 757470721,
+  "manifestSha256": "03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5",
+  "reviewExportRunId": "47216830081",
+  "inputManifestSha256": "585602867201351ba551135ca29e4594dc0a5d8fd10b11176dcd6c0c2082d98f",
+  "reviewEvidence": {
+    "allFiles": 14682,
+    "sourceIdenticalFiles": 14466,
+    "generatedRecordsAndWrappers": 213,
+    "configurationFiles": 3,
+    "standalonePyc": 0,
+    "previousManifestSha256": "816e44b64157e8e40be8e15ab1537d7d7d0174218f768a56098c727733924526",
+    "removedPyc": 9758,
+    "unchangedFiles": 14595,
+    "changedRecords": 63,
+    "changedWrappers": 24,
+    "addedFiles": 0,
+    "scope": "Independent original ZIP reconstruction and SHA256; exact inventory and per-file SHA256; pinned input lock, CPython, wheel, model bytes; generated RECORD checks and wrapper entrypoint/stub review. No runtime execution, no release authorization. Console wrapper paths are temporary, not portable CLI guarantees."
+  }
+}

@@ -1,6 +1,17 @@
 name: Windows egui portable OCR acceptance
 # Heavy release candidate verification only; never publish or install automatically.
 on:
+  workflow_call:
+    inputs:
+      packaging_engine:
+        type: string
+        required: true
+      approved_runtime_run_id:
+        type: string
+        required: true
+      approved_manifest_sha256:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       packaging_engine:
