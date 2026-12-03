@@ -5498,9 +5498,54 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
         // No extra document evaluations or partition combinations.
         let affected=[(geometry.utf16(whole.line.start) as u64,
             geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
-        let mut dominated=vec![false;local.len()];
+        // Resolve the competing source role before comparing the
+        // independent relations of different layouts. Do not let an
+        // unsupported extra count determine which layout wins.
+        let mut choices_by_partition=HashMap::<usize,BoundaryChoice>::new();
+        let mut excluded=vec![false;local.len()];
         for i in 0..local.len(){
+            let p=local[i].0;
+            let conflicts=conflicting_configuration_fragments(&local[i].1,&group[p],whole.line.number);
+            if conflicts.is_empty(){continue;}
+            let contested_bytes=conflicts.values().flatten().copied().collect::<BTreeSet<_>>();
+            // When an already evaluated view explains every extra
+            // relation and preserves the independent facts, use the
+            // existing common comparison rather than another analysis.
+            let explained=(0..local.len()).any(|j|i!=j&&
+                contested_bytes.is_subset(&local[j].1.item_relations.explained_items(
+                    &local[i].1.item_relations,whole.line.number))&&
+                compare_boundary_views(&local[i].1,&local[i].2,&local[j].1,&local[j].2,
+                    geometry,&[whole.line.number],&affected).viable);
+            if explained{excluded[i]=true;continue;}
+            let choice=BoundaryChoice{group:g,partition:p,deferred:conflicts.keys().copied().collect()};
+            let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice))
+                else{excluded[i]=true;ambiguous=true;continue;};
+            let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                geometry,document,shared_features,person_label,search,rows)?;
+            let candidate_relations=boundary_relationships(&candidate.output);
+            let contested=contested_bytes.iter().map(|&(p,q)|
+                ((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
+                 (geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64)))
+                .collect::<BTreeSet<_>>();
+            let expected=local[i].2.iter().filter(|r|r.0!="item"||
+                !r.5.is_some_and(|q|contested.contains(&((r.1,r.2),q))))
+                .cloned().collect::<BoundaryRelations>();
+            let preserves=candidate_relations==expected;
+            if include_trace{comparisons.push(json!({
+                "kind":"recordCompositionCommonRelations","startByte":whole.line.start,
+                "partition":p,"deferredFragments":choice.deferred.len(),
+                "preservesCommonRelations":preserves,"configurationRoleCompetition":true}));}
+            if preserves{
+                local[i].1=candidate;
+                local[i].2=candidate_relations;
+                choices_by_partition.insert(p,choice);
+            }else{excluded[i]=true;ambiguous=true;}
+        }
+        let mut dominated=excluded.clone();
+        for i in 0..local.len(){
+            if excluded[i]{continue;}
             for j in i+1..local.len(){
+                if excluded[j]{continue;}
                 if local[i].2==local[j].2&&
                     local[i].1.output["recipients"]==local[j].1.output["recipients"]{continue;}
                 let forward=compare_boundary_views(&local[i].1,&local[i].2,&local[j].1,&local[j].2,
@@ -5519,44 +5564,24 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 }
             }
         }
-        // A split may not win merely by adding an item/count relation
-        // that also has an identity-specific configuration interpretation.
-        // Evaluate the unresolved source role through the same common
-        // graph, retaining every other relationship. This applies to
-        // registered and unregistered competing items alike.
         let maximal=(0..local.len()).filter(|&i|!dominated[i]).collect::<Vec<_>>();
         if let Some(&first)=maximal.first(){
-            if maximal.iter().all(|&i|local[i].2==local[first].2&&
-                local[i].1.output["recipients"]==local[first].1.output["recipients"]){
-                let (p,view,relations)=local.swap_remove(first);
-                let conflicts=conflicting_configuration_fragments(&view,&group[p],whole.line.number);
-                if conflicts.is_empty(){
-                    winners.push((BoundaryChoice{group:g,partition:p,deferred:vec![]},view,relations));
-                }else{
-                    // The competing interpretation is retained as an
-                    // unresolved original record; no projected item is
-                    // deleted and no order count is overwritten.
-                    let choice=BoundaryChoice{group:g,partition:p,deferred:conflicts.keys().copied().collect()};
-                    if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice)){
-                        let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                            geometry,document,shared_features,person_label,search,rows)?;
-                        let candidate_relations=boundary_relationships(&candidate.output);
-                        let contested=conflicts.values().flatten().map(|&(p,q)|
-                            ((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
-                             (geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64)))
-                            .collect::<BTreeSet<_>>();
-                        let expected=relations.iter().filter(|r|r.0!="item"||
-                            !r.5.is_some_and(|q|contested.contains(&((r.1,r.2),q))))
-                            .cloned().collect::<BoundaryRelations>();
-                        let preserves=candidate_relations==expected;
-                        if include_trace{comparisons.push(json!({
-                            "kind":"recordCompositionCommonRelations","startByte":whole.line.start,
-                            "partition":p,"deferredFragments":choice.deferred.len(),
-                            "preservesCommonRelations":preserves,"configurationRoleCompetition":true}));}
-                        if preserves{winners.push((choice,candidate,candidate_relations));}
-                        else{ambiguous=true;}
-                    }else{ambiguous=true;}
-                }
+            // If equally supported views differ only in configuration
+            // ownership, a validated unresolved view can retain the
+            // exact same independent facts without choosing an owner.
+            let neutral=maximal.iter().copied().find(|&i|
+                choices_by_partition.contains_key(&local[i].0)&&
+                maximal.iter().all(|&j|local[j].2==local[i].2&&
+                    (group[local[j].0].configuration_layout||
+                    choices_by_partition.get(&local[j].0).is_some_and(|c|
+                        c.deferred==choices_by_partition[&local[i].0].deferred))));
+            if let Some(index)=neutral.or_else(||
+                maximal.iter().all(|&i|local[i].2==local[first].2&&
+                    local[i].1.output["recipients"]==local[first].1.output["recipients"]).then_some(first)){
+                let (p,view,relations)=local.swap_remove(index);
+                let choice=choices_by_partition.remove(&p).unwrap_or(BoundaryChoice{
+                    group:g,partition:p,deferred:vec![]});
+                winners.push((choice,view,relations));
             }else{
                 ambiguous=true;
                 // Reuse the existing record carrier for the disputed
