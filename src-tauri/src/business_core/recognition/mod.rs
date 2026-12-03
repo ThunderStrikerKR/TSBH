@@ -6225,7 +6225,28 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                         .filter(|&(a,b)|covers((a,b))&&field_selection.permits("product",(offset+a,offset+b)))
                         .min_by_key(|&(a,b)|b-a)
                 }
-        }else{term_span.or(Some((0,skip_until.len())))};
+        }else{
+            term_span.or_else(||{
+                // An unregistered identity does not consume its independent
+                // written count. Use the existing lexical and role evaluation:
+                // one non-conflicting count, a distinct preceding item field,
+                // and no remaining text after the count. Keep other unresolved
+                // layouts on their existing path; never guess from a digit.
+                if let ([lexical],[order])=(slice.quantities.as_slice(),quantity_values.as_slice()){
+                    if lexical==order&&order.end<=skip_until.len()&&
+                        skip_until[order.end..].trim().is_empty()&&
+                        field_selection.permits("quantity",(offset+order.start,offset+order.end))&&
+                        !quantity_roles.iter().any(|(span,_,configuration,_)|
+                            *span==(order.start,order.end)&&!configuration.is_empty()){
+                        if let Some(span)=trim_span(skip_until,0,order.start).filter(|&(a,b)|
+                            field_selection.permits("product",(offset+a,offset+b))){
+                            return Some(span);
+                        }
+                    }
+                }
+                Some((0,skip_until.len()))
+            })
+        };
         let Some((p_start,p_end))=role_span else{
             // Different source roles cannot be manufactured into one
             // item. Existing record-partition competition can resolve
@@ -9744,7 +9765,15 @@ mod tests {
             assert_eq!(gt["quantityConfirmed"],true);
             let other=items.iter().find(|i|i["productId"]!="pgt").expect("independent item");
             if body.contains("709"){assert_eq!(other["productId"],"p709");}
-            else{assert!(other["productId"].is_null());}
+            else{
+                assert!(other["productId"].is_null());
+                let sources=other["sources"].as_array().unwrap();
+                let product=sources.iter().find(|s|s["field"]=="product").unwrap();
+                let quantity=sources.iter().find(|s|s["field"]=="quantity").unwrap();
+                assert_eq!(product["text"],"미등록");
+                assert_eq!(quantity["text"],"3개");
+                assert!(product["end"].as_u64().unwrap()<=quantity["start"].as_u64().unwrap());
+            }
             assert_eq!(other["quantity"],3);
             assert_eq!(other["quantityConfirmed"],true);
             assert!(out["candidates"].as_array().unwrap().iter().any(|c|
