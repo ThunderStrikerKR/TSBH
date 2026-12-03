@@ -1116,14 +1116,18 @@ impl OrderHistoryManager {
                     workspace.scroll_region("history-quick-phone-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                         ui.label(typography::caption("전화번호"));
                         let width=ui.available_width();
-                        crate::input::compact_text_field(ui,&mut editor.draft,width,editor.editing&&writable&&!busy);
-                        if let Some(error)=self.memo_error.as_deref(){ui.label(error);}
+                        let input=crate::input::compact_text_field(ui,&mut editor.draft,width,editor.editing&&writable&&!busy);
+                        crate::floating_notice::section(ui.ctx(),"history.quick-phone.save",input.rect);
                     });
                     workspace.footer_single(|bar|{
                         if crate::button::action(bar,"변경",theme::ButtonRole::Standard,writable&&!busy&&!editor.editing&&!editor.original.is_empty()).clicked(){editor.editing=true;}
                         if crate::button::action(bar,"복사",theme::ButtonRole::Standard,!busy&&!editor.original.is_empty()).clicked(){bar.ctx().copy_text(editor.original.clone());}
-                        if crate::button::action(bar,"저장",theme::ButtonRole::Primary,writable&&!busy&&editor.editing&&editor.draft!=editor.original&&editor.expected_revision.is_some()&&crate::order_history_memo::valid_quick_phone(&editor.draft)).clicked(){save=true;}
+                        let save_button=crate::button::action(bar,"저장",theme::ButtonRole::Primary,writable&&!busy&&editor.editing&&editor.draft!=editor.original&&editor.expected_revision.is_some()&&crate::order_history_memo::valid_quick_phone(&editor.draft));
+                        crate::floating_notice::clicked(bar.ctx(),"history.quick-phone.save",&save_button);
+                        if save_button.clicked(){save=true;}
                     });
+                    crate::floating_notice::sync(ctx,"history.quick-phone.error","history.quick-phone.save",
+                        crate::floating_notice::Tone::Error,if close||save{None}else{self.memo_error.as_deref()});
                 });
             });
         if close&&!busy{self.memo_editor=None;self.memo_error=None;return;}
