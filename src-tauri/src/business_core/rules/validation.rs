@@ -55,8 +55,12 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
             rows(field(p,"allocations")).iter().any(|a| str_field(a,"shipmentId")==str_field(s,"id")));
         let has_confirmation = rows(field(w,"confirmations")).iter().any(|c|
             rows(field(c,"shipmentIds")).iter().any(|v|v.as_str()==Some(str_field(s,"id"))));
-        if !flag(s,"transferred") || step != Some(4)
-            || group.is_some_and(|g|!rows(field(g,"notices")).is_empty())
+        let invalid_stage=if super::direct_shipment_policy::enabled(order){
+            step.is_none_or(|n|!(0..=2).contains(&n)) ||
+                (flag(s,"transferred") && step!=Some(2)) ||
+                super::workflow_stages::read(s)[2] || super::workflow_stages::read(s)[3]
+        }else{!flag(s,"transferred") || step!=Some(4)};
+        if invalid_stage || group.is_some_and(|g|!rows(field(g,"notices")).is_empty())
             || has_payment || has_confirmation {
             return Err("소매 주문에는 입금 / 계좌 안내 단계를 만들 수 없습니다.".into());
         }
@@ -580,6 +584,7 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
                 return Err("최초 확정 원문 / 시각 / 주문 스냅샷은 변경할 수 없습니다.".into());
             }
             if field(old,"orderType")!=field(order,"orderType")||
+                field(old,"directShipmentVersion")!=field(order,"directShipmentVersion")||
                 old.get("senderSnapshot")!=order.get("senderSnapshot"){
                 return Err("확정 주문의 유형과 송하인 스냅샷은 변경할 수 없습니다.".into());
             }
@@ -595,7 +600,14 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         if order_type=="RETAIL"{
             let problems=retail_issues(order,state);
             if !problems.is_empty(){return Err(problems.join("\n"));}
-            if truthy(field(order,"clientId"))||truthy(field(order,"raw"))||
+            if super::direct_shipment_policy::enabled(order){
+                if truthy(field(order,"clientId")) || truthy(field(order,"paid")) ||
+                    rows(field(order,"recipients")).iter().any(|row|
+                        rows(field(row,"items")).iter().any(|item|
+                            safe(field(item,"unitPrice")).is_none())){
+                    return Err("직접발송 판매금액 / 거래처 / 입금 상태를 확인하세요.".into());
+                }
+            }else if truthy(field(order,"clientId"))||truthy(field(order,"raw"))||
                 truthy(field(order,"analysisSnapshot"))||
                 rows(field(order,"recipients")).iter().any(|row|
                     rows(field(row,"items")).iter().any(|item|

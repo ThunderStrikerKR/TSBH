@@ -161,6 +161,10 @@ mod message_template_validation;
 mod catalog_item;
 mod retail_operations;
 mod direct_shipment_policy;
+pub(crate) use direct_shipment_policy::enabled as is_direct_shipment;
+pub(crate) fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
+    validation::company_party(state)
+}
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;

@@ -180,7 +180,7 @@ pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result
             "paidAllocated":paid,"paymentApproved":approved,"outstanding":outstanding,
             "freightCost":if complete {Some(freight_value)} else {None},
             "freightComplete":complete,
-            "cashEvidenceMissing":order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
+            "cashEvidenceMissing":s(order,"orderType")!="RETAIL" && order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
             "legacyDate":legacy,
             "shipmentIds":row["shipmentIds"]
         }));

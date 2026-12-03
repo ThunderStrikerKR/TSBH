@@ -592,8 +592,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             paint_center(ui,columns[3],field(row,"status"));
             let total=won(&row["total"]);
             let mut cautions=Vec::new();
-            if field(&row["order"],"orderType")=="RETAIL"{
-                cautions.push("소매 주문 / 결제 증빙 별도 확인");
+            if field(&row["order"],"orderType")=="RETAIL" &&
+                row["order"]["directShipmentVersion"].as_i64()!=Some(1){
+                cautions.push("이전 방식의 소매 주문");
             }
             if row["display"]["paymentEvidenceMissing"]==true{
                 cautions.push("기존 입금 표시 / 입금 기록 미확인");

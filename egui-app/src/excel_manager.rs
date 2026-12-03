@@ -775,7 +775,8 @@ impl ExcelManager{
                             },
                             |right|{
                                 if crate::button::action(right,"접수 화면으로 되돌리기",
-                                    theme::ButtonRole::Standard,queue_writable&&!retail).clicked(){
+                                    theme::ButtonRole::Standard,queue_writable&&(!retail ||
+                                        order["directShipmentVersion"].as_i64()==Some(1))).clicked(){
                                     action=Some("restore_queued_order");
                                 }
                             }

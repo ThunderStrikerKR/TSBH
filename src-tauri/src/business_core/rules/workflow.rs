@@ -223,12 +223,15 @@ pub(super) fn evaluate(payload:&Value)->Result<Value,String> {
     let (_,ids)=group_indices(state,group_id)?;
     let step=group_step(state,group_id)?;
     let needs_notice=super::workflow_issues::notice_pending(state,group_id)?;
-    let next=if needs_notice && step>=2 {3} else {step+1};
+    let first=&state["workflow"]["shipments"][ids[0]];
+    let (_,oi,_)=shipment_indices(state,str_field(first,"id"))?;
+    let direct=super::direct_shipment_policy::enabled(&state["orders"][oi]);
+    let next=if direct && step>=2 {5}else if needs_notice && step>=2 {3} else {step+1};
     let issues=if next<=4 {stage_issues(state,group_id,next)?} else {Vec::new()};
     let mut result=json!({"step":step,"nextStep":next,"issues":issues,
         "shipmentsCount":ids.len(),"needsNotice":needs_notice,
         "transferred":ids.iter().any(|i|flag(&state["workflow"]["shipments"][*i],"transferred"))});
-    if super::workflow_issues::renotice_approved(state,group_id)?{
+    if !direct && super::workflow_issues::renotice_approved(state,group_id)?{
         result["renoticeApproved"]=json!(true);
     }
     Ok(result)
@@ -524,8 +527,9 @@ pub(super) fn exact_history_order_deletion(before:&Value,next:&Value)->bool{
 fn restore_queued_order(state:&mut Value,payload:&Value)->Result<(),String>{
     let id=required_str(payload,"shipmentId")?;
     let (oi,ships,queue)=queued_order_scope(state,id)?;
-    if str_field(&state["orders"][oi],"orderType")=="RETAIL"{
-        return Err("소매 주문은 접수 화면으로 되돌릴 수 없습니다.".into());
+    if str_field(&state["orders"][oi],"orderType")=="RETAIL" &&
+        !super::direct_shipment_policy::enabled(&state["orders"][oi]){
+        return Err("이전 방식의 소매 주문은 접수 화면으로 되돌릴 수 없습니다.".into());
     }
     let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_owned()).collect::<Vec<_>>();
     let group_id=ships.iter().find_map(|i|{
@@ -621,8 +625,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 return Err("이미 엑셀 관리 목록으로 이관한 배송 건입니다.".into());
             }
             let step=group_step(&state,id)?;
+            let first=&state["workflow"]["shipments"][ships[0]];
+            let (_,direct_oi,_)=shipment_indices(&state,str_field(first,"id"))?;
+            let direct=super::direct_shipment_policy::enabled(&state["orders"][direct_oi]);
             let notice=super::workflow_issues::notice_pending(&state,id)?;
-            if step>=4 && !notice {return Err("처리완료 버튼으로 이관하세요.".into());}
+            if (step>=4 || (direct && step>=2)) && !notice {return Err("처리완료 버튼으로 이관하세요.".into());}
             let next=if notice && step>=2 {3} else {step+1};
             let issues=stage_issues(&state,id,next)?;
             let blocking:Vec<String>=if notice && next==3 {
@@ -631,8 +638,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if !blocking.is_empty(){return Err(blocking.join("\n"));}
             let first=&state["workflow"]["shipments"][ships[0]];
             let (_,oi,_)=shipment_indices(&state,str_field(first,"id"))?;
-            if str_field(&state["orders"][oi],"orderType")=="RETAIL" {
-                return Err("소매 주문은 전용 작성 화면에서 접수하세요.".into());
+            if str_field(&state["orders"][oi],"orderType")=="RETAIL" && !direct {
+                return Err("이전 방식의 소매 주문은 전용 작성 화면에서 접수하세요.".into());
             }
             let now=required_str(payload,"now")?.to_string();
             let actor=if str_field(payload,"actor").trim().is_empty() {
@@ -776,7 +783,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 3=>"계좌 안내 완료",4=>if str_field(&client,"payment")=="POSTPAID" {"후불 출고 승인"}
                     else {"입금 확인 완료"}, _=>return Err("잘못된 진행 단계".into())};
             append_event(&mut state,payload,label,&ship_ids,json!(step),json!(next),id)?;
-            if next==2{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
+            if next==2 && !direct{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
             let effective=group_step(&state,id)?;
             Ok(json!({"state":state,"step":effective}))
         }
@@ -1010,11 +1017,15 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if ships.iter().any(|i|flag(&state["workflow"]["shipments"][*i],"transferred")) {
                 return Err("이미 일부가 이관되어 있습니다. 이관 상태를 먼저 확인하세요.".into());
             }
-            if ships.iter().any(|i|field(&state["workflow"]["shipments"][*i],"step").as_i64()!=Some(4))
+            let first=&state["workflow"]["shipments"][ships[0]];
+            let (_,oi,_)=shipment_indices(&state,str_field(first,"id"))?;
+            let direct=super::direct_shipment_policy::enabled(&state["orders"][oi]);
+            let required_step=if direct{2}else{4};
+            if ships.iter().any(|i|field(&state["workflow"]["shipments"][*i],"step").as_i64()!=Some(required_step))
                 || super::workflow_issues::notice_pending(&state,group_id)? {
                 return Err("네 단계와 변경 금액 재안내를 먼저 완료하세요.".into());
             }
-            let issues=stage_issues(&state,group_id,4)?;
+            let issues=stage_issues(&state,group_id,required_step)?;
             if !issues.is_empty(){return Err(issues.join("\n"));}
             let actor=if str_field(payload,"actor").is_empty() {super::terminology::UNASSIGNED_ACTOR}
                 else {str_field(payload,"actor")}.to_string();
@@ -1035,7 +1046,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // The original processGroup persists RETAIL queue snapshots
                 // even when their outside-payment accounting fields are null.
                 // Other order types still require confirmed numeric totals.
-                if str_field(&order,"orderType")!="RETAIL" {
+                if str_field(&order,"orderType")!="RETAIL" || direct {
                     for key in ["total","subtotal","shipping","vat"] {
                         if safe(field(&totals,key)).is_none() {
                             return Err("청구액 미확정".into());
@@ -1111,6 +1122,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let (gi,ships)=group_indices(&state,group_id)?;
             let first_id=str_field(&state["workflow"]["shipments"][ships[0]],"id");
             let (_si,oi,_ri)=shipment_indices(&state,first_id)?;
+            if super::direct_shipment_policy::enabled(&state["orders"][oi]){
+                return Err("직접발송에는 입금 확인 단계가 없습니다.".into());
+            }
             let client=party(&state,&state["orders"][oi])
                 .ok_or("거래처 정보를 확인하세요.")?.clone();
             if str_field(&client,"payment")=="POSTPAID" {

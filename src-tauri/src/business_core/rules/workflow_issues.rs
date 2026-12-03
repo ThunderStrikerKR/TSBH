@@ -302,6 +302,8 @@ fn payment_renotice_required(state:&Value,group_id:&str)->Result<bool,String>{
 /// identities can be proven unchanged. Missing evidence stays conservative.
 pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
     let (gi,ships)=active_shipments(state,group_id)?;
+    let (order,_)=context(state,ships[0])?;
+    if super::direct_shipment_policy::enabled(order){return Ok(false);}
     let group=&state["workflow"]["groups"][gi];
     if payment_renotice_required(state,group_id)?{return Ok(true);}
     let Some(notice)=rows(field(group,"notices")).last()else{
@@ -388,7 +390,9 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         }
     }
     if str_field(order,"orderType")=="RETAIL"{
-        issues.retain(|i|!["PRICE","FREIGHT"].contains(&str_field(i,"kind")));
+        if !super::direct_shipment_policy::enabled(order){
+            issues.retain(|i|!["PRICE","FREIGHT"].contains(&str_field(i,"kind")));
+        }
         return Ok(issues);
     }
     let client=w::party(state,order).ok_or(super::terminology::SHIPMENT_LINK_REQUIRED)?;
@@ -450,6 +454,10 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
         let (order,row)=context(state,ship)?;
         let name=if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")};
         let prefix=format!("{name}: ");
+        if super::direct_shipment_policy::enabled(order) && next>=2 &&
+            field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null(){
+            messages.push(format!("{prefix}판매금액 / 운임 미확정"));
+        }
         if str_field(order,"orderType")!="RETAIL"{
             if next>=2&&field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null()
                 &&messages.is_empty(){

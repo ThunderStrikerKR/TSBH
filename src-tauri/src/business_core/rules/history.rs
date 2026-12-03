@@ -316,7 +316,7 @@ fn enrich_view(
         let order_id=str_field(order,"id").to_owned();
         let shipment_ids=rows(field(row,"shipmentIds")).iter()
             .filter_map(Value::as_str).collect::<HashSet<_>>();
-        let evidence_missing=flag(order,"paid") &&
+        let evidence_missing=str_field(order,"orderType")!="RETAIL" && flag(order,"paid") &&
             !rows(field(field(state,"workflow"),"payments")).iter().any(|p|
                 rows(field(p,"allocations")).iter()
                     .any(|a|shipment_ids.contains(str_field(a,"shipmentId"))));
