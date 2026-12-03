@@ -4285,7 +4285,50 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
 fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool)->Result<Value,String>{
     analyze_with_profile(raw,state,client,include_trace,weights::BASELINE,false)
 }
+// A confirmed group retains its own physical evidence. The active
+// isolation is a projection of these groups, not a second classification.
+struct ConfirmedSenderGroup{
+    origin:&'static str,
+    spans:Vec<DocumentSpan>,
+    fields:Value,
+}
+impl ConfirmedSenderGroup{
+    fn as_json(&self,geometry:&SourceGeometry<'_>)->Value{
+        json!({"origin":self.origin,"fields":self.fields,
+            "spans":sender_spans_json(geometry,&self.spans)})
+    }
+}
+fn sender_spans_json(geometry:&SourceGeometry<'_>,spans:&[DocumentSpan])->Value{
+    json!(spans.iter().map(|s|json!({"start":geometry.utf16(s.start),
+        "end":geometry.utf16(s.end)})).collect::<Vec<_>>())
+}
+fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize>)
+    ->Vec<ConfirmedSenderGroup>{
+    let name_heading=Regex::new(r"^\s*(?:송하인(?:명)?|보내는\s*(?:분|사람))\s*[:：]")
+        .expect("sender name heading");
+    let mut groups=Vec::new();
+    let mut i=0;
+    while i<rows.len(){
+        if rows[i].unresolved||rows[i].zone!=SourceZone::Sender{i+=1;continue;}
+        let start=i;
+        let dealer=inferred.contains(&i);
+        i+=1;
+        while i<rows.len()&&!rows[i].unresolved&&rows[i].zone==SourceZone::Sender
+            &&inferred.contains(&i)==dealer
+            &&!name_heading.is_match(rows[i].row.line.text){
+            i+=1;
+        }
+        let group=&rows[start..i];
+        groups.push(ConfirmedSenderGroup{
+            origin:if dealer{"registeredDealer"}else{"explicitSender"},
+            spans:sender_context::isolated_ranges(group),
+            fields:sender_context::sender_fields(group),
+        });
+    }
+    groups
+}
 struct SenderPreparation{
+    groups:Vec<ConfirmedSenderGroup>,
     spans:Vec<DocumentSpan>,
     fields:Value,
     context:Option<Value>,
@@ -4296,7 +4339,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
         c["id"].as_str().is_some_and(|id|!id.is_empty()));
     if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
-        return SenderPreparation{spans:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
+        return SenderPreparation{groups:Vec::new(),spans:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
     }
     let geometry=SourceGeometry::new(raw);
     let mut search=ProductSearch::new(state,client_id(client));
@@ -4304,6 +4347,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let document=collect_document_view(&geometry,&phone_regex(),&recipient_label(),&mut search,true);
     let shared=features::DocumentFeatures::build(&geometry,&document);
     let mut rows=document.evaluate_rows(&search,None);
+    let mut inferred=HashSet::new();
     // All sender-bearing source views compete before recipient evaluation.
     // Reuse discovered partitions; no reparsing or source-coordinate edits.
     let mut sender_context=sender_context::evaluate(state,client,&rows,&geometry,&document,profile);
@@ -4347,6 +4391,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
             if let Some((_,(mut view,indices,comparison,mut context)))=best{
                 let mut spans=Vec::new();
                 for i in indices{
+                    inferred.insert(i);
                     view[i].zone=SourceZone::Sender;
                     let line=&view[i].row.line;
                     spans.push(json!({"start":geometry.utf16(line.start),
@@ -4356,8 +4401,9 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
                 // indices: no subsequent field/extent ranking.
                 context["hypothesisApplied"]=json!(true);
                 context["competition"]=comparison;
-                context["classifiedSenderSpans"]=json!(spans);
-                context["isolatedSpans"]=json!(spans);
+                // Preserve the dealer-only diagnostic separately. The
+                // confirmed classification below includes explicit groups.
+                context["matchedDealerSpans"]=json!(spans);
                 rows=view;
                 sender_context=Some(context);
             }
@@ -4368,13 +4414,30 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
             if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
         }
     }
-    let spans=sender_context::isolated_ranges(&rows);
+    let groups=confirmed_sender_groups(&rows,&inferred);
+    let mut spans=groups.iter().flat_map(|g|g.spans.iter().copied()).collect::<Vec<_>>();
+    spans.sort_unstable();
+    let mut merged:Vec<DocumentSpan>=Vec::new();
+    for span in spans{
+        if let Some(last)=merged.last_mut(){
+            if span.start<=last.end{last.end=last.end.max(span.end);continue;}
+        }
+        merged.push(span);
+    }
+    let spans=merged;
+    // Compatibility fields are only meaningful for a single group.
+    // Never manufacture a composite sender from unrelated groups.
+    let fields=if groups.len()==1{groups[0].fields.clone()}else{json!({})};
+    if let Some(context)=sender_context.as_mut(){
+        context["classifiedSenderSpans"]=sender_spans_json(&geometry,&spans);
+        context["isolatedSpans"]=sender_spans_json(&geometry,&spans);
+    }
     let audit=if include_trace{document.occurrences.iter().filter(|c|
         spans.iter().any(|s|s.start<=c.span.start&&c.span.end<=s.end)).map(|c|
         json!({"kind":"sourceCandidate","family":c.kind,"startByte":c.span.start,
             "endByte":c.span.end,"productId":c.product,"projectedSpan":false,
             "disposition":"isolated_sender"})).collect()}else{Vec::new()};
-    SenderPreparation{spans,fields:sender_context::sender_fields(&rows),context:sender_context,audit}
+    SenderPreparation{groups,spans,fields,context:sender_context,audit}
 }
 fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool)->Result<Value,String>{
@@ -4384,8 +4447,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     profile:weights::Profile,experiment:bool,review:Option<&Value>)->Result<Value,String>{
     let mut prepared=prepare_sender(raw,state,client,include_trace,profile);
     let geometry=SourceGeometry::new(raw);
-    let spans=json!(prepared.spans.iter().map(|s|json!({"start":geometry.utf16(s.start),
-        "end":geometry.utf16(s.end)})).collect::<Vec<_>>());
+    let spans=sender_spans_json(&geometry,&prepared.spans);
     let review_client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
     let mode=client.and_then(|c|c["orderType"].as_str()).unwrap_or("");
     let scoped=review.filter(|r|r["sourceRaw"].as_str()==Some(raw)&&
@@ -4397,6 +4459,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let notice=(!prepared.spans.is_empty()).then(||json!({
         "sourceRaw":raw,"clientId":review_client_id,"orderType":mode,"spans":spans,
         "released":released,"fields":prepared.fields,
+        "groups":prepared.groups.iter().map(|g|g.as_json(&geometry)).collect::<Vec<_>>(),
         "lines":prepared.spans.iter().map(|s|s.text(raw)).collect::<Vec<_>>()
     }));
     let mut projection_spans=prepared.spans.clone();
@@ -4444,8 +4507,7 @@ fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparati
     if let Some(context)=prepared.context{result["senderContext"]=context;}
     if !prepared.spans.is_empty(){
         let geometry=SourceGeometry::new(raw);
-        result["senderIsolationSpans"]=json!(prepared.spans.iter().map(|s|
-            json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)})).collect::<Vec<_>>());
+        result["senderIsolationSpans"]=sender_spans_json(&geometry,&prepared.spans);
     }
     if let Some(log)=result.get_mut("decisionTrace").and_then(|t|t.get_mut("entries"))
         .and_then(Value::as_array_mut){log.extend(prepared.audit);}
@@ -6570,6 +6632,27 @@ mod tests {
         assert!(items[0]["quantity"].is_null());
         assert_eq!(items[1]["productId"],"pgt");
         assert_eq!(items[1]["quantity"],3);
+    }
+    #[test]
+    fn distinct_sender_groups_preserve_source_ownership_without_field_mixing(){
+        let state=state();
+        let raw="송하인: 가상상사\n02-123-4567\n송하인: 가상악기사\n031-234-5678\n수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let out=analyze(raw,&state,None).unwrap();
+        let review=&out["senderReview"];
+        let groups=review["groups"].as_array().unwrap();
+        assert_eq!(groups.len(),2);
+        assert_eq!(groups[0]["fields"]["name"],"가상상사");
+        assert_eq!(groups[0]["fields"]["phone"],"02-123-4567");
+        assert_eq!(groups[1]["fields"]["name"],"가상악기사");
+        assert_eq!(groups[1]["fields"]["phone"],"031-234-5678");
+        assert_eq!(review["fields"],json!({}));
+        let spans=groups.iter().flat_map(|g|g["spans"].as_array().unwrap().iter().cloned())
+            .collect::<Vec<_>>();
+        assert_eq!(review["spans"],json!(spans));
+        assert_eq!(review["spans"],out["senderIsolationSpans"]);
+        assert_eq!(out["recipients"].as_array().unwrap().len(),1);
+        assert_eq!(out["recipients"][0]["name"],"김가상");
+        assert_eq!(out["recipients"][0]["mobile"],"010-2345-6789");
     }
     #[test]
     fn sender_candidates_survive_discovery_without_leaking_into_recipient_projection(){
