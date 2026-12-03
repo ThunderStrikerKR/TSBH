@@ -540,93 +540,87 @@ fn matches_delivery_layout(tokens:&[Token],layout:&[u16])->bool{
     // contract without manufacturing another recipient.
     states&!((1u16<<(name+1))-1)!=0
 }
-// Derive a bounded set of layouts from observed inter-name intervals,
-// not permutations of all fields or combinations of recipient owners.
-// A layout has at most one slot per core role. Each observed interval
-// must fit the suffix of one record and prefix of the next, in order.
-// Missing optional slots cost no mismatch; extra separated roles or
-// conflicting orders cannot be repaired by a special-case search.
+// Retain the observed, definite-role layout convention used by v3
+// learning identities. This is the original source-derived key
+// contract, not an exhaustive ambiguity certificate.
 fn compatible_delivery_patterns(tokens:&[Token])->Vec<Vec<u16>>{
     if tokens.iter().any(|t|t.roles.count_ones()!=1||t.roles&CORE==0){return Vec::new();}
-    collect_compatible_delivery_layouts(tokens)
-}
-// Both definite and competing lexical roles use the same observed
-// interval matcher. Definite names establish the independent repeated
-// evidence. Other name candidates can occupy a slot but remain
-// competing hypotheses; the matcher never classifies their source.
-// Learning identity remains the definite view.
-fn compatible_delivery_hypotheses(tokens:&[Token])->Vec<Vec<u16>>{
-    if tokens.iter().all(|t|t.roles.count_ones()==1){
-        compatible_delivery_patterns(tokens)
-    }else{collect_compatible_delivery_layouts(tokens)}
-}
-fn collect_compatible_delivery_layouts(tokens:&[Token])->Vec<Vec<u16>>{
-    if tokens.iter().any(|t|t.roles&CORE==0){return Vec::new();}
     let names=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles==NAME).then_some(i)).collect::<Vec<_>>();
-    // Competing name candidates alone cannot establish an independent
-    // repeated writing convention.
     if names.len()<2{return Vec::new();}
-    let possible=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles&NAME!=0).then_some(i)).collect::<Vec<_>>();
     let first=names[0];let last=*names.last().unwrap();
-    let mut candidates:Vec<Vec<u16>>=Vec::new();
-    let mut observed_templates=std::collections::HashSet::<Vec<u16>>::new();
-    // Solve only the role slots of a collected local template: at
-    // most four distinct optional roles, independent of document size.
-    // Never enumerate combinations of token roles across records.
-    // Each concrete template must fit every original masked interval.
-    fn fit_slots(masks:&[u16],seen:u16,layout:&mut Vec<u16>,out:&mut Vec<Vec<u16>>){
-        let Some((&mask,rest))=masks.split_first()else{
-            if !out.contains(layout){out.push(layout.clone());}
-            return;
-        };
-        let mut available=mask&CORE&!seen;
-        while available!=0{
-            let role=1u16<<available.trailing_zeros();
-            available&=!role;
-            layout.push(role);
-            fit_slots(rest,seen|role,layout,out);
-            layout.pop();
-        }
-    }
+    let prefix=&tokens[..first];let suffix=&tokens[last+1..];
+    let mut candidates=Vec::<Vec<u16>>::new();
     let mut offer=|before:&[Token],after:&[Token]|{
-        if before.len()+after.len()==0||before.len()+after.len()>=CORE.count_ones() as usize{return;}
-        let masks=before.iter().map(|t|t.roles).chain(std::iter::once(NAME))
-            .chain(after.iter().map(|t|t.roles)).collect::<Vec<_>>();
-        if !observed_templates.insert(masks.clone()){return;}
-        fit_slots(&masks,0,&mut Vec::with_capacity(masks.len()),&mut candidates);
+        let mut seen=NAME;
+        let mut layout=Vec::new();
+        for t in before{
+            if seen&t.roles!=0{return;}
+            seen|=t.roles;layout.push(t.roles);
+        }
+        layout.push(NAME);
+        for t in after{
+            if seen&t.roles!=0{return;}
+            seen|=t.roles;layout.push(t.roles);
+        }
+        if layout.len()>1&&!candidates.contains(&layout){candidates.push(layout);}
     };
-    // Edge and interior templates use candidate name positions,
-    // without selecting those positions as recipient boundaries. The
-    // optional-slot count bounds every local interval and edge window.
-    // A definite name cannot be skipped while proposing an interval.
     let max_optional=CORE.count_ones() as usize-1;
-    let firsts=possible.iter().copied().filter(|&i|i<=first&&i<=max_optional).collect::<Vec<_>>();
-    let lasts=possible.iter().copied().filter(|&i|i>=last&&tokens.len()-1-i<=max_optional).collect::<Vec<_>>();
-    for &i in &firsts{
-        let j=names[names.partition_point(|&n|n<=i)];
-        let gap=&tokens[i+1..j];
-        for cut in 0..=gap.len().min(max_optional){offer(&tokens[..i],&gap[..cut]);}
+    let first_gap=&tokens[first+1..names[1]];
+    for cut in 0..=first_gap.len().min(max_optional){offer(prefix,&first_gap[..cut]);}
+    let last_gap=&tokens[names[names.len()-2]+1..last];
+    for count in 0..=last_gap.len().min(max_optional){
+        offer(&last_gap[last_gap.len()-count..],suffix);
     }
-    for &i in &lasts{
-        let j=names[names.partition_point(|&n|n<i)-1];
-        let gap=&tokens[j+1..i];
-        for count in 0..=gap.len().min(max_optional){
-            offer(&gap[gap.len()-count..],&tokens[i+1..]);
-        }
-    }
-    for &i in &firsts{
-        for &j in &lasts{offer(&tokens[..i],&tokens[j+1..]);}
-    }
-    for (at,&i) in possible.iter().enumerate(){
-        for &j in &possible[at+1..]{
-            let gap=&tokens[i+1..j];
-            if gap.len()>max_optional{break;}
-            for cut in 0..=gap.len(){offer(&gap[cut..],&gap[..cut]);}
-            if tokens[j].roles==NAME{break;}
-        }
+    offer(prefix,suffix);
+    for pair in names.windows(2){
+        let gap=&tokens[pair[0]+1..pair[1]];
+        if gap.len()>max_optional{continue;}
+        for cut in 0..=gap.len(){offer(&gap[cut..],&gap[..cut]);}
     }
     candidates.retain(|layout|matches_delivery_layout(tokens,layout));
     candidates
+}
+// The grammar is finite because CORE has exactly five roles and each
+// role occurs at most once per template. Cache its 260 nontrivial
+// name-containing templates once. This is not a product of the
+// document's token assignments or recipient owners.
+fn fixed_role_layouts()->&'static [(u16,Vec<u16>)]{
+    static LAYOUTS:std::sync::OnceLock<Vec<(u16,Vec<u16>)>>=std::sync::OnceLock::new();
+    LAYOUTS.get_or_init(||{
+        fn visit(used:u16,layout:&mut Vec<u16>,out:&mut Vec<(u16,Vec<u16>)>){
+            if used&NAME!=0&&layout.len()>1{out.push((used,layout.clone()));}
+            let mut available=CORE&!used;
+            while available!=0{
+                let role=1u16<<available.trailing_zeros();
+                available&=!role;
+                layout.push(role);
+                visit(used|role,layout,out);
+                layout.pop();
+            }
+        }
+        let mut layouts=Vec::new();
+        visit(0,&mut Vec::new(),&mut layouts);
+        layouts
+    }).as_slice()
+}
+// A local interval is not a completeness proof when source roles
+// compete. Evaluate the entire fixed role grammar compatible with
+// the observed masks. Required singleton roles cannot disappear;
+// slots without any candidate source cannot enter the hypotheses.
+// An optional slot is never evidence that its field was written or
+// assigned. Both paths use the same cyclic source matcher.
+fn compatible_delivery_hypotheses(tokens:&[Token])->Vec<Vec<u16>>{
+    if tokens.iter().all(|t|t.roles.count_ones()==1){
+        return compatible_delivery_patterns(tokens);
+    }
+    if tokens.iter().any(|t|t.roles&CORE==0)||
+        tokens.iter().filter(|t|t.roles==NAME).take(2).count()<2{return Vec::new();}
+    let available=tokens.iter().fold(0u16,|m,t|m|(t.roles&CORE));
+    let required=tokens.iter().filter(|t|t.roles.count_ones()==1)
+        .fold(0u16,|m,t|m|t.roles);
+    fixed_role_layouts().iter().filter(|(roles,layout)|
+        roles&!available==0&&required&!roles==0&&matches_delivery_layout(tokens,layout))
+        .map(|(_,layout)|layout.clone()).collect()
 }
 // A block can support an order only when it contains one unambiguous
 // name and all occurrences of the requested delivery role lie on one side.
@@ -975,6 +969,31 @@ mod tests{
         assert!(matches_delivery_layout(&as_name,&layout));
         let invalid=token_sequence(&[NAME,ADDRESS,ADDRESS,NAME,PRODUCT]);
         assert!(!matches_delivery_layout(&invalid,&layout));
+    }
+    #[test]
+    fn fixed_competing_role_grammar_preserves_both_compatible_directions(){
+        let grammar=fixed_role_layouts();
+        assert_eq!(grammar.len(),260);
+        let unique=grammar.iter().map(|(_,l)|l).collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(),grammar.len());
+        for (mask,layout) in grammar{
+            assert_eq!(*mask,layout.iter().fold(0u16,|m,&r|m|r));
+            assert_eq!(mask.count_ones() as usize,layout.len());
+            assert!(mask&NAME!=0);
+        }
+        let tokens=token_sequence(&[NAME,NAME,ADDRESS,NAME,ADDRESS,NAME|PRODUCT,PRODUCT]);
+        let forward=vec![NAME,ADDRESS,PRODUCT];
+        let reverse=vec![ADDRESS,NAME,PRODUCT];
+        let hypotheses=compatible_delivery_hypotheses(&tokens);
+        assert!(matches_delivery_layout(&tokens,&forward));
+        assert!(matches_delivery_layout(&tokens,&reverse));
+        assert!(hypotheses.contains(&forward));
+        assert!(hypotheses.contains(&reverse));
+        assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),None);
+        assert_eq!(normalized_pattern(&tokens,&hypotheses),normalized_pattern(&tokens,&[]));
+        assert!(hypotheses.iter().all(|l|!l.contains(&CONTACT)&&!l.contains(&QUANTITY)));
+        // A singleton address must remain part of every compatible layout.
+        assert!(hypotheses.iter().all(|l|l.contains(&ADDRESS)));
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
