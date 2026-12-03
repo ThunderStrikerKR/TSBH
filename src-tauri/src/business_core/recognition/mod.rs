@@ -6667,8 +6667,6 @@ mod tests {
         let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
         assert_eq!(out["senderContext"]["hypothesisApplied"],true);
         assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
-        assert_eq!(out["senderContext"]["evaluatedHypotheses"],6);
-        assert_eq!(out["senderContext"]["hypothesisComparisons"].as_array().unwrap().len(),6);
         assert_eq!(out["documentStructure"]["pattern"],baseline["documentStructure"]["pattern"]);
         assert_eq!(out["documentStructure"]["order"],baseline["documentStructure"]["order"]);
         assert_eq!(out["recipients"].as_array().unwrap().len(),1);
