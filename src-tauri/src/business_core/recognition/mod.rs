@@ -126,6 +126,15 @@ impl<'a> SourceGeometry<'a>{
     }
 }
 
+// Scope is a source-role relationship, not a boolean fallback from
+// a lexical match. A competing scope owns neither a private delivery
+// nor every delivery until independent evidence resolves the role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemScope{Individual,Common,Competing}
+impl ItemScope{
+    fn is_common(self)->bool{self==Self::Common}
+    fn is_individual(self)->bool{self==Self::Individual}
+}
 #[derive(Clone, Debug, PartialEq)]
 struct ProductHit {
     evidence: usize,
@@ -138,7 +147,7 @@ struct ProductHit {
     identity_candidates:Arc<[model::ProductRelationCandidate]>,
     quantity_roles:Vec<QuantityRoleAlternatives>,
     quantities: Vec<usize>,
-    common: bool,
+    scope: ItemScope,
     each: bool,
 }
 
@@ -1190,6 +1199,39 @@ fn common_item_pattern()->&'static Regex{
         .expect("common item"))
 }
 fn common_item_hint(text:&str)->bool{common_item_pattern().is_match(text)}
+// Compare the existing positioned catalog and field alternatives at
+// each written scope hint. One compatible interpretation cannot
+// establish common distribution while a rival explains the same text
+// as an item configuration. Preserve the pre-existing hint syntax for
+// an undisputed source; a distinct explicit common label is authoritative.
+fn evaluate_item_scope(text:&str,offset:usize,explicit:bool,
+    fields:&FieldTypeSelection,identities:&[model::ProductRelationCandidate])->ItemScope{
+    if explicit{return ItemScope::Common;}
+    let mut competing=false;
+    for hint in common_item_pattern().find_iter(text){
+        let span=(hint.start(),hint.end());
+        let absolute=(offset+span.0,offset+span.1);
+        let other_field=|c:&FieldTypeCandidate|matches!(c.kind,"name"|"address"|"phone"|"mobile"|"note")&&
+            FieldTypeCandidate::overlaps(c.span,absolute);
+        if fields.selected.iter().any(other_field){continue;}
+        if fields.unresolved.iter().chain(&fields.recipient_alternatives).any(other_field){
+            competing=true;continue;
+        }
+        let mut explained=false;
+        let mut unexplained=false;
+        for c in identities.iter().filter(|c|c.relation_status.participates()){
+            if std::iter::once(c.span).chain(c.configuration.iter().copied())
+                .any(|(a,b)|a<=span.0&&span.1<=b){explained=true;}
+            else{unexplained=true;}
+        }
+        match (explained,unexplained){
+            (true,true)=>competing=true,
+            (true,false)=>{},
+            (false,_)=>return ItemScope::Common,
+        }
+    }
+    if competing{ItemScope::Competing}else{ItemScope::Individual}
+}
 #[derive(Debug)]
 struct ContactCandidate{
     span:(usize,usize),
@@ -2156,7 +2198,7 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
     // a block representative. Common-order items do not distinguish
     // individual destinations. No second parse or item match is used.
     let product_supported=sources.iter().copied().filter(|&a|
-        hits.iter().any(|hit|!hit.common&&same_block(a,hit.evidence)))
+        hits.iter().any(|hit|hit.scope.is_individual()&&same_block(a,hit.evidence)))
         .collect::<HashSet<_>>();
     let named_addresses=fields.iter().copied().filter(|&a|events[a].kind=="address"&&
         confirmed_names.iter().any(|&n|same_block(a,n))).collect::<Vec<_>>();
@@ -2727,10 +2769,11 @@ fn recipient_owner_index(
 fn local_product_owner(anchors:&[usize],events:&[Evidence],hit:&ProductHit,
     rows:&[SelectedRecord<'_,'_>],owners:&[Option<usize>],conflict:&[bool],
     cycles:&[Option<usize>],shared:Option<&features::DocumentFeatures<'_,'_,'_>>)->Option<(usize,&'static str)>{
-    if hit.common||anchors.is_empty(){return None;}
+    if !hit.scope.is_individual()||anchors.is_empty(){return None;}
     let product=&events[hit.evidence];
     let explicit=unique_candidate(rows.iter().filter_map(|selection|{
-        if selection.unresolved||selection.zone==SourceZone::Sender||selection.zone==SourceZone::Common{return None;}
+        if selection.unresolved||selection.zone==SourceZone::Sender||
+            selection.row.explicit_zone==Some(SourceZone::Common){return None;}
         let row=selection.row;
         let begin=row.line.start;
         let end=begin+row.line.text.len();
@@ -3011,7 +3054,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
             "observed_quantity_direction",i,&delivery_index,geometry,shared_features,&mut None,profile)
     }).collect::<Vec<_>>();
     let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
-        if hit.common{return OwnerAssessment::default();}
+        if !hit.scope.is_individual(){return OwnerAssessment::default();}
         assess_product_owner(anchors,events,events[hit.evidence].start,
             document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index,
             geometry,shared_features,trace,profile)
@@ -3025,7 +3068,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
     let explicit=anchors.iter().map(|&a|!provisional.contains(&a)&&events[a].kind=="name"&&
         events[a].reason=="명시적 수취인 이름").collect::<Vec<_>>();
     let type_confirmed=anchors.iter().map(|a|!provisional.contains(a)).collect::<Vec<_>>();
-    let common_order=product_hits.iter().any(|hit|hit.common);
+    let common_order=product_hits.iter().any(|hit|hit.scope.is_common());
     let mut independent=vec![Vec::<usize>::new();graph_size];
     let mut linked=vec![Vec::<usize>::new();graph_size];
     for (i,e) in events.iter().enumerate(){
@@ -3467,7 +3510,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
         evidence.reason="배송·수량 공동 평가에서 선택된 상품";
         let hit=ProductHit{evidence:source,source_start:name.start,line:name.line,
             raw:term.to_owned(),decision,identity_candidates:evaluated.relations,
-            quantity_roles:vec![],quantities:vec![],common:false,each:false};
+            quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         result.push((source,evidence,hit));
     }
     result
@@ -3601,7 +3644,7 @@ fn merge_recipient_role_compositions(base:&CompositionEvaluation,anchors:&[usize
         }){return None;}
     }
     let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
-        .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+        .chain((!h.scope.is_individual()).then_some(h.evidence))).chain(next_provisional.iter().copied())
         .collect::<HashSet<_>>();
     let cycles=shared.and_then(|f|f.delivery_cycles(&evaluation_events,&excluded));
     let mut next_trace=trace.then(Vec::new);
@@ -3640,7 +3683,7 @@ fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
         next_provisional.remove(source);
     }
     let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
-        .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+        .chain((!h.scope.is_individual()).then_some(h.evidence))).chain(next_provisional.iter().copied())
         .collect::<HashSet<_>>();
     let next_cycles=shared.and_then(|f|f.delivery_cycles(&next_events,&excluded));
     let names=recipient_name_candidates(&next_events).into_iter()
@@ -3854,7 +3897,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let mut next_events=events.to_vec();
         for &i in &conflicting{next_events[hits[i].evidence].kind="unknown";}
         let excluded=next_hits.iter().flat_map(|h|h.quantities.iter().copied()
-            .chain(h.common.then_some(h.evidence))).chain(next_provisional.iter().copied())
+            .chain((!h.scope.is_individual()).then_some(h.evidence))).chain(next_provisional.iter().copied())
             .collect::<HashSet<_>>();
         let next_cycles=shared.and_then(|f|f.delivery_cycles(&next_events,&excluded));
         let mut next_trace=trace.as_ref().map(|_|Vec::new());
@@ -4170,7 +4213,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 let q=&events[source];
                 let supported_direct=confirmed_direct[item]==Some(source);
                 let supported_detached=hit.quantities.is_empty()&&claims[source]==0&&standalone.contains(&source);
-                if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
+                if hit.scope.is_common()||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                     FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
                     !(supported_direct||supported_detached){
                     valid=false;break;
@@ -4199,13 +4242,13 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         for (source,is_direct) in direct.into_iter().map(|i|(i,true))
             .chain(standalone.iter().copied().map(|i|(i,false))){
             let quantity=&events[source];
-            if is_direct&&!((!hit.common||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)){
+            if is_direct&&!((!hit.scope.is_common()||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)){
                 if let Some(log)=trace.as_mut(){
                     log.push(json!({"kind":"quantityLink","productStartByte":product.start,
                         "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
                         "normalizedScore":null,"weightVersion":profile.version,"weightProfile":profile.id,
                         "scoreRole":"competitive","eligible":false,"recommended":false,"selected":false,
-                        "explicitEach":hit.each,"common":hit.common,
+                        "explicitEach":hit.each,"common":hit.scope.is_common(),
                         "competingItemClaims":claims[source],"ambiguous":claims[source]>1}));
                 }
                 continue;
@@ -4294,7 +4337,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             // its confirmation below requires direct_count == 0.
             selected[edge.item]==Some(edge.source)
         }else{
-            (hit.quantities.is_empty()||(hit.common&&!hit.each))&&
+            (hit.quantities.is_empty()||(hit.scope.is_common()&&!hit.each))&&
                 direct_count[edge.item]==0&&edge.supported&&
                 (repeated||
                     (!repeated_pairs.contains_key(&edge.item)&&
@@ -4312,7 +4355,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
                 "relationshipSupported":edge.supported,"recommended":!is_dominated&&(recommended||repeated),"selected":confirmed,
                 "dominatedByDeclaredOrder":is_dominated,
                 "repeatedItemQuantityRelation":repeated,
-                "explicitEach":hit.each,"common":hit.common,"competingItemClaims":claims[edge.source],
+                "explicitEach":hit.each,"common":hit.scope.is_common(),"competingItemClaims":claims[edge.source],
                 "ambiguous":if edge.direct{edge.state==QuantityRelationState::Competing||direct_count[edge.item]>1||claims[edge.source]>1}
                     else{!repeated&&(detached_count[edge.item]>1||source_count.get(&edge.source).copied().unwrap_or(0)>1)}}));
         }
@@ -4338,13 +4381,15 @@ fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:us
     // established individual-order override; evaluate every declared
     // common item against the same immutable recipient scope.
     let independent_items=hits.iter().enumerate().filter_map(|(i,h)|
-        if h.common{None}else{product_owners[i]}).collect::<HashSet<_>>();
+        if h.scope.is_individual(){product_owners[i]}else{None}).collect::<HashSet<_>>();
     let common_scope=(0..recipient_count).filter(|idx|
         !independent_items.contains(idx)).collect::<Vec<_>>();
     for (hit_index,hit) in hits.iter().enumerate(){
-        let attach_to=if hit.common{
-            common_scope.clone()
-        }else{product_owners[hit_index].into_iter().collect()};
+        let attach_to=match hit.scope{
+            ItemScope::Common=>common_scope.clone(),
+            ItemScope::Individual=>product_owners[hit_index].into_iter().collect(),
+            ItemScope::Competing=>Vec::new(),
+        };
         for idx in attach_to{
             attachments[hit_index].push((idx,item_hits[idx].len()));
             item_hits[idx].push(hit_index);
@@ -4385,20 +4430,21 @@ fn independent_quantity_pairs(hits:&[ProductHit],events:&[Evidence],geometry:&So
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->HashSet<(usize,usize)>{
     let claims=direct_quantity_claims(hits,events.len());
     let product_lines=hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
-    let planned=(0..hits.len()).collect::<Vec<_>>();
+    let planned=(0..hits.len()).filter(|&i|hits[i].scope.is_individual()).collect::<Vec<_>>();
     let standalone=events.iter().enumerate().filter_map(|(i,e)|
         (e.kind=="quantity"&&claims[i]==0&&e.item_id.is_none()&&
             !product_lines.contains(&e.line)&&e.value.parse::<i64>().is_ok_and(|v|v>0))
             .then_some(i)).collect::<Vec<_>>();
     evaluate_quantity_relationships(hits,&planned,events,&claims,&standalone,0,
         &mut None,geometry,shared,profile,scores).into_iter().enumerate()
-        .filter_map(|(hit,source)|{
+        .filter_map(|(index,source)|{
             let source=source?;
+            let hit=planned[index];
             let item=&hits[hit];
             let product=&events[item.evidence];
             let actual_structure=product.paragraph==events[source].paragraph||
                 scores.get(&(item.evidence,source)).is_some_and(|&(_,repeat)|repeat==Some(true));
-            (!item.common&&actual_structure).then_some((hit,source))
+            actual_structure.then_some((hit,source))
         }).collect()
 }
 // Protect explicit direct pairs and independently supported detached
@@ -4416,7 +4462,7 @@ fn split_preserves_item_quantities(base:&ItemQuantityPlan,split:&ItemQuantityPla
             if preserved{return true;}
             if !affected_rows.contains(&row){return false;}
             let product=&hits[hit];
-            if product.common{return true;}
+            if product.scope.is_common(){return true;}
             !product.quantities.contains(&source)&&!independently_supported(hit,source)
         }))
 }
@@ -6169,23 +6215,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             }
             continue;
         };
-        // A lexical common hint inside an independently identified
-        // catalog identity/configuration is not a separate scope
-        // instruction. Use the existing candidate spans, not another
-        // catalog search or the full row's provisional zone.
-        let common= row.explicit_zone==Some(SourceZone::Common)||
-            common_item_pattern().find_iter(trimmed).any(|hint|{
-                let span=(hint.start(),hint.end());
-                if field_selection.selected.iter().any(|c|
-                    matches!(c.kind,"name"|"address"|"phone"|"mobile"|"note")&&
-                    FieldTypeCandidate::overlaps(c.span,(slice.offset+span.0,slice.offset+span.1))){
-                    return false;
-                }
-                let mut active=evaluated.relations.iter().filter(|c|c.relation_status.participates()).peekable();
-                if active.peek().is_none(){return true;}
-                !active.all(|c|std::iter::once(c.span).chain(c.configuration.iter().copied())
-                    .any(|(a,b)|a<=span.0&&span.1<=b))
-            });
+        let scope=evaluate_item_scope(trimmed,slice.offset,row.explicit_zone==Some(SourceZone::Common),
+            field_selection,&evaluated.relations);
         // model spans are byte offsets inside this Rust module.
         let p_start = p_start.min(skip_until.len());
         let p_end = p_end.min(skip_until.len()).max(p_start);
@@ -6231,7 +6262,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             // instruction: a separately recognized name/address may
             // contain the same words. Use the item source extent, while
             // preserving explicit common field labels.
-            common,
+            scope,
             // order-evidence.ts:358-368: a common total is not a
             // per-recipient quantity without explicit 'each' evidence.
             each:Regex::new(r"(?i)(?:각각?|수취인마다|한\s*분당).*(?:\d+|한|두|세)\s*(?:개|대)|씩")
@@ -6327,7 +6358,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     // delivery/product/quantity ownership. Provisional names are not
     // established type evidence for detecting the repeated layout.
     let pattern_excluded=product_hits.iter().flat_map(|hit|hit.quantities.iter().copied()
-        .chain(hit.common.then_some(hit.evidence))).chain(provisional.iter().copied())
+        .chain((!hit.scope.is_individual()).then_some(hit.evidence))).chain(provisional.iter().copied())
         .collect::<HashSet<_>>();
     let cycles=shared_features.as_ref().and_then(|f|f.delivery_cycles(&events,&pattern_excluded));
     let initial_names=recipient_name_candidates(&events).into_iter()
@@ -6618,7 +6649,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     };
     for (hit_index,hit) in product_hits.iter().enumerate() {
         let attach_to=&attachments[hit_index];
-        if attach_to.is_empty()&&!hit.common{
+        if hit.scope==ItemScope::Competing{
+            events[hit.evidence].reason="공통 품목과 개별 품목 역할 상충; 확인 필요";
+        }else if attach_to.is_empty()&&hit.scope.is_individual(){
             events[hit.evidence].reason="품목 귀속 미확정; 확인 필요";
         }
         for &(idx,item_at) in attach_to {
@@ -6653,12 +6686,12 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             if !unique && !hit.quantities.is_empty() {
                 issues.push("한 줄에 여러 상품과 수량 확인 필요".to_owned());
             }
-            let mut term = if hit.common {json!({
+            let mut term = if hit.scope.is_common() {json!({
                 "kind":"COMMON_INHERIT",
                 "term":hit.raw,
                 "productIds":chosen.into_iter().collect::<Vec<_>>()
             })} else {hit.decision["match"].clone()};
-            if !hit.common {
+            if !hit.scope.is_common() {
                 // parseLegacy.ts::match.term is the entire product line for
                 // registered NAME matches (not the small regex evidence).
                 if term["kind"]=="NAME"
@@ -7315,7 +7348,7 @@ mod tests {
                 end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}
         ];
         let hit=ProductHit{evidence:0,source_start:0,line:0,raw:"709".into(),
-            decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],common:false,each:false};
+            decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         for profile in weights::EXPERIMENTS{
             assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&[1],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![None]);
@@ -7333,7 +7366,7 @@ mod tests {
         ];
         let hit=|evidence,common|ProductHit{evidence,source_start:events[evidence].start,
             line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
-            quantities:vec![],common,each:false};
+            quantities:vec![],scope:if common{ItemScope::Common}else{ItemScope::Individual},each:false};
         for order in [false,true]{
             let (hits,owners,common)=if order{
                 (vec![hit(1,false),hit(0,true)],vec![Some(0),None],1)
@@ -8210,6 +8243,42 @@ mod tests {
         }
     }
     #[test]
+    fn competing_common_scope_keeps_source_and_quantity_unassigned(){
+        use model::IdentityRelationStatus;
+        let raw="GT-1 공통 2개";
+        let geometry=SourceGeometry::new(raw);
+        let at=raw.find("공통").unwrap();
+        let candidate=|id:&str,configuration:Vec<(usize,usize)>|model::ProductRelationCandidate{
+            product_id:id.to_owned(),variant_id:None,span:(0,4),
+            configuration:configuration.into(),relation_status:IdentityRelationStatus::Competing,
+        };
+        let explained=candidate("pgt",vec![(at,at+"공통".len())]);
+        let unexplained=candidate("pgt2",vec![]);
+        let fields=FieldTypeSelection::default();
+        assert_eq!(evaluate_item_scope(raw,0,false,&fields,&[explained.clone()]),ItemScope::Individual);
+        assert_eq!(evaluate_item_scope(raw,0,false,&fields,&[unexplained.clone()]),ItemScope::Common);
+        for candidates in [vec![explained.clone(),unexplained.clone()],vec![unexplained.clone(),explained.clone()]]{
+            let scope=evaluate_item_scope(raw,0,false,&fields,&candidates);
+            assert_eq!(scope,ItemScope::Competing);
+            assert_eq!(evaluate_item_scope(raw,0,true,&fields,&candidates),ItemScope::Common);
+            let q=raw.find('2').unwrap();
+            let events=vec![
+                Evidence{kind:"product",value:"GT-1".into(),start:0,end:4,line:0,paragraph:0,
+                    reason:"test",recipient:None,item_id:None},
+                Evidence{kind:"quantity",value:"2".into(),start:q,end:raw.len(),line:0,paragraph:0,
+                    reason:"test",recipient:None,item_id:None}
+            ];
+            let hit=ProductHit{evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
+                identity_candidates:candidates.into(),quantity_roles:vec![],quantities:vec![1],scope,each:false};
+            let hits=[hit];
+            let plan=plan_item_quantities(&hits,&events,2,&[None],&[None,None],
+                &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new());
+            assert!(plan.attachments[0].is_empty());
+            assert!(plan.quantity_links.iter().all(Vec::is_empty));
+            assert_eq!(direct_quantity_claims(&hits,events.len())[1],1);
+        }
+    }
+    #[test]
     fn inferred_common_hint_outside_item_source_does_not_share_order(){
         let catalog=state();
         let raw="709 1개 김공통 서울특별시 마포구 월드컵로 20 010-2345-6789\n\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n010-3456-7890";
@@ -8678,7 +8747,7 @@ mod tests {
         let events=vec![make("product",0,3,"가"),make("product",4,7,"나"),
             make("quantity",8,9,"2")];
         let make_hit=|evidence,common,each|ProductHit{evidence,source_start:0,line:0,
-            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![2],common,each};
+            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![2],scope:if common{ItemScope::Common}else{ItemScope::Individual},each};
         let first=make_hit(0,false,false);
         let second=make_hit(1,false,false);
         for hits in [vec![first.clone(),second.clone()],vec![second,first.clone()]]{
@@ -8712,7 +8781,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
         let hit=|evidence,quantities|ProductHit{evidence,source_start:0,line:0,
-            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities,common:false,each:false};
+            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities,scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0,vec![2]),hit(1,vec![])];
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
@@ -8757,7 +8826,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
         let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,line:events[evidence].line,
-            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],common:false,each:false};
+            raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
             let mut scores=HashMap::new();
@@ -8836,7 +8905,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),make("quantity","3")];
         let hit=|evidence:usize|ProductHit{evidence,source_start:events[evidence].start,
             line:events[evidence].line,raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
-            quantities:vec![],common:false,each:false};
+            quantities:vec![],scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
             let mut scores=HashMap::new();
@@ -9038,7 +9107,7 @@ mod tests {
             quantity_roles:vec![QuantityRoleAlternatives{source:1,order:vec![0],
                 configuration:vec![1],declared_order:false},
                 QuantityRoleAlternatives{source:2,order:vec![0,1],configuration:vec![],declared_order:true}],
-            common:false,each:false};
+            scope:ItemScope::Individual,each:false};
         for profile in weights::EXPERIMENTS{
             let claims=direct_quantity_claims(std::slice::from_ref(&hit),events.len());
             assert_eq!(claims[1],1);
@@ -9077,7 +9146,7 @@ mod tests {
                 decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:i*2+1,order:vec![0],
                     configuration:vec![1],declared_order:false}]}else{vec![]},
-                quantities:vec![i*2+1],common:false,each:false}
+                quantities:vec![i*2+1],scope:ItemScope::Individual,each:false}
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
@@ -9104,7 +9173,7 @@ mod tests {
             raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),
             quantity_roles:if evidence==0{vec![QuantityRoleAlternatives{source:1,
                 order:vec![0],configuration:vec![1],declared_order:false}]}else{vec![]},
-            quantities:if evidence==0{vec![1]}else{vec![]},common:false,each:false
+            quantities:if evidence==0{vec![1]}else{vec![]},scope:ItemScope::Individual,each:false
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
@@ -9141,7 +9210,7 @@ mod tests {
                 decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:evidence+1,order:vec![0],
                     configuration:vec![1],declared_order:false}]}else{vec![]},
-                quantities:if i<2{vec![evidence+1]}else{vec![]},common:false,each:false}
+                quantities:if i<2{vec![evidence+1]}else{vec![]},scope:ItemScope::Individual,each:false}
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
@@ -9254,9 +9323,9 @@ mod tests {
             make("product","GT-1","GT-1"),make("quantity","2","2개"),make("quantity","4","4개")];
         let hits=vec![
             ProductHit{evidence:0,source_start:events[0].start,line:events[0].line,raw:"709".into(),decision:Value::Null,
-                identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],common:false,each:false},
+                identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false},
             ProductHit{evidence:2,source_start:events[2].start,line:events[2].line,raw:geometry.lines[events[2].line].text.into(),
-                decision:Value::Null,identity_candidates:Arc::default(),common:false,each:false,
+                decision:Value::Null,identity_candidates:Arc::default(),scope:ItemScope::Individual,each:false,
                 quantities:vec![3,4],quantity_roles:vec![
                     QuantityRoleAlternatives{source:3,order:vec![0],configuration:vec![1],declared_order:false},
                     QuantityRoleAlternatives{source:4,order:vec![0,1],configuration:vec![],declared_order:true}
@@ -9296,7 +9365,7 @@ mod tests {
                 raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if evidence==4{vec![QuantityRoleAlternatives{source:5,
                     order:vec![0],configuration:vec![1],declared_order:false}]}else{vec![]},
-                quantities:if evidence==4{vec![5,6]}else{vec![]},common:false,each:false
+                quantities:if evidence==4{vec![5,6]}else{vec![]},scope:ItemScope::Individual,each:false
             }).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
             for profile in weights::EXPERIMENTS{
@@ -10239,7 +10308,7 @@ mod tests {
                 make("quantity","2"),make("quantity","3")];
             let hits=(0..2).map(|evidence|ProductHit{evidence,source_start:events[evidence].start,
                 line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
-                quantities:vec![],common:false,each:false}).collect::<Vec<_>>();
+                quantities:vec![],scope:ItemScope::Individual,each:false}).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
             for profile in weights::EXPERIMENTS{
                 assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[2,3],0,
