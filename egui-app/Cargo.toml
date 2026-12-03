@@ -28,7 +28,7 @@ bando-data-access = { path = "../crates/bando-data-access" }
 calamine = "0.39"
 zip = { version = "=9.8.2", default-features = false }
 quick-xml = "=0.42.0"
-sha2 = "0.10"
+sha2 = "0.11"
 open = "5"
 rust_xlsxwriter = "=0.104.0"
 uuid = { version = "1", features = ["v4"] }
