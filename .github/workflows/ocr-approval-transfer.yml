@@ -1,6 +1,10 @@
 name: OCR independent approval transfer
 # Separate human-reviewed transitions. A generated manifest is never approval.
 on:
+  push:
+    branches: [main]
+    paths:
+      - security/ocr/reviewed-input-request.json
   workflow_dispatch:
     inputs:
       stage:
@@ -30,13 +34,31 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      REVIEW_STAGE: ${{ inputs.stage }}
+      REVIEW_STAGE: ${{ github.event_name == 'push' && 'assemble' || inputs.stage }}
       SOURCE_RUN_ID: ${{ inputs.source_run_id }}
       REVIEWED_SHA256: ${{ inputs.independent_manifest_sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Read committed independent input review request
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: |
+          $record = Get-Content -LiteralPath security/ocr/reviewed-input-request.json -Raw | ConvertFrom-Json
+          if ($record.schemaVersion -ne 1 -or $record.purpose -ne 'OFFLINE_ASSEMBLY_ONLY' -or
+              $record.sourceRunId -notmatch '^[0-9]+$' -or
+              $record.manifestSha256 -notmatch '^[0-9a-f]{64}$' -or
+              $record.sourceCommit -notmatch '^[0-9a-f]{40}$' -or
+              $record.artifactId -notmatch '^[0-9]+$' -or
+              $record.artifactSha256 -notmatch '^[0-9a-f]{64}$') {
+            throw 'Invalid explicitly reviewed input request'
+          }
+          "SOURCE_RUN_ID=$($record.sourceRunId)" >> $env:GITHUB_ENV
+          "REVIEWED_SHA256=$($record.manifestSha256)" >> $env:GITHUB_ENV
+          "REVIEW_SOURCE_COMMIT=$($record.sourceCommit)" >> $env:GITHUB_ENV
+          "REVIEW_ARTIFACT_ID=$($record.artifactId)" >> $env:GITHUB_ENV
+          "REVIEW_ARTIFACT_SHA256=$($record.artifactSha256)" >> $env:GITHUB_ENV
       - name: Validate source workflow and independent review reference
         id: source
         shell: pwsh
@@ -63,6 +85,15 @@ jobs:
               $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
             throw 'Source is not a successful trusted-repository candidate workflow'
           }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($run.head_sha -cne $env:REVIEW_SOURCE_COMMIT) { throw 'Reviewed source commit mismatch' }
+            $artifacts = Invoke-RestMethod -Uri "$uri/artifacts?per_page=100" -Headers @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept = 'application/vnd.github+json'
+            }
+            $matched = @($artifacts.artifacts | Where-Object { $_.name -ceq $artifact -and [string]$_.id -eq $env:REVIEW_ARTIFACT_ID -and !$_.expired -and $_.digest -ceq "sha256:$env:REVIEW_ARTIFACT_SHA256" })
+            if ($matched.Count -ne 1) { throw 'Reviewed artifact identity mismatch or expired' }
+          }
           if ($env:REVIEW_STAGE -eq 'assemble') {
             $jobs = Invoke-RestMethod -Uri "$uri/jobs?filter=latest&per_page=100" -Headers @{
               Authorization = "Bearer $env:GH_TOKEN"
@@ -74,14 +105,15 @@ jobs:
             if ($checks.Count -ne 1) { throw 'Pinned model source comparison evidence required; collect a new candidate' }
           }
           "artifact=$artifact" >> $env:GITHUB_OUTPUT
+          "source-run-id=$env:SOURCE_RUN_ID" >> $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ steps.source.outputs.artifact }}
-          run-id: ${{ inputs.source_run_id }}
+          run-id: ${{ steps.source.outputs.source-run-id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/reviewed-source
       - name: Verify independently reviewed inputs before assembly
-        if: inputs.stage == 'assemble'
+        if: env.REVIEW_STAGE == 'assemble'
         shell: pwsh
         run: |
           . ./scripts/ocr-release-trust.ps1
@@ -112,9 +144,9 @@ jobs:
           "BANDO_OCR_INPUT_MANIFEST=$manifest" >> $env:GITHUB_ENV
           "BANDO_OCR_INPUT_SHA256=$env:REVIEWED_SHA256" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        if: inputs.stage == 'assemble'
+        if: env.REVIEW_STAGE == 'assemble'
       - name: Assemble only the independently reviewed offline inputs
-        if: inputs.stage == 'assemble'
+        if: env.REVIEW_STAGE == 'assemble'
         shell: pwsh
         run: |
           & ./PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrRuntime
@@ -133,7 +165,7 @@ jobs:
           Assert-ApprovedOcr (Join-Path $stage 'ocr') $manifest $transferHash
           Write-Host 'Runtime candidate created. Independent runtime review is required before register.'
       - name: Upload runtime candidate for independent review
-        if: inputs.stage == 'assemble'
+        if: env.REVIEW_STAGE == 'assemble'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: unapproved-ocr-runtime
@@ -143,7 +175,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Register separately reviewed runtime without executing it
-        if: inputs.stage == 'register'
+        if: env.REVIEW_STAGE == 'register'
         shell: pwsh
         run: |
           . ./scripts/ocr-release-trust.ps1
@@ -163,7 +195,7 @@ jobs:
           Assert-ApprovedOcr (Join-Path $stage 'ocr') (Join-Path $stage 'approval.json') $env:REVIEWED_SHA256
           Write-Host 'Reviewed public runtime registered. Portable acceptance remains required.'
       - name: Upload independently reviewed runtime
-        if: inputs.stage == 'register'
+        if: env.REVIEW_STAGE == 'register'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: approved-ocr-runtime

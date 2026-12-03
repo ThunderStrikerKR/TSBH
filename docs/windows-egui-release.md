@@ -4,6 +4,13 @@
 
 
 
+## 215차 검토된 입력 조립 실행 및 잔여 종료 조건
+
+- 입력 감사: source `a6b803c`, run 47200837411, artifact 15773321305를 독립 다운로드해 ZIP SHA256, 후보 72개 전체 파일 SHA256, wheel 63개 top-level METADATA 이름/버전과 고정 hash, LF 정규화한 committed lock Git blob, CPython/pip pin, 고정 모델 6종 hash 및 config Git blob, 경로/중복을 확인했다. Setuptools 내부 vendor METADATA는 독립 설치 wheel이 아니므로 top-level dist-info와 구별한다. upstream 모델 리비전 증거는 source CI 로그의 독립 비교 결과에 근거한다. 실행하지 않았다.
+- 사용자 일괄 진행 요청에 따라 이 입력에 한정한 `security/ocr/reviewed-input-request.json`을 등록한다. 기존 approval-transfer workflow는 해당 파일의 main 변경에만 assemble을 자동 실행한다. source run/commit/artifact ID/ZIP digest/manifest SHA256을 고정 확인하며 후보 수집 로그로 새 승인값을 만들지 않는다. 수동 assemble/register도 그대로 유지. 이 기록은 입력 조립에만 사용하고 출력 런타임 승인으로 전용하지 않는다.
+- 중복 확인 구분: 후보 재사용 확인, 독립 출처 확인, 승인 목록 및 복사본 검증, 압축 해제 후 검증은 서로 다른 경계이므로 유지한다. pip wheel 중복 다운로드는 이미 제거. 동일 입력의 기존 artifact를 이용해 후보 수집을 반복하지 않는다. legacy 비교용 Python metadata 및 5개 PS 파일은 승인된 양 엔진 동등성 확인 전 폐기하지 않는다.
+- R04~R07: 조립 결과 `unapproved-ocr-runtime`을 독립 검토하고 register 후 compare 실행; Full/Update, OCR 추론, 실패 보존/maintenance 및 wall-time 증거 확보 후 폐기. 신규 조립 실행의 성공 여부는 CI 재조회 전 미확정. 자동 승인/배포 금지.
+
 ## 215차 A02 모델 고정 리비전 출처 대조
 
 - 기존 공식 TAR 비교 뒤 `verify-ocr-pinned-models.py`로 기존 `build-fresh-ocr.py`의 공식 PaddlePaddle 고정 리비전에서 6개 모델 파일을 독립 다운로드하여 크기, 설정 Git blob, 고정 가중치 SHA256 및 후보 바이트 SHA256을 대조한다. 기존 fingerprint 입력 파일은 수정하지 않는다. 후보 manifest와 결합한 `pinned-model-review.json`은 출처 확인 증거이며 승인 아님.

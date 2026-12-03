@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "purpose": "OFFLINE_ASSEMBLY_ONLY",
+  "sourceRunId": "47200837411",
+  "sourceCommit": "a6b803cdf1b4c431b0ae1bed0cd713925338c9f0",
+  "artifactId": "15773321305",
+  "artifactSha256": "d30004a62ba3a7690835a6587557a0f38c136fac97d69ebf7cb505fffcd04636",
+  "manifestSha256": "585602867201351ba551135ca29e4594dc0a5d8fd10b11176dcd6c0c2082d98f",
+  "reviewEvidence": {
+    "files": 72,
+    "wheels": 63,
+    "models": 6,
+    "dependencyLockGitBlob": "eac9fc97f6d2d25ee28c14bc2b07ce355268c075",
+    "pythonSha256": "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b",
+    "pipSha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
+    "reviewScope": "Independent downloaded ZIP byte/hash/path review, committed lock comparison, top-level wheel METADATA, model identities from successful pinned publisher source check. No runtime execution or release approval."
+  }
+}
