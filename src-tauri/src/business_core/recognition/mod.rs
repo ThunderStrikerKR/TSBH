@@ -1588,10 +1588,34 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                             .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
                     })
             };
+            // Independently bounded delivery fields can support the same
+            // local partition competition as item clauses. The separator
+            // alone or a pair of conflicting addresses is not enough.
+            let delivery_pair=|r:&LineCandidates<'_>|{
+                if r.ignored||r.note.is_some()||r.dispatch{return false;}
+                let address=r.raw_address.is_some();
+                let contact=!r.contacts.is_empty();
+                let name=r.names.iter().any(|n|{
+                    let end=r.raw_address.into_iter().chain(r.contacts.iter().map(|c|c.span.0))
+                        .min().unwrap_or(r.line.text.len());
+                    n.span.1<=end
+                });
+                (address&&contact)||name&&(address||contact)
+            };
+            let explicit_delivery_partition=|partition:&RecordPartition|{
+                partition.rows.iter().filter(|&&i|delivery_pair(&self.rows[i])).count()>=2
+                    &&partition.rows.iter().all(|&i|delivery_pair(&self.rows[i])||supported(&self.rows[i]))
+                    &&partition.rows.windows(2).all(|pair|{
+                        let (a,b)=(span(pair[0]),span(pair[1]));
+                        a.end<=b.start&&search.source.and_then(|raw|raw.get(a.end..b.start))
+                            .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
+                    })
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
-                    let explicit_clauses=explicit_product_partition(partition)||explicit_detail_partition(partition);
+                    let explicit_clauses=explicit_product_partition(partition)||explicit_detail_partition(partition)
+                        ||explicit_delivery_partition(partition);
                     let evidence=partition.rows.windows(2).filter_map(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
@@ -1860,11 +1884,12 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                 .iter().any(|label|text.contains(label)){
             group.push(RecordPartition{rows:field_ids,configuration_layout:false,configuration_claims:vec![]});
         }
-        // Preserve explicitly delimited continuation and order clauses
-        // in the existing partition pool, including the original full row.
-        if !sender_only&&text.starts_with("  ")&&!quantities.is_empty()&&!text.contains('|'){
-            static DETAIL_SEPARATORS:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
-            let separators=DETAIL_SEPARATORS.get_or_init(||Regex::new(r"[;；]|\s/\s").expect("detail separator"));
+        // Explicit delimiters may describe delivery, detail or item
+        // boundaries. Collect local clauses, not arbitrary combinations.
+        // Labelled zones have their own already collected partitions.
+        if !sender_only&&markers.is_empty()&&!text.contains('|')&&text.contains([';','；','/']){
+            static FIELD_SEPARATORS:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+            let separators=FIELD_SEPARATORS.get_or_init(||Regex::new(r"[;；]|\s/\s").expect("field separator"));
             let mut begin=0;
             let mut clauses=Vec::new();
             for (end,next) in separators.find_iter(text).map(|m|(m.start(),m.end()))
@@ -1876,10 +1901,21 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                 clauses.push((start,end));
                 begin=next;
             }
-            if clauses.len()>1&&detail.is_match(&text[clauses[0].0..clauses[0].1])
+            let detail_order=clauses.len()>1&&text.starts_with("  ")
+                &&detail.is_match(&text[clauses[0].0..clauses[0].1])
                 &&!quantities.iter().any(|q|q.start<clauses[0].1)
                 &&clauses[1..].iter().all(|&(a,b)|quantities.iter()
-                    .filter(|q|a<=q.start&&q.end<=b).count()==1){
+                    .filter(|q|a<=q.start&&q.end<=b).count()==1);
+            let delivery_clause=|(a,b):(usize,usize)|{
+                let part=&text[a..b];
+                let address=address_begin(part);
+                let contact=phone.find(part).map(|m|m.start());
+                let name=address.into_iter().chain(contact).min()
+                    .and_then(|end|composite_name_before_address(&part[..end])).is_some();
+                (address.is_some()&&contact.is_some())||name&&(address.is_some()||contact.is_some())
+            };
+            let delivery_boundary=clauses.iter().copied().filter(|&c|delivery_clause(c)).count()>=2;
+            if detail_order||delivery_boundary{
                 let ids=clauses.into_iter().map(|(a,b)|{
                     let part=record_slice(&line,a,b);
                     let qs=search.quantities(part.text);
@@ -6155,7 +6191,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             line:line.number,raw:original_product_line.to_owned(),
             decision:matched,identity_candidates:evaluated.relations,
             quantity_roles:positioned_quantity_roles,quantities:quantity_indexes,
-            common:selection.zone==SourceZone::Common||common_item_hint(trimmed),
+            // An inferred hint in the entire row is not an item-scope
+            // instruction: a separately recognized name/address may
+            // contain the same words. Use the item source extent, while
+            // preserving explicit common field labels.
+            common:row.explicit_zone==Some(SourceZone::Common)||common_item_hint(trimmed),
             // order-evidence.ts:358-368: a common total is not a
             // per-recipient quantity without explicit 'each' evidence.
             each:Regex::new(r"(?i)(?:각각?|수취인마다|한\s*분당).*(?:\d+|한|두|세)\s*(?:개|대)|씩")
@@ -8044,6 +8084,42 @@ mod tests {
         assert!(names.iter().any(|c|c["text"]=="이가상"));
         assert!(names.iter().all(|c|c["recipientId"].is_null()&&
             out["unassigned"].as_array().unwrap().contains(&c["id"])));
+    }
+    #[test]
+    fn delimited_delivery_fields_share_the_existing_partition_evaluator(){
+        let catalog=state();
+        let first="김가상 서울특별시 마포구 월드컵로 20 010-2345-6789";
+        let second="이가상 경기도 성남시 분당구 불정로 6 010-3456-7890";
+        for separator in ["; "," / ","； "]{
+            let raw=format!("{first}{separator}{second}");
+            let geometry=SourceGeometry::new(&raw);
+            let mut search=ProductSearch::new(&catalog,"");
+            let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+            assert!(doc.partitions[0].iter().any(|p|p.rows.len()==2));
+            let out=blind_spot_analysis(&raw,&catalog);
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),2,"{separator}");
+            for (row,name,address,mobile) in [
+                (&rows[0],"김가상","서울특별시 마포구 월드컵로 20","010-2345-6789"),
+                (&rows[1],"이가상","경기도 성남시 분당구 불정로 6","010-3456-7890")
+            ]{
+                assert_eq!(row["name"],name);
+                assert_eq!(row["address"],address);
+                assert_eq!(row["mobile"],mobile);
+            }
+        }
+    }
+    #[test]
+    fn inferred_common_hint_outside_item_source_does_not_share_order(){
+        let catalog=state();
+        let raw="709 1개 김공통 서울특별시 마포구 월드컵로 20 010-2345-6789\n\n수취인: 이가상\n경기도 성남시 분당구 불정로 6\n010-3456-7890";
+        let out=blind_spot_analysis(raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["name"],"김공통");
+        assert_eq!(rows[0]["items"][0]["productId"],"p709");
+        assert_eq!(rows[0]["items"][0]["quantity"],1);
+        assert!(rows[1]["items"].as_array().unwrap().is_empty());
     }
     #[test]
     fn explicit_order_clause_is_not_consumed_by_address_continuation(){
