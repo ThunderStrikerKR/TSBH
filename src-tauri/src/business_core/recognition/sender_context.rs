@@ -117,6 +117,55 @@ fn lexical_identity(row:&super::LineCandidates<'_>)->Option<(usize,usize)>{
         row.quantities.is_empty()&&!super::other_recipient_field(&row.line.text[a..b])&&
         super::weak_recipient_hint(&row.line.text[a..b]))
 }
+pub(super) fn sender_fields(rows:&[SelectedRecord<'_,'_>])->Value{
+    use std::collections::BTreeSet;
+    let mut names=BTreeSet::new();let mut addresses=BTreeSet::new();
+    let mut phones=BTreeSet::new();let mut mobiles=BTreeSet::new();
+    let mut postcodes=BTreeSet::new();
+    for selection in rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender){
+        let row=selection.row;let text=row.line.text.trim();
+        if row.ignored||row.note.is_some()||row.dispatch{continue;}
+        for a in &row.address_candidates{addresses.insert(a.value.clone());}
+        if row.address_candidates.is_empty()&&row.contacts.is_empty()&&address_parts(text).is_some(){
+            addresses.insert(text.to_owned());
+        }
+        for c in &row.contacts{
+            if c.kind=="mobile"{mobiles.insert(c.value.clone());}
+            else{phones.insert(c.value.clone());}
+        }
+        if let Some(code)=super::postcode::labelled_line(text){postcodes.insert(code.to_owned());}
+        if let Some((a,_))=row.address_candidates.first().map(|a|a.span){
+            if let Some(code)=super::postcode::before_address(&row.line.text[..a]){postcodes.insert(code.to_owned());}
+        }
+        let explicit=text.split_once([':', '：']).filter(|(label,_)|
+            matches!(label.trim(),"송하인"|"송하인명"|"보내는 분"|"보내는 사람"|"상호"|"이름"));
+        let prefix_end=row.address_candidates.iter().map(|c|c.span.0)
+            .chain(row.contacts.iter().map(|c|c.span.0)).min();
+        let raw_name=if let Some((_,value))=explicit{
+            let end=prefix_end.unwrap_or(row.line.text.len());
+            let start=row.line.text.find([':', '：']).map(|i|i+row.line.text[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
+            row.line.text.get(start..end).unwrap_or(value).trim()
+        }else if let Some(end)=prefix_end{
+            row.line.text[..end].trim()
+        }else if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
+            address_parts(text).is_none()&&row.quantities.is_empty()&&!row.labelled_postcode{
+            text
+        }else{""};
+        let name=raw_name.trim_end_matches([',',';','；','/']).trim();
+        if !name.is_empty()&&!super::other_recipient_field(name)&&
+            !matches!(name,"주소"|"연락처"|"전화"|"전화번호"|"TEL"|"송하인"|"보내는곳")&&
+            !name.ends_with(':')&&!name.ends_with('：'){
+            names.insert(name.to_owned());
+        }
+    }
+    let mut result=json!({});
+    for (key,values) in [("name",names),("address",addresses),("phone",phones),
+        ("mobile",mobiles),("postcode",postcodes)]{
+        // Do not combine two conflicting values into a fabricated field.
+        if values.len()==1{result[key]=json!(values.into_iter().next().unwrap());}
+    }
+    result
+}
 pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<'_,'_>],
     geometry:&SourceGeometry<'_>,document:&DocumentCandidates<'_,'_>,profile:weights::Profile)->Option<Value>{
     let ctx=client?;

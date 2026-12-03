@@ -224,6 +224,12 @@ pub fn analyze_raw(
     windows: Value, active_chat_handle: Option<String>,
     manual_client_id: Option<String>, order_type: &str,
 ) -> Result<ReceptionAnalysis, String> {
+    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None)
+}
+pub fn analyze_raw_with_sender_review(
+    gateway:&dyn BandoGateway,raw:&str,windows:Value,active_chat_handle:Option<String>,
+    manual_client_id:Option<String>,order_type:&str,sender_review:Option<&Value>
+)->Result<ReceptionAnalysis,String>{
     if raw.trim().is_empty() {
         return Err("발주원문을 먼저 입력하세요.".to_owned());
     }
@@ -269,6 +275,7 @@ pub fn analyze_raw(
     }));
     let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
         "raw": raw, "state": &state, "client": recognition_client,
+        "senderReview":sender_review
     }))?;
     // Record the inputs used by THIS analysis. A later pricing/catalog
     // revision cannot be substituted for a missing historical revision.

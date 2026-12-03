@@ -201,8 +201,11 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             manual.ok_or("직접 입력 작업본이 없습니다.")?
         )?
     }else{
+        let mut recognition_client=selected_client.clone();
+        recognition_client["orderType"]=json!(kind);
         let evidence=crate::recognition::execute("analyze_order",json!({
-            "raw":raw,"state":&state,"client":selected_client
+            "raw":raw,"state":&state,"client":recognition_client,
+            "senderReview":request.get("senderReview")
         }))?;
         if !evidence.get("recipients").is_some_and(Value::is_array) ||
            !evidence.get("candidates").is_some_and(Value::is_array){

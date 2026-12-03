@@ -83,6 +83,7 @@ pub fn native_order(
     scope_recognition_rows_for_order(&row.id,recipient_rows,&mut candidates)?;
     order["analysisEvidence"]=candidates;
     order["recipients"]=recipients;
+    order["senderReview"]=recognition["senderReview"].clone();
     crate::gateway::rules::install_document_review(&mut order,recognition);
     // The display rows can already contain employee edits. Preserve the
     // review contract captured from the same analysis BEFORE those edits.

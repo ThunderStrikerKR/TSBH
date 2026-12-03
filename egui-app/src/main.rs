@@ -2189,6 +2189,10 @@ impl BandoEgui {
         &mut self,client_id:&str,ctx:&egui::Context,
         reprice_selection:Option<String>
     ){
+        self.apply_client_with_sender_review(client_id,ctx,reprice_selection,None);
+    }
+    fn apply_client_with_sender_review(&mut self,client_id:&str,ctx:&egui::Context,
+        reprice_selection:Option<String>,sender_review:Option<serde_json::Value>){
         let duplicate=self.client_change.as_ref().is_some_and(|pending|
             pending.order_id==self.active_id.as_deref().unwrap_or("") &&
             pending.client_id==client_id
@@ -2202,7 +2206,17 @@ impl BandoEgui {
             }
         }
         let Some(id) = self.active_id.as_deref() else { return; };
-        let Some(row) = self.drafts.iter().find(|row| row.id == id).cloned() else { return; };
+        let Some(mut row) = self.drafts.iter().find(|row| row.id == id).cloned() else { return; };
+        if let Some(review)=sender_review{
+            // Manual worksheet ownership cannot be silently overwritten
+            // by a new recipient composition. Keep the existing edits.
+            if row.manual_model.is_some()||self.gateway.isolated_client_identity_link(){
+                self.source_save_error=Some("수동 수정 또는 격리 연결 상태에서는 송하인 재분류를 적용할 수 없습니다.".into());
+                return;
+            }
+            let Some(view)=row.analysis_view.as_mut().and_then(|v|v.get_mut("recognition"))else{return;};
+            view["senderReview"]=review;
+        }
         if reprice_selection.is_none() &&
            row.client_id.as_deref() == Some(client_id) &&
            row.client_selection.as_deref()==Some("MANUAL") &&
@@ -2454,6 +2468,9 @@ impl BandoEgui {
         });
         if let Some(model)=manual.as_ref(){
             request["manualModel"]=model.clone();
+        }
+        if let Some(review)=manual_workspace::current_recognition(&source).and_then(|v|v.get("senderReview")){
+            request["senderReview"]=review.clone();
         }
         let (sender,receiver)=mpsc::channel();
         let gateway=Arc::clone(&self.gateway);
@@ -3193,6 +3210,22 @@ impl BandoEgui {
             }
         }
         match action{
+            review_panel::Action::ToggleSender=>{
+                let Some(row)=self.active_id.as_deref().and_then(|id|
+                    self.drafts.iter().find(|r|r.id==id))else{return;};
+                let Some(client_id)=row.client_id.clone()else{
+                    self.source_save_error=Some("거래처 연결 후 송하인 분류를 변경하세요.".into());return;
+                };
+                let Some(mut review)=manual_workspace::current_recognition(row)
+                    .and_then(|v|v.get("senderReview")).cloned()else{return;};
+                if review["sourceRaw"].as_str()!=Some(self.raw_source.as_str())||
+                    review["clientId"].as_str()!=Some(client_id.as_str())||
+                    review["orderType"].as_str()!=Some(self.order_type.as_str()){return;}
+                review["released"]=serde_json::json!(review["released"]!=true);
+                let selection=row.client_selection.clone().unwrap_or_else(||"MANUAL".into());
+                self.apply_client_with_sender_review(&client_id,ctx,Some(selection),Some(review));
+                return;
+            }
             review_panel::Action::OpenFreightRate(target)=>{
                 self.open_reception_rate(target,ctx);
                 return;
@@ -4536,6 +4569,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             draft.client_selection.as_deref() == Some("MANUAL") ||
             draft.manual_model.is_some()
         ).and_then(|draft| draft.client_id.clone());
+        let sender_review=association.and_then(manual_workspace::current_recognition)
+            .and_then(|v|v.get("senderReview")).cloned();
         let manual_receipt=association.filter(|draft|
             draft.manual_model.is_some()
         ).cloned();
@@ -4543,9 +4578,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_receiver = Some(receiver);
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
-                let mut analysis=reception_service::analyze_raw(
+                let mut analysis=reception_service::analyze_raw_with_sender_review(
                     gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,
-                    &analysis_order_type
+                    &analysis_order_type,sender_review.as_ref()
                 )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,

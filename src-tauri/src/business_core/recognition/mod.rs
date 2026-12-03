@@ -157,8 +157,9 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             // product containing synthetic variants. Do not rely on React
             // removing those candidates before crossing the native boundary.
             let reception=reception_state(state)?;
-            analyze_with_trace(raw, &reception, payload.get("client"),
-                payload.get("includeDecisionTrace").and_then(Value::as_bool)==Some(true))
+            analyze_with_sender_review(raw,&reception,payload.get("client"),
+                payload.get("includeDecisionTrace").and_then(Value::as_bool)==Some(true),
+                weights::BASELINE,false,payload.get("senderReview"))
         }
         "match_products" => {
             let state = required_state(&payload)?;
@@ -4274,6 +4275,7 @@ fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:
 }
 struct SenderPreparation{
     spans:Vec<DocumentSpan>,
+    fields:Value,
     context:Option<Value>,
     audit:Vec<Value>,
 }
@@ -4282,7 +4284,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
         c["id"].as_str().is_some_and(|id|!id.is_empty()));
     if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
-        return SenderPreparation{spans:Vec::new(),context:None,audit:Vec::new()};
+        return SenderPreparation{spans:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
     }
     let geometry=SourceGeometry::new(raw);
     let mut search=ProductSearch::new(state,client_id(client));
@@ -4356,12 +4358,55 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
         json!({"kind":"sourceCandidate","family":c.kind,"startByte":c.span.start,
             "endByte":c.span.end,"productId":c.product,"projectedSpan":false,
             "disposition":"isolated_sender"})).collect()}else{Vec::new()};
-    SenderPreparation{spans,context:sender_context,audit}
+    SenderPreparation{spans,fields:sender_context::sender_fields(&rows),context:sender_context,audit}
 }
 fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool)->Result<Value,String>{
-    let prepared=prepare_sender(raw,state,client,include_trace,profile);
-    let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
+    analyze_with_sender_review(raw,state,client,include_trace,profile,experiment,None)
+}
+fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
+    profile:weights::Profile,experiment:bool,review:Option<&Value>)->Result<Value,String>{
+    let mut prepared=prepare_sender(raw,state,client,include_trace,profile);
+    let geometry=SourceGeometry::new(raw);
+    let spans=json!(prepared.spans.iter().map(|s|json!({"start":geometry.utf16(s.start),
+        "end":geometry.utf16(s.end)})).collect::<Vec<_>>());
+    let client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
+    let mode=client.and_then(|c|c["orderType"].as_str()).unwrap_or("");
+    let scoped=review.filter(|r|r["sourceRaw"].as_str()==Some(raw)&&
+        r["clientId"].as_str()==Some(client_id)&&r["orderType"].as_str()==Some(mode));
+    if scoped.is_some_and(|r|r["spans"]!=spans){
+        return Err("송하인 후보가 변경되었습니다. 발주서를 다시 분석해 주세요.".into());
+    }
+    let released=scoped.is_some_and(|r|r["released"]==true);
+    let notice=(!prepared.spans.is_empty()).then(||json!({
+        "sourceRaw":raw,"clientId":client_id,"orderType":mode,"spans":spans,
+        "released":released,"fields":prepared.fields,
+        "lines":prepared.spans.iter().map(|s|s.text(raw)).collect::<Vec<_>>()
+    }));
+    let mut projection_spans=prepared.spans.clone();
+    if released{
+        // A released explicitly labelled source must not enter the old
+        // recipient zone machine as a sender heading. Remove only the
+        // label, preserving all material and original coordinates.
+        projection_spans.clear();
+        let marker=Regex::new(r"^\s*(?:송하인(?:명)?|보내는\s*(?:분|사람|곳))\s*[:：]\s*")
+            .expect("released sender label");
+        for s in &prepared.spans{
+            if let Some(label)=marker.find(s.text(raw)){
+                if label.end()<s.end-s.start{
+                    projection_spans.push(DocumentSpan{start:s.start,end:s.start+label.end()});
+                }else{projection_spans.push(*s);}
+            }
+        }
+        prepared.spans.clear();
+        prepared.audit.clear();
+        if let Some(context)=prepared.context.as_mut(){
+            context["hypothesisApplied"]=json!(false);
+            context["isolatedSpans"]=json!([]);
+            context["releasedByUser"]=json!(true);
+        }
+    }
+    let projection=recipient_projection::Projection::new(raw,&projection_spans)?;
     let source=projection.text();
     let phone=phone_regex();
     let person_label=recipient_label();
@@ -4375,6 +4420,7 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
         &shared_features,&person_label,&mut search)?;
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
+    if let Some(notice)=notice{result["senderReview"]=notice;}
     Ok(result)
 }
 fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparation){
@@ -5789,7 +5835,10 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
     if let Some(mode)=old.get("orderType").filter(|v|matches!(v.as_str(),Some("AGENCY"|"DEALER"))){
         if client_context.is_object(){client_context["orderType"]=mode.clone();}
     }
-    let analysis = analyze(raw,state,Some(&client_context))?;
+    let analysis = analyze_with_sender_review(raw,state,Some(&client_context),false,
+        weights::BASELINE,false,old.get("senderReview"))?;
+    if let Some(review)=analysis.get("senderReview"){next["senderReview"]=review.clone();}
+    else if let Some(obj)=next.as_object_mut(){obj.remove("senderReview");}
     let mut incoming = analysis["recipients"].as_array().cloned().unwrap_or_default();
     let prior = old.get("recipients").and_then(Value::as_array)
         .ok_or("order.recipients must be an array")?;
@@ -6523,6 +6572,29 @@ mod tests {
         assert_eq!(r["items"][0]["quantity"],1);
         assert!(!result["candidates"].as_array().unwrap().iter()
             .any(|c|c["text"]=="2개"||c["text"]=="010-1111-2222"));
+    }
+    #[test]
+    fn sender_review_release_and_restore_are_bound_to_original_source(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사",
+            "address":"경기도 성남시 분당구 불정로 6","phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let raw="가상악기사\n경기도 성남시 분당구 불정로 6\n02-123-4567\n수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개";
+        let first=analyze(raw,&state,Some(&client)).unwrap();
+        let mut review=first["senderReview"].clone();
+        assert_eq!(review["fields"]["name"],"가상악기사");
+        assert_eq!(review["fields"]["address"],"경기도 성남시 분당구 불정로 6");
+        assert_eq!(review["fields"]["phone"],"02-123-4567");
+        review["released"]=json!(true);
+        let released=analyze_with_sender_review(raw,&state,Some(&client),false,weights::BASELINE,false,Some(&review)).unwrap();
+        assert_eq!(released["senderReview"]["released"],true);
+        assert!(released.get("senderIsolationSpans").is_none());
+        review["released"]=json!(false);
+        let restored=analyze_with_sender_review(raw,&state,Some(&client),false,weights::BASELINE,false,Some(&review)).unwrap();
+        assert_eq!(restored["recipients"],first["recipients"]);
+        assert_eq!(restored["senderIsolationSpans"],first["senderIsolationSpans"]);
+        review["spans"]=json!([]);
+        assert!(analyze_with_sender_review(raw,&state,Some(&client),false,weights::BASELINE,false,Some(&review)).is_err());
     }
     #[test]
     fn inferred_dealer_sender_isolation_reaches_final_recipient_pattern(){

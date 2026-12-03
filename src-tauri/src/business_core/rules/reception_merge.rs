@@ -223,7 +223,8 @@ fn apply(payload:&Value)->Result<Value,String>{
         field(previous,"pricesLocked")==true||
         str_field(previous,"status")=="EXPORTED" ||
         (field(previous,"analysisRaw").as_str()==Some(raw) &&
-         field(previous,"analysisClientId").as_str()==Some(client_id)) {
+         field(previous,"analysisClientId").as_str()==Some(client_id)&&
+         previous.get("senderReview")==Some(evidence.get("senderReview").unwrap_or(&Value::Null))) {
         return Ok(json!({"order":previous}));
     }
     let original=rows(field(evidence,"recipients")).to_vec();
@@ -321,6 +322,11 @@ fn apply(payload:&Value)->Result<Value,String>{
     }
     let mut next=previous.clone();
     set(&mut next,"analysisEvidence",candidates)?;
+    set(&mut next,"senderReview",field(evidence,"senderReview").clone())?;
+    // A source-bound reclassification precedes first confirmation.
+    if previous.get("senderReview")!=next.get("senderReview"){
+        if let Some(obj)=next.as_object_mut(){obj.remove("senderSnapshot");}
+    }
     if str_field(previous,"analysisRaw")!=raw{
         if let Some(object)=next.as_object_mut(){object.remove("documentReviewApprovals");}
     }

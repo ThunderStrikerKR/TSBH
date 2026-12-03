@@ -74,6 +74,7 @@ pub struct ReviewPanel {
 }
 #[derive(Debug)]
 pub enum Action {
+    ToggleSender,
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
@@ -322,7 +323,9 @@ impl ReviewPanel {
         let inherited=&self.inherited_indices;
         let remote=remote_notice(analysis,selected_recipient);
         let body=ui.available_rect_before_wrap().intersect(ui.clip_rect());
-        if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none(){
+        let sender=analysis.recognition.get("senderReview").filter(|r|
+            r["spans"].as_array().is_some_and(|a|!a.is_empty()));
+        if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
             if let Some(viewport)=review_empty_overlay_rect(body){
                 crate::status_notice::management_body_state_overlay(
                     ui,viewport,Some("필수 확인 사항 없음")
@@ -334,6 +337,24 @@ impl ReviewPanel {
             let kind=text(issue,"kind");
             let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
             issue_card(ui,issue,analysis,if is_client{client_interactive}else{interactive},&mut selected);
+        }
+        if let Some(sender)=sender{
+            let released=sender["released"]==true;
+            let tone=ReviewTone::Info;
+            crate::card::review_issue_card(ui,tone,|content|{
+                content.add(egui::Label::new(typography::review_title(
+                    if released{"송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
+                for line in sender["lines"].as_array().into_iter().flatten().filter_map(Value::as_str){
+                    content.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                }
+                content.horizontal(|buttons|{
+                    if crate::button::review_action(buttons,
+                        if released{"송하인으로 다시 분류"}else{"송하인 정보가 아님"},
+                        ButtonRole::Standard,interactive).clicked(){
+                        selected=Some(Action::ToggleSender);
+                    }
+                });
+            });
         }
         if let Some(remote)=remote{
             // Locality uncertainty remains a blue advisory per reception

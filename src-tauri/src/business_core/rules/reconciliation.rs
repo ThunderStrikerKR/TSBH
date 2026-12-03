@@ -174,6 +174,36 @@ pub(super) fn explicit_sender(raw:&str,base:&Value)->Option<Value>{
     }
     None
 }
+fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
+    // Presence of this key marks a new native analysis. Null/released
+    // must never fall through to parsing a rejected label again.
+    let review=order.get("senderReview")?;
+    let mut result=if base.is_object(){base.clone()}else{json!({})};
+    if review["released"]==true||review["sourceRaw"].as_str()!=
+        Some(field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw")))||
+        review["clientId"].as_str()!=Some(str_field(order,"clientId"))||
+        review["orderType"].as_str()!=Some(str_field(order,"orderType")){
+        return Some(result);
+    }
+    let fields=&review["fields"];
+    let present=|key:&str|!str_field(fields,key).trim().is_empty();
+    for key in ["name","address","postcode","phone","mobile"]{
+        if present(key){result[key]=field(fields,key).clone();}
+    }
+    if present("name"){
+        if let Some(obj)=result.as_object_mut(){obj.remove("displayName");}
+    }
+    if present("address")&&!present("postcode")&&
+        str_field(fields,"address")!=str_field(base,"address"){
+        result["postcode"]=json!("");
+    }
+    // An order-specific contact replaces the dealer's default contact
+    // group rather than combining an old number with a new sender.
+    if present("phone")||present("mobile"){
+        for key in ["phone","mobile"]{result[key]=json!(str_field(fields,key));}
+    }
+    Some(result)
+}
 pub(super) fn sender_for(state:&Value,order:&Value)->Value {
     if has_value(field(order,"senderSnapshot")){
         return field(order,"senderSnapshot").clone();
@@ -187,7 +217,7 @@ pub(super) fn sender_for(state:&Value,order:&Value)->Value {
         .or_else(||find_by_id(field(state,"clients"),str_field(order,"clientId")))
         .cloned().unwrap_or(Value::Null);
     let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
-    explicit_sender(raw,&base).unwrap_or(base)
+    recognized_sender(order,&base).or_else(||explicit_sender(raw,&base)).unwrap_or(base)
 }
 /// Complete missing label fields at export without rewriting frozen evidence.
 /// AGENCY may only use its own dealer or explicit sender, never house settings.
@@ -206,7 +236,7 @@ pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
                 .filter(|client|!id.is_empty()&&!has_value(field(client,"deletedAt")))
                 else{return frozen.clone()};
             let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
-            explicit_sender(raw,client).unwrap_or_else(||client.clone())
+            recognized_sender(order,client).or_else(||explicit_sender(raw,client)).unwrap_or_else(||client.clone())
         },
         _=>return frozen.clone(),
     };
@@ -828,6 +858,27 @@ fn reconcile_inner(payload:&Value,order_scope:Option<&str>,scoped_seed:Option<&s
 #[cfg(test)]
 mod retired_sender_name_tests{
     use super::*;
+    #[test]
+    fn recognized_sender_wins_over_dealer_and_released_sender_does_not_reappear(){
+        let raw="송하인: 다른 상호";
+        let state=json!({"clients":[{"id":"c","name":"등록 상호","address":"등록 주소",
+            "postcode":"12345","phone":"02-123-4567","mobile":"010-1234-5678"}]});
+        let mut order=json!({"raw":raw,"analysisRaw":raw,"orderType":"AGENCY","clientId":"c",
+            "senderReview":{"sourceRaw":raw,"clientId":"c","orderType":"AGENCY","released":false,
+                "fields":{"name":"발주 상호","address":"발주 주소","mobile":"010-9999-8888"}}});
+        let selected=sender_for(&state,&order);
+        assert_eq!(selected["name"],"발주 상호");
+        assert_eq!(selected["address"],"발주 주소");
+        assert_eq!(selected["postcode"],"");
+        assert_eq!(selected["phone"],"");
+        assert_eq!(selected["mobile"],"010-9999-8888");
+        assert_eq!(sender_for_export(&state,&order,&selected),selected);
+        order["senderReview"]["released"]=json!(true);
+        let released=sender_for(&state,&order);
+        assert_eq!(released["name"],"등록 상호");
+        assert_eq!(released["address"],"등록 주소");
+        assert_eq!(sender_for_export(&state,&order,&json!({}))["name"],"등록 상호");
+    }
     #[test]
     fn generated_senders_use_official_name_and_preserve_legacy_signature(){
         let state=json!({"settings":{"senderName":"반도스탠드","senderAddress":"가상 주소",

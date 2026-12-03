@@ -316,8 +316,13 @@ pub fn prepare_cancellable(
     // Client-specific product aliases can change the recognized product IDs.
     // Re-recognize using the SELECTED full master client and catalog before
     // merging, instead of repricing stale evidence from another dealer.
+    let mut recognition_client=client.clone();
+    recognition_client["orderType"]=json!(source.order_type);
+    let sender_review=crate::manual_workspace::current_recognition(source)
+        .and_then(|v|v.get("senderReview"));
     let evidence=gateway.execute(ReadOperation::AnalyzeOrder,json!({
-        "raw":source.raw, "state":state, "client":client,
+        "raw":source.raw, "state":state, "client":recognition_client,
+        "senderReview":sender_review
     }))?;
     check_cancelled(cancel)?;
     if !evidence.get("recipients").is_some_and(Value::is_array) ||
