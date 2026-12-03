@@ -105,6 +105,27 @@ mod tests{
         assert_eq!(totals["total"],80300);
     }
     #[test]
+    fn quick_mode_resets_manual_amounts_and_excludes_parcel_combinations(){
+        let mut recipient=row("r",70_000);
+        recipient["shippingCharges"]=json!({"FACTORY":3000});
+        let agency=json!({"orderType":"AGENCY"});
+        let dealer=json!({"orderType":"DEALER"});
+        let retail=json!({"orderType":"RETAIL","directShipmentVersion":1});
+        assert!(super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+        assert!(super::super::shipping::parcel_combination_allowed(&dealer,&recipient));
+        assert!(!super::super::shipping::parcel_combination_allowed(&retail,&recipient));
+        super::super::set_quick_delivery(&mut recipient,true).unwrap();
+        assert_eq!(recipient["shippingCharges"],json!({}));
+        assert_eq!(automatic_fee(&recipient),None);
+        assert!(!super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+        assert!(!super::super::shipping::parcel_combination_allowed(&dealer,&recipient));
+        recipient["shippingCharges"]=json!({"FACTORY":25000});
+        super::super::set_quick_delivery(&mut recipient,false).unwrap();
+        assert_eq!(recipient["shippingCharges"],json!({}));
+        assert_eq!(automatic_fee(&recipient),Some(3000));
+        assert!(super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+    }
+    #[test]
     fn legacy_orders_do_not_acquire_new_policy(){
         assert!(!enabled(&json!({"orderType":"RETAIL"})));
         assert!(!enabled(&json!({"orderType":"AGENCY","directShipmentVersion":1})));

@@ -596,9 +596,18 @@ pub fn reception_freight_row_controls(
 pub fn reception_item_origin_action_editable(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool
 )->Option<&'static str>{
+    reception_origin_and_quick(ui,dispatch_origin,editable,None).0
+}
+pub(crate) fn reception_origin_and_quick(
+    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
+)->(Option<&'static str>,Option<bool>){
     let mut selection=None;
+    let mut quick_change=None;
     ui.horizontal(|bar|{
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
+            if let Some((mut checked,enabled))=quick{
+                if checkbox(right,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
+            }
             let button=|right:&mut Ui,label:&str,selected:bool|{
                 let review=selected && crate::one_touch::stage(right).freight();
                 let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
@@ -613,7 +622,7 @@ pub fn reception_item_origin_action_editable(
             right.label(typography::caption("발송지:"));
         });
     });
-    selection
+    (selection,quick_change)
 }
 
 /// In the dedicated "발주서 합계" card, show the right-aligned total amount

@@ -95,7 +95,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             let vat = super::pricing::vat_applies(order, recipient);
             let freight_code = workflow::shipment_freight_code(order, recipient);
             let excluded = workflow::party(state, order)
-                .is_some_and(|client| flag(client, "shippingFeeExcluded"));
+                .is_some_and(|client| flag(client, "shippingFeeExcluded")) && !flag(recipient,"quickDelivery");
             let remote = super::remote_delivery::resolve_shipment(recipient,ship,order)?;
             let mut display_charges = serde_json::Map::new();
             let mut billing_reasons = serde_json::Map::new();
@@ -108,7 +108,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
                     "DIRECT_EXEMPT"
                 }else{reason};
-                display_charges.insert(origin.to_string(),json!(amount));
+                display_charges.insert(origin.to_string(),json!(if flag(recipient,"quickDelivery"){applied}else{amount}));
                 billing_reasons.insert(origin.to_string(),json!(reason));
             }
             all_vat &= vat;

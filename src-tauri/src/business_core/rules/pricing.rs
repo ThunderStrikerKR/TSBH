@@ -230,7 +230,7 @@ fn reception_totals(order:&Value,client:&Value,freight:&Value)->Result<Value,Str
         let bundles=rows(field(freight,"bundles")).iter()
             .filter(|bundle|field(bundle,"recipientId")==field(recipient,"id"))
             .collect::<Vec<_>>();
-        let shipping=if !super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded"){Some(0)}
+        let shipping=if !super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded") && !flag(recipient,"quickDelivery"){Some(0)}
             else if bundles.is_empty(){None}
             else{
                 bundles.iter()
@@ -447,7 +447,8 @@ impl ReceptionEditQuoteCache{
         let total=payable(subtotal,shipping,vat);
         // shippingFee on the order is the aggregate bundle quote, not the
         // per-recipient total (a recipient with no bundles remains pending).
-        let shipping_fee=if !super::direct_shipment_policy::enabled(original) && flag(client,"shippingFeeExcluded"){Some(0)}
+        let shipping_fee=if !super::direct_shipment_policy::enabled(original) && flag(client,"shippingFeeExcluded") &&
+            !rows(field(original,"recipients")).iter().any(|row|flag(row,"quickDelivery")){Some(0)}
             else if freight_lines.is_empty(){None}
             else{freight_lines.iter().map(|line|safe(field(line,"billableCharge")))
                 .collect::<Option<Vec<_>>>().and_then(checked_sum)};

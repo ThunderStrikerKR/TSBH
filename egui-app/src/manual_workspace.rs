@@ -2597,7 +2597,7 @@ impl ManualWorkspace {
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                 Some(code=="020"),
                                                                 remote_ready.then_some(remote),
-                                                                true,can_mutate,can_mutate,can_mutate,true,
+                                                                true,can_mutate,can_mutate,can_mutate && row["quickDelivery"]!=true,true,
                                                                 (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL")
                                                             );
                                                             if freight.amount_clicked {
@@ -2647,10 +2647,13 @@ impl ManualWorkspace {
                                                             let origin=if text(row,"dispatchOrigin")=="STORE"{
                                                                 "STORE"
                                                             }else{"FACTORY"};
-                                                            if let Some(next_origin)=
-                                                                crate::composite_reception::reception_item_origin_action_editable(
-                                                                    items_ui,Some(origin),can_mutate
-                                                                ){
+                                                            let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate)));
+                                                            if let Some(checked)=quick{
+                                                                chosen=Some(("set_manual_delivery_option".into(),
+                                                                    json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));
+                                                            }
+                                                            if let Some(next_origin)=next_origin{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{
                                                                         "recipientId":rid,"field":"dispatchOrigin"

@@ -854,7 +854,7 @@ impl BandoGateway for LocalGateway {
             for (key,value) in extras{
                 if matches!(key.as_str(),
                     "groupId"|"shipmentId"|"targetGroupId"|"ack"|
-                    "origin"|"value"|"appliedCharge"|"freightCode"|"remoteChecked"|"approvalBasis"
+                    "origin"|"value"|"appliedCharge"|"freightCode"|"remoteChecked"|"approvalBasis"|"quickDelivery"
                 ){
                     object.insert(key.clone(),value.clone());
                 }

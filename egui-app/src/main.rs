@@ -812,6 +812,9 @@ pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:
         .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
+    if recipient["quickDelivery"]==true{
+        return quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
+    }
     if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let line=quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
@@ -8088,7 +8091,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 contents,label,amount,Some(ship.collect),remote,
                                                 origin.as_str()=="FACTORY",amount_editable,
-                                                controls_editable,controls_editable,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment())
+                                                controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment())
                                             );
                                             if freight_actions.amount_clicked{
                                                 workflow_freight_open=Some((
@@ -8153,9 +8156,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         let origin=ship.recipient.get("dispatchOrigin")
                                             .and_then(serde_json::Value::as_str);
-                                        workflow_origin_change=crate::composite_reception::reception_item_origin_action_editable(
-                                            contents,origin,origin_editable
-                                        ).filter(|selected|Some(*selected)!=origin);
+                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                            contents,origin,origin_editable,
+                                            Some((ship.recipient["quickDelivery"]==true,controls_editable))
+                                        );
+                                        workflow_origin_change=next_origin.filter(|selected|Some(*selected)!=origin);
+                                        if let (Some(checked),Some(origin))=(quick,origins.first()){
+                                            workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
+                                        }
                             }
                         );
                         // Whole-order billing is rendered in its own section.
@@ -8965,7 +8973,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // not to the scrollable freight and item content.
                                         let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                             items_ui,"운임",line_fee,cod,remote,
-                                            true,editable,editable,editable,true,
+                                            true,editable,editable,editable && recipient["quickDelivery"]!=true,true,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                 self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                 self.order_type==OrderType::Retail)
@@ -9023,11 +9031,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }
                                         items_ui.add_space(theme::SPACE_8);
-                                        if let Some(value)=
-                                            crate::composite_reception::reception_item_origin_action_editable(
-                                                items_ui,origin,editable
-                                            )
-                                        {
+                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable)));
+                                        if let Some(checked)=quick{
+                                            inline_command=Some((InlineTarget{
+                                                recipient_id:recipient_id.to_owned(),item_id:None,field:"quickDelivery"
+                                            },checked.to_string()));
+                                        }
+                                        if let Some(value)=next_origin{
                                             inline_command=Some((
                                                 InlineTarget{
                                                     recipient_id:recipient_id.to_owned(),
@@ -9187,7 +9198,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             if target.field=="addItem"{
                 self.open_product_picker(target.recipient_id,ui.ctx());
             }else if self.inline_editor.is_none() && self.inline_change.is_none(){
-                let value=if target.field=="remoteDelivery"{
+                let value=if matches!(target.field,"remoteDelivery"|"quickDelivery"){
                     serde_json::json!(value=="true")
                 }else{
                     serde_json::json!(value)
