@@ -465,31 +465,7 @@ fn infer_delivery_order(structural:&[Token],repeats:&[Repeat],delivery_patterns:
         }
         // No compatible layout supplies this role. Existing local and
         // exact-repeat observations may still supply independent evidence.
-        // Unresolved tokens unrelated to the requested role cannot
-        // erase independently repeated name/field order. Use a narrow
-        // order-only projection of the same tokens, never assign an
-        // ambiguous token a role or mutate the learned pattern identity.
-        // When ambiguity can change either endpoint, retain the original
-        // local/repeat observation path instead.
-        let relevant=NAME|field;
-        let unrelated_ambiguity=structural.iter().any(|t|
-            t.roles.count_ones()>1&&t.roles&relevant==0);
-        let relevant_ambiguity=structural.iter().any(|t|
-            t.roles.count_ones()>1&&t.roles&relevant!=0);
-        let mut observed=if unrelated_ambiguity&&!relevant_ambiguity{
-            let narrow=structural.iter().copied().filter(|t|
-                t.roles==NAME||t.roles==field).collect::<Vec<_>>();
-            if narrow.iter().filter(|t|t.roles==NAME).count()>=2&&
-                narrow.iter().filter(|t|t.roles==field).count()>=2{
-                let layouts=compatible_delivery_patterns(&narrow);
-                let mut orders=layouts.iter().filter_map(|l|{
-                    let n=l.iter().position(|&r|r==NAME)?;
-                    let f=l.iter().position(|&r|r==field)?;
-                    Some(n<f)
-                });
-                orders.next().filter(|first|orders.all(|order|order==*first))
-            }else{None}
-        }else{None};
+        let mut observed=None;
         let mut conflict=false;
         let mut observe=|tokens:&[Token]|{
             if let Some(order)=observed_delivery_order(tokens,field){

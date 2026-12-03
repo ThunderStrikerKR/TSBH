@@ -1184,10 +1184,12 @@ fn insert_record<'a>(records:&mut Vec<RecordCandidate<'a>>,seen:&mut HashMap<(us
     let key=(record.0.start,record.0.text.len(),record.2);
     *seen.entry(key).or_insert_with(||{let i=records.len();records.push(record);i})
 }
-fn common_item_hint(text:&str)->bool{
-    Regex::new(r"공통|모두|전부|전원|각\s*수취인|같은\s*상품")
-        .expect("common item").is_match(text)
+fn common_item_pattern()->&'static Regex{
+    static PATTERN:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    PATTERN.get_or_init(||Regex::new(r"공통|모두|전부|전원|각\s*수취인|같은\s*상품")
+        .expect("common item"))
 }
+fn common_item_hint(text:&str)->bool{common_item_pattern().is_match(text)}
 #[derive(Debug)]
 struct ContactCandidate{
     span:(usize,usize),
@@ -1588,34 +1590,10 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                             .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
                     })
             };
-            // Independently bounded delivery fields can support the same
-            // local partition competition as item clauses. The separator
-            // alone or a pair of conflicting addresses is not enough.
-            let delivery_pair=|r:&LineCandidates<'_>|{
-                if r.ignored||r.note.is_some()||r.dispatch{return false;}
-                let address=r.raw_address.is_some();
-                let contact=!r.contacts.is_empty();
-                let name=r.names.iter().any(|n|{
-                    let end=r.raw_address.into_iter().chain(r.contacts.iter().map(|c|c.span.0))
-                        .min().unwrap_or(r.line.text.len());
-                    n.span.1<=end
-                });
-                (address&&contact)||name&&(address||contact)
-            };
-            let explicit_delivery_partition=|partition:&RecordPartition|{
-                partition.rows.iter().filter(|&&i|delivery_pair(&self.rows[i])).count()>=2
-                    &&partition.rows.iter().all(|&i|delivery_pair(&self.rows[i])||supported(&self.rows[i]))
-                    &&partition.rows.windows(2).all(|pair|{
-                        let (a,b)=(span(pair[0]),span(pair[1]));
-                        a.end<=b.start&&search.source.and_then(|raw|raw.get(a.end..b.start))
-                            .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
-                    })
-            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
-                    let explicit_clauses=explicit_product_partition(partition)||explicit_detail_partition(partition)
-                        ||explicit_delivery_partition(partition);
+                    let explicit_clauses=explicit_product_partition(partition)||explicit_detail_partition(partition);
                     let evidence=partition.rows.windows(2).filter_map(|pair|{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
@@ -1887,7 +1865,8 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         // Explicit delimiters may describe delivery, detail or item
         // boundaries. Collect local clauses, not arbitrary combinations.
         // Labelled zones have their own already collected partitions.
-        if !sender_only&&markers.is_empty()&&!text.contains('|')&&text.contains([';','；','/']){
+        if !sender_only&&markers.is_empty()&&!text.contains('|')&&text.contains([';','；','/'])
+            &&!is_money_or_header(text)&&!note_label.is_match(text)&&!dated_dispatch_instruction(text){
             static FIELD_SEPARATORS:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
             let separators=FIELD_SEPARATORS.get_or_init(||Regex::new(r"[;；]|\s/\s").expect("field separator"));
             let mut begin=0;
@@ -1901,21 +1880,10 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                 clauses.push((start,end));
                 begin=next;
             }
-            let detail_order=clauses.len()>1&&text.starts_with("  ")
-                &&detail.is_match(&text[clauses[0].0..clauses[0].1])
-                &&!quantities.iter().any(|q|q.start<clauses[0].1)
-                &&clauses[1..].iter().all(|&(a,b)|quantities.iter()
-                    .filter(|q|a<=q.start&&q.end<=b).count()==1);
-            let delivery_clause=|(a,b):(usize,usize)|{
-                let part=&text[a..b];
-                let address=address_begin(part);
-                let contact=phone.find(part).map(|m|m.start());
-                let name=address.into_iter().chain(contact).min()
-                    .and_then(|end|composite_name_before_address(&part[..end])).is_some();
-                (address.is_some()&&contact.is_some())||name&&(address.is_some()||contact.is_some())
-            };
-            let delivery_boundary=clauses.iter().copied().filter(|&c|delivery_clause(c)).count()>=2;
-            if detail_order||delivery_boundary{
+            // Delimiters propose geometry, not a mandatory combination
+            // of name/address/contact or quantity. Reuse the common row
+            // candidate discovery below, without scanning fields here.
+            if clauses.len()>1{
                 let ids=clauses.into_iter().map(|(a,b)|{
                     let part=record_slice(&line,a,b);
                     let qs=search.quantities(part.text);
@@ -5355,6 +5323,18 @@ impl RecordItemRelations{
 struct RecordComposition{
     output:Value,
     item_relations:RecordItemRelations,
+    // Reuse independently established links from the composition graph.
+    // The boundary comparator must not mistake a provisional whole-row
+    // owner for an explicit recipient membership constraint.
+    local_delivery_links:BTreeMap<(u64,u64,u64),(u64,u64)>,
+    independent_products:BoundaryRelations,
+}
+impl RecordComposition{
+    fn relationships(&self)->BoundaryRelations{
+        let mut relations=boundary_relationships(&self.output);
+        relations.extend(self.independent_products.iter().cloned());
+        relations
+    }
 }
 // Compare all evaluated views with the same relation contract.
 // Only a proven competing configuration consumes the exact alternative
@@ -5382,6 +5362,37 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     let remove=|r:&BoundaryRelation|r.0=="item"&&r.5.is_some_and(|q|
         explained.contains(&((r.1,r.2),q)));
     let mut corrected=corrected_boundary_relations(base_relations,&corrections);
+    // A new independently supported source link inside a separated
+    // record can correct an inferred whole-row owner. Keep the old
+    // recipient and every unrelated fact; explicit memberships cannot
+    // be replaced. Use the same comparator for every boundary view.
+    let mut relocated=0usize;
+    let mut replacements=Vec::new();
+    for old in &corrected{
+        if !matches!(old.0.as_str(),"address"|"phone"|"mobile")||next_relations.contains(old)||
+            !affected.iter().any(|&(a,b)|a<=old.1&&old.2<=b){continue;}
+        let Some(previous)=base.output["recipients"].as_array().into_iter().flatten()
+            .find(|row|boundary_owner_key(row)==old.3)else{continue;};
+        let Some(previous_start)=previous["evidence"]["start"].as_u64()else{continue;};
+        if base.output["candidates"].as_array().into_iter().flatten().any(|c|
+            c["kind"]=="name"&&c["start"]==previous_start&&
+            c["reason"].as_str().is_some_and(|s|s.starts_with("명시적 수취인 이름"))){continue;}
+        let Some(&old_extent)=base.local_delivery_links.get(&(old.1,old.2,previous_start))else{continue;};
+        let mut targets=next_relations.iter().filter(|new|{
+            if new.0!=old.0||new.1!=old.1||new.2!=old.2||new.4!=old.4||new.3==old.3{return false;}
+            let Some(row)=next.output["recipients"].as_array().into_iter().flatten()
+                .find(|row|boundary_owner_key(row)==new.3)else{return false;};
+            let Some(anchor)=row["evidence"]["start"].as_u64()else{return false;};
+            let Some(&(a,b))=next.local_delivery_links.get(&(new.1,new.2,anchor))else{return false;};
+            old_extent.0<=a&&b<=old_extent.1&&(previous_start<a||previous_start>=b)&&
+                next.output["recipients"].as_array().into_iter().flatten()
+                    .any(|row|boundary_owner_key(row)==old.3)
+        });
+        if let Some(target)=targets.next(){
+            if targets.next().is_none(){replacements.push((old.clone(),target.clone()));}
+        }
+    }
+    for (old,new) in replacements{corrected.remove(&old);corrected.insert(new);relocated+=1;}
     let prior=corrected.len();
     corrected.retain(|r|!remove(r));
     let explained_relation=corrected.len()<prior;
@@ -5389,8 +5400,8 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     let new_boundary_relation=next_relations.difference(&corrected).any(|r|r.0!="name"&&
         affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
     let viable=preserves&&!configuration_conflict&&
-        (explained_relation||(corrections.is_empty()&&*next_relations!=corrected)||new_boundary_relation);
-    BoundaryComparison{corrected,corrected_owners:corrections.len(),preserves,
+        (explained_relation||relocated>0||(corrections.is_empty()&&*next_relations!=corrected)||new_boundary_relation);
+    BoundaryComparison{corrected,corrected_owners:corrections.len()+relocated,preserves,
         new_boundary_relation,configuration_conflict,viable}
 }
 // An unresolved configuration attachment is not an unresolved order
@@ -5544,11 +5555,11 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 let r=&document.rows[i].line;(r.start,r.text.len(),false)
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
-            let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base.output));
+            let base_relations=base_relations.get_or_insert_with(||base.relationships());
             let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
-            let relations=boundary_relationships(&next.output);
+            let relations=next.relationships();
             // Retain independent established relationships, not the
             // previous partition coordinates. A mere increase in row
             // count or isolated names cannot prove a better boundary.
@@ -5614,7 +5625,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 else{excluded[i]=true;ambiguous=true;continue;};
             let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
-            let candidate_relations=boundary_relationships(&candidate.output);
+            let candidate_relations=candidate.relationships();
             let contested=contested_bytes.iter().map(|&(p,q)|
                 ((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
                  (geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64)))
@@ -5683,7 +5694,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                     if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice)){
                         let view=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                             geometry,document,shared_features,person_label,search,rows)?;
-                        let relations=boundary_relationships(&view.output);
+                        let relations=view.relationships();
                         // Re-evaluation must establish precisely the
                         // common independent facts, not invent a new one.
                         let preserves=relations==local[first].2;
@@ -5721,7 +5732,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // relationship from the winning single hypotheses must
             // survive, rather than accumulating their scores.
             let base_relations=base_relations.as_ref().expect("evaluated boundary");
-            let next_relations=boundary_relationships(&next.output);
+            let next_relations=next.relationships();
             let lines=choices.iter().map(|choice|
                 document.rows[document.partitions[choice.group][0].rows[0]].line.number).collect::<Vec<_>>();
             // Apply exactly the same comparison against the baseline
@@ -6150,6 +6161,23 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             }
             continue;
         };
+        // A lexical common hint inside an independently identified
+        // catalog identity/configuration is not a separate scope
+        // instruction. Use the existing candidate spans, not another
+        // catalog search or the full row's provisional zone.
+        let common= row.explicit_zone==Some(SourceZone::Common)||
+            common_item_pattern().find_iter(trimmed).any(|hint|{
+                let span=(hint.start(),hint.end());
+                if field_selection.selected.iter().any(|c|
+                    matches!(c.kind,"name"|"address"|"phone"|"mobile"|"note")&&
+                    FieldTypeCandidate::overlaps(c.span,(slice.offset+span.0,slice.offset+span.1))){
+                    return false;
+                }
+                let mut active=evaluated.relations.iter().filter(|c|c.relation_status.participates()).peekable();
+                if active.peek().is_none(){return true;}
+                !active.all(|c|std::iter::once(c.span).chain(c.configuration.iter().copied())
+                    .any(|(a,b)|a<=span.0&&span.1<=b))
+            });
         // model spans are byte offsets inside this Rust module.
         let p_start = p_start.min(skip_until.len());
         let p_end = p_end.min(skip_until.len()).max(p_start);
@@ -6195,7 +6223,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             // instruction: a separately recognized name/address may
             // contain the same words. Use the item source extent, while
             // preserving explicit common field labels.
-            common:row.explicit_zone==Some(SourceZone::Common)||common_item_hint(trimmed),
+            common,
             // order-evidence.ts:358-368: a common total is not a
             // per-recipient quantity without explicit 'each' evidence.
             each:Regex::new(r"(?i)(?:각각?|수취인마다|한\s*분당).*(?:\d+|한|두|세)\s*(?:개|대)|씩")
@@ -6304,7 +6332,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         if include_trace{empty["decisionTrace"]=json!({"complete":true,"entries":[]});}
         if experiment{empty["weightExperiment"]=json!({"profile":profile.id,"version":profile.version,
             "pattern":null,"complete":!document.incomplete});}
-        return Ok(RecordComposition{output:empty,item_relations:RecordItemRelations::default()});
+        return Ok(RecordComposition{output:empty,item_relations:RecordItemRelations::default(),
+            local_delivery_links:BTreeMap::new(),independent_products:BoundaryRelations::new()});
     }
     let reverse_roles=competing_product_roles(raw,&events,&product_hits,&search,include_trace,profile);
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
@@ -6815,7 +6844,45 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             "pattern":shared_features.as_ref().map(|f|json!({"version":f.pattern.version,"roles":f.pattern.roles})),
             "complete":shared_features.is_some()});
     }
-    Ok(RecordComposition{output:result,item_relations})
+    let mut local_delivery_links=BTreeMap::new();
+    let mut independent_products=BoundaryRelations::new();
+    if !document.boundary_lines.is_empty(){
+        // The graph has already evaluated independent membership.
+        // Record source extents only; do not re-run ownership scoring.
+        for (owner,sources) in independent.iter().enumerate(){
+            let Some(&anchor)=candidate_anchors.get(owner)else{continue;};
+            let Some(recipient)=candidate_to_recipient[owner]else{continue;};
+            let name=&events[anchor];
+            for &source in sources{
+                let e=&events[source];
+                if e.recipient!=Some(recipient)||!document.boundary_lines.contains(&e.line){continue;}
+                if matches!(e.kind,"address"|"phone"|"mobile")&&source!=anchor{
+                    let at=rows.partition_point(|r|r.row.line.start<=e.start).checked_sub(1);
+                    if let Some(row)=at.and_then(|i|rows.get(i)).filter(|r|!r.unresolved){
+                        let line=&row.row.line;
+                        let end=line.start+line.text.len();
+                        if line.start<=name.start&&name.end<=end&&e.end<=end{
+                            local_delivery_links.insert((geometry.utf16(e.start) as u64,
+                                geometry.utf16(e.end) as u64,geometry.utf16(name.start) as u64),
+                                (geometry.utf16(line.start) as u64,geometry.utf16(end) as u64));
+                        }
+                    }
+                }
+                if e.kind!="product"{continue;}
+                let Some(hit)=product_hits.iter().find(|h|h.evidence==source)else{continue;};
+                let Some(id)=hit.decision["productId"].as_str().filter(|s|!s.is_empty())else{continue;};
+                if !hit.identity_candidates.iter().any(|c|c.product_id==id&&matches!(c.relation_status,
+                    model::IdentityRelationStatus::IndependentLiteral|model::IdentityRelationStatus::IndependentAlias|
+                    model::IdentityRelationStatus::IndependentSemantic)){continue;}
+                if let Some(row)=result["recipients"].get(recipient){
+                    independent_products.insert(("product".to_owned(),geometry.utf16(e.start) as u64,
+                        geometry.utf16(e.end) as u64,boundary_owner_key(row),
+                        format!("{id}:{}",hit.decision["variantId"]),None));
+                }
+            }
+        }
+    }
+    Ok(RecordComposition{output:result,item_relations,local_delivery_links,independent_products})
 }
 
 fn reanalyze(payload: &Value) -> Result<Value, String> {
@@ -8084,6 +8151,21 @@ mod tests {
         assert!(names.iter().any(|c|c["text"]=="이가상"));
         assert!(names.iter().all(|c|c["recipientId"].is_null()&&
             out["unassigned"].as_array().unwrap().contains(&c["id"])));
+    }
+    #[test]
+    fn delimiter_candidates_survive_missing_optional_fields_without_initial_priority(){
+        let catalog=state();
+        for raw in ["김가상; 이가상 010-3456-7890",
+            "서울특별시 마포구 월드컵로 20 / 이가상",
+            "010-2345-6789； 이가상 경기도 성남시 분당구 불정로 6"]{
+            let geometry=SourceGeometry::new(raw);
+            let mut search=ProductSearch::new(&catalog,"");
+            let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+            assert!(doc.partitions[0].iter().any(|p|p.rows.len()==2));
+            let shared=features::DocumentFeatures::build(&geometry,&doc);
+            let selected=doc.evaluate_rows(&search,shared.as_ref());
+            assert_eq!(selected.len(),1,"a lexical separator is only a competing extent");
+        }
     }
     #[test]
     fn delimited_delivery_fields_share_the_existing_partition_evaluator(){
