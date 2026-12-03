@@ -184,11 +184,21 @@ impl Inventory{
         Ok(())
     }
     pub fn stage_verified_tree(&self,root:&Path,dest:&Path,fingerprint:&str)->Result<()>{
+        self.stage_verified_for(root,dest,OCR_ROOTS)?;
+        self.verify_tree(dest,fingerprint)
+    }
+    pub fn stage_verified_inputs(&self,root:&Path,dest:&Path)->Result<()>{
+        self.stage_verified_for(root,dest,INPUT_ROOTS)?;
+        self.verify_inputs(dest)
+    }
+    // Bind the source read to the private copy, then independently read
+    // the destination before it can be used. Shared by runtime and input staging.
+    fn stage_verified_for(&self,root:&Path,dest:&Path,roots:&[&str])->Result<()>{
         if self.manifest.starts_with(fs::canonicalize(root)?){return fail("Approval manifest must be outside OCR tree");}
         let entries=walk(root)?;
         let mut names=BTreeSet::new();
         for (name,_,dir) in &entries{
-            if !allowed(name,*dir){return fail(format!("Blocked OCR path: {name}"));}
+            if !allowed_in(name,*dir,roots){return fail(format!("Blocked OCR path: {name}"));}
             if !dir{names.insert(name.to_lowercase());}
         }
         if names!=self.expected.keys().cloned().collect::<BTreeSet<_>>(){return fail("Approved OCR paths differ from inventory");}
@@ -200,7 +210,7 @@ impl Inventory{
                 return fail(format!("Approved OCR source hash differs: {name}"));
             }
         }
-        self.verify_tree(dest,fingerprint)
+        Ok(())
     }
     pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
         self.verify_tree_for(root,OCR_ROOTS)?;
@@ -366,6 +376,35 @@ mod tests{
         assert!(approved.stage_verified_tree(&root,&s.0.join("bad"),&fp).is_err());
         fs::write(root.join("runtime/unlisted"),b"extra").unwrap();
         let rejected=s.0.join("rejected");assert!(approved.stage_verified_tree(&root,&rejected,&fp).is_err());assert!(!rejected.exists());
+    }
+    #[test]fn approved_input_staging_rejects_changed_missing_and_extra_files(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("inputs");fs::create_dir(&root).unwrap();
+        let mut files=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
+        for name in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{
+            for file in ["inference.json","inference.pdiparams","inference.yml"]{files.push(format!("models/{name}/{file}"));}
+        }
+        for name in files{
+            let p=root.join(name);fs::create_dir_all(p.parent().unwrap()).unwrap();fs::write(p,b"synthetic").unwrap();
+        }
+        let entries=tree_hashes(&root).unwrap().into_iter().map(|(path,sha256)|serde_json::json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+        let manifest=s.0.join("approval.json");
+        crate::write_json(&manifest,&serde_json::json!({"schemaVersion":1,"files":entries})).unwrap();
+        let approved=Inventory::load_inputs(&manifest,&hash_file(&manifest).unwrap()).unwrap();
+        let dest=s.0.join("copied");
+        approved.stage_verified_inputs(&root,&dest).unwrap();
+        assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&dest).unwrap());
+        fs::write(dest.join("pip.pyz"),b"changed").unwrap();
+        assert!(approved.verify_inputs(&dest).is_err());
+        fs::write(root.join("wheels/sample.whl"),b"changed").unwrap();
+        assert!(approved.stage_verified_inputs(&root,&s.0.join("changed")).is_err());
+        fs::remove_file(root.join("wheels/sample.whl")).unwrap();
+        let missing=s.0.join("missing");
+        assert!(approved.stage_verified_inputs(&root,&missing).is_err());assert!(!missing.exists());
+        fs::write(root.join("wheels/sample.whl"),b"synthetic").unwrap();
+        fs::write(root.join("wheels/unapproved.whl"),b"extra").unwrap();
+        let extra=s.0.join("extra");
+        assert!(approved.stage_verified_inputs(&root,&extra).is_err());assert!(!extra.exists());
     }
     #[test]fn package_hashes_skip_only_verified_ocr_subtree(){
         let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();

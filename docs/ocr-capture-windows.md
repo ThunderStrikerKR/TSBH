@@ -4,15 +4,15 @@
 
 - 업무용 PC에는 Python, pip, PaddleOCR를 설치하지 않습니다. 설치된 Python 3.15.2도 그대로 유지합니다.
 - 한글 인식 엔진은 기존 PaddleOCR PP-OCRv5 (CPU)입니다.
-- 배포 결과는 기존 실행파일명인 `bando_hub.exe`와 같은 위치의 `ocr` 폴더입니다.
+- 현행 egui 배포 결과는 `BANDO-HUB.exe`와 같은 위치의 `ocr` 폴더입니다.
 - `ocr/runtime/python.exe`는 프로그램 전용 내장 Python 3.11.9입니다. 직원 PC의 PATH, Python 버전이나 AppData의 이전 가상환경과 관계없습니다.
 - `ocr/models`에는 `PP-OCRv5_mobile_det`, `korean_PP-OCRv5_mobile_rec`을 빌드 시 미리 저장합니다.
 - OCR은 로컬에서 실행하며 클라우드 유료 OCR API를 호출하지 않습니다. 패키지를 만든 뒤 사용하는 PC에는 OCR 모델 다운로드가 필요 없습니다.
 
 ## 직원 PC에 배포
 
-1. `release/BANDO-HUB-portable.zip`을 전체 압축 해제합니다.
-2. `bando_hub.exe`를 실행합니다. 반드시 같은 폴더에 `ocr` 디렉터리가 있어야 합니다.
+1. `release/BANDO-HUB-v<버전>-windows-x64.zip`을 전체 압축 해제합니다.
+2. `BANDO-HUB.exe`를 실행합니다. 반드시 같은 폴더에 `ocr` 디렉터리가 있어야 합니다.
 3. `발주 원문`의 `캡처 범위 지정`을 누른 뒤 Windows 캡처 UI에서 범위를 선택합니다.
 4. 이미지와 인식된 글자를 검토하고 필요하면 수정해 `원문 교체` 또는 `원문에 추가`를 누릅니다.
 5. 확인하지 않고 `취소`하면 원문과 주문 데이터는 변경하지 않습니다.
@@ -22,17 +22,14 @@
 
 ## 개발 PC에서 배포판 만들기
 
-Windows 64비트 개발 PC에서 `BUILD_WINDOWS_TAURI.cmd`를 실행합니다.
+Windows x64 개발 PC에서 현행 [Windows egui 배포 규격](windows-egui-release.md)을 따릅니다.
 
-1. Node.js와 Rust로 Tauri EXE를 빌드합니다.
-2. `scripts/package-ocr-runtime.ps1`이 별도의 64비트 CPython embeddable 압축 파일을 공식 사이트에서 다운로드합니다.
-3. 해당 전용 Python 안에 `paddlepaddle==3.2.0`, `paddleocr==3.2.0`의 Windows 바이너리 패키지를 설치합니다. 개발 PC의 Python을 수정하지 않습니다.
-4. `scripts/prepare-ocr-bundle.py`가 두 한글 PP-OCRv5 모델을 미리 내려받고, 복사된 모델 폴더에서 추론을 실제로 실행해 검사합니다.
-5. `release/bando_hub.exe`와 `release/ocr`을 발행하고 `release/BANDO-HUB-portable.zip`을 만듭니다. 기존 프로그램과 데이터베이스를 덮어쓰지 않습니다.
+1. Rust MSVC x64 toolchain과 Visual Studio C++ build tools를 준비합니다.
+2. 기존 독립 승인 OCR 런타임 및 승인 목록과 SHA256을 재사용합니다. 처음 준비하거나 구성이 달라진 경우에만 `PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs`와 독립 승인 입력을 사용하는 `-PrepareOcrRuntime`으로 후보를 조립합니다. 후보 생성은 배포 승인이 아닙니다.
+3. 기존 `PACKAGE_WINDOWS_EGUI.cmd`를 실행합니다. 현재 Rust 패키징 엔진이 정확한 커밋의 보안 CI, OCR 승인 자료와 의존성, Release 빌드 및 ZIP 검증을 수행합니다.
+4. Full ZIP은 승인된 OCR과 EXE를 포함합니다. Update ZIP은 호환되는 기존 OCR을 보존하고 EXE 등을 갱신합니다. 운영 데이터베이스를 배포 ZIP에 포함하거나 초기화하지 않습니다.
 
-**주의:** 배포판 생성 PC에서는 처음 패키징 시 인터넷 연결 및 충분한 디스크 여유 공간이 필요합니다. 다운로드 용량 및 생성 파일 크기는 실제 Windows 빌드에서 확인해야 합니다. 업무용 PC에는 별도 Python 설치 또는 모델 다운로드가 필요 없습니다.
-
-GitHub Actions는 Windows 빌드와 동일한 OCR 생성 작업을 검증하며, 성공한 경우 전체 파일을 포함한 portable ZIP만 배포 아티팩트로 업로드합니다.
+개발 PC의 시스템 Python은 변경하지 않습니다. Full의 독립 Python 감사 및 압축 해제 후 OCR 추론은 유지합니다. Windows 통합 배포 검증은 승인된 OCR 자료가 제공된 수동 acceptance에서 수행하며, 컴파일 통과만으로 배포 완료를 판정하지 않습니다.
 
 ## 오류 및 데이터 보호
 

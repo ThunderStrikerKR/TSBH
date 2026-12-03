@@ -1,5 +1,15 @@
 # BANDO HUB v0.8.2 Windows 배포
 
+## 215차 현행 규격 및 폐기 상태 (v0.8.2)
+
+이 절이 아래 누적 이력의 과거 실행 안내보다 우선한다. `PACKAGE_WINDOWS_EGUI.cmd`는 독립 Rust 패키징 crate를 호출하며 Cargo가 필요하다. `DEV_WINDOWS_EGUI.cmd`는 변경하지 않는다. 일반 Update는 Python 실행 없이 승인된 OCR 참조의 파일 해시와 wheel metadata를 검증한다. Full은 독립 승인, Python 교차 검증 및 hash-locked pip-audit, 추출 후 OCR 추론을 유지한다. 자동 legacy fallback은 없다.
+
+- D06~D08: `ensure-ocr-package.ps1`, `packaging-user-env.ps1`, `packaging-dependency-bridge.ps1` 제거. 기존 CMD, CI 워크플로, 패키징 Rust 및 관련 스크립트 직접 조회에서 호출 없음. Git 코드 검색은 불완전 응답, 저장소 전체 내용 grep은 미실시. 삭제 전 원본은 기준 커밋 b3aa5f6에 보존. D01~D05의 legacy 비교/명시적 복구와 독립 OCR 검증 스크립트 네 개는 그대로 유지.
+- P04: 승인된 최초 OCR 입력의 복사와 원본 SHA256 계산을 동일한 읽기에서 수행한다. 입력 목록/경로 검사, 사본 전체 readback, 복사 전후 lock 검증을 유지한다. 기존 Full과 공통 verified staging 함수 사용. 변조·누락·추가 파일 및 사본 변조 회귀 fixture 추가. 시간 측정은 새 staging 단계에 기록하며 Windows 실측 전 절감 시간을 확정하지 않는다.
+- Python 잔존: 후보 수집의 다운로드/manifest 및 TAR 검사 일부는 후속 Rust 이전 가능. pip의 wheel 선택·설치, PaddleOCR 추론 및 독립 pip-audit은 현재 유지한다. `validate-ocr-audit-lock.py`의 Full 교차 검증은 승인된 전체 OCR 동등성 확인 이후에만 제거 검토한다. `build-fresh-ocr.py`는 역사적 경로뿐 아니라 현행 OCR fingerprint 입력과 연결되어 있으므로 단순 삭제 금지.
+- 검증 상태: PATCH/STATIC 변경 및 신규 회귀 fixture 준비. CI 및 Windows Full/Update/이미지 maintenance/실패 보존 검증은 신규 커밋 결과로 별도 판정한다. 독립 승인 OCR artifact run ID 및 manifest SHA256 없이는 배포 동등성 OPEN.
+
+
 > [필수 보안 게이트](security-v0.8.0-release-gate.md)를 적용한다. 승인된 OCR 런타임과 승인 목록·SHA256은 구성 파일이 변경되지 않는 동안 재사용한다. 매 배포마다 새 OCR 런타임이나 새 승인 목록을 생성하지 않는다. 자동 OCR 다운로드 및 미승인 캐시 사용은 금지한다.
 
 ## 빌드 컴퓨터

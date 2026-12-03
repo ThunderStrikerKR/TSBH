@@ -64,10 +64,8 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     let approved=archive::Inventory::load_inputs(&manifest,&digest)?;
     // Lock mismatch can be rejected before scanning/copying the large wheelhouse.
     exact_lock(repo,&root)?;
-    approved.verify_inputs(&root)?;
     let copied=scratch.0.join("inputs");
-    archive::copy_tree(&root,&copied)?;
-    approved.verify_inputs(&copied)?;
+    super::timed("approved OCR input staging and independent readback",||approved.stage_verified_inputs(&root,&copied))?;
     exact_lock(repo,&copied)?;
     let stage=scratch.0.join("ocr");fs::create_dir(&stage)?;
     let runtime=stage.join("runtime");archive::extract(&copied.join("python-embed.zip"),&runtime)?;
