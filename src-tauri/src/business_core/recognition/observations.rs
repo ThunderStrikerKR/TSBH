@@ -1267,8 +1267,9 @@ mod tests{
             competing["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
         let check=|order:&Value|{
             let report=super::super::learning_context::summarize_confirmation(order).unwrap();
-            rows(&report["fieldContextStatistics"]).find(|r|
-                serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="repeat").cloned()
+            let repeat=rows(&report["fieldContextStatistics"]).find(|r|
+                serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="repeat").cloned();
+            repeat
         };
         let compared=compare(&competing).unwrap();
         assert_eq!(compared["auditCoverage"],"verified_manifest");
