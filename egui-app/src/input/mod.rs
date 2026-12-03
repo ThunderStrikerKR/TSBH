@@ -99,7 +99,7 @@ pub(crate) fn compact_text_field(
  * Preserve incomplete numbers, and do not reinterpret international numbers,
  * extensions or multiple contacts as a single domestic number. */
 pub(crate) fn formatted_phone_input(raw:&str)->Option<String>{
-    if !raw.chars().all(|c|c.is_ascii_digit()||c=='-'||c==' '||c=='\t'){
+    if !raw.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|'('|')'|'.'|'（'|'）'|'‐'|'‑'|'–'|'−')||c.is_whitespace()){
         return None;
     }
     let digits:String=raw.chars().filter(char::is_ascii_digit).collect();
@@ -129,17 +129,58 @@ pub(crate) fn formatted_phone_input(raw:&str)->Option<String>{
     Some(formatted)
 }
 
-fn normalize_phone_edit(ui:&Ui,value:&mut String,response:&Response){
+/// If native TextEdit removed only an automatic separator, remove the
+/// adjacent digit instead. Ordinary selection replacement/paste is untouched.
+fn phone_separator_delete(before:&str,raw:&str,index:usize,backspace:bool)->Option<(String,usize)>{
+    if formatted_phone_input(before).as_deref()!=Some(before)
+        || before.len()!=raw.len()+1 || index>=before.len()
+        || before.as_bytes().get(index)!=Some(&b'-'){return None;}
+    let mut without=before.to_owned();
+    without.remove(index);
+    if without!=raw{return None;}
+    let digit=if backspace{index.checked_sub(1)?}else{index};
+    if !raw.as_bytes().get(digit).is_some_and(u8::is_ascii_digit){return None;}
+    without.remove(digit);
+    Some((without,digit))
+}
+
+fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,response:&mut Response){
     if !response.changed(){return;}
+    let deletion=ui.input(|input|{
+        let mut keys=input.events.iter().filter_map(|event|match event{
+            egui::Event::Key{key,pressed:true,modifiers,..}
+                if !modifiers.command&&!modifiers.ctrl&&!modifiers.alt&&!modifiers.shift
+                && matches!(key,egui::Key::Backspace|egui::Key::Delete)=>
+                    Some(*key==egui::Key::Backspace),
+            _=>None,
+        });
+        let key=keys.next()?;
+        // Do not infer a deletion from mixed input events.
+        if keys.next().is_some()||input.events.iter().any(|e|matches!(e,egui::Event::Text(_)|egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_))){None}else{Some(key)}
+    });
+    let mut corrected_cursor=None;
+    if response.has_focus(){
+        if let Some(backspace)=deletion{
+            if let Some(range)=egui::TextEdit::load_state(ui.ctx(),response.id)
+                .and_then(|state|state.cursor.char_range()){
+                if range.primary.index==range.secondary.index{
+                    if let Some((edited,index))=phone_separator_delete(before,value,range.primary.index,backspace){
+                        *value=edited;
+                        corrected_cursor=Some(index);
+                    }
+                }
+            }
+        }
+    }
     let Some(next)=formatted_phone_input(value) else{return;};
-    if *value==next{return;}
+    if *value==next&&corrected_cursor.is_none(){return;}
     if response.has_focus(){
         if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),response.id){
             if let Some(mut range)=state.cursor.char_range(){
                 range.primary=egui::text::CCursor::new(
-                    digit_cursor_after_format(value,&next,range.primary.index,'-'));
+                    digit_cursor_after_format(value,&next,corrected_cursor.unwrap_or(range.primary.index),'-'));
                 range.secondary=egui::text::CCursor::new(
-                    digit_cursor_after_format(value,&next,range.secondary.index,'-'));
+                    digit_cursor_after_format(value,&next,corrected_cursor.unwrap_or(range.secondary.index),'-'));
                 state.cursor.set_char_range(Some(range));
                 state.store(ui.ctx(),response.id);
             }
@@ -151,11 +192,12 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,response:&Response){
 
 /// Phone forms retain the geometry and permission scope of the original field.
 pub(crate) fn phone_field(ui:&mut Ui,value:&mut String,width:f32,enabled:Option<bool>)->Response{
-    let response=match enabled{
+    let before=value.clone();
+    let mut response=match enabled{
         Some(enabled)=>compact_text_field(ui,value,width,enabled),
         None=>flexible_text_field(ui,value,width,""),
     };
-    normalize_phone_edit(ui,value,&response);
+    normalize_phone_edit(ui,value,&before,&mut response);
     response
 }
 
@@ -166,7 +208,11 @@ mod phone_format_tests{
     fn domestic_phone_formats_are_lossless_and_idempotent(){
         for (raw,expected) in [
             ("01055555555","010-5555-5555"),("010-5555-5555","010-5555-5555"),
-            ("010 5555 5555","010-5555-5555"),("021234567","02-123-4567"),
+            ("010 5555 5555","010-5555-5555"),("010 0000 0000","010-0000-0000"),
+            ("(02)111-1111","02-111-1111"),("02)111-1111","02-111-1111"),
+            ("02111-1111","02-111-1111"),("02.111.1111","02-111-1111"),
+            ("02 111 1111","02-111-1111"),("（031）123-4567","031-123-4567"),
+            ("010)5555-5555","010-5555-5555"),("021234567","02-123-4567"),
             ("0212345678","02-1234-5678"),("0311234567","031-123-4567"),
             ("03112345678","031-1234-5678"),("07012345678","070-1234-5678"),
             ("050512345678","0505-1234-5678"),("15881234","1588-1234"),
@@ -186,6 +232,89 @@ mod phone_format_tests{
             assert_eq!(formatted_phone_input(raw),None);
         }
     }
+    #[test]
+    fn separator_delete_removes_the_adjacent_digit_in_either_direction(){
+        let before="010-5555-1234";
+        assert_eq!(phone_separator_delete(before,"0105555-1234",3,true),
+            Some(("015555-1234".into(),2)));
+        assert_eq!(phone_separator_delete(before,"0105555-1234",3,false),
+            Some(("010555-1234".into(),3)));
+        assert_eq!(phone_separator_delete(before,"010-55551234",8,true),
+            Some(("010-5551234".into(),7)));
+        assert_eq!(phone_separator_delete(before,"010-55551234",8,false),
+            Some(("010-5555234".into(),8)));
+        assert_eq!(phone_separator_delete(before,"010-555-1234",7,false),None);
+    }
+
+    // Drive native egui events through both shared editor entry points.
+    fn render_phone(ctx:&egui::Context,value:&mut String,events:Vec<egui::Event>,inline:bool)->egui::Id{
+        let mut id=None;
+        let _=ctx.run(egui::RawInput{events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let response=if inline{
+                    let (rect,_)=ui.allocate_exact_size(Vec2::new(260.0,theme::INPUT_HEIGHT),egui::Sense::hover());
+                    reception_recipient_inline_cell_editor(ui,rect,value,false,None,true,false)
+                }else{phone_field(ui,value,260.0,None)};
+                id=Some(response.id);
+            });
+        });
+        id.unwrap()
+    }
+    fn select_phone(ctx:&egui::Context,id:egui::Id,start:usize,end:usize){
+        ctx.memory_mut(|memory|memory.request_focus(id));
+        let mut state=egui::TextEdit::load_state(ctx,id).expect("phone editor state");
+        let mut range=egui::text::CCursorRange::one(egui::text::CCursor::new(end));
+        range.secondary=egui::text::CCursor::new(start);
+        state.cursor.set_char_range(Some(range));
+        state.store(ctx,id);
+    }
+    fn key_event(key:egui::Key)->egui::Event{
+        egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}
+    }
+    #[test]
+    fn native_phone_paste_selection_and_middle_edit(){
+        for inline in [false,true]{
+            let ctx=crate::ui_test_support::test_context();
+            let mut value=String::new();
+            let id=render_phone(&ctx,&mut value,vec![],inline);
+            select_phone(&ctx,id,0,0);
+            render_phone(&ctx,&mut value,vec![egui::Event::Paste("(02)111-1111".into())],inline);
+            assert_eq!(value,"02-111-1111");
+            select_phone(&ctx,id,0,value.len());
+            render_phone(&ctx,&mut value,vec![egui::Event::Paste("010 0000 0000".into())],inline);
+            assert_eq!(value,"010-0000-0000");
+            select_phone(&ctx,id,4,8);
+            render_phone(&ctx,&mut value,vec![egui::Event::Paste("1234".into())],inline);
+            assert_eq!(value,"010-1234-0000");
+            select_phone(&ctx,id,5,6);
+            render_phone(&ctx,&mut value,vec![egui::Event::Text("9".into())],inline);
+            assert_eq!(value,"010-1934-0000");
+            assert_eq!(egui::TextEdit::load_state(&ctx,id).unwrap().cursor.char_range().unwrap().primary.index,6);
+            select_phone(&ctx,id,0,value.len());
+            render_phone(&ctx,&mut value,vec![key_event(egui::Key::Backspace)],inline);
+            assert!(value.is_empty());
+        }
+    }
+    #[test]
+    fn native_phone_backspace_and_delete_cross_automatic_separator(){
+        for inline in [false,true]{
+            for (key,index,expected) in [
+                (egui::Key::Backspace,9,"010-555-1234"),
+                (egui::Key::Delete,8,"010-5555-234"),
+                (egui::Key::Delete,3,"010-555-1234"),
+            ]{
+                let ctx=crate::ui_test_support::test_context();
+                let mut value="010-5555-1234".to_owned();
+                let id=render_phone(&ctx,&mut value,vec![],inline);
+                select_phone(&ctx,id,index,index);
+                render_phone(&ctx,&mut value,vec![key_event(key)],inline);
+                // 010 always uses a four-digit middle group, even while incomplete.
+                let expected=formatted_phone_input(expected).unwrap();
+                assert_eq!(value,expected,"{key:?} at {index}");
+            }
+        }
+    }
+
     #[test]
     fn phone_cursor_preserves_digit_position_and_separator_deletion(){
         assert_eq!(digit_cursor_after_format("01055555555","010-5555-5555",11,'-'),13);
@@ -686,10 +815,11 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let RecipientEditorState{linked,required}=active.into();
     let role=crate::highlight::Role::RequiredInput;
     if required{crate::highlight::field_background(ui,cell,role,true);}
+    let before=phone_number.then(||value.clone());
     let edit=reception_recipient_text_edit(value,cell.width(),linked&&!required,phone_number);
     let edit=if required{edit.frame(false)}else{edit};
-    let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
-    if phone_number{normalize_phone_edit(ui,value,&response);}
+    let mut response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
+    if let Some(before)=before{normalize_phone_edit(ui,value,&before,&mut response);}
     if required{crate::highlight::field_outline(ui,cell,role);}
     response
 }
