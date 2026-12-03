@@ -1477,7 +1477,8 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         }
         match (draft.client_id.as_deref(), draft.client_selection.as_deref()) {
             (None, None) => {}
-            (Some(id), Some(source)) if !id.trim().is_empty() &&
+            (Some(""), Some("AUTO"|"MANUAL")) if draft.order_type=="RETAIL" => {}
+            (Some(id), Some(source)) if draft.order_type!="RETAIL" && !id.trim().is_empty() &&
                 matches!(source, "AUTO" | "MANUAL") => {}
             _ => return Err("거래처 선택 상태가 올바르지 않습니다.".into()),
         }

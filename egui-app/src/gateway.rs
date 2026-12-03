@@ -668,15 +668,22 @@ impl BandoGateway for LocalGateway {
             )){
                 return Err("이미 운영 주문으로 등록된 발주서입니다.".into());
             }
+            let direct=rules::is_direct_shipment(draft);
             if draft["receptionVersion"].as_i64()!=Some(1) ||
                 draft.get("confirmedAt").is_some_and(|value|!value.is_null()) ||
                 draft["pricesLocked"]==Value::Bool(true) ||
-                !["AGENCY","DEALER"].contains(&draft["orderType"].as_str().unwrap_or("")){
+                (!direct && !["AGENCY","DEALER"].contains(&draft["orderType"].as_str().unwrap_or(""))){
                 return Err("정식 확정 대상이 아닌 미확정 발주서입니다.".into());
             }
             if draft["recipients"].as_array().is_none_or(|rows|rows.is_empty()){
                 return Err("수취인별 배송 건이 없어 주문을 확정할 수 없습니다.".into());
             }
+            if direct{
+                if draft["clientId"].as_str()!=Some("") ||
+                    draft["clientSnapshot"]!=rules::direct_shipment_party(before){
+                    return Err("직접발송의 주문처 정보가 현재 설정과 일치하지 않습니다.".into());
+                }
+            }else{
             let client_id=draft["clientId"].as_str()
                 .filter(|id|!id.trim().is_empty())
                 .ok_or("거래처를 먼저 선택하세요.")?;
@@ -691,6 +698,7 @@ impl BandoGateway for LocalGateway {
             );
             if !client_exists{
                 return Err("선택한 거래처가 현재 운영 명단에 없습니다. 다시 선택하세요.".into());
+            }
             }
         }
         let now=chrono::Utc::now().to_rfc3339();

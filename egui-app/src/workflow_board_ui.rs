@@ -729,7 +729,8 @@ fn group_frame(
         let (advance_clicked,stage_hovered,undo_clicked)=workflow_action_line(
             ui,bottom,&group.id,group.shipments.len(),group.total,
             if group.vat_included>0{Some(vat)}else{None},
-            Some(stage_name(group.step,group.needs_notice)),
+            Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
+                else{stage_name(group.step,group.needs_notice)}),
             (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,
             writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
                 && !group.transferred,in_preview,stage_emphasis && group.step>=3,None
@@ -783,6 +784,7 @@ fn pending_dealer_title<'a>(
     draft:&'a WorkingReception,names:&'a HashMap<String,String>,
     active_selection:Option<(&str,&'a str)>
 )->&'a str{
+    if draft.order_type=="RETAIL"{return "직접발송";}
     let Some(client_id)=draft.client_id.as_deref() else{
         return "미확인 거래처";
     };
@@ -809,7 +811,7 @@ fn pending_dealer_title<'a>(
 /// first stage does not require freight settlement; that is a later step.
 fn pending_quote_ready(draft:&WorkingReception)->bool{
     let Some(client_id)=draft.client_id.as_deref()
-        .filter(|id|!id.trim().is_empty()) else{return false;};
+        .filter(|id|draft.order_type=="RETAIL" || !id.trim().is_empty()) else{return false;};
     let source_ready=if draft.raw.trim().is_empty(){
         draft.manual_model.as_ref().is_some_and(|model|
             model.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT") &&
@@ -845,9 +847,8 @@ pub fn visible_pending_recipient<'a>(
 
 /// Render the stable action label independently of calculation readiness.
 fn pending_button_text(has_client:bool,retail:bool)->Option<&'static str>{
-    if !has_client{Some("거래처 확인")}
-    else if retail{None}
-    else{Some("주문 확인 완료")}
+    if retail || has_client{Some("주문 확인 완료")}
+    else{Some("거래처 확인")}
 }
 
 /// Show only explicit recipient VAT settings in a current native quote.
@@ -899,7 +900,7 @@ fn pending_frame(
     let mut event=None;
     workflow_card(ui,selected && !in_preview,in_preview,|ui|{
         let (top,bottom)=workflow_compact_rows(ui);
-        let has_client=draft.client_id.as_deref()
+        let has_client=draft.order_type=="RETAIL" || draft.client_id.as_deref()
             .is_some_and(|id|!id.trim().is_empty());
         let header=workflow_header(
             ui,top,&draft.id,dealer_name,open,has_client.then_some([false;4]),in_preview,true,true,
@@ -929,10 +930,10 @@ fn pending_frame(
         // to this stage; freight and payment remain later workflow steps.
         let (confirm_clicked,stage_hovered,_)=workflow_action_line(
             ui,bottom,&draft.id,recipients.len(),total,vat,
-            button_text,quote_ready && writable && !retail,
-            false,in_preview,false,(has_client && retail).then_some("소매 발주서")
+            button_text,quote_ready && writable,
+            false,in_preview,false,None
         );
-        if stage_hovered && quote_ready && draft.order_type!="RETAIL"{
+        if stage_hovered && quote_ready{
             *stage_trigger=Some(PreviewTrigger::PendingStage(draft.id.clone()));
             *hovered_pending=Some(PendingTarget::order(&draft.id));
         }

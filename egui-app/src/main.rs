@@ -667,7 +667,7 @@ fn confirmable_reception_quote(
     source:&WorkingReception,quote:&serde_json::Value
 )->bool{
     let Some(client_id)=source.client_id.as_deref()
-        .filter(|id|!id.trim().is_empty()) else{return false;};
+        .filter(|id|source.order_type=="RETAIL" || !id.trim().is_empty()) else{return false;};
     let source_ready=if source.raw.trim().is_empty(){
         source.manual_model.as_ref().is_some_and(|model|
             model.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT") &&
@@ -677,7 +677,7 @@ fn confirmable_reception_quote(
         source.analysis_raw.as_deref()==Some(source.raw.as_str()) &&
             source.analysis_evidence.is_some()
     };
-    source_ready && source.order_type!="RETAIL" &&
+    source_ready &&
         quote.get("orderId").and_then(serde_json::Value::as_str)==Some(source.id.as_str()) &&
         quote.get("sourceRaw").and_then(serde_json::Value::as_str)==Some(source.raw.as_str()) &&
         quote.get("orderType").and_then(serde_json::Value::as_str)==Some(source.order_type.as_str()) &&
@@ -1704,13 +1704,15 @@ impl BandoEgui {
         let gateway=Arc::clone(&self.gateway);
         let old_quote=quote.clone();
         let selected_id=client_id.clone();
+        let retail=row.order_type=="RETAIL";
         let mut read=screen_refresh::ReadRefresh::default();
         read.submit(ctx.clone(),move||->Result<bool,String>{
                 let state=gateway.load_business_state()?;
-                let client=state.get("clients").and_then(serde_json::Value::as_array)
+                let company=gateway::rules::direct_shipment_party(&state);
+                let client=if retail{&company}else{state.get("clients").and_then(serde_json::Value::as_array)
                     .and_then(|clients|clients.iter().find(|client|
                         client["id"].as_str()==Some(selected_id.as_str())))
-                    .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?;
+                    .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
                 let order=serde_json::json!({"recipients":rows});
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
@@ -4328,7 +4330,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     }
 
     fn open_client_chooser(&mut self, ctx: &egui::Context) {
-        if self.client_chooser.is_some(){return;}
+        if self.client_chooser.is_some() || self.order_type==OrderType::Retail{return;}
         // Do not display a chooser that could submit a conflicting request.
         match self.reception_job_admission(ReceptionJob::ManualClient,false){
             JobAdmission::Start=>{},
@@ -4580,6 +4582,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             draft.client_selection.as_deref() == Some("MANUAL") ||
             draft.manual_model.is_some()
         ).and_then(|draft| draft.client_id.clone());
+        let retail=self.order_type==OrderType::Retail;
         let manual_receipt=association.filter(|draft|
             draft.manual_model.is_some()
         ).cloned();
@@ -4587,8 +4590,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_receiver = Some(receiver);
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
-                let mut analysis=reception_service::analyze_raw(
-                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id
+                let mut analysis=reception_service::analyze_raw_for_type(
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,retail
                 )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
@@ -4719,11 +4722,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let matched=row.client_match.as_ref()?;
         if !matches!(matched.get("source").and_then(serde_json::Value::as_str),
-            Some("KAKAO_TITLE"|"KAKAO_REMEMBERED"|"RAW_EXPLICIT")){
+            Some("KAKAO_TITLE"|"KAKAO_REMEMBERED"|"RAW_EXPLICIT"|"DIRECT_RETAIL")){
             return None;
         }
         matched.get("clientId").and_then(serde_json::Value::as_str)
-            .filter(|id|!id.trim().is_empty()).map(str::to_owned)
+            .filter(|id|row.order_type=="RETAIL" || !id.trim().is_empty()).map(str::to_owned)
     }
 
     fn retry_auto_client_change(&mut self,ctx:&egui::Context){
@@ -4777,6 +4780,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if !valid {return;}
         match result {
             Ok(result) if result.client_id==pending.client_id => {
+                if pending.order_type=="RETAIL"{
+                    if let (Some(analysis),Some(recognition))=(self.analysis.as_mut(),result.recognition.as_ref()){
+                        analysis.recognition=recognition.clone();
+                        analysis.linked_spans=source_highlight::collect(&self.raw_source,recognition);
+                        analysis.chosen_client_name=Some("반도스탠드".into());
+                    }
+                }
                 if let Some(row)=self.drafts.iter_mut().find(|row|
                     row.id==pending.order_id
                 ){
@@ -6946,7 +6956,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     ui.ctx(),"reception.client_change",card_rect
                 );
                 if crate::composite_client::reception_client_summary_card_editable(
-                    ui,card_rect,linked_id.is_some(),display,name,true
+                    ui,card_rect,linked_id.is_some(),display,
+                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        self.order_type!=OrderType::Retail
                 ){
                     open_client_chooser=true;
                 }
@@ -7019,7 +7031,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         ui.ctx(),"reception.client_change",card_rect
                     );
                     if crate::composite_client::reception_client_summary_card_editable(
-                        ui,card_rect,linked_id.is_some(),display,name,true
+                        ui,card_rect,linked_id.is_some(),display,
+                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        self.order_type!=OrderType::Retail
                     ){
                         open_client_chooser=true;
                     }
@@ -7274,16 +7288,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             intake,"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."
                         );
                         intake.add_space(theme::SPACE_8);
-                        let (agency, dealer) = crate::button::paired_actions(
-                            intake,
-                            ("대리발송", ButtonRole::Emphasized, can_receive_clipboard),
-                            ("대리점 납품", ButtonRole::Emphasized, can_receive_clipboard),
-                        );
-                        if agency.clicked() {
-                            start_clipboard = Some(OrderType::Agency);
-                        } else if dealer.clicked() {
-                            start_clipboard = Some(OrderType::Dealer);
-                        }
+                        intake.horizontal_wrapped(|row|{
+                            for (label,kind) in [("대리발송",OrderType::Agency),
+                                ("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]{
+                                if crate::button::action(row,label,ButtonRole::Emphasized,can_receive_clipboard).clicked(){
+                                    start_clipboard=Some(kind);
+                                }
+                            }
+                        });
                         intake.add_space(theme::SPACE_8);
                         crate::composite_reception::reception_capture_shortcut_hint(intake);
                         crate::ui_primitives::section_divider(intake);
@@ -9290,7 +9302,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             return;
         };
         let Some(client_id)=source.client_id.clone()
-            .filter(|id|!id.trim().is_empty()) else{
+            .filter(|id|source.order_type=="RETAIL" || !id.trim().is_empty()) else{
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
                 "거래처를 먼저 선택하세요."
@@ -10170,7 +10182,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if group.transferred{return;}
         let renotice_approved=group.issues.iter().any(|issue|
             issue["kind"]=="NOTICE" && issue["resolution"]=="USER_APPROVED");
-        if (group.step==2 || (group.needs_notice && group.step>=2)) && !group.payment_copied && !renotice_approved{
+        if group.is_direct_shipment(){
+            let action=if group.step>=2{"process_group"}else{"advance_group"};
+            self.start_workflow_action(action,id,None,None,false,ctx);
+        }else if (group.step==2 || (group.needs_notice && group.step>=2)) && !group.payment_copied && !renotice_approved{
             self.workflow_dialog=Some(WorkflowDialog::PaymentNotice(id.to_owned()));
         }else{
             let action=if group.step>=4 && !group.needs_notice{"process_group"}
