@@ -396,14 +396,15 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
         let quick=rows(field(order,"recipients")).iter().find(|r|field(r,"id")==field(bundle,"recipientId"))
             .is_some_and(|r|flag(r,"quickDelivery"));
         let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt&&!quick,str_field(bundle,"freightCode"));
-        let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
+        let reason=if super::direct_shipment_policy::enabled(order) && !quick && reason=="CHARGED" && amount==Some(0){
             "DIRECT_EXEMPT"
         }else{reason};
         bundle["billableCharge"]=json!(amount);
         bundle["billingReason"]=json!(reason);
         charges.push(amount);
     }
-    quote["total"]=json!(if charges.is_empty(){if exempt{Some(0)}else{None}}
+    quote["total"]=json!(if exempt && !rows(field(order,"recipients")).iter().any(|r|flag(r,"quickDelivery")){Some(0)}
+        else if charges.is_empty(){None}
         else{charges.into_iter().collect::<Option<Vec<_>>>().and_then(checked_sum)});
     Ok(quote)
 }

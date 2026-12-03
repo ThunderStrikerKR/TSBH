@@ -192,6 +192,11 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     }
     let snapshot = &entry["snapshot"];
     let recipient = &snapshot["recipient"];
+    // Do not submit a quick delivery to a parcel carrier by accident.
+    // A dedicated quick handoff format requires a separate confirmed contract.
+    if recipient["quickDelivery"]==true{
+        return Err("퀵 배송은 택배 엑셀 출력 대상이 아닙니다.".into());
+    }
     let resolved_sender=super::super::rules::sender_for_export(state,order,&snapshot["sender"]);
     let sender = &resolved_sender;
     if trimmed(recipient, "name").is_empty()

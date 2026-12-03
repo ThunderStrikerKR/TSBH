@@ -440,7 +440,7 @@ fn manual_worksheet_cells(model:&Value)
                 push(Some(text(item,"id").to_owned()),field,4+index,column);
             }
         }
-        if text(row,"freightCode")!="020"{
+        if text(row,"freightCode")!="020" || row["quickDelivery"]==true{
             push(None,"shippingCharge",4+items.len(),2);
         }
     }
@@ -2598,7 +2598,7 @@ impl ManualWorkspace {
                                                                 Some(code=="020"),
                                                                 remote_ready.then_some(remote),
                                                                 true,can_mutate,can_mutate,can_mutate && row["quickDelivery"]!=true,true,
-                                                                (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL")
+                                                                (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {
                                                                 self.queue_cell_selection(
@@ -2609,7 +2609,7 @@ impl ManualWorkspace {
                                                                 );
                                                             }
                                                             if self.selected_item.is_none() &&
-                                                                self.selected_field=="shippingCharge" && code!="020" &&
+                                                                self.selected_field=="shippingCharge" && (code!="020" || row["quickDelivery"]==true) &&
                                                                 (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
                                                                 self.cell_editor_open() {
                                                                 if let Some(rect)=freight.amount_rect {
@@ -2918,7 +2918,7 @@ impl ManualWorkspace {
                 }else if self.selected_field=="shippingCharge"{
                     let collect=self.model.as_ref().and_then(|model|
                         list(model,"rows").get(self.selected_recipient)
-                    ).is_some_and(|row|text(row,"freightCode")=="020");
+                    ).is_some_and(|row|text(row,"freightCode")=="020" && row["quickDelivery"]!=true);
                     if collect {
                         self.error=Some("착불인 주문은 운임을 수정할 수 없습니다.".into());
                         self.pending_select_after_apply=None;
@@ -3782,7 +3782,7 @@ mod manual_workspace_modal_routing_tests {
         assert!(layout.contains("ScrollBarVisibility::VisibleWhenNeeded"));
         assert!(layout.contains("reception_freight_row_controls("),
             "freight controls must use the Reception component in the scroll");
-        assert!(layout.contains("reception_item_origin_action_editable("),
+        assert!(layout.contains("reception_origin_and_quick("),
             "dispatch origin must stay inside the product/freight card");
         assert!(layout.contains("self.selected_field==\"shippingCharge\""),
             "freight direct editing must remain accessible");
@@ -3813,7 +3813,7 @@ mod manual_workspace_modal_routing_tests {
             "reception_item_row(",
             "reception_item_header_action(",
             "reception_freight_row_controls(",
-            "reception_item_origin_action_editable(",
+            "reception_origin_and_quick(",
             "reception_recipient_navigator("
         ] {
             assert!(render.contains(common),"{common} is not reused");

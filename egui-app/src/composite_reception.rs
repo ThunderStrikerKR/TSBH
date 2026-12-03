@@ -460,16 +460,21 @@ pub(crate) fn freight_actions_need_second_row(available_width:f32)->bool{
 /// Workflow freight rows have independent permissions: the amount can be
 /// blocked for COD/waived shipments while the freight-code and locality
 /// controls remain available until the shipment is transferred.
-pub(crate) struct FreightRowState{exempt:bool,required:bool,editing:bool,editable_exempt:bool}
+pub(crate) struct FreightRowState{exempt:bool,required:bool,editing:bool,editable_exempt:bool,quick:bool}
 impl From<bool> for FreightRowState{
-    fn from(exempt:bool)->Self{Self{exempt,required:false,editing:false,editable_exempt:false}}
+    fn from(exempt:bool)->Self{Self{exempt,required:false,editing:false,editable_exempt:false,quick:false}}
 }
 impl From<(bool,bool,bool)> for FreightRowState{
-    fn from((exempt,required,editing):(bool,bool,bool))->Self{Self{exempt,required,editing,editable_exempt:false}}
+    fn from((exempt,required,editing):(bool,bool,bool))->Self{Self{exempt,required,editing,editable_exempt:false,quick:false}}
 }
 impl From<(bool,bool,bool,bool)> for FreightRowState{
     fn from((exempt,required,editing,editable_exempt):(bool,bool,bool,bool))->Self{
-        Self{exempt,required,editing,editable_exempt}
+        Self{exempt,required,editing,editable_exempt,quick:false}
+    }
+}
+impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
+    fn from((exempt,required,editing,editable_exempt,quick):(bool,bool,bool,bool,bool))->Self{
+        Self{exempt,required,editing,editable_exempt,quick}
     }
 }
 pub fn reception_freight_row_controls(
@@ -478,7 +483,7 @@ pub fn reception_freight_row_controls(
     amount_editable:bool,collect_editable:bool,remote_editable:bool,
     remote_visible:bool,state:impl Into<FreightRowState>
 )->ReceptionFreightEdit{
-    let FreightRowState{exempt,required,editing,editable_exempt}=state.into();
+    let FreightRowState{exempt,required,editing,editable_exempt,quick}=state.into();
     let mut clicked=false;
     let mut amount_click_pos=None;
     let mut remote_clicked=false;
@@ -522,7 +527,7 @@ pub fn reception_freight_row_controls(
                 let role=crate::highlight::freight_role(required,crate::one_touch::stage(price).freight());
                 let displayed=reception_freight_money_readonly(price,&mut amount_text,(exempt,role,editing));
                 amount_rect=Some(displayed.rect);
-                if amount_editable && collect!=Some(true) && (!exempt || editable_exempt){
+                if amount_editable && (collect!=Some(true) || quick) && (!exempt || editable_exempt){
                     let hit=price.interact(
                         displayed.rect,
                         price.make_persistent_id(("edit-applied-freight",label)),

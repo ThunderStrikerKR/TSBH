@@ -1612,7 +1612,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let origin=str_field(bundle,"origin");
                 let amount=safe(field(actual,origin))
                     .ok_or("출고지별 택배 운임을 확인하세요.")?;
-                let exempt=party(&state,&order).is_some_and(|client|flag(client,"shippingFeeExcluded"));
+                let exempt=party(&state,&order).is_some_and(|client|flag(client,"shippingFeeExcluded")) && !flag(&recipient,"quickDelivery");
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(&ship,"charges"),origin)),&recipient,&ship,&order);
                 let (charged,_)=super::shipping::billing_charge(applied,exempt,
@@ -1631,7 +1631,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     .ok_or("운임 조합 ID 누락")?.to_string();
                 let delivery_id=delivery_ids[index].as_str().filter(|v|!v.is_empty())
                     .ok_or("배송 증빙 ID 누락")?.to_string();
-                if find_by_id(field(field(&state,"shipping"),"combinations"),&combo_id).is_some()
+                let learn=super::shipping::parcel_combination_allowed(&order,&recipient);
+                if (learn && find_by_id(field(field(&state,"shipping"),"combinations"),&combo_id).is_some())
                     || find_by_id(field(field(&state,"workflow"),"deliveries"),&delivery_id).is_some() {
                     return Err("운임 및 배송 증빙 ID가 중복됩니다.".into());
                 }
@@ -1648,7 +1649,6 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // island delivery fee must not replace a normal destination's
                 // reusable base tariff for this product combination.
                 let remote_candidate=matches!(str_field(&remote_state,"status"),"auto"|"review");
-                let learn=super::shipping::parcel_combination_allowed(&order,&recipient);
                 let eligible_base=learn && !remote_selected && !remote_candidate;
                 if eligible_base {
                     for previous in state["shipping"]["combinations"].as_array_mut()
@@ -1663,12 +1663,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let active=eligible_base &&
                     epoch==field(field(&state,"shipping"),"epoch").as_i64().unwrap_or(1)
                     && basis_versions==*field(bundle,"versions");
-                let count=rows(field(&state["workflow"],"deliveries")).iter().filter(|d|{
+                let count=if learn{rows(field(&state["workflow"],"deliveries")).iter().filter(|d|{
                     let prior_combo=find_by_id(field(&state["shipping"],"combinations"),
                         str_field(d,"combinationId"));
                     prior_combo.is_some_and(|c|field(c,"key")==&key) &&
                         field(d,"version")==&confirmed_version
-                }).count()+1;
+                }).count()+1}else{0};
                 let combination=json!({"id":combo_id,"key":key,"epoch":epoch,
                     "versions":basis_versions,"charge":amount,"actual":amount,
                     "observedCharge":charged,"shipmentId":shipment_id,

@@ -185,7 +185,7 @@ pub(crate) use crate::review_panel::notice::workflow_review_extra_messages;
 /// The persistent accent and the sequential focus use the same native
 /// freight issue and the exact per-origin projected amount.
 pub fn missing_freight_origin(group:&GroupRow,ship:&ShipmentRow,origin:&str)->bool{
-    !ship.transferred && !ship.collect && !ship.freight_editing_blocked &&
+    !ship.transferred && (!ship.collect || ship.recipient["quickDelivery"]==true) && !ship.freight_editing_blocked &&
         ["FACTORY","STORE"].contains(&origin) &&
         ship.display_charges.get(origin).copied().flatten().is_none() &&
         rows(field(&ship.recipient,"items")).iter().any(|item|text(item,"origin")==origin) &&
@@ -203,7 +203,7 @@ pub fn missing_freight_target<'a>(group:&'a GroupRow,issue:&Value,preferred:&str
     if rid.is_empty()||oid.is_empty(){return None;}
     let target=|ship:&'a ShipmentRow|{
         if ship.recipient_id!=rid||ship.order_id!=oid||ship.transferred||
-            ship.collect||ship.freight_editing_blocked{return None;}
+            (ship.collect && ship.recipient["quickDelivery"]!=true)||ship.freight_editing_blocked{return None;}
         rows(field(&ship.recipient,"items")).iter().filter_map(|item|{
             let origin=text(item,"origin");
             (["FACTORY","STORE"].contains(&origin)&&

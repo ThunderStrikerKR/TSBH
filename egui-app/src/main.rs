@@ -355,7 +355,7 @@ fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool)->Vec<In
         push(Some(id),"unitPrice",index+1,2,6+index*2,editable);
     }
     push(None,"shippingCharge",items.len()+1,2,5+items.len()*2,
-        editable && recipient["freightCode"].as_str()!=Some("020"));
+        editable && (recipient["freightCode"].as_str()!=Some("020") || recipient["quickDelivery"]==true));
     entries
 }
 // Confirmed rows reuse the worksheet grid; each dispatch origin has its own freight cell.
@@ -808,6 +808,7 @@ pub(crate) fn indexed_quote(quote:&serde_json::Value)->Arc<QuoteDisplayIndex>{
 }
 fn clear_quote_display_cache(){QUOTE_DISPLAY_CACHE.with(|cache|cache.borrow_mut().clear());}
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
+    if recipient["quickDelivery"]==true{return false;}
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
         .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
@@ -824,6 +825,9 @@ fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_js
 /// Display the charged freight, not the retained parcel tariff.
 /// Legacy prepaid snapshots may contain only appliedCharge.
 fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_json::Value)->Option<i64>{
+    if recipient["quickDelivery"]==true{
+        return quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
+    }
     if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let line=quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
@@ -2830,7 +2834,7 @@ impl BandoEgui {
         let Some(ship)=group.shipments.iter().find(|s|
             s.id==selection.shipment_id && s.order_id==selection.order_id)else{return;};
         let editable=ship.edit_allowed("recipient");
-        let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
+        let freight_editable=editable && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true);
         if !confirmed_navigation_entries(ship,editable,freight_editable).iter()
             .any(|entry|entry.cell.enabled && entry.target==target){return;}
         let original=if target.field=="shippingCharge"{
@@ -8080,7 +8084,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }else{None};
                                             let amount_editable=self.gateway.workflow_write_enabled()
                                                 && self.workflow_mutation_ready() && !self.reception_modal_open()
-                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && !ship.collect
+                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true)
                                                 && !self.workflow_freight_editor.as_ref().is_some_and(|e|
                                                     e.shipment_id==ship.id && e.origin==*origin);
                                             let required_freight=workflow_board::missing_freight_origin(group,ship,origin);
@@ -8091,7 +8095,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 contents,label,amount,Some(ship.collect),remote,
                                                 origin.as_str()=="FACTORY",amount_editable,
-                                                controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment())
+                                                controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
                                             );
                                             if freight_actions.amount_clicked{
                                                 workflow_freight_open=Some((
@@ -8245,7 +8249,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 let editable=self.gateway.workflow_write_enabled() && self.workflow_mutation_ready()
                     && !self.reception_modal_open()
                     && ship.edit_allowed("recipient");
-                let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
+                let freight_editable=editable && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true);
                 let entries=confirmed_navigation_entries(ship,editable,freight_editable);
                 let next=resolve_inline_navigation(&entries,&current,key);
                 if next.is_some() || key.commits_at_boundary(){
@@ -8976,7 +8980,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             true,editable,editable,editable && recipient["quickDelivery"]!=true,true,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                 self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
-                                                self.order_type==OrderType::Retail)
+                                                self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
                                         );
                                         if freight_actions.amount_clicked{
                                             inline_open=Some((
@@ -9005,7 +9009,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         if let (Some(editor),Some(rect))=(
                                             self.inline_editor.as_mut()
-                                                .filter(|edit|edit.target==freight_target && cod!=Some(true)),
+                                                .filter(|edit|edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
                                             freight_actions.amount_rect
                                         ){
                                             let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));

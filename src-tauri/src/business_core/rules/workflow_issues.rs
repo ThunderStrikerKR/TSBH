@@ -380,7 +380,9 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         let shipment_fee=if let Some(client)=w::party(state,shipment_order){
             w::billable_fee_total(ship,row,shipment_order,client)
         }else{w::fee_total(ship,row,shipment_order)};
-        if shipment_fee.is_none() &&
+        let quick_missing=flag(row,"quickDelivery") && rows(field(row,"items")).iter().any(|item|
+            super::manual_freight(row,str_field(item,"origin")).ok().flatten().is_none());
+        if (shipment_fee.is_none() || quick_missing) &&
             !issues.iter().any(|i|str_field(i,"recipientId")==str_field(row,"id")&&
                 has_value(field(i,"itemId"))&&str_field(i,"severity")=="ACTION"&&
                 ["MODEL","MODEL_CHOICE","ALIAS_CONFLICT","QUANTITY_LINK",

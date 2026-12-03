@@ -105,7 +105,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(ship,"charges"),origin)),recipient,ship,order);
                 let (amount,reason)=super::shipping::billing_charge(applied,excluded,freight_code);
-                let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
+                let reason=if super::direct_shipment_policy::enabled(order) && !flag(recipient,"quickDelivery") && reason=="CHARGED" && amount==Some(0){
                     "DIRECT_EXEMPT"
                 }else{reason};
                 display_charges.insert(origin.to_string(),json!(if flag(recipient,"quickDelivery"){applied}else{amount}));
@@ -135,7 +135,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 "freightCode": freight_code,
                 "displayCharges": display_charges,
                 "billingReasons": billing_reasons,
-                "freightEditingBlocked": freight_code == "020" || excluded,
+                "freightEditingBlocked": (freight_code == "020" || excluded) && !flag(recipient,"quickDelivery"),
                 "vatIncluded": vat
             });
             // Omit the optional locality projection for ordinary orders to
