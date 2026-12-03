@@ -1,0 +1,142 @@
+name: Recognition optimization ablation 216
+on:
+  push:
+    branches: ['benchmark/recognition-216']
+    paths: ['.github/workflows/recognition-ablation-216.yml']
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      CARGO_INCREMENTAL: '0'
+      RECOGNITION_CHECK_MODE: deep
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pin revisions and verify identical benchmark inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-ablation-216"
+          mkdir -p "$root"
+          for pair in 'b:d8d6a5b5cd09d63915888befebc596e712762d8f' 'c:7bd230492e3e4c430b48a639f32e8748b7ef1a97'; do
+            name="${pair%%:*}"
+            sha="${pair#*:}"
+            git fetch --no-tags --depth=1 origin "$sha"
+            git worktree add --detach "$root/$name" "$sha"
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$sha"
+          done
+          for name in b; do
+            for path in tests/rust-migration/recognition/Cargo.toml tests/rust-migration/recognition/src/lib.rs tests/rust-migration/recognition/operational-order-samples.json src-tauri/resources/state-seed.json; do
+              cmp "$root/$name/$path" "$root/c/$path" || { echo "Benchmark input differs: $path"; exit 1; }
+            done
+          done
+          rustc -V
+          cargo -V
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):' || true
+      - name: Build isolated removal candidates (keep full profile equality)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-ablation-216"
+          model=src-tauri/src/business_core/recognition/model.rs
+          git fetch --no-tags --depth=1 origin c401a63041db5111d7163ba658c2b365b3e8ee14
+          for name in d e f; do
+            git worktree add --detach "$root/$name" 7bd230492e3e4c430b48a639f32e8748b7ef1a97
+          done
+          # d/f: revert only the second O02 feature-cache implementation.
+          # Keep O08 full profile equality in mod.rs, as well as O01~O10.
+          for name in d f; do
+            git show c401a63041db5111d7163ba658c2b365b3e8ee14:"$model" > "$root/$name/$model"
+          done
+          # e/f: remove eager full-catalog configuration preparation.
+          # Extract only for encountered candidates, as before O03.
+          python3 - "$root" "$model" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1]); rel=sys.argv[2]
+          for key in ('e','f'):
+              path=root/key/rel
+              s=path.read_text()
+              def replace(old,new):
+                  global s
+                  assert s.count(old)==1, 'O03 ablation source mismatch'
+                  s=s.replace(old,new,1)
+              replace('    configuration_terms:HashMap<*const Value,Vec<(&\'a str,&\'a str)>>,\n','')
+              start=s.index('        let configuration_terms=ps.iter().copied().filter_map(|p|{')
+              end=s.index('        Self{ps,verified,terms,model_index,by_id,configuration_terms}',start)
+              replace(s[start:end],'')
+              replace('Self{ps,verified,terms,model_index,by_id,configuration_terms}','Self{ps,verified,terms,model_index,by_id}')
+              start=s.index('        if let Some(terms)=catalog.configuration_terms.get(&(p as *const Value)){')
+              end=s.index('    }\n    ProductHypotheses{',start)
+              replace(s[start:end],'''        for variant in variants(p){
+                  let option=str_field(variant,"option").trim();
+                  let counts=super::quantity::extract(option);
+                  if counts.is_empty()||counts.iter().any(|q|q.start==0&&q.end==option.len()){continue;}
+                  let mut spans=all_terms(text,option,false,&mut cache).to_vec();
+                  spans.sort_unstable();spans.dedup();
+                  if !spans.is_empty(){
+                      configuration_occurrences.insert((id,str_field(variant,"id")),Arc::from(spans));
+                  }
+              }
+          ''')
+              path.write_text(s)
+          PY
+      - name: Resolve shared dependencies and prebuild all revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-ablation-216"
+          rel=tests/rust-migration/recognition
+          cargo generate-lockfile --manifest-path "$root/c/$rel/Cargo.toml" > "$root/lock.log" 2>&1 || { echo "Dependency resolution failed"; exit 1; }
+          for name in b c d e f; do
+            if [[ "$name" != c ]]; then cp "$root/c/$rel/Cargo.lock" "$root/$name/$rel/Cargo.lock"; fi
+            CARGO_TARGET_DIR="$root/target-$name" cargo test --release --locked --manifest-path "$root/$name/$rel/Cargo.toml" --lib --no-run > "$root/build-$name.log" 2>&1 || { echo "Prebuild failed: $name"; exit 1; }
+          done
+      - name: Measure sequential balanced rounds on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-ablation-216"
+          rel=tests/rust-migration/recognition
+          i=0
+          for name in b c d e f f e d c b b e c f d d f c e b; do
+            i=$((i+1))
+            CARGO_TARGET_DIR="$root/target-$name" cargo test --release --locked --manifest-path "$root/$name/$rel/Cargo.toml" --lib regressions::recognition_baseline_report -- --exact --nocapture --test-threads=1 > "$root/run-$i.log" 2>&1 || { echo "Measurement failed: $name round $i"; exit 1; }
+            sed -n 's/^.*RECOGNITION_BASELINE //p' "$root/run-$i.log" > "$root/$name-$i.json"
+          done
+          python3 - "$root" <<'PY'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          groups={}
+          for key in 'bcdef':
+              runs=[json.loads(p.read_text()) for p in sorted(root.glob(f'{key}-*.json'))]
+              assert len(runs)==4
+              for r in runs:
+                  assert r['fixtureCount']==20 and len(r['fixtures'])==20
+                  assert r['timing']['measurements']==100 and r['timing']['mode']=='benchmark'
+                  assert r['timing']['warmupPerFixture']==1
+                  assert r['deliveryCountCorrect']==20 and r['quantityMultisetCorrect']==20
+              assert runs[0]['fixtures']==runs[1]['fixtures'], f'Projection differs between rounds: {key}'
+              groups[key]=runs
+          report={'unit':'microseconds','build':'release','roundOrder':'bcdeffedcb becfddfceb'.replace(' ',''),'fixtures':20,'measuredPerRevision':400,'memoryMeasured':False,'revisions':{}}
+          for k,runs in groups.items():
+              report['revisions'][k]={'rounds':[{m:r['timing'][m] for m in ('median','p95','max')} for r in runs]}
+          report['equalToBaseline']={k:groups['b'][0]['fixtures']==runs[0]['fixtures'] for k,runs in groups.items()}
+          print('ABLATION_216 '+json.dumps(report,sort_keys=True))
+          assert all(report['equalToBaseline'].values()), 'Candidate changed benchmark output projection'
+          PY
+      - name: Native regression checks on removal candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/recognition-ablation-216"
+          rel=tests/rust-migration/recognition
+          for name in d e f; do
+            RECOGNITION_CHECK_MODE=quick CARGO_TARGET_DIR="$root/target-$name" cargo test --release --locked --manifest-path "$root/$name/$rel/Cargo.toml" --lib -- --skip regressions::recognition_baseline_report --skip recipient_regressions::operational_field_truth_report --skip recipient_regressions::sender_direction_failure_audit_report --skip recipient_regressions::baseline_weight_experiment_report --skip recipient_regressions::sender_direction_weight_grid_report > "$root/check-$name.log" 2>&1 || { echo "Regression failed: $name"; grep -E '^test [a-zA-Z0-9_:]+ \.\.\. FAILED$|^test result:' "$root/check-$name.log" || true; exit 1; }
+            echo "Candidate $name"; grep '^test result:' "$root/check-$name.log"
+          done
