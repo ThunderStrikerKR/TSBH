@@ -4,7 +4,7 @@ use std::{ffi::OsString,fs,path::{Path,PathBuf}};
 pub struct Options{
     pub full:bool,pub update:bool,pub images:bool,pub help:bool,
     pub baseline:Option<PathBuf>,pub prepared:Option<PathBuf>,pub approval:Option<PathBuf>,
-    pub digest:Option<String>,pub prepare_inputs:bool,pub prepare_runtime:bool,pub verify_tools:bool,
+    pub digest:Option<String>,pub prepare_inputs:bool,pub prepare_runtime:bool,pub verify_tools:bool,pub input_digest:Option<String>,
 }
 impl Options{
     pub fn parse(args:impl IntoIterator<Item=OsString>)->Result<Self>{
@@ -22,12 +22,16 @@ impl Options{
                 "-approvalmanifest"=>o.approval=Some(it.next().ok_or("Missing ApprovalManifest")?.into()),
                 "-approvalsha256"=>o.digest=Some(it.next().ok_or("Missing ApprovalSha256")?.into_string().map_err(|_|"Invalid digest")?),
                 "-prepareocrinputs"=>o.prepare_inputs=true,"-prepareocrruntime"=>o.prepare_runtime=true,
+                "-inputapprovalsha256"=>o.input_digest=Some(it.next().ok_or("Missing InputApprovalSha256")?.into_string().map_err(|_|"Invalid input approval digest")?),
                 _=>return fail(format!("Unknown option: {key}")),
             }
         }
         if o.verify_tools&&seen.len()!=1{return fail("VerifyPackagingPython is an isolated toolchain check");}
         if o.full&&(o.update||o.baseline.is_some())||o.prepared.is_some()&&!o.full{return fail("Conflicting Full/Update/PreparedOcrRoot options");}
         if o.approval.is_some()!=o.digest.is_some(){return fail("Supply both approval parameters");}
+        if o.prepare_inputs||o.prepare_runtime{
+            if o.prepare_inputs&&o.prepare_runtime||o.full||o.update||o.images||o.baseline.is_some()||o.prepared.is_some()||o.approval.is_some()||o.digest.is_some()||o.prepare_inputs&&o.input_digest.is_some(){return fail("OCR preparation is an isolated candidate operation");}
+        }else if o.input_digest.is_some(){return fail("InputApprovalSha256 requires explicit PrepareOcrRuntime");}
         Ok(o)
     }
 }

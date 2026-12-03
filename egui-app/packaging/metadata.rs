@@ -12,7 +12,7 @@ fn normalize(s:&str)->String{
     }
     out
 }
-fn parse_lock(text:&str)->Result<Inventory>{
+pub(crate) fn parse_lock(text:&str)->Result<Inventory>{
     let re=regex::Regex::new(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)==([A-Za-z0-9][A-Za-z0-9_.+-]*)(?:\s+--hash=sha256:[A-Fa-f0-9]{64})+$")?;
     let mut out=Inventory::new();
     for (i,raw) in text.trim_start_matches('\u{feff}').lines().enumerate(){

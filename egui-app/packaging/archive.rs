@@ -66,9 +66,11 @@ pub fn safe_relative(s:&str)->bool{
         !matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9")
     })
 }
-fn allowed(s:&str,dir:bool)->bool{
-    if !safe_relative(s){return false;}
-    if !matches!(s.split('/').next().unwrap_or(""),"runtime"|"models"|"bundle-info.json"|"ocr-build-fingerprint.txt"|"bando-runtime-id.txt"){return false;}
+const OCR_ROOTS:&[&str]=&["runtime","models","bundle-info.json","ocr-build-fingerprint.txt","bando-runtime-id.txt"];
+const INPUT_ROOTS:&[&str]=&["python-embed.zip","pip.pyz","requirements.lock","wheels","models"];
+fn allowed(s:&str,dir:bool)->bool{allowed_in(s,dir,OCR_ROOTS)}
+fn allowed_in(s:&str,dir:bool,roots:&[&str])->bool{
+    if !safe_relative(s)||!roots.contains(&s.split('/').next().unwrap_or("")){return false;}
     static BLOCKED:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     let blocked=BLOCKED.get_or_init(||regex::Regex::new(r"(?i)^(?:\.env(?:\..*)?|.*\.(?:sqlite3?|db)(?:[-.].*)?|.*\.(?:bak|pfx|p12|key|xlsx|xlsm|csv))$").expect("constant regex"));
     let parts:Vec<_>=s.split('/').collect();
@@ -103,6 +105,16 @@ pub fn copy_tree(root:&Path,dest:&Path)->Result<()>{
 pub struct Inventory{expected:BTreeMap<String,String>,manifest:PathBuf}
 impl Inventory{
     pub fn load(path:&Path,digest:&str)->Result<Self>{
+        Self::load_for(path,digest,OCR_ROOTS,&required())
+    }
+    pub fn load_inputs(path:&Path,digest:&str)->Result<Self>{
+        let mut required=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into()];
+        for name in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{
+            for file in ["inference.json","inference.pdiparams","inference.yml"]{required.push(format!("models/{name}/{file}"));}
+        }
+        Self::load_for(path,digest,INPUT_ROOTS,&required)
+    }
+    fn load_for(path:&Path,digest:&str,roots:&[&str],required:&[String])->Result<Self>{
         regular(path)?;
         let raw=fs::read(path)?;
         if !valid_hash(digest)||!hash_bytes(&raw).eq_ignore_ascii_case(digest){return fail("Independent approval SHA256 mismatch");}
@@ -112,20 +124,25 @@ impl Inventory{
         for e in v["files"].as_array().ok_or("Invalid approved files")?{
             let name=e["path"].as_str().ok_or("Missing path")?;
             let hash=e["sha256"].as_str().ok_or("Missing hash")?;
-            if !allowed(name,false)||!valid_hash(hash)||expected.insert(name.to_lowercase(),hash.to_lowercase()).is_some(){return fail("Invalid or duplicate approved path");}
+            if !allowed_in(name,false,roots)||!valid_hash(hash)||expected.insert(name.to_lowercase(),hash.to_lowercase()).is_some(){return fail("Invalid or duplicate approved path");}
         }
-        if required().iter().any(|p|!expected.contains_key(&p.to_lowercase())){return fail("Required OCR component missing from inventory");}
+        if required.iter().any(|p|!expected.contains_key(&p.to_lowercase())){return fail("Required OCR component missing from inventory");}
         Ok(Self{expected,manifest:fs::canonicalize(path)?})
     }
     pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
+        self.verify_tree_for(root,OCR_ROOTS)?;
+        if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}
+        Ok(())
+    }
+    pub fn verify_inputs(&self,root:&Path)->Result<()>{self.verify_tree_for(root,INPUT_ROOTS)}
+    fn verify_tree_for(&self,root:&Path,roots:&[&str])->Result<()>{
         if self.manifest.starts_with(fs::canonicalize(root)?){return fail("Approval manifest must be outside OCR tree");}
         let mut seen=BTreeMap::new();
         for (name,path,dir) in walk(root)?{
-            if !allowed(&name,dir){return fail(format!("Blocked OCR path: {name}"));}
+            if !allowed_in(&name,dir,roots){return fail(format!("Blocked OCR path: {name}"));}
             if !dir{seen.insert(name.to_lowercase(),hash_file(&path)?);}
         }
         if seen!=self.expected{return fail("Approved OCR tree differs from inventory");}
-        if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}
         Ok(())
     }
     pub fn verify_baseline(&self,path:&Path,fingerprint:&str)->Result<()>{
@@ -176,6 +193,19 @@ pub fn extract(path:&Path,dest:&Path)->Result<()>{
         else{fs::create_dir_all(p.parent().ok_or("Missing parent")?)?;let mut out=fs::OpenOptions::new().write(true).create_new(true).open(p)?;io::copy(&mut e,&mut out)?;out.flush()?;}
     }
     Ok(())
+}
+/// Move a prepared tree without replacing a prior candidate.
+pub fn publish_new_tree(candidate:&Path,dest:&Path)->Result<()>{
+    directory(candidate)?;
+    if fs::symlink_metadata(dest).is_ok(){return fail("Candidate already exists; refusing to overwrite");}
+    #[cfg(windows)]{
+        use std::os::windows::ffi::OsStrExt;
+        let wide=|p:&Path|p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+        let (a,b)=(wide(candidate),wide(dest));
+        if unsafe{windows_sys::Win32::Storage::FileSystem::MoveFileW(a.as_ptr(),b.as_ptr())}==0{return Err(io::Error::last_os_error().into());}
+        Ok(())
+    }
+    #[cfg(not(windows))]{fail("Candidate publication requires Windows")}
 }
 pub fn publish(candidate:&Path,dest:&Path)->Result<()>{
     regular(candidate)?;

@@ -133,7 +133,7 @@ jobs:
         run: |
           $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (@($listed | Select-String ": test$").Count -lt 15) { throw 'Packager regression tests missing.' }
+          if (@($listed | Select-String ": test$").Count -lt 17) { throw 'Packager regression tests missing.' }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile current Windows egui source

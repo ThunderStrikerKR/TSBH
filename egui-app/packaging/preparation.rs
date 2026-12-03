@@ -1,0 +1,104 @@
+//! Candidate-only input acquisition and independently approved offline assembly.
+use super::{Result,fail,archive,policy,python_tools,security,metadata,run,write_json,Scratch};
+use std::{fs,io::Write,path::{Path,PathBuf},process::Command};
+use serde_json::json;
+fn candidate_paths(release:&Path,version:&str)->(PathBuf,PathBuf,PathBuf,PathBuf){
+    let input=release.join(format!("ocr-inputs-{version}"));
+    let input_manifest=release.join(format!("ocr-inputs-{version}.candidate.json"));
+    let target=release.join(format!("ocr-baseline-{version}"));
+    let output_manifest=release.join(format!("ocr-baseline-{version}.candidate.json"));
+    (input,input_manifest,target,output_manifest)
+}
+fn approval(o:&policy::Options,input:&Path,manifest:&Path)->Result<(PathBuf,PathBuf,String)>{
+    if let Some(digest)=&o.input_digest{return Ok((input.into(),manifest.into(),digest.clone()));}
+    let values=security::scoped_values(&["BANDO_OCR_INPUT_DIR","BANDO_OCR_INPUT_MANIFEST","BANDO_OCR_INPUT_SHA256"])?;
+    Ok((PathBuf::from(&values[0]),PathBuf::from(&values[1]),values[2].clone()))
+}
+fn exact_lock(repo:&Path,inputs:&Path)->Result<()>{
+    let lock=inputs.join("requirements.lock");
+    if archive::hash_file(&lock)?!=archive::hash_file(&repo.join("security/ocr/requirements.lock"))?{
+        return fail("Offline requirements.lock differs from committed CI inventory");
+    }
+    metadata::parse_lock(&fs::read_to_string(lock)?)?;
+    Ok(())
+}
+fn candidate_inventory(root:&Path,out:&Path)->Result<()>{
+    let hashes=archive::tree_hashes(root)?;
+    if hashes.is_empty(){return fail("Empty OCR candidate");}
+    let entries=hashes.into_iter().map(|(path,sha256)|json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+    let data=serde_json::to_vec_pretty(&json!({"schemaVersion":1,"files":entries}))?;
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(out)?;
+    file.write_all(&data)?;file.write_all(b"\n")?;file.sync_all()?;
+    println!("[CANDIDATE ONLY] {}\n[CANDIDATE SHA256] {}",out.display(),archive::hash_file(out)?);
+    println!("Independent review required. This is NOT an approval.");
+    Ok(())
+}
+pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
+    let release=repo.join("release");
+    fs::create_dir_all(&release)?;archive::directory(&release)?;
+    let (input,input_manifest,target,output_manifest)=candidate_paths(&release,version);
+    let scratch=Scratch::new(&release)?;
+    if o.prepare_inputs{
+        // Acquisition is intentionally the existing audited Python helper.
+        // It downloads candidates; it does not approve or run their bytes.
+        let python=python_tools::prepare(repo,&scratch.0,false)?;
+        return run(Command::new(&python).current_dir(&scratch.0).args(["-I","-B"])
+            .arg(repo.join("scripts/prepare-ocr-inputs.py")).arg("prepare").arg(&input));
+    }
+    if fs::symlink_metadata(&target).is_ok()||fs::symlink_metadata(&output_manifest).is_ok(){
+        return fail("Candidate or review record exists; preserve it and review independently");
+    }
+    let (root,manifest,digest)=approval(o,&input,&input_manifest)?;
+    let approved=archive::Inventory::load_inputs(&manifest,&digest)?;
+    approved.verify_inputs(&root)?;
+    let copied=scratch.0.join("inputs");
+    archive::copy_tree(&root,&copied)?;
+    approved.verify_inputs(&copied)?;
+    exact_lock(repo,&copied)?;
+    let stage=scratch.0.join("ocr");fs::create_dir(&stage)?;
+    let runtime=stage.join("runtime");archive::extract(&copied.join("python-embed.zip"),&runtime)?;
+    let python=runtime.join("python.exe");archive::regular(&python)?;
+    archive::regular(&runtime.join("python311._pth"))?;
+    let site=runtime.join("Lib/site-packages");fs::create_dir_all(&site)?;
+    fs::write(runtime.join("python311._pth"),"python311.zip\r\n.\r\nLib\\site-packages\r\nimport site\r\n")?;
+    // Only execute the independently approved copy. No network/index.
+    run(Command::new(&python).current_dir(&scratch.0).env("PYTHONDONTWRITEBYTECODE","1").env("PYTHONNOUSERSITE","1")
+        .args(["-I","-B","-X","utf8"]).arg(copied.join("pip.pyz"))
+        .args(["--isolated","install","--no-index","--find-links"]).arg(copied.join("wheels"))
+        .args(["--require-hashes","--only-binary=:all:","--no-cache-dir","--disable-pip-version-check","--target"])
+        .arg(&site).arg("-r").arg(copied.join("requirements.lock")))?;
+    archive::copy_tree(&copied.join("models"),&stage.join("models"))?;
+    fs::write(stage.join("bando-runtime-id.txt"),format!("{}\r\n",policy::fingerprint(repo)?))?;
+    write_json(&stage.join("bundle-info.json"),&json!({"runtime":"Embedded CPython 3.11 x64","models":["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"],"employee_python_required":false}))?;
+    for file in archive::required(){archive::regular(&stage.join(file))?;}
+    metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),&stage)?;
+    // A generated inventory is a review record only; it cannot authorize release.
+    let review=scratch.0.join("candidate.json");
+    candidate_inventory(&stage,&review)?;
+    archive::publish_new_tree(&stage,&target)?;
+    // Publish the review record without overwrite. On interruption, retain
+    // the candidate for independent review rather than generate approval.
+    super::copy_file(&review,&output_manifest)?;
+    println!("[OCR] Candidate prepared: {}",target.display());
+    println!("[CANDIDATE SHA256] {}",archive::hash_file(&output_manifest)?);
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn candidate_inventory_never_overwrites(){
+        let s=Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("ocr");fs::create_dir(&root).unwrap();
+        fs::write(root.join("file"),b"sample").unwrap();
+        let out=s.0.join("candidate.json");
+        candidate_inventory(&root,&out).unwrap();
+        let before=fs::read(&out).unwrap();
+        fs::write(root.join("file"),b"changed").unwrap();
+        assert!(candidate_inventory(&root,&out).is_err());
+        assert_eq!(fs::read(out).unwrap(),before);
+    }
+    #[test]fn preparation_paths_are_separate(){
+        let (a,b,c,d)=candidate_paths(Path::new("release"),"0.8.2");
+        assert_ne!(a,c);assert!(!b.starts_with(a));assert!(!d.starts_with(c));
+    }
+}

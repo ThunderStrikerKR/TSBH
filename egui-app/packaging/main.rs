@@ -4,6 +4,7 @@ mod metadata;
 mod policy;
 mod security;
 mod python_tools;
+mod preparation;
 use std::{env,fs,io,path::{Path,PathBuf},process::{Command,ExitCode}};
 use serde_json::{json,Value};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
@@ -43,9 +44,11 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // This program is a candidate until equivalent full/update acceptance.
     if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
     let version=policy::version(repo)?;
-    if opts.prepare_inputs||opts.prepare_runtime||version=="0.8.1"{
-        // Historical preparation contract remains the existing explicit tool.
-        return fail("OCR candidate preparation / v0.8.1 is still owned by the existing PowerShell entrypoint");
+    if opts.prepare_inputs||opts.prepare_runtime{
+        return preparation::execute(repo,&version,&opts);
+    }
+    if version=="0.8.1"{
+        return fail("Historical v0.8.1 implicit fresh-baseline packaging is not a current Rust release mode");
     }
     let release=repo.join("release");
     fs::create_dir_all(&release)?;
@@ -138,7 +141,7 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
 fn main()->ExitCode{
     let result=(||{
         let opts=policy::Options::parse(env::args_os().skip(1))?;
-        if opts.help{println!("bando-packager [-Full|-Update] [-BaselineZip PATH] [-PreparedOcrRoot PATH] [-ApprovalManifest PATH -ApprovalSha256 HASH] [-ImportProductImages]");return Ok(());}
+        if opts.help{println!("bando-packager [-Full|-Update] [-BaselineZip PATH] [-PreparedOcrRoot PATH] [-ApprovalManifest PATH -ApprovalSha256 HASH] [-ImportProductImages] | -PrepareOcrInputs | -PrepareOcrRuntime [-InputApprovalSha256 HASH] | -VerifyPackagingPython");return Ok(());}
         let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("Missing repository root")?;
         if opts.verify_tools{
             if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
