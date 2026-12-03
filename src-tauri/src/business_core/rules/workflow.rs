@@ -445,11 +445,14 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // The source TS uses senderFor(order,state) during first confirmation.
                 // Rust already owns an equivalent sender_for rule, including
                 // explicitly supplied sender lines in the source document.
-                let sender=payload.get("sender")
-                    .filter(|s|!s.is_null())
-                    .cloned()
-                    .unwrap_or_else(||super::reconciliation::sender_for(
-                        &state,&state["orders"][oi]));
+                let sender=if state["orders"][oi].pointer("/senderReview/dispatch").is_some_and(Value::is_object){
+                    // The caller may not replace a group-scoped decision
+                    // with a separately reconstructed sender payload.
+                    super::reconciliation::sender_for(&state,&state["orders"][oi])
+                }else{
+                    payload.get("sender").filter(|s|!s.is_null()).cloned()
+                        .unwrap_or_else(||super::reconciliation::sender_for(&state,&state["orders"][oi]))
+                };
                 let order=&mut state["orders"][oi];
                 // Preserve the explicit staff-to-source product selection
                 // before capturing the immutable first-receipt snapshot.
