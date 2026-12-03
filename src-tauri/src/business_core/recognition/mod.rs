@@ -5111,6 +5111,63 @@ fn boundary_diagnostic_spans(value:&Value)->Vec<Vec<u64>>{
     }
     spans
 }
+// Boundary alternatives may add genuine unregistered items. They cannot
+// establish an independent item by consuming a quantity still competing
+// with a complete registered configuration of another written item.
+// Compare the same source spans and identity-specific configuration
+// evidence, not the number of output relations or a selected variant.
+fn split_reuses_competing_configuration<'a,'s>(base:&Value,next:&Value,
+    whole:&LineCandidates<'a>,geometry:&SourceGeometry<'a>,
+    search:&mut ProductSearch<'a,'s>)->bool{
+    let span=|s:&Value|s["start"].as_u64().zip(s["end"].as_u64());
+    let contains=|outer:(u64,u64),inner:(u64,u64)|
+        outer.0<=inner.0&&inner.1<=outer.1;
+    let line_span=(geometry.utf16(whole.line.start) as u64,
+        geometry.utf16(whole.line.start+whole.line.text.len()) as u64);
+    let source=|item:&Value,field:&str|item["sources"].as_array()
+        .and_then(|sources|sources.iter().find(|s|s["field"]==field)).and_then(span);
+    let mut competing=Vec::new();
+    for item in next["recipients"].as_array().into_iter().flatten()
+        .flat_map(|row|row["items"].as_array().into_iter().flatten()){
+        if !item["productId"].is_null()||item["quantityConfirmed"]!=true{continue;}
+        let (Some(p),Some(q))=(source(item,"product"),source(item,"quantity"))else{continue;};
+        if !contains(line_span,p)||!contains(line_span,q){continue;}
+        // The original composition must retain this exact quantity as
+        // unassigned. Already independent item/count relations remain.
+        if base["candidates"].as_array().into_iter().flatten().any(|c|
+            c["kind"]=="quantity"&&c["recipientId"].is_null()&&span(c)==Some(q)){
+            competing.push((p,q));
+        }
+    }
+    if competing.is_empty(){return false;}
+    let text=whole.line.text.trim();
+    if !search.probes.contains_key(text){return false;}
+    let offset=whole.line.start+whole.line.text.len()-whole.line.text.trim_start().len();
+    let evaluated=search.evaluation(text);
+    for item in base["recipients"].as_array().into_iter().flatten()
+        .flat_map(|row|row["items"].as_array().into_iter().flatten()){
+        let Some(id)=item["productId"].as_str()else{continue;};
+        if item["quantityConfirmed"]!=true{continue;}
+        let (Some(p),Some(q))=(source(item,"product"),source(item,"quantity"))else{continue;};
+        if !contains(line_span,p)||!contains(line_span,q){continue;}
+        for relation in evaluated.relations.iter().filter(|r|
+            r.product_id==id&&r.relation_status.participates()){
+            let identity=(geometry.utf16(offset+relation.span.0) as u64,
+                geometry.utf16(offset+relation.span.1) as u64);
+            if !contains(p,identity){continue;}
+            for &(a,b) in relation.configuration.iter(){
+                let config=(geometry.utf16(offset+a) as u64,geometry.utf16(offset+b) as u64);
+                // The base item and its confirmed order count must be
+                // independent of the option's numeric source.
+                if config.0<p.1&&p.0<config.1||config.0<q.1&&q.0<config.1{continue;}
+                if competing.iter().any(|&(p,q)|contains(config,p)&&contains(config,q)){
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
@@ -5153,7 +5210,10 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             let preserves=corrected.is_subset(&relations);
             let new_boundary_relation=relations.difference(&corrected).any(|r|r.0!="name"&&
                 affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
-            let viable=preserves&&((corrections.is_empty()&&relations!=corrected)||new_boundary_relation);
+            let configuration_conflict=preserves&&new_boundary_relation&&
+                split_reuses_competing_configuration(&base,&next,whole,geometry,search);
+            let viable=preserves&&!configuration_conflict&&
+                ((corrections.is_empty()&&relations!=corrected)||new_boundary_relation);
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
@@ -5163,7 +5223,8 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                     "baseRelationships":base_relations.len(),"nextRelationships":relations.len(),
                     "lostRelationships":corrected.difference(&relations).count(),
                     "newRelationships":relations.difference(&corrected).count(),
-                    "newBoundaryRelation":new_boundary_relation,"viable":viable,
+                    "newBoundaryRelation":new_boundary_relation,
+                    "configurationConflict":configuration_conflict,"viable":viable,
                     // Numeric coordinates and role flags permit debugging
                     // synthetic fixtures without printing personal values.
                     "baseSpans":boundary_diagnostic_spans(&base),"nextSpans":boundary_diagnostic_spans(&next)}));
