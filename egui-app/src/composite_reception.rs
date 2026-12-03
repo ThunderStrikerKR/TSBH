@@ -610,9 +610,6 @@ pub(crate) fn reception_origin_and_quick(
     let mut quick_change=None;
     ui.horizontal(|bar|{
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
-            if let Some((mut checked,enabled))=quick{
-                if checkbox(right,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
-            }
             let button=|right:&mut Ui,label:&str,selected:bool|{
                 let review=selected && crate::one_touch::stage(right).freight();
                 let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
@@ -623,6 +620,9 @@ pub(crate) fn reception_origin_and_quick(
             }
             if button(right,"공장",dispatch_origin==Some("FACTORY")){
                 selection=Some("FACTORY");
+            }
+            if let Some((mut checked,enabled))=quick{
+                if checkbox(right,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
             }
             right.label(typography::caption("발송지:"));
         });
