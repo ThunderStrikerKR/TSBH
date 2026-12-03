@@ -297,6 +297,16 @@ mod tests {
     }
 
     #[test]
+    fn quick_prepaid_and_collect_use_existing_cost_aggregation(){
+        let result=settlement_with_shipments(json!([
+            {"id":"shipment-a","recipientId":"recipient-a","quickDriverPhone":"010-0000-0001","actualFreight":{"factory":25000}},
+            {"id":"shipment-b","recipientId":"recipient-b","quickDriverPhone":"010-0000-0002","actualFreight":{"factory":0}}
+        ]),json!(["shipment-a","shipment-b"]));
+        assert_eq!(result["orderRows"][0]["freightComplete"],true);
+        assert_eq!(result["actualFreightKnown"],25000);
+        assert_eq!(result["freightUnknown"],0);
+    }
+    #[test]
     fn complete_actual_freight_preserves_independent_shipping_charge() {
         let result = settlement_with_shipments(json!([
             {"id": "shipment-a", "recipientId": "recipient-a", "actualFreight": {"factory": 3000}},

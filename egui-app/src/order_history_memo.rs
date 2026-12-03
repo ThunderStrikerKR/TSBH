@@ -68,11 +68,7 @@ pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
 }
 
 /// A driver contact is separate from carrier tracking and the recipient.
-pub(crate) fn valid_quick_phone(phone:&str)->bool{
-    if !phone.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|' ')){return false;}
-    let digits=phone.chars().filter(|c|c.is_ascii_digit()).collect::<String>();
-    (10..=11).contains(&digits.len()) && ["010","011","016","017","018","019"].iter().any(|p|digits.starts_with(*p))
-}
+pub(crate) fn valid_quick_phone(phone:&str)->bool{gateway::rules::valid_quick_phone(phone)}
 pub(crate) fn save_quick_phone(expected_revision:u64,shipment_id:&str,phone:&str)->Result<Value,String>{
     if !writable(){return Err("기사 전화번호 저장 권한 또는 업무 DB 연결이 없습니다.".into());}
     let phone=phone.trim();
@@ -83,20 +79,13 @@ pub(crate) fn save_quick_phone(expected_revision:u64,shipment_id:&str,phone:&str
 }
 fn save_quick_phone_on_connection(conn:&mut rusqlite::Connection,expected_revision:u64,shipment_id:&str,phone:&str)->Result<Value,String>{
     let committed=bando_data_access::update_v2_snapshot_if_changed(conn,expected_revision,true,|before|{
-        let mut next=before.clone();
-        let ships=next["workflow"]["shipments"].as_array_mut().ok_or("발송 건 목록 오류")?;
-        let ship=ships.iter_mut().find(|s|s["id"].as_str()==Some(shipment_id)).ok_or("발송 건을 확인하세요.")?;
-        let order=before["orders"].as_array().and_then(|os|os.iter().find(|o|o["id"]==ship["orderId"]))
-            .filter(|o|o["deletedAt"].is_null()).ok_or("주문을 확인하세요.")?;
-        let row=order["recipients"].as_array().and_then(|rs|rs.iter().find(|r|r["id"]==ship["recipientId"])).ok_or("수취인을 확인하세요.")?;
-        if ship["legacyArchived"]==true||ship["transferred"]!=true||row["quickDelivery"]!=true{
-            return Err("처리 완료된 퀵 배송 건을 선택하세요.".into());
-        }
-        if ship["quickDriverPhone"].as_str()==Some(phone){return Ok(None);}
-        ship["quickDriverPhone"]=json!(phone);
         let now=Utc::now().to_rfc3339();
-        if ship["quickDispatchedAt"].is_null(){ship["quickDispatchedAt"]=json!(&now);}
-        ship["quickDriverPhoneUpdatedAt"]=json!(now);
+        let result=gateway::rules::execute("apply_workflow_action",json!({
+            "state":before,"action":"save_quick_driver_phone","shipmentId":shipment_id,"phone":phone,
+            "now":now,"eventId":uuid::Uuid::new_v4().to_string(),"actor":before["settings"]["operatorName"]
+        }))?;
+        if result["unchanged"]==true{return Ok(None);}
+        let next=result["state"].clone();
         gateway::rules::execute("validate_workflow",json!({"state":&next,"before":before}))?;
         Ok(Some(next))
     })?;
@@ -110,6 +99,9 @@ mod quick_phone_tests{
     use super::*;
     #[test]
     fn driver_phone_roundtrip_and_change_keep_other_shipment_data(){
+        for (code,expected) in [("010",25000),("020",0)]{verify_quick_roundtrip(code,expected);}
+    }
+    fn verify_quick_roundtrip(code:&str,expected:i64){
         let root=std::env::temp_dir().join(format!("bando-quick-phone-{}",uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         struct Cleanup(std::path::PathBuf);
@@ -120,13 +112,13 @@ mod quick_phone_tests{
         conn.execute_batch(include_str!("test_workspace_schema.sql")).unwrap();
         let client=json!({"id":"c","name":"합성 거래처","tier":"wholesale","payment":"POSTPAID","overrides":{}});
         let recipient=json!({"id":"r","name":"합성 수취인","address":"서울 종로구 10","phone":"010-0000-0000","quickDelivery":true,
-            "freightCode":"010","shippingCharges":{"FACTORY":25000},"items":[]});
+            "freightCode":code,"shippingCharges":{"FACTORY":25000},"items":[{"id":"i","origin":"FACTORY","quantity":1,"unitPrice":10000}]});
         let mut state=json!({"revision":7,"products":[],"clients":[client.clone()],"aliases":[],"queue":[],"exports":[],"factoryReplies":[],
             "settings":{"accounts":[]},"orders":[{"id":"o","clientId":"c","clientSnapshot":client,"orderType":"AGENCY","raw":"합성",
                 "createdAt":"2026-12-03T00:00:00Z","confirmedAt":"2026-12-03T00:00:00Z","recipients":[recipient.clone()]}],
             "workflow":{"sources":[{"id":"src","orderId":"o"}],"groups":[{"id":"g","sourceId":"src","dealerId":"c"}],
                 "shipments":[{"id":"s","sourceId":"src","groupId":"g","orderId":"o","recipientId":"r","step":4,"transferred":true,
-                    "charges":{"FACTORY":25000},"quickSnapshot":{"recipient":recipient,"shipping":25000,"total":25000},
+                    "charges":{"FACTORY":25000},"quickSnapshot":{"recipient":recipient,"freightCode":code,"shipping":expected,"total":10000+expected},
                     "tracking":{},"actualFreight":{}}],"queue":[],"events":[],"payments":[],"confirmations":[],"deliveries":[],"changeRequests":[]}});
         let tx=conn.transaction().unwrap();
         bando_data_access::store_v2_relational(&tx,&state).unwrap();
@@ -141,6 +133,8 @@ mod quick_phone_tests{
         let mut conn=rusqlite::Connection::open(&path).unwrap();
         let registered=bando_data_access::read_v2_snapshot(&conn).unwrap();
         assert_eq!(registered["workflow"]["shipments"][0]["quickDriverPhone"],"010-0000-0001");
+        assert_eq!(registered["workflow"]["shipments"][0]["actualFreight"]["FACTORY"],expected);
+        assert_eq!(registered["workflow"]["events"].as_array().unwrap().len(),1);
         assert!(save_quick_phone_on_connection(&mut conn,7,"s","010-0000-0002").is_err());
         let second=save_quick_phone_on_connection(&mut conn,8,"s","010-0000-0002").unwrap();
         assert_eq!(second["revision"],9);
@@ -151,7 +145,9 @@ mod quick_phone_tests{
         assert_eq!(after["workflow"]["shipments"][0]["quickDriverPhone"],"010-0000-0002");
         assert_eq!(after["orders"],before["orders"]);
         for key in ["queue","payments","confirmations","deliveries"]{assert_eq!(after["workflow"][key],before["workflow"][key]);}
-        for key in ["tracking","charges","actualFreight","quickSnapshot"]{assert_eq!(after["workflow"]["shipments"][0][key],before["workflow"]["shipments"][0][key]);}
+        for key in ["tracking","charges","quickSnapshot"]{assert_eq!(after["workflow"]["shipments"][0][key],before["workflow"]["shipments"][0][key]);}
+        assert_eq!(after["workflow"]["shipments"][0]["actualFreight"],registered["workflow"]["shipments"][0]["actualFreight"]);
+        assert_eq!(after["workflow"]["events"],registered["workflow"]["events"]);
     }
     #[test]
     fn driver_phone_accepts_mobile_not_tracking_or_blank(){

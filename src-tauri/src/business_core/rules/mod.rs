@@ -230,6 +230,12 @@ pub(crate) fn validate_workflow_transition_shared_core(state:&Value,before:&Valu
     validation::validate_factory_transition(state,before)
 }
 
+pub(crate) fn valid_quick_phone(phone:&str)->bool{
+    if !phone.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|' ')){return false;}
+    let digits=phone.chars().filter(|c|c.is_ascii_digit()).collect::<String>();
+    (10..=11).contains(&digits.len()) && ["010","011","016","017","018","019"].iter().any(|p|digits.starts_with(*p))
+}
+
 pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
     match operation {
         "list_order_history" => history::list(

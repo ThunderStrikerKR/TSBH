@@ -580,6 +580,40 @@ fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,s
     Ok(())
 }
 
+// The original audited freight input path is shared with the first quick dispatch.
+fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<bool,String>{
+    let ship_id=required_str(payload,"shipmentId")?;
+    let origin=required_str(payload,"origin")?;
+    if !["FACTORY","STORE"].contains(&origin) {
+        return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
+    }
+    let value=req(payload,"value")?;
+    if !value.is_null() && safe(value).is_none() {
+        return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
+    }
+    let (si,oi,ri)=shipment_indices(state,ship_id)?;
+    if !row_origins(&state["orders"][oi]["recipients"][ri]).contains(&origin) {
+        return Err("출고지와 배송 건을 확인하세요.".into());
+    }
+    let ship=&state["workflow"]["shipments"][si];
+    let group_id=str_field(ship,"groupId").to_string();
+    let before=if ship.get("actualFreight").and_then(|v|v.get(origin)).is_some() {
+        field(field(ship,"actualFreight"),origin).clone()
+    } else {
+        field(&state["orders"][oi]["recipients"][ri],"actualFreight").clone()
+    };
+    if before==*value && (!explicit || ship.get("actualFreight").and_then(|v|v.get(origin)).is_some()){return Ok(false);}
+    if !state["workflow"]["shipments"][si]["actualFreight"].is_object() {
+        set(&mut state["workflow"]["shipments"][si],"actualFreight",json!({}))?;
+    }
+    set(&mut state["workflow"]["shipments"][si]["actualFreight"],origin,value.clone())?;
+    let mut state=state;
+    append_event(&mut state,payload,"실제 출고 운임 입력",&[ship_id.to_string()],
+        before,json!({"origin":origin,"amount":value}),&group_id)?;
+    Ok(true)
+
+}
+
 pub(super) fn apply(payload:&Value)->Result<Value,String> {
     ensure_clock(payload)?;
     let action=required_str(payload,"action")?;
@@ -1131,33 +1165,46 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             Ok(json!({"state":state,"entries":entries}))
         }
         "record_actual_freight" => {
-            let ship_id=required_str(payload,"shipmentId")?;
-            let origin=required_str(payload,"origin")?;
-            if !["FACTORY","STORE"].contains(&origin) {
-                return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
-            }
-            let value=req(payload,"value")?;
-            if !value.is_null() && safe(value).is_none() {
-                return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
-            }
-            let (si,oi,ri)=shipment_indices(&state,ship_id)?;
-            if !row_origins(&state["orders"][oi]["recipients"][ri]).contains(&origin) {
-                return Err("출고지와 배송 건을 확인하세요.".into());
-            }
+            let changed=record_actual_freight(&mut state,payload,false)?;
+            Ok(json!({"state":state,"unchanged":!changed}))
+        }
+        "save_quick_driver_phone" => {
+            let id=required_str(payload,"shipmentId")?;
+            let phone=required_str(payload,"phone")?.trim();
+            if !super::valid_quick_phone(phone){return Err("퀵 기사 전화번호를 확인하세요.".into());}
+            let (si,oi,ri)=shipment_indices(&state,id)?;
             let ship=&state["workflow"]["shipments"][si];
-            let group_id=str_field(ship,"groupId").to_string();
-            let before=if ship.get("actualFreight").and_then(|v|v.get(origin)).is_some() {
-                field(field(ship,"actualFreight"),origin).clone()
-            } else {
-                field(&state["orders"][oi]["recipients"][ri],"actualFreight").clone()
-            };
-            if before==*value {return Ok(json!({"state":state,"unchanged":true}));}
-            if !state["workflow"]["shipments"][si]["actualFreight"].is_object() {
-                set(&mut state["workflow"]["shipments"][si],"actualFreight",json!({}))?;
+            let order=&state["orders"][oi];
+            let row=&order["recipients"][ri];
+            if has_value(field(order,"deletedAt")) || flag(ship,"legacyArchived") ||
+                !flag(ship,"transferred") || !flag(row,"quickDelivery"){
+                return Err("처리 완료된 퀵 배송 건을 선택하세요.".into());
             }
-            set(&mut state["workflow"]["shipments"][si]["actualFreight"],origin,value.clone())?;
-            append_event(&mut state,payload,"실제 출고 운임 입력",&[ship_id.to_string()],
-                before,json!({"origin":origin,"amount":value}),&group_id)?;
+            if str_field(ship,"quickDriverPhone")==phone{return Ok(json!({"state":state,"unchanged":true}));}
+            if str_field(ship,"quickDriverPhone").is_empty(){
+                let frozen=field(ship,"quickSnapshot");
+                let code=if has_value(field(frozen,"freightCode")){str_field(frozen,"freightCode")}
+                    else{shipment_freight_code(order,row)};
+                if !["010","020"].contains(&code){return Err("퀵 배송 선불 / 착불을 확인하세요.".into());}
+                let origins=row_origins(row);
+                if origins.is_empty(){return Err("퀵 배송 출고지를 확인하세요.".into());}
+                let mut costs=Vec::new();
+                for origin in origins{
+                    if !["FACTORY","STORE"].contains(&origin){return Err("퀵 배송 출고지를 확인하세요.".into());}
+                    let fee=safe(field(field(ship,"charges"),origin)).ok_or("퀵 배송 운임을 확인하세요.")?;
+                    costs.push((origin.to_owned(),if code=="020"{0}else{fee}));
+                }
+                for (origin,cost) in costs{
+                    let event_id=format!("{}:{}",required_str(payload,"eventId")?,origin);
+                    let fee_payload=json!({"shipmentId":id,"origin":origin,"value":cost,
+                        "now":field(payload,"now"),"actor":field(payload,"actor"),"eventId":event_id});
+                    record_actual_freight(&mut state,&fee_payload,true)?;
+                }
+            }
+            let ship=&mut state["workflow"]["shipments"][si];
+            set(ship,"quickDriverPhone",json!(phone))?;
+            if field(ship,"quickDispatchedAt").is_null(){set(ship,"quickDispatchedAt",field(payload,"now").clone())?;}
+            set(ship,"quickDriverPhoneUpdatedAt",field(payload,"now").clone())?;
             Ok(json!({"state":state,"unchanged":false}))
         }
         "confirm_group_payment" => {
