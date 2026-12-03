@@ -114,6 +114,7 @@ pub fn native_direct_order(
         .ok_or("직접 입력을 시작하지 못했습니다.")?.clone();
     order["id"]=json!(row.id);
     order["raw"]=json!("");
+    order["senderReview"]=Value::Null;
     order["orderType"]=json!(row.order_type);
     order["clientId"]=json!(row.client_id);
     order["recipients"]=json!([]);
