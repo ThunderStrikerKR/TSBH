@@ -1773,8 +1773,8 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         if let Some(parts)=product_records(&line,&quantities){
             // Retain both the lexical split and a local configuration
             // grouping hypothesis. Collection does not choose its role.
-            // No Cartesian combinations: at most one additional complete
-            // layout, composed of independently adjacent fragments.
+            // Independent joins are shared; contested adjacent joins
+            // remain separate local alternatives, not Cartesian combinations.
             let grouped=if !sender_only&&zone==SourceZone::Unspecified&&parts.len()>2{
                 search.prepare(text);
                 search.probes.get(text).map(|p|
@@ -5271,18 +5271,18 @@ struct BoundaryComparison{
 }
 fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelations,
     next:&RecordComposition,next_relations:&BoundaryRelations,geometry:&SourceGeometry<'_>,
-    line:usize,affected:&[(u64,u64)])->BoundaryComparison{
+    lines:&[usize],affected:&[(u64,u64)])->BoundaryComparison{
     let corrections=boundary_owner_corrections(&base.output,&next.output,geometry,affected,
         base_relations,next_relations);
-    let conflicts=base.item_relations.explained_items(&next.item_relations,line);
-    let explained=next.item_relations.explained_items(&base.item_relations,line);
-    let remove=|r:&BoundaryRelation|{
-        if r.0!="item"{return false;}
-        explained.iter().any(|&(p,q)|{
-            (r.1,r.2)==(geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64)&&
-                r.5==Some((geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64))
-        })
-    };
+    let configuration_conflict=lines.iter().any(|&line|
+        !base.item_relations.explained_items(&next.item_relations,line).is_empty());
+    let explained=lines.iter().flat_map(|&line|
+        next.item_relations.explained_items(&base.item_relations,line))
+        .map(|(p,q)|((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
+            (geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64)))
+        .collect::<BTreeSet<_>>();
+    let remove=|r:&BoundaryRelation|r.0=="item"&&r.5.is_some_and(|q|
+        explained.contains(&((r.1,r.2),q)));
     let mut corrected=corrected_boundary_relations(base_relations,&corrections);
     let prior=corrected.len();
     corrected.retain(|r|!remove(r));
@@ -5290,7 +5290,6 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     let preserves=corrected.is_subset(next_relations);
     let new_boundary_relation=next_relations.difference(&corrected).any(|r|r.0!="name"&&
         affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
-    let configuration_conflict=!conflicts.is_empty();
     let viable=preserves&&!configuration_conflict&&
         (explained_relation||(corrections.is_empty()&&*next_relations!=corrected)||new_boundary_relation);
     BoundaryComparison{corrected,corrected_owners:corrections.len(),preserves,
@@ -5335,7 +5334,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             let affected=[(geometry.utf16(whole.line.start) as u64,
                 geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
             let comparison=compare_boundary_views(&base,base_relations,&next,&relations,
-                geometry,whole.line.number,&affected);
+                geometry,&[whole.line.number],&affected);
             let viable=comparison.viable;
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
@@ -5359,13 +5358,28 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
         // No extra document evaluations or partition combinations.
         let affected=[(geometry.utf16(whole.line.start) as u64,
             geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
-        let maximal=(0..local.len()).filter(|&i|{
-            !(0..local.len()).any(|j|i!=j&&
-                compare_boundary_views(&local[i].1,&local[i].2,&local[j].1,&local[j].2,
-                    geometry,whole.line.number,&affected).viable&&
-                !compare_boundary_views(&local[j].1,&local[j].2,&local[i].1,&local[i].2,
-                    geometry,whole.line.number,&affected).viable)
-        }).collect::<Vec<_>>();
+        let mut dominated=vec![false;local.len()];
+        for i in 0..local.len(){
+            for j in i+1..local.len(){
+                if local[i].2==local[j].2&&
+                    local[i].1.output["recipients"]==local[j].1.output["recipients"]{continue;}
+                let forward=compare_boundary_views(&local[i].1,&local[i].2,&local[j].1,&local[j].2,
+                    geometry,&[whole.line.number],&affected);
+                let reverse=compare_boundary_views(&local[j].1,&local[j].2,&local[i].1,&local[i].2,
+                    geometry,&[whole.line.number],&affected);
+                if forward.viable&&!reverse.viable{dominated[i]=true;}
+                if reverse.viable&&!forward.viable{dominated[j]=true;}
+                if include_trace{
+                    comparisons.push(json!({"kind":"recordCompositionCompetition",
+                        "startByte":whole.line.start,"leftPartition":local[i].0,"rightPartition":local[j].0,
+                        "leftDominated":forward.viable&&!reverse.viable,
+                        "rightDominated":reverse.viable&&!forward.viable,
+                        "leftConfigurationConflict":reverse.configuration_conflict,
+                        "rightConfigurationConflict":forward.configuration_conflict}));
+                }
+            }
+        }
+        let maximal=(0..local.len()).filter(|&i|!dominated[i]).collect::<Vec<_>>();
         if let Some(&first)=maximal.first(){
             if maximal.iter().all(|&i|local[i].2==local[first].2&&
                 local[i].1.output["recipients"]==local[first].1.output["recipients"]){
@@ -5398,13 +5412,18 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // survive, rather than accumulating their scores.
             let base_relations=base_relations.as_ref().expect("evaluated boundary");
             let next_relations=boundary_relationships(&next.output);
-            let corrections=boundary_owner_corrections(&base.output,&next.output,geometry,&affected,
-                base_relations,&next_relations);
-            let expected=winners.iter().flat_map(|(_,_,_,r)|
-                corrected_boundary_relations(r,&corrections)).collect::<BoundaryRelations>();
-            if expected.is_subset(&next_relations)&&
-                choices.iter().all(|&(g,_)|base.item_relations.explained_items(&next.item_relations,
-                    document.rows[document.partitions[g][0].rows[0]].line.number).is_empty()){
+            let lines=choices.iter().map(|&(g,_)|
+                document.rows[document.partitions[g][0].rows[0]].line.number).collect::<Vec<_>>();
+            // Apply exactly the same comparison against the baseline
+            // and each local winner. A configuration-explained item
+            // is not an independent fact to carry into the joint view.
+            let preserves=|view:&RecordComposition,relations:&BoundaryRelations|{
+                let comparison=compare_boundary_views(view,relations,&next,&next_relations,
+                    geometry,&lines,&affected);
+                comparison.preserves&&!comparison.configuration_conflict
+            };
+            if preserves(&base,base_relations)&&winners.iter().all(|(_,_,view,relations)|
+                preserves(view,relations)){
                 base=next;
                 accepted=true;
             }else{ambiguous=true;}
@@ -8881,6 +8900,35 @@ mod tests {
             assert!(out["candidates"].as_array().unwrap().iter().any(|c|
                 c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
         }
+    }
+    #[test]
+    fn b05_d02_boundary_relation_competition_preserves_independent_identity_and_count(){
+        use model::IdentityRelationStatus;
+        let candidate=|id:&str,span,configuration:Vec<(usize,usize)>|model::ProductRelationCandidate{
+            product_id:id.to_owned(),variant_id:None,span,
+            configuration:configuration.into(),relation_status:IdentityRelationStatus::IndependentLiteral,
+        };
+        let item=|product,order_quantity,source_start,candidates:Vec<model::ProductRelationCandidate>|
+            BoundaryItemRelation{product,order_quantity,source_start,candidates:candidates.into()};
+        let shared=||item((0,4),(10,12),0,vec![candidate("pgt",(0,4),vec![(13,26)])]);
+        let extra=|candidates|item((13,26),(24,26),13,candidates);
+        let independent=||item((27,30),(31,33),27,vec![candidate("p709",(0,3),vec![])]);
+        let mut base=RecordItemRelations::default();
+        base.by_line.insert(0,vec![shared(),independent()]);
+        let mut split=RecordItemRelations::default();
+        split.by_line.insert(0,vec![shared(),extra(vec![]),independent()]);
+        assert_eq!(base.explained_items(&split,0),
+            [((13,26),(24,26))].into_iter().collect::<BTreeSet<_>>());
+        assert!(split.explained_items(&base,0).is_empty());
+        // Registration of a separate identity creates a genuine
+        // competitor, not an unknown option fragment to discard.
+        split.by_line.insert(0,vec![shared(),extra(vec![
+            candidate("bag",(0,4),vec![])]),independent()]);
+        assert!(base.explained_items(&split,0).is_empty());
+        // The other view must retain the same independent order
+        // relation of the product supplying the configuration.
+        split.by_line.insert(0,vec![extra(vec![]),independent()]);
+        assert!(base.explained_items(&split,0).is_empty());
     }
     #[test]
     fn b05_d02_configuration_layouts_preserve_both_identity_specific_neighbours(){
