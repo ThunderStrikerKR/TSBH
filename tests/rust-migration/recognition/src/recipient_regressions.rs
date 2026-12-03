@@ -210,6 +210,13 @@ fn operational_field_truth(profile:Option<&str>)->Vec<Value>{
 // The original independent annotations and check conditions are shared.
 // Only the diagnostic view adds a known synthetic sender to each order.
 fn operational_field_truth_view(profile:Option<&str>,sender_trial:Option<[i64;3]>)->Vec<Value>{
+    operational_field_truth_layout(profile,sender_trial,1,None)
+}
+// 0: no injected sender; 1: original alternating placement and blank
+// separator; 2: opposite placement; 3: original placement, no blank.
+// Only the diagnosis calls alternative layouts. Original checks unchanged.
+fn operational_field_truth_layout(profile:Option<&str>,sender_trial:Option<[i64;3]>,
+    layout:u8,mut audit:Option<&mut Vec<Value>>)->Vec<Value>{
     struct Row<'a>{
         name:&'a str, address:&'a str, contacts:&'a [&'a str],
         items:&'a [(Option<&'a str>,Option<i64>)],
@@ -264,8 +271,11 @@ fn operational_field_truth_view(profile:Option<&str>,sender_trial:Option<[i64;3]
         }
         let injected=format!("{}\n{}\n{}",client["name"].as_str().unwrap_or(""),
             client["address"].as_str().unwrap_or(""),client["phone"].as_str().unwrap_or(""));
-        let augmented=if i%2==0{format!("{injected}\n\n{raw}")}else{format!("{raw}\n\n{injected}")};
-        let raw=if sender_trial.is_some(){augmented.as_str()}else{raw};
+        let inject=sender_trial.is_some()&&layout!=0;
+        let sender_first=(i%2==0)^(layout==2);
+        let separator=if layout==3{"\n"}else{"\n\n"};
+        let augmented=if sender_first{format!("{injected}{separator}{raw}")}else{format!("{raw}{separator}{injected}")};
+        let raw=if inject{augmented.as_str()}else{raw};
         let parsed=recognition::execute(
             if sender_trial.is_some(){"analyze_sender_direction_trial"}
             else if profile.is_some(){"analyze_order_weight_experiment"}else{"analyze_order"},
@@ -311,8 +321,8 @@ fn operational_field_truth_view(profile:Option<&str>,sender_trial:Option<[i64;3]
         if profile.is_some(){
             result["weightExperiment"]=parsed["weightExperiment"].clone();
         }
-        if sender_trial.is_some(){
-            let start=if i%2==0{0}else{raw.len()-injected.len()};
+        if inject{
+            let start=if sender_first{0}else{raw.len()-injected.len()};
             let mut cursor=raw[..start].encode_utf16().count();
             let expected=injected.lines().map(|line|{
                 let end=cursor+line.encode_utf16().count();
@@ -326,6 +336,45 @@ fn operational_field_truth_view(profile:Option<&str>,sender_trial:Option<[i64;3]
                 "phone":parsed["senderReview"]["fields"]["phone"]==client["phone"],
                 "spans":parsed["senderIsolationSpans"]==json!(expected)
             });
+        }
+        if let Some(audit)=audit.as_deref_mut(){
+            let mut source_mismatches=[0usize;4];
+            for row in rows{
+                for source in row["sources"].as_array().into_iter().flatten(){
+                    source_mismatches[0]+=usize::from(!span_ok(source));
+                    source_mismatches[1]+=usize::from(source["recipientId"]!=row["id"]);
+                    source_mismatches[2]+=usize::from(source["targetId"]!=row["id"]);
+                }
+                for item in row["items"].as_array().into_iter().flatten(){
+                    for source in item["sources"].as_array().into_iter().flatten(){
+                        source_mismatches[0]+=usize::from(!span_ok(source));
+                        source_mismatches[1]+=usize::from(source["recipientId"]!=row["id"]);
+                        source_mismatches[2]+=usize::from(source["targetId"]!=item["id"]);
+                    }
+                }
+            }
+            source_mismatches[3]=parsed["candidates"].as_array().into_iter().flatten()
+                .filter(|s|!span_ok(s)).count();
+            let value_kind=|v:&Value|if v.is_null(){0}else if v.as_str().is_some_and(str::is_empty){0}else{1};
+            let row_shapes=expected.iter().enumerate().map(|(j,e)|{
+                let row=rows.get(j).unwrap_or(&Value::Null);
+                json!({"rowPresent":!row.is_null(),
+                    "namePresent":value_kind(&row["name"]),"addressPresent":value_kind(&row["address"]),
+                    "contactCount":[&row["phone"],&row["mobile"]].iter().filter(|v|value_kind(v)>0).count(),
+                    "expectedContactCount":e.contacts.len(),
+                    "itemCount":row["items"].as_array().map_or(0,Vec::len),
+                    "expectedItemCount":e.items.len(),
+                    "itemShapes":e.items.iter().enumerate().map(|(k,_)|{
+                        let it=&row["items"][k];
+                        json!({"present":!it.is_null(),"skuPresent":value_kind(&it["productId"]),
+                            "quantityPresent":!it["quantity"].is_null()})
+                    }).collect::<Vec<_>>()})
+            }).collect::<Vec<_>>();
+            audit.push(json!({"fixtureId":i+1,"senderFirst":sender_first,
+                "senderApplied":parsed["senderContext"]["hypothesisApplied"]==true,
+                "senderSpanCount":parsed["senderIsolationSpans"].as_array().map_or(0,Vec::len),
+                "recipientCount":rows.len(),"expectedRecipientCount":expected.len(),
+                "sourceMismatchCounts":source_mismatches,"rowShapes":row_shapes}));
         }
         results.push(result);
     }
@@ -595,4 +644,49 @@ fn sender_direction_weight_grid_report(){
     println!("SENDER_DIRECTION_GRID {}",json!({"schemaVersion":1,"active":[1000,1000,1000],
         "annotatedOrders":18,"syntheticCases":8,"profiles":report,"bestPreservingCandidates":winners,
         "approved":false}));
+}
+
+// Keep raw source, addresses, product identities, contacts and parser
+// assertion values out of logs. A failure is a path to a false independent
+// truth check; -1 means the comparison condition is not applicable.
+fn false_check_paths(v:&Value,path:&str,out:&mut Vec<String>){
+    match v{
+        Value::Bool(false)=>out.push(path.to_owned()),
+        Value::Array(xs)=>for (i,x) in xs.iter().enumerate(){
+            false_check_paths(x,&format!("{path}/{i}"),out);
+        },
+        Value::Object(xs)=>for (k,x) in xs{
+            if k!="weightExperiment"{false_check_paths(x,&format!("{path}/{k}"),out);}
+        },
+        _=>{}
+    }
+}
+#[test]
+fn sender_direction_failure_audit_report(){
+    let points=[1000,1000,1000];
+    let original=operational_field_truth_view(None,None);
+    let same_client=operational_field_truth_layout(None,Some(points),0,None);
+    let mut details=Vec::new();
+    let augmented=operational_field_truth_layout(None,Some(points),1,Some(&mut details));
+    let swapped=operational_field_truth_layout(None,Some(points),2,None);
+    let no_blank=operational_field_truth_layout(None,Some(points),3,None);
+    let mut failures=Vec::new();
+    let mut cases=Vec::new();
+    let status=|row:&Value,path:&str|row.pointer(path).and_then(Value::as_bool)
+        .map_or(-1,|v|if v{1}else{0});
+    for (i,row) in augmented.iter().enumerate(){
+        let mut paths=Vec::new();
+        false_check_paths(row,"",&mut paths);
+        if paths.is_empty(){continue;}
+        cases.push(details[i].clone());
+        for path in paths{
+            failures.push(json!({"fixtureId":i+1,"check":path,
+                "original":status(&original[i],&path),
+                "sameClient":status(&same_client[i],&path),
+                "oppositePlacement":status(&swapped[i],&path),
+                "withoutBlank":status(&no_blank[i],&path)}));
+        }
+    }
+    println!("SENDER_DIRECTION_FAILURE_AUDIT {}",json!({"schemaVersion":1,"points":points,
+        "failureCount":failures.len(),"failures":failures,"cases":cases}));
 }

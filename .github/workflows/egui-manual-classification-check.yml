@@ -207,6 +207,44 @@ jobs:
             recognition-main-field-truth.json
             recognition-current-field-truth.json
           retention-days: 7
+      - name: Diagnose sender direction field mismatches
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=tests/rust-migration/recognition/Cargo.toml
+          cargo test --manifest-path "$manifest" --lib recipient_regressions::sender_direction_failure_audit_report -- --exact --nocapture > /tmp/sender-direction-audit.log 2>&1 || {
+            echo "Sender direction diagnostic failed; raw output withheld."
+            exit 1
+          }
+          sed -n 's/^.*SENDER_DIRECTION_FAILURE_AUDIT //p' /tmp/sender-direction-audit.log > /tmp/sender-direction-audit.json
+          python3 - <<'PY'
+          import json,re
+          r=json.load(open("/tmp/sender-direction-audit.json"))
+          valid=re.compile(r"/(?:recipientCount|sourceLinks|senderTruth/(?:name|address|phone|spans)|recipients/\d+/(?:name|addressAnchor|contacts|itemCount|items/\d+/(?:sku|quantity|quantityConfirmed)))")
+          failures=[]
+          for f in r["failures"]:
+              assert valid.fullmatch(f["check"])
+              record={"fixtureId":int(f["fixtureId"]),"check":f["check"]}
+              assert 1<=record["fixtureId"]<=18
+              for k in ("original","sameClient","oppositePlacement","withoutBlank"):
+                  assert f[k] in (-1,0,1)
+                  record[k]=int(f[k])
+              failures.append(record)
+          cases=[]
+          for c in r["cases"]:
+              case={k:int(c[k]) for k in ("fixtureId","senderSpanCount","recipientCount","expectedRecipientCount")}
+              case.update({k:c[k] is True for k in ("senderFirst","senderApplied")})
+              case["sourceMismatchCounts"]=[int(v) for v in c["sourceMismatchCounts"]]
+              case["rowShapes"]=[]
+              for row in c["rowShapes"]:
+                  shape={k:int(row[k]) for k in ("namePresent","addressPresent","contactCount","expectedContactCount","itemCount","expectedItemCount")}
+                  shape["rowPresent"]=row["rowPresent"] is True
+                  shape["itemShapes"]=[{"present":it["present"] is True,"skuPresent":int(it["skuPresent"]),"quantityPresent":it["quantityPresent"] is True} for it in row["itemShapes"]]
+                  case["rowShapes"].append(shape)
+              cases.append(case)
+          assert len(failures)==r["failureCount"]
+          print("SENDER_DIRECTION_FAILURE_AUDIT",json.dumps({"schemaVersion":1,"failureCount":len(failures),"failures":failures,"cases":cases},ensure_ascii=True))
+          PY
       - name: Run native recognition regression suite
         shell: bash
         run: |
