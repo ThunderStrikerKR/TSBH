@@ -128,16 +128,21 @@ mod regressions {
             "overrides":{},"active":true,"payment":"PREPAID"});
         let mut rows=Vec::new();
         let mut elapsed=Vec::<u64>::new();
+        // Fast correctness comparisons use exactly the same fixtures and
+        // assertions, without the repeated benchmark workload. Default
+        // (including local runs and merge validation) remains the full benchmark.
+        let quick=std::env::var("RECOGNITION_CHECK_MODE").as_deref()==Ok("quick");
+        let (warmup,samples)=if quick{(0,1)}else{(1,5)};
         for case in &fixtures {
             let raw=case["raw"].as_str().expect("fixture raw");
             let mut last=None;
-            for trial in 0..=5 {
+            for trial in 0..warmup+samples {
                 let payload=json!({"raw":raw,"client":client,"state":state});
                 let began=std::time::Instant::now();
                 let value=recognition::execute("analyze_order",payload)
                     .unwrap_or_else(|_|panic!("baseline analysis failed for fixture {}",case["id"]));
                 let micros=began.elapsed().as_micros().min(u64::MAX as u128) as u64;
-                if trial>0{elapsed.push(micros);}
+                if trial>=warmup{elapsed.push(micros);}
                 last=Some(value);
             }
             let result=last.expect("baseline analysis");
@@ -168,7 +173,8 @@ mod regressions {
         let report=json!({"schemaVersion":1,"fixtureCount":rows.len(),
             "deliveryCountCorrect":rows.iter().filter(|r|r["deliveryCountMatches"]==true).count(),
             "quantityMultisetCorrect":rows.iter().filter(|r|r["quantityMultisetMatches"]==true).count(),
-            "timing":{"unit":"microseconds","measurements":n,"warmupPerFixture":1,
+            "timing":{"unit":"microseconds","measurements":n,"warmupPerFixture":warmup,
+                "mode":if quick{"correctness-only"}else{"benchmark"},
                 "median":percentile(50),"p95":percentile(95),"max":elapsed[n-1]},
             "fullFieldTruthAvailable":false,"memoryMeasured":false,"fixtures":rows});
         println!("RECOGNITION_BASELINE {}",report);
