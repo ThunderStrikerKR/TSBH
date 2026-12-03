@@ -409,18 +409,30 @@ mod native {
         // the monitor even when the Hub is smaller than the monitor.
         Rect{bottom:area.bottom.max(screen_bottom).saturating_add(footer.max(0)),..area}
     }
+    // A small dock is a temporary layout constraint, not a broken connection.
+    // Preserve Split mode in the session; use Together geometry only until
+    // the next region or window-membership change allows a proper split.
+    fn split_targets_with_chat(area:Rect,minimum:i32,footer:i32,chat_minimum:i32)
+        ->(Rect,Rect){
+        match split_slots(area,minimum,footer){
+            Ok((upper,lower)) if lower.height()>=chat_minimum=>(upper,lower),
+            _=>(overlap_main_target(area,footer),area),
+        }
+    }
+    fn placement_drift(expected:&[(Hwnd,Rect)],mut observe:impl FnMut(Hwnd)->Option<Rect>)->bool{
+        expected.iter().any(|(hwnd,target)|observe(*hwnd)!=Some(*target))
+    }
     fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32,screen_bottom:i32)
         ->Result<(Rect,Rect),String>{
         if chats.is_empty(){
             return Ok((split_main_without_chat(area,screen_bottom,footer),area));
         }
-        let (upper,lower)=split_slots(area,min_visible_height(main)?,footer)?;
+        let minimum=min_visible_height(main)?;
+        let mut chat_minimum=0;
         for chat in chats{
-            if min_visible_height(*chat)?>lower.height(){
-                return Err("카카오톡 대화창 최소 높이를 확보할 수 없습니다.".into());
-            }
+            chat_minimum=chat_minimum.max(min_visible_height(*chat)?);
         }
-        Ok((upper,lower))
+        Ok(split_targets_with_chat(area,minimum,footer,chat_minimum))
     }
 
     #[cfg(test)]
@@ -456,6 +468,33 @@ mod native {
                 let (closed,_)=stack_targets(area,0,&[],footer,screen_bottom).unwrap();
                 assert!(closed==main);
             }
+        }
+        #[test]
+        fn split_temporarily_overlaps_and_recovers_when_height_returns(){
+            let full=Rect{left:0,top:100,right:400,bottom:1000};
+            let short=Rect{bottom:450,..full};
+            let chat_limited=Rect{bottom:650,..full};
+            let expected=split_slots(full,400,160).unwrap();
+            assert!(split_targets_with_chat(full,400,160,400)==expected);
+            for area in [short,chat_limited]{
+                let (main,chat)=split_targets_with_chat(area,400,160,400);
+                assert!(main==overlap_main_target(area,160));
+                assert!(chat==area);
+            }
+            assert!(split_targets_with_chat(full,400,160,400)==expected);
+        }
+        #[test]
+        fn split_placement_drift_uses_requested_not_observed_geometry(){
+            let target=Rect{left:0,top:100,right:400,bottom:1240};
+            let clamped=Rect{bottom:1080,..target};
+            let requested=[(1,target)];
+            // A stable, incorrect position must remain a mismatch after
+            // the fast verification burst, not become the accepted target.
+            for _ in 0..4{
+                assert!(placement_drift(&requested,|_|Some(clamped)));
+            }
+            assert!(!placement_drift(&requested,|_|Some(target)));
+            assert!(placement_drift(&requested,|_|None));
         }
         #[test]
         fn split_rejects_insufficient_space_for_covering_footer(){
@@ -722,17 +761,21 @@ mod native {
             // resize. Checking only the immediately observed rect can cache
             // a stale placement as if it were the intended one.
             let verify_due=self.verify_after.is_some_and(|deadline|Instant::now()>=deadline);
-            let settle_drift=verify_due && self.last_target.iter().any(|(hwnd,expected)|
-                outer(*hwnd).ok()!=Some(*expected));
+            let settle_drift=verify_due && placement_drift(&self.last_target,|hwnd|outer(hwnd).ok());
             if verify_due{
                 self.verify_remaining=self.verify_remaining.saturating_sub(1);
                 self.verify_after=(self.verify_remaining>0)
                     .then(||Instant::now()+Duration::from_millis(120));
             }
-            // A slow safety check repairs missed native events, not a full
-            // split layout calculation. Compare actual outer rectangles only.
-            let drift=fallback && self.last_placed.iter().any(|(hwnd,expected)|
-                outer(*hwnd).ok()!=Some(*expected));
+            // Split must compare against requested geometry even after the
+            // bounded fast burst. Together retains its existing observed
+            // baseline. The existing five-second fallback bounds slow retries.
+            let baseline=if self.mode==super::DockMode::Split{
+                &self.last_target
+            }else{
+                &self.last_placed
+            };
+            let drift=fallback && placement_drift(baseline,|hwnd|outer(hwnd).ok());
             let lost=fallback && self.windows.iter().any(|w|!w.alive());
             self.last_observed=Some(observed.clone());
             if !changed && !drift && !lost && !settle_drift{
@@ -845,8 +888,12 @@ mod native {
                 }
                 return Err(e);
             }
-            self.last_placed=self.windows.iter().filter_map(|w|
-                outer(w.hwnd).ok().map(|rect|(w.hwnd,rect))).collect();
+            if self.mode==super::DockMode::Together{
+                self.last_placed=self.windows.iter().filter_map(|w|
+                    outer(w.hwnd).ok().map(|rect|(w.hwnd,rect))).collect();
+            }else{
+                self.last_placed.clear();
+            }
             self.last_target=requested;
             if self.mode==super::DockMode::Split{
                 if changed || lost || (drift&&!settle_drift){
