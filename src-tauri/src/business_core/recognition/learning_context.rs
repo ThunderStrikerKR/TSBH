@@ -271,21 +271,26 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
         return observations;
     };
     if !positions.windows(2).all(|w|w[0].0<w[1].0&&w[0].1<=w[1].1){return observations;}
-    if by_start.keys().any(|start|positions.binary_search_by_key(start,|s|s.0).is_err()){
-        return observations;
-    }
+    // An observation without a frozen lexical position is a local
+    // barrier, not a reason to discard independently verified runs in
+    // the rest of the document. No role or paragraph is invented for it.
+    let mut positions=positions.into_iter().map(|(start,paragraph,mask)|
+        (start,Some((paragraph,mask)))).collect::<BTreeMap<_,_>>();
+    for &start in by_start.keys(){positions.entry(start).or_insert(None);}
+    let positions=positions.into_iter().collect::<Vec<_>>();
     let mut region=Vec::<VerifiedRoleSlot>::new();
     let mut blocked_until=0;
     let ends=rows(&structure["structuralSlots"]).filter_map(|s|Some((
         usize::try_from(s["start"].as_u64()?).ok()?,usize::try_from(s["end"].as_u64()?).ok()?
     ))).collect::<BTreeMap<_,_>>();
-    for (i,&(start,paragraph,mask)) in positions.iter().enumerate(){
+    for (i,&(start,meta)) in positions.iter().enumerate(){
         let os=by_start.get(&start).map(Vec::as_slice).unwrap_or(&[]);
-        let structural=mask&31!=0||os.iter().any(|o|
+        let structural=meta.is_none()||meta.is_some_and(|(_,mask)|mask&31!=0)||os.iter().any(|o|
             ["initialCandidates","finalCandidates"].iter().any(|key|
                 rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0))));
         if !structural{continue;}
         let slot=(||{
+            let (paragraph,mask)=meta?;
             let [o]=os else{return None;};
             if !eligible(o)||start<blocked_until{return None;}
             let old=one(o,"initialCandidates")?;
@@ -586,6 +591,16 @@ mod tests{
         assert_eq!(facts.len(),1);
         assert_eq!(facts[0].fact.start,18);
         assert!(matches!(facts[0].transition,RepeatTransition::Unchanged));
+        // A later unrepresented observation cannot erase an independent
+        // earlier repeated run or create a run across its unknown span.
+        let mut extra=observations.clone();
+        extra.push(json!({"source":{"start":30,"end":32},"task":"type",
+            "initialCandidates":null,"finalCandidates":["name"],
+            "eligibleForCandidateLearning":false,"outcome":"changed_requires_review"}));
+        let types=extra.iter().collect::<Vec<_>>();
+        let facts=repeat_observations(&structure,&types,None);
+        assert_eq!(facts.len(),2);
+        assert!(facts.iter().any(|o|o.fact.start==18&&matches!(o.transition,RepeatTransition::Unchanged)));
     }
     #[test]
     fn pattern_b_is_invariant_under_pattern_a_growth(){
