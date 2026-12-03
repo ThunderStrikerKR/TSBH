@@ -62,6 +62,8 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     if resume_candidate(repo,&target,&output_manifest)?{return Ok(());}
     let (root,manifest,digest)=approval(o,&input,&input_manifest)?;
     let approved=archive::Inventory::load_inputs(&manifest,&digest)?;
+    // Lock mismatch can be rejected before scanning/copying the large wheelhouse.
+    exact_lock(repo,&root)?;
     approved.verify_inputs(&root)?;
     let copied=scratch.0.join("inputs");
     archive::copy_tree(&root,&copied)?;

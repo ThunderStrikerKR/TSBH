@@ -71,7 +71,7 @@ fn read_metadata(mut input:impl Read)->Result<Vec<u8>>{
     let mut bytes=Vec::new();input.by_ref().take(LIMIT+1).read_to_end(&mut bytes)?;
     if bytes.len() as u64>LIMIT{return fail("Wheel metadata too large");}Ok(bytes)
 }
-fn tree_inventory(site:&Path)->Result<Inventory>{
+fn tree_inventory_checked(site:&Path,mut check:impl FnMut(&str,&[u8])->Result<()>)->Result<Inventory>{
     archive::directory(site)?;let mut out=Inventory::new();
     for entry in fs::read_dir(site)?{
         let e=entry?;let path=e.path();let name=e.file_name().to_string_lossy().to_ascii_lowercase();
@@ -79,11 +79,16 @@ fn tree_inventory(site:&Path)->Result<Inventory>{
         if name.ends_with(".dist-info"){
             archive::directory(&path)?;
             let p=path.join("METADATA");archive::regular(&p)?;
-            insert(&mut out,&read_metadata(fs::File::open(p)?)?)?;
+            let bytes=read_metadata(fs::File::open(p)?)?;
+            let folder=e.file_name();
+            let folder=folder.to_str().ok_or("Non-Unicode wheel directory")?;
+            check(&format!("runtime/Lib/site-packages/{folder}/METADATA"),&bytes)?;
+            insert(&mut out,&bytes)?;
         }
     }Ok(out)
 }
-fn zip_inventory(path:&Path)->Result<Inventory>{
+fn tree_inventory(site:&Path)->Result<Inventory>{tree_inventory_checked(site,|_,_|Ok(()))}
+fn zip_inventory_checked(path:&Path,mut check:impl FnMut(&str,&[u8])->Result<()>)->Result<Inventory>{
     archive::regular(path)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;
     let mut folders=BTreeSet::new();let mut processed=BTreeSet::new();let mut out=Inventory::new();
     for i in 0..zip.len(){
@@ -106,7 +111,9 @@ fn zip_inventory(path:&Path)->Result<Inventory>{
         }
         if leaf==Some("METADATA")&&parts.next().is_none(){
             if e.is_dir()||!processed.insert(folder.to_owned()){return fail("Duplicate or invalid ZIP wheel metadata");}
-            insert(&mut out,&read_metadata(&mut e)?)?;
+            let bytes=read_metadata(&mut e)?;
+            check(&format!("runtime/Lib/site-packages/{folder}/METADATA"),&bytes)?;
+            insert(&mut out,&bytes)?;
         }
     }
     if folders!=processed{return fail("Missing ZIP wheel metadata");}Ok(out)
@@ -114,9 +121,14 @@ fn zip_inventory(path:&Path)->Result<Inventory>{
 pub fn verify_tree(lock:&Path,root:&Path)->Result<()>{
     compare(&parse_lock(&fs::read_to_string(lock)?)?,&tree_inventory(&root.join("runtime/Lib/site-packages"))?)
 }
-pub fn verify_zip(lock:&Path,zip:&Path)->Result<()>{
-    compare(&parse_lock(&fs::read_to_string(lock)?)?,&zip_inventory(zip)?)
+pub fn verify_approved_tree(lock:&Path,root:&Path,approved:&archive::Inventory)->Result<()>{
+    compare(&parse_lock(&fs::read_to_string(lock)?)?,&tree_inventory_checked(&root.join("runtime/Lib/site-packages"),|name,bytes|approved.verify_file_bytes(name,bytes))?)
 }
+pub fn verify_zip(lock:&Path,zip:&Path,approved:&archive::Inventory)->Result<()>{
+    compare(&parse_lock(&fs::read_to_string(lock)?)?,&zip_inventory_checked(zip,|name,bytes|approved.verify_file_bytes(name,bytes))?)
+}
+#[cfg(test)]
+fn zip_inventory(path:&Path)->Result<Inventory>{zip_inventory_checked(path,|_,_|Ok(()))}
 #[cfg(test)]
 mod tests{
     use super::*;use std::io::Write;
@@ -148,6 +160,22 @@ mod tests{
         for raw in [&b"Name: paddleocr\nName: paddlepaddle\nVersion: 1\n\n"[..],b"Name: paddleocr\n Version: 1\n\n",b"Name: paddleocr\nVersion: 1\n 2\n\n",b"Name: paddleocr\n\nVersion: 1\n"]{assert!(metadata(raw).is_err());}
         assert!(parse_lock("paddleocr==1").is_err());
         assert_eq!(metadata(b"nAmE: Foo_Bar\nVERSION: 1.2\n\n").unwrap(),("foo-bar".into(),"1.2".into()));
+    }
+    #[test]fn early_metadata_must_match_independent_approved_bytes(){
+        let (s,_)=fixture();let root=s.0.join("ocr");
+        for name in archive::required(){
+            let p=root.join(name);fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p,b"synthetic").unwrap();
+        }
+        let entries=archive::tree_hashes(&root).unwrap().into_iter().map(|(path,sha256)|serde_json::json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+        let manifest=s.0.join("approval.json");crate::write_json(&manifest,&serde_json::json!({"schemaVersion":1,"files":entries})).unwrap();
+        let approved=archive::Inventory::load(&manifest,&archive::hash_file(&manifest).unwrap()).unwrap();
+        let site=root.join("runtime/Lib/site-packages");
+        assert!(tree_inventory_checked(&site,|name,bytes|approved.verify_file_bytes(name,bytes)).is_ok());
+        // Same package/version, different bytes: metadata equality alone is not approval.
+        fs::write(site.join("paddleocr-3.2.0.dist-info/METADATA"),b"Name: paddleocr\nVersion: 3.2.0\n\nchanged").unwrap();
+        assert!(tree_inventory(&site).is_ok());
+        assert!(tree_inventory_checked(&site,|name,bytes|approved.verify_file_bytes(name,bytes)).is_err());
     }
     #[test]fn case_variant_zip_metadata_cannot_be_ignored(){
         let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();

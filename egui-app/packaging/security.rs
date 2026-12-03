@@ -58,11 +58,15 @@ fn git(repo:&Path,args:&[&str])->Result<String>{capture(Command::new("git").curr
 pub fn same_checkout(repo:&Path,commit:&str)->Result<()>{
     if git(repo,&["rev-parse","HEAD"])?!=commit||!git(repo,&["status","--porcelain","--untracked-files=normal"])?.is_empty(){return fail("Release checkout changed or dirty");}Ok(())
 }
-pub fn source_ci(repo:&Path)->Result<String>{
+pub fn source_checkout(repo:&Path)->Result<String>{
     let commit=git(repo,&["rev-parse","HEAD"])?;
     if commit.len()!=40||!commit.bytes().all(|c|c.is_ascii_hexdigit()){return fail("Invalid Git commit");}
     same_checkout(repo,&commit)?;
     for lock in ["egui-app/Cargo.lock","crates/bando-data-access/Cargo.lock","security/auditor/win32-requirements.lock"]{git(repo,&["ls-files","--error-unmatch",lock])?;}
+    Ok(commit)
+}
+pub fn source_ci(repo:&Path,commit:&str)->Result<()>{
+    same_checkout(repo,commit)?;
     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).user_agent("BANDO-HUB-packager").redirect(reqwest::redirect::Policy::none()).build()?;
     let api="https://api.github.com/repos/ThunderStrikerKR/TSBH";
     let get=|url:&str|->Result<Value>{Ok(client.get(url).header("Accept","application/vnd.github+json").send()?.error_for_status()?.json()?)};
@@ -71,13 +75,13 @@ pub fn source_ci(repo:&Path)->Result<String>{
         (".github/workflows/security-gitleaks.yml",&["history"][..]),
         (".github/workflows/security-dependency-audit.yml",&["rust (egui-app)","rust (crates/bando-data-access)","python","xlsx-resource"][..])
     ]{
-        let run=select_run(&runs,&commit,path)?;
+        let run=select_run(&runs,commit,path)?;
         let id=run["id"].as_u64().ok_or("Invalid CI run ID")?;
         let list=get(&format!("{api}/actions/runs/{id}/jobs?per_page=100"))?;
-        verify_jobs(&list,&commit,run["run_attempt"].as_u64().ok_or("Missing run attempt")?,jobs)?;
+        verify_jobs(&list,commit,run["run_attempt"].as_u64().ok_or("Missing run attempt")?,jobs)?;
         println!("[SECURITY] Verified source CI: {id}");
     }
-    Ok(commit)
+    Ok(())
 }
 fn page<'a>(v:&'a Value,key:&str)->Result<&'a Vec<Value>>{
     let list=v[key].as_array().ok_or("Missing CI list")?;

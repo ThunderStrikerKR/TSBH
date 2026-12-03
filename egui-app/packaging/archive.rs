@@ -158,6 +158,14 @@ impl Inventory{
         if required.iter().any(|p|!expected.contains_key(&p.to_lowercase())){return fail("Required OCR component missing from inventory");}
         Ok(Self{expected,manifest:fs::canonicalize(path)?})
     }
+    /// Bind early metadata parsing to the same independently approved bytes
+    /// subsequently checked by the complete inventory verification.
+    pub fn verify_file_bytes(&self,name:&str,raw:&[u8])->Result<()>{
+        if !allowed(name,false)||self.expected.get(&name.to_lowercase())!=Some(&hash_bytes(raw)){
+            return fail(format!("Metadata differs from independent approval: {name}"));
+        }
+        Ok(())
+    }
     pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
         self.verify_tree_for(root,OCR_ROOTS)?;
         if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}

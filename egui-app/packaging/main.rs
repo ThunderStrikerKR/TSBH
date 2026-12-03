@@ -41,6 +41,15 @@ fn copy_file(from:&Path,to:&Path)->Result<()>{
     let mut dest=fs::OpenOptions::new().write(true).create_new(true).open(to)?;
     io::copy(&mut source,&mut dest)?;dest.sync_all()?;Ok(())
 }
+/// Record elapsed wall time even for a failed stage, without moving any
+/// validation past its trust or publication dependency.
+fn timed<T>(name:&str,operation:impl FnOnce()->Result<T>)->Result<T>{
+    println!("[CHECK] {name}");
+    let start=std::time::Instant::now();
+    let result=operation();
+    println!("[TIME] {name}: {:.3}s ({})",start.elapsed().as_secs_f64(),if result.is_ok(){"PASS"}else{"FAIL"});
+    result
+}
 fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // This program is a candidate until equivalent full/update acceptance.
     if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
@@ -51,35 +60,56 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     if opts.prepare_inputs||opts.prepare_runtime{
         return preparation::execute(repo,&policy::version(repo)?,&opts);
     }
-    let commit=security::source_ci(repo)?;
     let version=policy::version(repo)?;
     if version=="0.8.1"{
         return fail("Historical v0.8.1 implicit fresh-baseline packaging is not a current Rust release mode");
     }
-    let scratch=Scratch::new(&release)?;
-    let fingerprint=policy::fingerprint(repo)?;
-    let selected=policy::select(repo,&release,&fingerprint,&opts)?;
+    // Fail fast: local configuration and small-file checks before network,
+    // large OCR payload hashing/copying, audit bootstrap and release build.
+    let commit=timed("local Git checkout and tracked locks",||security::source_checkout(repo))?;
+    let (approval,digest)=timed("independent approval configuration",||security::approval(&opts))?;
+    let inventory=timed("approval manifest SHA256 and schema",||archive::Inventory::load(&approval,&digest))?;
+    let fingerprint=timed("OCR compatibility fingerprint",||policy::fingerprint(repo))?;
+    let selected=timed("OCR reference selection",||policy::select(repo,&release,&fingerprint,&opts))?;
     println!("[PACKAGE] {}",selected.kind());
-    let (approval,digest)=security::approval(&opts)?;
-    let inventory=archive::Inventory::load(&approval,&digest)?;
-    let stage=scratch.0.join("stage");
-    fs::create_dir(&stage)?;
-    match &selected{
-        policy::Source::Full(root)=>{
-            inventory.verify_tree(root,&fingerprint)?;
+    let full=matches!(&selected,policy::Source::Full(_));
+    let final_zip=release.join(policy::package_name(&version,full,opts.images));
+    timed("output and required local tools",||{
+        if fs::symlink_metadata(&final_zip).is_ok(){archive::regular(&final_zip)?;}
+        archive::regular(&repo.join("scripts/RUN_BANDO_HUB.cmd"))?;
+        if full{
+            for path in ["scripts/verify-portable-ocr.py","scripts/run-locked-auditor.py","scripts/validate-ocr-audit-lock.py"]{
+                archive::regular(&repo.join(path))?;
+            }
+        }
+        capture(Command::new("cargo").current_dir(repo).arg("--version"))?;
+        Ok(())
+    })?;
+    let scratch=Scratch::new(&release)?;
+    let stage=scratch.0.join("stage");fs::create_dir(&stage)?;
+    let image_hashes=timed("optional product image checks",||{
+        if opts.images{Ok(Some(images::stage(repo,&stage)?))}else{Ok(None)}
+    })?;
+    let lock=repo.join("security/ocr/requirements.lock");
+    // Read-only metadata checks are bound to the independent approved
+    // per-file hashes, so a changed source cannot pass via an earlier read.
+    timed("approved wheel metadata preflight",||match &selected{
+        policy::Source::Full(root)|policy::Source::Existing(root)=>metadata::verify_approved_tree(&lock,root,&inventory),
+        policy::Source::Baseline(zip)=>metadata::verify_zip(&lock,zip,&inventory),
+    })?;
+    timed("exact source security CI",||security::source_ci(repo,&commit))?;
+    timed("complete OCR integrity verification",||match &selected{
+        policy::Source::Full(root)|policy::Source::Existing(root)=>inventory.verify_tree(root,&fingerprint),
+        policy::Source::Baseline(zip)=>inventory.verify_baseline(zip,&fingerprint),
+    })?;
+    if let policy::Source::Full(root)=&selected{
+        timed("stage and verify approved OCR copy",||{
             archive::copy_tree(root,&stage.join("ocr"))?;
-            inventory.verify_tree(&stage.join("ocr"),&fingerprint)?;
-            metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),&stage.join("ocr"))?;
-            security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr"))?;
-        }
-        policy::Source::Baseline(zip)=>{
-            inventory.verify_baseline(zip,&fingerprint)?;
-            metadata::verify_zip(&repo.join("security/ocr/requirements.lock"),zip)?;
-        }
-        policy::Source::Existing(root)=>{
-            inventory.verify_tree(root,&fingerprint)?;
-            metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),root)?;
-        }
+            inventory.verify_tree(&stage.join("ocr"),&fingerprint)
+        })?;
+        // Keep the independent Python comparator until approved full OCR
+        // acceptance proves parity on the complete installed inventory.
+        timed("full OCR dependency audit",||security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr")))?;
     }
     security::same_checkout(repo,&commit)?;
     // Persistent candidate-only target, separate from the legacy and normal
@@ -88,15 +118,13 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     let mut cargo=Command::new("cargo");
     cargo.current_dir(repo).args(["build","--locked","--release","--manifest-path","egui-app/Cargo.toml","--bin","bando-hub-egui","--target","x86_64-pc-windows-msvc","--target-dir"]).arg(&target).arg("--no-default-features");
     if opts.images{cargo.args(["--features","product-image-migration"]);}
-    run(&mut cargo)?;
+    timed("Release build",||run(&mut cargo))?;
     security::same_checkout(repo,&commit)?;
     let exe=target.join("x86_64-pc-windows-msvc/release/bando-hub-egui.exe");
     let exe_hash=archive::hash_file(&exe)?;
     copy_file(&exe,&stage.join("BANDO-HUB.exe"))?;
     copy_file(&repo.join("scripts/RUN_BANDO_HUB.cmd"),&stage.join("RUN_BANDO_HUB.cmd"))?;
     fs::write(stage.join("ocr-required-id.txt"),format!("{fingerprint}\r\n"))?;
-    let image_hashes=if opts.images{Some(images::stage(repo,&stage)?)}else{None};
-    let full=matches!(selected,policy::Source::Full(_));
     let lines=[
         format!("BANDO HUB v{version} - Windows x64"),
         if full{"FULL PACKAGE: extract the entire ZIP before use."}else{"UPDATE ONLY: close the app and extract over the existing compatible installation. Do not delete or replace its ocr folder. If OCR is missing or incompatible, use the full package."}.into(),
@@ -114,22 +142,20 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // OCR is independently verified against the approved inventory above
     // and below. Do not hash the same OCR payload again in the generic ZIP check.
     let expected=archive::package_hashes(&stage,full)?;
-    archive::write_zip(&stage,&zip)?;
-    archive::extract(&zip,&unpacked)?;
+    timed("ZIP compression",||archive::write_zip(&stage,&zip))?;
+    timed("ZIP extraction",||archive::extract(&zip,&unpacked))?;
     let unpacked_hashes=archive::package_hashes(&unpacked,full)?;
     if unpacked_hashes!=expected{return fail("Extracted archive inventory differs from staged files");}
     if unpacked_hashes.get("BANDO-HUB.exe")!=Some(&exe_hash){return fail("Extracted EXE hash mismatch");}
     images::verify(&unpacked_hashes,image_hashes.as_ref())?;
     if full{
         let ocr=unpacked.join("ocr");
-        inventory.verify_tree(&ocr,&fingerprint)?;
-        run(Command::new(ocr.join("runtime/python.exe")).current_dir(repo).args(["-I","-B","-X","utf8"]).arg(repo.join("scripts/verify-portable-ocr.py")).arg(&ocr).arg(repo.join("src-tauri/resources/ocr/recognize.py")))?;
+        timed("extracted OCR integrity",||inventory.verify_tree(&ocr,&fingerprint))?;
+        timed("extracted OCR inference",||run(Command::new(ocr.join("runtime/python.exe")).current_dir(repo).args(["-I","-B","-X","utf8"]).arg(repo.join("scripts/verify-portable-ocr.py")).arg(&ocr).arg(repo.join("src-tauri/resources/ocr/recognize.py"))))?;
     }else if unpacked.join("ocr").exists(){return fail("Update unexpectedly includes OCR");}
     security::same_checkout(repo,&commit)?;
-    let name=policy::package_name(&version,full,opts.images);
-    let final_zip=release.join(name);
-    let digest=archive::hash_file(&zip)?;
-    archive::publish(&zip,&final_zip)?;
+    let digest=timed("final archive SHA256",||archive::hash_file(&zip))?;
+    timed("publish verified archive",||archive::publish(&zip,&final_zip))?;
     println!("[RELEASE] {}\n[SHA256] {}",final_zip.display(),digest);
     Ok(())
 }
