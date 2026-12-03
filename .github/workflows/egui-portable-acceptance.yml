@@ -189,6 +189,75 @@ jobs:
             Remove-Item Env:BANDO_CI_PACKAGED_CMD,Env:BANDO_ENV14_RELEASE_EXE -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
           }
+      - name: Verify maintenance update and original image bytes
+        if: inputs.packaging_engine == 'compare'
+        shell: pwsh
+        run: |
+          $full = $env:BANDO_CI_PORTABLE_ZIP
+          $ordinary = $env:BANDO_CI_UPDATE_ZIP
+          $fullHash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
+          $ordinaryHash = (Get-FileHash -LiteralPath $ordinary -Algorithm SHA256).Hash
+          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
+            & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $full -ImportProductImages
+          } else {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-egui.ps1 -Update -BaselineZip $full -ImportProductImages
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $maintenance = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64-image-migration.zip' -File)
+          if ($maintenance.Count -ne 1) { throw 'Expected exactly one maintenance update' }
+          $root = Join-Path $env:RUNNER_TEMP ('maintenance-review-' + [guid]::NewGuid().ToString('N'))
+          try {
+            Expand-Archive -LiteralPath $maintenance[0].FullName -DestinationPath $root
+            $info = Get-Content -LiteralPath (Join-Path $root 'build-info.json') -Raw | ConvertFrom-Json
+            if ($info.commit -ne $env:GITHUB_SHA -or $info.packageType -ne 'update' -or !$info.productImageMigration) { throw 'Maintenance identity mismatch' }
+            $expectedRoots = @('BANDO-HUB.exe','RUN_BANDO_HUB.cmd','README.txt','build-info.json','ocr-required-id.txt','product-images')
+            $actualRoots = @(Get-ChildItem -LiteralPath $root -Force | ForEach-Object { $_.Name })
+            if (@(Compare-Object $expectedRoots $actualRoots -CaseSensitive).Count) { throw 'Unexpected maintenance ZIP contents' }
+            if ((Get-FileHash -LiteralPath (Join-Path $root 'BANDO-HUB.exe') -Algorithm SHA256).Hash -ne $info.executableSha256) { throw 'Maintenance EXE hash mismatch' }
+            $map = Get-Content -LiteralPath src/tauri-product-images.json -Raw | ConvertFrom-Json -AsHashtable
+            $names = @($map.Values | Sort-Object -Unique -CaseSensitive)
+            $imageRoot = Join-Path $root 'product-images'
+            $inventory = Get-Content -LiteralPath (Join-Path $imageRoot 'bando-image-pack.json') -Raw | ConvertFrom-Json -AsHashtable
+            $actualNames = @(Get-ChildItem -LiteralPath $imageRoot -Force | ForEach-Object { if ($_.PSIsContainer) { throw 'Unexpected image directory' }; $_.Name })
+            if ($names.Count -eq 0 -or @(Compare-Object $names @($inventory.Keys) -CaseSensitive).Count -or
+                @(Compare-Object @($names + 'bando-image-pack.json') $actualNames -CaseSensitive).Count) { throw 'Maintenance image inventory mismatch' }
+            foreach ($name in $names) {
+              if ($name -notmatch '^[a-zA-Z0-9_.-]+$' -or $name -in @('.','..')) { throw 'Unsafe image name' }
+              $source = (Get-FileHash -LiteralPath (Join-Path public/product-images $name) -Algorithm SHA256).Hash
+              $packed = (Get-FileHash -LiteralPath (Join-Path $imageRoot $name) -Algorithm SHA256).Hash
+              if ($source -ne $packed -or $source -ne $inventory[$name]) { throw "Maintenance image differs from mapped source: $name" }
+            }
+            if ((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash -ne $fullHash -or
+                (Get-FileHash -LiteralPath $ordinary -Algorithm SHA256).Hash -ne $ordinaryHash) { throw 'Maintenance changed ordinary release archives' }
+            Write-Host "PASS: maintenance archive has $($names.Count) source-matched images; ordinary packages unchanged"
+          } finally {
+            if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          }
+      - name: Reject incorrect approval without changing existing ZIPs
+        if: inputs.packaging_engine == 'compare'
+        shell: pwsh
+        run: |
+          function Get-ReleaseZipHashes {
+            $hashes = [ordered]@{}
+            foreach ($zip in @(Get-ChildItem -LiteralPath release -File -Filter 'BANDO-HUB-v*.zip' | Sort-Object Name)) {
+              $hashes[$zip.Name] = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash
+            }
+            return ($hashes | ConvertTo-Json -Compress)
+          }
+          $before = Get-ReleaseZipHashes
+          $bad = '0' * 64
+          if ($bad -eq $env:BANDO_OCR_APPROVAL_SHA256) { $bad = '1' * 64 }
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
+            $log = & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $env:BANDO_CI_PORTABLE_ZIP -ApprovalManifest $env:BANDO_OCR_APPROVAL_MANIFEST -ApprovalSha256 $bad 2>&1
+          } else {
+            $log = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-egui.ps1 -Update -BaselineZip $env:BANDO_CI_PORTABLE_ZIP -ApprovalManifest $env:BANDO_OCR_APPROVAL_MANIFEST -ApprovalSha256 $bad 2>&1
+          }
+          $code = $LASTEXITCODE
+          $log | ForEach-Object { Write-Host $_ }
+          if ($code -eq 0 -or ($log | Out-String) -notmatch '(?i)(Independent approval|Trusted) SHA256 mismatch') { throw 'Expected explicit wrong approval rejection' }
+          if ((Get-ReleaseZipHashes) -cne $before) { throw 'Rejected packaging altered existing ZIPs' }
+          Write-Host 'PASS: incorrect approval rejected; every existing release ZIP unchanged'
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -234,7 +303,7 @@ jobs:
           for key in ("commit", "approvalSha256", "approvedRuntimeRunId", "runnerOS", "runnerArch"):
               assert a[key] == b[key], f"Comparison input differs: {key}"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              print("Both engines passed independent approved Full/Update installation and OCR acceptance.", file=out)
+              print("Both engines passed independent approved Full/Update installation, OCR acceptance, maintenance image package and rejected-approval ZIP preservation.", file=out)
               print("|Engine|Full seconds|Update seconds|Full bytes|Update bytes|", file=out)
               print("|---|---:|---:|---:|---:|", file=out)
               for name, r in data.items():

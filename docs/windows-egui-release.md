@@ -4,6 +4,10 @@
 
 
 
+## 215차 잔여 배포 검증 범위 보완
+
+기존 compare matrix의 Full/Update 설치 및 OCR 검증 뒤 두 엔진 각각의 명시적 maintenance update, 원본 이미지/manifest/추출 파일 정합성, 일반 ZIP 불변, 틀린 승인 SHA256 거부 시 기존 ZIP 전체 해시 보존을 검사한다. Full/Update 시간 측정 뒤 실시하므로 기존 시간 측정을 섞지 않는다. 잘못된 승인 거부는 preflight 실패 경로의 보존 증거이며 모든 파일시스템 장애를 재현하는 검사는 아니다. Rust atomic replacement 단위 검사는 기존 유지. maintenance DB 이관의 운영 환경 검증과 비교 CI 실행은 여전히 별도다. 승인된 런타임 없는 상태에서 구형 엔진을 삭제하지 않는다.
+
 ## 215차 검토된 입력 조립 실행 및 잔여 종료 조건
 
 - 입력 감사: source `a6b803c`, run 47200837411, artifact 15773321305를 독립 다운로드해 ZIP SHA256, 후보 72개 전체 파일 SHA256, wheel 63개 top-level METADATA 이름/버전과 고정 hash, LF 정규화한 committed lock Git blob, CPython/pip pin, 고정 모델 6종 hash 및 config Git blob, 경로/중복을 확인했다. Setuptools 내부 vendor METADATA는 독립 설치 wheel이 아니므로 top-level dist-info와 구별한다. upstream 모델 리비전 증거는 source CI 로그의 독립 비교 결과에 근거한다. 실행하지 않았다.
