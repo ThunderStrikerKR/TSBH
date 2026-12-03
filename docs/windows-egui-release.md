@@ -4,6 +4,12 @@
 
 
 
+## 215차 해시 고정 pip wheel 통합
+
+- 신규 입력 후보 `ocr-inputs-<version>-pinned-pip`는 기존 감사 도구 lock의 pip wheel을 검증된 도구 사본에서 `pip-wheel.whl`로 복사한다. 별도 mutable pip.pyz 다운로드/실행 폐기. 출처 기록은 원래 wheel 파일명·pin·PyPI source를 포함하며 재사용 시 committed pin 재검증.
+- Rust 승인 오프라인 조립은 입력 목록과 원본/사본 해시 및 고정 pip pin 확인 후 wheel을 scratch에 추출하여 승인 CPython에서 pip 모듈을 실행한다. --no-index, --find-links, --require-hashes, --only-binary 유지. bootstrap은 배포 runtime에 포함하지 않는다. 구형 pip.pyz 후보는 새 입력 형식에서 거부하며 기존 기록은 보존. 새 런타임 후보는 `ocr-baseline-<version>-pinned-pip`로 구분. 기존 승인 runtime의 호환 식별자는 변경하지 않는다.
+- legacy 수집/assembly도 동일 고정 wheel로 전환. 새 입력 후보 아티팩트에 별도 독립 검토 필요. Windows offline assembly와 CI는 검증 대기.
+
 ## 215차 독립 승인 OCR 전달 절차
 
 기존 공식 모델 네트워크 검사에는 후보 manifest/provenance만 남았고 `approved-ocr-runtime` 생성 경로가 없었다. 새 네트워크 실행은 격리 runner의 공개 upstream 입력만 `unapproved-ocr-inputs`로 보존한다. 후보 목록과 출처 기록을 독립적으로 검토하여 입력 승인 SHA256을 확보해야 한다. 해시 계산 자체가 승인은 아니다.

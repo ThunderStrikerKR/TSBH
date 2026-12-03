@@ -67,7 +67,7 @@ pub fn safe_relative(s:&str)->bool{
     })
 }
 const OCR_ROOTS:&[&str]=&["runtime","models","bundle-info.json","ocr-build-fingerprint.txt","bando-runtime-id.txt"];
-const INPUT_ROOTS:&[&str]=&["python-embed.zip","pip.pyz","requirements.lock","wheels","models"];
+const INPUT_ROOTS:&[&str]=&["python-embed.zip","pip-wheel.whl","requirements.lock","wheels","models"];
 fn allowed(s:&str,dir:bool)->bool{allowed_in(s,dir,OCR_ROOTS)}
 fn allowed_in(s:&str,dir:bool,roots:&[&str])->bool{
     if !safe_relative(s)||!roots.contains(&s.split('/').next().unwrap_or("")){return false;}
@@ -154,7 +154,7 @@ impl Inventory{
         Self::load_for(path,digest,OCR_ROOTS,&required())
     }
     pub fn load_inputs(path:&Path,digest:&str)->Result<Self>{
-        let mut required=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into()];
+        let mut required=vec!["python-embed.zip".to_owned(),"pip-wheel.whl".into(),"requirements.lock".into()];
         for name in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{
             for file in ["inference.json","inference.pdiparams","inference.yml"]{required.push(format!("models/{name}/{file}"));}
         }
@@ -388,7 +388,7 @@ mod tests{
     #[test]fn approved_input_staging_rejects_changed_missing_and_extra_files(){
         let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
         let root=s.0.join("inputs");fs::create_dir(&root).unwrap();
-        let mut files=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
+        let mut files=vec!["python-embed.zip".to_owned(),"pip-wheel.whl".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
         for name in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{
             for file in ["inference.json","inference.pdiparams","inference.yml"]{files.push(format!("models/{name}/{file}"));}
         }
@@ -399,10 +399,13 @@ mod tests{
         let manifest=s.0.join("approval.json");
         crate::write_json(&manifest,&serde_json::json!({"schemaVersion":1,"files":entries})).unwrap();
         let approved=Inventory::load_inputs(&manifest,&hash_file(&manifest).unwrap()).unwrap();
+        let old=fs::read_to_string(&manifest).unwrap().replace("pip-wheel.whl","pip.pyz");
+        let old_manifest=s.0.join("old-inputs.json");fs::write(&old_manifest,old).unwrap();
+        assert!(Inventory::load_inputs(&old_manifest,&hash_file(&old_manifest).unwrap()).is_err());
         let dest=s.0.join("copied");
         approved.stage_verified_inputs(&root,&dest).unwrap();
         assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&dest).unwrap());
-        fs::write(dest.join("pip.pyz"),b"changed").unwrap();
+        fs::write(dest.join("pip-wheel.whl"),b"changed").unwrap();
         assert!(approved.verify_inputs(&dest).is_err());
         fs::write(root.join("wheels/sample.whl"),b"changed").unwrap();
         assert!(approved.stage_verified_inputs(&root,&s.0.join("changed")).is_err());

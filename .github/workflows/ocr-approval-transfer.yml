@@ -78,7 +78,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'reviewed-source'
           $inputs = Join-Path $root 'inputs'
           $manifest = Join-Path $root 'candidate.json'
-          Assert-ApprovedTree $inputs $manifest $env:REVIEWED_SHA256 @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+          Assert-ApprovedTree $inputs $manifest $env:REVIEWED_SHA256 @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
           if ((Get-FileHash -LiteralPath (Join-Path $inputs 'requirements.lock') -Algorithm SHA256).Hash -ne
               (Get-FileHash -LiteralPath security/ocr/requirements.lock -Algorithm SHA256).Hash) {
             throw 'Reviewed input lock differs from current committed lock'

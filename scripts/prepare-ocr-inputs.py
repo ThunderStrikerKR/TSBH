@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -16,7 +17,21 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "security/ocr/requirements.lock"
 PYTHON_URL = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
-PIP_URL = "https://bootstrap.pypa.io/pip/pip.pyz"
+PIP_LOCK = ROOT / "security/auditor/win32-requirements.lock"
+PIP_INPUT = "pip-wheel.whl"
+
+def pip_spec():
+    pins = re.findall(r"^pip==([A-Za-z0-9.]+) --hash=sha256:([a-f0-9]{64})$", PIP_LOCK.read_text(encoding="utf-8"), re.M)
+    if len(pins) != 1:
+        raise ValueError("Exactly one committed pip wheel pin required")
+    version, sha = pins[0]
+    return {"filename": f"pip-{version}-py3-none-any.whl", "sha256": sha, "source": "https://pypi.org/simple"}
+
+def verify_pip(root, spec):
+    path = root / PIP_INPUT
+    if not regular(path) or digest(path) != spec["sha256"]:
+        raise ValueError("Pinned pip wheel mismatch")
+
 MODEL_BASE = "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/"
 MODELS = ("PP-OCRv5_mobile_det", "korean_PP-OCRv5_mobile_rec")
 REQUIRED = {"inference.json", "inference.pdiparams", "inference.yml"}
@@ -121,12 +136,16 @@ def prepare(destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     manifest = destination.with_name(destination.name + ".candidate.json")
     provenance = destination.with_name(destination.name + ".sources.json")
+    spec = pip_spec()
     if destination.exists():
         if not manifest.is_file() or not provenance.is_file():
             raise ValueError("Incomplete previous candidate. Preserve it for review or use a new destination.")
         record = json.loads(provenance.read_text(encoding="utf-8"))
         if record.get("status") != "CANDIDATE_NOT_APPROVED" or record.get("requirementsSha256") != digest(LOCK):
             raise ValueError("Previous candidate belongs to different inputs. Preserve it and review a new candidate.")
+        if record.get("pipWheel") != spec:
+            raise ValueError("Previous candidate uses different pip inputs")
+        verify_pip(destination, spec)
         # A repeated preparation request should not download hundreds of MB
         # again. Recheck the saved inventory; never treat it as approval.
         inventory(destination, manifest)
@@ -140,7 +159,11 @@ def prepare(destination):
         tree.mkdir()
         sources = []
         sources.append(download(PYTHON_URL, tree / "python-embed.zip"))
-        sources.append(download(PIP_URL, tree / "pip.pyz"))
+        wheel = Path(sys.executable).parent.parent / "pip.zip"
+        if not regular(wheel) or digest(wheel) != spec["sha256"]:
+            raise ValueError("Trusted packaging pip wheel missing or changed")
+        shutil.copyfile(wheel, tree / PIP_INPUT)
+        verify_pip(tree, spec)
         shutil.copyfile(LOCK, tree / "requirements.lock")
         wheels = tree / "wheels"
         wheels.mkdir()
@@ -161,6 +184,7 @@ def prepare(destination):
             "status": "CANDIDATE_NOT_APPROVED",
             "downloads": sources,
             "wheelSource": "https://pypi.org/simple",
+            "pipWheel": spec,
             "requirementsSha256": digest(LOCK)
         }, indent=2) + "\n", encoding="utf-8")
     inventory(destination, manifest)

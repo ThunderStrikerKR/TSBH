@@ -7,7 +7,6 @@ use std::{collections::BTreeSet,fs,io::{self,BufRead,BufReader,Read,Write},path:
 use url::Url;
 
 const PYTHON_URL:&str="https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip";
-const PIP_URL:&str="https://bootstrap.pypa.io/pip/pip.pyz";
 const MODEL_BASE:&str="https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/";
 const MODELS:[&str;2]=["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"];
 const REQUIRED:[&str;3]=["inference.json","inference.pdiparams","inference.yml"];
@@ -106,10 +105,14 @@ fn report(manifest:&Path,provenance:&Path)->Result<()>{
     println!("Review provenance and bytes independently. This is NOT an approval.");Ok(())
 }
 fn candidate_sources()->Vec<String>{
-    [PYTHON_URL.to_owned(),PIP_URL.to_owned()].into_iter()
+    [PYTHON_URL.to_owned()].into_iter()
         .chain(MODELS.map(|name|format!("{MODEL_BASE}{name}_infer.tar"))).collect()
 }
-fn verify_source_record(record:&Value,root:&Path,lock_hash:&str)->Result<()>{
+fn verify_source_record(record:&Value,root:&Path,lock_hash:&str,pip:&(String,String))->Result<()>{
+    if record["pipWheel"]!=json!({"filename":&pip.0,"sha256":&pip.1,"source":"https://pypi.org/simple"}){
+        return fail("Candidate pip wheel pin differs from current auditor lock");
+    }
+    python_tools::verify_input_pip(root,&pip.1)?;
     if record["status"]!="CANDIDATE_NOT_APPROVED"||record["requirementsSha256"]!=lock_hash||record["wheelSource"]!="https://pypi.org/simple"{
         return fail("Previous candidate belongs to different inputs");
     }
@@ -124,8 +127,8 @@ fn verify_source_record(record:&Value,root:&Path,lock_hash:&str)->Result<()>{
         }
         // Original model TARs are not retained; their recorded digests are
         // provenance claims for independent review, not proof of origin.
-        if i<2{
-            let path=root.join(if i==0{"python-embed.zip"}else{"pip.pyz"});
+        if i==0{
+            let path=root.join("python-embed.zip");
             if archive::regular(&path)?.len()!=bytes||!archive::hash_file(&path)?.eq_ignore_ascii_case(digest){
                 return fail("Retained download differs from source record");
             }
@@ -141,13 +144,13 @@ fn verify_source_record(record:&Value,root:&Path,lock_hash:&str)->Result<()>{
     if count==0{return fail("Candidate wheelhouse is empty");}
     Ok(())
 }
-fn resume(root:&Path,manifest:&Path,provenance:&Path,lock_hash:&str)->Result<bool>{
+fn resume(root:&Path,manifest:&Path,provenance:&Path,lock_hash:&str,pip:&(String,String))->Result<bool>{
     let present=[root,manifest,provenance].map(|p|fs::symlink_metadata(p).is_ok());
     if !present.iter().any(|v|*v){return Ok(false);}
     if !present.iter().all(|v|*v){return fail("Incomplete previous candidate. Preserve it for review.");}
     archive::regular(provenance)?;
     let record=super::read_json(provenance)?;
-    verify_source_record(&record,root,lock_hash)?;
+    verify_source_record(&record,root,lock_hash,pip)?;
     let review=archive::Inventory::load_inputs(manifest,&archive::hash_file(manifest)?)?;
     review.verify_input_review(root)?;
     if archive::hash_file(&root.join("requirements.lock"))?!=lock_hash{return fail("Candidate requirements differ from current lock");}
@@ -158,16 +161,18 @@ pub fn prepare(repo:&Path,scratch:&Path,root:&Path,manifest:&Path)->Result<()>{
     let lock=repo.join("security/ocr/requirements.lock");
     let lock_hash=archive::hash_file(&lock)?;
     metadata::parse_lock(&fs::read_to_string(&lock)?)?;
-    if resume(root,manifest,&provenance,&lock_hash)?{return Ok(());}
+    let pip=python_tools::pip_spec(repo)?;
+    if resume(root,manifest,&provenance,&lock_hash,&pip)?{return Ok(());}
     let tree=scratch.join("inputs");fs::create_dir(&tree)?;
     copy_file(&lock,&tree.join("requirements.lock"))?;
     if archive::hash_file(&tree.join("requirements.lock"))?!=lock_hash{return fail("Requirements changed during candidate preparation");}
     let client=client()?;
-    let mut sources=vec![download(&client,PYTHON_URL,&tree.join("python-embed.zip"))?,download(&client,PIP_URL,&tree.join("pip.pyz"))?];
+    let mut sources=vec![download(&client,PYTHON_URL,&tree.join("python-embed.zip"))?];
     let wheels=tree.join("wheels");fs::create_dir(&wheels)?;
     // Only the independently hash-pinned tooling interpreter runs pip.
-    // Downloaded candidate Python, pip.pyz, wheels and models never execute here.
+    // Downloaded candidate Python, wheelhouse and models never execute here.
     let python=python_tools::prepare(repo,scratch,false)?;
+    python_tools::stage_input_pip(scratch,&tree,&pip.1)?;
     run(Command::new(&python).current_dir(scratch).env("PIP_CONFIG_FILE","NUL")
         .args(["-I","-B","-m","pip","--isolated","--disable-pip-version-check","download","--index-url","https://pypi.org/simple","--only-binary=:all:","--require-hashes","--no-cache-dir","--dest"])
         .arg(&wheels).arg("-r").arg(tree.join("requirements.lock")))?;
@@ -182,8 +187,8 @@ pub fn prepare(repo:&Path,scratch:&Path,root:&Path,manifest:&Path)->Result<()>{
     let review=scratch.join("inputs.candidate.json");
     let source_record=scratch.join("inputs.sources.json");
     write_record(&review,&json!({"schemaVersion":1,"files":entries}))?;
-    let source_value=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":sources,"wheelSource":"https://pypi.org/simple","requirementsSha256":lock_hash});
-    verify_source_record(&source_value,&tree,&lock_hash)?;
+    let source_value=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":sources,"wheelSource":"https://pypi.org/simple","requirementsSha256":lock_hash,"pipWheel":{"filename":&pip.0,"sha256":&pip.1,"source":"https://pypi.org/simple"}});
+    verify_source_record(&source_value,&tree,&lock_hash,&pip)?;
     write_record(&source_record,&source_value)?;
     let inventory=archive::Inventory::load_inputs(&review,&archive::hash_file(&review)?)?;
     inventory.verify_input_review(&tree)?;
@@ -236,7 +241,7 @@ mod tests{
         let s=Scratch::new(&std::env::temp_dir()).unwrap();
         let root=s.0.join("inputs");fs::create_dir(&root).unwrap();
         let manifest=s.0.join("manifest.json");let provenance=s.0.join("sources.json");
-        let mut names=vec!["python-embed.zip".to_owned(),"pip.pyz".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
+        let mut names=vec!["python-embed.zip".to_owned(),"pip-wheel.whl".into(),"requirements.lock".into(),"wheels/sample.whl".into()];
         for model in MODELS{for name in REQUIRED{names.push(format!("models/{model}/{name}"));}}
         for name in names{
             let path=root.join(name);fs::create_dir_all(path.parent().unwrap()).unwrap();fs::write(path,b"fixture").unwrap();
@@ -245,32 +250,37 @@ mod tests{
         let entries=archive::tree_hashes(&root).unwrap().into_iter().map(|(path,sha256)|json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
         write_record(&manifest,&json!({"schemaVersion":1,"files":entries})).unwrap();
         let downloads=candidate_sources().into_iter().map(|url|json!({"url":url,"sha256":hash,"bytes":7})).collect::<Vec<_>>();
-        let record=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":downloads,"wheelSource":"https://pypi.org/simple","requirementsSha256":hash});
+        let pip=("pip-26.3-py3-none-any.whl".to_owned(),hash.clone());
+        let record=json!({"status":"CANDIDATE_NOT_APPROVED","downloads":downloads,"wheelSource":"https://pypi.org/simple","requirementsSha256":hash,"pipWheel":{"filename":&pip.0,"sha256":&pip.1,"source":"https://pypi.org/simple"}});
         write_record(&provenance,&record).unwrap();
         let before=fs::read(&manifest).unwrap();
-        assert!(resume(&root,&manifest,&provenance,&hash).unwrap());
-        assert!(resume(&root,&manifest,&provenance,&"b".repeat(64)).is_err());
+        assert!(resume(&root,&manifest,&provenance,&hash,&pip).unwrap());
+        assert!(resume(&root,&manifest,&provenance,&"b".repeat(64),&pip).is_err());
         assert_eq!(fs::read(&manifest).unwrap(),before);
         let mut wrong=record.clone();wrong["downloads"][2]["url"]=json!("https://example.invalid/model.tar");
-        assert!(verify_source_record(&wrong,&root,&hash).is_err());
+        assert!(verify_source_record(&wrong,&root,&hash,&pip).is_err());
         let mut wrong=record.clone();wrong["downloads"][0]["sha256"]=json!("a".repeat(64));
-        assert!(verify_source_record(&wrong,&root,&hash).is_err());
-        fs::write(root.join("pip.pyz"),b"altered").unwrap();
-        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
-        fs::write(root.join("pip.pyz"),b"fixture").unwrap();
+        assert!(verify_source_record(&wrong,&root,&hash,&pip).is_err());
+        let mut wrong=record.clone();wrong["pipWheel"]["sha256"]=json!("a".repeat(64));
+        assert!(verify_source_record(&wrong,&root,&hash,&pip).is_err());
+        assert!(resume(&root,&manifest,&provenance,&hash,&(pip.0.clone(),"a".repeat(64))).is_err());
+        fs::write(root.join("pip-wheel.whl"),b"altered").unwrap();
+        assert!(resume(&root,&manifest,&provenance,&hash,&pip).is_err());
+        fs::write(root.join("pip-wheel.whl"),b"fixture").unwrap();
         fs::rename(root.join("wheels/sample.whl"),root.join("wheels/temporary.whl")).unwrap();
         fs::rename(root.join("wheels/temporary.whl"),root.join("wheels/SAMPLE.whl")).unwrap();
-        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
+        assert!(resume(&root,&manifest,&provenance,&hash,&pip).is_err());
         fs::remove_file(root.join("wheels/SAMPLE.whl")).unwrap();
-        assert!(resume(&root,&manifest,&provenance,&hash).is_err());
+        assert!(resume(&root,&manifest,&provenance,&hash,&pip).is_err());
     }
     #[test]fn candidate_records_are_non_overwriting(){
         let s=Scratch::new(&std::env::temp_dir()).unwrap();
         let root=s.0.join("inputs");let manifest=s.0.join("manifest.json");let provenance=s.0.join("sources.json");
-        assert!(!resume(&root,&manifest,&provenance,"hash").unwrap());
+        let pip=("pip.whl".into(),"a".repeat(64));
+        assert!(!resume(&root,&manifest,&provenance,"hash",&pip).unwrap());
         write_record(&provenance,&json!({"status":"CANDIDATE_NOT_APPROVED"})).unwrap();
         let old=fs::read(&provenance).unwrap();
-        assert!(resume(&root,&manifest,&provenance,"hash").is_err());
+        assert!(resume(&root,&manifest,&provenance,"hash",&pip).is_err());
         assert!(write_record(&provenance,&json!({})).is_err());assert_eq!(fs::read(&provenance).unwrap(),old);
     }
 }

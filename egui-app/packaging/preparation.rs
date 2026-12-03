@@ -1,12 +1,12 @@
 //! Candidate-only input acquisition and independently approved offline assembly.
-use super::{Result,fail,archive,policy,security,metadata,run,write_json,Scratch};
+use super::{Result,fail,archive,policy,security,metadata,python_tools,run,write_json,Scratch};
 use std::{fs,io::Write,path::{Path,PathBuf},process::Command};
 use serde_json::json;
 fn candidate_paths(release:&Path,version:&str)->(PathBuf,PathBuf,PathBuf,PathBuf){
-    let input=release.join(format!("ocr-inputs-{version}"));
-    let input_manifest=release.join(format!("ocr-inputs-{version}.candidate.json"));
-    let target=release.join(format!("ocr-baseline-{version}"));
-    let output_manifest=release.join(format!("ocr-baseline-{version}.candidate.json"));
+    let input=release.join(format!("ocr-inputs-{version}-pinned-pip"));
+    let input_manifest=release.join(format!("ocr-inputs-{version}-pinned-pip.candidate.json"));
+    let target=release.join(format!("ocr-baseline-{version}-pinned-pip"));
+    let output_manifest=release.join(format!("ocr-baseline-{version}-pinned-pip.candidate.json"));
     (input,input_manifest,target,output_manifest)
 }
 fn approval(o:&policy::Options,input:&Path,manifest:&Path)->Result<(PathBuf,PathBuf,String)>{
@@ -60,9 +60,14 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     let approved=archive::Inventory::load_inputs(&manifest,&digest)?;
     // Lock mismatch can be rejected before scanning/copying the large wheelhouse.
     exact_lock(repo,&root)?;
+    let (_,pip_digest)=python_tools::pip_spec(repo)?;
+    python_tools::verify_input_pip(&root,&pip_digest)?;
     let copied=scratch.0.join("inputs");
     super::timed("approved OCR input staging and independent readback",||approved.stage_verified_inputs(&root,&copied))?;
     exact_lock(repo,&copied)?;
+    python_tools::verify_input_pip(&copied,&pip_digest)?;
+    let bootstrap=scratch.0.join("offline-pip");
+    archive::extract(&copied.join(python_tools::PIP_INPUT),&bootstrap)?;
     let stage=scratch.0.join("ocr");fs::create_dir(&stage)?;
     let runtime=stage.join("runtime");archive::extract(&copied.join("python-embed.zip"),&runtime)?;
     let python=runtime.join("python.exe");archive::regular(&python)?;
@@ -71,7 +76,8 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     fs::write(runtime.join("python311._pth"),"python311.zip\r\n.\r\nLib\\site-packages\r\nimport site\r\n")?;
     // Only execute the independently approved copy. No network/index.
     run(Command::new(&python).current_dir(&scratch.0).env("PYTHONDONTWRITEBYTECODE","1").env("PYTHONNOUSERSITE","1")
-        .args(["-I","-B","-X","utf8"]).arg(copied.join("pip.pyz"))
+        .env("PIP_CONFIG_FILE","NUL")
+        .args(["-I","-B","-X","utf8","-c",python_tools::RUN_OFFLINE_PIP]).arg(&bootstrap)
         .args(["--isolated","install","--no-index","--find-links"]).arg(copied.join("wheels"))
         .args(["--require-hashes","--only-binary=:all:","--no-cache-dir","--disable-pip-version-check","--target"])
         .arg(&site).arg("-r").arg(copied.join("requirements.lock")))?;

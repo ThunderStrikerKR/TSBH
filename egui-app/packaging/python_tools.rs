@@ -20,6 +20,18 @@ fn pip_pin(lock:&str)->Result<(String,String)>{
     if pins.len()!=1{return fail("Exactly one committed pip wheel pin required");}
     Ok((pins[0][1].to_owned(),pins[0][2].to_owned()))
 }
+pub fn pip_spec(repo:&Path)->Result<(String,String)>{
+    let (version,digest)=pip_pin(&fs::read_to_string(repo.join("security/auditor/win32-requirements.lock"))?)?;
+    Ok((format!("pip-{version}-py3-none-any.whl"),digest))
+}
+pub const PIP_INPUT:&str="pip-wheel.whl";
+pub const RUN_OFFLINE_PIP:&str="import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pip',run_name='__main__')";
+pub fn verify_input_pip(root:&Path,digest:&str)->Result<()>{verified(&root.join(PIP_INPUT),digest)}
+pub fn stage_input_pip(scratch:&Path,root:&Path,digest:&str)->Result<()>{
+    let source=scratch.join("tools/pip.zip");verified(&source,digest)?;
+    copy_file(&source,&root.join(PIP_INPUT))?;
+    verify_input_pip(root,digest)
+}
 fn pip_url(metadata:&serde_json::Value,name:&str,digest:&str)->Result<String>{
     let items=metadata["urls"].as_array().ok_or("Missing PyPI metadata")?;
     let matches=items.iter().filter(|v|v["filename"]==name&&v["digests"]["sha256"]==digest).collect::<Vec<_>>();

@@ -18,7 +18,7 @@ if (!$env:BANDO_OCR_INPUT_DIR -or !$env:BANDO_OCR_INPUT_MANIFEST -or !$env:BANDO
 }
 $inputRoot = (Resolve-Path -LiteralPath $env:BANDO_OCR_INPUT_DIR).Path
 $approval = (Resolve-Path -LiteralPath $env:BANDO_OCR_INPUT_MANIFEST).Path
-Assert-ApprovedTree $inputRoot $approval $env:BANDO_OCR_INPUT_SHA256 @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+Assert-ApprovedTree $inputRoot $approval $env:BANDO_OCR_INPUT_SHA256 @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
 $target = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $TargetDir))
 if (Test-Path -LiteralPath $target) { throw "Target exists; refusing to overwrite." }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("bando-ocr-approved-" + [guid]::NewGuid().ToString("N"))
@@ -28,7 +28,7 @@ $runtime = Join-Path $stage "runtime"
 try {
     New-Item -ItemType Directory -Path $temp | Out-Null
     Copy-Item -LiteralPath $inputRoot -Destination $inputs -Recurse
-    Assert-ApprovedTree $inputs $approval $env:BANDO_OCR_INPUT_SHA256 @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+    Assert-ApprovedTree $inputs $approval $env:BANDO_OCR_INPUT_SHA256 @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
     New-Item -ItemType Directory -Path $runtime -Force | Out-Null
     Expand-Archive -LiteralPath (Join-Path $inputs "python-embed.zip") -DestinationPath $runtime
     $python = Join-Path $runtime "python.exe"
@@ -40,6 +40,14 @@ try {
     $requirements = Join-Path $inputs "requirements.lock"
     $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
     $ciLock = Join-Path $repoRoot "security/ocr/requirements.lock"
+    $pins = @((Get-Content -LiteralPath (Join-Path $repoRoot 'security/auditor/win32-requirements.lock')) | Where-Object { $_ -match '^pip==[A-Za-z0-9.]+ --hash=sha256:[a-f0-9]{64}$' })
+    if ($pins.Count -ne 1) { throw "Exactly one committed pip wheel pin required." }
+    $pipDigest = [regex]::Match($pins[0], '^pip==[A-Za-z0-9.]+ --hash=sha256:([a-f0-9]{64})$').Groups[1].Value
+    $pipWheel = Join-Path $inputs 'pip-wheel.whl'
+    Assert-Sha256 $pipWheel $pipDigest
+    $bootstrap = Join-Path $temp 'offline-pip'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($pipWheel,$bootstrap)
     # Install exactly the inventory audited by CI. Compare before executing pip.
     if ((Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $ciLock -Algorithm SHA256).Hash) {
         throw "Offline OCR requirements.lock must match the committed CI inventory."
@@ -55,7 +63,8 @@ try {
     }
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $env:PYTHONNOUSERSITE = "1"
-    & $python "-I" "-B" "-X" "utf8" (Join-Path $inputs "pip.pyz") --isolated install --no-index --find-links (Join-Path $inputs "wheels") --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check --target $site -r $requirements
+    $env:PIP_CONFIG_FILE = 'NUL'
+    & $python "-I" "-B" "-X" "utf8" "-c" "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pip',run_name='__main__')" $bootstrap --isolated install --no-index --find-links (Join-Path $inputs "wheels") --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check --target $site -r $requirements
     if ($LASTEXITCODE -ne 0) { throw "Approved offline OCR dependency install failed." }
     Copy-Item -LiteralPath (Join-Path $inputs "models") -Destination (Join-Path $stage "models") -Recurse
     foreach ($name in @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec')) {

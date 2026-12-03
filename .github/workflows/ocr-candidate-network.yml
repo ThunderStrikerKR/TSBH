@@ -6,6 +6,11 @@ on:
     paths:
       - .github/workflows/ocr-candidate-network.yml
       - egui-app/packaging/acquisition.rs
+      - egui-app/packaging/python_tools.rs
+      - egui-app/packaging/preparation.rs
+      - egui-app/packaging/archive.rs
+      - security/auditor/win32-requirements.lock
+      - security/ocr/requirements.lock
       - scripts/compare-ocr-candidate-models.py
   workflow_dispatch:
 permissions:
@@ -66,7 +71,7 @@ jobs:
           # from the clean CI candidate collector, not local/operating data.
           $manifest = Join-Path $stage 'candidate.json'
           $transferHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
-          Assert-ApprovedTree (Join-Path $stage 'inputs') $manifest $transferHash @('python-embed.zip','pip.pyz','requirements.lock','wheels','models')
+          Assert-ApprovedTree (Join-Path $stage 'inputs') $manifest $transferHash @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
       - name: Upload public unapproved input candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

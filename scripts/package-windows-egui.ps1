@@ -38,7 +38,7 @@ try {
     if (!$match.Success) { throw "Cannot determine the egui package version." }
     $version = $match.Groups[1].Value
     New-Item -ItemType Directory -Path $release -Force | Out-Null
-    $inputCandidate = Join-Path $release "ocr-inputs-$version"
+    $inputCandidate = Join-Path $release "ocr-inputs-$version-pinned-pip"
     $inputInventory = $inputCandidate + ".candidate.json"
     $runtimeInventory = (Join-Path $release "ocr-baseline-$version") + ".candidate.json"
     $candidateTool = Join-Path $PSScriptRoot "prepare-ocr-inputs.py"
