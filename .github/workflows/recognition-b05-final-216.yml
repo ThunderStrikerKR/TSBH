@@ -24,7 +24,7 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/recognition-b05-final-216"
           mkdir -p "$root"
-          for pair in 'a:d8d6a5b5cd09d63915888befebc596e712762d8f' 'b:8110cbd32b50badb8dca0eb73577741af3bc8cef' 'c:9877fcd4b0a5cba81fca8269c0a3681c49a0dbe0'; do
+          for pair in 'a:d8d6a5b5cd09d63915888befebc596e712762d8f' 'b:8110cbd32b50badb8dca0eb73577741af3bc8cef' 'c:5742d261ee5cd5e066ef0e399477b7f2d5c49ba1'; do
             name="${pair%%:*}"
             sha="${pair#*:}"
             git fetch --no-tags --depth=1 origin "$sha"
