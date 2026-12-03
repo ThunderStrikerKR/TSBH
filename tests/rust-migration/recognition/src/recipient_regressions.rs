@@ -360,7 +360,7 @@ fn operational_field_truth_layout(profile:Option<&str>,sender_trial:Option<[i64;
                 let row=rows.get(j).unwrap_or(&Value::Null);
                 json!({"rowPresent":!row.is_null(),
                     "namePresent":value_kind(&row["name"]),"addressPresent":value_kind(&row["address"]),
-                    "contactCount":[&row["phone"],&row["mobile"]].iter().filter(|v|value_kind(v)>0).count(),
+                    "contactCount":([&row["phone"],&row["mobile"]].iter().filter(|v|value_kind(v)>0).count()),
                     "expectedContactCount":e.contacts.len(),
                     "itemCount":row["items"].as_array().map_or(0,Vec::len),
                     "expectedItemCount":e.items.len(),
