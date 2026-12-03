@@ -4,6 +4,13 @@
 
 
 
+## 215차 조립 결과 독립 전수 검사
+
+- 원본 921184796 bytes ZIP을 분할 자료 4개에서 재결합해 원본 SHA256 일치, 후보 manifest 816e44b64157e8e40be8e15ab1537d7d7d0174218f768a56098c727733924526 및 runtime 24440개 파일 개별 SHA256, 안전 경로·중복 검사 완료. 승인 입력 72개 재해시, CPython/wheel의 원본 14448개 설치 파일 모두 일치, 누락/충돌/변경 0, 모델 6개 일치.
+- 설치 생성물: pip 26.3 고정 wheel의 distlib x64 stub 및 PipScriptMaker template와 entry point 24개 일치; INSTALLER/REQUESTED 126개 내용 일치; 최상위 63개 RECORD 경로/hash/size, 내부 vendor RECORD 12개 원본 hash 일치; _pth와 bundle 정보 확인. 생성 wrapper의 shebang은 임시 조립 절대 경로로 현재 OCR의 recognize.py 실행과 구별하며 CLI 래퍼 이식성은 보장하지 않는다.
+- 남은 9758개 pyc의 magic/header/source size/원본 compiler filename을 전수 대조 완료. 현 검토 환경 Python 3.13이므로 정확한 3.11.9의 bytecode 재컴파일 대조를 기존 immutable runtime artifact에 한정해 실행한다. 검토 소스는 이미 확인한 wheel 원본과 동일한 ZIP/manifest에 결합. 후보 코드 실행 및 marshal.loads 없이 compile과 timestamp pyc 직렬화 비교만 수행. 불일치는 승인 보류이며 직렬화 차이 자체를 악성으로 단정하지 않는다.
+- 조립/분할/후보 수집 반복 없음. bytecode 비교와 별도 완성 runtime 승인 이후 Full/Update 비교, 유지보수 및 성능 확인, legacy 폐기. 현재 R04~R07 OPEN.
+
 ## 215차 완성 런타임 독립 검토 자료 확보
 
 - 조립 run 47203251055 / source `cfcdb33` 성공, 미승인 runtime artifact 15773448568 (921184796 bytes). GitHub 연결 도구의 다운로드 최대 536870912 bytes 제한으로 원본 ZIP 독립 다운로드가 차단됨.

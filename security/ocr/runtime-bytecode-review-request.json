@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "purpose": "STATIC_BYTECODE_COMPARISON_ONLY",
+  "runtimeArtifactId": "15773448568",
+  "runtimeArtifactBytes": 921184796,
+  "runtimeArtifactSha256": "80be437eba623731ed25e350cffaca0686bd268c006218a0e9da1cd384beb8af",
+  "manifestSha256": "816e44b64157e8e40be8e15ab1537d7d7d0174218f768a56098c727733924526",
+  "reviewedInputManifestSha256": "585602867201351ba551135ca29e4594dc0a5d8fd10b11176dcd6c0c2082d98f",
+  "sourceFilenamePrefix": "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\pip-target-9lrciq_l\\lib\\python\\",
+  "runtimeFileCount": 24440,
+  "generatedBytecodeCount": 9758
+}
