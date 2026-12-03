@@ -194,7 +194,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let repeats=find_repeats(&structural);
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_hypotheses(&grouped);
-        let pattern=normalized_pattern(&grouped,&delivery_patterns);
+        let pattern=normalized_pattern(&grouped);
         let mut local=Vec::new();
         let mut start=0;
         while start<slots.len(){
@@ -540,10 +540,11 @@ fn matches_delivery_layout(tokens:&[Token],layout:&[u16])->bool{
     // contract without manufacturing another recipient.
     states&!((1u16<<(name+1))-1)!=0
 }
-// Retain the observed, definite-role layout convention used by v3
-// learning identities. This is the original source-derived key
-// contract, not an exhaustive ambiguity certificate.
-fn compatible_delivery_patterns(tokens:&[Token])->Vec<Vec<u16>>{
+// Frozen v3 key normalization only. Never use this incomplete
+// source-derived candidate generator as operational direction evidence.
+// Retain the historical source-derived key contract for both existing
+// and newly observed documents. No learned key migration here.
+fn legacy_v3_learning_layouts(tokens:&[Token])->Vec<Vec<u16>>{
     if tokens.iter().any(|t|t.roles.count_ones()!=1||t.roles&CORE==0){return Vec::new();}
     let names=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles==NAME).then_some(i)).collect::<Vec<_>>();
     if names.len()<2{return Vec::new();}
@@ -603,16 +604,13 @@ fn fixed_role_layouts()->&'static [(u16,Vec<u16>)]{
         layouts
     }).as_slice()
 }
-// A local interval is not a completeness proof when source roles
-// compete. Evaluate the entire fixed role grammar compatible with
-// the observed masks. Required singleton roles cannot disappear;
-// slots without any candidate source cannot enter the hypotheses.
-// An optional slot is never evidence that its field was written or
-// assigned. Both paths use the same cyclic source matcher.
+// Operational direction hypotheses always use the same fixed
+// grammar and source matcher, even when every role is definite.
+// Required singleton roles cannot disappear; slots without any
+// candidate source cannot enter the hypotheses. A compatible optional
+// slot is not evidence of a written field or an owner assignment.
+// Frozen v3 key generation is independent of these hypotheses.
 fn compatible_delivery_hypotheses(tokens:&[Token])->Vec<Vec<u16>>{
-    if tokens.iter().all(|t|t.roles.count_ones()==1){
-        return compatible_delivery_patterns(tokens);
-    }
     if tokens.iter().any(|t|t.roles&CORE==0)||
         tokens.iter().filter(|t|t.roles==NAME).take(2).count()<2{return Vec::new();}
     let available=tokens.iter().fold(0u16,|m,t|m|(t.roles&CORE));
@@ -741,17 +739,13 @@ fn find_repeats(tokens:&[Token])->Vec<Repeat>{
     local_runs(tokens,start,tokens.len(),&mut result);
     result
 }
-// Only a uniquely supported common layout can normalize missing optional
-// slots across delivery blocks. Otherwise keep the observed grouped
-// sequence (including competing role masks and differing orders), not
-// an arbitrarily chosen layout. Version 2 is a distinct key namespace;
-// old frozen v1 snapshots remain readable and are never rewritten here.
-fn normalized_pattern(grouped:&[Token],layouts:&[Vec<u16>])->PatternIdentity{
-    // A compatible alternative is direction evidence, not a newly
-    // confirmed learning identity. Preserve the existing v3 key for
-    // every source containing a competing role.
-    let roles=match layouts{
-        [layout] if grouped.iter().all(|t|t.roles.count_ones()==1)=>layout.clone(),
+// Frozen v3 serialization: only the historical unique observed
+// layout can normalize optional slots. The operational hypothesis set
+// must not feed this key. Older snapshots remain untouched.
+fn normalized_pattern(grouped:&[Token])->PatternIdentity{
+    let legacy=legacy_v3_learning_layouts(grouped);
+    let roles=match legacy.as_slice(){
+        [layout]=>layout.clone(),
         _=>canonical(grouped,&find_repeats(grouped)),
     };
     PatternIdentity{version:3,roles}
@@ -865,17 +859,17 @@ mod tests{
         ]{
             let raw=token_sequence(&roles);
             let grouped=group_delivery_roles(&raw,&[]);
-            let layouts=compatible_delivery_patterns(&grouped);
+            let layouts=legacy_v3_learning_layouts(&grouped);
             assert_eq!(layouts,vec![expected.clone()]);
-            assert_eq!(normalized_pattern(&grouped,&layouts),
+            assert_eq!(normalized_pattern(&grouped),
                 PatternIdentity{version:3,roles:expected.clone()});
             let single=token_sequence(&expected);
-            assert_eq!(normalized_pattern(&single,&compatible_delivery_patterns(&single)),
-                normalized_pattern(&grouped,&layouts));
+            assert_eq!(normalized_pattern(&single),
+                normalized_pattern(&grouped));
             assert_eq!(raw.len(),roles.len());
         }
         let raw=token_sequence(&[CONTACT,NAME,PRODUCT,CONTACT,CONTACT,NAME,PRODUCT,NAME,PRODUCT]);
-        assert_eq!(compatible_delivery_patterns(&group_delivery_roles(&raw,&[])),
+        assert_eq!(legacy_v3_learning_layouts(&group_delivery_roles(&raw,&[])),
             vec![vec![CONTACT,NAME,PRODUCT]]);
         // Separated contacts are not normalized across a name or address.
         let raw=token_sequence(&[CONTACT,NAME,ADDRESS,CONTACT,PRODUCT]);
@@ -918,7 +912,7 @@ mod tests{
             (vec![NAME,ADDRESS,PRODUCT|QUANTITY,NAME|PRODUCT,ADDRESS],None),
         ]{
             let tokens=token_sequence(&roles);
-            assert!(compatible_delivery_patterns(&tokens).is_empty());
+            assert!(legacy_v3_learning_layouts(&tokens).is_empty());
             assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&[],ADDRESS),expected);
         }
     }
@@ -932,10 +926,10 @@ mod tests{
         ]{
             let tokens=token_sequence(&roles);
             let hypotheses=compatible_delivery_hypotheses(&tokens);
-            assert!(compatible_delivery_patterns(&tokens).is_empty());
+            assert!(legacy_v3_learning_layouts(&tokens).is_empty());
             assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),expected);
-            assert_eq!(normalized_pattern(&tokens,&hypotheses),
-                normalized_pattern(&tokens,&[]));
+            assert_eq!(normalized_pattern(&tokens),
+                PatternIdentity{version:3,roles:canonical(&tokens,&find_repeats(&tokens))});
         }
         let tokens=token_sequence(&[NAME,ADDRESS,PRODUCT|QUANTITY,NAME,ADDRESS,CONTACT,PRODUCT]);
         assert!(!compatible_delivery_hypotheses(&tokens).is_empty());
@@ -954,7 +948,7 @@ mod tests{
             let hypotheses=compatible_delivery_hypotheses(&tokens);
             assert!(!hypotheses.is_empty());
             assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),expected);
-            assert_eq!(normalized_pattern(&tokens,&hypotheses),normalized_pattern(&tokens,&[]));
+            assert_eq!(normalized_pattern(&tokens),PatternIdentity{version:3,roles:canonical(&tokens,&find_repeats(&tokens))});
         }
         let tokens=token_sequence(&[NAME,ADDRESS,NAME|PRODUCT,ADDRESS,NAME,PRODUCT]);
         let hypotheses=compatible_delivery_hypotheses(&tokens);
@@ -990,10 +984,35 @@ mod tests{
         assert!(hypotheses.contains(&forward));
         assert!(hypotheses.contains(&reverse));
         assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),None);
-        assert_eq!(normalized_pattern(&tokens,&hypotheses),normalized_pattern(&tokens,&[]));
+        assert_eq!(normalized_pattern(&tokens),PatternIdentity{version:3,roles:canonical(&tokens,&find_repeats(&tokens))});
         assert!(hypotheses.iter().all(|l|!l.contains(&CONTACT)&&!l.contains(&QUANTITY)));
         // A singleton address must remain part of every compatible layout.
         assert!(hypotheses.iter().all(|l|l.contains(&ADDRESS)));
+    }
+    #[test]
+    fn definite_role_candidates_share_fixed_grammar_without_changing_v3_key(){
+        let raw="N A N A N T";
+        let geometry=SourceGeometry::new(raw);
+        let mut cursor=0;
+        let occurrences=[("N","name"),("A","address"),("N","name"),("A","address"),("N","name"),("T","mobile")]
+            .into_iter().map(|(text,kind)|{
+                let start=cursor+raw[cursor..].find(text).unwrap();
+                let end=start+text.len();cursor=end;
+                DocumentOccurrence{span:DocumentSpan{start,end},kind,product:None,alias:None}
+            }).collect();
+        let doc=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false};
+        let features=DocumentFeatures::build(&geometry,&doc).unwrap();
+        let grouped=group_delivery_roles(&features.structural,&doc.occurrences);
+        let old=legacy_v3_learning_layouts(&grouped);
+        assert_eq!(old,vec![vec![ADDRESS,NAME,CONTACT]]);
+        let expected=vec![vec![NAME,CONTACT,ADDRESS],vec![NAME,ADDRESS,CONTACT],vec![ADDRESS,NAME,CONTACT]];
+        assert_eq!(features.delivery_patterns.len(),expected.len());
+        assert!(expected.iter().all(|l|features.delivery_patterns.contains(l)));
+        assert_eq!(features.delivery_order("address",1),(true,None));
+        assert_eq!(features.delivery_order("address",0),(false,None));
+        assert_eq!(features.pattern,PatternIdentity{version:3,roles:old[0].clone()});
+        let range=[DocumentSpan{start:0,end:raw.len()}];
+        assert_eq!(features.delivery_orders_in(&range)[0],None);
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
