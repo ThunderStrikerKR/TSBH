@@ -851,13 +851,14 @@ fn pending_button_text(has_client:bool,retail:bool)->Option<&'static str>{
     else{Some("거래처 확인")}
 }
 
-/// Show only explicit recipient VAT settings in a current native quote.
-/// Missing/null override is not evidence that VAT is included or excluded.
+/// Use the current native recipient override or inherited VAT default.
+/// Missing both is not evidence that VAT is included or excluded.
 fn pending_vat_label(rows:&[serde_json::Value],quote_ready:bool)->Option<&'static str>{
     if !quote_ready || rows.is_empty(){return None;}
     let mut included=0;
     for row in rows{
-        if row.get("vatOverride")?.as_bool()?{included+=1;}
+        if row.get("vatOverride").and_then(serde_json::Value::as_bool)
+            .or_else(||row.get("vatDefault").and_then(serde_json::Value::as_bool))?{included+=1;}
     }
     Some(if included==rows.len(){"부가세 포함"}
         else if included>0{"부가세 일부 포함"}
