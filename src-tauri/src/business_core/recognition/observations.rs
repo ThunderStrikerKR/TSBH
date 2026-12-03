@@ -435,7 +435,8 @@ pub(super) fn replay_agreement(raw:&str,result:&Value,o:&Value)->bool{
 fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
     let (target,field)=unique_source_target(units,rs,s)?;
     if task=="product_ownership"&&field=="product"{
-        target["productId"].as_str().filter(|v|!v.is_empty())?;
+        // A unique written product occurrence can belong to a recipient
+        // independently of its catalog identity.
         let row=rows(rs).position(|r|rows(&r["items"]).any(|i|std::ptr::eq(i,target)))?;
         return OwnerIndex::new(units,rs).unique_anchor(row);
     }
@@ -820,8 +821,7 @@ fn observation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<
             let owner=OwnerIndex::new(units,rs).owner(s,kind,&original)?;
             Some(json!([owner,field,target[field]]))
         },
-        "product_ownership"=>Some(json!([item_relationship(units,rs,s,task)?,product()])),
-        "quantity_link"=>Some(json!([item_relationship(units,rs,s,task)?,product(),quantity()])),
+        "product_ownership"|"quantity_link"=>Some(json!(item_relationship(units,rs,s,task)?)),
         _=>None
     }
 }
@@ -1084,6 +1084,55 @@ mod tests{
                 &&o["outcome"]=="changed_requires_review"));
             assert_eq!(observations[5]["eligibleForCandidateLearning"],true);
         }
+    }
+    #[test]
+    fn later_catalog_edits_preserve_independently_verified_item_relationships(){
+        let raw="가 GT-1 2개 나";
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let name=source("가","name");let product=source("GT-1","product");let quantity=source("2개","quantity");
+        let other_name=source("나","name");
+        let item=json!({"id":"i","name":"GT-1","productId":"old","variantId":"v",
+            "quantity":2,"quantityConfirmed":true,"sources":[product,quantity]});
+        let row=json!({"id":"r","name":"가","sources":[name],"items":[item]});
+        let other=json!({"id":"s","name":"나","sources":[other_name],"items":[]});
+        let initial=json!([row,other]);
+        let obs=|source:&Value,task:&str|json!({"source":source,"task":task,
+            "outcome":"unchanged_observed","eligibleForCandidateLearning":true});
+        let observations=||vec![obs(&product,"product"),obs(&product,"variant"),
+            obs(&product,"product_ownership"),obs(&quantity,"quantity_link"),obs(&quantity,"quantity"),
+            obs(&product,"type"),obs(&quantity,"type")];
+        for id in [json!("new"),Value::Null]{
+            let mut edited=row.clone();
+            edited["items"][0]["productId"]=id;
+            edited["items"][0]["name"]=json!("정정 상품");
+            let payload=json!({"confirmationSnapshot":{"recipients":initial},
+                "currentRecipients":[edited,other],"postConfirmationEdits":[{"before":[row],"after":[edited]}]});
+            let mut facts=observations();
+            revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+            assert!(facts[..2].iter().all(|o|o["eligibleForCandidateLearning"]==false));
+            assert!(facts[2..].iter().all(|o|o["eligibleForCandidateLearning"]==true));
+        }
+        let mut edited=row.clone();
+        edited["items"][0]["sources"]=json!([quantity]);
+        let payload=json!({"confirmationSnapshot":{"recipients":initial},
+            "currentRecipients":[edited,other],"postConfirmationEdits":[{"before":[row],"after":[edited]}]});
+        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+        assert!(facts[2..4].iter().all(|o|o["eligibleForCandidateLearning"]==false));
+        assert_eq!(facts[4]["eligibleForCandidateLearning"],true);
+        let mut moved=row.clone();moved["items"]=json!([]);
+        let mut destination=other.clone();destination["items"]=json!([item]);
+        let payload=json!({"confirmationSnapshot":{"recipients":initial},
+            "currentRecipients":[moved,destination],"postConfirmationEdits":[{"before":[row],"after":[moved]},
+                {"before":[other],"after":[destination]}]});
+        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+        assert_eq!(facts[2]["eligibleForCandidateLearning"],false);
+        // A move history with incomplete row-local source links must not
+        // be promoted to fresh evidence merely because the final link agrees.
+        assert_eq!(facts[3]["eligibleForCandidateLearning"],false);
     }
     #[test]
     fn later_value_edit_retains_type_only_with_unique_original_link(){
