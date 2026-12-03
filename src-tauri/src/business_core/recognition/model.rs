@@ -917,18 +917,27 @@ pub(super) fn quantity_role_spans<'p>(_text:&str,pool:&'p ProductHypotheses<'_>)
 // Retain the identity of the product that supplies a configuration
 // phrase. A union of unrelated models and options is not evidence
 // for a particular neighbouring record.
-pub(super) fn configuration_connects(pool:&ProductHypotheses<'_>,
-    identity:(usize,usize),configuration:(usize,usize))->bool{
+// Preserve the identity source and its catalog ownership for every
+// complete configuration fragment. Registration is not an order decision.
+pub(super) fn configuration_connections(pool:&ProductHypotheses<'_>,
+    identity:(usize,usize),configuration:(usize,usize))->Vec<(String,(usize,usize))>{
     let contains=|outer:(usize,usize),inner:(usize,usize)|
         outer.0<=inner.0&&inner.1<=outer.1;
-    let supports=|id:&str,span:(usize,usize)|contains(identity,span)&&
-        pool.configuration_occurrences.iter().any(|((product,_),spans)|
-            *product==id&&spans.iter().any(|&s|contains(s,configuration)));
-    pool.names.iter().filter(|e|e.priority>=2)
-        .chain(pool.family.iter()).chain(pool.color_codes.iter())
-        .any(|e|supports(str_field(e.p,"id"),e.span))||
-        pool.aliases.iter().any(|a|a.spans.iter().any(|&span|
-            supports(str_field(a.product,"id"),span)))
+    let mut result=Vec::new();
+    let mut visit=|id:&str,span:(usize,usize)|{
+        if contains(identity,span)&&pool.configuration_occurrences.iter().any(|((product,_),spans)|
+            *product==id&&spans.iter().any(|&s|contains(s,configuration))){
+            result.push((id.to_owned(),span));
+        }
+    };
+    for e in pool.names.iter().filter(|e|e.priority>=2)
+        .chain(pool.family.iter()).chain(pool.color_codes.iter()){
+        visit(str_field(e.p,"id"),e.span);
+    }
+    for a in &pool.aliases{
+        for &span in &a.spans{visit(str_field(a.product,"id"),span);}
+    }
+    result.sort_unstable();result.dedup();result
 }
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.

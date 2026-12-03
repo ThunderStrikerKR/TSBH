@@ -1097,24 +1097,38 @@ fn product_records<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity])
 // Keep the original split. Independent non-overlapping joins can be
 // collected together; contested joins are separate local hypotheses,
 // never a greedy left/right choice or a Cartesian product.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct ConfigurationBoundaryClaim{
+    product_id:String,
+    identity:(usize,usize),
+    fragment:(usize,usize),
+}
+type ConfigurationLayouts<'a>=Vec<Vec<(RecordSlice<'a>,Vec<quantity::Quantity>)>>;
 fn configuration_record_layouts<'a>(line:&RecordSlice<'a>,
     parts:&[(RecordSlice<'a>,Vec<quantity::Quantity>)],quantities:&[quantity::Quantity],
-    pool:&model::ProductHypotheses<'_>)->Vec<Vec<(RecordSlice<'a>,Vec<quantity::Quantity>)>>{
+    pool:&model::ProductHypotheses<'_>)->(ConfigurationLayouts<'a>,Vec<ConfigurationBoundaryClaim>){
     let (_,configs)=model::quantity_role_spans(line.text,pool);
-    if configs.is_empty(){return Vec::new();}
+    if configs.is_empty(){return (Vec::new(),Vec::new());}
     let extents=parts.iter().map(|(p,_)|{
         let a=p.start-line.start;(a,a+p.text.len())
     }).collect::<Vec<_>>();
     let mut joins=vec![false;parts.len()-1];
+    let mut claims=Vec::new();
     for (i,&fragment) in extents.iter().enumerate(){
         let adjacent=|a:(usize,usize),b:(usize,usize)|
             line.text[a.1..b.0].chars().all(char::is_whitespace);
-        if i>0&&adjacent(extents[i-1],fragment)&&
-            model::configuration_connects(pool,extents[i-1],fragment){joins[i-1]=true;}
-        if i+1<extents.len()&&adjacent(fragment,extents[i+1])&&
-            model::configuration_connects(pool,extents[i+1],fragment){joins[i]=true;}
+        for neighbour in [i.checked_sub(1),(i+1<extents.len()).then_some(i+1)].into_iter().flatten(){
+            let (left,right)=if neighbour<i{(extents[neighbour],fragment)}else{(fragment,extents[neighbour])};
+            if !adjacent(left,right){continue;}
+            for (product_id,identity) in model::configuration_connections(pool,extents[neighbour],fragment){
+                joins[i.min(neighbour)]=true;
+                claims.push(ConfigurationBoundaryClaim{product_id,
+                    identity:(line.start+identity.0,line.start+identity.1),
+                    fragment:(line.start+fragment.0,line.start+fragment.1)});
+            }
+        }
     }
-    if !joins.iter().any(|&v|v){return Vec::new();}
+    if claims.is_empty(){return (Vec::new(),Vec::new());}
     let isolated=joins.iter().enumerate().map(|(i,&v)|v&&
         (i==0||!joins[i-1])&&(i+1==joins.len()||!joins[i+1])).collect::<Vec<_>>();
     let layout=|extra:Option<usize>|{
@@ -1138,7 +1152,9 @@ fn configuration_record_layouts<'a>(line:&RecordSlice<'a>,
             if let Some(p)=layout(Some(i)){layouts.push(p);}
         }
     }
-    layouts
+    // The original whole row already carries a complete one-record
+    // layout. Keep its claims too, even when there are only two fragments.
+    (layouts,claims)
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 enum SourceZone{Unspecified,Recipient,Sender,Common}
@@ -1147,6 +1163,7 @@ struct RecordPartition{
     // A complete product partition can retain a multi-number item
     // when its collected configuration competes with a split fragment.
     configuration_layout:bool,
+    configuration_claims:Vec<ConfigurationBoundaryClaim>,
 }
 // The selected record and its resolved zone. Inherited sender context is
 // resolved from preceding selected headings, not rejected hypotheses.
@@ -1762,35 +1779,35 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             else{SourceZone::Unspecified};
         let quantities=search.quantities(text);
         let whole=insert_record(&mut records,&mut seen,(line.clone(),quantities.clone(),zone));
-        let mut group=vec![RecordPartition{rows:vec![whole],configuration_layout:false}];
+        let mut group=vec![RecordPartition{rows:vec![whole],configuration_layout:false,configuration_claims:vec![]}];
         if let Some(parts)=recipient_records(&line,label,phone){
             let ids=parts.into_iter().map(|part|{
                 let qs=search.quantities(part.text);
                 insert_record(&mut records,&mut seen,(part,qs,SourceZone::Recipient))
             }).collect();
-            group.push(RecordPartition{rows:ids,configuration_layout:false});
+            group.push(RecordPartition{rows:ids,configuration_layout:false,configuration_claims:vec![]});
         }
         if let Some(parts)=product_records(&line,&quantities){
             // Retain both the lexical split and a local configuration
             // grouping hypothesis. Collection does not choose its role.
             // Independent joins are shared; contested adjacent joins
             // remain separate local alternatives, not Cartesian combinations.
-            let grouped=if !sender_only&&zone==SourceZone::Unspecified&&parts.len()>2{
+            let (grouped,claims)=if !sender_only&&zone==SourceZone::Unspecified{
                 search.prepare(text);
                 search.probes.get(text).map(|p|
                     configuration_record_layouts(&line,&parts,&quantities,&p.hypotheses))
                     .unwrap_or_default()
-            }else{Vec::new()};
+            }else{(Vec::new(),Vec::new())};
             let ids=parts.into_iter().map(|(part,qs)|
                 {let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
                     insert_record(&mut records,&mut seen,(part,qs,local))}).collect();
-            group.push(RecordPartition{rows:ids,configuration_layout:false});
+            group.push(RecordPartition{rows:ids,configuration_layout:false,configuration_claims:claims});
             for parts in grouped{
                 let ids=parts.into_iter().map(|(part,qs)|{
                     let local=if common_item_hint(part.text){SourceZone::Common}else{SourceZone::Unspecified};
                     insert_record(&mut records,&mut seen,(part,qs,local))
                 }).collect();
-                group.push(RecordPartition{rows:ids,configuration_layout:true});
+                group.push(RecordPartition{rows:ids,configuration_layout:true,configuration_claims:vec![]});
             }
         }
         let markers=field_marker.find_iter(text).filter(|m|m.start()==0
@@ -1827,7 +1844,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             &&!text.contains('|')&&!is_money_or_header(text)
             &&!["메모:","메모：","메시지:","메세지:","비고:","비고：","요청사항:"]
                 .iter().any(|label|text.contains(label)){
-            group.push(RecordPartition{rows:field_ids,configuration_layout:false});
+            group.push(RecordPartition{rows:field_ids,configuration_layout:false,configuration_claims:vec![]});
         }
         partitions.push(group);
         if quantities.len()>1&&!text.contains('|'){
@@ -5318,6 +5335,32 @@ fn boundary_choice_rows<'d,'a,'s>(document:&'d DocumentCandidates<'a,'s>,
     }
     Some(rows)
 }
+// Compare complete item/count pairs against the configuration links
+// retained at discovery, regardless of whether the competing item has
+// a catalog identity. Only a shared independently ordered owner can
+// supply a configuration claim. The claims are hypotheses, not a rule
+// that every registered option string must be consumed as an option.
+fn conflicting_configuration_fragments(view:&RecordComposition,partition:&RecordPartition,
+    line:usize)->BTreeMap<(usize,usize),BTreeSet<((usize,usize),(usize,usize))>>{
+    let mut conflicts=BTreeMap::new();
+    let Some(items)=view.item_relations.by_line.get(&line)else{return conflicts;};
+    let contains=|outer:(usize,usize),inner:(usize,usize)|outer.0<=inner.0&&inner.1<=outer.1;
+    for claim in &partition.configuration_claims{
+        let owner=items.iter().any(|order|
+            contains(order.product,claim.identity)&&
+            !FieldTypeCandidate::overlaps(order.order_quantity,claim.fragment)&&
+            order.candidates.iter().any(|r|r.product_id==claim.product_id&&
+                r.relation_status.participates()&&
+                (order.source_start+r.span.0,order.source_start+r.span.1)==claim.identity));
+        if !owner{continue;}
+        for item in items.iter().filter(|item|
+            contains(claim.fragment,item.product)&&contains(claim.fragment,item.order_quantity)){
+            conflicts.entry(claim.fragment).or_insert_with(BTreeSet::new)
+                .insert((item.product,item.order_quantity));
+        }
+    }
+    conflicts
+}
 fn common_configuration_boundary<'a,'s>(document:&DocumentCandidates<'a,'s>,
     group:usize,views:&[(usize,RecordComposition,BoundaryRelations)],maximal:&[usize],
     geometry:&SourceGeometry<'_>)->Option<BoundaryChoice>{
@@ -5476,12 +5519,44 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 }
             }
         }
+        // A split may not win merely by adding an item/count relation
+        // that also has an identity-specific configuration interpretation.
+        // Evaluate the unresolved source role through the same common
+        // graph, retaining every other relationship. This applies to
+        // registered and unregistered competing items alike.
         let maximal=(0..local.len()).filter(|&i|!dominated[i]).collect::<Vec<_>>();
         if let Some(&first)=maximal.first(){
             if maximal.iter().all(|&i|local[i].2==local[first].2&&
                 local[i].1.output["recipients"]==local[first].1.output["recipients"]){
                 let (p,view,relations)=local.swap_remove(first);
-                winners.push((BoundaryChoice{group:g,partition:p,deferred:vec![]},view,relations));
+                let conflicts=conflicting_configuration_fragments(&view,&group[p],whole.line.number);
+                if conflicts.is_empty(){
+                    winners.push((BoundaryChoice{group:g,partition:p,deferred:vec![]},view,relations));
+                }else{
+                    // The competing interpretation is retained as an
+                    // unresolved original record; no projected item is
+                    // deleted and no order count is overwritten.
+                    let choice=BoundaryChoice{group:g,partition:p,deferred:conflicts.keys().copied().collect()};
+                    if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice)){
+                        let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                            geometry,document,shared_features,person_label,search,rows)?;
+                        let candidate_relations=boundary_relationships(&candidate.output);
+                        let contested=conflicts.values().flatten().map(|&(p,q)|
+                            ((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
+                             (geometry.utf16(q.0) as u64,geometry.utf16(q.1) as u64)))
+                            .collect::<BTreeSet<_>>();
+                        let expected=relations.iter().filter(|r|r.0!="item"||
+                            !r.5.is_some_and(|q|contested.contains(&((r.1,r.2),q))))
+                            .cloned().collect::<BoundaryRelations>();
+                        let preserves=candidate_relations==expected;
+                        if include_trace{comparisons.push(json!({
+                            "kind":"recordCompositionCommonRelations","startByte":whole.line.start,
+                            "partition":p,"deferredFragments":choice.deferred.len(),
+                            "preservesCommonRelations":preserves,"configurationRoleCompetition":true}));}
+                        if preserves{winners.push((choice,candidate,candidate_relations));}
+                        else{ambiguous=true;}
+                    }else{ambiguous=true;}
+                }
             }else{
                 ambiguous=true;
                 // Reuse the existing record carrier for the disputed
@@ -9110,6 +9185,52 @@ mod tests {
                     c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
                 assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
                     e["kind"]=="recordCompositionCommonRelations"&&e["preservesCommonRelations"]==true));
+            }
+        }
+    }
+    #[test]
+    fn b05_d02_registered_configuration_role_competes_without_count_threshold(){
+        for registered in [false,true]{
+            let mut catalog=state();
+            catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+            catalog["products"][2]["variants"]=json!([
+                {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+                {"id":"vwhite","color":"White","option":"가방 포함"}
+            ]);
+            if registered{catalog["products"].as_array_mut().unwrap().push(json!({
+                "id":"pbag","code":"가방 포함","name":"가방 포함","category":"가방",
+                "origin":"FACTORY","active":true,"variants":[{"id":"vbag","color":"Black"}]
+            }));}
+            for (body,independent,extra) in [
+                ("GT-1 수량: 4개 가방 포함 2개",false,false),
+                ("GT-1 수량: 4개 가방 포함 2개 709 3개",false,true),
+                ("GT-1 수량: 4개 / 가방 포함 2개",true,false),
+                ("GT-1 수량: 4개\n가방 포함 2개",true,false),
+                ("GT-1 수량: 4개 가방 포함 수량: 2개",true,false)
+            ]{
+                if independent&&!registered{continue;}
+                let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+                let out=blind_spot_analysis(&raw,&catalog);
+                let rows=out["recipients"].as_array().unwrap();
+                assert_eq!(rows.len(),1,"one delivery");
+                assert_eq!(rows[0]["name"],"김가상");
+                assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
+                assert_eq!(rows[0]["mobile"],"010-1234-5678");
+                let items=rows[0]["items"].as_array().unwrap();
+                assert_eq!(items.len(),1+usize::from(independent||extra),"independent orders only: {body}");
+                let gt=items.iter().find(|i|i["productId"]=="pgt").expect("GT identity");
+                assert_eq!(gt["quantity"],4);assert_eq!(gt["quantityConfirmed"],true);
+                if independent{
+                    let bag=items.iter().find(|i|i["productId"]=="pbag").expect("independent registered bag");
+                    assert_eq!(bag["quantity"],2);assert_eq!(bag["quantityConfirmed"],true);
+                }else{
+                    assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+                        c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
+                    if extra{
+                        let other=items.iter().find(|i|i["productId"]=="p709").expect("independent sibling");
+                        assert_eq!(other["quantity"],3);assert_eq!(other["quantityConfirmed"],true);
+                    }
+                }
             }
         }
     }
