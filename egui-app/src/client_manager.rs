@@ -59,7 +59,9 @@ fn label_edit(ui:&mut Ui,draft:&mut Value,key:&str,label:&str) {
     let mut input=field(draft,key).to_owned();
     let response=client_form_row(ui,label,|value|{
         let width=value.available_width();
-        crate::input::flexible_text_field(value,&mut input,width,"")
+        if matches!(key,"phone"|"mobile"){
+            crate::input::phone_field(value,&mut input,width,None)
+        }else{crate::input::flexible_text_field(value,&mut input,width,"")}
     });
     if response.changed(){draft[key]=json!(input);}
 }

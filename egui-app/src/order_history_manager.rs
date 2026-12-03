@@ -502,7 +502,8 @@ fn paint_detail_products(ui:&Ui,rect:Rect,text:&str)->bool{
     crate::table::paint_shipment_detail_products(ui,rect,galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
 }
 fn quick_phone_editor(ship:&Value,revision:Option<u64>)->MemoEditor{
-    let original=field(ship,"quickDriverPhone").to_owned();
+    let stored=field(ship,"quickDriverPhone");
+    let original=crate::input::formatted_phone_input(stored).unwrap_or_else(||stored.to_owned());
     MemoEditor{quick:true,editing:original.is_empty(),shipment_id:field(ship,"id").to_owned(),
         expected_revision:revision,draft:original.clone(),original,updated_at:field(ship,"quickDriverPhoneUpdatedAt").to_owned()}
 }
@@ -1116,7 +1117,7 @@ impl OrderHistoryManager {
                     workspace.scroll_region("history-quick-phone-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                         ui.label(typography::caption("전화번호"));
                         let width=ui.available_width();
-                        let input=crate::input::compact_text_field(ui,&mut editor.draft,width,editor.editing&&writable&&!busy);
+                        let input=crate::input::phone_field(ui,&mut editor.draft,width,Some(editor.editing&&writable&&!busy));
                         crate::floating_notice::section(ui.ctx(),"history.quick-phone.save",input.rect);
                     });
                     workspace.footer_single(|bar|{

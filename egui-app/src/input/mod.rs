@@ -94,6 +94,107 @@ pub(crate) fn compact_text_field(
     allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,Some(enabled))
 }
 
+
+/** Format domestic phone drafts without discarding unsupported input.
+ * Preserve incomplete numbers, and do not reinterpret international numbers,
+ * extensions or multiple contacts as a single domestic number. */
+pub(crate) fn formatted_phone_input(raw:&str)->Option<String>{
+    if !raw.chars().all(|c|c.is_ascii_digit()||c=='-'||c==' '||c=='\t'){
+        return None;
+    }
+    let digits:String=raw.chars().filter(char::is_ascii_digit).collect();
+    if digits.is_empty(){return Some(digits);}
+    let len=digits.len();
+    let (prefix,middle,max_len)=if digits.starts_with("02"){
+        (2,if len>=10{4}else{3},10)
+    }else if digits.starts_with("010"){
+        (3,4,11)
+    }else if digits.starts_with("050")||digits.starts_with("0303"){
+        (4,if len>=12{4}else{3},12)
+    }else if ["011","016","017","018","019","031","032","033","041","042","043","044",
+        "051","052","053","054","055","061","062","063","064","060","070","080"].iter().any(|p|digits.starts_with(*p)){
+        (3,if len>=11{4}else{3},11)
+    }else if ["15","16","18"].iter().any(|p|digits.starts_with(*p)){
+        (4,4,8)
+    }else{
+        // A partial or unknown prefix must remain editable without losing digits.
+        return Some(digits).filter(|_|len<=2);
+    };
+    if len>max_len{return None;}
+    let mut formatted=String::with_capacity(len+2);
+    for (i,c) in digits.chars().enumerate(){
+        if i==prefix || (i==prefix+middle && max_len!=8){formatted.push('-');}
+        formatted.push(c);
+    }
+    Some(formatted)
+}
+
+fn normalize_phone_edit(ui:&Ui,value:&mut String,response:&Response){
+    if !response.changed(){return;}
+    let Some(next)=formatted_phone_input(value) else{return;};
+    if *value==next{return;}
+    if response.has_focus(){
+        if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),response.id){
+            if let Some(mut range)=state.cursor.char_range(){
+                range.primary=egui::text::CCursor::new(
+                    digit_cursor_after_format(value,&next,range.primary.index,'-'));
+                range.secondary=egui::text::CCursor::new(
+                    digit_cursor_after_format(value,&next,range.secondary.index,'-'));
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(),response.id);
+            }
+        }
+    }
+    *value=next;
+    ui.ctx().request_repaint();
+}
+
+/// Phone forms retain the geometry and permission scope of the original field.
+pub(crate) fn phone_field(ui:&mut Ui,value:&mut String,width:f32,enabled:Option<bool>)->Response{
+    let response=match enabled{
+        Some(enabled)=>compact_text_field(ui,value,width,enabled),
+        None=>flexible_text_field(ui,value,width,""),
+    };
+    normalize_phone_edit(ui,value,&response);
+    response
+}
+
+#[cfg(test)]
+mod phone_format_tests{
+    use super::*;
+    #[test]
+    fn domestic_phone_formats_are_lossless_and_idempotent(){
+        for (raw,expected) in [
+            ("01055555555","010-5555-5555"),("010-5555-5555","010-5555-5555"),
+            ("010 5555 5555","010-5555-5555"),("021234567","02-123-4567"),
+            ("0212345678","02-1234-5678"),("0311234567","031-123-4567"),
+            ("03112345678","031-1234-5678"),("07012345678","070-1234-5678"),
+            ("050512345678","0505-1234-5678"),("15881234","1588-1234"),
+            ("",""),("010","010"),("0105","010-5"),("01055555","010-5555-5"),
+        ]{
+            let formatted=formatted_phone_input(raw).unwrap();
+            assert_eq!(formatted,expected);
+            assert_eq!(formatted_phone_input(&formatted).as_deref(),Some(expected));
+            assert_eq!(raw.chars().filter(char::is_ascii_digit).collect::<String>(),
+                formatted.chars().filter(char::is_ascii_digit).collect::<String>());
+        }
+    }
+    #[test]
+    fn unsupported_contacts_are_not_rewritten(){
+        for raw in ["+82 10 1234 5678","010-1234-5678 / 02-123-4567",
+            "010123456789","010-abc-5678","02-1234-5678 내선 12"]{
+            assert_eq!(formatted_phone_input(raw),None);
+        }
+    }
+    #[test]
+    fn phone_cursor_preserves_digit_position_and_separator_deletion(){
+        assert_eq!(digit_cursor_after_format("01055555555","010-5555-5555",11,'-'),13);
+        assert_eq!(digit_cursor_after_format("0105555-5555","010-5555-5555",3,'-'),3);
+        assert_eq!(digit_cursor_after_format("010-55555555","010-5555-5555",4,'-'),4);
+        assert_eq!(digit_cursor_after_format("01055555555","010-5555-5555",5,'-'),6);
+    }
+}
+
 /// Uses the same height, font and focus styling for every single-line field.
 /// Disabled preview controls cannot edit business data.
 pub(crate) fn field(ui: &mut Ui, value: &mut String, kind: FieldKind, enabled: bool) -> Response {
@@ -155,6 +256,10 @@ fn formatted_money_input(raw:&str)->Option<String>{
 /// This works when a separator appears *before* a selection, so inserting
 /// digits in the middle does not jump the cursor to the end of the input.
 fn money_cursor_after_format(raw:&str,formatted:&str,old_index:usize)->usize{
+    digit_cursor_after_format(raw,formatted,old_index,',')
+}
+
+fn digit_cursor_after_format(raw:&str,formatted:&str,old_index:usize,separator:char)->usize{
     let before=raw.chars().take(old_index).filter(char::is_ascii_digit).count();
     if before==0{return 0;}
     let mut seen=0;
@@ -169,8 +274,8 @@ fn money_cursor_after_format(raw:&str,formatted:&str,old_index:usize)->usize{
         }
     }
     // When the caret was just after an existing separator, keep it there.
-    if raw.chars().nth(old_index.saturating_sub(1))==Some(',')
-        && formatted.chars().nth(target)==Some(','){
+    if raw.chars().nth(old_index.saturating_sub(1))==Some(separator)
+        && formatted.chars().nth(target)==Some(separator){
         target+=1;
     }
     target
@@ -584,6 +689,7 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let edit=reception_recipient_text_edit(value,cell.width(),linked&&!required,phone_number);
     let edit=if required{edit.frame(false)}else{edit};
     let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
+    if phone_number{normalize_phone_edit(ui,value,&response);}
     if required{crate::highlight::field_outline(ui,cell,role);}
     response
 }

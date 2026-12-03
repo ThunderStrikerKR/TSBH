@@ -101,7 +101,9 @@ fn edit_input_width(
     }else{field(draft,key)};
     let response=crate::popup::modal_labeled_row(ui,label,|line|{
         let width=width.min(line.available_width());
-        crate::input::flexible_text_field(line,&mut current,width,"")
+        if matches!(key,"senderPhone"|"senderMobile"){
+            crate::input::phone_field(line,&mut current,width,None)
+        }else{crate::input::flexible_text_field(line,&mut current,width,"")}
     });
     if response.changed(){draft[key]=json!(current);}
 }
