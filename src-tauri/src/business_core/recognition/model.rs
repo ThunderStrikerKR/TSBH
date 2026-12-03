@@ -28,9 +28,29 @@ pub(super) struct ProductRelationCandidate{
     pub(super) variant_id:Option<String>,
     pub(super) span:(usize,usize),
     pub(super) configuration:Vec<(usize,usize)>,
-    // Independent model/color/alias evidence can settle identity;
-    // a recommendation is never automatically a competing sale unit.
-    pub(super) applicable:bool,
+    pub(super) relation_status:IdentityRelationStatus,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) enum IdentityRelationStatus{
+    IndependentLiteral,
+    IndependentAlias,
+    IndependentSemantic,
+    Competing,
+    ExcludedByIndependentIdentity,
+}
+impl IdentityRelationStatus{
+    pub(super) fn participates(self)->bool{
+        self!=Self::ExcludedByIndependentIdentity
+    }
+    pub(super) fn label(self)->&'static str{
+        match self{
+            Self::IndependentLiteral=>"independentLiteral",
+            Self::IndependentAlias=>"independentAlias",
+            Self::IndependentSemantic=>"independentSemantic",
+            Self::Competing=>"competing",
+            Self::ExcludedByIndependentIdentity=>"excludedByIndependentIdentity",
+        }
+    }
 }
 
 fn str_field<'a>(v: &'a Value, name: &str) -> &'a str {
@@ -1168,6 +1188,18 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else { (None,None,source.trim().to_owned(),"FACTORY".to_owned()) };
     let span = chosen.as_ref().map(|e|e.span)
         .or_else(|| available.first().map(|e|e.span));
+    // Only the existing independently verified identity rules constrain
+    // a role. strongest() never removes an identity merely for its score.
+    // A descriptive recommendation has no such authority.
+    let independent_identity=chosen.as_ref().and_then(|entry|{
+        let status=match kind{
+            "NAME"=>IdentityRelationStatus::IndependentLiteral,
+            "CLIENT_ALIAS"|"COMMON_ALIAS"=>IdentityRelationStatus::IndependentAlias,
+            "SEMANTIC_NAME"=>IdentityRelationStatus::IndependentSemantic,
+            _=>return None,
+        };
+        Some((str_field(entry.p,"id"),status))
+    });
     // Identity evaluation uses the existing independent literal,
     // color, option and alias constraints. Keep the evaluated candidates
     // even when those constraints identify one product. Only independent
@@ -1201,7 +1233,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     for entry in &available{
         let id=str_field(entry.p,"id");
         let Some(mut positions)=positioned.remove(id)else{continue;};
-        let applicable=chosen.as_ref().is_none_or(|pick|str_field(pick.p,"id")==id);
+        let relation_status=match independent_identity{
+            Some((confirmed,status)) if confirmed==id=>status,
+            Some(_)=>IdentityRelationStatus::ExcludedByIndependentIdentity,
+            None=>IdentityRelationStatus::Competing,
+        };
         let configs={
             let options=variants(entry.p);
             let named=product_qualifiers(entry.p,verified);
@@ -1232,7 +1268,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             for (variant_id,configuration) in &configs{
                 relation_candidates.push(ProductRelationCandidate{
                     product_id:id.to_owned(),variant_id:variant_id.clone(),span:position,
-                    configuration:configuration.clone(),applicable});
+                    configuration:configuration.clone(),relation_status});
             }
         }
     }

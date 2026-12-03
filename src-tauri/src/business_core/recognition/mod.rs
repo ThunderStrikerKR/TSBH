@@ -146,11 +146,32 @@ struct QuantityRoleAlternatives{
     source:usize,
     order:Vec<usize>,
     configuration:Vec<usize>,
+    declared_order:bool,
+}
+impl QuantityRoleAlternatives{
+    fn competes_as_configuration(&self)->bool{
+        !self.order.is_empty()&&!self.configuration.is_empty()
+    }
 }
 impl ProductHit{
+    fn count_role(&self,source:usize)->Option<&QuantityRoleAlternatives>{
+        self.quantity_roles.iter().find(|r|r.source==source)
+    }
     fn disputed_count(&self,source:usize)->bool{
-        self.quantity_roles.iter().any(|r|r.source==source&&
-            !r.order.is_empty()&&!r.configuration.is_empty())
+        self.count_role(source).is_some_and(QuantityRoleAlternatives::competes_as_configuration)
+    }
+    // This is a source-role constraint, not a new score or fallback.
+    // A possibly configurational number cannot negate a separately
+    // declared order count. Keep that number in the original graph
+    // for review and duplicate-source protection. Other independently
+    // written order counts, including unlabelled ones, still compete.
+    fn competes_for_order_slot(&self,source:usize)->bool{
+        if !self.disputed_count(source){return true;}
+        let Some(role)=self.count_role(source)else{return true;};
+        role.declared_order||!self.quantity_roles.iter().any(|other|
+            other.source!=source&&other.declared_order&&
+            !other.competes_as_configuration()&&!role.order.is_empty()&&
+            role.order.iter().all(|id|other.order.contains(id)))
     }
 }
 /// The only public entrypoint. Returns an error instead of guessing on malformed input.
@@ -682,7 +703,7 @@ struct EvaluatedProduct{
 }
 impl EvaluatedProduct{
     fn spans(&self,offset:usize)->Vec<(usize,usize)>{
-        let mut spans=self.relations.iter().filter(|c|c.applicable)
+        let mut spans=self.relations.iter().filter(|c|c.relation_status.participates())
             .map(|c|(offset+c.span.0,offset+c.span.1)).collect::<Vec<_>>();
         spans.sort_unstable();spans.dedup();spans
     }
@@ -1167,6 +1188,12 @@ fn select_table_quantity_candidates(quantities:&[ts_semantics::TableQuantity],ba
 // Quantity and a registered identity/configuration may consume the
 // same characters. Preserve a conflicting quantity as review evidence
 // instead of deleting all order counts based on the selected variant.
+fn declared_order_quantity(text:&str,q:&quantity::Quantity)->bool{
+    static LABEL:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    text.get(..q.start).is_some_and(|prefix|
+        LABEL.get_or_init(||Regex::new(r"(?:^|[\s,;；|])수량\s*[:：]?\s*$")
+            .expect("written order quantity label")).is_match(prefix))
+}
 fn quantity_role_conflict(text:&str,q:&quantity::Quantity,
     identities:&[(usize,usize)],configuration:&[(usize,usize)])->bool{
     let overlap=|&(a,b):&(usize,usize)|a<q.end&&q.start<b;
@@ -3901,7 +3928,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
         let h=&hits[index];
         let e=&events[h.evidence];
         blocks.entry(e.paragraph).or_default().push((e.start,true,item));
-        quantities.extend(h.quantities.iter().copied());
+        quantities.extend(h.quantities.iter().copied().filter(|&q|h.competes_for_order_slot(q)));
     }
     for q in quantities{
         let e=&events[q];
@@ -3924,7 +3951,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
             if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                 FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
                 (!hit.quantities.is_empty()&&
-                    (hit.quantities.iter().any(|&i|i!=source)||claims[source]!=1))||
+                    (hit.quantities.iter().any(|&i|i!=source&&hit.competes_for_order_slot(i))||claims[source]!=1))||
                 (hit.quantities.is_empty()&&(claims[source]!=0||!standalone.contains(&source))){
                 return false;
             }
@@ -3945,7 +3972,8 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     for (item,&hit_index) in planned.iter().enumerate(){
         let hit=&hits[hit_index];
         let product=&events[hit.evidence];
-        let mut direct=hit.quantities.clone();
+        let mut direct=hit.quantities.iter().copied().filter(|&source|
+            hit.competes_for_order_slot(source)).collect::<Vec<_>>();
         direct.sort_unstable();
         direct.dedup();
         for (source,is_direct) in direct.into_iter().map(|i|(i,true))
@@ -5358,6 +5386,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         let pool=scope.as_ref().or_else(||search.probes.get(skip_until).map(|p|&p.hypotheses));
         let (identity_spans,configuration_spans)=pool
             .map(|p|model::quantity_role_spans(skip_until,p)).unwrap_or_default();
+        let mut declared_table_count=false;
         let (quantity_values,mut competing_quantities)=if trimmed.contains('|'){
             let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
             let header_quantity=geometry.lines[..line.number].iter().rev()
@@ -5367,6 +5396,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                         matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
                         .then(||cells.iter().position(|&c|c=="수량")).flatten()
                 });
+            declared_table_count=header_quantity.is_some();
             select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,&identity_spans)
         }else{(slice.quantities.clone(),Vec::new())};
         // Preserve the identity-specific role alternatives, not a
@@ -5378,7 +5408,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 return false;
             }
             let (mut order,mut configuration)=(Vec::new(),Vec::new());
-            for (index,candidate) in evaluated.relations.iter().enumerate().filter(|(_,c)|c.applicable){
+            for (index,candidate) in evaluated.relations.iter().enumerate()
+                .filter(|(_,c)|c.relation_status.participates()){
                 if quantity_role_conflict(trimmed,q,&[],&candidate.configuration){
                     configuration.push(index);
                 }else{order.push(index);}
@@ -5387,12 +5418,16 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 if quantity_role_conflict(trimmed,q,&[],&configuration_spans){
                     competing_quantities.push(q.clone());return false;
                 }
+                if declared_table_count||declared_order_quantity(trimmed,q){
+                    quantity_roles.push(((q.start,q.end),Vec::new(),Vec::new(),true));
+                }
                 return true;
             }
             // Fully explained configuration is not a separate order
             // count. A possible count must remain in the common graph.
             if order.is_empty(){competing_quantities.push(q.clone());return false;}
-            quantity_roles.push(((q.start,q.end),order,configuration));
+            quantity_roles.push(((q.start,q.end),order,configuration,
+                declared_table_count||declared_order_quantity(trimmed,q)));
             true
         }).collect::<Vec<_>>();
         let matched=evaluated.decision;
@@ -5412,11 +5447,28 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // or the min/max envelope of several SKU candidates.
         let role_span=if relation_spans.len()>1{
             let begin=line.start+offset;
-            let end=quantity_values.iter().filter(|q|q.start<skip_until.len())
-                .map(|q|q.start).min().unwrap_or(skip_until.len());
-            trim_span(skip_until,0,end).filter(|&(a,b)|
-                relation_spans.iter().all(|&(start,end)|begin+a<=start&&end<=begin+b)&&
-                field_selection.permits("product",(offset+a,offset+b)))
+            // A collected candidate that covers the others is a written
+            // role extent (e.g. a full alias with its model substring).
+            // Prefer an independently selected product field when it
+            // covers the candidates. Never invent a candidate envelope.
+            let covers=|(a,b):(usize,usize)|relation_spans.iter().all(|&(start,end)|
+                begin+a<=start&&end<=begin+b);
+            let explicit=field_selection.selected.iter().filter(|c|c.kind=="product"&&
+                c.span.0>=offset&&c.span.1<=offset+skip_until.len())
+                .map(|c|(c.span.0-offset,c.span.1-offset)).filter(|&span|covers(span))
+                .min_by_key(|&(a,b)|b-a);
+            explicit.or_else(||relation_spans.iter().map(|&(a,b)|(a-begin,b-begin))
+                .find(|&span|covers(span))).or_else(||{
+                    // A full collected record slice is an existing
+                    // boundary hypothesis, not a min/max SKU envelope.
+                    // Only independently established order-count roles
+                    // can narrow it. A configurational rival cannot.
+                    let end=quantity_values.iter().filter(|q|q.start<skip_until.len()&&
+                        quantity_roles.iter().find(|(span,..)|*span==(q.start,q.end))
+                            .is_none_or(|(_,_,configuration,_)|configuration.is_empty()))
+                        .map(|q|q.start).min().unwrap_or(skip_until.len());
+                    trim_span(skip_until,0,end).filter(|&span|covers(span))
+                }).filter(|&(a,b)|field_selection.permits("product",(offset+a,offset+b)))
         }else{term_span.or(Some((0,skip_until.len())))};
         let Some((p_start,p_end))=role_span else{
             // Different source roles cannot be manufactured into one
@@ -5454,15 +5506,15 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
             debug_assert!(document.contains_span("quantity",
                 DocumentSpan::in_record(line,(offset+q.start,offset+q.end))));
-            let roles=quantity_roles.iter().find(|(span,_,_)|*span==(q.start,q.end));
-            let disputed=roles.is_some_and(|(_,order,configuration)|!order.is_empty()&&!configuration.is_empty());
+            let roles=quantity_roles.iter().find(|(span,..)|*span==(q.start,q.end));
+            let disputed=roles.is_some_and(|(_,order,configuration,_)|!order.is_empty()&&!configuration.is_empty());
             let source=add_match(&mut events,line,offset+q.start,offset+q.end,
                 "quantity",q.value.to_string(),if disputed{"상품 구성과 주문 수량 상충; 확인 필요"}
                     else{"상품 행에 명시된 수량"});
             quantity_indexes.push(source);
-            if let Some((_,order,configuration))=roles{
+            if let Some((_,order,configuration,declared_order))=roles{
                 positioned_quantity_roles.push(QuantityRoleAlternatives{source,
-                    order:order.clone(),configuration:configuration.clone()});
+                    order:order.clone(),configuration:configuration.clone(),declared_order:*declared_order});
             }
         }
         // The matching slice excludes recipient text, but preserve the
@@ -6018,14 +6070,16 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             // interpretations remain traceable after role projection.
             if hit.identity_candidates.len()<=1&&hit.quantity_roles.is_empty(){continue;}
             let candidates=hit.identity_candidates.iter().map(|c|json!({
-                "productId":c.product_id,"variantId":c.variant_id,"applicable":c.applicable,
+                "productId":c.product_id,"variantId":c.variant_id,
+                "identityEvidence":c.relation_status.label(),"applicable":c.relation_status.participates(),
                 "startByte":hit.source_start+c.span.0,"endByte":hit.source_start+c.span.1,
                 "configuration":c.configuration.iter().map(|&(a,b)|json!({
                     "startByte":hit.source_start+a,"endByte":hit.source_start+b})).collect::<Vec<_>>()
             })).collect::<Vec<_>>();
             let roles=hit.quantity_roles.iter().map(|r|json!({
                 "startByte":events[r.source].start,"endByte":events[r.source].end,
-                "orderCandidates":r.order,"configurationCandidates":r.configuration
+                "orderCandidates":r.order,"configurationCandidates":r.configuration,
+                "declaredOrder":r.declared_order
             })).collect::<Vec<_>>();
             log.push(json!({"kind":"itemIdentityQuantityRoles",
                 "startByte":events[hit.evidence].start,"endByte":events[hit.evidence].end,
@@ -8138,6 +8192,42 @@ mod tests {
         assert!(seen);
     }
     #[test]
+    fn declared_order_count_protects_its_own_relationship_not_a_candidate_winner(){
+        let raw="GT-1 2개 수량: 3개";
+        let geometry=SourceGeometry::new(raw);
+        let make=|kind:&'static str,value:&str,text:&str|{
+            let start=raw.find(text).unwrap();
+            Evidence{kind,value:value.to_owned(),start,end:start+text.len(),line:0,paragraph:0,
+                reason:"test",recipient:None,item_id:None}
+        };
+        let events=vec![make("product","GT-1","GT-1"),make("quantity","2","2개"),make("quantity","3","3개")];
+        let qs=quantity::extract(raw);
+        assert!(!declared_order_quantity(raw,&qs[0]));
+        assert!(declared_order_quantity(raw,&qs[1]));
+        let mut hit=ProductHit{evidence:0,source_start:0,line:0,raw:raw.into(),
+            decision:Value::Null,identity_candidates:vec![],quantities:vec![1,2],
+            quantity_roles:vec![QuantityRoleAlternatives{source:1,order:vec![0],
+                configuration:vec![1],declared_order:false},
+                QuantityRoleAlternatives{source:2,order:vec![0,1],configuration:vec![],declared_order:true}],
+            common:false,each:false};
+        for profile in weights::EXPERIMENTS{
+            let claims=direct_quantity_claims(std::slice::from_ref(&hit),events.len());
+            assert_eq!(claims[1],1);
+            assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+                &[],0,&mut None,&geometry,None,profile,&mut HashMap::new()),vec![Some(2)]);
+        }
+        // Mere uniqueness or a larger count is not independent proof.
+        hit.quantity_roles[1].declared_order=false;
+        let claims=direct_quantity_claims(std::slice::from_ref(&hit),events.len());
+        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+            &[],0,&mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
+        // Two independently declared order interpretations still compete.
+        hit.quantity_roles[1].declared_order=true;
+        hit.quantity_roles[0].declared_order=true;
+        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+            &[],0,&mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
+    }
+    #[test]
     fn disputed_item_counts_do_not_clear_an_independent_direct_count(){
         let raw="GT-1 709 2개\nGT-1 709 3개\n709 4개";
         let geometry=SourceGeometry::new(raw);
@@ -8157,7 +8247,7 @@ mod tests {
             ProductHit{evidence:i*2,source_start:e.start,line:i,raw:e.value.clone(),
                 decision:Value::Null,identity_candidates:vec![],
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:i*2+1,order:vec![0],
-                    configuration:vec![1]}]}else{vec![]},
+                    configuration:vec![1],declared_order:false}]}else{vec![]},
                 quantities:vec![i*2+1],common:false,each:false}
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
@@ -8195,7 +8285,7 @@ mod tests {
             ProductHit{evidence,source_start:e.start,line:e.line,raw:e.value.clone(),
                 decision:Value::Null,identity_candidates:vec![],
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:evidence+1,order:vec![0],
-                    configuration:vec![1]}]}else{vec![]},
+                    configuration:vec![1],declared_order:false}]}else{vec![]},
                 quantities:if i<2{vec![evidence+1]}else{vec![]},common:false,each:false}
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
@@ -8204,6 +8294,26 @@ mod tests {
                 &mut None,&geometry,None,profile,&mut HashMap::new());
             assert_eq!(links,vec![None,None,Some(5)]);
         }
+    }
+    #[test]
+    fn independently_declared_order_quantity_survives_variant_role_conflict(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+            {"id":"vwhite","color":"White","option":"가방 포함"}
+        ]);
+        let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\nGT-1 가방 포함 2개 수량: 3개";
+        let result=blind_spot_analysis(raw,&catalog);
+        let items=result["recipients"][0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),1);
+        assert_eq!(items[0]["productId"],"pgt");
+        assert!(items[0]["variantId"].is_null());
+        assert_eq!(items[0]["quantity"],3);
+        assert_eq!(items[0]["quantityConfirmed"],true);
+        assert!(items[0]["sources"].as_array().unwrap().iter().any(|s|s["field"]=="quantity"&&s["text"]=="3개"));
+        assert!(result["candidates"].as_array().unwrap().iter().any(|s|s["kind"]=="quantity"&&
+            s["text"]=="2개"&&s["recipientId"].is_null()));
     }
     #[test]
     fn ambiguous_model_keeps_written_item_role_and_independent_count(){

@@ -969,6 +969,23 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 mod tests{
     use super::*;
     #[test]
+    fn unresolved_identity_does_not_erase_verified_count_value_or_item_link(){
+        let raw="GT-1 3개";
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let p=json!({"field":"product","start":0,"end":4,"text":"GT-1"});
+        let q=json!({"field":"quantity","start":5,"end":7,"text":"3개"});
+        let rs=json!([{"items":[{"id":"item","productId":null,"variantId":null,
+            "quantity":3,"quantityConfirmed":true,"sources":[p,q]}]}]);
+        assert_eq!(field_state(&units,&rs,(0,4),"product"),None);
+        assert_eq!(field_state(&units,&rs,(0,4),"variant"),None);
+        assert_eq!(field_state(&units,&rs,(5,7),"quantity"),Some("3".into()));
+        assert_eq!(item_relationship(&units,&rs,(5,7),"quantity_link"),Some((0,4)));
+        let mut unresolved=rs.clone();
+        unresolved[0]["items"][0]["quantityConfirmed"]=json!(false);
+        assert_eq!(field_state(&units,&unresolved,(5,7),"quantity"),None);
+        assert_eq!(item_relationship(&units,&unresolved,(5,7),"quantity_link"),None);
+    }
+    #[test]
     fn same_direction_quantity_reassignment_has_distinct_target_candidates(){
         let raw="가 A B 2개";
         let source=|token:&str,field:&str|{
