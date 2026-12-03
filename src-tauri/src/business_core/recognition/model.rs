@@ -1175,12 +1175,34 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     // constrain the applicable identity. Distinct coordinates survive.
     let mut relation_candidates=Vec::new();
     let mut relation_cache=TermMatches::new();
-    let mut seen_relations=HashSet::new();
-    let mut by_product=HashMap::<&str,Vec<(Option<String>,Vec<(usize,usize)>)>>::new();
+    // Index positioned identities once; never scan the catalog
+    // occurrence pool again for every candidate. Weak name fragments
+    // may be a displayed recommendation but not extra written items.
+    let mut positioned=HashMap::<&str,Vec<(usize,usize)>>::new();
+    for e in hypotheses.names.iter().filter(|e|e.priority>=2)
+        .chain(hypotheses.family.iter()).chain(hypotheses.color_codes.iter())
+        .chain(hypotheses.semantic.iter()){
+        if e.span.0<e.span.1{
+            positioned.entry(str_field(e.p,"id")).or_default().push(e.span);
+        }
+    }
+    for alias in &hypotheses.aliases{
+        positioned.entry(str_field(alias.product,"id")).or_default()
+            .extend(alias.spans.iter().copied().filter(|&(a,b)|a<b));
+    }
+    let displayed=available.iter().map(|e|(str_field(e.p,"id"),e.span))
+        .collect::<HashSet<_>>();
+    for entry in &hypotheses.names{
+        let id=str_field(entry.p,"id");
+        if entry.priority<2&&entry.span.0<entry.span.1&&displayed.contains(&(id,entry.span)){
+            positioned.entry(id).or_default().push(entry.span);
+        }
+    }
     for entry in &available{
         let id=str_field(entry.p,"id");
+        let Some(mut positions)=positioned.remove(id)else{continue;};
         let applicable=chosen.as_ref().is_none_or(|pick|str_field(pick.p,"id")==id);
-        let configs=by_product.entry(id).or_insert_with(||{
+        let configs={
             let options=variants(entry.p);
             let named=product_qualifiers(entry.p,verified);
             let compatible=|v:&&Value|{
@@ -1191,27 +1213,23 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             };
             let eligible=options.iter().copied().filter(compatible).collect::<Vec<_>>();
             let eligible=if eligible.is_empty(){options}else{eligible};
-            if eligible.is_empty(){return vec![(None,vec![])];}
-            eligible.into_iter().map(|v|{
+            if eligible.is_empty(){vec![(None,vec![])]}
+            else{eligible.into_iter().map(|v|{
                 let variant=str_field(v,"id");
                 ((!variant.is_empty()).then(||variant.to_owned()),
                     variant_configuration_spans(text,entry.p,v,&mut relation_cache))
-            }).collect()
+            }).collect::<Vec<_>>()}
+        };
+        // Same-identity nested spelling spans describe one occurrence.
+        // Sort by start ascending/end descending; a linear pass
+        // preserves every non-contained position.
+        positions.sort_unstable_by(|a,b|a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut furthest=0usize;
+        positions.retain(|&(_,end)|{
+            if end<=furthest{false}else{furthest=end;true}
         });
-        // Use the original collected occurrence spans, not synthetic
-        // category/brand display extents. Overlapping spellings remain
-        // one source occurrence; distinct written positions are retained.
-        let mut positions=Vec::new();
-        visit_occurrences(hypotheses,|_,pid,_,span|{
-            if pid==id&&span.0<span.1{positions.push(span);}
-        });
-        positions.sort_unstable();positions.dedup();
-        let original=positions.clone();
-        positions.retain(|&(a,b)|!original.iter().any(|&(c,d)|
-            (a,b)!=(c,d)&&c<=a&&b<=d));
         for position in positions{
-            if !seen_relations.insert((id,position)){continue;}
-            for (variant_id,configuration) in configs.iter(){
+            for (variant_id,configuration) in &configs{
                 relation_candidates.push(ProductRelationCandidate{
                     product_id:id.to_owned(),variant_id:variant_id.clone(),span:position,
                     configuration:configuration.clone(),applicable});
