@@ -98,5 +98,25 @@ mod tests{
     use super::*;
     fn parse(a:&[&str])->Result<Options>{Options::parse(a.iter().map(OsString::from))}
     #[test]fn options_conflict(){assert!(parse(&["-Full","-Update"]).is_err());assert!(parse(&["-PreparedOcrRoot","a"]).is_err());assert!(parse(&["-ApprovalSha256","x"]).is_err());assert!(parse(&["-Full","-Full"]).is_err());assert!(parse(&["-Update","-BaselineZip","a b.zip"]).unwrap().update);}
+    #[test]fn selection_full_update_and_explicit_baseline(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let release=s.0.join("release");fs::create_dir(&release).unwrap();
+        let fp="a".repeat(64);
+        let root=release.join(format!("ocr-cache-{fp}"));fs::create_dir(&root).unwrap();
+        for file in archive::required(){
+            let p=root.join(&file);fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p,if file=="bando-runtime-id.txt"{fp.as_bytes()}else{b"fixture"}).unwrap();
+        }
+        assert!(matches!(select(&s.0,&release,&fp,&parse(&["-Full","-PreparedOcrRoot",root.to_str().unwrap()]).unwrap()).unwrap(),Source::Full(p) if p==root));
+        let stage=s.0.join("stage");fs::create_dir(&stage).unwrap();
+        archive::copy_tree(&root,&stage.join("ocr")).unwrap();
+        for name in ["BANDO-HUB.exe","build-info.json","ocr-required-id.txt"]{fs::write(stage.join(name),b"fixture").unwrap();}
+        let baseline=release.join("BANDO-HUB-v0.8.2-windows-x64.zip");
+        archive::write_zip(&stage,&baseline).unwrap();
+        for options in [parse(&[]).unwrap(),parse(&["-Update"]).unwrap(),parse(&["-BaselineZip",baseline.to_str().unwrap()]).unwrap()]{
+            assert!(matches!(select(&s.0,&release,&fp,&options).unwrap(),Source::Baseline(p) if p==baseline));
+        }
+        assert!(select(&s.0,&release,&"b".repeat(64),&parse(&["-BaselineZip",baseline.to_str().unwrap()]).unwrap()).is_err());
+    }
     #[test]fn names(){assert_eq!(package_name("0.8.2",true,false),"BANDO-HUB-v0.8.2-windows-x64.zip");assert_eq!(package_name("0.8.2",false,true),"BANDO-HUB-v0.8.2-update-x64-image-migration.zip");assert!(!image_name("../a.png"));assert!(image_name("a.png"));}
 }

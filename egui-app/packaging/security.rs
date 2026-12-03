@@ -39,11 +39,15 @@ pub fn env_value(name:&str)->Result<Option<String>>{
     if let Some(v)=process_value(name)?{return Ok(Some(v));}
     user_value(name)
 }
+fn resolve_scope(process:Vec<Option<String>>,user:impl FnOnce()->Result<Vec<Option<String>>>)->Result<Vec<String>>{
+    let count=process.len();
+    let values=if process.iter().any(Option::is_some){process}else{user()?};
+    if values.len()!=count{return fail("Incomplete independent approval configuration");}
+    values.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||"Incomplete independent approval configuration; do not mix scopes".into())
+}
 pub fn scoped_values(names:&[&str])->Result<Vec<String>>{
     let process=names.iter().map(|name|process_value(name)).collect::<Result<Vec<_>>>()?;
-    let values=if process.iter().any(Option::is_some){process}
-        else{names.iter().map(|name|user_value(name)).collect::<Result<Vec<_>>>()?};
-    values.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||"Incomplete independent approval configuration; do not mix scopes".into())
+    resolve_scope(process,||names.iter().map(|name|user_value(name)).collect::<Result<Vec<_>>>())
 }
 pub fn approval(o:&Options)->Result<(PathBuf,String)>{
     if let (Some(p),Some(d))=(&o.approval,&o.digest){return Ok((p.clone(),d.clone()));}
@@ -110,6 +114,18 @@ mod tests{
         assert!(select_run(&json!({"total_count":2,"workflow_runs":[run(1,"success","a"),run(2,"failure","a")]}),"a","p").is_err());
         assert!(select_run(&json!({"total_count":1,"workflow_runs":[run(1,"success","b")]}),"a","p").is_err());
         assert!(select_run(&json!({"total_count":1,"workflow_runs":[run(1,"success","a")]}),"a","p").is_ok());
+    }
+    #[test]fn approval_scope_is_atomic_and_lazy(){
+        let pair=||Ok(vec![Some("user-path".into()),Some("user-hash".into())]);
+        assert_eq!(resolve_scope(vec![None,None],pair).unwrap(),vec!["user-path","user-hash"]);
+        assert_eq!(resolve_scope(vec![Some("process-path".into()),Some("process-hash".into())],||panic!("user lookup not needed")).unwrap(),vec!["process-path","process-hash"]);
+        assert!(resolve_scope(vec![Some("process-path".into()),None],||panic!("must not mix scopes")).is_err());
+        assert!(resolve_scope(vec![None,None],||Ok(vec![None,Some("user-hash".into())])).is_err());
+    }
+    #[cfg(windows)]
+    #[test]fn missing_user_registry_value_is_not_an_error(){
+        let name=format!("BANDO_PACKAGING_SYNTHETIC_MISSING_{}",uuid::Uuid::new_v4().simple());
+        assert!(user_value(&name).unwrap().is_none());
     }
     #[test]fn jobs_reject_wrong_attempt(){
         let j=json!({"total_count":1,"jobs":[{"name":"history","head_sha":"a","run_attempt":1,"status":"completed","conclusion":"success"}]});

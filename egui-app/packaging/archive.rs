@@ -82,7 +82,7 @@ pub fn required()->Vec<String>{
     for model in ["PP-OCRv5_mobile_det","korean_PP-OCRv5_mobile_rec"]{for f in ["inference.json","inference.pdiparams","inference.yml"]{v.push(format!("models/{model}/{f}"));}}
     v
 }
-fn walk(root:&Path)->Result<Vec<(String,PathBuf,bool)>>{
+fn walk_filtered(root:&Path,skip_ocr:bool)->Result<Vec<(String,PathBuf,bool)>>{
     directory(root)?;let mut out=Vec::new();let mut pending=vec![root.to_owned()];let mut seen=BTreeSet::new();
     while let Some(dir)=pending.pop(){
         for entry in fs::read_dir(dir)?{
@@ -90,11 +90,40 @@ fn walk(root:&Path)->Result<Vec<(String,PathBuf,bool)>>{
             if reparse(&m)||!m.is_dir()&&!m.is_file(){return fail("Nonregular tree entry");}
             let relative=path.strip_prefix(root)?.to_str().ok_or("Non-Unicode package path")?.replace('\\',"/");
             if !safe_relative(&relative)||!seen.insert(relative.to_lowercase()){return fail("Unsafe or duplicate tree path");}
+            if skip_ocr&&relative.eq_ignore_ascii_case("ocr"){
+                if relative!="ocr"||!m.is_dir(){return fail("Invalid OCR directory");}
+                continue;
+            }
             if m.is_dir(){pending.push(path.clone());}
             out.push((relative,path,m.is_dir()));
         }
     }
     out.sort_by(|a,b|a.0.cmp(&b.0));Ok(out)
+}
+fn walk(root:&Path)->Result<Vec<(String,PathBuf,bool)>>{walk_filtered(root,false)}
+pub fn package_hashes(root:&Path,full:bool)->Result<BTreeMap<String,String>>{
+    if full{directory(&root.join("ocr"))?;}
+    else if fs::symlink_metadata(root.join("ocr")).is_ok(){return fail("Update unexpectedly includes OCR");}
+    let mut result=BTreeMap::new();
+    for (name,path,dir) in walk_filtered(root,full)?{
+        if !dir{result.insert(name,hash_file(&path)?);}
+    }
+    Ok(result)
+}
+/// Windows exclusive open; keep the file itself so a crash releases the
+/// handle automatically and a new process never races a lock-file deletion.
+pub fn packaging_lock(release:&Path)->Result<fs::File>{
+    directory(release)?;
+    let path=release.join(".bando-packager.lock");
+    if fs::symlink_metadata(&path).is_ok(){regular(&path)?;}
+    #[cfg(windows)]{
+        use std::os::windows::fs::OpenOptionsExt;
+        let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).custom_flags(0x00200000).open(&path)
+            .map_err(|e|io::Error::new(e.kind(),format!("Packaging lock unavailable: {e}")))?;
+        if reparse(&file.metadata()?)||!file.metadata()?.is_file(){return fail("Invalid packaging lock");}
+        Ok(file)
+    }
+    #[cfg(not(windows))]{fail("Packaging lock requires Windows")}
 }
 pub fn tree_hashes(root:&Path)->Result<BTreeMap<String,String>>{
     let mut out=BTreeMap::new();for (name,path,dir) in walk(root)?{if !dir{out.insert(name,hash_file(&path)?);}}Ok(out)
@@ -270,6 +299,27 @@ mod tests{
         let backup=fs::read_dir(&scratch.0).unwrap().filter_map(|x|x.ok()).find(|e|e.file_name().to_string_lossy().ends_with(".bak")).unwrap();
         assert_eq!(fs::read(backup.path()).unwrap(),b"old");
         assert!(publish(&candidate,&target).is_err());assert_eq!(fs::read(&target).unwrap(),b"new");
+    }
+    #[test]fn package_hashes_skip_only_verified_ocr_subtree(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("stage");fs::create_dir_all(root.join("ocr")).unwrap();
+        fs::write(root.join("ocr/large"),b"ocr").unwrap();
+        fs::write(root.join("BANDO-HUB.exe"),b"exe").unwrap();
+        let hashes=package_hashes(&root,true).unwrap();
+        assert_eq!(hashes.len(),1);
+        assert_eq!(hashes["BANDO-HUB.exe"],hash_bytes(b"exe"));
+        assert!(package_hashes(&root,false).is_err());
+        fs::remove_dir_all(root.join("ocr")).unwrap();
+        assert!(package_hashes(&root,true).is_err());
+        assert_eq!(package_hashes(&root,false).unwrap(),hashes);
+    }
+    #[cfg(windows)]
+    #[test]fn package_lock_excludes_concurrent_process_handles_and_releases(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let first=packaging_lock(&s.0).unwrap();
+        assert!(packaging_lock(&s.0).is_err());
+        drop(first);
+        assert!(packaging_lock(&s.0).is_ok());
     }
     #[test]fn reject_traversal(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let zip=s.0.join("bad.zip");let mut w=ZipWriter::new(fs::File::create(&zip).unwrap());w.start_file("../escape",SimpleFileOptions::default()).unwrap();w.write_all(b"x").unwrap();w.finish().unwrap();assert!(extract(&zip,&s.0.join("out")).is_err());assert!(!s.0.join("escape").exists());}
 }

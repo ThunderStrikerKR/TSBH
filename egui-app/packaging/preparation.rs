@@ -33,6 +33,20 @@ fn candidate_inventory(root:&Path,out:&Path)->Result<()>{
     println!("Independent review required. This is NOT an approval.");
     Ok(())
 }
+fn resume_candidate(repo:&Path,target:&Path,review:&Path)->Result<bool>{
+    let exists=fs::symlink_metadata(target).is_ok();let recorded=fs::symlink_metadata(review).is_ok();
+    if !exists&&!recorded{return Ok(false);}
+    if !exists||!recorded{return fail("Incomplete previous candidate or review record; preserve both for independent review");}
+    // This digest only rechecks the previously recorded candidate bytes.
+    // It is not an independent release approval; no OCR code runs here.
+    let digest=archive::hash_file(review)?;
+    let recorded=archive::Inventory::load(review,&digest)?;
+    recorded.verify_tree(target,&policy::fingerprint(repo)?)?;
+    metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),target)?;
+    println!("[OCR] Existing candidate unchanged; no rebuild. Independent approval still required.");
+    println!("[CANDIDATE SHA256] {digest}");
+    Ok(true)
+}
 pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
     let release=repo.join("release");
     fs::create_dir_all(&release)?;archive::directory(&release)?;
@@ -45,9 +59,7 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
         return run(Command::new(&python).current_dir(&scratch.0).args(["-I","-B"])
             .arg(repo.join("scripts/prepare-ocr-inputs.py")).arg("prepare").arg(&input));
     }
-    if fs::symlink_metadata(&target).is_ok()||fs::symlink_metadata(&output_manifest).is_ok(){
-        return fail("Candidate or review record exists; preserve it and review independently");
-    }
+    if resume_candidate(repo,&target,&output_manifest)?{return Ok(());}
     let (root,manifest,digest)=approval(o,&input,&input_manifest)?;
     let approved=archive::Inventory::load_inputs(&manifest,&digest)?;
     approved.verify_inputs(&root)?;
@@ -96,6 +108,14 @@ mod tests{
         fs::write(root.join("file"),b"changed").unwrap();
         assert!(candidate_inventory(&root,&out).is_err());
         assert_eq!(fs::read(out).unwrap(),before);
+    }
+    #[test]fn incomplete_candidate_cannot_be_silently_rebuilt(){
+        let s=Scratch::new(&std::env::temp_dir()).unwrap();
+        let target=s.0.join("ocr");let review=s.0.join("review.json");
+        assert!(!resume_candidate(&s.0,&target,&review).unwrap());
+        fs::create_dir(&target).unwrap();
+        assert!(resume_candidate(&s.0,&target,&review).is_err());
+        assert!(target.is_dir());assert!(!review.exists());
     }
     #[test]fn preparation_paths_are_separate(){
         let (a,b,c,d)=candidate_paths(Path::new("release"),"0.8.2");

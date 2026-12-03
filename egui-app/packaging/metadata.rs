@@ -89,13 +89,22 @@ fn zip_inventory(path:&Path)->Result<Inventory>{
     for i in 0..zip.len(){
         let mut e=zip.by_index(i)?;
         let name=e.name()?.into_owned();
+        // Windows treats directory spelling case-insensitively. Refuse
+        // noncanonical spellings rather than silently omit installed metadata.
+        if name.to_ascii_lowercase().starts_with(&ZIP_SITE.to_ascii_lowercase())&&!name.starts_with(ZIP_SITE){
+            return fail("Noncanonical OCR site-packages ZIP path");
+        }
         let Some(relative)=name.strip_prefix(ZIP_SITE)else{continue;};
         let mut parts=relative.split('/');
         let folder=parts.next().unwrap_or("");let lower=folder.to_ascii_lowercase();
         if lower.ends_with(".egg-info"){return fail("Legacy egg metadata not permitted");}
         if !lower.ends_with(".dist-info"){continue;}
         folders.insert(folder.to_owned());
-        if parts.next()==Some("METADATA")&&parts.next().is_none(){
+        let leaf=parts.next();
+        if leaf.is_some_and(|v|v.eq_ignore_ascii_case("METADATA")&&v!="METADATA"){
+            return fail("Noncanonical wheel METADATA filename");
+        }
+        if leaf==Some("METADATA")&&parts.next().is_none(){
             if e.is_dir()||!processed.insert(folder.to_owned()){return fail("Duplicate or invalid ZIP wheel metadata");}
             insert(&mut out,&read_metadata(&mut e)?)?;
         }
@@ -139,6 +148,46 @@ mod tests{
         for raw in [&b"Name: paddleocr\nName: paddlepaddle\nVersion: 1\n\n"[..],b"Name: paddleocr\n Version: 1\n\n",b"Name: paddleocr\nVersion: 1\n 2\n\n",b"Name: paddleocr\n\nVersion: 1\n"]{assert!(metadata(raw).is_err());}
         assert!(parse_lock("paddleocr==1").is_err());
         assert_eq!(metadata(b"nAmE: Foo_Bar\nVERSION: 1.2\n\n").unwrap(),("foo-bar".into(),"1.2".into()));
+    }
+    #[test]fn case_variant_zip_metadata_cannot_be_ignored(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let zip=s.0.join("case.zip");
+        let mut w=zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        w.start_file("ocr/runtime/lib/site-packages/unexpected.egg-info/PKG-INFO",zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(b"Name: unexpected").unwrap();w.finish().unwrap();
+        assert!(zip_inventory(&zip).is_err());
+    }
+    #[test]fn python_metadata_parity(){
+        let (s,expected)=fixture();let site=s.0.join("ocr/runtime/Lib/site-packages");
+        let lock=s.0.join("requirements.lock");
+        fs::write(&lock,format!("PaddleOCR==3.2.0 --hash=sha256:{}\nPaddlePaddle==3.2.0 --hash=sha256:{}\n","a".repeat(64),"b".repeat(64))).unwrap();
+        let python=std::env::var_os("BANDO_METADATA_PARITY_PYTHON");
+        let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/validate-ocr-audit-lock.py");
+        for (name,raw,valid) in [
+            ("canonical",b"Metadata-Version: 2.1\r\nName: PaddleOCR\r\nVersion: 3.2.0\r\nSummary: Example\r\n continuation\r\n\r\nbody".as_slice(),true),
+            ("wrong",b"Name: paddleocr\nVersion: 0\n\n",false),
+            ("duplicate",b"Name: paddleocr\nName: paddleocr\nVersion: 3.2.0\n\n",false),
+            ("missing",b"Name: paddleocr\n\n",false),
+        ]{
+            fs::write(site.join("paddleocr-3.2.0.dist-info/METADATA"),raw).unwrap();
+            let native=tree_inventory(&site).and_then(|found|compare(&expected,&found)).is_ok();
+            assert_eq!(native,valid,"{name}");
+            let zip=s.0.join(format!("{name}.zip"));
+            let mut w=zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for (n,v) in &expected{
+                let p=format!("{n}-{v}.dist-info/METADATA");
+                w.start_file(format!("{ZIP_SITE}{p}"),zip::write::SimpleFileOptions::default()).unwrap();
+                w.write_all(&fs::read(site.join(p)).unwrap()).unwrap();
+            }w.finish().unwrap();
+            assert_eq!(zip_inventory(&zip).and_then(|found|compare(&expected,&found)).is_ok(),valid,"{name} zip");
+            if let Some(python)=&python{
+                for (flag,path) in [("--site-packages",&site),("--baseline-zip",&zip)]{
+                    let legacy=std::process::Command::new(python).arg("-I").arg(&script).arg(&lock).arg(flag).arg(path).status().unwrap().success();
+                    assert_eq!(legacy,native,"{name} {flag}");
+                }
+            }
+        }
+        if python.is_some(){println!("PACKAGER-METADATA-PARITY: Python and Rust agree on eight fixture paths");}
     }
     #[test]fn missing_metadata_and_egg_rejected(){
         let (s,_)=fixture();let site=s.0.join("ocr/runtime/Lib/site-packages");

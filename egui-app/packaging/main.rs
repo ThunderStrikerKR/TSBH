@@ -5,6 +5,7 @@ mod policy;
 mod security;
 mod python_tools;
 mod preparation;
+mod images;
 use std::{env,fs,io,path::{Path,PathBuf},process::{Command,ExitCode}};
 use serde_json::{json,Value};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
@@ -43,23 +44,24 @@ fn copy_file(from:&Path,to:&Path)->Result<()>{
 fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // This program is a candidate until equivalent full/update acceptance.
     if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
-    let version=policy::version(repo)?;
+    let release=repo.join("release");
+    fs::create_dir_all(&release)?;archive::directory(&release)?;
+    // Keep the lock handle open through candidate assembly/publication.
+    let _lock=archive::packaging_lock(&release)?;
     if opts.prepare_inputs||opts.prepare_runtime{
-        return preparation::execute(repo,&version,&opts);
+        return preparation::execute(repo,&policy::version(repo)?,&opts);
     }
+    let commit=security::source_ci(repo)?;
+    let version=policy::version(repo)?;
     if version=="0.8.1"{
         return fail("Historical v0.8.1 implicit fresh-baseline packaging is not a current Rust release mode");
     }
-    let release=repo.join("release");
-    fs::create_dir_all(&release)?;
-    archive::directory(&release)?;
     let scratch=Scratch::new(&release)?;
     let fingerprint=policy::fingerprint(repo)?;
     let selected=policy::select(repo,&release,&fingerprint,&opts)?;
     println!("[PACKAGE] {}",selected.kind());
     let (approval,digest)=security::approval(&opts)?;
     let inventory=archive::Inventory::load(&approval,&digest)?;
-    let commit=security::source_ci(repo)?;
     let stage=scratch.0.join("stage");
     fs::create_dir(&stage)?;
     match &selected{
@@ -79,32 +81,21 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
             metadata::verify_tree(&repo.join("security/ocr/requirements.lock"),root)?;
         }
     }
+    security::same_checkout(repo,&commit)?;
+    // Persistent candidate-only target, separate from the legacy and normal
+    // developer build. Different feature modes cannot overwrite each other.
+    let target=repo.join(if opts.images{"egui-app/target/packager-images"}else{"egui-app/target/packager-ordinary"});
     let mut cargo=Command::new("cargo");
-    cargo.current_dir(repo).args(["build","--locked","--release","--manifest-path","egui-app/Cargo.toml","--bin","bando-hub-egui","--target","x86_64-pc-windows-msvc","--target-dir","egui-app/target","--no-default-features"]);
+    cargo.current_dir(repo).args(["build","--locked","--release","--manifest-path","egui-app/Cargo.toml","--bin","bando-hub-egui","--target","x86_64-pc-windows-msvc","--target-dir"]).arg(&target).arg("--no-default-features");
     if opts.images{cargo.args(["--features","product-image-migration"]);}
     run(&mut cargo)?;
-    let exe=repo.join("egui-app/target/x86_64-pc-windows-msvc/release/bando-hub-egui.exe");
+    security::same_checkout(repo,&commit)?;
+    let exe=target.join("x86_64-pc-windows-msvc/release/bando-hub-egui.exe");
     let exe_hash=archive::hash_file(&exe)?;
     copy_file(&exe,&stage.join("BANDO-HUB.exe"))?;
     copy_file(&repo.join("scripts/RUN_BANDO_HUB.cmd"),&stage.join("RUN_BANDO_HUB.cmd"))?;
     fs::write(stage.join("ocr-required-id.txt"),format!("{fingerprint}\r\n"))?;
-    if opts.images{
-        let map=read_json(&repo.join("src/tauri-product-images.json"))?;
-        let object=map.as_object().ok_or("Invalid product image map")?;
-        let names=object.values().map(|v|v.as_str().ok_or("Invalid image filename")).collect::<std::result::Result<std::collections::BTreeSet<_>,_>>()?;
-        if names.is_empty(){return fail("Product image map empty");}
-        let dir=stage.join("product-images");fs::create_dir(&dir)?;
-        let mut hashes=serde_json::Map::new();
-        for name in names{
-            if !policy::image_name(name){return fail("Invalid product image name");}
-            let source=repo.join("public/product-images").join(name);
-            if archive::regular(&source)?.len()==0{return fail("Empty product image");}
-            let hash=archive::hash_file(&source)?;
-            copy_file(&source,&dir.join(name))?;
-            hashes.insert(name.to_owned(),json!(hash.to_uppercase()));
-        }
-        write_json(&dir.join("bando-image-pack.json"),&Value::Object(hashes))?;
-    }
+    let image_hashes=if opts.images{Some(images::stage(repo,&stage)?)}else{None};
     let full=matches!(selected,policy::Source::Full(_));
     let lines=[
         format!("BANDO HUB v{version} - Windows x64"),
@@ -120,11 +111,15 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     write_json(&stage.join("build-info.json"),&json!({"commit":commit,"executableSha256":exe_hash.to_uppercase(),"architecture":"Windows x64","version":version,"packageType":selected.kind(),"productImageMigration":opts.images,"ocrFingerprint":fingerprint}))?;
     let zip=scratch.0.join("candidate.zip");
     let unpacked=scratch.0.join("extracted");
-    let expected=archive::tree_hashes(&stage)?;
+    // OCR is independently verified against the approved inventory above
+    // and below. Do not hash the same OCR payload again in the generic ZIP check.
+    let expected=archive::package_hashes(&stage,full)?;
     archive::write_zip(&stage,&zip)?;
     archive::extract(&zip,&unpacked)?;
-    if archive::tree_hashes(&unpacked)?!=expected{return fail("Extracted archive inventory differs from staged files");}
-    if archive::hash_file(&unpacked.join("BANDO-HUB.exe"))?!=exe_hash{return fail("Extracted EXE hash mismatch");}
+    let unpacked_hashes=archive::package_hashes(&unpacked,full)?;
+    if unpacked_hashes!=expected{return fail("Extracted archive inventory differs from staged files");}
+    if unpacked_hashes.get("BANDO-HUB.exe")!=Some(&exe_hash){return fail("Extracted EXE hash mismatch");}
+    images::verify(&unpacked_hashes,image_hashes.as_ref())?;
     if full{
         let ocr=unpacked.join("ocr");
         inventory.verify_tree(&ocr,&fingerprint)?;
