@@ -1555,9 +1555,29 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
     fn evaluate_row_partition(&self,search:&ProductSearch<'a,'s>,
         shared:Option<&features::DocumentFeatures<'_,'_,'_>>,alternatives_requested:&[(usize,usize)])
         ->Vec<SelectedRecord<'_,'a>>{
+        self.evaluate_row_partition_reusing(search,shared,alternatives_requested,None)
+    }
+    fn evaluate_row_partition_reusing<'d>(&'d self,search:&ProductSearch<'a,'s>,
+        shared:Option<&features::DocumentFeatures<'_,'_,'_>>,alternatives_requested:&[(usize,usize)],
+        baseline:Option<&[SelectedRecord<'d,'a>]>)->Vec<SelectedRecord<'d,'a>>{
+        // With no possible sender heading, the inherited sender state
+        // is always false. Unchanged groups can reuse their evaluated
+        // records exactly; a view with sender transitions still uses
+        // the same sequential evaluator.
+        let reusable=baseline.filter(|_|!self.rows.iter().any(|r|
+            r.explicit_zone==Some(SourceZone::Sender)));
         let mut selected=Vec::new();
         let mut sender_active=Some(false);
         for (group_index,group) in self.partitions.iter().enumerate(){
+            if let Some(rows)=reusable{
+                if !alternatives_requested.iter().any(|&(g,_)|g==group_index){
+                    let line=self.rows[group[0].rows[0]].line.number;
+                    let a=rows.partition_point(|r|r.row.line.number<line);
+                    let b=rows.partition_point(|r|r.row.line.number<=line);
+                    selected.extend_from_slice(&rows[a..b]);
+                    continue;
+                }
+            }
             // A boundary alternative is not a priority tier. Verify each
             // record against the same collected source evidence, without
             // requiring optional delivery fields or a unique SKU identity.
@@ -5475,9 +5495,9 @@ struct BoundaryChoice{
 }
 fn boundary_choice_rows<'d,'a,'s>(document:&'d DocumentCandidates<'a,'s>,
     search:&ProductSearch<'a,'s>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    choices:&[BoundaryChoice])->Option<Vec<SelectedRecord<'d,'a>>>{
+    choices:&[BoundaryChoice],baseline:&[SelectedRecord<'d,'a>])->Option<Vec<SelectedRecord<'d,'a>>>{
     let partitions=choices.iter().map(|c|(c.group,c.partition)).collect::<Vec<_>>();
-    let mut rows=document.evaluate_row_partition(search,shared,&partitions);
+    let mut rows=document.evaluate_row_partition_reusing(search,shared,&partitions,Some(baseline));
     for span in choices.iter().flat_map(|c|&c.deferred){
         let row=rows.iter_mut().find(|r|
             (r.row.line.start,r.row.line.start+r.row.line.text.len())==*span)?;
@@ -5616,7 +5636,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
             let base_relations=base_relations.get_or_insert_with(||base.relationships());
-            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
+            let rows=document.evaluate_row_partition_reusing(search,shared_features.as_ref(),&[(g,p)],Some(selected));
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             let relations=next.relationships();
@@ -5625,10 +5645,10 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // count or isolated names cannot prove a better boundary.
             let affected=[(geometry.utf16(whole.line.start) as u64,
                 geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
-            let comparison=compare_boundary_views(&base,base_relations,&next,&relations,
-                geometry,&[whole.line.number],&affected);
-            let viable=comparison.viable;
             if include_trace{
+                let comparison=compare_boundary_views(&base,base_relations,&next,&relations,
+                    geometry,&[whole.line.number],&affected);
+                let viable=comparison.viable;
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
                     "preservesRelationships":comparison.preserves,"correctedOwners":comparison.corrected_owners,
@@ -5643,10 +5663,13 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                     // synthetic fixtures without printing personal values.
                     "baseSpans":boundary_diagnostic_spans(&base.output),"nextSpans":boundary_diagnostic_spans(&next.output)}));
             }
-            if viable{local.push((p,next,relations));}
+            // A baseline comparison is diagnostic here, not an entry
+            // gate. All distinct evaluated views participate in the
+            // same configuration and relationship competition.
+            local.push((p,next,relations));
         }
-        // Local views may both improve an incomplete baseline. Compare
-        // them with each other before deciding that the line is ambiguous.
+        // Compare all evaluated views, including those incompatible
+        // with the initial view, before choosing a final composition.
         // No extra document evaluations or partition combinations.
         let affected=[(geometry.utf16(whole.line.start) as u64,
             geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
@@ -5681,7 +5704,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // it preserves all independent facts.
             if explained_by_view[i]{excluded[i]=true;continue;}
             let choice=BoundaryChoice{group:g,partition:p,deferred:conflicts.keys().copied().collect()};
-            let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice))
+            let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice),selected)
                 else{excluded[i]=true;ambiguous=true;continue;};
             let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
@@ -5705,7 +5728,28 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 choices_by_partition.insert(p,choice);
             }else{excluded[i]=true;ambiguous=true;}
         }
+        // Compare the already evaluated baseline as a participant,
+        // not a prefilter. A final replacement must establish a strict
+        // improvement over it and preserve the independent contract.
+        let baseline_relations=base_relations.as_ref();
+        let baseline_comparisons=local.iter().map(|(_,view,relations)|{
+            let prior=baseline_relations.expect("evaluated boundary");
+            let forward=compare_boundary_views(&base,prior,view,relations,
+                geometry,&[whole.line.number],&affected);
+            let reverse=compare_boundary_views(view,relations,&base,prior,
+                geometry,&[whole.line.number],&affected);
+            (forward.viable,reverse.viable,relations==prior&&view.output["recipients"]==base.output["recipients"])
+        }).collect::<Vec<_>>();
         let mut dominated=excluded.clone();
+        for (i,&(forward,reverse,equivalent)) in baseline_comparisons.iter().enumerate(){
+            if equivalent||reverse&&!forward{dominated[i]=true;}
+            if include_trace{
+                comparisons.push(json!({"kind":"recordCompositionBaselineCompetition",
+                    "startByte":whole.line.start,"partition":local[i].0,
+                    "baselineDominated":forward&&!reverse,"alternativeDominated":reverse&&!forward,
+                    "equivalent":equivalent}));
+            }
+        }
         for i in 0..local.len(){
             if excluded[i]{continue;}
             for j in i+1..local.len(){
@@ -5742,17 +5786,20 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             if let Some(index)=neutral.or_else(||
                 maximal.iter().all(|&i|local[i].2==local[first].2&&
                     local[i].1.output["recipients"]==local[first].1.output["recipients"]).then_some(first)){
-                let (p,view,relations)=local.swap_remove(index);
-                let choice=choices_by_partition.remove(&p).unwrap_or(BoundaryChoice{
-                    group:g,partition:p,deferred:vec![]});
-                winners.push((choice,view,relations));
+                let (forward,reverse,_)=baseline_comparisons[index];
+                if forward&&!reverse{
+                    let (p,view,relations)=local.swap_remove(index);
+                    let choice=choices_by_partition.remove(&p).unwrap_or(BoundaryChoice{
+                        group:g,partition:p,deferred:vec![]});
+                    winners.push((choice,view,relations));
+                }else{ambiguous=true;}
             }else{
                 ambiguous=true;
                 // Reuse the existing record carrier for the disputed
                 // configuration. Re-evaluate the independent fragments
                 // with the same source/quantity/delivery evaluator.
                 if let Some(choice)=common_configuration_boundary(document,g,&local,&maximal,geometry){
-                    if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice)){
+                    if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice),selected){
                         let view=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                             geometry,document,shared_features,person_label,search,rows)?;
                         let relations=view.relationships();
@@ -5765,7 +5812,14 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                                 "startByte":whole.line.start,"partition":choice.partition,
                                 "deferredFragments":choice.deferred.len(),"preservesCommonRelations":preserves}));
                         }
-                        if preserves{winners.push((choice,view,relations));}
+                        if preserves{
+                            let prior=base_relations.as_ref().expect("evaluated boundary");
+                            let forward=compare_boundary_views(&base,prior,&view,&relations,
+                                geometry,&[whole.line.number],&affected);
+                            let reverse=compare_boundary_views(&view,&relations,&base,prior,
+                                geometry,&[whole.line.number],&affected);
+                            if forward.viable&&!reverse.viable{winners.push((choice,view,relations));}
+                        }
                     }
                 }
             }
@@ -5786,7 +5840,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 let line=&document.rows[document.partitions[choice.group][0].rows[0]].line;
                 (geometry.utf16(line.start) as u64,geometry.utf16(line.start+line.text.len()) as u64)
             }).collect::<Vec<_>>();
-            if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),&choices){
+            if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),&choices,selected){
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             joint_evaluated=true;
@@ -8206,6 +8260,25 @@ mod tests {
         assert!(names.iter().any(|c|c["text"]=="이가상"));
         assert!(names.iter().all(|c|c["recipientId"].is_null()&&
             out["unassigned"].as_array().unwrap().contains(&c["id"])));
+    }
+    #[test]
+    fn unchanged_record_groups_reuse_the_same_boundary_selection(){
+        let catalog=state();
+        let raw="수취인: 김가상\n010-2345-6789\n709 1개 미등록 2개\n\n수취인: 이가상\nGT-1 1개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&catalog,"");
+        let doc=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let shared=features::DocumentFeatures::build(&geometry,&doc);
+        let base=doc.evaluate_rows(&search,shared.as_ref());
+        let key=|rows:&[SelectedRecord<'_,'_>]|rows.iter().map(|r|
+            (r.row.line.start,r.row.line.text.len(),r.zone,r.unresolved,r.product_clause)).collect::<Vec<_>>();
+        for (g,group) in doc.partitions.iter().enumerate().filter(|(_,g)|g.len()>1){
+            for p in 0..group.len(){
+                let expected=doc.evaluate_row_partition(&search,shared.as_ref(),&[(g,p)]);
+                let reuse=doc.evaluate_row_partition_reusing(&search,shared.as_ref(),&[(g,p)],Some(&base));
+                assert_eq!(key(&expected),key(&reuse));
+            }
+        }
     }
     #[test]
     fn delimiter_candidates_survive_missing_optional_fields_without_initial_priority(){

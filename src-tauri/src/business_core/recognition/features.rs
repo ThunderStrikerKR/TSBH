@@ -193,7 +193,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let structural=structural_tokens(&slots,occurrences);
         let repeats=find_repeats(&structural);
         let grouped=group_delivery_roles(&structural,occurrences);
-        let delivery_patterns=compatible_delivery_patterns(&grouped);
+        let delivery_patterns=compatible_delivery_hypotheses(&grouped);
         let pattern=normalized_pattern(&grouped,&delivery_patterns);
         let mut local=Vec::new();
         let mut start=0;
@@ -404,7 +404,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         }).collect::<Vec<_>>();
         let repeats=find_repeats(&tokens);
         let grouped=group_delivery_roles(&tokens,self.occurrences);
-        let patterns=compatible_delivery_patterns(&grouped);
+        let patterns=compatible_delivery_hypotheses(&grouped);
         [ADDRESS,CONTACT].map(|field|infer_delivery_order(&tokens,&repeats,&patterns,field))
     }
     // Persist only the common feature projection, not a second parser's
@@ -452,6 +452,8 @@ fn infer_delivery_order(structural:&[Token],repeats:&[Repeat],delivery_patterns:
         // order, allowing omissions without manufacturing missing facts.
         // When all such layouts agree on a role's direction, use that
         // agreement rather than demanding an exact token repeat.
+        // An uncertain role alone is not an observed endpoint.
+        if !structural.iter().any(|t|t.roles==field){return None;}
         let mut compatible=delivery_patterns.iter().filter_map(|layout|{
             let name=layout.iter().position(|&r|r==NAME)?;
             let at=layout.iter().position(|&r|r==field)?;
@@ -512,7 +514,7 @@ fn group_delivery_roles(tokens:&[Token],occurrences:&[DocumentOccurrence<'_>])->
 fn subsequence(actual:&[Token],expected:&[u16])->bool{
     let mut at=0;
     for t in actual{
-        let Some(next)=expected[at..].iter().position(|&r|r==t.roles)else{return false;};
+        let Some(next)=expected[at..].iter().position(|&r|r&t.roles!=0)else{return false;};
         at+=next+1;
     }
     true
@@ -525,24 +527,50 @@ fn subsequence(actual:&[Token],expected:&[u16])->bool{
 // conflicting orders cannot be repaired by a special-case search.
 fn compatible_delivery_patterns(tokens:&[Token])->Vec<Vec<u16>>{
     if tokens.iter().any(|t|t.roles.count_ones()!=1||t.roles&CORE==0){return Vec::new();}
+    collect_compatible_delivery_layouts(tokens)
+}
+// Both definite and competing lexical roles use the same observed
+// interval matcher. Only independently written names anchor a cycle.
+// A competing name cannot silently become a different role just to
+// make an interval fit. Learning identity remains the definite view.
+fn compatible_delivery_hypotheses(tokens:&[Token])->Vec<Vec<u16>>{
+    if tokens.iter().all(|t|t.roles.count_ones()==1){
+        compatible_delivery_patterns(tokens)
+    }else{collect_compatible_delivery_layouts(tokens)}
+}
+fn collect_compatible_delivery_layouts(tokens:&[Token])->Vec<Vec<u16>>{
+    if tokens.iter().any(|t|t.roles&CORE==0||
+        (t.roles&NAME!=0&&t.roles!=NAME)){return Vec::new();}
     let names=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles==NAME).then_some(i)).collect::<Vec<_>>();
     if names.len()<2{return Vec::new();}
     let first=names[0];let last=*names.last().unwrap();
     let prefix=&tokens[..first];let suffix=&tokens[last+1..];
     let mut candidates:Vec<Vec<u16>>=Vec::new();
+    let mut observed_templates=std::collections::HashSet::<Vec<u16>>::new();
+    // Solve only the role slots of a collected local template: at
+    // most four distinct optional roles, independent of document size.
+    // Never enumerate combinations of token roles across records.
+    // Each concrete template must fit every original masked interval.
+    fn fit_slots(masks:&[u16],seen:u16,layout:&mut Vec<u16>,out:&mut Vec<Vec<u16>>){
+        let Some((&mask,rest))=masks.split_first()else{
+            if !out.contains(layout){out.push(layout.clone());}
+            return;
+        };
+        let mut available=mask&CORE&!seen;
+        while available!=0{
+            let role=1u16<<available.trailing_zeros();
+            available&=!role;
+            layout.push(role);
+            fit_slots(rest,seen|role,layout,out);
+            layout.pop();
+        }
+    }
     let mut offer=|before:&[Token],after:&[Token]|{
-        let mut seen=NAME;
-        let mut layout=Vec::new();
-        for t in before{
-            if seen&t.roles!=0{return;}
-            seen|=t.roles;layout.push(t.roles);
-        }
-        layout.push(NAME);
-        for t in after{
-            if seen&t.roles!=0{return;}
-            seen|=t.roles;layout.push(t.roles);
-        }
-        if layout.len()>1&&!candidates.contains(&layout){candidates.push(layout);}
+        if before.len()+after.len()==0||before.len()+after.len()>=CORE.count_ones() as usize{return;}
+        let masks=before.iter().map(|t|t.roles).chain(std::iter::once(NAME))
+            .chain(after.iter().map(|t|t.roles)).collect::<Vec<_>>();
+        if !observed_templates.insert(masks.clone()){return;}
+        fit_slots(&masks,0,&mut Vec::with_capacity(masks.len()),&mut candidates);
     };
     // Edge records and internal intervals all generate the same kind
     // of hypothesis. A long or irregular interval is not expanded.
@@ -693,8 +721,11 @@ fn find_repeats(tokens:&[Token])->Vec<Repeat>{
 // an arbitrarily chosen layout. Version 2 is a distinct key namespace;
 // old frozen v1 snapshots remain readable and are never rewritten here.
 fn normalized_pattern(grouped:&[Token],layouts:&[Vec<u16>])->PatternIdentity{
+    // A compatible alternative is direction evidence, not a newly
+    // confirmed learning identity. Preserve the existing v3 key for
+    // every source containing a competing role.
     let roles=match layouts{
-        [layout]=>layout.clone(),
+        [layout] if grouped.iter().all(|t|t.roles.count_ones()==1)=>layout.clone(),
         _=>canonical(grouped,&find_repeats(grouped)),
     };
     PatternIdentity{version:3,roles}
@@ -864,6 +895,24 @@ mod tests{
             assert!(compatible_delivery_patterns(&tokens).is_empty());
             assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&[],ADDRESS),expected);
         }
+    }
+    #[test]
+    fn mixed_role_layouts_compare_original_intervals_without_changing_learning_identity(){
+        for (roles,expected) in [
+            (vec![NAME,ADDRESS,PRODUCT|QUANTITY,NAME,ADDRESS,CONTACT,PRODUCT],Some(true)),
+            (vec![ADDRESS,NAME,PRODUCT|QUANTITY,ADDRESS,CONTACT,NAME,PRODUCT],Some(false)),
+            (vec![NAME,ADDRESS|CONTACT,NAME,ADDRESS|CONTACT],None),
+            (vec![NAME,ADDRESS,PRODUCT|QUANTITY,NAME|PRODUCT,ADDRESS],None),
+        ]{
+            let tokens=token_sequence(&roles);
+            let hypotheses=compatible_delivery_hypotheses(&tokens);
+            assert!(compatible_delivery_patterns(&tokens).is_empty());
+            assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),expected);
+            assert_eq!(normalized_pattern(&tokens,&hypotheses),
+                normalized_pattern(&tokens,&[]));
+        }
+        let tokens=token_sequence(&[NAME,ADDRESS,PRODUCT|QUANTITY,NAME,ADDRESS,CONTACT,PRODUCT]);
+        assert!(!compatible_delivery_hypotheses(&tokens).is_empty());
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
