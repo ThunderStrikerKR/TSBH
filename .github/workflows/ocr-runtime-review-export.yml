@@ -1,0 +1,165 @@
+name: OCR runtime independent review export
+# Transfer original bytes only; no OCR execution, registration or release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - security/ocr/runtime-review-request.json
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ocr-runtime-review-export
+  cancel-in-progress: false
+jobs:
+  export:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate original unapproved runtime artifact and download raw ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REVIEW_DIR="$RUNNER_TEMP/runtime-review-export"
+          mkdir "$REVIEW_DIR"
+          python3 - <<'PY'
+          import json, os, pathlib, re, urllib.request
+          request = json.loads(pathlib.Path("security/ocr/runtime-review-request.json").read_text())
+          assert request["schemaVersion"] == 1 and request["purpose"] == "BYTE_PRESERVING_REVIEW_EXPORT_ONLY"
+          for key in ("sourceRunId", "artifactId"):
+              assert isinstance(request[key], str) and re.fullmatch(r"[0-9]+", request[key])
+          assert re.fullmatch(r"[0-9a-f]{40}", request["sourceCommit"])
+          assert re.fullmatch(r"[0-9a-f]{64}", request["artifactSha256"])
+          assert request["artifactName"] == "unapproved-ocr-runtime"
+          assert 0 < request["artifactBytes"] <= 1024 * 1024 * 1024
+          base = "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
+          def get(path):
+              r = urllib.request.Request(base + path, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "BANDO-HUB-review-export"
+              })
+              with urllib.request.urlopen(r, timeout=30) as response:
+                  return json.load(response)
+          run = get("/actions/runs/" + request["sourceRunId"])
+          assert run["head_sha"] == request["sourceCommit"]
+          assert run["path"] == ".github/workflows/ocr-approval-transfer.yml"
+          assert run["head_branch"] == "main" and run["head_repository"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          jobs = get("/actions/runs/" + request["sourceRunId"] + "/jobs?filter=latest&per_page=100")
+          assert jobs["total_count"] == len(jobs["jobs"])
+          transfer = [j for j in jobs["jobs"] if j["name"] == "transfer" and j["conclusion"] == "success"]
+          assert len(transfer) == 1
+          steps = {s["name"]: s["conclusion"] for s in transfer[0]["steps"]}
+          assert steps["Assemble only the independently reviewed offline inputs"] == "success"
+          assert steps["Upload runtime candidate for independent review"] == "success"
+          artifacts = get("/actions/runs/" + request["sourceRunId"] + "/artifacts?per_page=100")
+          assert artifacts["total_count"] == len(artifacts["artifacts"])
+          matches = [a for a in artifacts["artifacts"] if str(a["id"]) == request["artifactId"]]
+          assert len(matches) == 1
+          a = matches[0]
+          assert not a["expired"] and a["name"] == request["artifactName"]
+          assert a["size_in_bytes"] == request["artifactBytes"]
+          assert a["digest"] == "sha256:" + request["artifactSha256"]
+          pathlib.Path(os.environ["REVIEW_DIR"], "artifact-id.txt").write_text(request["artifactId"])
+          print("Original unapproved runtime source identity matched")
+          PY
+          id="$(cat "$REVIEW_DIR/artifact-id.txt")"
+          # curl does not forward Authorization to a different redirect host.
+          # HTTPS only, bounded size and elapsed time; never execute the ZIP.
+          curl --fail --silent --show-error --location --max-redirs 5 \
+            --proto '=https' --proto-redir '=https' --max-time 600 --max-filesize 1073741824 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" \
+            -o "$REVIEW_DIR/original.zip"
+      - name: Verify raw ZIP and split without changing bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          export REVIEW_DIR="$RUNNER_TEMP/runtime-review-export"
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          root = pathlib.Path(os.environ["REVIEW_DIR"])
+          request = json.loads(pathlib.Path("security/ocr/runtime-review-request.json").read_text())
+          archive = root / "original.zip"
+          assert archive.stat().st_size == request["artifactBytes"]
+          with archive.open("rb") as source:
+              assert hashlib.file_digest(source, "sha256").hexdigest() == request["artifactSha256"]
+          # Only read the candidate inventory; do not unpack or run the payload.
+          index = root / "index"
+          index.mkdir()
+          with zipfile.ZipFile(archive) as z:
+              names = z.namelist()
+              assert names.count("candidate.json") == 1
+              member = z.getinfo("candidate.json")
+              assert 0 < member.file_size <= 32 * 1024 * 1024
+              manifest = z.read(member)
+              (index / "candidate.json").write_bytes(manifest)
+          size = 256 * 1024 * 1024
+          rows = []
+          with archive.open("rb") as source:
+              for i in range(4):
+                  remaining = min(size, request["artifactBytes"] - i * size)
+                  if remaining <= 0:
+                      raise ValueError("Expected exactly four nonempty chunks for this review request")
+                  name = f"part-{i:02d}.bin"
+                  h = hashlib.sha256()
+                  with (root / name).open("xb") as out:
+                      count = 0
+                      while count < remaining:
+                          chunk = source.read(min(1024 * 1024, remaining - count))
+                          if not chunk:
+                              raise ValueError("Unexpected ZIP EOF")
+                          out.write(chunk)
+                          h.update(chunk)
+                          count += len(chunk)
+                  rows.append({"file": name, "bytes": count, "sha256": h.hexdigest()})
+              assert not source.read(1)
+          result = {"status": "UNAPPROVED_BYTE_TRANSFER_ONLY",
+                    "source": request, "candidateManifestSha256": hashlib.sha256(manifest).hexdigest(),
+                    "parts": rows}
+          (index / "review-index.json").write_text(json.dumps(result, indent=2) + "\n")
+          print(json.dumps(result, indent=2))
+          print("PASS: source ZIP byte identity retained; no runtime approval granted")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-runtime-review-index
+          path: ${{ runner.temp }}/runtime-review-export/index/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-runtime-review-part-00
+          path: ${{ runner.temp }}/runtime-review-export/part-00.bin
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-runtime-review-part-01
+          path: ${{ runner.temp }}/runtime-review-export/part-01.bin
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-runtime-review-part-02
+          path: ${{ runner.temp }}/runtime-review-export/part-02.bin
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-runtime-review-part-03
+          path: ${{ runner.temp }}/runtime-review-export/part-03.bin
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

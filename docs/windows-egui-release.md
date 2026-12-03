@@ -4,6 +4,12 @@
 
 
 
+## 215차 완성 런타임 독립 검토 자료 확보
+
+- 조립 run 47203251055 / source `cfcdb33` 성공, 미승인 runtime artifact 15773448568 (921184796 bytes). GitHub 연결 도구의 다운로드 최대 536870912 bytes 제한으로 원본 ZIP 독립 다운로드가 차단됨.
+- `ocr-runtime-review-export.yml`은 해당 원본 run·commit·artifact ID·크기·GitHub 기록 SHA256을 검증하고 ZIP 원본을 변경 없이 최대 256 MiB 조각 4개로 분할한다. 각 조각과 전체 ZIP 해시, 후보 manifest를 별도 검토용 자료로 제공한다. 다운로드 경로만 추가하며 후보 코드 실행·조립·승인·배포는 수행하지 않는다.
+- 독립 검토자는 네 조각을 순서대로 연결해 원본 ZIP 해시를 재확인하고, 전체 파일/승인 입력 출처 및 설치 메타데이터를 확인한 다음 별도 runtime 승인 여부를 판정한다. 원본과 분할본은 모두 미승인. 이후 R04/R07 비교 실행과 R05/R06 폐기는 검증 증거 확보 후 진행한다.
+
 ## 215차 잔여 배포 검증 범위 보완
 
 기존 compare matrix의 Full/Update 설치 및 OCR 검증 뒤 두 엔진 각각의 명시적 maintenance update, 원본 이미지/manifest/추출 파일 정합성, 일반 ZIP 불변, 틀린 승인 SHA256 거부 시 기존 ZIP 전체 해시 보존을 검사한다. Full/Update 시간 측정 뒤 실시하므로 기존 시간 측정을 섞지 않는다. 잘못된 승인 거부는 preflight 실패 경로의 보존 증거이며 모든 파일시스템 장애를 재현하는 검사는 아니다. Rust atomic replacement 단위 검사는 기존 유지. maintenance DB 이관의 운영 환경 검증과 비교 CI 실행은 여전히 별도다. 승인된 런타임 없는 상태에서 구형 엔진을 삭제하지 않는다.

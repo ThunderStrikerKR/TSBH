@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "purpose": "BYTE_PRESERVING_REVIEW_EXPORT_ONLY",
+  "sourceRunId": "47203251055",
+  "sourceCommit": "cfcdb3324d30f26a2e31ea064e7b948791aed32c",
+  "artifactId": "15773448568",
+  "artifactName": "unapproved-ocr-runtime",
+  "artifactBytes": 921184796,
+  "artifactSha256": "80be437eba623731ed25e350cffaca0686bd268c006218a0e9da1cd384beb8af"
+}
