@@ -5295,6 +5295,103 @@ fn compare_boundary_views(base:&RecordComposition,base_relations:&BoundaryRelati
     BoundaryComparison{corrected,corrected_owners:corrections.len(),preserves,
         new_boundary_relation,configuration_conflict,viable}
 }
+// An unresolved configuration attachment is not an unresolved order
+// relationship. Use only the already collected lexical fragments and
+// the relations common to every surviving interpretation.
+#[derive(Clone)]
+struct BoundaryChoice{
+    group:usize,
+    partition:usize,
+    deferred:Vec<(usize,usize)>,
+}
+fn boundary_choice_rows<'d,'a,'s>(document:&'d DocumentCandidates<'a,'s>,
+    search:&ProductSearch<'a,'s>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
+    choices:&[BoundaryChoice])->Option<Vec<SelectedRecord<'d,'a>>>{
+    let partitions=choices.iter().map(|c|(c.group,c.partition)).collect::<Vec<_>>();
+    let mut rows=document.evaluate_row_partition(search,shared,&partitions);
+    for span in choices.iter().flat_map(|c|&c.deferred){
+        let row=rows.iter_mut().find(|r|
+            (r.row.line.start,r.row.line.start+r.row.line.text.len())==*span)?;
+        if row.zone!=SourceZone::Unspecified{return None;}
+        row.unresolved=true;
+        row.product_clause=false;
+    }
+    Some(rows)
+}
+fn common_configuration_boundary<'a,'s>(document:&DocumentCandidates<'a,'s>,
+    group:usize,views:&[(usize,RecordComposition,BoundaryRelations)],maximal:&[usize],
+    geometry:&SourceGeometry<'_>)->Option<BoundaryChoice>{
+    let partitions=&document.partitions[group];
+    let line=document.rows[partitions[0].rows[0]].line.number;
+    let first=*maximal.first()?;
+    if maximal.len()<2||!maximal.iter().all(|&i|
+        partitions[views[i].0].configuration_layout&&views[i].2==views[first].2){
+        return None;
+    }
+    // The common facts include owner, identity and order-count source.
+    // Differing independent orders/delivery facts are not reconciled
+    // by choosing one view or taking their union.
+    let items=views[first].1.item_relations.by_line.get(&line)?;
+    let pairs=items.iter().map(|r|(r.product,r.order_quantity))
+        .collect::<BTreeSet<_>>();
+    if pairs.is_empty()||!maximal.iter().all(|&i|
+        views[i].1.item_relations.by_line.get(&line).is_some_and(|other|
+            other.iter().map(|r|(r.product,r.order_quantity)).collect::<BTreeSet<_>>()==pairs)){
+        return None;
+    }
+    let contains=|outer:(usize,usize),inner:(usize,usize)|
+        outer.0<=inner.0&&inner.1<=outer.1;
+    let mut choices=Vec::new();
+    for (p,partition) in partitions.iter().enumerate().skip(1){
+        if partition.configuration_layout{continue;}
+        let mut represented=BTreeSet::new();
+        let mut deferred=Vec::new();
+        let mut complete=true;
+        for &index in &partition.rows{
+            let row=&document.rows[index];
+            let extent=(row.line.start,row.line.start+row.line.text.len());
+            if row.explicit_zone.is_some()||row.ignored||row.note.is_some()||row.dispatch||
+                row.raw_address.is_some()||!row.contacts.is_empty()||row.common_hint{
+                complete=false;break;
+            }
+            let inside=pairs.iter().filter(|&&(product,count)|
+                contains(extent,product)&&contains(extent,count)).copied().collect::<Vec<_>>();
+            if inside.len()==1{
+                represented.insert(inside[0]);
+                continue;
+            }
+            if !inside.is_empty()||pairs.iter().any(|&(p,q)|
+                FieldTypeCandidate::overlaps(extent,p)||FieldTypeCandidate::overlaps(extent,q)){
+                complete=false;break;
+            }
+            // Every maximal evaluated view must explain the entire
+            // fragment as configuration of an independent order. The
+            // configuration's owner may differ across the views.
+            let explained=maximal.iter().all(|&i|
+                views[i].1.item_relations.by_line.get(&line).is_some_and(|orders|
+                    orders.iter().any(|order|
+                        pairs.contains(&(order.product,order.order_quantity))&&
+                        order.candidates.iter().filter(|r|r.relation_status.participates()).any(|r|
+                            contains(order.product,(order.source_start+r.span.0,order.source_start+r.span.1))&&
+                            r.configuration.iter().any(|&(a,b)|
+                                contains((order.source_start+a,order.source_start+b),extent))))));
+            if !explained{complete=false;break;}
+            deferred.push(extent);
+        }
+        if complete&&represented==pairs&&!deferred.is_empty()&&
+            deferred.iter().all(|&(a,b)|geometry.raw.get(a..b).is_some()){
+            choices.push(BoundaryChoice{group,partition:p,deferred});
+        }
+    }
+    // Equivalent duplicate partitions have no decision significance.
+    let first=choices.first()?;
+    let extents=|c:&BoundaryChoice|partitions[c.partition].rows.iter().map(|&i|{
+        let r=&document.rows[i].line;(r.start,r.start+r.text.len())
+    }).collect::<Vec<_>>();
+    let reference=extents(first);
+    choices.iter().all(|c|c.deferred==first.deferred&&extents(c)==reference)
+        .then(||first.clone())
+}
 fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
@@ -5304,7 +5401,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
     // candidate pool and selected extents are immutable throughout
     // comparison; avoid rescanning the initial partition.
      let mut base_relations=None;
-    let mut winners=Vec::<(usize,usize,RecordComposition,BoundaryRelations)>::new();
+    let mut winners=Vec::<(BoundaryChoice,RecordComposition,BoundaryRelations)>::new();
     let mut ambiguous=false;
     let mut comparisons=Vec::new();
     for (g,group) in document.partitions.iter().enumerate(){
@@ -5384,8 +5481,29 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             if maximal.iter().all(|&i|local[i].2==local[first].2&&
                 local[i].1.output["recipients"]==local[first].1.output["recipients"]){
                 let (p,view,relations)=local.swap_remove(first);
-                winners.push((g,p,view,relations));
-            }else{ambiguous=true;}
+                winners.push((BoundaryChoice{group:g,partition:p,deferred:vec![]},view,relations));
+            }else{
+                ambiguous=true;
+                // Reuse the existing record carrier for the disputed
+                // configuration. Re-evaluate the independent fragments
+                // with the same source/quantity/delivery evaluator.
+                if let Some(choice)=common_configuration_boundary(document,g,&local,&maximal,geometry){
+                    if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice)){
+                        let view=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
+                            geometry,document,shared_features,person_label,search,rows)?;
+                        let relations=boundary_relationships(&view.output);
+                        // Re-evaluation must establish precisely the
+                        // common independent facts, not invent a new one.
+                        let preserves=relations==local[first].2;
+                        if include_trace{
+                            comparisons.push(json!({"kind":"recordCompositionCommonRelations",
+                                "startByte":whole.line.start,"partition":choice.partition,
+                                "deferredFragments":choice.deferred.len(),"preservesCommonRelations":preserves}));
+                        }
+                        if preserves{winners.push((choice,view,relations));}
+                    }
+                }
+            }
         }else if !local.is_empty(){ambiguous=true;}
     }
     let count=winners.len();
@@ -5395,15 +5513,15 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
     // independently validated change.
     if count>0{
         if count==1{
-            base=winners.pop().unwrap().2;
+            base=winners.pop().unwrap().1;
             accepted=true;
         }else if count>1{
-            let choices=winners.iter().map(|(g,p,_,_)|(*g,*p)).collect::<Vec<_>>();
-            let affected=choices.iter().map(|&(g,_)|{
-                let line=&document.rows[document.partitions[g][0].rows[0]].line;
+            let choices=winners.iter().map(|(choice,_,_)|choice.clone()).collect::<Vec<_>>();
+            let affected=choices.iter().map(|choice|{
+                let line=&document.rows[document.partitions[choice.group][0].rows[0]].line;
                 (geometry.utf16(line.start) as u64,geometry.utf16(line.start+line.text.len()) as u64)
             }).collect::<Vec<_>>();
-            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
+            if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),&choices){
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             joint_evaluated=true;
@@ -5412,8 +5530,8 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // survive, rather than accumulating their scores.
             let base_relations=base_relations.as_ref().expect("evaluated boundary");
             let next_relations=boundary_relationships(&next.output);
-            let lines=choices.iter().map(|&(g,_)|
-                document.rows[document.partitions[g][0].rows[0]].line.number).collect::<Vec<_>>();
+            let lines=choices.iter().map(|choice|
+                document.rows[document.partitions[choice.group][0].rows[0]].line.number).collect::<Vec<_>>();
             // Apply exactly the same comparison against the baseline
             // and each local winner. A configuration-explained item
             // is not an independent fact to carry into the joint view.
@@ -5422,10 +5540,11 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                     geometry,&lines,&affected);
                 comparison.preserves&&!comparison.configuration_conflict
             };
-            if preserves(&base,base_relations)&&winners.iter().all(|(_,_,view,relations)|
+            if preserves(&base,base_relations)&&winners.iter().all(|(_,view,relations)|
                 preserves(view,relations)){
                 base=next;
                 accepted=true;
+            }else{ambiguous=true;}
             }else{ambiguous=true;}
         }
     }
@@ -8949,6 +9068,48 @@ mod tests {
             assert!(layouts.iter().any(|p|p[0]=="GT-1 4개 가방 포함 2개"));
             if expected==2{
                 assert!(layouts.iter().any(|p|p[1]=="가방 포함 2개 GT-1 3개"));
+            }
+        }
+    }
+    #[test]
+    fn b05_d02_ambiguous_configuration_keeps_common_independent_orders(){
+        for repeated in [true,false]{
+            let mut catalog=state();
+            let options=json!([
+                {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+                {"id":"vwhite","color":"White","option":"가방 포함"}
+            ]);
+            catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+            catalog["products"][2]["variants"]=options.clone();
+            if !repeated{
+                catalog["products"][0]["sellingUnit"]=json!("2개 구성");
+                catalog["products"][0]["variants"]=options.clone();
+            }
+            let second=if repeated{"GT-1"}else{"709"};
+            let second_id=if repeated{"pgt"}else{"p709"};
+            for (first_count,last_count) in [(4,3),(3,4)]{
+                let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\nGT-1 수량: {first_count}개 가방 포함 2개 {second} 수량: {last_count}개");
+                let out=blind_spot_analysis(&raw,&catalog);
+                let rows=out["recipients"].as_array().unwrap();
+                assert_eq!(rows.len(),1,"one independently established delivery");
+                let row=&rows[0];
+                assert_eq!(row["name"],"김가상");
+                assert_eq!(row["address"],"서울특별시 마포구 월드컵로 20");
+                assert_eq!(row["mobile"],"010-1234-5678");
+                let items=row["items"].as_array().unwrap();
+                assert_eq!(items.len(),2,"only independent written item occurrences");
+                for (id,count) in [("pgt",first_count),(second_id,last_count)]{
+                    let item=items.iter().find(|i|i["productId"]==id&&i["quantity"]==count)
+                        .expect("common independent item/count");
+                    assert_eq!(item["quantityConfirmed"],true);
+                    assert!(item["variantId"].is_null(),"unresolved option must not choose variant");
+                    assert!(item["sources"].as_array().unwrap().iter().any(|s|
+                        s["field"]=="quantity"&&s["text"]==format!("{count}개")));
+                }
+                assert!(out["candidates"].as_array().unwrap().iter().any(|c|
+                    c["kind"]=="quantity"&&c["text"]=="2개"&&c["recipientId"].is_null()));
+                assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
+                    e["kind"]=="recordCompositionCommonRelations"&&e["preservesCommonRelations"]==true));
             }
         }
     }
