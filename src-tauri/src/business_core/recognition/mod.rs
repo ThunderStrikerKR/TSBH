@@ -5950,8 +5950,8 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
     }
     let analysis = analyze_with_sender_review(raw,state,Some(&client_context),false,
         weights::BASELINE,false,old.get("senderReview"))?;
-    if let Some(review)=analysis.get("senderReview"){next["senderReview"]=review.clone();}
-    else if let Some(obj)=next.as_object_mut(){obj.remove("senderReview");}
+    // Null is a completed analysis with no sender, not a legacy order.
+    next["senderReview"]=analysis["senderReview"].clone();
     let mut incoming = analysis["recipients"].as_array().cloned().unwrap_or_default();
     let prior = old.get("recipients").and_then(Value::as_array)
         .ok_or("order.recipients must be an array")?;
