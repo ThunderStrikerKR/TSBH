@@ -14,5 +14,14 @@
     "pythonSha256": "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b",
     "pipSha256": "f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13",
     "reviewScope": "Independent downloaded ZIP byte/hash/path review, committed lock comparison, top-level wheel METADATA, model identities from successful pinned publisher source check. No runtime execution or release approval."
+  },
+  "assemblyPolicy": "SOURCE_ONLY_NO_PIP_BYTECODE",
+  "previousRuntimeReview": {
+    "artifactId": "15773448568",
+    "manifestSha256": "816e44b64157e8e40be8e15ab1537d7d0174218f768a56098c727733924526",
+    "bytecodeReviewRunId": "47214384363",
+    "byteIdentical": 9683,
+    "byteDifferent": 75,
+    "status": "UNAPPROVED_PRESERVE"
   }
 }

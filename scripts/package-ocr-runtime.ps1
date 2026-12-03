@@ -64,8 +64,9 @@ try {
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $env:PYTHONNOUSERSITE = "1"
     $env:PIP_CONFIG_FILE = 'NUL'
-    & $python "-I" "-B" "-X" "utf8" "-c" "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pip',run_name='__main__')" $bootstrap --isolated install --no-index --find-links (Join-Path $inputs "wheels") --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check --target $site -r $requirements
+    & $python "-I" "-B" "-X" "utf8" "-c" "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pip',run_name='__main__')" $bootstrap --isolated install --no-index --find-links (Join-Path $inputs "wheels") --require-hashes --only-binary=:all: --no-cache-dir --no-compile --disable-pip-version-check --target $site -r $requirements
     if ($LASTEXITCODE -ne 0) { throw "Approved offline OCR dependency install failed." }
+    if (@(Get-ChildItem -LiteralPath $site -Recurse -Force -File -Filter '*.pyc').Count) { throw "OCR candidate contains unexpected standalone Python bytecode." }
     Copy-Item -LiteralPath (Join-Path $inputs "models") -Destination (Join-Path $stage "models") -Recurse
     foreach ($name in @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec')) {
         foreach ($file in @('inference.json','inference.pdiparams','inference.yml')) {

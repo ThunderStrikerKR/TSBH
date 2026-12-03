@@ -4,6 +4,12 @@
 
 
 
+## 215차 불필요한 설치 바이트코드 생성 제거
+
+- run 47214384363: 정확한 Windows CPython 3.11.9 비교 실행 성공, 전체 9758개 중 9683 byte-identical / 75 byte-different. 원인은 아직 확정되지 않았고 변조로 단정하지 않는다. 이전 runtime 15773448568은 미승인 보존.
+- Python `-B`는 자동 import cache 기록만 차단하고 pip의 명시적 compileall을 막지 않는다. offline Rust 및 legacy PS 조립에 `--no-compile` 추가, site-packages의 standalone .pyc 거부, 새 Rust 후보 디렉터리 suffix source-only 사용. 원본 wheel/CPython ZIP 내부를 변경하지 않고, 실행 소스·의존성·공식 모델·기존 OCR fingerprint 유지. 기존 0.8.1 fresh 경로는 변경하지 않는다. `-B`를 사용하는 OCR 검사에서 별도 cache는 필요하지 않다. cold-start 및 크기 효과는 새 acceptance 전 미확정.
+- 기존 독립 검토된 입력 run/manifest/artifact 동일값으로 오프라인 조립만 재실행한다. request assemblyPolicy를 고정하고 이전 미승인 runtime과 구별한다. 새로운 후보의 독립 검토 및 배포 acceptance 전 승인하지 않는다. 기존 bytecode 검사 결과/파일은 증거로 유지한다.
+
 ## 215차 바이트코드 검사 환경 복구
 
 - run 47210367993은 Ubuntu 26.04의 setup-python 3.11.9 미지원으로 compiler 설치 단계에서 실패. 후보 바이트코드 비교 미실행. 나머지 보안 CI 3건 통과.

@@ -47,6 +47,7 @@ jobs:
         run: |
           $record = Get-Content -LiteralPath security/ocr/reviewed-input-request.json -Raw | ConvertFrom-Json
           if ($record.schemaVersion -ne 1 -or $record.purpose -ne 'OFFLINE_ASSEMBLY_ONLY' -or
+              $record.assemblyPolicy -ne 'SOURCE_ONLY_NO_PIP_BYTECODE' -or
               $record.sourceRunId -notmatch '^[0-9]+$' -or
               $record.manifestSha256 -notmatch '^[0-9a-f]{64}$' -or
               $record.sourceCommit -notmatch '^[0-9a-f]{40}$' -or

@@ -5,8 +5,8 @@ use serde_json::json;
 fn candidate_paths(release:&Path,version:&str)->(PathBuf,PathBuf,PathBuf,PathBuf){
     let input=release.join(format!("ocr-inputs-{version}-pinned-pip"));
     let input_manifest=release.join(format!("ocr-inputs-{version}-pinned-pip.candidate.json"));
-    let target=release.join(format!("ocr-baseline-{version}-pinned-pip"));
-    let output_manifest=release.join(format!("ocr-baseline-{version}-pinned-pip.candidate.json"));
+    let target=release.join(format!("ocr-baseline-{version}-pinned-pip-source-only"));
+    let output_manifest=release.join(format!("ocr-baseline-{version}-pinned-pip-source-only.candidate.json"));
     (input,input_manifest,target,output_manifest)
 }
 fn approval(o:&policy::Options,input:&Path,manifest:&Path)->Result<(PathBuf,PathBuf,String)>{
@@ -25,6 +25,7 @@ fn exact_lock(repo:&Path,inputs:&Path)->Result<()>{
 fn candidate_inventory(root:&Path,out:&Path)->Result<()>{
     let hashes=archive::tree_hashes(root)?;
     if hashes.is_empty(){return fail("Empty OCR candidate");}
+    if hashes.keys().any(|p|p.to_ascii_lowercase().starts_with("runtime/lib/site-packages/")&&p.to_ascii_lowercase().ends_with(".pyc")){return fail("OCR candidate contains unexpected standalone Python bytecode");}
     let entries=hashes.into_iter().map(|(path,sha256)|json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
     let data=serde_json::to_vec_pretty(&json!({"schemaVersion":1,"files":entries}))?;
     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(out)?;
@@ -79,7 +80,7 @@ pub fn execute(repo:&Path,version:&str,o:&policy::Options)->Result<()>{
         .env("PIP_CONFIG_FILE","NUL")
         .args(["-I","-B","-X","utf8","-c",python_tools::RUN_OFFLINE_PIP]).arg(&bootstrap)
         .args(["--isolated","install","--no-index","--find-links"]).arg(copied.join("wheels"))
-        .args(["--require-hashes","--only-binary=:all:","--no-cache-dir","--disable-pip-version-check","--target"])
+        .args(["--require-hashes","--only-binary=:all:","--no-cache-dir","--no-compile","--disable-pip-version-check","--target"])
         .arg(&site).arg("-r").arg(copied.join("requirements.lock")))?;
     archive::copy_tree(&copied.join("models"),&stage.join("models"))?;
     fs::write(stage.join("bando-runtime-id.txt"),format!("{}\r\n",policy::fingerprint(repo)?))?;
@@ -118,6 +119,19 @@ mod tests{
         fs::create_dir(&target).unwrap();
         assert!(resume_candidate(&s.0,&target,&review).is_err());
         assert!(target.is_dir());assert!(!review.exists());
+    }
+    #[test]fn candidate_rejects_standalone_bytecode(){
+        let s=Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("ocr");
+        let site=root.join("runtime/Lib/site-packages");
+        fs::create_dir_all(&site).unwrap();
+        fs::write(site.join("module.py"),b"pass").unwrap();
+        fs::write(site.join("module.pyc"),b"unexpected").unwrap();
+        let out=s.0.join("candidate.json");
+        assert!(candidate_inventory(&root,&out).is_err());
+        assert!(!out.exists());
+        fs::remove_file(site.join("module.pyc")).unwrap();
+        candidate_inventory(&root,&out).unwrap();
     }
     #[test]fn preparation_paths_are_separate(){
         let (a,b,c,d)=candidate_paths(Path::new("release"),"0.8.2");
