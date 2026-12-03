@@ -160,7 +160,7 @@ enum RepeatTransition{Unchanged,Created,Removed}
 #[derive(Clone,Copy)]
 struct RepeatObservation{fact:RepeatFact,transition:RepeatTransition,client_verified:bool}
 fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact>,
-    observations:&mut Vec<RepeatObservation>){
+    observations:&mut Vec<RepeatObservation>,selected_baseline:bool){
     if region.is_empty(){return;}
     let detect=|slots:&[VerifiedRoleSlot],after:bool|{
         let input=slots.iter().map(|s|(s.start,s.end,s.paragraph,
@@ -176,7 +176,7 @@ fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact
         .all(|s|s.client_verified);
     let mut new=after.difference(&before).copied().filter(|r|affected(*r))
         .collect::<BTreeSet<_>>();
-    let mut old=BTreeSet::new();
+    let mut prior=BTreeSet::new();
     for &fact in frozen{
         if fact.start<region[0].start||fact.end>region.last().unwrap().end{continue;}
         let lo=region.partition_point(|s|s.end<=fact.start);
@@ -189,7 +189,22 @@ fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact
         if local.first().is_none_or(|s|s.start!=fact.start)||
             local.last().is_none_or(|s|s.end!=fact.end){continue;}
         let before_valid=before.contains(&fact)||detect(local,false).contains(&fact);
-        if !before_valid{continue;}
+        if before_valid{prior.insert(fact);}
+    }
+    // A discovery mask is not a selected assignment. Modern source
+    // evidence can prove an original run even when competing lexical
+    // roles hid it in the frozen detector. Preserve validated frozen
+    // subruns; never count a second overlapping selected run.
+    if selected_baseline{
+        for &fact in &before{
+            if !prior.iter().any(|r|r.overlaps(fact.start,fact.end)){prior.insert(fact);}
+        }
+    }
+    let mut old=BTreeSet::new();
+    for fact in prior{
+        let lo=region.partition_point(|s|s.end<=fact.start);
+        let hi=region.partition_point(|s|s.start<fact.end);
+        let local=&region[lo..hi];
         let after_valid=after.contains(&fact)||(!affected(fact))||
             detect(local,true).contains(&fact);
         if after_valid{
@@ -372,7 +387,7 @@ fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&St
     let frozen=rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>();
     let mut observations=Vec::new();
     if let Some(verified)=verified{
-        for region in &verified.regions{classify_repeat_region(region,&frozen,&mut observations);}
+        for region in &verified.regions{classify_repeat_region(region,&frozen,&mut observations,structure["structuralSourceVersion"]==1);}
         return observations;
     }
     // Missing modern provenance is not permission to fall back to legacy.
@@ -388,7 +403,7 @@ fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&St
         usize::try_from(s["paragraph"].as_u64()?).ok()?,
         u16::try_from(s["roles"].as_u64()?).ok()?
     ))).collect::<Option<Vec<_>>>();
-    let Some(positions)=positions else{
+    let Some(_)=positions else{
         // Older snapshots do not contain the full lexical role mask.
         // They can prove unchanged frozen tokens only, never a new or
         // removed run. Every observed core occurrence within the original
@@ -475,18 +490,30 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
     let relevant=types.iter().copied().filter(|o|!verified.as_ref().is_some_and(|v|
         span_start(o).and_then(|s|usize::try_from(s).ok()).is_some_and(|s|v.dependent.contains(&s))))
         .collect::<Vec<_>>();
+    // Literal notes are not repeat tokens. Validate their independent
+    // source extents in one ordered pass rather than rescanning all
+    // observations for every note or every downstream statistic.
+    let note_masks=rows(&structure["slots"]).filter(|s|
+        s["roles"].as_u64().is_some_and(|m|m&31==0&&m&32!=0))
+        .filter_map(|s|s["start"].as_u64()).collect::<BTreeSet<_>>();
+    let mut notes=BTreeSet::new();
+    if types.iter().all(|o|span_start(o).zip(o["source"]["end"].as_u64()).is_some_and(|(a,b)|a<b)){
+        let mut previous_end=0;
+        for (i,o) in types.iter().enumerate(){
+            let start=span_start(o).unwrap();
+            let end=o["source"]["end"].as_u64().unwrap();
+            if previous_end<=start&&types.get(i+1).is_none_or(|n|span_start(n).unwrap()>=end)&&
+                note_masks.contains(&start)&&one(o,"initialCandidates")==Some("note")&&
+                one(o,"finalCandidates")==Some("note"){
+                notes.insert(start);
+            }
+            previous_end=previous_end.max(end);
+        }
+    }
     let valid=|o:&Value|{
         if !eligible(o)||one(o,"initialCandidates").is_none()||one(o,"finalCandidates").is_none(){return false;}
         let Some(start)=span_start(o).filter(|s|slots.contains_key(s))else{return false;};
-        // Preserve independent unchanged notes for literal order only.
-        // A note may not bypass a competing core role or source overlap.
-        let note=one(o,"initialCandidates")==Some("note")&&one(o,"finalCandidates")==Some("note")&&
-            rows(&structure["slots"]).any(|s|s["start"].as_u64()==Some(start)&&
-                s["roles"].as_u64().is_some_and(|m|m&31==0&&m&32!=0))&&
-            o["source"]["end"].as_u64().is_some_and(|end|end>start&&
-                types.iter().filter(|other|!std::ptr::eq(**other,o)).all(|other|
-                    span_start(other).zip(other["source"]["end"].as_u64()).is_some_and(|(a,b)|b<=start||a>=end)));
-        independent.as_ref().is_none_or(|starts|starts.contains(&start)||note)
+        independent.as_ref().is_none_or(|starts|starts.contains(&start)||notes.contains(&start))
     };
     if !relevant.is_empty()&&verified.as_ref().is_none_or(|v|v.complete)&&relevant.iter().all(|o|valid(o)){
         let initial=relevant.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
@@ -728,6 +755,32 @@ mod tests{
         let facts=repeat_observations(&structure,&types,None);
         assert_eq!(facts.len(),2);
         assert!(facts.iter().any(|o|o.fact.start==18&&matches!(o.transition,RepeatTransition::Unchanged)));
+    }
+    #[test]
+    fn verified_selected_repeat_does_not_depend_on_competing_frozen_mask(){
+        let old=["name","product","name","product"];
+        let structure=json!({"structuralSourceVersion":1,"slots":old.iter().enumerate().map(|(i,k)|{
+            let mask=if i==3{24}else{super::super::features::learning_role(k)};
+            json!({"start":2*i,"line":i,"scalar":2*i,"paragraph":0,"roles":mask,
+                "structuralSource":{"independentRoles":mask}})
+        }).collect::<Vec<_>>(),"repeats":[]});
+        let case=|last:&str|{
+            let obs=old.iter().enumerate().map(|(i,&a)|{
+                let b=if i==3{last}else{a};
+                let mut o=json!({"task":"type","source":{"start":2*i,"end":2*i+1},
+                    "initialCandidates":[a],"finalCandidates":[b],"eligibleForCandidateLearning":true,
+                    "outcome":if a==b{"unchanged_observed"}else{"explicit_correction_observed"}});
+                if a!=b{o["negativeCandidates"]=json!([a]);o["positiveCandidates"]=json!([b]);}
+                o
+            }).collect::<Vec<_>>();
+            repeat_observations(&structure,&obs.iter().collect::<Vec<_>>(),None)
+        };
+        let unchanged=case("product");
+        assert_eq!(unchanged.len(),1);
+        assert!(matches!(unchanged[0].transition,RepeatTransition::Unchanged));
+        let removed=case("address");
+        assert_eq!(removed.len(),1);
+        assert!(matches!(removed[0].transition,RepeatTransition::Removed));
     }
     #[test]
     fn independent_order_and_distance_survive_unassigned_nested_and_unresolved_sources(){
