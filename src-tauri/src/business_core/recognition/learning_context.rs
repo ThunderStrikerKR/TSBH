@@ -159,8 +159,8 @@ struct VerifiedRoleSlot{
 enum RepeatTransition{Unchanged,Created,Removed}
 #[derive(Clone,Copy)]
 struct RepeatObservation{fact:RepeatFact,transition:RepeatTransition,client_verified:bool}
-fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact>,
-    observations:&mut Vec<RepeatObservation>,selected_baseline:bool){
+fn classify_repeat_region(region:&[VerifiedRoleSlot],legacy_frozen:Option<&BTreeSet<RepeatFact>>,
+    observations:&mut Vec<RepeatObservation>){
     if region.is_empty(){return;}
     let detect=|slots:&[VerifiedRoleSlot],after:bool|{
         let input=slots.iter().map(|s|(s.start,s.end,s.paragraph,
@@ -176,30 +176,30 @@ fn classify_repeat_region(region:&[VerifiedRoleSlot],frozen:&BTreeSet<RepeatFact
         .all(|s|s.client_verified);
     let mut new=after.difference(&before).copied().filter(|r|affected(*r))
         .collect::<BTreeSet<_>>();
-    let mut prior=BTreeSet::new();
-    for &fact in frozen{
-        if fact.start<region[0].start||fact.end>region.last().unwrap().end{continue;}
-        let lo=region.partition_point(|s|s.end<=fact.start);
-        let hi=region.partition_point(|s|s.start<fact.end);
-        let local=&region[lo..hi];
-        // A region may include an independent repeat outside this frozen
-        // range. Revalidate the exact original range when the common
-        // detector's region-level partition differs. Never vote against
-        // a repeat merely because the detector chose a larger run.
-        if local.first().is_none_or(|s|s.start!=fact.start)||
-            local.last().is_none_or(|s|s.end!=fact.end){continue;}
-        let before_valid=before.contains(&fact)||detect(local,false).contains(&fact);
-        if before_valid{prior.insert(fact);}
-    }
-    // A discovery mask is not a selected assignment. Modern source
-    // evidence can prove an original run even when competing lexical
-    // roles hid it in the frozen detector. Preserve validated frozen
-    // subruns; never count a second overlapping selected run.
-    if selected_baseline{
-        for &fact in &before{
-            if !prior.iter().any(|r|r.overlaps(fact.start,fact.end)){prior.insert(fact);}
+    // Only legacy projections without recorded source provenance require
+    // frozen-repeat corroboration. Modern verified roles determine the
+    // original occurrences directly; candidate-derived repeats have no
+    // authority over either side of the transition.
+    let prior=if let Some(frozen)=legacy_frozen{
+        let mut prior=BTreeSet::new();
+        for &fact in frozen{
+            if fact.start<region[0].start||fact.end>region.last().unwrap().end{continue;}
+            let lo=region.partition_point(|s|s.end<=fact.start);
+            let hi=region.partition_point(|s|s.start<fact.end);
+            let local=&region[lo..hi];
+            // A region may include an independent repeat outside this frozen
+            // range. Revalidate the exact original range when the common
+            // detector's region-level partition differs. Never vote against
+            // a repeat merely because the detector chose a larger run.
+            if local.first().is_none_or(|s|s.start!=fact.start)||
+                local.last().is_none_or(|s|s.end!=fact.end){continue;}
+            let before_valid=before.contains(&fact)||detect(local,false).contains(&fact);
+            if before_valid{prior.insert(fact);}
         }
-    }
+        prior
+    }else{
+        before.clone()
+    };
     let mut old=BTreeSet::new();
     for fact in prior{
         let lo=region.partition_point(|s|s.end<=fact.start);
@@ -384,14 +384,18 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
     repeat_observations_from(structure,types,verified.as_ref())
 }
 fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&StructuralEvidence>)->Vec<RepeatObservation>{
-    let frozen=rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>();
+    // Do not even read candidate-derived repeats for modern projections.
+    // Legacy compatibility is selected by the stored source format,
+    // never by the outcome of the verified repeat detector.
+    let legacy_frozen=(structure["structuralSourceVersion"]!=1).then(||
+        rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>());
     let mut observations=Vec::new();
     if let Some(verified)=verified{
-        for region in &verified.regions{classify_repeat_region(region,&frozen,&mut observations,structure["structuralSourceVersion"]==1);}
+        for region in &verified.regions{classify_repeat_region(region,legacy_frozen.as_ref(),&mut observations);}
         return observations;
     }
     // Missing modern provenance is not permission to fall back to legacy.
-    if structure["structuralSourceVersion"]==1{return observations;}
+    let Some(frozen)=legacy_frozen else{return observations;};
     let Some(slots)=structure["slots"].as_array()else{return Vec::new();};
     let mut by_start=BTreeMap::<usize,Vec<&Value>>::new();
     for &o in types{
@@ -781,6 +785,51 @@ mod tests{
         let removed=case("address");
         assert_eq!(removed.len(),1);
         assert!(matches!(removed[0].transition,RepeatTransition::Removed));
+    }
+    #[test]
+    fn modern_verified_repeat_is_invariant_to_overlapping_frozen_subruns(){
+        let roles=["name","product","name","product","name","product"];
+        let mut structure=json!({"structuralSourceVersion":1,"slots":roles.iter().enumerate().map(|(i,k)|{
+            let mask=if i==5{24}else{super::super::features::learning_role(k)};
+            json!({"start":2*i,"line":i,"scalar":2*i,"paragraph":0,"roles":mask,
+                "structuralSource":{"independentRoles":mask}})
+        }).collect::<Vec<_>>(),"repeats":[]});
+        // Generate the competing candidate projection with the same
+        // detector used for the frozen structure, rather than inventing
+        // a different repetition algorithm for this regression.
+        let masks=[1u16,8,1,8,1,24];
+        let input=masks.iter().enumerate().map(|(i,&m)|(2*i,2*i+1,0,m)).collect::<Vec<_>>();
+        let frozen=super::super::features::verified_learning_repeats(&input);
+        assert_eq!(frozen.len(),1);
+        let short=RepeatFact::detected(&frozen[0]);
+        assert_eq!((short.start,short.end,short.period,short.cycles,short.remainder),(0,9,2,2,1));
+        let short=json!({"start":short.start,"end":short.end,"period":short.period,
+            "cycles":short.cycles,"remainder":short.remainder});
+        let case=|structure:&Value,last:&str|{
+            let obs=roles.iter().enumerate().map(|(i,&a)|{
+                let b=if i==5{last}else{a};
+                let mut o=json!({"task":"type","source":{"start":2*i,"end":2*i+1},
+                    "initialCandidates":[a],"finalCandidates":[b],"eligibleForCandidateLearning":true,
+                    "outcome":if a==b{"unchanged_observed"}else{"explicit_correction_observed"}});
+                if a!=b{o["negativeCandidates"]=json!([a]);o["positiveCandidates"]=json!([b]);}
+                o
+            }).collect::<Vec<_>>();
+            repeat_observations(structure,&obs.iter().collect::<Vec<_>>(),None)
+        };
+        // No frozen repeat, an overlapping short repeat, and the same
+        // full repeat must yield exactly the same modern learning facts.
+        for repeats in [json!([]),json!([short]),json!([{"start":0,"end":11,
+            "period":2,"cycles":3,"remainder":0}]),Value::Null]{
+            structure["repeats"]=repeats;
+            let unchanged=case(&structure,"product");
+            assert_eq!(unchanged.len(),1);
+            assert_eq!(unchanged[0].fact.shape(),"[2,3,0]");
+            assert!(matches!(unchanged[0].transition,RepeatTransition::Unchanged));
+            let removed=case(&structure,"address");
+            assert_eq!(removed.len(),1);
+            assert_eq!(removed[0].fact.shape(),"[2,3,0]");
+            assert!(matches!(removed[0].transition,RepeatTransition::Removed));
+        }
     }
     #[test]
     fn independent_order_and_distance_survive_unassigned_nested_and_unresolved_sources(){
