@@ -412,27 +412,63 @@ mod native {
     // A small dock is a temporary layout constraint, not a broken connection.
     // Preserve Split mode in the session; use Together geometry only until
     // the next region or window-membership change allows a proper split.
-    fn split_targets_with_chat(area:Rect,minimum:i32,footer:i32,chat_minimum:i32)
-        ->(Rect,Rect){
-        match split_slots(area,minimum,footer){
-            Ok((upper,lower)) if lower.height()>=chat_minimum=>(upper,lower),
-            _=>(overlap_main_target(area,footer),area),
+    fn split_targets_with_chat(area:Rect,minimum:i32,footer:i32,chats:&[Hwnd],
+        mut height:impl FnMut(Hwnd)->Result<i32,String>)->Result<(Rect,Rect),String>{
+        let fallback=||(overlap_main_target(area,footer),area);
+        let Ok((upper,lower))=split_slots(area,minimum,footer) else{
+            return Ok(fallback());
+        };
+        for &chat in chats{
+            if height(chat)?>lower.height(){return Ok(fallback());}
+        }
+        Ok((upper,lower))
+    }
+    #[derive(Default)]
+    struct MinimumHeights{
+        entries:std::collections::HashMap<Hwnd,(u32,isize,Instant,i32)>,
+    }
+    impl MinimumHeights{
+        fn get_or_query(&mut self,hwnd:Hwnd,dpi:u32,style:isize,now:Instant,
+            query:impl FnOnce()->Result<i32,String>)->Result<i32,String>{
+            if let Some(&(old_dpi,old_style,measured,height))=self.entries.get(&hwnd){
+                if dpi==old_dpi && style==old_style &&
+                    now.saturating_duration_since(measured)<Duration::from_secs(60){
+                    return Ok(height);
+                }
+            }
+            self.entries.remove(&hwnd);
+            let height=query()?;
+            self.entries.insert(hwnd,(dpi,style,now,height));
+            Ok(height)
+        }
+        fn height(&mut self,hwnd:Hwnd)->Result<i32,String>{
+            let dpi=unsafe{GetDpiForWindow(hwnd)}.max(96);
+            let style=unsafe{GetWindowLongPtrW(hwnd,GWL_STYLE)};
+            self.get_or_query(hwnd,dpi,style,Instant::now(),||min_visible_height(hwnd))
+        }
+    }
+    // Keep checking geometry on the existing safety wakeup; delay repairs
+    // of unchanged rejected targets, not new layouts.
+    #[derive(Default)]
+    struct SplitRetry{next:Option<Instant>,failures:u8}
+    impl SplitRetry{
+        fn ready(&self,now:Instant)->bool{self.next.is_none_or(|next|now>=next)}
+        fn reset(&mut self){*self=Self::default();}
+        fn defer(&mut self,now:Instant){
+            self.failures=self.failures.saturating_add(1).min(4);
+            self.next=Some(now+Duration::from_secs((5u64<<self.failures).min(60)));
         }
     }
     fn placement_drift(expected:&[(Hwnd,Rect)],mut observe:impl FnMut(Hwnd)->Option<Rect>)->bool{
         expected.iter().any(|(hwnd,target)|observe(*hwnd)!=Some(*target))
     }
-    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32,screen_bottom:i32)
-        ->Result<(Rect,Rect),String>{
+    fn stack_targets(area:Rect,main:Hwnd,chats:&[Hwnd],footer:i32,screen_bottom:i32,
+        mut height:impl FnMut(Hwnd)->Result<i32,String>)->Result<(Rect,Rect),String>{
         if chats.is_empty(){
             return Ok((split_main_without_chat(area,screen_bottom,footer),area));
         }
-        let minimum=min_visible_height(main)?;
-        let mut chat_minimum=0;
-        for chat in chats{
-            chat_minimum=chat_minimum.max(min_visible_height(*chat)?);
-        }
-        Ok(split_targets_with_chat(area,minimum,footer,chat_minimum))
+        let minimum=height(main)?;
+        split_targets_with_chat(area,minimum,footer,chats,height)
     }
 
     #[cfg(test)]
@@ -457,7 +493,7 @@ mod native {
             for (height,screen_bottom,footer) in [(900,1080,160),(760,1080,160),(1000,1080,160),(1300,1440,200)]{
                 let area=Rect{left:0,top:100,right:400,bottom:100+height};
                 // Empty chat set requires no native HWND or minimum query.
-                let (main,_)=stack_targets(area,0,&[],footer,screen_bottom).unwrap();
+                let (main,_)=stack_targets(area,0,&[],footer,screen_bottom,|_|panic!("no height query")).unwrap();
                 assert_eq!(main.bottom-footer,area.bottom.max(screen_bottom));
                 assert_eq!(main.top,area.top);
                 assert_eq!(main.left,area.left);
@@ -465,7 +501,7 @@ mod native {
                 let (opened,chat)=split_slots(area,400,footer).unwrap();
                 assert_eq!(opened.bottom-chat.top,footer);
                 assert!(opened.bottom<=area.bottom);
-                let (closed,_)=stack_targets(area,0,&[],footer,screen_bottom).unwrap();
+                let (closed,_)=stack_targets(area,0,&[],footer,screen_bottom,|_|panic!("no height query")).unwrap();
                 assert!(closed==main);
             }
         }
@@ -475,13 +511,13 @@ mod native {
             let short=Rect{bottom:450,..full};
             let chat_limited=Rect{bottom:650,..full};
             let expected=split_slots(full,400,160).unwrap();
-            assert!(split_targets_with_chat(full,400,160,400)==expected);
+            assert!(split_targets_with_chat(full,400,160,&[2],|_|Ok(400)).unwrap()==expected);
             for area in [short,chat_limited]{
-                let (main,chat)=split_targets_with_chat(area,400,160,400);
+                let (main,chat)=split_targets_with_chat(area,400,160,&[2],|_|Ok(400)).unwrap();
                 assert!(main==overlap_main_target(area,160));
                 assert!(chat==area);
             }
-            assert!(split_targets_with_chat(full,400,160,400)==expected);
+            assert!(split_targets_with_chat(full,400,160,&[2],|_|Ok(400)).unwrap()==expected);
         }
         #[test]
         fn split_placement_drift_uses_requested_not_observed_geometry(){
@@ -495,6 +531,60 @@ mod native {
             }
             assert!(!placement_drift(&requested,|_|Some(target)));
             assert!(placement_drift(&requested,|_|None));
+        }
+        #[test]
+        fn split_height_queries_stop_when_space_is_already_insufficient(){
+            let area=Rect{left:0,top:100,right:400,bottom:1000};
+            let mut calls=Vec::new();
+            let short=Rect{bottom:450,..area};
+            let result=stack_targets(short,1,&[2,3,4],160,1080,|hwnd|{
+                calls.push(hwnd);Ok(400)
+            }).unwrap();
+            assert!(result==(overlap_main_target(short,160),short));
+            assert_eq!(calls,vec![1]);
+            calls.clear();
+            let result=stack_targets(area,1,&[2,3,4],160,1080,|hwnd|{
+                calls.push(hwnd);Ok(if hwnd==2{1000}else{400})
+            }).unwrap();
+            assert!(result==(overlap_main_target(area,160),area));
+            assert_eq!(calls,vec![1,2]);
+            calls.clear();
+            let result=stack_targets(area,1,&[2,3,4],160,1080,|hwnd|{
+                calls.push(hwnd);Ok(400)
+            }).unwrap();
+            assert!(result==split_slots(area,400,160).unwrap());
+            assert_eq!(calls,vec![1,2,3,4]);
+        }
+        #[test]
+        fn split_height_cache_reuses_only_current_valid_measurements(){
+            let mut cache=MinimumHeights::default();
+            let now=Instant::now();
+            assert_eq!(cache.get_or_query(1,96,10,now,||Ok(400)).unwrap(),400);
+            assert_eq!(cache.get_or_query(1,96,10,now,||panic!("cached")).unwrap(),400);
+            assert_eq!(cache.get_or_query(2,96,10,now,||Ok(300)).unwrap(),300);
+            assert_eq!(cache.get_or_query(1,144,10,now,||Ok(600)).unwrap(),600);
+            assert_eq!(cache.get_or_query(1,144,11,now,||Ok(620)).unwrap(),620);
+            let later=now+Duration::from_secs(60);
+            assert!(cache.get_or_query(1,144,11,later,||Err("timeout".into())).is_err());
+            assert_eq!(cache.get_or_query(1,144,11,later,||Ok(640)).unwrap(),640);
+            cache.entries.remove(&1);
+            assert_eq!(cache.get_or_query(1,144,11,later,||Ok(650)).unwrap(),650);
+            assert_eq!(cache.get_or_query(2,96,10,now,||panic!("other window cached")).unwrap(),300);
+        }
+        #[test]
+        fn split_retry_backs_off_and_geometry_change_resets_it(){
+            let mut retry=SplitRetry::default();
+            let mut now=Instant::now();
+            assert!(retry.ready(now));
+            for seconds in [10,20,40,60,60]{
+                retry.defer(now);
+                assert!(!retry.ready(now+Duration::from_secs(seconds-1)));
+                now+=Duration::from_secs(seconds);
+                assert!(retry.ready(now));
+            }
+            retry.defer(now);
+            retry.reset();
+            assert!(retry.ready(now));
         }
         #[test]
         fn split_rejects_insufficient_space_for_covering_footer(){
@@ -656,6 +746,7 @@ mod native {
         overlap_footer:Option<(Hwnd,u32,i32,bool)>,
         last_target:Vec<(Hwnd,Rect)>,
         verify_after:Option<Instant>,verify_remaining:u8,
+        minimum_heights:MinimumHeights,split_retry:SplitRetry,
     }
     impl Session{
         pub(super) fn attach_independent_windows(&mut self){
@@ -711,6 +802,7 @@ mod native {
                 last_layout_epoch:0,last_observed:None,last_foreground:0,last_placed:Vec::new(),
                 last_monitor:None,overlap_footer:None,last_target:Vec::new(),
                 verify_after:None,verify_remaining:0,
+                minimum_heights:MinimumHeights::default(),split_retry:SplitRetry::default(),
             })
         }
         pub fn foreground_related(&self)->bool {
@@ -769,7 +861,7 @@ mod native {
             }
             // Split must compare against requested geometry even after the
             // bounded fast burst. Together retains its existing observed
-            // baseline. The existing five-second fallback bounds slow retries.
+            // baseline. The five-second safety check remains unchanged.
             let baseline=if self.mode==super::DockMode::Split{
                 &self.last_target
             }else{
@@ -777,8 +869,14 @@ mod native {
             };
             let drift=fallback && placement_drift(baseline,|hwnd|outer(hwnd).ok());
             let lost=fallback && self.windows.iter().any(|w|!w.alive());
+            let split=self.mode==super::DockMode::Split;
+            if changed || lost || !split || (fallback && !drift){
+                self.split_retry.reset();
+            }
+            let repair=drift && (!split || self.split_retry.ready(Instant::now()));
+            let slow_split_retry=split && repair && !changed && !lost && !settle_drift;
             self.last_observed=Some(observed.clone());
-            if !changed && !drift && !lost && !settle_drift{
+            if !changed && !repair && !lost && !settle_drift{
                 if fallback || foreground!=self.last_foreground{
                     self.last_foreground=foreground;
                     if fallback{self.last_sync=Some(Instant::now());}
@@ -791,15 +889,21 @@ mod native {
             if let Some(key)=layout_key{self.last_layout_key=key;}
             self.last_layout_epoch=observed.layout_epoch;
             self.last_foreground=foreground;
+            if self.last_monitor!=Some(monitor) || slow_split_retry{
+                self.minimum_heights.entries.clear();
+            }
             self.last_monitor=Some(monitor);
             let discovered=&observed.windows;
             self.windows.retain(|w|w.alive());
+            let tracked=&self.windows;
+            self.minimum_heights.entries.retain(|hwnd,_|tracked.iter().any(|w|w.hwnd==*hwnd));
             for c in discovered.iter().filter(|c|c.pid==self.pid){
                 if !self.windows.iter().any(|w|w.hwnd==c.hwnd) &&
                     self.windows.len()<32 {
                     // A window may close between the worker observation and
                     // this UI frame. Ignore that stale candidate only.
                     if let Ok(window)=Tracked::new(c){
+                        self.minimum_heights.entries.remove(&c.hwnd);
                         self.windows.push(window);
                         if !c.main {self.active_chat=Some(c.hwnd);}
                     }
@@ -856,7 +960,8 @@ mod native {
                 let (main_target,chat_target)=if self.mode==super::DockMode::Split {
                     if let Some(base)=base {
                         if unsafe{IsIconic(base)}!=0 {(region,region)}
-                        else {stack_targets(region,base,&chats,footer,screen_bottom)?}
+                        else {stack_targets(region,base,&chats,footer,screen_bottom,
+                            |hwnd|self.minimum_heights.height(hwnd))?}
                     } else {(region,region)}
                 }else {(region,region)};
                 for window in &self.windows {
@@ -896,9 +1001,11 @@ mod native {
             }
             self.last_target=requested;
             if self.mode==super::DockMode::Split{
-                if changed || lost || (drift&&!settle_drift){
+                if changed || lost {
                     self.verify_remaining=3;
                     self.verify_after=Some(Instant::now()+Duration::from_millis(120));
+                }else if slow_split_retry{
+                    self.split_retry.defer(Instant::now());
                 }
             }else{
                 self.verify_remaining=0;self.verify_after=None;
