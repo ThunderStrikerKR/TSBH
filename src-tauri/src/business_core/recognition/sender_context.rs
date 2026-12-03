@@ -332,7 +332,10 @@ fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
         let independent_name=lexical_identity(row).is_some_and(|(a,b)|
             !row.address_candidates.iter().any(|c|a<c.span.1&&c.span.0<b)&&
             !row.contacts.iter().any(|c|a<c.span.1&&c.span.0<b));
-        if !independent_name||!row.quantities.is_empty(){continue;}
+        // Quantity presence elsewhere on the same written row is not
+        // evidence against an independently sourced destination name.
+        // The name must still have independent address/contact support.
+        if !independent_name{continue;}
         for (j,other) in rows.iter().enumerate(){
             if !outside(j){continue;}
             let other=other.row;
