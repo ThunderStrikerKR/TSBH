@@ -114,12 +114,9 @@ fn verify_jobs(v:&Value,sha:&str,attempt:u64,names:&[&str])->Result<()>{
 }
 pub fn full_dependency_audit(repo:&Path,scratch:&Path,source:&Path)->Result<()>{
     let python=python_tools::prepare(repo,scratch,true)?;
-    // Preserve the independent Python metadata check for full archives
-    // alongside the native check and the hash-locked auditor.
+    // Approved metadata was checked by the native preflight; keep the
+    // independent hash-locked vulnerability auditor on the staged inventory.
     let site=source.join("runtime/Lib/site-packages");
-    run(Command::new(&python).current_dir(scratch).args(["-I","-B"])
-        .arg(repo.join("scripts/validate-ocr-audit-lock.py"))
-        .arg(repo.join("security/ocr/requirements.lock")).arg("--site-packages").arg(&site))?;
     let cache=repo.join("release/packaging-tools/auditor-wheel-cache");
     std::fs::create_dir_all(&cache)?;super::archive::directory(&cache)?;
     run(Command::new(&python).current_dir(scratch).args(["-I","-B"])

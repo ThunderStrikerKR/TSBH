@@ -1,4 +1,4 @@
-name: Independently reviewed OCR portable comparison
+name: Independently reviewed OCR portable acceptance
 # Only an explicitly committed independent review can initiate registration.
 # No generated manifest authorizes itself. No release publication.
 on:
@@ -18,16 +18,19 @@ jobs:
       artifact_id: ${{ steps.review.outputs.artifact_id }}
       artifact_sha: ${{ steps.review.outputs.artifact_sha }}
       manifest_sha: ${{ steps.review.outputs.manifest_sha }}
+      registered_run: ${{ steps.review.outputs.registered_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Validate explicit independent review request
         id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, re
+          import json, os, pathlib, re, urllib.request
           r = json.loads(pathlib.Path("security/ocr/reviewed-runtime-request.json").read_text())
           assert r["schemaVersion"] == 1
           assert r["purpose"] == "REGISTER_INDEPENDENTLY_REVIEWED_RUNTIME_FOR_PORTABLE_ACCEPTANCE"
@@ -35,13 +38,44 @@ jobs:
           fields = {"source_run": ("sourceRunId", r"[0-9]+"), "source_commit": ("sourceCommit", r"[0-9a-f]{40}"),
                     "artifact_id": ("artifactId", r"[0-9]+"), "artifact_sha": ("artifactSha256", r"[0-9a-f]{64}"),
                     "manifest_sha": ("manifestSha256", r"[0-9a-f]{64}")}
+          registered = r.get("registeredRuntime")
+          registered_run = ""
+          if registered is not None:
+              assert registered["manifestSha256"] == r["manifestSha256"]
+              for key, pattern in (("runId", r"[0-9]+"), ("artifactId", r"[0-9]+"), ("sourceCommit", r"[0-9a-f]{40}"), ("artifactSha256", r"[0-9a-f]{64}")):
+                  assert isinstance(registered[key], str) and re.fullmatch(pattern, registered[key])
+              repo = os.environ["GITHUB_REPOSITORY"]
+              base = f"https://api.github.com/repos/{repo}/actions/runs/{registered['runId']}"
+              def get(suffix):
+                  request = urllib.request.Request(base + suffix, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json", "User-Agent": "BANDO-HUB-approved-reuse"})
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      return json.load(response)
+              run = get("")
+              assert run["head_sha"] == registered["sourceCommit"] and run["head_repository"]["full_name"] == repo
+              assert run["head_branch"] == "main" and run["status"] == "completed"
+              assert run["path"] == ".github/workflows/ocr-reviewed-portable-comparison.yml"
+              jobs = get("/jobs?filter=latest&per_page=100")
+              assert jobs["total_count"] == len(jobs["jobs"])
+              matches = [j for j in jobs["jobs"] if j["name"] == "register / transfer" and j["conclusion"] == "success"]
+              assert len(matches) == 1
+              steps = {s["name"]: s["conclusion"] for s in matches[0]["steps"]}
+              assert steps["Register separately reviewed runtime without executing it"] == "success"
+              assert steps["Upload independently reviewed runtime"] == "success"
+              artifacts = get("/artifacts?per_page=100")
+              assert artifacts["total_count"] == len(artifacts["artifacts"])
+              matches = [a for a in artifacts["artifacts"] if str(a["id"]) == registered["artifactId"] and a["name"] == "approved-ocr-runtime" and not a["expired"] and a["digest"] == "sha256:" + registered["artifactSha256"]]
+              assert len(matches) == 1
+              registered_run = registered["runId"]
+              print("Reusing independently registered OCR; no reassembly or re-registration", registered_run)
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"registered_run={registered_run}", file=out)
               for key, (field, pattern) in fields.items():
                   assert isinstance(r[field], str) and re.fullmatch(pattern, r[field])
                   print(f"{key}={r[field]}", file=out)
           PY
   register:
     needs: review
+    if: needs.review.outputs.registered_run == ''
     uses: ./.github/workflows/ocr-approval-transfer.yml
     with:
       stage: register
@@ -83,10 +117,10 @@ jobs:
           else:
               raise SystemExit("Exact-commit security CI did not complete")
           PY
-  compare:
+  acceptance:
     needs: [review, register, exact-security-ci]
+    if: "!cancelled() && needs.review.result == 'success' && needs.exact-security-ci.result == 'success' && (needs.register.result == 'success' || (needs.register.result == 'skipped' && needs.review.outputs.registered_run != ''))"
     uses: ./.github/workflows/egui-portable-acceptance.yml
     with:
-      packaging_engine: compare
-      approved_runtime_run_id: ${{ github.run_id }}
+      approved_runtime_run_id: ${{ needs.review.outputs.registered_run || github.run_id }}
       approved_manifest_sha256: ${{ needs.review.outputs.manifest_sha }}

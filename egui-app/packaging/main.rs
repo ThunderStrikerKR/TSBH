@@ -79,7 +79,7 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
         if fs::symlink_metadata(&final_zip).is_ok(){archive::regular(&final_zip)?;}
         archive::regular(&repo.join("scripts/RUN_BANDO_HUB.cmd"))?;
         if full{
-            for path in ["scripts/verify-portable-ocr.py","scripts/run-locked-auditor.py","scripts/validate-ocr-audit-lock.py"]{
+            for path in ["scripts/verify-portable-ocr.py","scripts/run-locked-auditor.py"]{
                 archive::regular(&repo.join(path))?;
             }
         }
@@ -105,13 +105,12 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
         policy::Source::Baseline(zip)=>inventory.verify_baseline(zip,&fingerprint),
     })?;
     if full{
-        // Keep the independent Python comparator until approved full OCR
-        // acceptance proves parity on the complete installed inventory.
+        // Independent hash-locked vulnerability audit of the approved staged OCR.
         timed("full OCR dependency audit",||security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr")))?;
     }
     security::same_checkout(repo,&commit)?;
     // Shared dependency cache for both feature modes; the exclusive lock
-    // covers the build and private EXE snapshot. Legacy uses another target.
+    // covers the build and private EXE snapshot.
     let target=repo.join("egui-app/target/packager-release");
     let mut cargo=Command::new("cargo");
     cargo.current_dir(repo).args(["build","--locked","--release","--manifest-path","egui-app/Cargo.toml","--bin","bando-hub-egui","--target","x86_64-pc-windows-msvc","--target-dir"]).arg(&target).arg("--no-default-features");

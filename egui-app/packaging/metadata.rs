@@ -187,12 +187,10 @@ mod tests{
         w.write_all(b"Name: unexpected").unwrap();w.finish().unwrap();
         assert!(zip_inventory(&zip).is_err());
     }
-    #[test]fn python_metadata_parity(){
+    #[test]fn native_metadata_tree_and_zip_contract(){
         let (s,expected)=fixture();let site=s.0.join("ocr/runtime/Lib/site-packages");
         let lock=s.0.join("requirements.lock");
         fs::write(&lock,format!("PaddleOCR==3.2.0 --hash=sha256:{}\nPaddlePaddle==3.2.0 --hash=sha256:{}\n","a".repeat(64),"b".repeat(64))).unwrap();
-        let python=std::env::var_os("BANDO_METADATA_PARITY_PYTHON");
-        let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/validate-ocr-audit-lock.py");
         for (name,raw,valid) in [
             ("canonical",b"Metadata-Version: 2.1\r\nName: PaddleOCR\r\nVersion: 3.2.0\r\nSummary: Example\r\n continuation\r\n\r\nbody".as_slice(),true),
             ("wrong",b"Name: paddleocr\nVersion: 0\n\n",false),
@@ -210,14 +208,8 @@ mod tests{
                 w.write_all(&fs::read(site.join(p)).unwrap()).unwrap();
             }w.finish().unwrap();
             assert_eq!(zip_inventory(&zip).and_then(|found|compare(&expected,&found)).is_ok(),valid,"{name} zip");
-            if let Some(python)=&python{
-                for (flag,path) in [("--site-packages",&site),("--baseline-zip",&zip)]{
-                    let legacy=std::process::Command::new(python).arg("-I").arg(&script).arg(&lock).arg(flag).arg(path).status().unwrap().success();
-                    assert_eq!(legacy,native,"{name} {flag}");
-                }
-            }
         }
-        if python.is_some(){println!("PACKAGER-METADATA-PARITY: Python and Rust agree on eight fixture paths");}
+        println!("PACKAGER-METADATA: eight native fixture paths verified");
     }
     #[test]fn missing_metadata_and_egg_rejected(){
         let (s,_)=fixture();let site=s.0.join("ocr/runtime/Lib/site-packages");

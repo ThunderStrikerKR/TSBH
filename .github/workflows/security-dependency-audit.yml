@@ -147,7 +147,7 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          foreach ($script in @('check-release-security.ps1','package-windows-egui.ps1','package-ocr-runtime.ps1','ocr-package-identity.ps1','ocr-release-trust.ps1','packaging-python.ps1')) {
+          foreach ($script in @('ocr-package-identity.ps1','ocr-release-trust.ps1','test-ocr-release-trust.ps1','verify-egui-portable-ocr.ps1')) {
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD "scripts/$script"), [ref]$tokens, [ref]$errors)
             if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Error $_.Message }; throw "Release script syntax invalid: $script" }
           }
@@ -164,31 +164,14 @@ jobs:
           python -I scripts/build-fresh-ocr.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify isolated packaging Python without system Python lookup
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . ./scripts/packaging-python.ps1
-          $work = Join-Path $env:RUNNER_TEMP ('packaging-tools-' + [guid]::NewGuid().ToString('N'))
-          try {
-            $python = Get-BandoPackagingPython $PWD.Path $work -ForAudit
-            & $python -I -B scripts/prepare-ocr-inputs.py self-test
-            if ($LASTEXITCODE -ne 0) { throw 'Isolated candidate verifier failed.' }
-            & $python -I -B scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
-            if ($LASTEXITCODE -ne 0) { throw 'Isolated locked auditor failed.' }
-          } finally {
-            if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
-          }
-
-      - name: Compare Python and native OCR metadata verification on shared synthetic fixtures
+      - name: Verify native OCR metadata against tree and ZIP fixtures
         shell: pwsh
         run: |
-          $env:BANDO_METADATA_PARITY_PYTHON = (Get-Command python -ErrorAction Stop).Source
-          $output = cargo test --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager metadata::tests::python_metadata_parity -- --exact --nocapture 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager metadata::tests::native_metadata_tree_and_zip_contract -- --exact --nocapture 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
-          if (!$output.Contains('PACKAGER-METADATA-PARITY: Python and Rust agree on eight fixture paths')) { throw 'Cross-engine metadata verification missing.' }
+          if (!$output.Contains('PACKAGER-METADATA: eight native fixture paths verified')) { throw 'Native metadata verification missing.' }
       - name: Verify native isolated packaging bootstrap (no release or OCR execution)
         shell: pwsh
         run: |

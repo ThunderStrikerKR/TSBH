@@ -4,6 +4,13 @@
 
 
 
+## 215차 패키징 단일 엔진 전환 및 최종 재검증
+
+- 비교 기준 source `3fbfa5855be0a498e6f059c100abee35d8538b94`, run 47218536883: 양 엔진 Full/Update 생성, 네트워크 차단 OCR 및 격리 DB EXE/CMD 시작 검사 성공. legacy job 144660513943은 자체 Full ZIP 명시 선택을 거부(일반 Update는 외부 승인 runtime으로 대체), maintenance 실패; ZIP 내부 원본이 업로드되지 않아 구형 결함의 세부 원인은 미확정. Rust job 144660514066은 303개 이미지 원본 일치 및 일반 ZIP 불변, 잘못된 approval SHA256 거부 및 모든 기존 ZIP 보존 로그를 모두 출력. CI FAIL은 의도된 비정상 종료 코드 1이 검사의 마지막 종료 코드로 남은 오류. 두 job 모두 결론 failure로 비교 artifact 없음. 두 엔진 전체 CI PASS라고 기록하지 않는다.
+- Full/Update wall-time 관측: legacy 776.2003903/349.0544959초, Rust 433.2798686/251.568418초. 별도 hosted runner, cache/build 상태, legacy Update의 승인 runtime 대체 경로 차이로 통제된 동일 경로 benchmark 아님. 양 엔진 보통 패키지의 구성/설치/추론 검증 성공 및 Rust의 추가 기능/보존 근거를 사용해 목적 달성에 불필요한 구형 엔진 유지·재구현 대신 단일 경로로 전환한다. 기존 결함을 복제하거나 구형 경로 실패를 합격으로 변경하지 않는다. 전체 동등성 판정은 구형 baseline 결함 때문에 제한됨.
+- D01~D05 PS 5개 및 운영 Full의 중복 Python metadata 비교 제거. native approved metadata 검사, 8개 tree/ZIP 회귀 fixture, 독립 lock 검증/모델 출처·해시 검사, hash-locked pip-audit, 원본/사본/추출 OCR 무결성 및 추론, 독립 PS trust/identity fixture 유지. 구형 엔진 원본/비교 CI는 위 Git SHA에 보존. 이후 과거 버전 재현은 별도 checkout에서만. 비교 workflow는 현행 Rust 단일 acceptance로 전환하고 기존 승인 artifact를 검증해 재사용. approval.json SHA256/정확한 커밋 security CI 조건 불변. maintenance/잘못된 승인값 거부 검사 일반 acceptance에서도 항상 실행. 의도된 실패의 코드와 로그, 보존 해시를 확인한 뒤 exit 0 명시.
+- PATCH 반영 이후 최신 SHA의 보안/컴파일 및 단일 Windows Full/Update/maintenance/오류 보존 재검증이 필요하다. 최종 완료 판정 OPEN. 배포 파일을 자동 설치하거나 운영 DB를 열지 않는다. 운영 DB의 이미지 이관은 별도 검증 범위이며, 이미지 ZIP 구성 검사만 통과했다.
+
 ## 215차 source-only 런타임 독립 검토 및 양 엔진 비교 실행
 
 - export run 47216830081 분할 3개를 독립 다운로드해 원본 ZIP SHA256 2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4, manifest 03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5 및 전체 14682개 파일의 해시/정확한 경로/누락/중복 검사 완료. 기존 후보도 재결합·해시 확인, 9758개 pyc만 삭제, 추가 0개, 14595개 동일, 63개 RECORD는 pyc 행 제거 및 wrapper hash 갱신, 24개 wrapper는 이전 검토와 stub/스크립트 동일·임시 Python 경로만 달라짐. 입력 artifact와 고정 lock·pip·CPython·wheel·모델 전수 대조: 원본 일치 14466개, 생성 RECORD/INSTALLER/REQUESTED/wrapper 213개, 설정 3개. RECORD 파일별 hash/size 대조 완료. CLI wrapper 임시 경로는 별도 이식성 한계이며 OCR recognize.py 구동 결과는 acceptance 전 미확정.
@@ -91,11 +98,11 @@
 
 ## 215차 현행 규격 및 폐기 상태 (v0.8.2)
 
-이 절이 아래 누적 이력의 과거 실행 안내보다 우선한다. `PACKAGE_WINDOWS_EGUI.cmd`는 독립 Rust 패키징 crate를 호출하며 Cargo가 필요하다. `DEV_WINDOWS_EGUI.cmd`는 변경하지 않는다. 일반 Update는 Python 실행 없이 승인된 OCR 참조의 파일 해시와 wheel metadata를 검증한다. Full은 독립 승인, Python 교차 검증 및 hash-locked pip-audit, 추출 후 OCR 추론을 유지한다. 자동 legacy fallback은 없다.
+이 절이 아래 누적 이력의 과거 실행 안내보다 우선한다. `PACKAGE_WINDOWS_EGUI.cmd`는 독립 Rust 패키징 crate를 호출하며 Cargo가 필요하다. `DEV_WINDOWS_EGUI.cmd`는 변경하지 않는다. 일반 Update는 Python 실행 없이 승인된 OCR 참조의 파일 해시와 wheel metadata를 검증한다. Full은 독립 승인, Rust wheel metadata 검사 및 hash-locked pip-audit, 추출 후 OCR 추론을 유지한다. 자동 legacy fallback은 없다.
 
-- D06~D08: `ensure-ocr-package.ps1`, `packaging-user-env.ps1`, `packaging-dependency-bridge.ps1` 제거. 기존 CMD, CI 워크플로, 패키징 Rust 및 관련 스크립트 직접 조회에서 호출 없음. Git 코드 검색은 불완전 응답, 저장소 전체 내용 grep은 미실시. 삭제 전 원본은 기준 커밋 b3aa5f6에 보존. D01~D05의 legacy 비교/명시적 복구와 독립 OCR 검증 스크립트 네 개는 그대로 유지.
+- D06~D08: `ensure-ocr-package.ps1`, `packaging-user-env.ps1`, `packaging-dependency-bridge.ps1` 제거. 기존 CMD, CI 워크플로, 패키징 Rust 및 관련 스크립트 직접 조회에서 호출 없음. Git 코드 검색은 불완전 응답, 저장소 전체 내용 grep은 미실시. 삭제 전 원본은 기준 커밋 b3aa5f6에 보존. D01~D05는 215차 최종 단일 경로 전환에서 제거했고 독립 OCR 검증 스크립트 네 개는 유지한다. 최신 통합 검증은 위 절을 따른다.
 - P04: 승인된 최초 OCR 입력의 복사와 원본 SHA256 계산을 동일한 읽기에서 수행한다. 입력 목록/경로 검사, 사본 전체 readback, 복사 전후 lock 검증을 유지한다. 기존 Full과 공통 verified staging 함수 사용. 변조·누락·추가 파일 및 사본 변조 회귀 fixture 추가. 시간 측정은 새 staging 단계에 기록하며 Windows 실측 전 절감 시간을 확정하지 않는다.
-- Python 잔존: 후보 수집의 다운로드/manifest 및 TAR 검사 일부는 후속 Rust 이전 가능. pip의 wheel 선택·설치, PaddleOCR 추론 및 독립 pip-audit은 현재 유지한다. `validate-ocr-audit-lock.py`의 Full 교차 검증은 승인된 전체 OCR 동등성 확인 이후에만 제거 검토한다. `build-fresh-ocr.py`는 역사적 경로뿐 아니라 현행 OCR fingerprint 입력과 연결되어 있으므로 단순 삭제 금지.
+- Python 잔존: 후보 수집의 다운로드/manifest 및 TAR 검사 일부는 후속 Rust 이전 가능. pip의 wheel 선택·설치, PaddleOCR 추론 및 독립 pip-audit은 현재 유지한다. `validate-ocr-audit-lock.py`는 독립 CI 잠금 검증에 유지하며 Full 패키징의 중복 호출만 제거한다. `build-fresh-ocr.py`는 역사적 경로뿐 아니라 현행 OCR fingerprint 입력과 연결되어 있으므로 단순 삭제 금지.
 - 검증 상태: PATCH/STATIC 변경 및 신규 회귀 fixture 준비. CI 및 Windows Full/Update/이미지 maintenance/실패 보존 검증은 신규 커밋 결과로 별도 판정한다. 독립 승인 OCR artifact run ID 및 manifest SHA256 없이는 배포 동등성 OPEN.
 
 

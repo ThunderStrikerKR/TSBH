@@ -22,5 +22,12 @@
     "changedWrappers": 24,
     "addedFiles": 0,
     "scope": "Independent original ZIP reconstruction and SHA256; exact inventory and per-file SHA256; pinned input lock, CPython, wheel, model bytes; generated RECORD checks and wrapper entrypoint/stub review. No runtime execution, no release authorization. Console wrapper paths are temporary, not portable CLI guarantees."
+  },
+  "registeredRuntime": {
+    "runId": "47218536883",
+    "sourceCommit": "3fbfa5855be0a498e6f059c100abee35d8538b94",
+    "artifactId": "15779369198",
+    "artifactSha256": "6a2294515529b65de357f01c0a9b378f4cd99e9792582f4f20ca1015fafd7c70",
+    "manifestSha256": "03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5"
   }
 }

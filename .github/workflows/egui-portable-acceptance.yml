@@ -3,9 +3,6 @@ name: Windows egui portable OCR acceptance
 on:
   workflow_call:
     inputs:
-      packaging_engine:
-        type: string
-        required: true
       approved_runtime_run_id:
         type: string
         required: true
@@ -14,14 +11,6 @@ on:
         required: true
   workflow_dispatch:
     inputs:
-      packaging_engine:
-        description: 'Packaging engine for isolated acceptance'
-        type: choice
-        options:
-          - legacy
-          - rust-candidate
-          - compare
-        default: rust-candidate
       approved_runtime_run_id:
         description: 'Run ID containing independently approved-ocr-runtime artifact (public components only)'
         required: true
@@ -41,14 +30,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: ${{ fromJSON(inputs.packaging_engine == 'compare' && '["legacy","rust-candidate"]' || format('["{0}"]', inputs.packaging_engine)) }}
     env:
       BANDO_OCR_APPROVAL_SHA256: ${{ inputs.approved_manifest_sha256 }}
       APPROVED_RUNTIME_RUN_ID: ${{ inputs.approved_runtime_run_id }}
-      BANDO_PACKAGING_ENGINE: ${{ matrix.engine }}
+      BANDO_PACKAGING_ENGINE: rust
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -89,11 +74,7 @@ jobs:
         run: |
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
-          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            & ./PACKAGE_WINDOWS_EGUI.cmd -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
-          } else {
-            ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
-          }
+          & ./PACKAGE_WINDOWS_EGUI.cmd -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $timer.Stop()
           $fullSeconds = $timer.Elapsed.TotalSeconds
@@ -101,11 +82,7 @@ jobs:
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
           $timer.Restart()
-          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            & ./PACKAGE_WINDOWS_EGUI.cmd -Update
-          } else {
-            ./scripts/package-windows-egui.ps1 -Update
-          }
+          & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $full[0].FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $timer.Stop()
           $updateSeconds = $timer.Elapsed.TotalSeconds
@@ -201,18 +178,13 @@ jobs:
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
           }
       - name: Verify maintenance update and original image bytes
-        if: inputs.packaging_engine == 'compare'
         shell: pwsh
         run: |
           $full = $env:BANDO_CI_PORTABLE_ZIP
           $ordinary = $env:BANDO_CI_UPDATE_ZIP
           $fullHash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash
           $ordinaryHash = (Get-FileHash -LiteralPath $ordinary -Algorithm SHA256).Hash
-          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $full -ImportProductImages
-          } else {
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-egui.ps1 -Update -BaselineZip $full -ImportProductImages
-          }
+          & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $full -ImportProductImages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $maintenance = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64-image-migration.zip' -File)
           if ($maintenance.Count -ne 1) { throw 'Expected exactly one maintenance update' }
@@ -245,7 +217,6 @@ jobs:
             if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
           }
       - name: Reject incorrect approval without changing existing ZIPs
-        if: inputs.packaging_engine == 'compare'
         shell: pwsh
         run: |
           function Get-ReleaseZipHashes {
@@ -259,20 +230,18 @@ jobs:
           $bad = '0' * 64
           if ($bad -eq $env:BANDO_OCR_APPROVAL_SHA256) { $bad = '1' * 64 }
           $PSNativeCommandUseErrorActionPreference = $false
-          if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            $log = & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $env:BANDO_CI_PORTABLE_ZIP -ApprovalManifest $env:BANDO_OCR_APPROVAL_MANIFEST -ApprovalSha256 $bad 2>&1
-          } else {
-            $log = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-egui.ps1 -Update -BaselineZip $env:BANDO_CI_PORTABLE_ZIP -ApprovalManifest $env:BANDO_OCR_APPROVAL_MANIFEST -ApprovalSha256 $bad 2>&1
-          }
+          $log = & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $env:BANDO_CI_PORTABLE_ZIP -ApprovalManifest $env:BANDO_OCR_APPROVAL_MANIFEST -ApprovalSha256 $bad 2>&1
           $code = $LASTEXITCODE
           $log | ForEach-Object { Write-Host $_ }
           if ($code -eq 0 -or ($log | Out-String) -notmatch '(?i)(Independent approval|Trusted) SHA256 mismatch') { throw 'Expected explicit wrong approval rejection' }
           if ((Get-ReleaseZipHashes) -cne $before) { throw 'Rejected packaging altered existing ZIPs' }
           Write-Host 'PASS: incorrect approval rejected; every existing release ZIP unchanged'
+          # The negative command must fail, but the independently checked test must succeed.
+          exit 0
       - name: Upload verified portable test distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: BANDO-HUB-Windows-x64-verified-package${{ inputs.packaging_engine == 'compare' && format('-{0}', matrix.engine) || '' }}
+          name: BANDO-HUB-Windows-x64-verified-package
           path: |
             ${{ env.BANDO_CI_PORTABLE_ZIP }}
             ${{ env.BANDO_CI_UPDATE_ZIP }}
@@ -282,42 +251,7 @@ jobs:
       - name: Upload verified packaging timings
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: packaging-timing-${{ matrix.engine }}
+          name: packaging-timing-rust
           path: ${{ runner.temp }}/packaging-timing.json
           if-no-files-found: error
           retention-days: 7
-  compare-verified-engines:
-    if: inputs.packaging_engine == 'compare'
-    needs: windows-egui-portable
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          pattern: packaging-timing-*
-          path: timings
-      - name: Compare independently accepted packages and report wall times
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          data = {}
-          for engine in ("legacy", "rust-candidate"):
-              p = Path("timings") / ("packaging-timing-" + engine) / "packaging-timing.json"
-              r = json.loads(p.read_text(encoding="utf-8-sig"))
-              assert r["engine"] == engine and r["commit"] == os.environ["GITHUB_SHA"]
-              assert 0 < r["updateBytes"] < r["fullBytes"]
-              assert r["fullSeconds"] > 0 and r["updateSeconds"] > 0
-              data[engine] = r
-          a, b = data["legacy"], data["rust-candidate"]
-          for key in ("commit", "approvalSha256", "approvedRuntimeRunId", "runnerOS", "runnerArch"):
-              assert a[key] == b[key], f"Comparison input differs: {key}"
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              print("Both engines passed independent approved Full/Update installation, OCR acceptance, maintenance image package and rejected-approval ZIP preservation.", file=out)
-              print("|Engine|Full seconds|Update seconds|Full bytes|Update bytes|", file=out)
-              print("|---|---:|---:|---:|---:|", file=out)
-              for name, r in data.items():
-                  print(f"|{name}|{r['fullSeconds']:.2f}|{r['updateSeconds']:.2f}|{r['fullBytes']}|{r['updateBytes']}|", file=out)
-              print("Separate hosted runners and build/cache state: descriptive observations, not a controlled speedup benchmark.", file=out)
-          PY
