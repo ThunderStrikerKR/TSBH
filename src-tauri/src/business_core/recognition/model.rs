@@ -1617,7 +1617,9 @@ mod option_boundary_tests {
         let state=json!({"products":[p],"aliases":[]});
         let d=decide("GT-1 가방 포함 블랙",&state,"");
         assert_eq!(d.product_id.as_deref(),Some("gt"));
-        assert_eq!(d.variant_id.as_deref(),Some("b"));
+        // The registered multi-variant sale rule defers automatic variant selection.
+        // The independent relation still retains only the compatible sale unit.
+        assert!(d.variant_id.is_none());
         assert!(d.relation_candidates.iter().any(|v|v.variant_id.as_deref()==Some("b")));
         assert!(!d.relation_candidates.iter().any(|v|v.variant_id.as_deref()==Some("w")));
         let named=json!({"name":"GT-1 / 가방 포함","variants":[]});
