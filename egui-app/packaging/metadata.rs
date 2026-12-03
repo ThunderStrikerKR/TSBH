@@ -27,8 +27,10 @@ fn metadata(raw:&[u8])->Result<(String,String)>{
     // Only Name and Version are security-relevant. Reject ambiguous/folded
     // values rather than decoding or rewriting them. Other metadata fields
     // can contain UTF-8 descriptions and RFC822 continuations.
-    let name_re=regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")?;
-    let version_re=regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$")?;
+    static NAME:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+    static VERSION:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+    let name_re=NAME.get_or_init(||regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$").expect("constant regex"));
+    let version_re=VERSION.get_or_init(||regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9_.+-]*$").expect("constant regex"));
     let mut name=None;let mut version=None;let mut protected=false;let mut any=false;
     for line in raw.split(|b|*b==b'\n'){
         let line=line.strip_suffix(b"\r").unwrap_or(line);
@@ -190,7 +192,7 @@ mod tests{
         let lock=s.0.join("requirements.lock");
         fs::write(&lock,format!("PaddleOCR==3.2.0 --hash=sha256:{}\nPaddlePaddle==3.2.0 --hash=sha256:{}\n","a".repeat(64),"b".repeat(64))).unwrap();
         let python=std::env::var_os("BANDO_METADATA_PARITY_PYTHON");
-        let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/validate-ocr-audit-lock.py");
+        let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/validate-ocr-audit-lock.py");
         for (name,raw,valid) in [
             ("canonical",b"Metadata-Version: 2.1\r\nName: PaddleOCR\r\nVersion: 3.2.0\r\nSummary: Example\r\n continuation\r\n\r\nbody".as_slice(),true),
             ("wrong",b"Name: paddleocr\nVersion: 0\n\n",false),

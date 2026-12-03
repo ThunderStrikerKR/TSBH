@@ -73,7 +73,7 @@ jobs:
         run: |
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
           if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
+            cargo run --release --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           } else {
             ./scripts/package-windows-egui.ps1 -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
           }
@@ -82,7 +82,7 @@ jobs:
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
           if ($env:BANDO_PACKAGING_ENGINE -eq 'rust-candidate') {
-            cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Update
+            cargo run --release --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- -Update
           } else {
             ./scripts/package-windows-egui.ps1 -Update
           }

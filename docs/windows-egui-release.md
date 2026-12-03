@@ -82,7 +82,7 @@ v0.8.1의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택
 
 ## 213차 Rust 패키징 이전 후보 (검증 중)
 
-- 기존 운영 CMD는 유지. 현행 v0.8.2 Full/Update의 Rust 후보는 `cargo run --locked --manifest-path egui-app/Cargo.toml --bin bando-packager -- -Update` 또는 `-Full -PreparedOcrRoot <승인 경로>`로 실행한다. 승인 환경변수 및 명시 옵션은 종전 계약 유지. 실행은 Windows x64, 정확한 소스 CI 및 독립 승인 자료가 필요하며 검증 후 ZIP을 생성하므로 테스트 목적은 승인된 격리 환경으로 제한한다.
+- 기존 운영 CMD는 유지. 현행 v0.8.2 Full/Update의 Rust 후보는 `cargo run --release --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- -Update` 또는 `-Full -PreparedOcrRoot <승인 경로>`로 실행한다. 승인 환경변수 및 명시 옵션은 종전 계약 유지. 실행은 Windows x64, 정확한 소스 CI 및 독립 승인 자료가 필요하며 검증 후 ZIP을 생성하므로 테스트 목적은 승인된 격리 환경으로 제한한다.
 - 패키징은 별도 bin이며 고객 EXE에 포함되지 않는다. 기존 의존성과 Cargo.lock 사용. Rust가 옵션/버전/호환 식별자/기준 ZIP 및 OCR 선택, 파일/해시/CI 검증, Release 빌드, 파일 구성, ZIP 생성·추출 검증, Windows 원자 교체/백업과 임시 작업 정리를 담당한다. PowerShell의 사용자 환경변수 조회 및 hash-pinned CPython 준비, Python 의존성 검증/감사 및 OCR 추론은 유지. v0.8.1 신규 OCR 후보 준비는 종전 스크립트로만 수행한다.
 - 기존 CMD, 스크립트, 수동 승인 OCR acceptance 및 업무 엔진은 삭제/변경하지 않는다. 후보의 CI, 기존 스크립트와 동일한 승인 자료를 이용한 Full/Update 대조 및 이전 ZIP 보존 검증 전 기본 경로 전환 금지. 병합만으로 배포 승인 아님. Windows 패키징 검증 전 OPEN.
 
@@ -96,3 +96,5 @@ v0.8.1의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택
 
 - 213차 fail-fast: 로컬 옵션/버전/clean checkout/승인 목록·fingerprint/참조·출력·필수 도구·상품 이미지 검사를 먼저 수행하고, 승인된 개별 METADATA 바이트의 해시와 의존성 목록 대조 후 정확한 소스 보안 CI를 조회한다. 전체 OCR 해시, 복사 및 복사본 검증, Full 감사, Release 빌드, 압축/추출, 추출 OCR 검증·추론, 최종 해시·교체 순서. [TIME] 단계별 경과시간 및 PASS/FAIL을 기록(전체 실측 전 예상 소요시간을 확정하지 않음). 조기 metadata 검사는 독립 승인 해시로 바이트를 대조하며 전체 검증을 대체하지 않는다. Full의 Python 독립 비교는 승인된 전체 OCR의 동등성 acceptance 완료 후 제거 검토; pip-audit 자체는 유지. OCR 최초 조립은 오프라인 lock을 큰 입력 복사 전에 검사.
 - CMD 전환 보류 조건: 승인된 OCR artifact run ID와 독립 manifest SHA256, Rust/legacy의 동일 승인 Full/Update 패키지 구성 및 설치/추론 비교, 이미지 maintenance 및 실패 시 기존 ZIP 보존 확인. 이전 완료 후 `package-windows-egui.ps1`, `check-release-security.ps1`, `packaging-python.ps1`, `verify-packaged-ocr.ps1`, `package-ocr-runtime.ps1`, `ensure-ocr-package.ps1`의 남은 호출 경로를 정리한 뒤 폐기 검토. `packaging-user-env.ps1`, `packaging-dependency-bridge.ps1`는 Rust에서 호출하지 않는 과도기 helper. `ocr-release-trust.ps1`, `ocr-package-identity.ps1`, `test-ocr-release-trust.ps1`, `verify-egui-portable-ocr.ps1`는 독립 검증 경로에서 여전히 사용하므로 단순 삭제 금지. 기존 CMD/CI/스크립트는 이 변경에서 삭제하지 않는다.
+
+- 213차 O13~O24: `egui-app/packaging/Cargo.toml` 독립 crate, 별도 lock 및 RustSec matrix, 실행용 Release profile. 앱 profile/dependency 버전 유지. 일반/maintenance Rust 빌드는 동일 전용 target과 독점 잠금 아래 실행, EXE 사본을 잠금 해제 전에 확보. 임시 OCR 트리 파일의 개별 fsync 제거, Full source copy와 source SHA256 계산 결합, 복사본과 압축 해제본의 독립 disk readback 검증 유지. Deflate level 3, 필요한 대용량 파일에만 ZIP64 사전 선언. 압축 결과 내용 계약 유지, 압축률/소요시간은 acceptance에서 비교. 감사 wheel 다운로드 cache 선택 적용(설치 hash/최신 audit 유지), metadata regex 재사용, Git tracked-lock 조회 통합, 보안 job 조회 병렬화. 기존 CMD/PowerShell 및 독립 acceptance 유지. 별도 lock은 기존 그래프의 도달 가능한 고정 버전으로 구성, 반드시 Cargo --locked CI 검증을 통과해야 함. O17 추출본 readback은 제거하지 않음.

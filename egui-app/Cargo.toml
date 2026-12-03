@@ -6,9 +6,6 @@ publish = false
 description = "BANDO HUB native Windows application"
 default-run = "bando-hub-egui"
 
-[[bin]]
-name = "bando-packager"
-path = "packaging/main.rs"
 
 [features]
 # One-time maintenance package only; ordinary builds never import or delete image files.

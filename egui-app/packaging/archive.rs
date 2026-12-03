@@ -1,4 +1,4 @@
-use super::{Result,fail,copy_file};
+use super::{Result,fail};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::{self,Read,Write},path::{Path,PathBuf}};
 use sha2::{Digest,Sha256};
 use zip::{ZipArchive,ZipWriter,CompressionMethod,write::SimpleFileOptions};
@@ -128,8 +128,25 @@ pub fn packaging_lock(release:&Path)->Result<fs::File>{
 pub fn tree_hashes(root:&Path)->Result<BTreeMap<String,String>>{
     let mut out=BTreeMap::new();for (name,path,dir) in walk(root)?{if !dir{out.insert(name,hash_file(&path)?);}}Ok(out)
 }
+// Temporary staging files do not need separate durable syncs; verify
+// their contents independently before use and sync the final archive.
+fn copy_temp_hash(from:&Path,to:&Path)->Result<String>{
+    regular(from)?;
+    let mut input=fs::File::open(from)?;
+    let mut output=fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let mut h=Sha256::new();let mut buffer=[0u8;65536];
+    loop{let n=input.read(&mut buffer)?;if n==0{break;}output.write_all(&buffer[..n])?;h.update(&buffer[..n]);}
+    output.flush()?;Ok(format!("{:x}",h.finalize()))
+}
 pub fn copy_tree(root:&Path,dest:&Path)->Result<()>{
-    fs::create_dir(dest)?;for (name,path,dir) in walk(root)?{let target=dest.join(name);if dir{fs::create_dir(&target)?;}else{copy_file(&path,&target)?;}}Ok(())
+    fs::create_dir(dest)?;for (name,path,dir) in walk(root)?{
+        let target=dest.join(name);
+        if dir{fs::create_dir(&target)?;}else{
+            regular(&path)?;let mut input=fs::File::open(&path)?;
+            let mut output=fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+            io::copy(&mut input,&mut output)?;output.flush()?;
+        }
+    }Ok(())
 }
 pub struct Inventory{expected:BTreeMap<String,String>,manifest:PathBuf}
 impl Inventory{
@@ -165,6 +182,25 @@ impl Inventory{
             return fail(format!("Metadata differs from independent approval: {name}"));
         }
         Ok(())
+    }
+    pub fn stage_verified_tree(&self,root:&Path,dest:&Path,fingerprint:&str)->Result<()>{
+        if self.manifest.starts_with(fs::canonicalize(root)?){return fail("Approval manifest must be outside OCR tree");}
+        let entries=walk(root)?;
+        let mut names=BTreeSet::new();
+        for (name,_,dir) in &entries{
+            if !allowed(name,*dir){return fail(format!("Blocked OCR path: {name}"));}
+            if !dir{names.insert(name.to_lowercase());}
+        }
+        if names!=self.expected.keys().cloned().collect::<BTreeSet<_>>(){return fail("Approved OCR paths differ from inventory");}
+        fs::create_dir(dest)?;
+        for (name,path,dir) in entries{
+            let target=dest.join(&name);
+            if dir{fs::create_dir(&target)?;}
+            else if self.expected.get(&name.to_lowercase())!=Some(&copy_temp_hash(&path,&target)?){
+                return fail(format!("Approved OCR source hash differs: {name}"));
+            }
+        }
+        self.verify_tree(dest,fingerprint)
     }
     pub fn verify_tree(&self,root:&Path,fingerprint:&str)->Result<()>{
         self.verify_tree_for(root,OCR_ROOTS)?;
@@ -214,9 +250,14 @@ pub fn baseline_compatible(path:&Path,fingerprint:&str)->Result<bool>{
 }
 pub fn write_zip(root:&Path,path:&Path)->Result<()>{
     let mut zip=ZipWriter::new(fs::OpenOptions::new().write(true).create_new(true).open(path)?);
-    let opts=SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
+    let opts=SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(Some(3));
     for (name,p,dir) in walk(root)?{
-        if dir{zip.add_directory(format!("{name}/"),opts)?;}else{zip.start_file(name,opts)?;io::copy(&mut fs::File::open(p)?,&mut zip)?;}
+        if dir{zip.add_directory(format!("{name}/"),opts)?;}
+        else{
+            let large=regular(&p)?.len()>=3*1024*1024*1024;
+            zip.start_file(name,opts.large_file(large))?;
+            io::copy(&mut fs::File::open(p)?,&mut zip)?;
+        }
     }
     zip.finish()?.sync_all()?;Ok(())
 }
@@ -307,6 +348,24 @@ mod tests{
         let backup=fs::read_dir(&scratch.0).unwrap().filter_map(|x|x.ok()).find(|e|e.file_name().to_string_lossy().ends_with(".bak")).unwrap();
         assert_eq!(fs::read(backup.path()).unwrap(),b"old");
         assert!(publish(&candidate,&target).is_err());assert_eq!(fs::read(&target).unwrap(),b"new");
+    }
+    #[test]fn verified_copy_hashes_source_and_reads_destination(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("ocr");fs::create_dir(&root).unwrap();
+        let fp="a".repeat(64);
+        for name in required(){
+            let p=root.join(&name);fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p,if name=="bando-runtime-id.txt"{fp.as_bytes()}else{b"synthetic"}).unwrap();
+        }
+        let entries=tree_hashes(&root).unwrap().into_iter().map(|(path,sha256)|serde_json::json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+        let manifest=s.0.join("approval.json");crate::write_json(&manifest,&serde_json::json!({"schemaVersion":1,"files":entries})).unwrap();
+        let approved=Inventory::load(&manifest,&hash_file(&manifest).unwrap()).unwrap();
+        let dest=s.0.join("dest");approved.stage_verified_tree(&root,&dest,&fp).unwrap();
+        assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&dest).unwrap());
+        fs::write(root.join("runtime/python.exe"),b"tampered").unwrap();
+        assert!(approved.stage_verified_tree(&root,&s.0.join("bad"),&fp).is_err());
+        fs::write(root.join("runtime/unlisted"),b"extra").unwrap();
+        let rejected=s.0.join("rejected");assert!(approved.stage_verified_tree(&root,&rejected,&fp).is_err());assert!(!rejected.exists());
     }
     #[test]fn package_hashes_skip_only_verified_ocr_subtree(){
         let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();

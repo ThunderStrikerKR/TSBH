@@ -99,22 +99,19 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     })?;
     timed("exact source security CI",||security::source_ci(repo,&commit))?;
     timed("complete OCR integrity verification",||match &selected{
-        policy::Source::Full(root)|policy::Source::Existing(root)=>inventory.verify_tree(root,&fingerprint),
+        policy::Source::Full(root)=>inventory.stage_verified_tree(root,&stage.join("ocr"),&fingerprint),
+        policy::Source::Existing(root)=>inventory.verify_tree(root,&fingerprint),
         policy::Source::Baseline(zip)=>inventory.verify_baseline(zip,&fingerprint),
     })?;
-    if let policy::Source::Full(root)=&selected{
-        timed("stage and verify approved OCR copy",||{
-            archive::copy_tree(root,&stage.join("ocr"))?;
-            inventory.verify_tree(&stage.join("ocr"),&fingerprint)
-        })?;
+    if full{
         // Keep the independent Python comparator until approved full OCR
         // acceptance proves parity on the complete installed inventory.
         timed("full OCR dependency audit",||security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr")))?;
     }
     security::same_checkout(repo,&commit)?;
-    // Persistent candidate-only target, separate from the legacy and normal
-    // developer build. Different feature modes cannot overwrite each other.
-    let target=repo.join(if opts.images{"egui-app/target/packager-images"}else{"egui-app/target/packager-ordinary"});
+    // Shared dependency cache for both feature modes; the exclusive lock
+    // covers the build and private EXE snapshot. Legacy uses another target.
+    let target=repo.join("egui-app/target/packager-release");
     let mut cargo=Command::new("cargo");
     cargo.current_dir(repo).args(["build","--locked","--release","--manifest-path","egui-app/Cargo.toml","--bin","bando-hub-egui","--target","x86_64-pc-windows-msvc","--target-dir"]).arg(&target).arg("--no-default-features");
     if opts.images{cargo.args(["--features","product-image-migration"]);}
@@ -163,7 +160,7 @@ fn main()->ExitCode{
     let result=(||{
         let opts=policy::Options::parse(env::args_os().skip(1))?;
         if opts.help{println!("bando-packager [-Full|-Update] [-BaselineZip PATH] [-PreparedOcrRoot PATH] [-ApprovalManifest PATH -ApprovalSha256 HASH] [-ImportProductImages] | -PrepareOcrInputs | -PrepareOcrRuntime [-InputApprovalSha256 HASH] | -VerifyPackagingPython");return Ok(());}
-        let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("Missing repository root")?;
+        let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).ok_or("Missing repository root")?;
         if opts.verify_tools{
             if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
             let release=repo.join("release");fs::create_dir_all(&release)?;archive::directory(&release)?;

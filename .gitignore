@@ -170,3 +170,6 @@ egui-app/target/
 !.env.example
 !.env.template
 security-local/
+
+# Isolated Rust packaging tool outputs
+egui-app/packaging/target/

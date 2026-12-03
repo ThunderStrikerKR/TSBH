@@ -14,7 +14,14 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--requirements", type=Path)
     target.add_argument("--site-packages", type=Path)
+    parser.add_argument("--wheel-cache", type=Path, help="Optional download cache; installed wheels still require locked hashes")
     args = parser.parse_args()
+    cache_args = ["--no-cache-dir"]
+    if args.wheel_cache:
+        cache = args.wheel_cache.resolve(strict=True)
+        if not cache.is_dir():
+            raise SystemExit("Invalid wheel cache")
+        cache_args = ["--cache-dir", str(cache)]
     if sys.version_info[:2] != (3, 11) or sys.platform not in ("linux", "win32") or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("CPython 3.11 Linux/Windows x64 required")
     lock = ROOT / "security" / "auditor" / (sys.platform + "-requirements.lock")
@@ -40,7 +47,7 @@ def main():
             site = Path(temporary) / "auditor-site"
             run(sys.executable, "-I", "-B", "-m", "pip", "--isolated",
                 "--disable-pip-version-check", "install", "--index-url", "https://pypi.org/simple",
-                "--no-cache-dir", "--only-binary=:all:", "--require-hashes",
+                *cache_args, "--only-binary=:all:", "--require-hashes",
                 "--ignore-installed", "--target", site, "-r", lock)
             import shutil
             shutil.copytree(Path(sys.executable).parent, venv)
@@ -52,7 +59,7 @@ def main():
             run(sys.executable, "-I", "-m", "venv", venv)
             python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
             run(python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                "install", "--index-url", "https://pypi.org/simple", "--no-cache-dir",
+                "install", "--index-url", "https://pypi.org/simple", *cache_args,
                 "--only-binary=:all:", "--require-hashes", "--force-reinstall", "-r", lock)
             # Python 3.11 venv may seed setuptools; it is not a resolved dependency.
             run(python, "-I", "-m", "pip", "--isolated", "uninstall", "-y", "setuptools")

@@ -62,7 +62,7 @@ pub fn source_checkout(repo:&Path)->Result<String>{
     let commit=git(repo,&["rev-parse","HEAD"])?;
     if commit.len()!=40||!commit.bytes().all(|c|c.is_ascii_hexdigit()){return fail("Invalid Git commit");}
     same_checkout(repo,&commit)?;
-    for lock in ["egui-app/Cargo.lock","crates/bando-data-access/Cargo.lock","security/auditor/win32-requirements.lock"]{git(repo,&["ls-files","--error-unmatch",lock])?;}
+    git(repo,&["ls-files","--error-unmatch","egui-app/Cargo.lock","egui-app/packaging/Cargo.lock","crates/bando-data-access/Cargo.lock","security/auditor/win32-requirements.lock","security/ocr/requirements.lock"])?;
     Ok(commit)
 }
 pub fn source_ci(repo:&Path,commit:&str)->Result<()>{
@@ -71,17 +71,30 @@ pub fn source_ci(repo:&Path,commit:&str)->Result<()>{
     let api="https://api.github.com/repos/ThunderStrikerKR/TSBH";
     let get=|url:&str|->Result<Value>{Ok(client.get(url).header("Accept","application/vnd.github+json").send()?.error_for_status()?.json()?)};
     let runs=get(&format!("{api}/actions/runs?head_sha={commit}&per_page=100"))?;
+    let mut pending=Vec::new();
     for (path,jobs) in [
         (".github/workflows/security-gitleaks.yml",&["history"][..]),
-        (".github/workflows/security-dependency-audit.yml",&["rust (egui-app)","rust (crates/bando-data-access)","python","xlsx-resource"][..])
+        (".github/workflows/security-dependency-audit.yml",&["rust (egui-app)","rust (crates/bando-data-access)","rust (egui-app/packaging)","python","xlsx-resource"][..])
     ]{
         let run=select_run(&runs,commit,path)?;
         let id=run["id"].as_u64().ok_or("Invalid CI run ID")?;
-        let list=get(&format!("{api}/actions/runs/{id}/jobs?per_page=100"))?;
-        verify_jobs(&list,commit,run["run_attempt"].as_u64().ok_or("Missing run attempt")?,jobs)?;
-        println!("[SECURITY] Verified source CI: {id}");
+        pending.push((id,run["run_attempt"].as_u64().ok_or("Missing run attempt")?,jobs));
     }
-    Ok(())
+    std::thread::scope(|scope|->Result<()>{
+        let handles=pending.into_iter().map(|(id,attempt,jobs)|{
+            let get=&get;
+            scope.spawn(move ||->std::result::Result<u64,String>{
+                let list=get(&format!("{api}/actions/runs/{id}/jobs?per_page=100")).map_err(|e|e.to_string())?;
+                verify_jobs(&list,commit,attempt,jobs).map_err(|e|e.to_string())?;
+                Ok(id)
+            })
+        }).collect::<Vec<_>>();
+        for handle in handles{
+            let id=handle.join().map_err(|_|"CI job query panicked")?.map_err(std::io::Error::other)?;
+            println!("[SECURITY] Verified source CI: {id}");
+        }
+        Ok(())
+    })
 }
 fn page<'a>(v:&'a Value,key:&str)->Result<&'a Vec<Value>>{
     let list=v[key].as_array().ok_or("Missing CI list")?;
@@ -107,8 +120,10 @@ pub fn full_dependency_audit(repo:&Path,scratch:&Path,source:&Path)->Result<()>{
     run(Command::new(&python).current_dir(scratch).args(["-I","-B"])
         .arg(repo.join("scripts/validate-ocr-audit-lock.py"))
         .arg(repo.join("security/ocr/requirements.lock")).arg("--site-packages").arg(&site))?;
+    let cache=repo.join("release/packaging-tools/auditor-wheel-cache");
+    std::fs::create_dir_all(&cache)?;super::archive::directory(&cache)?;
     run(Command::new(&python).current_dir(scratch).args(["-I","-B"])
-        .arg(repo.join("scripts/run-locked-auditor.py")).arg("--site-packages").arg(&site))
+        .arg(repo.join("scripts/run-locked-auditor.py")).arg("--site-packages").arg(&site).arg("--wheel-cache").arg(&cache))
 }
 #[cfg(test)]
 mod tests{
