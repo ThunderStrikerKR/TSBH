@@ -1,0 +1,64 @@
+name: OCR candidate network compatibility
+# Candidate-only; no runtime assembly, candidate execution, approval or release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ocr-candidate-network.yml
+      - egui-app/packaging/acquisition.rs
+      - scripts/compare-ocr-candidate-models.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ocr-candidate-network-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: egui-app/packaging -> target
+          key: ocr-candidate-network
+      - name: Collect unapproved official inputs using the existing Rust CMD
+        shell: pwsh
+        run: |
+          & ./PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $roots = @(Get-ChildItem -LiteralPath release -Directory -Filter 'ocr-inputs-*')
+          if ($roots.Count -ne 1) { throw 'Expected exactly one candidate input root' }
+          $root = $roots[0].FullName
+          "CANDIDATE_ROOT=$root" >> $env:GITHUB_ENV
+          $before = (Get-FileHash -LiteralPath "$root.candidate.json" -Algorithm SHA256).Hash
+          $sourceBefore = (Get-FileHash -LiteralPath "$root.sources.json" -Algorithm SHA256).Hash
+          & ./PACKAGE_WINDOWS_EGUI.cmd -PrepareOcrInputs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath "$root.candidate.json" -Algorithm SHA256).Hash -ne $before -or
+              (Get-FileHash -LiteralPath "$root.sources.json" -Algorithm SHA256).Hash -ne $sourceBefore) {
+            throw 'Candidate reuse modified review records'
+          }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Compare official model TAR bytes and independently extracted files
+        shell: pwsh
+        run: |
+          python -I -B scripts/compare-ocr-candidate-models.py $env:CANDIDATE_ROOT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve candidate review records only (never an approval artifact)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unapproved-ocr-network-review
+          path: |
+            release/ocr-inputs-*.candidate.json
+            release/ocr-inputs-*.sources.json
+          if-no-files-found: error
+          retention-days: 7

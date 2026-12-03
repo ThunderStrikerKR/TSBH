@@ -2,6 +2,14 @@
 
 
 
+
+## 215차 R03~R07 검증 경로 및 폐기 조건
+
+- R03: 공식 모델 2종 및 고정 wheel 후보를 Windows의 기존 Rust CMD로 수집하고 재사용 시 리뷰 기록 보존을 검사하는 `ocr-candidate-network.yml` 추가. 별도의 신뢰된 Python으로 동일 URL의 TAR를 다시 내려받아 원본 SHA256/크기 및 모델 파일 3종 해시를 legacy 추출 결과와 비교한다. 결과는 미승인 후보 리뷰 기록만 업로드한다. 모델 파일 형식/네트워크 호환 판정은 새 CI 완료 후 가능하다.
+- R04: 기존 수동 portable acceptance에 `packaging_engine=compare` 선택을 추가. 동일 소스 커밋·독립 승인 OCR run ID·manifest SHA256으로 두 엔진의 Full/Update 및 네트워크 차단 후 OCR/설치 검증을 각각 수행하고, 두 검사가 모두 성공한 경우에만 비교 결과를 제공한다. 독립 승인 조건 불변. 조회 시 approved-ocr-runtime artifact 0건; 승인 없이 실행/생성하지 않는다.
+- R07: Full/Update CMD 호출의 wall time, ZIP 크기/해시, 소스와 승인 자료 식별자를 기록한다. 두 hosted runner의 관측값은 cache/runner 차이를 포함하므로 동일 장비 통제 벤치마크나 확정 성능 향상률로 간주하지 않는다.
+- R05/R06: legacy 비교·복구 엔진 5개 및 Python metadata 교차 검사 제거는 위 승인 검증 및 실패 보존/maintenance 확인 뒤 진행. pip-audit, 독립 승인, OCR 추론 검사 및 독립 trust/identity 검사 도구는 폐기 대상이 아니다. 네트워크 후보 검사와 Full/Update 검증을 혼동하지 않는다. 아직 모두 OPEN 또는 BLOCKED.
+
 ## 215차 후보 수집 동등성 후속 감사
 
 - 기준 ed58295의 Windows 패키징 계약 32개 성공(144229114055), RustSec 및 Python/metadata/bootstrap CI 성공. 네트워크 수집과 승인 Full/Update 미검증.
