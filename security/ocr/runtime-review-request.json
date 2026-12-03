@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "purpose": "BYTE_PRESERVING_REVIEW_EXPORT_ONLY",
-  "sourceRunId": "47203251055",
-  "sourceCommit": "cfcdb3324d30f26a2e31ea064e7b948791aed32c",
-  "artifactId": "15773448568",
+  "sourceRunId": "47216031137",
+  "sourceCommit": "c49f060c09b93c51a7273d96edcf16e4ae8499c0",
+  "artifactId": "15779512439",
   "artifactName": "unapproved-ocr-runtime",
-  "artifactBytes": 921184796,
-  "artifactSha256": "80be437eba623731ed25e350cffaca0686bd268c006218a0e9da1cd384beb8af"
+  "artifactBytes": 757470721,
+  "artifactSha256": "2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4"
 }

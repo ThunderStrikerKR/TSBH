@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - security/ocr/runtime-review-request.json
+      - .github/workflows/ocr-runtime-review-export.yml
   workflow_dispatch:
 permissions:
   contents: read
@@ -105,10 +106,11 @@ jobs:
           size = 256 * 1024 * 1024
           rows = []
           with archive.open("rb") as source:
-              for i in range(4):
+              part_count = (request["artifactBytes"] + size - 1) // size
+              assert 1 <= part_count <= 4
+              for i in range(part_count):
                   remaining = min(size, request["artifactBytes"] - i * size)
-                  if remaining <= 0:
-                      raise ValueError("Expected exactly four nonempty chunks for this review request")
+                  assert 0 < remaining <= size
                   name = f"part-{i:02d}.bin"
                   h = hashlib.sha256()
                   with (root / name).open("xb") as out:
@@ -127,6 +129,8 @@ jobs:
                     "parts": rows}
           (index / "review-index.json").write_text(json.dumps(result, indent=2) + "\n")
           print(json.dumps(result, indent=2))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"REVIEW_PART_COUNT={len(rows)}\n")
           print("PASS: source ZIP byte identity retained; no runtime approval granted")
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -143,6 +147,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: fromJSON(env.REVIEW_PART_COUNT) > 1
         with:
           name: unapproved-runtime-review-part-01
           path: ${{ runner.temp }}/runtime-review-export/part-01.bin
@@ -150,6 +155,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: fromJSON(env.REVIEW_PART_COUNT) > 2
         with:
           name: unapproved-runtime-review-part-02
           path: ${{ runner.temp }}/runtime-review-export/part-02.bin
@@ -157,6 +163,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: fromJSON(env.REVIEW_PART_COUNT) > 3
         with:
           name: unapproved-runtime-review-part-03
           path: ${{ runner.temp }}/runtime-review-export/part-03.bin

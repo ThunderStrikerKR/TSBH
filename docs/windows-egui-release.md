@@ -4,6 +4,11 @@
 
 
 
+## 215차 source-only 런타임 조립 결과 및 독립 검토 전달
+
+- source `c49f060` / run 47216031137: 기존 독립 검토 입력에서 no-compile 런타임 조립 및 site-packages standalone pyc 거부 검사, 미승인 후보 업로드 성공. artifact 15779512439 / 757470721 bytes / SHA256 2899f4dd8eca1ca36ab0d10e5dd48916ae6564d37e256af5319d602ff6a5d5d4. 기존 921184796-byte 후보보다 163714075 bytes 작다. 이는 무압축 artifact ZIP 크기 차이이며 Full 배포 압축 크기/속도/실행 효과는 아직 미검증.
+- 기존 byte-preserving review export의 조각 수를 ceil(size/256MiB)로 변경(최대 4개), 없는 조각은 업로드 생략. 새 미승인 runtime의 기존 원본 ZIP을 3개로 나누며 이전 후보/검토 결과/바이트코드 불일치 증거를 보존한다. 새 후보의 독립 검토 전 승인 금지. R04~R07 OPEN.
+
 ## 215차 불필요한 설치 바이트코드 생성 제거
 
 - run 47214384363: 정확한 Windows CPython 3.11.9 비교 실행 성공, 전체 9758개 중 9683 byte-identical / 75 byte-different. 원인은 아직 확정되지 않았고 변조로 단정하지 않는다. 이전 runtime 15773448568은 미승인 보존.
