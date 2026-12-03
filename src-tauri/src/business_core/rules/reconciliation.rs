@@ -174,18 +174,44 @@ pub(super) fn explicit_sender(raw:&str,base:&Value)->Option<Value>{
     }
     None
 }
-fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
+fn active_sender_review(order:&Value)->Option<&Value>{
+    order.get("senderReview").filter(|review|
+        review.is_object()&&review["released"]!=true&&
+        review["sourceRaw"].as_str()==Some(field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw")))&&
+        review["clientId"].as_str()==Some(str_field(order,"clientId"))&&
+        review["orderType"].as_str()==Some(str_field(order,"orderType")))
+}
+fn independent_sender(base:&Value)->Value{
+    let mut result=if base.is_object(){base.clone()}else{json!({})};
+    for key in ["id","name","address","postcode","phone","mobile","contact","identifiers"]{
+        result[key]=json!("");
+    }
+    if let Some(obj)=result.as_object_mut(){obj.remove("displayName");}
+    result
+}
+pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
     // Presence of this key marks a new native analysis. Null/released
     // must never fall through to parsing a rejected label again.
-    let review=order.get("senderReview")?;
+    order.get("senderReview")?;
     let mut result=if base.is_object(){base.clone()}else{json!({})};
-    if review["released"]==true||review["sourceRaw"].as_str()!=
-        Some(field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw")))||
-        review["clientId"].as_str()!=Some(str_field(order,"clientId"))||
-        review["orderType"].as_str()!=Some(str_field(order,"orderType")){
-        return Some(result);
-    }
-    let fields=&review["fields"];
+    let Some(review)=active_sender_review(order)else{return Some(result);};
+    let dispatch=&review["dispatch"];
+    let fields=if dispatch.is_object(){
+        if dispatch["status"]=="ambiguous"{return Some(independent_sender(base));}
+        let same=dispatch["sameDealer"]==true;
+        if !same{result=independent_sender(base);}
+        if dispatch["status"]=="registeredDealer"&&dispatch.get("groupIndex").is_none(){
+            return Some(result);
+        }
+        let Some(group)=dispatch["groupIndex"].as_u64().and_then(|i|review["groups"].get(i as usize))
+            else{return Some(independent_sender(base));};
+        if group["sameDealer"]!=dispatch["sameDealer"]{return Some(independent_sender(base));}
+        &group["fields"]
+    }else{
+        // Historical review records retain the previous compatibility
+        // behavior until reanalysis installs a group-scoped contract.
+        &review["fields"]
+    };
     let present=|key:&str|!str_field(fields,key).trim().is_empty();
     for key in ["name","address","postcode","phone","mobile"]{
         if present(key){result[key]=field(fields,key).clone();}
@@ -228,6 +254,12 @@ pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
         return frozen.clone();
     }
     let kind=str_field(order,"orderType");
+    // Missing fields from an independent or unresolved sender stay missing.
+    // Export must not restore the dealer identity after reception isolated it.
+    if kind=="AGENCY"&&active_sender_review(order).is_some_and(|r|
+        r["dispatch"].is_object()&&r["dispatch"]["sameDealer"]!=true){
+        return frozen.clone();
+    }
     let source=match kind{
         "DEALER"|"RETAIL"=>company_client(state),
         "AGENCY"=>{
@@ -878,6 +910,34 @@ mod retired_sender_name_tests{
         assert_eq!(released["name"],"등록 상호");
         assert_eq!(released["address"],"등록 주소");
         assert_eq!(sender_for_export(&state,&order,&json!({}))["name"],"등록 상호");
+    }
+    #[test]
+    fn grouped_sender_dispatch_never_mixes_unrelated_dealer_identity(){
+        let raw="가상 발주서";
+        let state=json!({"clients":[{"id":"c","name":"등록 상호","address":"등록 주소",
+            "postcode":"12345","phone":"02-123-4567","mobile":"010-1234-5678"}]});
+        let mut order=json!({"raw":raw,"analysisRaw":raw,"orderType":"AGENCY","clientId":"c",
+            "senderReview":{"sourceRaw":raw,"clientId":"c","orderType":"AGENCY","released":false,
+                "groups":[{"origin":"registeredDealer","sameDealer":true,"fields":{"name":"등록 상호"}},
+                    {"origin":"explicitSender","sameDealer":false,"fields":{"name":"별도 송하인","address":"별도 주소"}}],
+                "dispatch":{"status":"explicit","groupIndex":1,"sameDealer":false}}});
+        let sender=sender_for(&state,&order);
+        assert_eq!(sender["name"],"별도 송하인");
+        assert_eq!(sender["address"],"별도 주소");
+        for key in ["id","phone","mobile","postcode"]{assert_eq!(sender[key],"");}
+        assert_eq!(sender_for_export(&state,&order,&sender),sender);
+        order["senderReview"]["groups"][1]["sameDealer"]=json!(true);
+        order["senderReview"]["groups"][1]["fields"]=json!({"name":"등록 상호"});
+        order["senderReview"]["dispatch"]["sameDealer"]=json!(true);
+        let same=sender_for(&state,&order);
+        assert_eq!(same["address"],"등록 주소");
+        assert_eq!(same["phone"],"02-123-4567");
+        order["senderReview"]["dispatch"]=json!({"status":"ambiguous","sameDealer":false});
+        let ambiguous=sender_for(&state,&order);
+        for key in ["name","address","phone","mobile"]{assert_eq!(ambiguous[key],"");}
+        assert_eq!(sender_for_export(&state,&order,&ambiguous),ambiguous);
+        order["senderReview"]["released"]=json!(true);
+        assert_eq!(sender_for(&state,&order)["name"],"등록 상호");
     }
     #[test]
     fn generated_senders_use_official_name_and_preserve_legacy_signature(){
