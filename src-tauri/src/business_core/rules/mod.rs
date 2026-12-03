@@ -163,7 +163,15 @@ mod retail_operations;
 mod direct_shipment_policy;
 pub(crate) use direct_shipment_policy::enabled as is_direct_shipment;
 pub(crate) fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
-    validation::company_party(state)
+    reconciliation::company_client(state)
+}
+pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),String>{
+    if flag(recipient,"quickDelivery")==quick{return Ok(());}
+    set(recipient,"quickDelivery",json!(quick))?;
+    // Never reuse a manual parcel amount as a quick fee, or vice versa.
+    set(recipient,"shippingCharges",json!({}))?;
+    if let Some(map)=recipient.as_object_mut(){map.remove("shippingCharge");}
+    Ok(())
 }
 mod raw_corrections;
 mod reply_rules;

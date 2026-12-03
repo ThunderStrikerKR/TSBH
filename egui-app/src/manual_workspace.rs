@@ -565,8 +565,9 @@ fn manual_view_quote(
     })).ok()?;
     let updated=preview.get("order")?;
     let state=gateway.load_business_state().ok()?;
-    let company=crate::gateway::rules::direct_shipment_party(&state);
-    let client=if crate::gateway::rules::is_direct_shipment(updated){&company}
+    let company=crate::gateway::rules::is_direct_shipment(updated)
+        .then(||crate::gateway::rules::direct_shipment_party(&state));
+    let client=if let Some(company)=company.as_ref(){company}
         else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};
     let inputs=price_input_snapshot(updated);
     let basis=crate::pricing_basis::snapshot(&state,client,updated);
@@ -633,6 +634,7 @@ fn price_input_snapshot(order:&Value)->Value{
             "dispatchOrigin":get("dispatchOrigin"),
             "freightCode":get("freightCode"),
             "shippingCharges":get("shippingCharges"),
+            "quickDelivery":get("quickDelivery"),
             "shippingCharge":get("shippingCharge"),
             "remoteDelivery":get("remoteDelivery"),
             "vatDefault":get("vatDefault"),
@@ -868,7 +870,7 @@ pub fn apply_inline(
             "validationApproval"|"cancelValidationApproval"|"requestCustomerInquiry"|"cancelCustomerInquiry"=>"native_validation_approval",
             "name"|"address"|"mobile"|"phone"|"note"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
-            "remoteDelivery"|"vatOverride"=>"set_manual_delivery_option",
+            "remoteDelivery"|"vatOverride"|"quickDelivery"=>"set_manual_delivery_option",
             "vatSettings"=>"set_manual_vat_settings",
             "addItem"=>"add_manual_item",
             _=>return Err("지원하지 않는 수취인 입력 항목입니다.".into())
@@ -1053,8 +1055,9 @@ pub fn apply_inline(
     let (quote,quote_error)=if let Some(id)=source.client_id.as_deref(){
         let result=(||->Result<Value,String>{
             let state=gateway.load_business_state()?;
-            let company=crate::gateway::rules::direct_shipment_party(&state);
-            let client=if crate::gateway::rules::is_direct_shipment(&updated){&company}
+            let company=crate::gateway::rules::is_direct_shipment(&updated)
+                .then(||crate::gateway::rules::direct_shipment_party(&state));
+            let client=if let Some(company)=company.as_ref(){company}
                 else{state["clients"].as_array().and_then(|clients|
                 clients.iter().find(|client|client["id"].as_str()==Some(id))
             ).ok_or("거래처의 가격 기준이 없습니다.")?};
@@ -1911,8 +1914,9 @@ impl ManualWorkspace {
                 let (quote,quote_error)=if let Some(id)=selected_client.as_deref(){
                     let result=(||->Result<Value,String>{
                         let state=service.load_business_state()?;
-                        let company=crate::gateway::rules::direct_shipment_party(&state);
-                        let client=if crate::gateway::rules::is_direct_shipment(&order){&company}
+                        let company=crate::gateway::rules::is_direct_shipment(&order)
+                            .then(||crate::gateway::rules::direct_shipment_party(&state));
+                        let client=if let Some(company)=company.as_ref(){company}
                             else{state["clients"].as_array()
                             .and_then(|clients|clients.iter().find(|client|
                                 client["id"].as_str()==Some(id)))

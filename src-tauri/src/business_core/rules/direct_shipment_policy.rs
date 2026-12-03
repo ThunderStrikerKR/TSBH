@@ -26,6 +26,7 @@ pub(super) fn default_vat(order:&mut Value)->Result<(),String>{
 }
 
 pub(super) fn automatic_fee(recipient:&Value)->Option<i64>{
+    if super::flag(recipient,"quickDelivery"){return None;}
     super::pricing::item_subtotal(rows(field(recipient,"items")).iter())
         .map(|total|if total>=80_000{0}else{3_000})
 }
@@ -41,6 +42,7 @@ pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),S
             str_field(bundle,"recipientId")==id).map(|(i,_)|i).collect::<Vec<_>>();
         if indices.is_empty(){continue;}
         indices.sort_by_key(|i|if str_field(&bundles[*i],"origin")==str_field(recipient,"dispatchOrigin"){0}else{1});
+        if super::flag(recipient,"quickDelivery"){continue;}
         let fee=automatic_fee(recipient);
         for (position,index) in indices.into_iter().enumerate(){
             let base=if position==0{fee}else{fee.map(|_|0)};

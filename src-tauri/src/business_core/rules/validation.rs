@@ -594,7 +594,8 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         if field(order,"senderSnapshot")!=&expected_sender{
             return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
         }
-        if order_type=="RETAIL"&&field(order,"clientSnapshot")!=&company_party(state){
+        if order_type=="RETAIL"&&field(order,"clientSnapshot")!=&
+            if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)}{
             return Err("소매 주문의 주문처는 반도스탠드입니다.".into());
         }
         if order_type=="RETAIL"{

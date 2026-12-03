@@ -147,6 +147,12 @@ fn valid_item(item: &Value) -> bool {
         && !str_field(item,"variantId").is_empty()
         && field(item,"quantity").as_i64().is_some_and(|q| q != 0)
 }
+pub(super) fn parcel_combination_allowed(order:&Value,recipient:&Value)->bool{
+    // Historical records without a type are retained on their former parcel
+    // path; explicitly non-parcel and retail orders cannot update tariffs.
+    matches!(str_field(order,"orderType"),"AGENCY"|"DEALER"|"")
+        && !flag(recipient,"quickDelivery")
+}
 pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let fallback;
     let shipping = if has_value(field(state,"shipping")) { field(state,"shipping") }
@@ -172,6 +178,16 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             let key = format!("{}|{}",origin,grouped.iter()
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
+            // Retail and non-parcel transport never consult the parcel tariff ledger.
+            if !parcel_combination_allowed(order,recipient){
+                bundles.push(json!({
+                    "key":key,"recipientId":field(recipient,"id"),"origin":origin,
+                    "items":items,"versions":{},"description":"",
+                    "recommendation":null,"baseRecommendation":null,
+                    "reason":"직접 운임 확인 필요","source":"MANUAL"
+                }));
+                continue;
+            }
             let mut versions = combination_versions(&key,shipping,state);
             let mut by_group: Vec<(String,Vec<Value>,Value,String)> = Vec::new();
             let mut unknown = false;
@@ -377,7 +393,9 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
     let bundles=quote["bundles"].as_array_mut().ok_or("배송 운임 목록 오류")?;
     let mut charges=Vec::new();
     for bundle in bundles{
-        let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt,str_field(bundle,"freightCode"));
+        let quick=rows(field(order,"recipients")).iter().find(|r|field(r,"id")==field(bundle,"recipientId"))
+            .is_some_and(|r|flag(r,"quickDelivery"));
+        let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt&&!quick,str_field(bundle,"freightCode"));
         let reason=if super::direct_shipment_policy::enabled(order) && reason=="CHARGED" && amount==Some(0){
             "DIRECT_EXEMPT"
         }else{reason};
@@ -385,7 +403,7 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
         bundle["billingReason"]=json!(reason);
         charges.push(amount);
     }
-    quote["total"]=json!(if exempt{Some(0)}else if charges.is_empty(){None}
+    quote["total"]=json!(if charges.is_empty(){if exempt{Some(0)}else{None}}
         else{charges.into_iter().collect::<Option<Vec<_>>>().and_then(checked_sum)});
     Ok(quote)
 }

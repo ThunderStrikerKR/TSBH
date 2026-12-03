@@ -375,6 +375,10 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 }
                 set(recipient,"freightCode",json!(code))?;
             },
+            "quickDelivery" => {
+                let quick=value.as_bool().ok_or("퀵 배송 선택값이 잘못되었습니다.")?;
+                super::set_quick_delivery(recipient,quick)?;
+            },
             "remoteDelivery" => {
                 let checked=value.as_bool().ok_or("도서/산간 적용값이 잘못되었습니다.")?;
                 let address=str_field(recipient,"address").to_owned();

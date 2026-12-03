@@ -199,8 +199,8 @@ pub fn prepare_cancellable(
             return Err("운영 DB에 이미 존재하는 주문은 egui 미확정 발주서로 수정할 수 없습니다.".into());
         }
         let direct=source.order_type=="RETAIL";
-        let company=crate::gateway::rules::direct_shipment_party(&state);
-        let client=if direct{&company}else{state.get("clients").and_then(Value::as_array)
+        let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+        let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
             .and_then(|clients|clients.iter().find(|client|
                 client.get("id").and_then(Value::as_str)==Some(target_id) &&
                 client.get("deletedAt").is_none_or(Value::is_null) &&
@@ -214,7 +214,7 @@ pub fn prepare_cancellable(
         check_cancelled(cancel)?;
         let blank=required(&created,"order")?;
         let changed=if direct{
-            let mut order=blank.clone();order["clientSnapshot"]=company.clone();json!({"order":order})
+            let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
         }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
             "action":"change_order_client","state":state,"order":blank,
             "dealerId":target_id,"now":now
@@ -281,8 +281,8 @@ pub fn prepare_cancellable(
     // already calculates fresh prices from the latest native business state;
     // blocking on the unrelated global revision only prevents valid edits.
     let direct=source.order_type=="RETAIL";
-    let company=crate::gateway::rules::direct_shipment_party(&state);
-    let client=if direct{&company}else{state.get("clients").and_then(Value::as_array)
+    let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+    let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
         .and_then(|clients|clients.iter().find(|c|
             c.get("id").and_then(Value::as_str)==Some(target_id) &&
             c.get("deletedAt").is_none_or(Value::is_null) &&
@@ -311,7 +311,7 @@ pub fn prepare_cancellable(
     check_cancelled(cancel)?;
     let blank=required(&created,"order")?;
     let changed=if direct{
-        let mut order=blank.clone();order["clientSnapshot"]=company.clone();json!({"order":order})
+        let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
     }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
         "action":"change_order_client", "state":state, "order":blank,
         "dealerId":target_id, "now":now,

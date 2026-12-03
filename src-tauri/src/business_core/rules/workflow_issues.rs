@@ -454,6 +454,11 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
         let (order,row)=context(state,ship)?;
         let name=if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")};
         let prefix=format!("{name}: ");
+        if next>=2 && flag(row,"quickDelivery") &&
+            rows(field(row,"items")).iter().any(|item|
+                super::manual_freight(row,str_field(item,"origin")).ok().flatten().is_none()){
+            messages.push(format!("{prefix}퀵 배송 운임을 직접 입력하세요."));
+        }
         if super::direct_shipment_policy::enabled(order) && next>=2 &&
             field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null(){
             messages.push(format!("{prefix}판매금액 / 운임 미확정"));

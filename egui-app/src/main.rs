@@ -1708,8 +1708,8 @@ impl BandoEgui {
         let mut read=screen_refresh::ReadRefresh::default();
         read.submit(ctx.clone(),move||->Result<bool,String>{
                 let state=gateway.load_business_state()?;
-                let company=gateway::rules::direct_shipment_party(&state);
-                let client=if retail{&company}else{state.get("clients").and_then(serde_json::Value::as_array)
+                let company=retail.then(||gateway::rules::direct_shipment_party(&state));
+                let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(serde_json::Value::as_array)
                     .and_then(|clients|clients.iter().find(|client|
                         client["id"].as_str()==Some(selected_id.as_str())))
                     .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
@@ -7290,14 +7290,25 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             intake,"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."
                         );
                         intake.add_space(theme::SPACE_8);
-                        intake.horizontal_wrapped(|row|{
-                            for (label,kind) in [("대리발송",OrderType::Agency),
-                                ("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]{
-                                if crate::button::action(row,label,ButtonRole::Emphasized,can_receive_clipboard).clicked(){
-                                    start_clipboard=Some(kind);
+                        if crate::button::three_standard_actions_fit(intake,intake.available_width()){
+                            intake.horizontal_wrapped(|row|{
+                                for (label,kind) in [("대리발송",OrderType::Agency),
+                                    ("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]{
+                                    if crate::button::action(row,label,ButtonRole::Emphasized,can_receive_clipboard).clicked(){
+                                        start_clipboard=Some(kind);
+                                    }
                                 }
+                            });
+                        }else{
+                            let (agency,dealer)=crate::button::paired_actions(intake,
+                                ("대리발송",ButtonRole::Emphasized,can_receive_clipboard),
+                                ("대리점 납품",ButtonRole::Emphasized,can_receive_clipboard));
+                            if agency.clicked(){start_clipboard=Some(OrderType::Agency);}
+                            else if dealer.clicked(){start_clipboard=Some(OrderType::Dealer);}
+                            if crate::button::action(intake,"직접발송",ButtonRole::Emphasized,can_receive_clipboard).clicked(){
+                                start_clipboard=Some(OrderType::Retail);
                             }
-                        });
+                        }
                         intake.add_space(theme::SPACE_8);
                         crate::composite_reception::reception_capture_shortcut_hint(intake);
                         crate::ui_primitives::section_divider(intake);
