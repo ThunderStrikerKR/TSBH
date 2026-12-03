@@ -3940,41 +3940,79 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
         let e=&events[q];
         blocks.entry(e.paragraph).or_default().push((e.start,false,q));
     }
-    // Use the same relation states as direct selection. Unresolved
-    // local roles are boundaries, never deleted observations that
-    // could manufacture an alternating sequence across the conflict.
-    let blocked_items=edges.iter().filter(|e|e.direct&&e.state!=QuantityRelationState::Independent)
+    // The same edge states govern every written relation. A genuinely
+    // competing direct order slot remains a local pattern boundary.
+    // A dominated configuration rival is not an unresolved order slot.
+    let blocked_items=edges.iter().filter(|e|e.direct&&e.state==QuantityRelationState::Competing)
         .map(|e|e.item).collect::<HashSet<_>>();
     let blocked_counts=blocked_items.iter().flat_map(|&i|hits[planned[i]].quantities.iter().copied())
         .collect::<HashSet<_>>();
+    // Establish the direct anchors from the same resolved graph, not
+    // from the mere presence of a number or an unused quantity.
+    let mut direct_slots=vec![Vec::new();planned.len()];
+    let mut dominated_owner=HashMap::new();
+    for edge in edges.iter().filter(|e|e.direct){
+        if edge.state==QuantityRelationState::Dominated{
+            if claims[edge.source]==1{dominated_owner.insert(edge.source,edge.item);}
+        }else{
+            direct_slots[edge.item].push(edge);
+        }
+    }
+    let anchors=direct_slots.iter().enumerate().filter_map(|(item,slots)|{
+        let [edge]=slots.as_slice()else{return None;};
+        (edge.state==QuantityRelationState::Independent&&edge.supported&&claims[edge.source]==1)
+            .then_some((item,edge.source))
+    }).collect::<HashMap<_,_>>();
+    let anchor_owners=anchors.iter().map(|(&item,&source)|(source,item)).collect::<HashMap<_,_>>();
     let mut pairs=HashMap::new();
     for (_,mut block) in blocks{
         block.sort_unstable();
         for run in block.split(|&(_,product,index)|if product{
             blocked_items.contains(&index)
         }else{blocked_counts.contains(&index)}){
-        if run.len()<4||run.len()%2!=0{continue;}
-        let product_first=run[0].1;
-        let mut local=Vec::new();
-        let valid=run.chunks_exact(2).all(|pair|{
-            if pair[0].1!=product_first||pair[1].1==product_first||pair[0].0>=pair[1].0{
-                return false;
+            if run.len()<4{continue;}
+            let product_first=run[0].1;
+            let mut local=Vec::new();
+            let mut cursor=0;
+            let mut valid=true;
+            while cursor<run.len(){
+                let first=run[cursor];
+                if first.1!=product_first{valid=false;break;}
+                // An anchored pair may contain its own dominated role
+                // occurrences. Consume them only *inside that same
+                // independently established pair*, preserving their
+                // positions. No skipping across unrelated products,
+                // other quantities, or unresolved roles is allowed.
+                let anchor=if first.1{
+                    anchors.get(&first.2).map(|&q|(first.2,q))
+                }else{
+                    anchor_owners.get(&first.2).map(|&item|(item,first.2))
+                };
+                let mut next=cursor+1;
+                if let Some((item,_))=anchor{
+                    while next<run.len()&&!run[next].1&&
+                        dominated_owner.get(&run[next].2)==Some(&item){
+                        next+=1;
+                    }
+                }
+                let Some(second)=run.get(next).copied()else{valid=false;break;};
+                if second.1==product_first||first.0>=second.0{valid=false;break;}
+                let (item,source)=if product_first{(first.2,second.2)}else{(second.2,first.2)};
+                if next>cursor+1&&anchor!=Some((item,source)){valid=false;break;}
+                let hit=&hits[planned[item]];
+                let p=&events[hit.evidence];
+                let q=&events[source];
+                let supported_direct=anchors.get(&item)==Some(&source);
+                let supported_detached=hit.quantities.is_empty()&&claims[source]==0&&standalone.contains(&source);
+                if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
+                    FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
+                    !(supported_direct||supported_detached){
+                    valid=false;break;
+                }
+                local.push((item,source));
+                cursor=next+1;
             }
-            let (item,source)=if product_first{(pair[0].2,pair[1].2)}else{(pair[1].2,pair[0].2)};
-            let hit=&hits[planned[item]];
-            let p=&events[hit.evidence];
-            let q=&events[source];
-            if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
-                FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
-                (!hit.quantities.is_empty()&&
-                    (hit.quantities.iter().any(|&i|i!=source)||claims[source]!=1))||
-                (hit.quantities.is_empty()&&(claims[source]!=0||!standalone.contains(&source))){
-                return false;
-            }
-            local.push((item,source));
-            true
-        });
-        if valid&&local.len()>=2{pairs.extend(local);}
+            if valid&&local.len()>=2{pairs.extend(local);}
         }
     }
     pairs
@@ -8464,6 +8502,30 @@ mod tests {
             &mut trace,&geometry,None,weights::BASELINE,&mut HashMap::new());
         assert_eq!(links[1],Some(4),"D02 declared count");
         assert_eq!(links[0],Some(1),"D02 independent preceding detached relationship");
+    }
+    #[test]
+    fn b05_d02_declared_anchor_preserves_detached_count_in_full_analysis(){
+        let mut catalog=state();
+        catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+        catalog["products"][2]["variants"]=json!([
+            {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+            {"id":"vwhite","color":"White","option":"가방 포함"}
+        ]);
+        let raw="수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n709\n3개\nGT-1 가방 포함 2개 수량: 4개";
+        let out=blind_spot_analysis(raw,&catalog);
+        let rows=out["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),1,"D02 delivery");
+        let items=rows[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),2,"D02 two independent items");
+        for (id,count,source) in [("p709",3,"3개"),("pgt",4,"4개")]{
+            let item=items.iter().find(|i|i["productId"]==id).expect("D02 identity");
+            assert_eq!(item["quantity"],count,"D02 independent count {id}");
+            assert_eq!(item["quantityConfirmed"],true);
+            assert!(item["sources"].as_array().unwrap().iter().any(|s|
+                s["field"]=="quantity"&&s["text"]==source));
+        }
+        assert!(out["candidates"].as_array().unwrap().iter().any(|s|
+            s["kind"]=="quantity"&&s["text"]=="2개"&&s["recipientId"].is_null()));
     }
     #[test]
     fn b05_d03_unlabelled_count_after_repeated_identity_has_independent_source(){
