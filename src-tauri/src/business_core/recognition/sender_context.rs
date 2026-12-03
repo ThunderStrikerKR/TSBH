@@ -112,54 +112,80 @@ fn lexical_identity(row:&super::LineCandidates<'_>)->Option<(usize,usize)>{
     let first=row.names.first()?.span;
     row.names.iter().all(|n|n.span==first).then_some(first)
 }
-pub(super) fn sender_fields(rows:&[SelectedRecord<'_,'_>])->Value{
-    use std::collections::BTreeSet;
-    let mut names=BTreeSet::new();let mut addresses=BTreeSet::new();
-    let mut phones=BTreeSet::new();let mut mobiles=BTreeSet::new();
-    let mut postcodes=BTreeSet::new();
-    for selection in rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender){
-        let row=selection.row;let text=row.line.text.trim();
-        if row.ignored||row.note.is_some()||row.dispatch{continue;}
-        for a in &row.address_candidates{addresses.insert(a.value.clone());}
-        if row.address_candidates.is_empty()&&row.contacts.is_empty()&&address_parts(text).is_some(){
-            addresses.insert(text.to_owned());
+// Capture typed values during common record discovery, before ownership
+// selection. Existing bounded sender fallbacks stay candidates here;
+// group confirmation never searches the original text again.
+pub(super) fn collect_sender_field_candidates(row:&super::LineCandidates<'_>)->Vec<super::SenderFieldCandidate>{
+    let line=&row.line;
+    let text=line.text.trim();
+    if row.ignored||row.note.is_some()||row.dispatch{return Vec::new();}
+    let mut facts=Vec::new();
+    let mut add=|kind,span:(usize,usize),value:String|{
+        if span.0<span.1&&!value.is_empty(){
+            facts.push(super::SenderFieldCandidate{kind,span,value});
         }
-        for c in &row.contacts{
-            if c.kind=="mobile"{mobiles.insert(c.value.clone());}
-            else{phones.insert(c.value.clone());}
+    };
+    let trim_start=line.text.len()-line.text.trim_start().len();
+    let whole=(trim_start,trim_start+text.len());
+    for a in &row.address_candidates{add("address",a.span,a.value.clone());}
+    if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
+        !row.address_detail&&address_parts(text).is_some(){
+        add("address",whole,text.to_owned());
+    }
+    if row.address_detail{add("address_detail",whole,text.to_owned());}
+    for c in &row.contacts{add(c.kind,c.span,c.value.clone());}
+    if row.labelled_postcode{
+        if let Some(code)=super::postcode::labelled_line(text){
+            if let Some(at)=line.text.find(code){add("postcode",(at,at+code.len()),code.to_owned());}
         }
-        if let Some(code)=super::postcode::labelled_line(text){postcodes.insert(code.to_owned());}
-        if let Some((a,_))=row.address_candidates.first().map(|a|a.span){
-            if let Some(code)=super::postcode::before_address(&row.line.text[..a]){postcodes.insert(code.to_owned());}
-        }
-        let explicit=text.split_once([':', '：']).filter(|(label,_)|
-            matches!(label.trim(),"송하인"|"송하인명"|"보내는 분"|"보내는 사람"|"상호"|"이름"));
-        let prefix_end=row.address_candidates.iter().map(|c|c.span.0)
-            .chain(row.contacts.iter().map(|c|c.span.0)).min();
-        let raw_name=if let Some((_,value))=explicit{
-            let end=prefix_end.unwrap_or(row.line.text.len());
-            let start=row.line.text.find([':', '：']).map(|i|i+row.line.text[i..].chars().next().unwrap().len_utf8()).unwrap_or(0);
-            row.line.text.get(start..end).unwrap_or(value).trim()
-        }else if let Some(end)=prefix_end{
-            row.line.text[..end].trim()
-        }else if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
+    }
+    if let Some((a,b))=row.postal_span{
+        let code=line.text[a..b].trim_matches(['[',']','(',')']);
+        add("postcode",(a,b),code.to_owned());
+    }
+    let prefix_end=row.address_candidates.iter().map(|c|c.span.0)
+        .chain(row.contacts.iter().map(|c|c.span.0)).min();
+    let name=if row.sender_name_label.is_some(){row.sender_name}
+        else if row.sender_heading.is_some()||row.address_detail{None}
+        else if let Some(end)=prefix_end{super::trim_span(line.text,0,end)}
+        else if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
             address_parts(text).is_none()&&row.quantities.is_empty()&&!row.labelled_postcode{
-            text
-        }else{""};
-        let name=raw_name.trim_end_matches([',',';','；','/']).trim();
-        if !name.is_empty()&&!super::other_recipient_field(name)&&
-            !matches!(name,"주소"|"연락처"|"전화"|"전화번호"|"TEL"|"송하인"|"보내는곳")&&
-            !name.ends_with(':')&&!name.ends_with('：'){
-            names.insert(name.to_owned());
+            Some(whole)
+        }else{None};
+    if let Some((a,b))=name{
+        let value=line.text[a..b].trim_end_matches([',',';','；','/']).trim_end();
+        if !value.is_empty()&&!super::other_recipient_field(value)&&
+            !matches!(value,"주소"|"연락처"|"전화"|"전화번호"|"TEL")&&
+            !value.ends_with(':')&&!value.ends_with('：'){
+            add("name",(a,a+value.len()),value.to_owned());
         }
     }
-    let mut result=json!({});
-    for (key,values) in [("name",names),("address",addresses),("phone",phones),
-        ("mobile",mobiles),("postcode",postcodes)]{
-        // Do not combine two conflicting values into a fabricated field.
-        if values.len()==1{result[key]=json!(values.into_iter().next().unwrap());}
+    facts
+}
+// Selected records retain the same spans and values. A detail can extend
+// a preceding address only within the same selected group/paragraph and
+// without an intervening name, contact or item (the existing recipient
+// continuation rule). Competing core addresses remain unresolved.
+pub(super) fn project_explicit_evidence(rows:&[SelectedRecord<'_,'_>],geometry:&SourceGeometry<'_>)->Vec<Value>{
+    let mut facts=Vec::new();
+    let mut address_paragraph=None;
+    for selection in rows.iter().filter(|r|!r.unresolved&&r.zone==SourceZone::Sender){
+        let row=selection.row;
+        let line=&row.line;
+        let has_address=row.sender_fields.iter().any(|f|f.kind=="address");
+        let interrupted=row.sender_fields.iter().any(|f|matches!(f.kind,"name"|"phone"|"mobile"))||
+            !row.quantities.is_empty();
+        if has_address{address_paragraph=Some(line.paragraph);}
+        for fact in &row.sender_fields{
+            if fact.kind=="address_detail"&&address_paragraph!=Some(line.paragraph){continue;}
+            let (a,b)=fact.span;
+            facts.push(json!({"kind":fact.kind,"value":fact.value,
+                "text":&line.text[a..b],"start":geometry.utf16(line.start+a),
+                "end":geometry.utf16(line.start+b)}));
+        }
+        if interrupted{address_paragraph=None;}
     }
-    result
+    facts
 }
 // Only serialize unambiguous field values from already selected typed
 // facts. No text scanning, role reassignment or cross-group fallback.
@@ -170,6 +196,11 @@ pub(super) fn project_matched_fields(facts:&[Value])->Value{
             .filter_map(|f|f["value"].as_str()).filter(|v|!v.is_empty())
             .collect::<std::collections::BTreeSet<_>>();
         if values.len()==1{fields[kind]=json!(values.into_iter().next().unwrap());}
+    }
+    if let Some(address)=fields["address"].as_str(){
+        let details=facts.iter().filter(|f|f["kind"]=="address_detail")
+            .filter_map(|f|f["value"].as_str()).collect::<Vec<_>>();
+        if !details.is_empty(){fields["address"]=json!(format!("{address} {}",details.join(" ")));}
     }
     fields
 }
@@ -188,9 +219,9 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         let row=selection.row;
         let line=&row.line;
         let raw=line.text.trim();
-        let name_source=raw.split_once([':', '：']).filter(|(prefix,_)|
-            matches!(prefix.trim(),"송하인"|"송하인명"|"보내는 분"|"보내는 사람"|"상호"|"이름"))
-            .map_or(raw,|(_,v)|v.trim());
+        let name_source=row.sender_name.map(|(a,b)|&line.text[a..b])
+            .or_else(||row.sender_name_label.map(|(_,b)|line.text[b..].trim()))
+            .unwrap_or(raw);
         let name_prefix_end=row.address_candidates.iter().map(|c|c.span.0)
             .chain(row.contacts.iter().map(|c|c.span.0)).min();
         let prefix=name_prefix_end.map(|end|line.text[..end].trim().trim_end_matches([',','/',';','；']).trim())
