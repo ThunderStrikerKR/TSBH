@@ -539,3 +539,10 @@
 - O02: 같은 proof·원문 문맥·명시색 여부·상품 객체에서 호환성 재사용, independent_literals의 빈 proof는 분리. strongest의 동일 등록 설명 검색을 점수(중복 segment 개수 유지)와 명시 근거 집합에 공유. variant별 적격성과 충돌 시 기존 복구 후보 정책 유지. O03: 기존 Catalog에서 2개 구성 옵션의 수량 포함 문구만 사전 준비, 원문 검색 결과는 기존 TermMatches 사용. 다른 상품 업무 규칙이나 전역 캐시 없음.
 - O05: 수량 자체 구성 표제어/모델 겹침 검사는 한 번, 각 variant에서는 그 원문 좌표 겹침만 비교. O06: 같은 후보 pool의 정렬·중복 제거된 역할 좌표 지연 재사용, scope가 바뀌면 파생 좌표 무효화. O07: 기존 원문 경계 후보 우선순위와 최종 선택의 필드 적격 조건은 그대로, 이미 검증한 동일 범위에만 중복 permits 제거, clamp로 좌표가 달라지면 재검증. 최종 assignment graph 검사는 유지. O08: 동일 profile/trace의 원본 probe 평가 재사용, 다른 범위 또는 프로파일은 재평가. O09: 확정 직접 수량 출력 배열 복제 제거; 분리 관계는 direct_count==0에서만 확정하므로 직접 확정 슬롯을 덮어쓰지 않는다. O10: 같은 base composition의 기존 수량 계획만 역할 병합의 기준 투영에 전달; 다른 가설의 관계 경쟁/최종 검증은 생략하지 않는다.
 - 기존 296개 검사 및 독립 정답 변경 없음. 신규 캐시 공유 검증 추가; representation/signature 변경으로 기존 테스트 생성자 및 strongest 호출만 조정. 성능 수치 미측정, CI와 설계 감사 전 완료 판정 금지. D02 기존 미해결 경쟁/작성 방향 위험, B05 잔여 검증은 별개. B05 VERIFYING, main/가중치/학습 저장 불변.
+
+
+### 214차 — O02/O08 잔여 중복 및 캐시 조건 수정 (사용자 승인)
+
+- 기준 c401a63, CI 47082327670 recognition-core success: native 297 passed / 0 failed / 3 ignored / 5 filtered, 100.76s; D01~D04, 공통 자료 캐시 공유 검사 통과; 송하인 방향0. Windows manual-classification은 착수 시 진행 중. 기존 정상 결과 및 테스트 기대값 보존.
+- O02: 기존 동일 문맥 상품 적격성 결과 캐시는 유지하고, 등록 상품/variant 정규화 특징은 ConfigurationFeatures에서 필요한 경우 한 번 추출하여 공유. 상품 단위 및 variant 단위 모두 같은 variant_compatible 판단을 사용. 기존 named proof와 variant 없는 상품의 호환 규칙, 명시 색상·구성의 동일 판매 단위 제약, independent_models/color_conflict/빈 eligible의 기존 경로 보존. 빈 proof는 기존 color_compatible로 직접 처리. 평가 범위 내부의 지연 추출로 O03의 전체 카탈로그 사전 비용 확대 없음. 특징 재사용 및 서로 다른 색상의 독립 판단, variant 없는 named proof 검사를 추가. 다른 문맥 간 결과 공유 없음.
+- O08: competing_product_roles에서 profile ID/version만 비교하는 조건을 기존 Profile의 전체 동등성 비교로 교체; trace 일치 및 동일 원본 probe 조건 유지. 새로운 가중치·캐시 종류·업무 규칙 없음. O03 성능 측정 및 기타 항목, D02 잔여 위험은 변경 범위 밖. CI/성능 검증 전 완료 판정 금지. B05 VERIFYING, main/학습 저장 불변.

@@ -3301,7 +3301,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
         model::visit_occurrences(&probe.hypotheses,|kind,_,_,_|
             registered|=matches!(kind,"registered"|"alias"));
         if !registered{continue;}
-        let evaluated=if search.trace==trace&&search.profile.id==profile.id&&search.profile.version==profile.version{
+        let evaluated=if search.trace==trace&&search.profile==profile{
             probe.evaluated.clone().unwrap_or_else(||
                 evaluate_product_relations(term,&probe.hypotheses,trace,profile))
         }else{evaluate_product_relations(term,&probe.hypotheses,trace,profile)};

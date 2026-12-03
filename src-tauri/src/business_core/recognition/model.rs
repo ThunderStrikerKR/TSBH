@@ -461,19 +461,44 @@ fn product_qualifiers(p:&Value,verified:&HashSet<String>)->HashSet<String>{
     }
     named
 }
+// Registered features are independent of the proposed identity. Within
+// one immutable source evaluation, extract each feature set only when
+// needed and share it between product and variant compatibility.
+#[derive(Default)]
+struct ConfigurationFeatures{
+    named:HashMap<*const Value,HashSet<String>>,
+    options:HashMap<*const Value,HashSet<String>>,
+}
+impl ConfigurationFeatures{
+    fn variant_compatible(&mut self,p:&Value,v:&Value,proof:&HashSet<String>,
+        verified:&HashSet<String>,color:Option<&str>)->bool{
+        if color.is_some_and(|c|norm_color(str_field(v,"color"))!=c){return false;}
+        if proof.is_empty(){return true;}
+        let named=self.named.entry(p as *const Value)
+            .or_insert_with(||product_qualifiers(p,verified));
+        if proof.is_subset(named){return true;}
+        let option=self.options.entry(v as *const Value)
+            .or_insert_with(||qualifiers(str_field(v,"option")));
+        proof.iter().all(|q|named.contains(q)||option.contains(q))
+    }
+    fn product_compatible(&mut self,p:&Value,proof:&HashSet<String>,
+        verified:&HashSet<String>,color:Option<&str>)->bool{
+        // Preserve the existing product-level rule for a complete
+        // named proof, including products without registered variants.
+        if proof.is_empty(){return color_compatible(p,color);}
+        let named=self.named.entry(p as *const Value)
+            .or_insert_with(||product_qualifiers(p,verified));
+        if proof.is_subset(named){return color_compatible(p,color);}
+        // The same sale unit must support configuration and color.
+        variants(p).iter().any(|v|self.variant_compatible(p,v,proof,verified,color))
+    }
+}
+#[cfg(test)]
 fn configuration_compatible(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>,
     color:Option<&str>)->bool{
-    // The same registered sale unit must support both configuration
-    // and explicit color. Never combine the options of different variants.
-    if proof.is_empty(){return color_compatible(p,color);}
-    let named=product_qualifiers(p,verified);
-    if proof.is_subset(&named){return color_compatible(p,color);}
-    variants(p).iter().any(|v|{
-        if color.is_some_and(|c|norm_color(str_field(v,"color"))!=c){return false;}
-        let option=qualifiers(str_field(v,"option"));
-        proof.iter().all(|q|named.contains(q)||option.contains(q))
-    })
+    ConfigurationFeatures::default().product_compatible(p,proof,verified,color)
 }
+#[cfg(test)]
 fn qualifies(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>)->bool{
     configuration_compatible(p,proof,verified,None)
 }
@@ -1031,10 +1056,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let (written_color,written_conflict)=explicit_color(written,&[]);
     // This cache belongs to this exact proof/context only. The sole
     // nonempty color argument in this evaluation is explicit.
+    let mut configuration_features=ConfigurationFeatures::default();
     let mut compatibility=HashMap::<(*const Value,bool),bool>::new();
-    let mut compatible_for=|p:&Value,color:Option<&str>|{
+    let mut compatible_for=|features:&mut ConfigurationFeatures,p:&Value,color:Option<&str>|{
         *compatibility.entry((p as *const Value,color.is_some())).or_insert_with(||
-            configuration_compatible(p,proof,verified,color))
+            features.product_compatible(p,proof,verified,color))
     };
     // A product family default or a configuration written elsewhere
     // in the same unresolved record cannot erase a separate literal.
@@ -1059,17 +1085,16 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         // Options and brand defaults apply to one occurrence. Until
         // the record boundary distinguishes the items, they are not
         // proof against another explicitly written occurrence.
-        let no_proof=HashSet::new();
-        strongest(text,entries,profile,None,|p,color|
-            configuration_compatible(p,&no_proof,verified,color))
+        // An empty proof does not require feature extraction.
+        strongest(text,entries,profile,None,color_compatible)
     }else{
         strongest(text,filter_business_candidates(text,branded,entries),
-            profile,explicit.as_deref(),&mut compatible_for)
+            profile,explicit.as_deref(),|p,color|compatible_for(&mut configuration_features,p,color))
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
         let filtered=strongest(text,filter_business_candidates(text,branded,semantic.clone()),
-            profile,explicit.as_deref(),&mut compatible_for);
+            profile,explicit.as_deref(),|p,color|compatible_for(&mut configuration_features,p,color));
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
     let mut branded_category=false;
@@ -1077,7 +1102,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         entries=branded.iter().copied().map(|p|Entry{p,priority:0,span:(0,text.len())}).collect();
         branded_category=true;
     }
-    if !independent_literals{entries.retain(|e|compatible_for(e.p,None));}
+    if !independent_literals{entries.retain(|e|compatible_for(&mut configuration_features,e.p,None));}
     let code_entries = entries.clone();
     // Existing dealer-specific scope has precedence over common aliases.
     // Within the applicable scope retain every independently registered
@@ -1098,11 +1123,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         let mut seen=HashSet::new();
         // Alias ordering is used only to choose the representative span
         // of an already identical product; never to choose another SKU.
-        entries=scoped_aliases.iter().filter(|a|compatible_for(a.product,None)
+        entries=scoped_aliases.iter().filter(|a|compatible_for(&mut configuration_features,a.product,None)
             &&seen.insert(str_field(a.product,"id")))
             .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
-    let color_matched=entries.iter().filter(|e|compatible_for(e.p,explicit.as_deref()))
+    let color_matched=entries.iter().filter(|e|compatible_for(&mut configuration_features,e.p,explicit.as_deref()))
         .cloned().collect::<Vec<_>>();
     // Color/alias evidence can refine competing identities at one
     // occurrence, but cannot erase an independently written literal
@@ -1129,13 +1154,13 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let tentative=if independent_models{None}
         else if color_matched.len()==1{color_matched.first().cloned()}
         else if !color_conflict{
-            alias_selected.filter(|e|compatible_for(e.p,explicit.as_deref()))
+            alias_selected.filter(|e|compatible_for(&mut configuration_features,e.p,explicit.as_deref()))
         }else{None};
     let mut identity_proof=tentative.as_ref().and_then(|e|
         proof_kind(e).map(|reason|(e.clone(),reason)));
     let exact: Vec<_> = if independent_models {code_entries.clone()}
         else if let Some(ref color) = explicit {
-        code_entries.iter().filter(|e|compatible_for(e.p,Some(color)))
+        code_entries.iter().filter(|e|compatible_for(&mut configuration_features,e.p,Some(color)))
             .cloned().collect()
     } else if let Some(ref pick) = tentative {
         code_entries.iter().filter(|e| str_field(e.p,"id") == str_field(pick.p,"id"))
@@ -1275,12 +1300,9 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         };
         let configs={
             let options=variants(entry.p);
-            let named=product_qualifiers(entry.p,verified);
             let compatible=|v:&&Value|{
                 if independent_models||color_conflict{return true;}
-                if explicit.as_ref().is_some_and(|c|norm_color(str_field(v,"color"))!=*c){return false;}
-                let option=qualifiers(str_field(v,"option"));
-                proof.iter().all(|q|named.contains(q)||option.contains(q))
+                configuration_features.variant_compatible(entry.p,v,proof,verified,explicit.as_deref())
             };
             let eligible=options.iter().copied().filter(compatible).collect::<Vec<_>>();
             let eligible=if eligible.is_empty(){options}else{eligible};
@@ -1322,7 +1344,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             if !seen.insert((family,id,entry.span)){continue;}
             out.push(json!({"family":family,"productId":id,"startByte":entry.span.0,
                 "endByte":entry.span.1,"rank":candidate_rank(text,entry),
-                "optionCompatible":compatible_for(entry.p,None),
+                "optionCompatible":compatible_for(&mut configuration_features,entry.p,None),
                 "colorCompatible":explicit.as_ref().is_none_or(|color|variants(entry.p).iter()
                     .any(|v|norm_color(str_field(v,"color"))==*color)),
                 "inFinalPool":available.iter().any(|e|str_field(e.p,"id")==id),
@@ -1334,7 +1356,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             for &(start,end) in &a.spans{
                 out.push(json!({"family":"alias","productId":id,"aliasId":str_field(a.alias,"id"),
                     "startByte":start,"endByte":end,"clientSpecific":a.alias.get("clientId").and_then(Value::as_str).is_some(),
-                    "optionCompatible":compatible_for(a.product,None),
+                    "optionCompatible":compatible_for(&mut configuration_features,a.product,None),
                     "colorCompatible":explicit.as_ref().is_none_or(|color|variants(a.product).iter()
                         .any(|v|norm_color(str_field(v,"color"))==*color)),
                     "inFinalPool":available.iter().any(|e|str_field(e.p,"id")==id),
@@ -1603,6 +1625,31 @@ mod option_boundary_tests {
         let d=decide("GT-1 GT-2 화이트",&state,"");
         assert!(d.product_id.is_none());
         assert_eq!(d.candidates.len(),2);
+    }
+    #[test]
+    fn product_and_variant_compatibility_reuse_registered_features(){
+        let p=json!({"name":"GT-1 / 접이식","variants":[
+            {"id":"b","color":"Black","option":"가방 포함"},
+            {"id":"w","color":"White","option":"가방 미포함"}
+        ]});
+        let proof=qualifiers("가방 포함");
+        let verified=HashSet::new();
+        let mut features=ConfigurationFeatures::default();
+        assert!(features.product_compatible(&p,&proof,&verified,Some("Black")));
+        assert_eq!(features.named.len(),1);
+        assert_eq!(features.options.len(),1);
+        let units=variants(&p);
+        assert!(features.variant_compatible(&p,units[0],&proof,&verified,Some("Black")));
+        assert!(!features.variant_compatible(&p,units[1],&proof,&verified,Some("Black")));
+        assert_eq!(features.options.len(),1);
+        assert!(!features.product_compatible(&p,&proof,&verified,Some("White")));
+        assert_eq!(features.options.len(),2);
+        assert!(!features.variant_compatible(&p,units[1],&proof,&verified,Some("White")));
+        assert_eq!(features.named.len(),1);
+        assert_eq!(features.options.len(),2);
+        let named=json!({"name":"GT-1 / 가방 포함","variants":[]});
+        assert!(features.product_compatible(&named,&proof,&verified,None));
+        assert!(!features.product_compatible(&named,&proof,&verified,Some("Black")));
     }
     #[test]
     fn color_and_configuration_must_belong_to_same_registered_sale_unit(){
