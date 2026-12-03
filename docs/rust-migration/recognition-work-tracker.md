@@ -14,6 +14,8 @@
 
 - **218차 D01~D04 검증 후 현행 분류 갱신:** D04의 과거 선회수 방식은 이미 제거되어 결함 재확인 1 → 검증 중심으로 이동. 완료1/기반3/검증 중심13/검증 자료 필요2/구현 보완2/미구현4 = 25책임. 유지·검증 19, 구현 보완·미구현 6. D03/F02 보완 및 E03/E04/F01/F03 미구현 잔여. D04 전체 종결이 아닌 재확인 결과이며 운영 경합/복구 검증은 유지. 78 ID/12조건(종결0/12) 불변.
 
+- **218차 최신 진행도 갱신 (D03 CI 통과):** 기준 운영 3044500, CI [47217440736](https://github.com/ThunderStrikerKR/TSBH/actions/runs/47217440736) success, native320/0/3 ignored/5 filtered, 독립179/179, sourceLinks18/18. D03 구현 보완→검증 중심(신규 검사 통과, 구조 감사 및 통합 검증 잔여). 현재 완료1/기반3/검증 중심14/검증 자료 필요2/구현 보완1/미구현4 = 25책임. 유지·검증 20, 구현 보완·미구현 5(F02, E03/E04/F01/F03). 작업 유형 분류이며 완료율 아님. 25책임/78 ID/12조건(종결0/12) 유지.
+
 ## 176차 사용자 확정 원칙
 
 - 문서 내 일관성을 강한 사전 근거로 사용. 첫 수취인 패턴은 전체 관측으로 수정 가능한 가설, 일반적 이름 우선 경향은 초기 가설에만 사용, 개별 귀속 고정 보너스 금지. 현재 초기 가설은 진단 수준이며 실제 추론 연결은 A04/B02에서 확인한다.
@@ -58,7 +60,7 @@
 |---|---|---|---|---|---|
 | D01 | 패턴·거래처 독립 학습 집단 | 06-01, 06-02, 06-09, 06-10, 09-06 | 검증 중심 | learning_context.rs:97~126,222~277 및 egui-app/src/recognition_learning_store.rs:31~70,73~109,305~323. pattern/version/task/feature/client 및 업무 DB scope별 격리, 주문별 중복 제거. CI 47211406588 pattern_b_is_invariant_under_pattern_a_growth, normalized_pattern_version_does_not_mix_frozen_legacy_keys, pattern_ledger_replaces_and_retracts_only_the_affected_order PASS. | 버전/문맥별 격리, 일반 문맥에 의한 억제 금지; A 1000건/B 30건 증분 불변성(표본·보정·가중치·최종판단) 전체 검증 |
 | D02 | 확정·정정 학습 사실 검증 | 06-03, 06-04 | 검증 중심 | observations.rs:380~460,805~856의 고유 원문 연결·task별 재검증 유지. CI 47211406588 later_value_edit_retains_type_only_with_unique_original_link, later_quantity_change_retracts_only_related_verified_observations, explicit_type_reassignment_is_negative_for_old_and_positive_for_new 및 Windows partial_recorrection_preserves_unrelated_persisted_learning_facts PASS. 과거 type=[role,value] 결함 해소 범위 유지; 기타 task 조합의 독립 회수 추가 검증 잔여. | 실제 사용·검증된 미정정 확정만 긍정, 명시 정정 긍정/부정; 유형·값·귀속·관계 독립; 미확정/잘못된 후보/미검증 정정 제외, 무관 관측 회수 금지 |
-| D03 | 순서·거리·반복·귀속 학습 | 06-05, 06-06, 06-07, 06-08 | 구현 보완 필요 | learning_context.rs:129~221 whole_order/partial_order/거리 명시 정정 반영 및 동결 반복 검증 존재. 동결 반복은 기존 구조의 변경 없는 관측만 인정, 정정된 역할열에서 새 반복 구조를 발견하고 검증된 전후 반복 근거를 학습하는 경로 없음. observations.rs:435~494 관계 원문 anchor 및 rank 기반 previous/next:n 분리, same_direction_quantity_reassignment_has_distinct_target_candidates PASS. 비인접 귀속의 전 업무 범위 추가 검증 잔여. | 공통 특징 재사용; 검증된 정정 전후 구조 및 인접 밖 귀속 포함; 반복 근거 없으면 비활성, 미확정 제외, 학습 키 호환 확인 |
+| D03 | 순서·거리·반복·귀속 학습 | 06-05, 06-06, 06-07, 06-08 | 검증 중심 | 978c1fd 정정 반복 학습 구현, 3044500 감사 통합 검사. 공통 find_repeats/구조 토큰 정규화 재사용, 검증된 정정 전후의 반복 생성·소멸 양/음 근거, 미확정 구간 차단 및 기존 약한 근거 보존. CI 47217440736 신규 verified_correction_can_create_or_remove_repeat_without_weak_duplicate 및 audited_type_correction_reaches_repeat_learning_statistics PASS. 비인접 귀속 전 범위 및 정정 구조·원문·성능 감사 잔여, 공식 종결 아님. | 공통 특징 재사용; 검증된 정정 전후 구조 및 인접 밖 귀속 포함; 반복 근거 없으면 비활성, 미확정 제외, 학습 키 호환 확인 |
 | D04 | 학습 원장·수명주기·원자적 갱신 | 06-11 | 검증 중심 | 최신 경로 egui-app/src/preview_store.rs:839~891 및 recognition_learning_store.rs:120~174,207~323 확보. synchronize_learning에서 기존 revoke_pending 선회수 호출 제거, pending 표시 후 준비하고 apply의 동일 transaction에서 변경분 replace/지문 갱신/pending 해제. 기존 facts 물리 보존 및 손상 보호, pending 패턴 통계 사용 보류. CI 47211406588 Windows pending_delta_preserves_sealed_facts_and_rolls_back, partial_recorrection_preserves_unrelated_persisted_learning_facts, pattern_ledger_replaces_and_retracts_only_the_affected_order, learning_lifecycle_retracts_cancelled_deleted_and_recorrected_orders PASS. 다중 DB/revision 경합 및 오류 후 운영 복구 직접 검증 잔여. | 주문별 기여량 정규화·중복 방지; 취소/삭제 전체 회수, 재정정 영향 사실만 갱신, 변경분 원자적 적용 및 오류/오래된 자료 보호 |
 
 ### E. 확률 기반 판단 및 결합
@@ -75,16 +77,16 @@
 | ID | 책임 | 기존 ID | 상태 | 현행 근거 | 완료 조건 및 잔여 |
 |---|---|---|---|---|---|
 | F01 | 재학습 자료 선정·시간 분리·희소 보호 | 08-01, 08-02, 08-03 | 미구현 | 최초 계획 08단계 학습·보정·검증 시간 분리 구현 완료 근거 없음(203차 동명 세부번호와 별개). | 패턴별 학습·보정·검증 시간순 분리, 일반/희소 패턴 독립 자료 선정, 누수 방지 |
-| F02 | 변경 패턴만 자동 갱신·복구·규격 호환 | 08-04, 08-05 | 구현 보완 필요 | egui-app/src/preview_store.rs 및 recognition_learning_store.rs의 pending/delta 원자 교체·원장/취소/롤백 검사 PASS. 과거 D04 선회수 운영 호출 제거 확인. 자동 보정 갱신·재시작 복구·호환 검증 잔여. | 검증 가능한 원문/정정 이력 보존·재생성, 불호환 보정값 배제, 변경 패턴만 재학습, 재시작·쓰기 경로 복구, 중복/전체 순회 방지 |
+| F02 | 변경 패턴만 자동 갱신·복구·규격 호환 | 08-04, 08-05 | 구현 보완 필요 | egui-app/src/preview_store.rs 및 recognition_learning_store.rs의 pending/delta 원자 교체·원장/취소/롤백 검사 PASS. 과거 D04 선회수 운영 호출 제거 확인. 자동 보정 갱신·재시작 복구·호환 검증 잔여. D03 CONTRIBUTION_VERSION 6→7, FEATURE_VERSION2/DB schema1/동결 패턴 키 불변. 구버전 기여량 재검증/재생성 및 자동 갱신 검증 필요. | 검증 가능한 원문/정정 이력 보존·재생성, 불호환 보정값 배제, 변경 패턴만 재학습, 재시작·쓰기 경로 복구, 중복/전체 순회 방지 |
 | F03 | 자동 검증·승인·퇴행 복귀 | 08-06, 08-07, 09-07 | 미구현 | 독립 학습 검증·승인/퇴행 복귀 운영 연결의 구현 완료 근거 없음. | 독립 홀드아웃 검증 및 장기 수렴, 성능 저하 시 이전 승인 판단 복귀, 승인된 학습 결과만 자동 적용; 별도 모델 관리 화면 금지 |
 
 ### G. 최종 통합 검증
 
 | ID | 책임 | 기존 ID | 상태 | 현행 근거 | 완료 조건 및 잔여 |
 |---|---|---|---|---|---|
-| G01 | 기준선 및 독립 정답 관리 | 01-01, 01-02, 01-03, 01-04, 01-05 | 기반 유지 | 고정 main e2e6fcb 및 기존 fixture/harness 유지. CI 47211406588 독립 정답179/179(18건), sourceLinks18/18. | 기준선·정답·회귀/성능 측정 방법 유지. 상세주소/미학습 독립 자료 및 결합 검증은 기존 E/G 범위. |
-| G02 | 정확도·일반화 통합 검증 | 09-01, 09-02, 09-03, 09-08 | 검증 중심 | 67e622b CI 47211406588 native318/0/3/5, 독립179/179, itemCount20/20·sku19/19·quantity22/22·quantityConfirmed22/22·sourceLinks18/18. 218차 미등록 원문 경계 및 기존 B05 검사 PASS. | 기존 검증 재현 유지. 미관측 양식·전체 상세주소 독립 정답, 기본/결합 학습 개선 비교 등 최종 통합 검증. |
-| G03 | 성능·CI·실환경·병합 검증 | 09-09, 09-10 | 검증 중심 | 67e622b CI 47211406588 두 job PASS. 이전 H05 SQLite 조회/수정/복원 PASS 및 S01 종결 유지. 기존 ce89841 통제 Release CI 47182110738 20입력×400회×3버전, 투영 일치; A→C 중앙값44.33425→44.577ms, P95 85.107→87.24825ms, 최대117.920→125.768ms, peak RSS26048→26384KiB. 최신 통제 성능 미측정, 이전 Windows 화면 FAIL/NOT_APPROVED 4 OPEN 보존. | 대량/DB 반복·운영 환경 메모리/Release/Windows 업무 화면 및 통합 재검증, 관측 최대시간 증가의 재현 여부 확인, 12조건 및 사용자 승인 후 main 병합. B05 성능 측정 재실행을 독립 신규 업무로 추가하지 않음. |
+| G01 | 기준선 및 독립 정답 관리 | 01-01, 01-02, 01-03, 01-04, 01-05 | 기반 유지 | 고정 main e2e6fcb 및 기존 fixture/harness 유지. CI 47217440736 독립 정답179/179(18건), sourceLinks18/18. | 기준선·정답·회귀/성능 측정 방법 유지. 상세주소/미학습 독립 자료 및 결합 검증은 기존 E/G 범위. |
+| G02 | 정확도·일반화 통합 검증 | 09-01, 09-02, 09-03, 09-08 | 검증 중심 | 3044500 CI 47217440736 native320/0/3/5, 독립179/179, itemCount20/20·sku19/19·quantity22/22·quantityConfirmed22/22·sourceLinks18/18. 기존 B05 및 D03 신규 2개 검사 PASS. | 기존 검증 재현 유지. 미관측 양식·전체 상세주소 독립 정답, 기본/결합 학습 개선 비교 등 최종 통합 검증. |
+| G03 | 성능·CI·실환경·병합 검증 | 09-09, 09-10 | 검증 중심 | 3044500 CI 47217440736 두 job PASS. 이전 H05 SQLite 조회/수정/복원 PASS 및 S01 종결 유지. 기존 ce89841 통제 Release CI 47182110738 20입력×400회×3버전, 투영 일치; A→C 중앙값44.33425→44.577ms, P95 85.107→87.24825ms, 최대117.920→125.768ms, peak RSS26048→26384KiB. 최신 통제 성능 미측정, 이전 Windows 화면 FAIL/NOT_APPROVED 4 OPEN 보존. | 대량/DB 반복·운영 환경 메모리/Release/Windows 업무 화면 및 통합 재검증, 관측 최대시간 증가의 재현 여부 확인, 12조건 및 사용자 승인 후 main 병합. B05 성능 측정 재실행을 독립 신규 업무로 추가하지 않음. |
 
 ## 기존 이탈 이력 연결 (별도 업무 아님)
 
@@ -115,7 +117,7 @@
 
 | 번호 | 조건 | 연결 | 현재 |
 |---|---|---|---|
-| 1 | 기존 정상 분석 결과 회귀검증 통과 | G02 | 67e622b 일반318/318 통과, 3 ignored/5 filtered; 최종 통합 재검증 잔여 |
+| 1 | 기존 정상 분석 결과 회귀검증 통과 | G02 | 3044500 일반320/320 통과, 3 ignored/5 filtered; 최종 통합 재검증 잔여 |
 | 2 | 기본 엔진 가중치 판단 구조 정상 작동 | B, C, E01/E02 | B05 종결, 나머지 부분 |
 | 3 | 작성 순서·거리·반복 구조 분석 공통화 | A03/A04, D03 | 부분 |
 | 4 | 신규 및 비정형 발주서 분석 가능 | A04, B, G02 | 부분, 실제 독립 자료 부족 |
@@ -123,10 +125,10 @@
 | 6 | 미정정·정정 근거 정상 누적 및 회수 | D02/D03/D04 | 부분 |
 | 7 | 패턴별 확률 보정 및 결합 검증 | E03/E04 | 미완료 |
 | 8 | 학습 엔진 실제 분류 정확도 개선 입증 | G02, F03 | 미완료 |
-| 9 | 원문 및 기존 업무 규칙 무결성 보호 | A, B, C, G03 | 67e622b B05 및 미등록 원문 경계 통과·sourceLinks18/18; 전체 통합 잔여 |
+| 9 | 원문 및 기존 업무 규칙 무결성 보호 | A, B, C, G03 | 3044500 B05 및 미등록 원문 경계·D03 신규 회귀검사 통과·sourceLinks18/18; 전체 통합 잔여 |
 | 10 | 처리 속도 및 메모리 사용량 검증 | G03 | B05 통제 Release/RSS 측정 완료; 대량/운영 환경·통합 잔여 |
 | 11 | 불필요한 중복 구현 제거 | A, B01, D04, E, F | 부분 |
-| 12 | CI 및 운영 환경 검증 | G03 | CI 47211406588 두 job 성공; Windows 업무 화면·운영 환경 Release 잔여 |
+| 12 | CI 및 운영 환경 검증 | G03 | CI 47217440736 두 job 성공; Windows 업무 화면·운영 환경 Release 잔여 |
 
 최종 조건 완료 확정 0/12 (기존 이력 유지; 이번 시점에서 전체 조건 각각을 닫을 증거 없음). 25개 단위의 '구현'은 완료율이 아니다. 단계별 증거를 갱신하고 임의 진척률을 보고하지 않는다.
 
@@ -827,3 +829,9 @@
 - 확인된 새 반복에 양의 근거, 명시 정정과 겹치며 재구성된 기존 동결 repeat가 소멸한 경우 음의 근거. repeat 기존 후보 값 [period,cycles,remainder], 동일 초기 패턴/feature/client 키 유지. 없음(null)을 새 학습 후보로 만들지 않음. 동일 shape의 상쇄된 변경은 중복 투표하지 않으며 새 확정 run과 겹치는 기존 weak run 중복 방지. 기존 양/음 쌍 정정은 기존 카운트 유지, 단방향 repeat 증거를 explicitCorrectionCount/Orders에 집계. 거래처 문맥은 기존 수동 확인 정정 근거 충족 시만 추가. 기여량 캐시 CONTRIBUTION_VERSION 6→7, FEATURE_VERSION2/DB schema1 및 기존 패턴 키 불변. 구버전 기여량 자동 재검증/재생성 및 승인된 통계 사용은 F02/F03 잔여, 기존 운영 판단 적용 금지 유지.
 - 신규 검사 verified_correction_can_create_or_remove_repeat_without_weak_duplicate: 생성·소멸, 미확정 차단, 기존 약한 근거 유지, 상품 수량 선택 구조 공통화. audited_type_correction_reaches_repeat_learning_statistics: 합성 원문 가 709 나 710, 마지막 수량→상품 명시 정정, 감사 manifest 검증부터 summarize_confirmation 양의 repeat 근거 및 감사 누락 시 학습 제외까지. 기존 정답/검사 삭제·약화 없음. 신규 검사 통과 여부 및 다른 미검증/경쟁 역할의 원문 정정 사례 일반화는 신규 CI 확인 전 미확정.
 - 978c1fd CI 47217281897 cancelled(후속 push); 최종 운영 304450067dfc9a578f45b2e081eed7cf79952cec CI [47217440736](https://github.com/ThunderStrikerKR/TSBH/actions/runs/47217440736) queued 조회. D03 구현 보완 VERIFYING, CLOSED 아님. 비인접 귀속 전 범위 및 E/F 통합 잔여 유지. 25책임/78 ID/12조건, main, 승인된 가중치 및 운영 학습 적용 상태 불변.
+
+### 218차 — D03 신규 CI 통과 및 전체 진행도 갱신
+
+- 운영 304450067dfc9a578f45b2e081eed7cf79952cec, 문서 이전 HEAD e03bdc1. CI 47217440736 completed/success, recognition-core 144650656081 native 320 passed / 0 failed / 3 ignored / 5 filtered / 108.05s, manual-classification 144650656421 success. 신규 verified_correction_can_create_or_remove_repeat_without_weak_duplicate 및 audited_type_correction_reaches_repeat_learning_statistics PASS. 기존 repeat_uses_only_verified_local_tokens, pattern_b_is_invariant_under_pattern_a_growth, same_line_registered_and_unregistered_orders_preserve_source_counts PASS. 독립 필드179/179(18입력), 원문18/18, 기존 기준 유지. 통제 Release 성능 비교 미실시(일반 CI 실행 시간은 비교 기준 아님).
+- D03의 확인된 정정 반복 기능 구현 및 신규 회귀검사 통과 확인. 현재 구현 보완 목록에서는 제외하고 검증 중심으로 재분류하되 공식 CLOSED 처리하지 않는다. 기존 정정의 다양한 경쟁 역할, 원문 경계, 정정 전후 관계 및 독립 학습 증거, 비인접 귀속 범위와 성능에 대한 구조 검증 잔여. 목적 미달이 입증된 경우에만 필요한 원인 변경.
+- 25책임의 최신 작업 유형: 완료1 B05; 기반 유지3 A01/A03/G01; 검증 중심14 A02/A04/B01/B02/B03/B04/C01/D01/D02/D03/D04/E01/G02/G03; 검증 자료 필요2 B06/E02; 구현 보완1 F02; 미구현4 E03/E04/F01/F03. 기존 78 ID와 12조건(공식 종결0/12) 유지. 1단계 기본 판단 검토 및 2단계 학습 근거 구현/CI 진전 기록; D03 구조 검증 후 F01/E03/E04 통합 구현 검토, 이후 F02/F03, 최종 E02/G02/G03. B06/C01 자료·운영 검증 잔여 유지. 운영 코드·검사·가중치·학습 저장·main 변경 없음. 이번 요청은 진행도 갱신이며 신규 구현·빌드·공식 종결 승인 아님.
