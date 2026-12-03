@@ -914,6 +914,22 @@ pub(super) fn quantity_role_spans<'p>(_text:&str,pool:&'p ProductHypotheses<'_>)
     });
     (&spans.0,&spans.1)
 }
+// Retain the identity of the product that supplies a configuration
+// phrase. A union of unrelated models and options is not evidence
+// for a particular neighbouring record.
+pub(super) fn configuration_connects(pool:&ProductHypotheses<'_>,
+    identity:(usize,usize),configuration:(usize,usize))->bool{
+    let contains=|outer:(usize,usize),inner:(usize,usize)|
+        outer.0<=inner.0&&inner.1<=outer.1;
+    let supports=|id:&str,span:(usize,usize)|contains(identity,span)&&
+        pool.configuration_occurrences.iter().any(|((product,_),spans)|
+            *product==id&&spans.iter().any(|&s|contains(s,configuration)));
+    pool.names.iter().filter(|e|e.priority>=2)
+        .chain(pool.family.iter()).chain(pool.color_codes.iter())
+        .any(|e|supports(str_field(e.p,"id"),e.span))||
+        pool.aliases.iter().any(|a|a.spans.iter().any(|&span|
+            supports(str_field(a.product,"id"),span)))
+}
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
 // A rejected representative cannot veto another eligible occurrence.
