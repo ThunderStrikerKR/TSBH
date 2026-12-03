@@ -596,7 +596,7 @@ pub fn reception_freight_row_controls(
     }
 }
 
-/// Dispatch origin is a separate right-aligned row below freight.
+/// Quick delivery is left-aligned; the dispatch origin group is right-aligned below freight.
 /// A selected action remains visually active, not disabled-looking.
 pub fn reception_item_origin_action_editable(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool
@@ -609,6 +609,9 @@ pub(crate) fn reception_origin_and_quick(
     let mut selection=None;
     let mut quick_change=None;
     ui.horizontal(|bar|{
+        if let Some((mut checked,enabled))=quick{
+            if checkbox(bar,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
+        }
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
             let button=|right:&mut Ui,label:&str,selected:bool|{
                 let review=selected && crate::one_touch::stage(right).freight();
@@ -621,10 +624,7 @@ pub(crate) fn reception_origin_and_quick(
             if button(right,"공장",dispatch_origin==Some("FACTORY")){
                 selection=Some("FACTORY");
             }
-            if let Some((mut checked,enabled))=quick{
-                if checkbox(right,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
-            }
-            right.label(typography::caption("발송지:"));
+            right.label(typography::caption("출고지:"));
         });
     });
     (selection,quick_change)
