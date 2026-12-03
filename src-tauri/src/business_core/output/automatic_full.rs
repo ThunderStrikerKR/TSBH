@@ -205,6 +205,14 @@ fn price_issues(view:&Value,client:&Value,account:Option<&Value>,
     }
     Ok(distinct(issues))
 }
+fn quick_charge(row:&Value,ship:&Value)->Option<i64>{
+    let origins=rows(row,"items").iter().map(|i|string(i,"origin")).collect::<HashSet<_>>();
+    if origins.is_empty(){return None;}
+    origins.into_iter().try_fold(0_i64,|sum,origin|{
+        let n=ship["charges"][origin].as_i64().filter(|n|*n>=0)?;
+        sum.checked_add(n).filter(|n|*n<=9_007_199_254_740_991)
+    })
+}
 fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
     account:Option<&Value>,include_links:bool)->Result<Value,String>{
     let client=resolved_client(state,view).cloned().unwrap_or_else(||json!({
@@ -240,7 +248,8 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
         recipients.push(json!({
             "name":string(row,"name"),"items":items,
             "freightCode":freight,"freightExempt":exempt,"applyVat":vat,
-            "shipping":amount.get("shipping"),"vat":amount.get("vat")
+            "shipping":amount.get("shipping"),"vat":amount.get("vat"),
+            "quickDelivery":is_true(row,"quickDelivery"),"quickCharge":quick_charge(row,ship)
         }));
     }
     let totals=amounts.iter().map(|(_,a)|opt_i64(a,"total"))
@@ -320,7 +329,18 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         let request=automatic_request::execute(&json!({
             "settings":state["settings"],"order":view,"issues":wf["issues"],"step":step.min(1)
         }))?;
-        let plain=string(&request,"requestText").to_owned();
+        let mut plain=string(&request,"requestText").to_owned();
+        for (row,(ship,_)) in rows(&view,"recipients").iter().zip(&amounts){
+            if !is_true(row,"quickDelivery"){continue;}
+            if let Some(amount)=quick_charge(row,ship){
+                let code=row.get("freightCode").and_then(Value::as_str).unwrap_or_else(||string(&view,"freightCode"));
+                let line=super::messages::quick_freight_line(&state["settings"],code,&json!(amount))?;
+                if !plain.is_empty(){plain.push_str("\n");}
+                let name=string(row,"name");
+                if !name.is_empty(){plain.push_str(name);plain.push_str(" ");}
+                plain.push_str(&line);
+            }
+        }
         let links=distinct(rows(&view,"recipients").iter().flat_map(|r|rows(r,"items"))
             .filter(|i|url_is_official(string(i,"url")))
             .map(|i|format!("{}\n{}",string(i,"name"),string(i,"url"))));

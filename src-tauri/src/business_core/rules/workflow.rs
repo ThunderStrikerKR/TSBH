@@ -117,6 +117,7 @@ pub(super) fn billable_fee_total(ship:&Value,row:&Value,order:&Value,client:&Val
 }
 fn frozen_snapshot<'a>(state: &'a Value, ship: &Value) -> Option<&'a Value> {
     if !flag(ship,"transferred") || has_value(field(ship,"latestRecipient")) {return None;}
+    if field(ship,"quickSnapshot").is_object(){return Some(field(ship,"quickSnapshot"));}
     rows(field(field(state,"workflow"),"queue")).iter()
         .find(|q|str_field(q,"shipmentId")==str_field(ship,"id") &&
             str_field(q,"status")!="CANCELLED")
@@ -169,7 +170,7 @@ fn freight_effect(ship:&Value,row:&Value,order:&Value)->Option<Value>{
     let checked=field(&remote,"checked").as_bool()?;
     let mut amounts=serde_json::Map::new();
     for origin in row_origins(row){
-        let amount=if code=="020"{0}else{
+        let amount=if code=="020" && !flag(row,"quickDelivery"){0}else{
             super::remote_delivery::multiply_shipment(
                 safe(field(field(ship,"charges"),origin)),row,ship,order)?
         };
@@ -365,7 +366,8 @@ fn queued_order_scope(state:&Value,shipment_id:&str)->Result<(usize,Vec<usize>,V
         .map(|(i,_)|i).collect::<Vec<_>>();
     let ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id"))
         .collect::<std::collections::HashSet<_>>();
-    if ships.iter().any(|i|has_value(field(&state["workflow"]["shipments"][*i],"delivery"))) ||
+    if ships.iter().any(|i|has_value(field(&state["workflow"]["shipments"][*i],"delivery")) ||
+        !str_field(&state["workflow"]["shipments"][*i],"quickDriverPhone").is_empty()) ||
         rows(field(&state["workflow"],"deliveries")).iter().any(|d|ids.contains(str_field(d,"shipmentId"))){
         return Err("이미 발송된 배송 건이 있어 주문 전체를 변경할 수 없습니다.".into());
     }
@@ -373,10 +375,11 @@ fn queued_order_scope(state:&Value,shipment_id:&str)->Result<(usize,Vec<usize>,V
     let affected=queue.iter().enumerate()
         .filter(|(_,q)|ids.contains(str_field(q,"shipmentId"))&&str_field(q,"status")!="CANCELLED")
         .collect::<Vec<_>>();
-    if !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==shipment_id&&str_field(q,"status")=="QUEUED") ||
+    let quick_pending=|s:&Value| flag(s,"transferred") && field(s,"quickSnapshot").is_object() && str_field(s,"quickDriverPhone").is_empty();
+    if (!quick_pending(&state["workflow"]["shipments"][si]) && !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==shipment_id&&str_field(q,"status")=="QUEUED")) ||
         affected.iter().any(|(_,q)|str_field(q,"status")!="QUEUED") ||
         ships.iter().any(|i|flag(&state["workflow"]["shipments"][*i],"transferred") &&
-            !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==str_field(&state["workflow"]["shipments"][*i],"id"))){
+            !quick_pending(&state["workflow"]["shipments"][*i]) && !affected.iter().any(|(_,q)|str_field(q,"shipmentId")==str_field(&state["workflow"]["shipments"][*i],"id"))){
         return Err("이미 출력하거나 발송한 배송 건이 있습니다. 대기 중인 주문만 관리할 수 있습니다.".into());
     }
     Ok((oi,ships,affected.into_iter().map(|(i,_)|i).collect()))
@@ -539,7 +542,11 @@ fn restore_queued_order(state:&mut Value,payload:&Value)->Result<(),String>{
     let total=order_charge_total(state,&ids)?;
     let order_id=str_field(&state["orders"][oi],"id").to_owned();
     for i in queue{set(&mut state["workflow"]["queue"][i],"status",json!("CANCELLED"))?;}
-    for i in ships{set(&mut state["workflow"]["shipments"][i],"transferred",json!(false))?;}
+    for i in ships{
+        let ship=&mut state["workflow"]["shipments"][i];
+        set(ship,"transferred",json!(false))?;
+        if let Some(map)=ship.as_object_mut(){map.remove("quickSnapshot");}
+    }
     append_event(state,payload,"접수 화면으로 되돌리기",&ids,
         json!({"orderId":order_id,"total":total}),Value::Null,&group_id)
 }
@@ -1073,6 +1080,16 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     }
                 }
                 let freight_code=shipment_freight_code(&order,&row).to_string();
+                if flag(&row,"quickDelivery"){
+                    let snapshot=json!({"recipient":row,"sender":sender,
+                        "freightCode":freight_code,"total":field(&totals,"total"),
+                        "vat":field(&totals,"vat"),"subtotal":field(&totals,"subtotal"),
+                        "shipping":field(&totals,"shipping")});
+                    let ship=&mut state["workflow"]["shipments"][si];
+                    set(ship,"quickSnapshot",snapshot)?;
+                    set(ship,"transferred",json!(true))?;
+                    continue;
+                }
                 for origin in row_origins(&row) {
                     let entry_id=format!("excel:{ship_id}:{origin}");
                     let existing_index=index_by_id(field(&state["workflow"],"queue"),&entry_id);
@@ -1303,6 +1320,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if !flag(&state["workflow"]["shipments"][si],"transferred") {
                 return Err("이관된 배송 건을 선택하세요.".into());
             }
+            if !str_field(&state["workflow"]["shipments"][si],"quickDriverPhone").is_empty(){return Err("퀵 발송 완료 건은 접수로 되돌릴 수 없습니다.".into());}
             let group_id=str_field(&state["workflow"]["shipments"][si],"groupId").to_string();
             let affected=rows(field(&state["workflow"],"queue")).iter().enumerate()
                 .filter(|(_,q)|str_field(q,"shipmentId")==id &&
@@ -1314,6 +1332,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             for (i,_) in affected {set(&mut state["workflow"]["queue"][i],"status",json!("CANCELLED"))?;}
             set(&mut state["workflow"]["shipments"][si],"transferred",json!(false))?;
+            if let Some(map)=state["workflow"]["shipments"][si].as_object_mut(){map.remove("quickSnapshot");}
             append_event(&mut state,payload,"엑셀 이관 복구",&[id.to_string()],
                 Value::Null,Value::Null,&group_id)?;
             Ok(json!({"state":state,"restored":true}))
@@ -1570,6 +1589,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let order=state["orders"][oi].clone();
             let recipient=state["orders"][oi]["recipients"][ri].clone();
+            if flag(&recipient,"quickDelivery"){return Err("퀵 배송은 기사 전화번호로 발송을 확인하세요.".into());}
             let ship=state["workflow"]["shipments"][si].clone();
             let origins=row_origins(&recipient);
             for q in rows(field(&state["workflow"],"queue"))

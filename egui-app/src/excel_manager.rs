@@ -94,6 +94,7 @@ fn records(state:&Value,reads:&Value,tab:Tab,search:&str)->Vec<QueueRow>{
         let Some(original)=find(&order["recipients"],text(ship,"recipientId")) else {continue};
         let recipient=q.get("snapshot").and_then(|s|s.get("recipient"))
             .filter(|value|value.is_object()).unwrap_or(original);
+        if recipient["quickDelivery"]==true || original["quickDelivery"]==true{continue;}
         let client=rows(&reads["shipments"]).iter()
             .find(|r|text(r,"shipmentId")==text(ship,"id"))
             .and_then(|r|r.get("client")).cloned().unwrap_or(Value::Null);
@@ -714,7 +715,10 @@ impl ExcelManager{
         let items=Self::management_items(order);
         let busy=self.operation.is_some();
         let writable=!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
-        let queue_writable=writable&&entry.is_some();
+        let quick_pending=rows(&state["workflow"]["shipments"]).iter().find(|s|
+            text(s,"orderId")==id && s["transferred"]==true && s["legacyArchived"]!=true &&
+            s["quickSnapshot"].is_object() && text(s,"quickDriverPhone").is_empty());
+        let queue_writable=writable&&(entry.is_some()||quick_pending.is_some());
         let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
             .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
         let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
@@ -762,7 +766,7 @@ impl ExcelManager{
                             crate::ui_primitives::section_divider(ui);
                             Self::management_items_table(ui,&id,&items);
                             crate::ui_primitives::section_divider(ui);
-                            if entry.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
+                            if entry.is_none()&&quick_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
                             if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",
                                 theme::ButtonRole::Standard,queue_writable,width).clicked(){action=Some("mark_store_sent");}
@@ -794,6 +798,12 @@ impl ExcelManager{
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
             }
         }else if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
+        else if action==Some("restore_queued_order"){
+            if let (Some(ship),Some(revision))=(quick_pending,state["revision"].as_u64()){
+                let shipment=text(ship,"id").to_owned();
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(revision,"restore_queued_order",&shipment,"","",Value::Null));
+            }
+        }
         crate::floating_notice::sync(ctx,"excel.error","excel.action",crate::floating_notice::Tone::Error,self.error.as_deref());
     }
     pub fn show_page(&mut self,ui:&mut Ui){

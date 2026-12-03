@@ -273,7 +273,12 @@ fn shipment_entry(
         if let Some(ship)=ship{
             let (freight,tracking)=shipment_values(ship);
             money_kv(card,"출고 운임",&freight,theme::TextState::value(ship["actualFreight"].as_object().is_some_and(|o|o.values().any(|v|v.as_i64().is_some()))));
-            text_kv_with_state(card,"운송장번호",&tracking,theme::TextState::optional(ship["tracking"].as_object().is_some_and(|o|o.values().any(|v|v.as_str().is_some_and(|s|!s.is_empty())))));
+            if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true || ship["recipientSnapshot"]["quickDelivery"]==true{
+                let phone=field(ship,"quickDriverPhone");
+                text_kv_with_state(card,"퀵 기사 전화번호",display_or(phone,"미등록"),theme::TextState::optional(!phone.is_empty()));
+            }else{
+                text_kv_with_state(card,"운송장번호",&tracking,theme::TextState::optional(ship["tracking"].as_object().is_some_and(|o|o.values().any(|v|v.as_str().is_some_and(|s|!s.is_empty())))));
+            }
             let note=field(ship,"managementMemo");
             text_kv_with_state(card,"관리 메모",display_or(note,"없음"),theme::TextState::optional(!note.trim().is_empty()));
             text_kv(card,"최근 메모 갱신",&kst(field(ship,"managementMemoUpdatedAt")));

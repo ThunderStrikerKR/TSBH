@@ -60,11 +60,17 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         }else{"처리 중"}.into()
     }
     if ships.iter().any(|s|!flag(s,"transferred")){return "처리 중".into()}
-    let ids=ships.iter().map(|s|str_field(s,"id")).collect::<HashSet<_>>();
+    let quick=|s:&Value| flag(field(field(s,"quickSnapshot"),"recipient"),"quickDelivery") ||
+        order.is_some_and(|o|find_by_id(field(o,"recipients"),str_field(s,"recipientId")).is_some_and(|r|flag(r,"quickDelivery")));
+    let quick_pending=ships.iter().any(|s|quick(s)&&str_field(s,"quickDriverPhone").is_empty());
+    if ships.iter().all(|s|quick(s)){
+        return if quick_pending{"퀵 발송 대기"}else{"퀵 발송 완료"}.into();
+    }
+    let ids=ships.iter().filter(|s|!quick(s)).map(|s|str_field(s,"id")).collect::<HashSet<_>>();
     let entries=rows(field(field(state,"workflow"),"queue")).iter()
         .filter(|q|ids.contains(str_field(q,"shipmentId")) &&
             str_field(q,"status")!="CANCELLED").collect::<Vec<_>>();
-    if ships.iter().any(|s| !entries.iter().any(|e|
+    if ships.iter().filter(|s|!quick(s)).any(|s| !entries.iter().any(|e|
         str_field(e,"shipmentId")==str_field(s,"id"))) ||
         entries.iter().any(|e|str_field(e,"status")=="QUEUED"){
         return "엑셀 추출 대기".into()
@@ -73,6 +79,7 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         ["EXPORTED","STORE_SENT"].contains(&str_field(e,"status"))){
         return "엑셀 추출 대기".into()
     }
+    if quick_pending{return "퀵 발송 대기".into();}
     let factory=entries.iter().filter(|e|str_field(e,"origin")=="FACTORY").collect::<Vec<_>>();
     let replies=rows(field(state,"factoryReplies")).iter()
         .flat_map(|reply|rows(field(reply,"rows"))).collect::<Vec<_>>();
@@ -374,6 +381,7 @@ fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->String {
         if str_field(ship,"orderId")!=order_id{continue}
         let recipient=order.and_then(|o|rows(field(o,"recipients")).iter()
             .find(|r|str_field(r,"id")==str_field(ship,"recipientId")));
+        if flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") || recipient.is_some_and(|r|flag(r,"quickDelivery")){continue;}
         let recipient_name=recipient
             .map(|r|str_field(r,"name")).unwrap_or("수취인");
         let tracking=field(ship,"tracking");

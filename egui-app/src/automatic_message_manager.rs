@@ -1,5 +1,5 @@
 //! Native "자동 메시지 편집": approved React behavior and freight UI roles.
-//! The 20 template labels/defaults below are DISPLAY metadata only, copied
+//! The template labels/defaults below are DISPLAY metadata only, copied
 //! from src/automatic-message-templates.ts. Validation, business message
 //! generation, settings CAS and SQLite stay in the existing Rust services.
 use crate::{gateway::{BandoGateway,ReadOperation},
@@ -97,6 +97,10 @@ const TEMPLATES:&[TemplateDef]=&[
         body:"운임 : {운임}", variables:&["운임"],
         required:&["운임"],
         sample:&[("운임","3,000원")] },
+    TemplateDef{ id:"paymentQuickFreight", label:"퀵 운임 안내",
+        category:"입금 안내", description:"직접 입력한 퀵 운임과 선불/착불 구분 표시",
+        body:"퀵 운임 : {운임}", variables:&["운임"],
+        required:&["운임"], sample:&[("운임","착불 (25,000원)")] },
     TemplateDef{ id:"paymentVat", label:"부가세 안내",
         category:"입금 안내", description:"부가세 포함 주문에서만 표시",
         body:"부가세 : {부가세}", variables:&["부가세"],

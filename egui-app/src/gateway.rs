@@ -262,6 +262,9 @@ pub trait BandoGateway: Send + Sync {
     /// A per-shipment employee management memo is writable only through
     /// the existing authorized operational shipment DB boundary.
     fn shipment_memo_write_enabled(&self)->bool{false}
+    fn save_quick_driver_phone(&self,_revision:u64,_shipment_id:&str,_phone:&str)->Result<Value,String>{
+        Err("이 연결에서는 기사 전화번호 저장을 지원하지 않습니다.".into())
+    }
     fn save_shipment_management_memo(
         &self,_revision:u64,_shipment_id:&str,_memo:&str
     )->Result<Value,String>{
@@ -477,6 +480,9 @@ impl BandoGateway for LocalGateway {
     fn excel_write_enabled(&self)->bool{crate::excel_service::ui_writable()}
     fn shipment_memo_write_enabled(&self)->bool{
         crate::business_state::ui_business_write_available()
+    }
+    fn save_quick_driver_phone(&self,revision:u64,shipment_id:&str,phone:&str)->Result<Value,String>{
+        crate::order_history_memo::save_quick_phone(revision,shipment_id,phone)
     }
     fn save_shipment_management_memo(
         &self,revision:u64,shipment_id:&str,memo:&str

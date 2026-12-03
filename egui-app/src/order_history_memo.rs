@@ -66,3 +66,38 @@ pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
         "memo":memo,"updatedAt":stored["managementMemoUpdatedAt"]
     }))
 }
+
+/// A driver contact is separate from carrier tracking and the recipient.
+pub(crate) fn valid_quick_phone(phone:&str)->bool{
+    if !phone.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|' ')){return false;}
+    let digits=phone.chars().filter(|c|c.is_ascii_digit()).collect::<String>();
+    (10..=11).contains(&digits.len()) && ["010","011","016","017","018","019"].iter().any(|p|digits.starts_with(p))
+}
+pub(crate) fn save_quick_phone(expected_revision:u64,shipment_id:&str,phone:&str)->Result<Value,String>{
+    if !writable(){return Err("기사 전화번호 저장 권한 또는 업무 DB 연결이 없습니다.".into());}
+    let phone=phone.trim();
+    if !valid_quick_phone(phone){return Err("퀵 기사 전화번호를 확인하세요.".into());}
+    let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
+    let committed=bando_data_access::update_v2_snapshot_if_changed(&mut conn,expected_revision,true,|before|{
+        let mut next=before.clone();
+        let ships=next["workflow"]["shipments"].as_array_mut().ok_or("발송 건 목록 오류")?;
+        let ship=ships.iter_mut().find(|s|s["id"].as_str()==Some(shipment_id)).ok_or("발송 건을 확인하세요.")?;
+        let order=before["orders"].as_array().and_then(|os|os.iter().find(|o|o["id"]==ship["orderId"]))
+            .filter(|o|o["deletedAt"].is_null()).ok_or("주문을 확인하세요.")?;
+        let row=order["recipients"].as_array().and_then(|rs|rs.iter().find(|r|r["id"]==ship["recipientId"])).ok_or("수취인을 확인하세요.")?;
+        if ship["legacyArchived"]==true||ship["transferred"]!=true||row["quickDelivery"]!=true{
+            return Err("처리 완료된 퀵 배송 건을 선택하세요.".into());
+        }
+        if ship["quickDriverPhone"].as_str()==Some(phone){return Ok(None);}
+        ship["quickDriverPhone"]=json!(phone);
+        let now=Utc::now().to_rfc3339();
+        if ship["quickDispatchedAt"].is_null(){ship["quickDispatchedAt"]=json!(&now);}
+        ship["quickDriverPhoneUpdatedAt"]=json!(now);
+        gateway::rules::execute("validate_workflow",json!({"state":&next,"before":before}))?;
+        Ok(Some(next))
+    })?;
+    let ship=committed["workflow"]["shipments"].as_array().and_then(|ss|ss.iter().find(|s|s["id"].as_str()==Some(shipment_id))).ok_or("저장 후 배송 건 확인 실패")?;
+    if ship["quickDriverPhone"].as_str()!=Some(phone){return Err("저장 후 전화번호 확인 실패".into());}
+    Ok(json!({"revision":committed["revision"],"shipmentId":shipment_id,"phone":phone,"updatedAt":ship["quickDriverPhoneUpdatedAt"]}))
+}
