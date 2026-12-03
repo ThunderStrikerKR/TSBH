@@ -162,6 +162,12 @@ pub(super) fn collect_sender_field_candidates(row:&super::LineCandidates<'_>)->V
     }
     facts
 }
+// Both ownership paths serialize the same typed original-source evidence.
+fn field_evidence(geometry:&SourceGeometry<'_>,line:&super::RecordSlice<'_>,
+    kind:&str,value:&str,a:usize,b:usize)->Value{
+    json!({"kind":kind,"value":value,"text":&line.text[a..b],
+        "start":geometry.utf16(line.start+a),"end":geometry.utf16(line.start+b)})
+}
 // Selected records retain the same spans and values. A detail can extend
 // a preceding address only within the same selected group/paragraph and
 // without an intervening name, contact or item (the existing recipient
@@ -179,9 +185,7 @@ pub(super) fn project_explicit_evidence(rows:&[SelectedRecord<'_,'_>],geometry:&
         for fact in &row.sender_fields{
             if fact.kind=="address_detail"&&address_paragraph!=Some(line.paragraph){continue;}
             let (a,b)=fact.span;
-            facts.push(json!({"kind":fact.kind,"value":fact.value,
-                "text":&line.text[a..b],"start":geometry.utf16(line.start+a),
-                "end":geometry.utf16(line.start+b)}));
+            facts.push(field_evidence(geometry,line,fact.kind,&fact.value,a,b));
         }
         if interrupted{address_paragraph=None;}
     }
@@ -257,9 +261,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         // Typed facts are captured at the same decision that covers the
         // source. Subsequent projection must not infer their type again.
         let mut matched_fields=Vec::new();
-        let fact=|kind:&str,value:&str,a:usize,b:usize|json!({
-            "kind":kind,"value":value,"start":geometry.utf16(line.start+a),
-            "end":geometry.utf16(line.start+b)});
+        let fact=|kind:&str,value:&str,a:usize,b:usize|field_evidence(geometry,line,kind,value,a,b);
         let mut name_record=false;
         let mut matched_name=None;
         if name_exact{

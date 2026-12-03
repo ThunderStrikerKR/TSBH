@@ -323,18 +323,50 @@ fn operational_field_truth_layout(profile:Option<&str>,sender_trial:Option<[i64;
         }
         if inject{
             let start=if sender_first{0}else{raw.len()-injected.len()};
-            let mut cursor=raw[..start].encode_utf16().count();
-            let expected=injected.lines().map(|line|{
-                let end=cursor+line.encode_utf16().count();
-                let span=json!({"start":cursor,"end":end});
-                cursor=end+1;
-                span
-            }).collect::<Vec<_>>();
+            let line_spans=|start:usize,written:&str|{
+                let mut cursor=raw[..start].encode_utf16().count();
+                written.lines().map(|line|{
+                    let end=cursor+line.encode_utf16().count();
+                    let span=json!({"start":cursor,"end":end});
+                    cursor=end+1;
+                    span
+                }).collect::<Vec<_>>()
+            };
+            let expected=line_spans(start,&injected);
+            let groups=parsed["senderReview"]["groups"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let registered=groups.iter().filter(|g|g["origin"]=="registeredDealer").collect::<Vec<_>>();
+            let dealer=registered.first().copied().unwrap_or(&Value::Null);
+            // Fixture 09 independently contains an explicit third-party sender.
+            // Injection does not replace that source or authorize mixing identities.
+            let explicit=groups.iter().filter(|g|g["origin"]=="explicitSender").collect::<Vec<_>>();
+            let mut all_spans=expected.clone();
+            let mut explicit_fields_ok=[true;3];
+            let mut explicit_spans_ok=explicit.is_empty()&&groups.len()==1;
+            if i==8{
+                let written="보내는분 : 가상오디오\n연락처 : 02-123-4567\n보내는곳 : 서울시 마곡중앙4로 22\n          가상빌딩 B동 913호";
+                let at=raw.find(written).expect("independent explicit sender annotation");
+                let wanted=line_spans(at,written);
+                all_spans.extend(wanted.iter().cloned());
+                let g=explicit.first().copied().unwrap_or(&Value::Null);
+                explicit_fields_ok=[g["fields"]["name"]=="가상오디오",
+                    g["fields"]["address"]=="서울시 마곡중앙4로 22 가상빌딩 B동 913호",
+                    g["fields"]["phone"]=="02-123-4567"];
+                let dispatch=&parsed["senderReview"]["dispatch"];
+                explicit_spans_ok=explicit.len()==1&&groups.len()==2&&g["spans"]==json!(wanted)&&
+                    parsed["senderReview"]["fields"]==json!({})&&dispatch["status"]=="explicit"&&
+                    dispatch["groupIndex"].as_u64().and_then(|n|groups.get(n as usize))==Some(g);
+            }
+            all_spans.sort_by_key(|v|v["start"].as_u64().unwrap());
+            let evidence_ok=groups.iter().all(|g|g["fieldEvidence"].as_array().is_some_and(|facts|
+                !facts.is_empty()&&facts.iter().all(|f|span_ok(f)&&g["spans"].as_array().is_some_and(|spans|
+                    spans.iter().any(|s|s["start"].as_u64()<=f["start"].as_u64()&&
+                        f["end"].as_u64()<=s["end"].as_u64())))));
             result["senderTruth"]=json!({
-                "name":parsed["senderReview"]["fields"]["name"]==client["name"],
-                "address":parsed["senderReview"]["fields"]["address"]==client["address"],
-                "phone":parsed["senderReview"]["fields"]["phone"]==client["phone"],
-                "spans":parsed["senderIsolationSpans"]==json!(expected)
+                "name":registered.len()==1&&dealer["fields"]["name"]==client["name"]&&explicit_fields_ok[0],
+                "address":dealer["fields"]["address"]==client["address"]&&explicit_fields_ok[1],
+                "phone":dealer["fields"]["phone"]==client["phone"]&&explicit_fields_ok[2],
+                "spans":dealer["spans"]==json!(expected)&&explicit_spans_ok&&evidence_ok&&
+                    parsed["senderIsolationSpans"]==json!(all_spans)
             });
         }
         if let Some(audit)=audit.as_deref_mut(){

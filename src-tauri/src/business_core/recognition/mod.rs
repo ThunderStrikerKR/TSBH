@@ -1284,7 +1284,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
             for &span in &row.contact_spans{add("contact_lexical",span);}
             for q in &row.quantities{add("quantity",(q.start,q.end));}
             for address in &row.address_candidates{add("address",address.span);}
-            if let Some(note)=&row.note{add("note",note.span);}
+            if let Some(note)=row.note.as_ref().filter(|n|!n.value.is_empty()&&n.span.0<n.span.1){add("note",note.span);}
             let trim=row.line.text.trim();
             let begin=row.line.text.len()-row.line.text.trim_start().len();
             let end=begin+trim.len();
@@ -4304,7 +4304,7 @@ fn validate_assignment_graph(raw:&str,events:&[Evidence],recipients:&[Value])->R
         row["items"].as_array().into_iter().flatten().filter_map(move |v|
             v["id"].as_str().map(|id|(idx,id)))).collect::<HashSet<_>>();
     for e in events{
-        if e.start>e.end||raw.get(e.start..e.end).is_none(){
+        if e.start>=e.end||raw.get(e.start..e.end).is_none(){
             return Err("recognition produced an invalid source range".into());
         }
         match (e.recipient,e.item_id.as_deref()){
@@ -5050,7 +5050,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let mut competing_names:Vec<Evidence>=Vec::new();
     let mut alternative_names:Vec<Evidence>=Vec::new();
     let mut product_hits:Vec<ProductHit>=Vec::new();
-    let mut note_continuation: Option<usize>=None;
+    // A blank memo heading establishes a continuation boundary, not evidence.
+    let mut note_continuation: Option<(usize,Option<usize>)>=None;
     let mut field_selections=Vec::<Option<FieldTypeSelection>>::with_capacity(rows.len());
     for selection in &rows{
         field_selections.push(None);
@@ -5104,7 +5105,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         if row.ignored { continue; }
         // The TS recognizer extends a memo through subsequent non-field
         // lines in the same paragraph, stopping at any contact/address/item.
-        if let Some(i)=note_continuation {
+        if let Some((paragraph,previous))=note_continuation {
             let field=person_label.is_match(line.text)
                 || row.note.is_some()
                 || row.raw_address.is_some()
@@ -5114,15 +5115,28 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 || (!row.quantities.is_empty()&&model::category(line.text).is_some())
                 || (search.probes.contains_key(line.text)&&
                     {let decision=search.decision(line.text);search.signal(line.text,&decision)});
-            if !field && line.paragraph==events[i].paragraph {
-                events[i].end=line.start+line.text.len();
-                if !events[i].value.is_empty(){events[i].value.push('\n');}
-                events[i].value.push_str(text);
+            if !field && line.paragraph==paragraph {
+                if !text.is_empty(){
+                    if let Some(i)=previous{
+                        events[i].end=line.start+line.text.len();
+                        if !events[i].value.is_empty(){events[i].value.push('\n');}
+                        events[i].value.push_str(text);
+                    }else{
+                        let start=line.text.len()-line.text.trim_start().len();
+                        let i=add_match(&mut events,line,start,start+text.len(),"note",
+                            text.to_owned(),"배송 요청사항 표제어");
+                        note_continuation=Some((paragraph,Some(i)));
+                    }
+                }
                 continue;
             }
             note_continuation=None;
         }
         if let Some(note)=&row.note{
+            if note.value.is_empty()||note.span.0==note.span.1{
+                note_continuation=Some((line.paragraph,None));
+                continue;
+            }
             let span=DocumentSpan::in_record(line,note.span);
             debug_assert!(document.contains_span("note",span));
             // The explicit note boundary is an independently established
@@ -5130,7 +5144,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None);
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
-            note_continuation=Some(i);
+            note_continuation=Some((line.paragraph,Some(i)));
             continue;
         }
 
@@ -9160,6 +9174,32 @@ mod tests {
         assert_eq!(rows.len(),2);
         assert_eq!(rows[0]["mobile"],"010-1234-5678");
         assert_eq!(rows[1]["mobile"],"010-2345-6789");
+    }
+    #[test]
+    fn empty_memo_heading_is_not_zero_length_source_evidence(){
+        let state=state();
+        let prefix="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개\n";
+        for heading in ["배송메모 :","배송메모:   ","배송메모:"]{
+            let raw=format!("{prefix}{heading}\n송하인: 가상상사\n02-123-4567");
+            let out=analyze(&raw,&state,None).unwrap();
+            assert_eq!(out["recipients"][0]["name"],"김가상");
+            assert_eq!(out["recipients"][0]["note"],"");
+            assert!(!out["candidates"].as_array().unwrap().iter().any(|c|c["kind"]=="note"));
+            let units=raw.encode_utf16().collect::<Vec<_>>();
+            for source in out["candidates"].as_array().unwrap().iter()
+                .chain(out["recipients"][0]["sources"].as_array().unwrap()){
+                let a=source["start"].as_u64().unwrap() as usize;
+                let b=source["end"].as_u64().unwrap() as usize;
+                assert!(a<b&&b<=units.len());
+                assert_eq!(String::from_utf16(&units[a..b]).unwrap(),source["text"].as_str().unwrap());
+            }
+        }
+        let raw=format!("{prefix}배송메모 :\n문 앞에 놓아주세요");
+        let out=analyze(&raw,&state,None).unwrap();
+        assert_eq!(out["recipients"][0]["note"],"문 앞에 놓아주세요");
+        let note=out["candidates"].as_array().unwrap().iter().find(|c|c["kind"]=="note").unwrap();
+        assert_eq!(note["text"],"문 앞에 놓아주세요");
+        assert!(note["start"].as_u64().unwrap()<note["end"].as_u64().unwrap());
     }
     #[test]
     fn shipping_memo_label_must_not_swallow_next_recipient_address(){
