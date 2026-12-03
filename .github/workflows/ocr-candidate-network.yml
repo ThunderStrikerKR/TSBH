@@ -81,7 +81,7 @@ jobs:
           $transferHash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash
           Assert-ApprovedTree (Join-Path $stage 'inputs') $manifest $transferHash @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
       - name: Upload public unapproved input candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unapproved-ocr-inputs
           path: ${{ runner.temp }}/ocr-input-review/
@@ -90,7 +90,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Preserve candidate review records only (never an approval artifact)
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unapproved-ocr-network-review
           path: |

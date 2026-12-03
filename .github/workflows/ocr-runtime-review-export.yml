@@ -133,20 +133,20 @@ jobs:
               env.write(f"REVIEW_PART_COUNT={len(rows)}\n")
           print("PASS: source ZIP byte identity retained; no runtime approval granted")
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unapproved-runtime-review-index
           path: ${{ runner.temp }}/runtime-review-export/index/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unapproved-runtime-review-part-00
           path: ${{ runner.temp }}/runtime-review-export/part-00.bin
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: fromJSON(env.REVIEW_PART_COUNT) > 1
         with:
           name: unapproved-runtime-review-part-01
@@ -154,7 +154,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: fromJSON(env.REVIEW_PART_COUNT) > 2
         with:
           name: unapproved-runtime-review-part-02
@@ -162,7 +162,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: fromJSON(env.REVIEW_PART_COUNT) > 3
         with:
           name: unapproved-runtime-review-part-03
