@@ -1140,6 +1140,60 @@ mod tests{
         found
     }
     #[test]
+    fn audited_type_correction_reaches_repeat_learning_statistics(){
+        let raw="가 709 나 710";
+        let mut p=field_audit_fixture(raw,"710","quantity","product",
+            json!({"quantity":710,"quantityConfirmed":true}),
+            json!({"name":"BD 710","productId":"new"}));
+        let source=|token:&str,kind:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":kind})
+        };
+        let a=source("가","name");let b=source("709","product");
+        let c=source("나","name");let d=source("710","quantity");
+        let first_row=json!({"id":"r1","name":"가","sources":[a],"items":[{
+            "id":"i1","name":"709","productId":"p709","sources":[b]}]});
+        let mut before=p["recognitionAuditEvents"][0]["beforeRows"].clone();
+        let mut after=p["recognitionAuditEvents"][0]["afterRows"].clone();
+        for rows in [&mut before,&mut after]{
+            rows[0]["name"]=json!("나");
+            rows[0]["sources"]=json!([c]);
+            rows.as_array_mut().unwrap().insert(0,first_row.clone());
+        }
+        let sources=[(&a,"name"),(&b,"product"),(&c,"name"),(&d,"quantity")];
+        let candidates=sources.iter().map(|(s,k)|json!({"start":s["start"],"end":s["end"],
+            "text":s["text"],"kind":k,"value":s["text"]})).collect::<Vec<_>>();
+        let slots=sources.iter().map(|(s,k)|json!({"start":s["start"],"line":0,
+            "scalar":s["start"],"paragraph":0,"roles":super::super::features::learning_role(k)}))
+            .collect::<Vec<_>>();
+        let structural=sources.iter().map(|(s,k)|json!({"start":s["start"],"end":s["end"],
+            "roles":super::super::features::learning_role(k)})).collect::<Vec<_>>();
+        let first=json!({"recipients":before,"candidates":candidates,"documentStructure":{
+            "schemaVersion":2,"pattern":{"version":3,"roles":[1,8,1,16]},
+            "slots":slots,"structuralSlots":structural,"repeats":[]}});
+        p["learningActive"]=json!(true);
+        p["confirmationSnapshot"]["recipients"]=after.clone();
+        p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]=first.clone();
+        p["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["audit"]);
+        p["recognitionAuditEvents"][0]["initialAnalysis"]=first;
+        p["recognitionAuditEvents"][0]["beforeRows"]=before;
+        p["recognitionAuditEvents"][0]["afterRows"]=after;
+        let compared=compare(&p).unwrap();
+        assert_eq!(compared["auditCoverage"],"verified_manifest");
+        assert!(rows(&compared["observations"]).any(|o|o["task"]=="type"&&
+            o["initialCandidates"]==json!(["quantity"])&&o["finalCandidates"]==json!(["product"])&&
+            o["outcome"]=="explicit_correction_observed"&&o["eligibleForCandidateLearning"]==true));
+        let report=super::super::learning_context::summarize_confirmation(&p).unwrap();
+        let repeat=rows(&report["fieldContextStatistics"]).find(|r|
+            serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="repeat").unwrap();
+        assert_eq!(repeat["counts"]["explicitPositiveCandidates"]["[2,2,0]"],1);
+        assert_eq!(repeat["counts"]["weakUnchangedCount"],0);
+        assert_eq!(repeat["counts"]["independentOrders"],1);
+        p["recognitionAuditEvents"]=json!([]);
+        assert!(rows(&super::super::learning_context::summarize_confirmation(&p).unwrap()
+            ["fieldContextStatistics"]).next().is_none());
+    }
+    #[test]
     fn explicit_type_reassignment_is_negative_for_old_and_positive_for_new(){
         let mut p=field_audit_fixture("709","709","quantity","product",
             json!({"quantity":709,"quantityConfirmed":true}),
