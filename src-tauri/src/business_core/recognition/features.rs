@@ -392,44 +392,20 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn delivery_order(&self,kind:&str,initial_bonus:i64)->(bool,Option<bool>){
         let field=if kind=="product"{PRODUCT}else{role(kind)};
         let initial=initial_bonus>0;
-        // A compatible layout covers every observed core role in source
-        // order, allowing omissions without manufacturing missing facts.
-        // When all such layouts agree on a role's direction, use that
-        // agreement rather than demanding an exact token repeat.
-        let mut compatible=self.delivery_patterns.iter().filter_map(|layout|{
-            let name=layout.iter().position(|&r|r==NAME)?;
-            let at=layout.iter().position(|&r|r==field)?;
-            Some(name<at)
-        });
-        if let Some(first)=compatible.next(){
-            // The document-wide compatible layouts are already competing
-            // explanations of the written order. A disagreement is not
-            // missing evidence: do not replace it with a local direction.
-            return (initial,compatible.all(|order|order==first).then_some(first));
-        }
-        // No compatible layout supplies this role. Existing local and
-        // exact-repeat observations may still supply independent evidence.
-        let mut observed=None;
-        let mut conflict=false;
-        let mut observe=|tokens:&[Token]|{
-            if let Some(order)=observed_delivery_order(tokens,field){
-                if observed.is_some_and(|previous|previous!=order){conflict=true;}
-                else{observed=Some(order);}
-            }
-        };
-        for r in &self.repeats{
-            // Full cycles repeat the same roles; the phase is anchored
-            // to the observed start, never rotated to favor a name.
-            observe(&self.structural[r.start..r.start+r.period]);
-        }
-        let mut start=0;
-        while start<self.structural.len(){
-            let end=start+self.structural[start..].partition_point(|t|
-                t.paragraph==self.structural[start].paragraph);
-            observe(&self.structural[start..end]);
-            start=end;
-        }
-        (initial,if conflict{None}else{observed})
+        (initial,infer_delivery_order(&self.structural,&self.repeats,&self.delivery_patterns,field))
+    }
+    // This transient observation uses the same lexical tokens and pattern
+    // detector as the recipient engine. Ranges describe a competing view;
+    // they neither mutate the candidate pool nor assign an owner.
+    pub(super) fn delivery_orders_in(&self,ranges:&[DocumentSpan])->[Option<bool>;2]{
+        let tokens=self.structural.iter().copied().filter(|t|{
+            let i=ranges.partition_point(|r|r.end<=t.span.start);
+            ranges.get(i).is_some_and(|r|r.start<=t.span.start&&t.span.end<=r.end)
+        }).collect::<Vec<_>>();
+        let repeats=find_repeats(&tokens);
+        let grouped=group_delivery_roles(&tokens,self.occurrences);
+        let patterns=compatible_delivery_patterns(&grouped);
+        [ADDRESS,CONTACT].map(|field|infer_delivery_order(&tokens,&repeats,&patterns,field))
     }
     // Persist only the common feature projection, not a second parser's
     // reconstruction from selected fields. Source positions are UTF-16
@@ -471,6 +447,46 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
 // paragraph can share a pattern slot. Source candidates and raw repeats
 // remain untouched. Explicit zone markers stop grouping; ordinary
 // record-boundary proposals alone are not confirmed recipient breaks.
+fn infer_delivery_order(structural:&[Token],repeats:&[Repeat],delivery_patterns:&[Vec<u16>],field:u16)->Option<bool>{
+        // A compatible layout covers every observed core role in source
+        // order, allowing omissions without manufacturing missing facts.
+        // When all such layouts agree on a role's direction, use that
+        // agreement rather than demanding an exact token repeat.
+        let mut compatible=delivery_patterns.iter().filter_map(|layout|{
+            let name=layout.iter().position(|&r|r==NAME)?;
+            let at=layout.iter().position(|&r|r==field)?;
+            Some(name<at)
+        });
+        if let Some(first)=compatible.next(){
+            // The document-wide compatible layouts are already competing
+            // explanations of the written order. A disagreement is not
+            // missing evidence: do not replace it with a local direction.
+            return compatible.all(|order|order==first).then_some(first);
+        }
+        // No compatible layout supplies this role. Existing local and
+        // exact-repeat observations may still supply independent evidence.
+        let mut observed=None;
+        let mut conflict=false;
+        let mut observe=|tokens:&[Token]|{
+            if let Some(order)=observed_delivery_order(tokens,field){
+                if observed.is_some_and(|previous|previous!=order){conflict=true;}
+                else{observed=Some(order);}
+            }
+        };
+        for r in repeats{
+            // Full cycles repeat the same roles; the phase is anchored
+            // to the observed start, never rotated to favor a name.
+            observe(&structural[r.start..r.start+r.period]);
+        }
+        let mut start=0;
+        while start<structural.len(){
+            let end=start+structural[start..].partition_point(|t|
+                t.paragraph==structural[start].paragraph);
+            observe(&structural[start..end]);
+            start=end;
+        }
+        if conflict{None}else{observed}
+}
 fn group_delivery_roles(tokens:&[Token],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
     let mut grouped:Vec<Token>=Vec::with_capacity(tokens.len());
     let mut zones=occurrences.iter().filter(|c|

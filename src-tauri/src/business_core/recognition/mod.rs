@@ -1698,10 +1698,22 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             product_slices:HashMap::new(),model_before_address:false}
     }).collect::<Vec<_>>();
     if sender_only{
-        // Only source-local lexical fields and competing catalog identities
-        // are needed by the sender prepass. No recipient name proposals,
-        // recipient adjacency features, or recipient product slices.
-        for row in &rows{search.prepare(row.line.text);}
+        // Shared source-local lexical alternatives only: no recipient
+        // neighborhood context, ownership, or product-slice decisions.
+        for row in &mut rows{
+            let text=row.line.text;
+            let mut names=recipient_proposals(text,row.address,row.contact_spans.first().map(|s|s.0),false,search);
+            if let Some(span)=row.explicit_name.or_else(||explicit_recipient_span(text,&sender,phone)){
+                if !names.iter().any(|n|n.span==span){
+                    names.push(NameProposal{span,requirement:NameRequirement::Structural});
+                }
+            }
+            search.prepare(text);
+            for proposal in &names{
+                if let Some(probe)=proposal.probe(text){search.prepare(probe);}
+            }
+            row.names=names;
+        }
         return DocumentCandidates::new(geometry,rows,partitions,search);
     }
     let contexts=physical_line_contexts(geometry,&rows);
@@ -4290,6 +4302,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let mut search=ProductSearch::new(state,client_id(client));
     search.profile=profile;
     let document=collect_document_view(&geometry,&phone_regex(),&recipient_label(),&mut search,true);
+    let shared=features::DocumentFeatures::build(&geometry,&document);
     let mut rows=document.evaluate_rows(&search,None);
     // All sender-bearing source views compete before recipient evaluation.
     // Reuse discovered partitions; no reparsing or source-coordinate edits.
@@ -4318,7 +4331,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
         let mut seen=HashSet::new();
         for view in views{
             let Some(context)=sender_context::evaluate(state,client,&view,&geometry,&document,profile)else{continue;};
-            for (indices,comparison) in sender_context::sender_hypotheses(&context,&view,profile){
+            for (indices,comparison) in sender_context::sender_hypotheses(&context,&view,&geometry,shared.as_ref(),profile){
                 let key=indices.iter().map(|&i|(view[i].row.line.start,view[i].row.line.text.len()))
                     .collect::<Vec<_>>();
                 if !seen.insert(key){continue;}
@@ -6595,6 +6608,29 @@ mod tests {
         assert_eq!(restored["senderIsolationSpans"],first["senderIsolationSpans"]);
         review["spans"]=json!([]);
         assert!(analyze_with_sender_review(raw,&state,Some(&client),false,weights::BASELINE,false,Some(&review)).is_err());
+    }
+    #[test]
+    fn sender_prepass_preserves_missing_contact_and_reverse_written_recipient_order(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사",
+            "address":"경기도 성남시 분당구 불정로 6","phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let dealer="가상악기사\n경기도 성남시 분당구 불정로 6\n02-123-4567";
+        for recipient in [
+            "수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개",
+            "서울특별시 마포구 월드컵로 20\n010-2345-6789\n수취인: 김가상\n709 1개"
+        ]{
+            let plain=analyze(recipient,&state,Some(&client)).unwrap();
+            for raw in [format!("{dealer}\n{recipient}"),format!("{recipient}\n\n{dealer}")]{
+                let out=analyze(&raw,&state,Some(&client)).unwrap();
+                assert_eq!(out["senderReview"]["fields"]["phone"],"02-123-4567");
+                assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
+                for field in ["name","address","phone","mobile"]{
+                    assert_eq!(out["recipients"][0][field],plain["recipients"][0][field]);
+                }
+                assert_eq!(out["documentStructure"]["pattern"],plain["documentStructure"]["pattern"]);
+            }
+        }
     }
     #[test]
     fn inferred_dealer_sender_isolation_reaches_final_recipient_pattern(){

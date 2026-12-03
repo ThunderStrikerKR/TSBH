@@ -109,13 +109,8 @@ fn best_name(value:&str,client:&Value)->Option<(bool,usize,i64)>{
 }
 fn lexical_identity(row:&super::LineCandidates<'_>)->Option<(usize,usize)>{
     if let Some(span)=row.explicit_name{return Some(span);}
-    let end=row.address.into_iter().chain(row.contacts.iter().map(|c|c.span.0)).min();
-    if let Some(end)=end{
-        return super::composite_name_before_address(&row.line.text[..end]);
-    }
-    super::trim_span(row.line.text,0,row.line.text.len()).filter(|&(a,b)|
-        row.quantities.is_empty()&&!super::other_recipient_field(&row.line.text[a..b])&&
-        super::weak_recipient_hint(&row.line.text[a..b]))
+    let first=row.names.first()?.span;
+    row.names.iter().all(|n|n.span==first).then_some(first)
 }
 pub(super) fn sender_fields(rows:&[SelectedRecord<'_,'_>])->Value{
     use std::collections::BTreeSet;
@@ -320,7 +315,7 @@ fn compare_block(records:&[&Value],profile:weights::Profile)->(i64,i64,usize){
 // Derive the independent destination evidence from the common row pool,
 // before recipient composition. No tentative recipient assignment is used.
 fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
-    profile:weights::Profile)->Option<i64>{
+    geometry:&SourceGeometry<'_>,profile:weights::Profile)->Option<i64>{
     let outside=|i:usize|!eligible[i]&&!rows[i].unresolved&&
         !matches!(rows[i].zone,SourceZone::Sender|SourceZone::Common);
     let mut best=None;
@@ -346,65 +341,110 @@ fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
             if row.line.paragraph!=other.line.paragraph{continue;}
             if i!=j&&(i.min(j)+1..i.max(j)).any(|k|eligible[k]||
                 rows[k].row.explicit_zone==Some(SourceZone::Recipient)){continue;}
-            let score=profile.relation_score(weights::proximity(profile.decay,
-                row.line.number.abs_diff(other.line.number),
-                row.line.start.abs_diff(other.line.start)),true,false);
+            let relation=super::features::relation(geometry,row.line.start,other.line.start);
+            let score=super::delivery_relation_evidence(profile,&relation,None).score(profile);
             best=Some(best.unwrap_or(0).max(score));
         }
     }
     best
 }
-// All positions participate. A maximal consecutive identity block and
-// its subextents compete using the same dealer score. The outside
-// destination is established from source evidence, not a prior winner.
-// Compare distinct source relations, never a recipient projection.
-// Each side contributes its strongest independent edge once; a missing
-// edge is neutral. Exact label ownership is handled separately.
+// Candidate views share one source pool. Compare the evidence for moving
+// each written role from the recipient side to the sender side. A missing
+// role is not a competing source and never contributes a vacancy bonus.
+fn ranges_for(rows:&[SelectedRecord<'_,'_>],mut included:impl FnMut(usize)->bool)->Vec<DocumentSpan>{
+    rows.iter().enumerate().filter(|(i,r)|included(*i)&&!r.unresolved&&
+        !matches!(r.zone,SourceZone::Sender|SourceZone::Common))
+        .map(|(_,r)|DocumentSpan{start:r.row.line.start,end:r.row.line.start+r.row.line.text.len()})
+        .collect()
+}
+fn pattern_prior(orders:[Option<bool>;2],profile:weights::Profile)->i64{
+    // One initial layout preference, not a fixed direction bonus for
+    // every field. Unknown and conflicting layouts are not confirmed.
+    profile.observed_direction(orders.contains(&Some(true))&&!orders.contains(&Some(false)))
+}
+fn relation_at(geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
+    from:usize,to:usize,profile:weights::Profile)->super::DeliveryRelationEvidence{
+    let r=super::features::relation(geometry,from,to);
+    let cycle=shared.and_then(|f|f.delivery_repeat_relation(from,to))
+        .and_then(|(id,a,b)|(a==b).then_some((id,a)));
+    super::delivery_relation_evidence(profile,&r,cycle)
+}
+fn name_offsets(row:&super::LineCandidates<'_>)->Vec<usize>{
+    row.names.iter().filter(|n|!row.address_candidates.iter().any(|a|n.span.0<a.span.1&&a.span.0<n.span.1)
+        &&!row.contacts.iter().any(|c|n.span.0<c.span.1&&c.span.0<n.span.1))
+        .map(|n|row.line.start+n.span.0).collect()
+}
+fn owner_support(geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
+    names:&[usize],addresses:&[usize],at:usize,contact:bool,order:Option<bool>,
+    profile:weights::Profile)->i64{
+    // Same direct and independent address-chain calculation for either
+    // side. A name candidate remains an alternative, not an assigned owner.
+    names.iter().map(|&name|{
+        let direct=relation_at(geometry,shared,name,at,profile);
+        let chain=if contact{addresses.iter().filter(|&&a|a!=at&&a!=name).map(|&a|{
+            let local=relation_at(geometry,shared,at,a,profile);
+            let affinity=relation_at(geometry,shared,name,a,profile);
+            super::address_chain_support(profile,direct,local,super::AddressAffinity::Observed(affinity))
+        }).max().unwrap_or(0)}else{0};
+        direct.score(profile)+chain+
+            profile.observed_direction(name!=at&&order==Some(name<at))
+    }).max().unwrap_or(0)
+}
 fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
-    indices:&[usize],profile:weights::Profile)->(i64,i64){
-    let score=|a:usize,b:usize|{
-        let a=&rows[a].row.line;let b=&rows[b].row.line;
-        profile.relation_score(weights::proximity(profile.decay,a.number.abs_diff(b.number),
-            a.start.abs_diff(b.start)),a.paragraph==b.paragraph,false)
-    };
-    let mut sender=0;let mut recipient=0;
-    for &i in indices{
-        let Some(e)=indexed[i]else{continue;};
-        for &j in indices{
-            if i==j{continue;}
-            let Some(other)=indexed[j]else{continue;};
-            // Distinct name and address/contact evidence, not repetitions
-            // of the same field and not the dealer match score again.
-            if other["nameExact"]==true&&
-                (e["addressCore"]==true||e["contactExact"]==true){
-                sender=sender.max(score(i,j));
-            }
-        }
-        if e["addressCore"]!=true&&e["contactExact"]!=true{continue;}
-        for (j,row) in rows.iter().enumerate(){
-            if indices.contains(&j)||row.unresolved||
-                matches!(row.zone,SourceZone::Sender|SourceZone::Common)||
-                indexed[j].is_some_and(|v|v["coveredByDealerFields"]==true){continue;}
-            if row.row.explicit_zone!=Some(SourceZone::Recipient)||row.row.explicit_name.is_none(){continue;}
-            // If an independently written alternative of the same role
-            // supports that named recipient, compare the two edges.
-            let mut alternative=0;
-            for (k,other) in rows.iter().enumerate(){
-                if k==i||indices.contains(&k)||other.unresolved||
-                    matches!(other.zone,SourceZone::Sender|SourceZone::Common)||
-                    indexed[k].is_some_and(|v|v["coveredByDealerFields"]==true){continue;}
-                if other.row.line.paragraph!=row.row.line.paragraph{continue;}
-                if (e["addressCore"]==true&&!other.row.address_candidates.is_empty())||
-                    (e["contactExact"]==true&&!other.row.contacts.is_empty()){
-                    alternative=alternative.max(score(j,k));
+    indices:&[usize],eligible:&[bool],geometry:&SourceGeometry<'_>,
+    shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
+    orders:[Option<bool>;2],profile:weights::Profile)->(i64,i64){
+    let mut sender_names=Vec::new();let mut sender_addresses=Vec::new();
+    let mut recipient_names=Vec::new();let mut recipient_addresses=Vec::new();
+    for (i,selection) in rows.iter().enumerate(){
+        let row=selection.row;
+        if selection.unresolved||row.ignored||row.note.is_some()||row.dispatch||
+            matches!(selection.zone,SourceZone::Sender|SourceZone::Common){continue;}
+        if indices.contains(&i){
+            if let Some(e)=indexed[i]{
+                if e["nameExact"]==true{
+                    let mut offsets=name_offsets(row);
+                    // A written dealer identity need not have the spelling
+                    // of a personal name. Exact dealer matching remains
+                    // independent lexical evidence on the same source row.
+                    if offsets.is_empty(){offsets.push(row.line.start);}
+                    sender_names.extend(offsets);
+                }
+                if e["addressCore"]==true{
+                    sender_addresses.extend(row.address_candidates.iter().map(|a|row.line.start+a.span.0));
                 }
             }
-            recipient=recipient.max(score(j,i).saturating_sub(alternative));
+        }else if !eligible[i]{
+            recipient_names.extend(name_offsets(row));
+            recipient_addresses.extend(row.address_candidates.iter().map(|a|row.line.start+a.span.0));
         }
     }
-    (sender,recipient)
+    // Bound contributions by written role, not the number of duplicate
+    // lexical proposals. Each side evaluates the same disputed coordinates.
+    let mut sender=[0;2];let mut recipient=[0;2];
+    for &i in indices{
+        let Some(e)=indexed[i]else{continue;};
+        let row=rows[i].row;
+        for (role,positions) in [
+            (0,if e["addressCore"]==true{row.address_candidates.iter().map(|a|row.line.start+a.span.0).collect::<Vec<_>>()}else{Vec::new()}),
+            (1,if e["contactExact"]==true{row.contacts.iter().map(|c|row.line.start+c.span.0).collect::<Vec<_>>()}else{Vec::new()})
+        ]{
+            for at in positions{
+                let ss=owner_support(geometry,shared,&sender_names,&sender_addresses,at,role==1,None,profile);
+                let rs=owner_support(geometry,shared,&recipient_names,&recipient_addresses,at,role==1,orders[role],profile);
+                // One comparative relationship per role: pick the most
+                // strongly supported source comparison without counting
+                // alternate spans as additional observations.
+                if ss.max(rs)>sender[role].max(recipient[role]){
+                    sender[role]=ss;recipient[role]=rs;
+                }
+            }
+        }
+    }
+    (sender.into_iter().sum(),recipient.into_iter().sum())
 }
 pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
+    geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
     profile:weights::Profile)->Vec<(Vec<usize>,Value)>{
     if context["orderType"]!="AGENCY"{return Vec::new();}
     let Some(records)=context["records"].as_array()else{return Vec::new();};
@@ -419,7 +459,14 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
     // Outside evidence excludes every potential dealer record, so it
     // is invariant across these sender subextent hypotheses.
     if !eligible.iter().any(|v|*v){return Vec::new();}
-    let destination=independent_destination(rows,&eligible,profile);
+    let destination=independent_destination(rows,&eligible,geometry,profile);
+    // Independent observations are frozen across all competing extents.
+    // A disputed dealer field cannot supply its own recipient direction.
+    let orders=shared.map(|f|f.delivery_orders_in(&ranges_for(rows,|i|!eligible[i])))
+        .unwrap_or([None,None]);
+    let baseline_orders=shared.map(|f|f.delivery_orders_in(&ranges_for(rows,|_|true)))
+        .unwrap_or([None,None]);
+    let baseline_prior=pattern_prior(baseline_orders,profile);
     let mut hypotheses=Vec::new();
     let mut start=0;
     while start<rows.len(){
@@ -435,12 +482,17 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
                 block.push(indexed[i].unwrap());indices.push(i);
                 let (sender,opposition,supported)=compare_block(&block,profile);
                 let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
-                let (sender_relation,recipient_relation)=competing_relations(rows,&indexed,&indices,profile);
-                let joint=sender-opposition+sender_relation-recipient_relation;
+                let (sender_relation,recipient_relation)=competing_relations(rows,&indexed,&indices,&eligible,geometry,shared,orders,profile);
+                let candidate_orders=shared.map(|f|f.delivery_orders_in(&ranges_for(rows,|i|!indices.contains(&i))))
+                    .unwrap_or([None,None]);
+                let pattern_delta=pattern_prior(candidate_orders,profile)-baseline_prior;
+                let joint=sender-opposition+sender_relation-recipient_relation+pattern_delta;
                 hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
                     "opposingEvidence":opposition,"supportedTypes":supported,
                     "margin":sender-opposition,"senderRelationEvidence":sender_relation,
                     "recipientRelationEvidence":recipient_relation,"jointMargin":joint,
+                    "observedRecipientDirections":orders,"candidateRecipientDirections":candidate_orders,
+                    "patternPriorDelta":pattern_delta,
                     "independentDestinationEvidence":destination,
                     "sourceCompatible":!contradiction,"probabilityCalibrated":false})));
             }
