@@ -344,6 +344,17 @@ impl ReviewPanel {
             crate::card::review_issue_card(ui,tone,|content|{
                 content.add(egui::Label::new(typography::review_title(
                     if released{"송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
+                if !released&&sender["orderType"]=="AGENCY"{
+                    let dispatch=&sender["dispatch"];
+                    let detail=if dispatch["status"]=="ambiguous"{
+                        Some("명시적 송하인이 여러 명입니다. 발주원문에서 사용할 송하인을 확인해 주세요. 송하인 정보는 합치지 않습니다.")
+                    }else if dispatch["status"]=="explicit"&&dispatch["sameDealer"]!=true{
+                        Some("등록 거래처와 동일한 송하인으로 확인되지 않았습니다. 발주서에 기재된 송하인 정보만 사용합니다.")
+                    }else{None};
+                    if let Some(detail)=detail{
+                        content.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());
+                    }
+                }
                 for line in sender["lines"].as_array().into_iter().flatten().filter_map(Value::as_str){
                     content.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
                 }
