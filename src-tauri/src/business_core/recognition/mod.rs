@@ -5645,10 +5645,10 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             // count or isolated names cannot prove a better boundary.
             let affected=[(geometry.utf16(whole.line.start) as u64,
                 geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
+            let comparison=compare_boundary_views(&base,base_relations,&next,&relations,
+                geometry,&[whole.line.number],&affected);
+            let viable=comparison.viable;
             if include_trace{
-                let comparison=compare_boundary_views(&base,base_relations,&next,&relations,
-                    geometry,&[whole.line.number],&affected);
-                let viable=comparison.viable;
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
                     "preservesRelationships":comparison.preserves,"correctedOwners":comparison.corrected_owners,
@@ -5663,13 +5663,10 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                     // synthetic fixtures without printing personal values.
                     "baseSpans":boundary_diagnostic_spans(&base.output),"nextSpans":boundary_diagnostic_spans(&next.output)}));
             }
-            // A baseline comparison is diagnostic here, not an entry
-            // gate. All distinct evaluated views participate in the
-            // same configuration and relationship competition.
-            local.push((p,next,relations));
+            if viable{local.push((p,next,relations));}
         }
-        // Compare all evaluated views, including those incompatible
-        // with the initial view, before choosing a final composition.
+        // Local views may both improve an incomplete baseline. Compare
+        // them with each other before deciding that the line is ambiguous.
         // No extra document evaluations or partition combinations.
         let affected=[(geometry.utf16(whole.line.start) as u64,
             geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
@@ -5728,28 +5725,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 choices_by_partition.insert(p,choice);
             }else{excluded[i]=true;ambiguous=true;}
         }
-        // Compare the already evaluated baseline as a participant,
-        // not a prefilter. A final replacement must establish a strict
-        // improvement over it and preserve the independent contract.
-        let baseline_relations=base_relations.as_ref();
-        let baseline_comparisons=local.iter().map(|(_,view,relations)|{
-            let prior=baseline_relations.expect("evaluated boundary");
-            let forward=compare_boundary_views(&base,prior,view,relations,
-                geometry,&[whole.line.number],&affected);
-            let reverse=compare_boundary_views(view,relations,&base,prior,
-                geometry,&[whole.line.number],&affected);
-            (forward.viable,reverse.viable,relations==prior&&view.output["recipients"]==base.output["recipients"])
-        }).collect::<Vec<_>>();
         let mut dominated=excluded.clone();
-        for (i,&(forward,reverse,equivalent)) in baseline_comparisons.iter().enumerate(){
-            if equivalent||reverse&&!forward{dominated[i]=true;}
-            if include_trace{
-                comparisons.push(json!({"kind":"recordCompositionBaselineCompetition",
-                    "startByte":whole.line.start,"partition":local[i].0,
-                    "baselineDominated":forward&&!reverse,"alternativeDominated":reverse&&!forward,
-                    "equivalent":equivalent}));
-            }
-        }
         for i in 0..local.len(){
             if excluded[i]{continue;}
             for j in i+1..local.len(){
@@ -5786,13 +5762,10 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             if let Some(index)=neutral.or_else(||
                 maximal.iter().all(|&i|local[i].2==local[first].2&&
                     local[i].1.output["recipients"]==local[first].1.output["recipients"]).then_some(first)){
-                let (forward,reverse,_)=baseline_comparisons[index];
-                if forward&&!reverse{
-                    let (p,view,relations)=local.swap_remove(index);
-                    let choice=choices_by_partition.remove(&p).unwrap_or(BoundaryChoice{
-                        group:g,partition:p,deferred:vec![]});
-                    winners.push((choice,view,relations));
-                }else{ambiguous=true;}
+                let (p,view,relations)=local.swap_remove(index);
+                let choice=choices_by_partition.remove(&p).unwrap_or(BoundaryChoice{
+                    group:g,partition:p,deferred:vec![]});
+                winners.push((choice,view,relations));
             }else{
                 ambiguous=true;
                 // Reuse the existing record carrier for the disputed
@@ -5812,14 +5785,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                                 "startByte":whole.line.start,"partition":choice.partition,
                                 "deferredFragments":choice.deferred.len(),"preservesCommonRelations":preserves}));
                         }
-                        if preserves{
-                            let prior=base_relations.as_ref().expect("evaluated boundary");
-                            let forward=compare_boundary_views(&base,prior,&view,&relations,
-                                geometry,&[whole.line.number],&affected);
-                            let reverse=compare_boundary_views(&view,&relations,&base,prior,
-                                geometry,&[whole.line.number],&affected);
-                            if forward.viable&&!reverse.viable{winners.push((choice,view,relations));}
-                        }
+                        if preserves{winners.push((choice,view,relations));}
                     }
                 }
             }
@@ -9641,17 +9607,22 @@ mod tests {
                 "id":"pbag","code":"가방 포함","name":"가방 포함","category":"가방",
                 "origin":"FACTORY","active":true,"variants":[{"id":"vbag","color":"Black"}]
             }));}
-            for (body,independent,extra) in [
+            for (case_index,(body,independent,extra)) in [
                 ("GT-1 수량: 4개 가방 포함 2개",false,false),
                 ("GT-1 수량: 4개 가방 포함 2개 709 3개",false,true),
                 ("GT-1 수량: 4개 / 가방 포함 2개",true,false),
                 ("GT-1 수량: 4개\n가방 포함 2개",true,false),
                 ("GT-1 수량: 4개 가방 포함 수량: 2개",true,false)
-            ]{
+            ].into_iter().enumerate(){
                 if independent&&!registered{continue;}
                 let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
                 let out=blind_spot_analysis(&raw,&catalog);
                 let rows=out["recipients"].as_array().unwrap();
+                if rows.len()!=1{
+                    println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=21701,{},{},{}",
+                        u8::from(registered),case_index,rows.len());
+                    boundary_test_diagnostics(&out);
+                }
                 assert_eq!(rows.len(),1,"one delivery");
                 assert_eq!(rows[0]["name"],"김가상");
                 assert_eq!(rows[0]["address"],"서울특별시 마포구 월드컵로 20");
