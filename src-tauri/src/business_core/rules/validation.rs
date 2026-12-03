@@ -531,22 +531,8 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
     issues.into_iter().filter(|issue|seen.insert(issue.clone())).collect()
 }
 fn snapshot_sender(order:&Value,state:&Value)->Value{
-    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
-        return super::reconciliation::company_client(state);
-    }
-    let client=find_by_id(field(state,"clients"),str_field(order,"clientId"));
-    // New group-scoped decisions must be validated against the same
-    // resolver used to produce the first immutable sender snapshot.
-    if order.pointer("/senderReview/dispatch").is_some_and(Value::is_object){
-        let base=order.get("clientSnapshot").filter(|v|!v.is_null()).or(client)
-            .unwrap_or(&Value::Null);
-        if let Some(sender)=super::reconciliation::recognized_sender(order,base){return sender;}
-    }
-    let raw=field(order,"analysisRaw").as_str()
-        .unwrap_or_else(||str_field(order,"raw"));
-    client.and_then(|base|super::reconciliation::explicit_sender(raw,base))
-        .or_else(||client.cloned())
-        .unwrap_or(Value::Null)
+    // Validate the decision independently of the submitted senderSnapshot.
+    super::reconciliation::sender_for_confirmation(state,order)
 }
 pub(super) fn company_party(state:&Value)->Value{
     let mut company=super::reconciliation::company_client(state);
