@@ -5503,20 +5503,31 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
         // unsupported extra count determine which layout wins.
         let mut choices_by_partition=HashMap::<usize,BoundaryChoice>::new();
         let mut excluded=vec![false;local.len()];
-        for i in 0..local.len(){
-            let p=local[i].0;
-            let conflicts=conflicting_configuration_fragments(&local[i].1,&group[p],whole.line.number);
-            if conflicts.is_empty(){continue;}
-            let contested_bytes=conflicts.values().flatten().copied().collect::<BTreeSet<_>>();
-            // When an already evaluated view explains every extra
-            // relation and preserves the independent facts, use the
-            // existing common comparison rather than another analysis.
-            let explained=(0..local.len()).any(|j|i!=j&&
-                contested_bytes.is_subset(&local[j].1.item_relations.explained_items(
+        // Evaluate all conflicts against the immutable set of
+        // alternatives before replacing any view. Insertion order
+        // must not affect role eligibility or the surviving evidence.
+        let conflicts_by_view=local.iter().map(|(p,view,_)|
+            conflicting_configuration_fragments(view,&group[*p],whole.line.number))
+            .collect::<Vec<_>>();
+        let contested_by_view=conflicts_by_view.iter().map(|conflicts|
+            conflicts.values().flatten().copied().collect::<BTreeSet<_>>())
+            .collect::<Vec<_>>();
+        let explained_by_view=(0..local.len()).map(|i|{
+            !contested_by_view[i].is_empty()&&(0..local.len()).any(|j|i!=j&&
+                conflicts_by_view[j].is_empty()&&
+                contested_by_view[i].is_subset(&local[j].1.item_relations.explained_items(
                     &local[i].1.item_relations,whole.line.number))&&
                 compare_boundary_views(&local[i].1,&local[i].2,&local[j].1,&local[j].2,
-                    geometry,&[whole.line.number],&affected).viable);
-            if explained{excluded[i]=true;continue;}
+                    geometry,&[whole.line.number],&affected).viable)
+        }).collect::<Vec<_>>();
+        for i in 0..local.len(){
+            let p=local[i].0;
+            let conflicts=&conflicts_by_view[i];
+            if conflicts.is_empty(){continue;}
+            let contested_bytes=&contested_by_view[i];
+            // Reuse an already established configuration view when
+            // it preserves all independent facts.
+            if explained_by_view[i]{excluded[i]=true;continue;}
             let choice=BoundaryChoice{group:g,partition:p,deferred:conflicts.keys().copied().collect()};
             let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice))
                 else{excluded[i]=true;ambiguous=true;continue;};
