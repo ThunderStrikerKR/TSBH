@@ -3,6 +3,7 @@ mod archive;
 mod metadata;
 mod policy;
 mod security;
+mod python_tools;
 use std::{env,fs,io,path::{Path,PathBuf},process::{Command,ExitCode}};
 use serde_json::{json,Value};
 type Result<T> = std::result::Result<T,Box<dyn std::error::Error>>;
@@ -53,7 +54,7 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     let fingerprint=policy::fingerprint(repo)?;
     let selected=policy::select(repo,&release,&fingerprint,&opts)?;
     println!("[PACKAGE] {}",selected.kind());
-    let (approval,digest)=security::approval(&opts,repo)?;
+    let (approval,digest)=security::approval(&opts)?;
     let inventory=archive::Inventory::load(&approval,&digest)?;
     let commit=security::source_ci(repo)?;
     let stage=scratch.0.join("stage");
@@ -139,6 +140,14 @@ fn main()->ExitCode{
         let opts=policy::Options::parse(env::args_os().skip(1))?;
         if opts.help{println!("bando-packager [-Full|-Update] [-BaselineZip PATH] [-PreparedOcrRoot PATH] [-ApprovalManifest PATH -ApprovalSha256 HASH] [-ImportProductImages]");return Ok(());}
         let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("Missing repository root")?;
+        if opts.verify_tools{
+            if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
+            let release=repo.join("release");fs::create_dir_all(&release)?;archive::directory(&release)?;
+            let scratch=Scratch::new(&release)?;
+            python_tools::prepare(repo,&scratch.0,true)?;
+            println!("[TOOLS] Verified native bootstrap, isolated CPython, pip and venv import.");
+            return Ok(());
+        }
         package(repo,opts)
     })();
     match result{Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("[ERROR] {e}");ExitCode::FAILURE}}

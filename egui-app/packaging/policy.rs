@@ -4,7 +4,7 @@ use std::{ffi::OsString,fs,path::{Path,PathBuf}};
 pub struct Options{
     pub full:bool,pub update:bool,pub images:bool,pub help:bool,
     pub baseline:Option<PathBuf>,pub prepared:Option<PathBuf>,pub approval:Option<PathBuf>,
-    pub digest:Option<String>,pub prepare_inputs:bool,pub prepare_runtime:bool,
+    pub digest:Option<String>,pub prepare_inputs:bool,pub prepare_runtime:bool,pub verify_tools:bool,
 }
 impl Options{
     pub fn parse(args:impl IntoIterator<Item=OsString>)->Result<Self>{
@@ -16,6 +16,7 @@ impl Options{
             match key.as_str(){
                 "-full"=>o.full=true,"-update"=>o.update=true,"-importproductimages"=>o.images=true,
                 "--help"|"-help"|"-h"=>o.help=true,
+                "-verifypackagingpython"=>o.verify_tools=true,
                 "-baselinezip"=>o.baseline=Some(it.next().ok_or("Missing BaselineZip")?.into()),
                 "-preparedocrroot"=>o.prepared=Some(it.next().ok_or("Missing PreparedOcrRoot")?.into()),
                 "-approvalmanifest"=>o.approval=Some(it.next().ok_or("Missing ApprovalManifest")?.into()),
@@ -24,6 +25,7 @@ impl Options{
                 _=>return fail(format!("Unknown option: {key}")),
             }
         }
+        if o.verify_tools&&seen.len()!=1{return fail("VerifyPackagingPython is an isolated toolchain check");}
         if o.full&&(o.update||o.baseline.is_some())||o.prepared.is_some()&&!o.full{return fail("Conflicting Full/Update/PreparedOcrRoot options");}
         if o.approval.is_some()!=o.digest.is_some(){return fail("Supply both approval parameters");}
         Ok(o)
@@ -70,7 +72,7 @@ pub fn select(repo:&Path,release:&Path,fingerprint:&str,o:&Options)->Result<Sour
         candidates.sort_by(|a,b|b.cmp(a));
         for (_,p) in candidates{if archive::baseline_compatible(&p,fingerprint).unwrap_or(false){return Ok(Source::Baseline(p));}}
     }
-    let configured=security::env_value(repo,"BANDO_OCR_RUNTIME_DIR")?.map(PathBuf::from);
+    let configured=security::env_value("BANDO_OCR_RUNTIME_DIR")?.map(PathBuf::from);
     let cache=release.join(format!("ocr-cache-{fingerprint}"));
     if o.update{
         for p in configured.into_iter().chain([cache,release.join("ocr"),repo.join("ocr")]){

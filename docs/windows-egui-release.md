@@ -87,3 +87,5 @@ v0.8.1의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택
 - 기존 CMD, 스크립트, 수동 승인 OCR acceptance 및 업무 엔진은 삭제/변경하지 않는다. 후보의 CI, 기존 스크립트와 동일한 승인 자료를 이용한 Full/Update 대조 및 이전 ZIP 보존 검증 전 기본 경로 전환 금지. 병합만으로 배포 승인 아님. Windows 패키징 검증 전 OPEN.
 
 - 후속 개선: 업데이트 후보는 Rust의 exact hashed lock 및 wheel METADATA 비교로 CPython 준비/실행을 완전히 생략한다. 전체 패키지는 Rust metadata 검사 및 별도의 기존 hash-locked Python 감사와 추론을 유지한다. 수동 Windows egui portable OCR acceptance의 `packaging_engine=rust-candidate` 선택을 추가; 승인된 OCR artifact/독립 manifest SHA256이 필요한 기존 조건은 불변. 기본값은 legacy이며 통합 검증 후 전환한다.
+
+- 213차 후속: Rust 후보의 일반 Full/Update 호출 경로에서 PowerShell 사용자 환경변수 조회와 감사용 CPython bootstrap 제거. Windows 사용자 레지스트리 읽기 전용 조회, 기존 해시 고정 CPython/PyPI pip wheel/venv 원본의 검증과 사본 복원, Python 감사 도구 직접 실행으로 대체. 독립 승인/CI/기존 OCR 무결성·감사 유지. `-VerifyPackagingPython`는 격리된 도구 bootstrap 확인 전용이며 ZIP/업무 DB를 만들거나 열지 않는다. 기존 스크립트 및 기본 CMD는 동등성 검증 전 유지. v0.8.1 후보 준비 및 별도 OCR 초기 준비 경로는 아직 이식 대상.

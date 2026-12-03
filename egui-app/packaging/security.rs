@@ -1,24 +1,54 @@
-use super::{Result,fail,run,capture,policy::Options,archive};
+use super::{Result,fail,run,capture,policy::Options,python_tools};
 use serde_json::Value;
 use std::{env,path::{Path,PathBuf},process::Command,time::Duration};
-pub fn env_value(repo:&Path,name:&str)->Result<Option<String>>{
-    if let Ok(v)=env::var(name){if !v.is_empty(){return Ok(Some(v));}}
-    // Compatibility with the existing Windows user-scoped configuration.
-    // This helper only reads environment values; it cannot decide trust.
-    if !cfg!(windows){return Ok(None);}
-    let text=capture(Command::new("powershell.exe").current_dir(repo).args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"]).arg(repo.join("scripts/packaging-user-env.ps1")).arg(name))?;
+/// Read current-user environment settings without invoking PowerShell.
+/// Do not mutate registry or process configuration.
+#[cfg(windows)]
+fn user_value(name:&str)->Result<Option<String>>{
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_SZ,RRF_RT_REG_EXPAND_SZ};
+    let wide=|s:&str|s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key=wide("Environment");let value=wide(name);
+    let flags=RRF_RT_REG_SZ|RRF_RT_REG_EXPAND_SZ;
+    let mut size=0u32;
+    let status=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),value.as_ptr(),flags,std::ptr::null_mut(),std::ptr::null_mut(),&mut size)};
+    if matches!(status,2|3){return Ok(None);}
+    if status!=0{return Err(std::io::Error::from_raw_os_error(status as i32).into());}
+    if size==0{return Ok(None);}
+    if size>65536||size%2!=0{return fail("Invalid user environment value size");}
+    let mut data=vec![0u16;size as usize/2];
+    let status=unsafe{RegGetValueW(HKEY_CURRENT_USER,key.as_ptr(),value.as_ptr(),flags,std::ptr::null_mut(),data.as_mut_ptr().cast::<c_void>(),&mut size)};
+    if status!=0{return Err(std::io::Error::from_raw_os_error(status as i32).into());}
+    if size%2!=0||size as usize/2>data.len(){return fail("Invalid user environment value");}
+    data.truncate(size as usize/2);
+    while data.last()==Some(&0){data.pop();}
+    if data.contains(&0){return fail("Embedded NUL in user environment");}
+    let text=String::from_utf16(&data)?;
     Ok((!text.is_empty()).then_some(text))
 }
-pub fn approval(o:&Options,repo:&Path)->Result<(PathBuf,String)>{
+#[cfg(not(windows))]
+fn user_value(_name:&str)->Result<Option<String>>{Ok(None)}
+fn process_value(name:&str)->Result<Option<String>>{
+    match env::var(name){
+        Ok(v)=>Ok((!v.is_empty()).then_some(v)),
+        Err(env::VarError::NotPresent)=>Ok(None),
+        Err(env::VarError::NotUnicode(_))=>fail("Non-Unicode packaging environment value"),
+    }
+}
+pub fn env_value(name:&str)->Result<Option<String>>{
+    if let Some(v)=process_value(name)?{return Ok(Some(v));}
+    user_value(name)
+}
+pub fn scoped_values(names:&[&str])->Result<Vec<String>>{
+    let process=names.iter().map(|name|process_value(name)).collect::<Result<Vec<_>>>()?;
+    let values=if process.iter().any(Option::is_some){process}
+        else{names.iter().map(|name|user_value(name)).collect::<Result<Vec<_>>>()?};
+    values.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||"Incomplete independent approval configuration; do not mix scopes".into())
+}
+pub fn approval(o:&Options)->Result<(PathBuf,String)>{
     if let (Some(p),Some(d))=(&o.approval,&o.digest){return Ok((p.clone(),d.clone()));}
-    let p=env::var("BANDO_OCR_APPROVAL_MANIFEST").ok().filter(|s|!s.is_empty());
-    let d=env::var("BANDO_OCR_APPROVAL_SHA256").ok().filter(|s|!s.is_empty());
-    if p.is_some()||d.is_some(){
-        return match (p,d){(Some(p),Some(d))=>Ok((p.into(),d)),_=>fail("Incomplete process OCR approval")};
-    }
-    match (env_value(repo,"BANDO_OCR_APPROVAL_MANIFEST")?,env_value(repo,"BANDO_OCR_APPROVAL_SHA256")?){
-        (Some(p),Some(d))=>Ok((p.into(),d)),_=>fail("Independent OCR approval required")
-    }
+    let values=scoped_values(&["BANDO_OCR_APPROVAL_MANIFEST","BANDO_OCR_APPROVAL_SHA256"])?;
+    Ok((PathBuf::from(&values[0]),values[1].clone()))
 }
 fn git(repo:&Path,args:&[&str])->Result<String>{capture(Command::new("git").current_dir(repo).args(args))}
 pub fn same_checkout(repo:&Path,commit:&str)->Result<()>{
@@ -62,14 +92,15 @@ fn verify_jobs(v:&Value,sha:&str,attempt:u64,names:&[&str])->Result<()>{
     Ok(())
 }
 pub fn full_dependency_audit(repo:&Path,scratch:&Path,source:&Path)->Result<()>{
-    // Keep the existing hash-pinned CPython bootstrap and Python dependency
-    // validators until their independent replacement is proven.
-    archive::directory(scratch)?;
-    let mut cmd=Command::new("powershell.exe");
-    cmd.current_dir(repo).args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"])
-        .arg(repo.join("scripts/packaging-dependency-bridge.ps1")).arg("-WorkRoot").arg(scratch.join("tools")).arg("-Source").arg(source);
-    cmd.arg("-Audit");
-    run(&mut cmd)
+    let python=python_tools::prepare(repo,scratch,true)?;
+    // Preserve the independent Python metadata check for full archives
+    // alongside the native check and the hash-locked auditor.
+    let site=source.join("runtime/Lib/site-packages");
+    run(Command::new(&python).current_dir(scratch).args(["-I","-B"])
+        .arg(repo.join("scripts/validate-ocr-audit-lock.py"))
+        .arg(repo.join("security/ocr/requirements.lock")).arg("--site-packages").arg(&site))?;
+    run(Command::new(&python).current_dir(scratch).args(["-I","-B"])
+        .arg(repo.join("scripts/run-locked-auditor.py")).arg("--site-packages").arg(&site))
 }
 #[cfg(test)]
 mod tests{
