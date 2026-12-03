@@ -1,4 +1,4 @@
-# BANDO HUB v0.8.1 Windows 배포
+# BANDO HUB v0.8.2 Windows 배포
 
 > [필수 보안 게이트](security-v0.8.0-release-gate.md)를 적용한다. 승인된 OCR 런타임과 승인 목록·SHA256은 구성 파일이 변경되지 않는 동안 재사용한다. 매 배포마다 새 OCR 런타임이나 새 승인 목록을 생성하지 않는다. 자동 OCR 다운로드 및 미승인 캐시 사용은 금지한다.
 
@@ -40,7 +40,7 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 
 
 
-이번 버전의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택한다. 이전 ZIP과 `release/ocr`, 개발 폴더 및 환경변수의 기존 런타임은 조회하지 않는다. 승인된 오프라인 입력(별도 입력 디렉터리, 독립 승인 목록, SHA256)에서 `release/ocr-baseline-0.8.1`을 새로 구성한다. 입력 환경변수는 `BANDO_OCR_INPUT_DIR`, `BANDO_OCR_INPUT_MANIFEST`, `BANDO_OCR_INPUT_SHA256`이다. 후보가 이미 준비되었으면 해당 신규 후보에서 재개한다. 신규 후보의 독립 출력 승인 목록과 SHA256을 등록한 뒤 같은 명령을 실행한다. 후보 준비나 승인 실패 시 이전 OCR 및 ZIP은 보존된다. 자동 승인이나 미검증 런타임 실행은 금지한다.
+v0.8.1의 일반 `PACKAGE_WINDOWS_EGUI.cmd` 실행은 전체 패키지를 선택한다. 이전 ZIP과 `release/ocr`, 개발 폴더 및 환경변수의 기존 런타임은 조회하지 않는다. 승인된 오프라인 입력(별도 입력 디렉터리, 독립 승인 목록, SHA256)에서 `release/ocr-baseline-0.8.1`을 새로 구성한다. 입력 환경변수는 `BANDO_OCR_INPUT_DIR`, `BANDO_OCR_INPUT_MANIFEST`, `BANDO_OCR_INPUT_SHA256`이다. 후보가 이미 준비되었으면 해당 신규 후보에서 재개한다. 신규 후보의 독립 출력 승인 목록과 SHA256을 등록한 뒤 같은 명령을 실행한다. 후보 준비나 승인 실패 시 이전 OCR 및 ZIP은 보존된다. 자동 승인이나 미검증 런타임 실행은 금지한다.
 
 전체 ZIP은 신규 OCR의 무결성, 의존성 및 압축 해제 후 인식 검사를 통과한 경우에만 생성한다. 이후 v0.8.2부터 이 전체 ZIP을 호환성 기준으로 사용한다. 별도 승인 자료로 준비된 신규 후보를 검증하는 CI에서는 `-Full -PreparedOcrRoot <경로>`를 사용한다. 명시적 `-Update`는 새 전체 ZIP을 확보한 후 업데이트 검증에만 사용한다.
 
@@ -57,8 +57,8 @@ Windows x64, Rust MSVC x64 toolchain, Visual Studio C++ build tools가 필요하
 로컬 배포 과정에 OCR 패키지를 GitHub에 업로드할 필요는 없다. 기존 수동 GitHub Actions portable acceptance는 별도 승인 자료가 준비된 경우에만 실행한다. 로컬 패키징의 실추론 검사와 별개로, 네이티브 egui 어댑터의 한글 경로 및 외부 네트워크 차단 검증을 수행한다. 같은 저장소의 기존 `approved-ocr-runtime` 아티팩트에는 `ocr/`와 `approval.json`을 포함하며, 승인 목록 SHA256은 별도로 확보하여 실행 입력에 제공한다. 공개 저장소에 올려도 되는 구성 요소만 허용한다. 아티팩트가 없으면 실제 OCR 검증은 미완료로 남으며 임의 캐시나 다운로드로 대체하지 않는다. 이 문서 변경은 승인 아티팩트가 이미 존재한다는 뜻이 아니다.
 
 ## 결과
-- 전체: `release/BANDO-HUB-v0.8.1-windows-x64.zip` (`PACKAGE_WINDOWS_EGUI.cmd -Full`로 강제 가능)
-- OCR 미변경 업데이트: `release/BANDO-HUB-v0.8.1-update-x64.zip`
+- 전체: `release/BANDO-HUB-v0.8.2-windows-x64.zip` (`PACKAGE_WINDOWS_EGUI.cmd -Full`로 강제 가능)
+- OCR 미변경 업데이트: `release/BANDO-HUB-v0.8.2-update-x64.zip`
 - 별도 이미지 이전: `PACKAGE_WINDOWS_EGUI.cmd -ImportProductImages`로 명시한 유지보수 패키지만 사용한다. 해당 옵션의 실제 Release 빌드 및 실행 검증은 별도 수행한다.
 
 - BANDO-HUB.exe: native egui Release
