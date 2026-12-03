@@ -11,6 +11,7 @@ struct FieldCounts{
     orders:u64,
     weak_orders:u64,
     explicit_orders:u64,
+    explicit_corrections:u64,
     pending:u64,
     unresolved:u64,
     weak:BTreeMap<String,u64>,
@@ -35,6 +36,7 @@ impl FieldCounts{
                     if old!=new{
                         *self.negative.entry(old.to_owned()).or_default()+=1;
                         *self.positive.entry(new.to_owned()).or_default()+=1;
+                        self.explicit_corrections+=1;
                     }else{self.unresolved+=1;}
                 }else{self.unresolved+=1;}
             }
@@ -46,7 +48,8 @@ impl FieldCounts{
         self.observations+=other.observations;
         self.orders+=1;
         self.weak_orders+=u64::from(!other.weak.is_empty());
-        self.explicit_orders+=u64::from(!other.positive.is_empty());
+        self.explicit_orders+=u64::from(!other.positive.is_empty()||!other.negative.is_empty());
+        self.explicit_corrections+=other.explicit_corrections;
         self.pending+=other.pending;
         self.unresolved+=other.unresolved;
         fn merge(total:&mut BTreeMap<String,u64>,orders:&mut BTreeMap<String,u64>,
@@ -64,7 +67,7 @@ impl FieldCounts{
         json!({"observationCount":self.observations,"independentOrders":self.orders,
             "weakIndependentOrders":self.weak_orders,"explicitCorrectionOrders":self.explicit_orders,
             "weakUnchangedCount":self.weak.values().sum::<u64>(),
-            "explicitCorrectionCount":self.positive.values().sum::<u64>(),
+            "explicitCorrectionCount":self.explicit_corrections,
             "weakCandidates":self.weak,"explicitPositiveCandidates":self.positive,
             "explicitNegativeCandidates":self.negative,
             "weakCandidateOrders":self.weak_candidate_orders,
@@ -126,6 +129,139 @@ fn pattern(structure:&Value)->Option<&Value>{
         &&roles.iter().all(|r|r.as_u64().is_some_and(|v|v>0&&v<=31))).then_some(p)
 }
 fn span_start(o:&Value)->Option<u64>{o["source"]["start"].as_u64()}
+// A correction is a verified change at an original source occurrence,
+// not a reparse of a final recipient row. Missing or conflicting core
+// slots split the view; never concatenate the surviving roles across them.
+#[derive(Clone,Copy)]
+struct VerifiedRoleSlot{
+    start:usize,end:usize,paragraph:usize,before:u16,after:u16,
+    corrected:bool,client_verified:bool,
+}
+fn corrected_repeat_region(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,
+    region:&[VerifiedRoleSlot],frozen:&Value,client:Option<&str>,
+    covered:&mut Vec<(usize,usize)>){
+    if !region.iter().any(|s|s.corrected){return;}
+    let build=|after:bool|region.iter().map(|s|(s.start,s.end,s.paragraph,
+        if after{s.after}else{s.before})).collect::<Vec<_>>();
+    let before=super::features::verified_learning_repeats(&build(false));
+    let after=super::features::verified_learning_repeats(&build(true));
+    let shape=|r:&super::features::Repeat|json!([r.period,r.cycles,r.remainder]).to_string();
+    let signature=|r:&super::features::Repeat|(r.span.start,r.span.end,r.period,r.cycles,r.remainder);
+    let overlaps=|r:&super::features::Repeat,s:&VerifiedRoleSlot|r.span.start<s.end&&s.start<r.span.end;
+    let affected=|r:&super::features::Repeat|region.iter().any(|s|s.corrected&&overlaps(r,s));
+    // Only contradict an independently reconstructed frozen repeat. A
+    // newly exposed subrun is not evidence that the old engine asserted it.
+    let old_frozen=|r:&super::features::Repeat|rows(frozen).any(|v|
+        v["start"].as_u64()==Some(r.span.start as u64)&&v["end"].as_u64()==Some(r.span.end as u64)&&
+        v["period"].as_u64()==Some(r.period as u64)&&v["cycles"].as_u64()==Some(r.cycles as u64)&&
+        v["remainder"].as_u64()==Some(r.remainder as u64));
+    let mut removed=before.iter().filter(|r|affected(r)&&old_frozen(r)&&
+        !after.iter().any(|a|signature(a)==signature(r))).collect::<Vec<_>>();
+    let mut added=after.iter().filter(|r|affected(r)&&
+        !before.iter().any(|b|signature(b)==signature(r))).collect::<Vec<_>>();
+    // Shape is the existing repeat feature, not a role-label key. Do not
+    // cast opposite votes for an unchanged shape merely moved in a region.
+    let mut i=0;
+    while i<removed.len(){
+        if let Some(j)=added.iter().position(|r|shape(r)==shape(removed[i])){
+            removed.remove(i);added.remove(j);
+        }else{i+=1;}
+    }
+    if removed.is_empty()&&added.is_empty(){return;}
+    let scoped=client.filter(|_|region.iter().all(|s|s.client_verified));
+    for scoped in std::iter::once(None).chain(scoped.into_iter().map(Some)){
+        let key=json!({"pattern":p,"task":"repeat","feature":Value::Null,"client":scoped}).to_string();
+        let count=groups.entry(key).or_default();
+        // Each changed run contributes one verified structural fact.
+        // There is no synthetic "no repeat" positive/negative candidate.
+        for r in &removed{
+            *count.negative.entry(shape(r)).or_default()+=1;
+            count.observations+=1;count.explicit_corrections+=1;
+        }
+        for r in &added{
+            *count.positive.entry(shape(r)).or_default()+=1;
+            count.observations+=1;count.explicit_corrections+=1;
+        }
+    }
+    // The same source run cannot also vote as an unchanged frozen repeat.
+    covered.extend(added.iter().map(|r|(r.span.start,r.span.end)));
+}
+fn corrected_repeat_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
+    types:&[&Value],client:Option<&str>)->Vec<(usize,usize)>{
+    if !types.iter().any(|o|eligible(o)&&o["outcome"]=="explicit_correction_observed"){return Vec::new();}
+    let Some(slots)=structure["slots"].as_array()else{return Vec::new();};
+    // Older snapshots without the full lexical role mask retain their
+    // existing frozen observations, but cannot prove a corrected view.
+    let positions=slots.iter().map(|s|Some((
+        usize::try_from(s["start"].as_u64()?).ok()?,
+        usize::try_from(s["paragraph"].as_u64()?).ok()?,
+        u16::try_from(s["roles"].as_u64()?).ok()?
+    ))).collect::<Option<Vec<_>>>();
+    let Some(positions)=positions else{return Vec::new();};
+    if !positions.windows(2).all(|w|w[0].0<w[1].0&&w[0].1<=w[1].1){return Vec::new();}
+    let mut by_start=BTreeMap::<usize,Vec<&Value>>::new();
+    for &o in types{
+        let Some(start)=span_start(o).and_then(|s|usize::try_from(s).ok())else{return Vec::new();};
+        if positions.binary_search_by_key(&start,|s|s.0).is_err(){
+            // A correction outside the frozen source view cannot prove
+            // that no intervening structural role was omitted.
+            return Vec::new();
+        }
+        by_start.entry(start).or_default().push(o);
+    }
+    let mut region=Vec::<VerifiedRoleSlot>::new();
+    let mut covered=Vec::new();
+    let mut blocked_until=0;
+    for (i,&(start,paragraph,mask)) in positions.iter().enumerate(){
+        let observations=by_start.get(&start).map(Vec::as_slice).unwrap_or(&[]);
+        let structural=mask&31!=0||observations.iter().any(|o|
+            ["initialCandidates","finalCandidates"].iter().any(|key|
+                rows(&o[*key]).any(|v|v.as_str().is_some_and(|k|super::features::learning_role(k)!=0))));
+        if !structural{continue;}
+        let slot=(||{
+            let [o]=observations else{return None;};
+            if !eligible(o)||start<blocked_until{return None;}
+            let old=one(o,"initialCandidates")?;
+            let new=one(o,"finalCandidates")?;
+            let before=super::features::learning_role(old);
+            let after=super::features::learning_role(new);
+            let corrected=o["outcome"]=="explicit_correction_observed";
+            if (before==0&&old!="note")||(after==0&&new!="note")||
+                mask&31!=before||(before==0&&mask&32==0){return None;}
+            if corrected{
+                if old==new||one(o,"negativeCandidates")!=Some(old)||one(o,"positiveCandidates")!=Some(new){return None;}
+            }else if old!=new{return None;}
+            let end=usize::try_from(o["source"]["end"].as_u64()?).ok()?;
+            if end<=start||positions.get(i+1).is_some_and(|next|end>next.0){return None;}
+            Some(VerifiedRoleSlot{start,end,paragraph,before,after,corrected,
+                client_verified:!corrected||(o["auditClientId"].as_str()==client&&
+                    o["auditClientSelection"]=="MANUAL")})
+        })();
+        if let Some(slot)=slot{
+            region.push(slot);
+        }else{
+            corrected_repeat_region(groups,p,&region,&structure["repeats"],client,&mut covered);
+            region.clear();
+            // An overlapping unresolved field is a barrier until its
+            // original extent ends, not just at its first coordinate.
+            for o in observations{
+                if let Some(end)=o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok()){
+                    blocked_until=blocked_until.max(end);
+                }
+            }
+            for s in rows(&structure["structuralSlots"]){
+                if s["start"].as_u64()==Some(start as u64){
+                    if let Some(end)=s["end"].as_u64().and_then(|v|usize::try_from(v).ok()){
+                        blocked_until=blocked_until.max(end);
+                    }
+                }
+            }
+        }
+    }
+    corrected_repeat_region(groups,p,&region,&structure["repeats"],client,&mut covered);
+    covered
+}
+
 fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
     compared:&Value,client:Option<&str>){
     let mut slots=BTreeMap::new();
@@ -150,6 +286,7 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
             add(groups,p,"whole_order",&Value::Null,&o,scoped);
         }
     }
+    let corrected_coverage=corrected_repeat_groups(groups,p,structure,&types,client);
     // Revalidate only the core tokens that constitute each frozen run.
     // A correction elsewhere is irrelevant; incomplete/ambiguous local
     // evidence never becomes a positive repeat observation.
@@ -163,6 +300,7 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
                 (r["start"].as_u64(),r["end"].as_u64(),r["period"].as_u64(),
                  r["cycles"].as_u64(),r["remainder"].as_u64())else{continue;};
             if start>=end||period==0||cycles<2||remainder>=period{continue;}
+            if corrected_coverage.iter().any(|&(a,b)|(a as u64)<end&&start<(b as u64)){continue;}
             let Some(expected)=period.checked_mul(cycles).and_then(|v|v.checked_add(remainder))else{continue;};
             let tokens=structural.iter().filter(|s|s["start"].as_u64().is_some_and(|p|start<=p&&p<end)
                 &&s["roles"].as_u64().is_some_and(|v|v&31!=0)).collect::<Vec<_>>();
@@ -315,6 +453,55 @@ mod tests{
         groups.clear();
         structural_groups(&mut groups,&p,&structure,&compared,None);
         assert!(!repeat(&groups));
+    }
+    #[test]
+    fn verified_correction_can_create_or_remove_repeat_without_weak_duplicate(){
+        let p=json!({"version":3,"roles":[1,8,4,8]});
+        let case=|old:&[&str],new:&[&str],unresolved:Option<usize>,frozen:bool|{
+            let slots=old.iter().enumerate().map(|(i,k)|json!({"start":2*i,"line":i,"scalar":2*i,
+                "paragraph":0,"roles":super::super::features::learning_role(k)})).collect::<Vec<_>>();
+            let structural=old.iter().enumerate().map(|(i,k)|json!({"start":2*i,"end":2*i+1,
+                "roles":super::super::features::learning_role(k)})).collect::<Vec<_>>();
+            let obs=old.iter().zip(new).enumerate().map(|(i,(&a,&b))|{
+                let mut o=json!({"source":{"start":2*i,"end":2*i+1},"task":"type",
+                    "initialCandidates":[a],"finalCandidates":[b],
+                    "eligibleForCandidateLearning":unresolved!=Some(i),
+                    "outcome":if unresolved==Some(i){"changed_requires_review"}else if a!=b{
+                        "explicit_correction_observed"}else{"unchanged_observed"}});
+                if a!=b{o["negativeCandidates"]=json!([a]);o["positiveCandidates"]=json!([b]);}
+                o
+            }).collect::<Vec<_>>();
+            let repeats=if frozen{json!([{"start":0,"end":7,"period":2,"cycles":2,"remainder":0}])}
+                else{json!([])};
+            let structure=json!({"slots":slots,"structuralSlots":structural,"repeats":repeats});
+            let mut groups=BTreeMap::new();
+            structural_groups(&mut groups,&p,&structure,&json!({"observations":obs}),None);
+            groups.into_iter().find(|(k,_)|serde_json::from_str::<Value>(k).unwrap()["task"]=="repeat")
+                .map(|(_,v)|v)
+        };
+        let repeated=["name","product","name","product"];
+        let irregular=["name","product","address","product"];
+        let created=case(&irregular,&repeated,None,false).unwrap();
+        assert_eq!(created.positive.get("[2,2,0]"),Some(&1));
+        assert!(created.negative.is_empty()&&created.weak.is_empty());
+        assert_eq!(created.explicit_corrections,1);
+        let removed=case(&repeated,&irregular,None,true).unwrap();
+        assert_eq!(removed.negative.get("[2,2,0]"),Some(&1));
+        assert!(removed.positive.is_empty()&&removed.weak.is_empty());
+        let mut total=FieldCounts::default();total.add_order(removed);
+        assert_eq!(total.wire()["explicitCorrectionOrders"],1);
+        assert_eq!(total.wire()["explicitCorrectionCount"],1);
+        assert!(case(&irregular,&repeated,Some(1),false).is_none());
+        assert!(case(&irregular,&repeated,Some(2),false).is_none());
+        let unchanged=case(&repeated,&repeated,None,true).unwrap();
+        assert_eq!(unchanged.weak.get("[2,2,0]"),Some(&1));
+        assert!(unchanged.positive.is_empty()&&unchanged.negative.is_empty());
+        // The core detector folds optional same-paragraph product counts
+        // in both views, so count slots cannot create a second repeat.
+        let with_counts=["name","product","quantity","address","product","quantity"];
+        let corrected_counts=["name","product","quantity","name","product","quantity"];
+        let counts=case(&with_counts,&corrected_counts,None,false).unwrap();
+        assert_eq!(counts.positive.get("[2,2,0]"),Some(&1));
     }
     #[test]
     fn pattern_b_is_invariant_under_pattern_a_growth(){

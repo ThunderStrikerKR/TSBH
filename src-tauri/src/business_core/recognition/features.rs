@@ -661,18 +661,33 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
             }
         }
         if roles==0{continue;}
-        // A quantity following an item is optional structure, but its
-        // actual position, value and candidate remain in the full sequence.
-        if roles==QUANTITY{
-            if let Some(previous)=tokens.last_mut(){
-                if previous.roles==PRODUCT&&previous.paragraph==slot.paragraph{
-                    previous.span.end=previous.span.end.max(end);continue;
-                }
-            }
-        }
-        tokens.push(Token{roles,span:DocumentSpan{start:slot.span.start,end},paragraph:slot.paragraph});
+        append_structural_token(&mut tokens,Token{roles,span:DocumentSpan{start:slot.span.start,end},paragraph:slot.paragraph});
     }
     tokens
+}
+// Shared optional quantity normalization. Learning supplies only already
+// verified, disjoint source occurrences; discovery retains its nested
+// candidate collection above.
+fn append_structural_token(tokens:&mut Vec<Token>,token:Token){
+    if token.roles==QUANTITY{
+        if let Some(previous)=tokens.last_mut(){
+            if previous.roles==PRODUCT&&previous.paragraph==token.paragraph{
+                previous.span.end=previous.span.end.max(token.span.end);return;
+            }
+        }
+    }
+    tokens.push(token);
+}
+// Coordinates here are frozen UTF-16 source offsets, not synthetic
+// sequence indices or new candidate discoveries. The common repeat
+// detector only compares roles, source ordering and paragraph identity.
+pub(super) fn verified_learning_repeats(slots:&[(usize,usize,usize,u16)])->Vec<Repeat>{
+    let mut tokens=Vec::with_capacity(slots.len());
+    for &(start,end,paragraph,roles) in slots{
+        if roles==0{continue;}
+        append_structural_token(&mut tokens,Token{roles,span:DocumentSpan{start,end},paragraph});
+    }
+    find_repeats(&tokens)
 }
 /// Exact shortest period for a complete sequence (including a truncated
 /// final prefix), using the linear prefix-function. Require two cycles
