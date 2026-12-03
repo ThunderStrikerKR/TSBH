@@ -4289,6 +4289,7 @@ fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:
 // isolation is a projection of these groups, not a second classification.
 struct ConfirmedSenderGroup{
     origin:&'static str,
+    same_dealer:bool,
     spans:Vec<DocumentSpan>,
     fields:Value,
     field_evidence:Vec<Value>,
@@ -4296,7 +4297,7 @@ struct ConfirmedSenderGroup{
 impl ConfirmedSenderGroup{
     fn as_json(&self,geometry:&SourceGeometry<'_>)->Value{
         json!({"origin":self.origin,"fields":self.fields,
-            "fieldEvidence":self.field_evidence,
+            "sameDealer":self.same_dealer,"fieldEvidence":self.field_evidence,
             "spans":sender_spans_json(geometry,&self.spans)})
     }
 }
@@ -4329,13 +4330,35 @@ fn confirmed_sender_groups(rows:&[SelectedRecord<'_,'_>],inferred:&HashSet<usize
         }else{Vec::new()};
         let fields=if dealer{sender_context::project_matched_fields(&field_evidence)}
             else{sender_context::sender_fields(group)};
+        // Explicit ownership is confirmed only by the already evaluated
+        // dealer evidence within THIS group, not a different sender group.
+        let records=context.and_then(|c|c["records"].as_array()).into_iter().flatten()
+            .filter(|r|r["record"].as_u64().is_some_and(|n|start<=n as usize&&(n as usize)<i))
+            .collect::<Vec<_>>();
+        let same_name=records.iter().any(|r|r["matchedFields"].as_array().is_some_and(|facts|
+            facts.iter().any(|f|f["kind"]=="name"&&!fields["name"].is_null()&&f["value"]==fields["name"])));
+        let corroborated=records.iter().any(|r|r["addressCore"]==true||r["contactExact"]==true);
+        let contradiction=records.iter().any(|r|r["addressContradiction"]==true);
+        let same_dealer=dealer||(same_name&&corroborated&&!contradiction);
         groups.push(ConfirmedSenderGroup{
             origin:if dealer{"registeredDealer"}else{"explicitSender"},
-            spans:sender_context::isolated_ranges(group),
+            same_dealer,spans:sender_context::isolated_ranges(group),
             fields,field_evidence,
         });
     }
     groups
+}
+// Dispatch selection and source isolation are distinct: all confirmed
+// groups remain isolated even when dispatch identity needs review.
+fn sender_dispatch(groups:&[ConfirmedSenderGroup])->Value{
+    let explicit=groups.iter().enumerate().filter(|(_,g)|g.origin=="explicitSender")
+        .collect::<Vec<_>>();
+    match explicit.as_slice(){
+        [(i,g)]=>json!({"status":"explicit","groupIndex":i,"sameDealer":g.same_dealer}),
+        [] if groups.len()==1=>json!({"status":"registeredDealer","groupIndex":0,"sameDealer":true}),
+        []=>json!({"status":"registeredDealer","sameDealer":true}),
+        _=>json!({"status":"ambiguous","sameDealer":false}),
+    }
 }
 struct SenderPreparation{
     groups:Vec<ConfirmedSenderGroup>,
@@ -4470,6 +4493,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
         "sourceRaw":raw,"clientId":review_client_id,"orderType":mode,"spans":spans,
         "released":released,"fields":prepared.fields,
         "groups":prepared.groups.iter().map(|g|g.as_json(&geometry)).collect::<Vec<_>>(),
+        "dispatch":sender_dispatch(&prepared.groups),
         "lines":prepared.spans.iter().map(|s|s.text(raw)).collect::<Vec<_>>()
     }));
     let mut projection_spans=prepared.spans.clone();
@@ -6656,6 +6680,8 @@ mod tests {
         assert_eq!(groups[1]["fields"]["name"],"가상악기사");
         assert_eq!(groups[1]["fields"]["phone"],"031-234-5678");
         assert_eq!(review["fields"],json!({}));
+        assert_eq!(review["dispatch"]["status"],"ambiguous");
+        assert!(review["dispatch"].get("groupIndex").is_none());
         let spans=groups.iter().flat_map(|g|g["spans"].as_array().unwrap().iter().cloned())
             .collect::<Vec<_>>();
         assert_eq!(review["spans"],json!(spans));
