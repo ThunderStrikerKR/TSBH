@@ -27,7 +27,7 @@ pub(super) struct ProductRelationCandidate{
     pub(super) product_id:String,
     pub(super) variant_id:Option<String>,
     pub(super) span:(usize,usize),
-    pub(super) configuration:Vec<(usize,usize)>,
+    pub(super) configuration:Arc<[(usize,usize)]>,
     pub(super) relation_status:IdentityRelationStatus,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -548,13 +548,13 @@ fn independent_literal_occurrences<'a>(text:&str,entries:&[Entry<'a>])->bool{
         (a.span.1<=b.span.0||b.span.1<=a.span.0)))
 }
 fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
-    proof:&HashSet<String>,verified:&HashSet<String>,color:Option<&str>) -> Vec<Entry<'a>> {
+    color:Option<&str>,mut compatible_for:impl FnMut(&Value,Option<&str>)->bool) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
     let mut compatibility=HashMap::<&str,(bool,bool)>::new();
     for e in entries.iter().filter(|e|(e.priority>=2)==literal){
         compatibility.entry(str_field(e.p,"id")).or_insert_with(||{
-            let option=qualifies(e.p,proof,verified);
-            (option,if color.is_none(){option}else{configuration_compatible(e.p,proof,verified,color)})
+            let option=compatible_for(e.p,None);
+            (option,if color.is_none(){option}else{compatible_for(e.p,color)})
         });
     }
     let compatible=compatibility.values().any(|&(option,_)|option);
@@ -569,26 +569,32 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
         eligible.iter().filter(|e|compatibility[str_field(e.p,"id")].1).map(|e|e.span)
             .collect::<HashSet<_>>()
     }else{HashSet::new()};
-    let mut score_options=HashMap::<&str,(usize,usize)>::new();
+    let mut score_options=HashMap::<&str,(usize,usize,HashSet<&str>)>::new();
     let ranked=eligible.into_iter().filter(|e|
         !matching_spans.contains(&e.span)||compatibility[str_field(e.p,"id")].1)
         .map(|entry|{
-            let (matched,total)=*score_options.entry(str_field(entry.p,"id")).or_insert_with(||
-                (option_score(text,entry.p),
-                    str_field(entry.p,"name").split('/').skip(1).filter(|v|!v.trim().is_empty()).count()));
+            let (matched,total,_)=score_options.entry(str_field(entry.p,"id")).or_insert_with(||{
+                let mut matched=0;
+                let mut total=0;
+                let mut descriptors=HashSet::new();
+                for segment in str_field(entry.p,"name").split('/').skip(1).map(str::trim)
+                    .filter(|s|!s.is_empty()){
+                    total+=1;
+                    if find_term(text,segment,false).is_some(){
+                        matched+=1;
+                        descriptors.insert(segment);
+                    }
+                }
+                (matched,total,descriptors)
+            });
             let length=text[entry.span.0..entry.span.1].chars().filter(|c|!c.is_whitespace()).count();
-            let score=profile.sku(length,if entry.priority>=2{matched}else{0},full_length,total);
+            let score=profile.sku(length,if entry.priority>=2{*matched}else{0},full_length,*total);
             (entry,score)
         }).collect::<Vec<_>>();
     // Score orders recommendations only. Automatic identity narrowing
     // requires strictly more specific written evidence at the same
     // occurrence, not a higher normalized score from catalog metadata.
-    let mut descriptor_cache=HashMap::<&str,HashSet<&str>>::new();
     let explicit_literal=ranked.iter().map(|(e,_)|{
-        descriptor_cache.entry(str_field(e.p,"id")).or_insert_with(||
-            str_field(e.p,"name").split('/').skip(1).map(str::trim)
-                .filter(|s|!s.is_empty()&&find_term(text,s,false).is_some())
-                .collect());
         literal&&(e.priority==3||model_names(e.p).iter().any(|name|
             model_key(name)==model_key(&text[e.span.0..e.span.1])))
     }).collect::<Vec<_>>();
@@ -601,8 +607,8 @@ fn strongest<'a>(text: &str, entries: Vec<Entry<'a>>,profile:Profile,
             // occurrence is independent evidence of greater specificity.
             // A longer weak description is not a stronger model identity.
             let extended=contains&&other.span!=entry.span&&explicit_literal[j];
-            let a=&descriptor_cache[str_field(entry.p,"id")];
-            let b=&descriptor_cache[str_field(other.p,"id")];
+            let a=&score_options[str_field(entry.p,"id")].2;
+            let b=&score_options[str_field(other.p,"id")].2;
             let explicit_descriptors=literal&&other.span==entry.span&&
                 a.is_subset(b)&&a!=b;
             extended||explicit_descriptors
@@ -739,7 +745,8 @@ pub(super) struct ProductHypotheses<'a>{
     registered_model:bool,
     model_spans:Vec<(usize,usize)>,
     context:Option<String>,
-    configuration_occurrences:HashMap<(&'a str,&'a str),Vec<(usize,usize)>>,
+    configuration_occurrences:HashMap<(&'a str,&'a str),Arc<[(usize,usize)]>>,
+    role_spans:OnceLock<Arc<(Vec<(usize,usize)>,Vec<(usize,usize)>)>>,
     branded:Vec<&'a Value>,
     known_brand:bool,
 }
@@ -762,6 +769,7 @@ pub(super) struct Catalog<'a>{
     terms:Vec<Vec<(String,u8,bool)>>,
     model_index:HashMap<String,Vec<&'a Value>>,
     by_id:HashMap<&'a str,&'a Value>,
+    configuration_terms:HashMap<*const Value,Vec<(&'a str,&'a str)>>,
 }
 impl<'a> Catalog<'a>{
     pub(super) fn new(state:&'a Value)->Self{
@@ -778,7 +786,17 @@ impl<'a> Catalog<'a>{
                 if seen.insert(key.clone()){model_index.entry(key).or_default().push(p);}
             }
         }
-        Self{ps,verified,terms,model_index,by_id}
+        let configuration_terms=ps.iter().copied().filter_map(|p|{
+            if str_field(p,"sellingUnit")!="2개 구성"{return None;}
+            let terms=variants(p).into_iter().filter_map(|v|{
+                let option=str_field(v,"option").trim();
+                let counts=super::quantity::extract(option);
+                (!counts.is_empty()&&!counts.iter().any(|q|q.start==0&&q.end==option.len()))
+                    .then_some((str_field(v,"id"),option))
+            }).collect::<Vec<_>>();
+            (!terms.is_empty()).then_some((p as *const Value,terms))
+        }).collect();
+        Self{ps,verified,terms,model_index,by_id,configuration_terms}
     }
     fn models(&self)->impl Iterator<Item=&str>{
         self.terms.iter().flat_map(|terms|registered_terms(terms))
@@ -836,14 +854,17 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
         .chain(aliases.iter().map(|a|a.product)){
         let id=str_field(p,"id");
         if !seen.insert(id)||str_field(p,"sellingUnit")!="2개 구성"{continue;}
-        for variant in variants(p){
-            let spans=variant_configuration_spans(text,p,variant,&mut cache);
-            if !spans.is_empty(){
-                configuration_occurrences.insert((id,str_field(variant,"id")),spans);
+        if let Some(terms)=catalog.configuration_terms.get(&(p as *const Value)){
+            for &(variant,option) in terms{
+                let mut spans=all_terms(text,option,false,&mut cache).to_vec();
+                spans.sort_unstable();spans.dedup();
+                if !spans.is_empty(){
+                    configuration_occurrences.insert((id,variant),Arc::from(spans));
+                }
             }
         }
     }
-    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,branded,known_brand}
+    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,role_spans:OnceLock::new(),branded,known_brand}
 }
 // Borrow every currently discovered positioned identity. The document
 // supplies its absolute source offset; no regex or SKU evaluation here.
@@ -868,37 +889,30 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // Source-role constraints shared by product and quantity evaluation.
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
-pub(super) fn quantity_role_spans(_text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
+pub(super) fn quantity_role_spans<'p>(_text:&str,pool:&'p ProductHypotheses<'_>)->(&'p [(usize,usize)],&'p [(usize,usize)]){
+    let spans=pool.role_spans.get_or_init(||{
     let mut identities=Vec::new();
-    let mut products=HashMap::<&str,&Value>::new();
+    let mut products=HashSet::<&str>::new();
     for entry in pool.names.iter().filter(|e|e.priority>=2)
         .chain(pool.family.iter()).chain(pool.color_codes.iter()){
         identities.push(entry.span);
-        products.insert(str_field(entry.p,"id"),entry.p);
+        products.insert(str_field(entry.p,"id"));
     }
     for alias in &pool.aliases{
         identities.extend(alias.spans.iter().copied());
-        products.insert(str_field(alias.product,"id"),alias.product);
+        products.insert(str_field(alias.product,"id"));
     }
     // A bare numeric option is not enough to classify an order number.
     // Use the existing sale-unit metadata and an actual, complete
     // configuration phrase at its own position, for every variant.
     let mut configuration=pool.configuration_occurrences.iter()
-        .filter(|((id,_),_)|products.contains_key(id))
+        .filter(|((id,_),_)|products.contains(id))
         .flat_map(|(_,spans)|spans.iter().copied()).collect::<Vec<_>>();
     identities.sort_unstable();identities.dedup();
     configuration.sort_unstable();configuration.dedup();
-    (identities,configuration)
-}
-fn variant_configuration_spans(text:&str,p:&Value,variant:&Value,cache:&mut TermMatches)->Vec<(usize,usize)>{
-    if str_field(p,"sellingUnit")!="2개 구성"{return Vec::new();}
-    let option=str_field(variant,"option").trim();
-    let counts=super::quantity::extract(option);
-    if counts.is_empty()||counts.iter().any(|q|q.start==0&&q.end==option.len()){
-        return Vec::new();
-    }
-    let mut out=all_terms(text,option,false,cache).to_vec();
-    out.sort_unstable();out.dedup();out
+    Arc::new((identities,configuration))
+    });
+    (&spans.0,&spans.1)
 }
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
@@ -928,7 +942,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     }
     // Configuration is a positioned lexical candidate, not a second
     // textual analysis. Test its own role against the common graph.
-    excluded|=pool.configuration_occurrences.values().flatten()
+    excluded|=pool.configuration_occurrences.values().flat_map(|spans|spans.iter())
         .any(|&span|!permits_role("configuration",span));
     if !excluded&&context.is_none(){return Some(None);}
     let mut scoped=pool.clone();
@@ -956,9 +970,15 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
             !semantic_competing_code(context);
     }
     scoped.configuration_occurrences.retain(|_,spans|{
-        spans.retain(|&span|permits_role("configuration",span));
+        if spans.iter().any(|&span|!permits_role("configuration",span)){
+            *spans=spans.iter().copied().filter(|&span|permits_role("configuration",span))
+                .collect::<Vec<_>>().into();
+        }
         !spans.is_empty()
     });
+    // This scope has a different set of eligible positions. Do not
+    // reuse unions from the unscoped pool.
+    scoped.role_spans=OnceLock::new();
     scoped.context=context;
     if any&&scoped.names.is_empty()&&scoped.family.is_empty()&&scoped.color_codes.is_empty()&&
         scoped.semantic.is_empty()&&scoped.aliases.is_empty(){return None;}
@@ -1009,6 +1029,13 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }).collect::<Vec<_>>();
     let (explicit,color_conflict)=explicit_color(written,&hints);
     let (written_color,written_conflict)=explicit_color(written,&[]);
+    // This cache belongs to this exact proof/context only. The sole
+    // nonempty color argument in this evaluation is explicit.
+    let mut compatibility=HashMap::<(*const Value,bool),bool>::new();
+    let mut compatible_for=|p:&Value,color:Option<&str>|{
+        *compatibility.entry((p as *const Value,color.is_some())).or_insert_with(||
+            configuration_compatible(p,proof,verified,color))
+    };
     // A product family default or a configuration written elsewhere
     // in the same unresolved record cannot erase a separate literal.
     // Compare the source occurrences before any record-wide filtering.
@@ -1032,15 +1059,17 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         // Options and brand defaults apply to one occurrence. Until
         // the record boundary distinguishes the items, they are not
         // proof against another explicitly written occurrence.
-        strongest(text,entries,profile,&HashSet::new(),verified,None)
+        let no_proof=HashSet::new();
+        strongest(text,entries,profile,None,|p,color|
+            configuration_compatible(p,&no_proof,verified,color))
     }else{
         strongest(text,filter_business_candidates(text,branded,entries),
-            profile,proof,verified,explicit.as_deref())
+            profile,explicit.as_deref(),&mut compatible_for)
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
         let filtered=strongest(text,filter_business_candidates(text,branded,semantic.clone()),
-            profile,proof,verified,explicit.as_deref());
+            profile,explicit.as_deref(),&mut compatible_for);
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
     let mut branded_category=false;
@@ -1048,7 +1077,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         entries=branded.iter().copied().map(|p|Entry{p,priority:0,span:(0,text.len())}).collect();
         branded_category=true;
     }
-    if !independent_literals{entries.retain(|e| qualifies(e.p, proof, verified));}
+    if !independent_literals{entries.retain(|e|compatible_for(e.p,None));}
     let code_entries = entries.clone();
     // Existing dealer-specific scope has precedence over common aliases.
     // Within the applicable scope retain every independently registered
@@ -1069,11 +1098,11 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         let mut seen=HashSet::new();
         // Alias ordering is used only to choose the representative span
         // of an already identical product; never to choose another SKU.
-        entries=scoped_aliases.iter().filter(|a|qualifies(a.product,proof,verified)
+        entries=scoped_aliases.iter().filter(|a|compatible_for(a.product,None)
             &&seen.insert(str_field(a.product,"id")))
             .map(|a|Entry{p:a.product,priority:1,span:a.spans[0]}).collect();
     }
-    let color_matched=entries.iter().filter(|e|configuration_compatible(e.p,proof,verified,explicit.as_deref()))
+    let color_matched=entries.iter().filter(|e|compatible_for(e.p,explicit.as_deref()))
         .cloned().collect::<Vec<_>>();
     // Color/alias evidence can refine competing identities at one
     // occurrence, but cannot erase an independently written literal
@@ -1100,13 +1129,13 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let tentative=if independent_models{None}
         else if color_matched.len()==1{color_matched.first().cloned()}
         else if !color_conflict{
-            alias_selected.filter(|e|configuration_compatible(e.p,proof,verified,explicit.as_deref()))
+            alias_selected.filter(|e|compatible_for(e.p,explicit.as_deref()))
         }else{None};
     let mut identity_proof=tentative.as_ref().and_then(|e|
         proof_kind(e).map(|reason|(e.clone(),reason)));
     let exact: Vec<_> = if independent_models {code_entries.clone()}
         else if let Some(ref color) = explicit {
-        code_entries.iter().filter(|e|configuration_compatible(e.p,proof,verified,Some(color)))
+        code_entries.iter().filter(|e|compatible_for(e.p,Some(color)))
             .cloned().collect()
     } else if let Some(ref pick) = tentative {
         code_entries.iter().filter(|e| str_field(e.p,"id") == str_field(pick.p,"id"))
@@ -1255,7 +1284,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             };
             let eligible=options.iter().copied().filter(compatible).collect::<Vec<_>>();
             let eligible=if eligible.is_empty(){options}else{eligible};
-            if eligible.is_empty(){vec![(None,vec![])]}
+            if eligible.is_empty(){vec![(None,Arc::default())]}
             else{eligible.into_iter().map(|v|{
                 let variant=str_field(v,"id");
                 ((!variant.is_empty()).then(||variant.to_owned()),
@@ -1293,7 +1322,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             if !seen.insert((family,id,entry.span)){continue;}
             out.push(json!({"family":family,"productId":id,"startByte":entry.span.0,
                 "endByte":entry.span.1,"rank":candidate_rank(text,entry),
-                "optionCompatible":qualifies(entry.p,proof,verified),
+                "optionCompatible":compatible_for(entry.p,None),
                 "colorCompatible":explicit.as_ref().is_none_or(|color|variants(entry.p).iter()
                     .any(|v|norm_color(str_field(v,"color"))==*color)),
                 "inFinalPool":available.iter().any(|e|str_field(e.p,"id")==id),
@@ -1305,7 +1334,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             for &(start,end) in &a.spans{
                 out.push(json!({"family":"alias","productId":id,"aliasId":str_field(a.alias,"id"),
                     "startByte":start,"endByte":end,"clientSpecific":a.alias.get("clientId").and_then(Value::as_str).is_some(),
-                    "optionCompatible":qualifies(a.product,proof,verified),
+                    "optionCompatible":compatible_for(a.product,None),
                     "colorCompatible":explicit.as_ref().is_none_or(|color|variants(a.product).iter()
                         .any(|v|norm_color(str_field(v,"color"))==*color)),
                     "inFinalPool":available.iter().any(|e|str_field(e.p,"id")==id),
@@ -1452,7 +1481,7 @@ mod option_boundary_tests {
             let selected=strongest(raw,vec![
                 Entry{p:&wrong,priority:2,span:(0,4)},
                 Entry{p:&weak,priority:1,span:(5,raw.len())}
-            ],profile,&proof,&verified,None);
+            ],profile,None,|p,color|configuration_compatible(p,&proof,&verified,color));
             assert_eq!(selected.len(),1);
             assert_eq!(str_field(selected[0].p,"id"),"wrong");
             assert!(!qualifies(selected[0].p,&proof,&verified));

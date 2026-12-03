@@ -530,3 +530,12 @@
 
 - 정상 기준 58ee19d, CI 47079030972 completed/success: core 144157756937 native 296 passed / 0 failed / 3 ignored / 5 filtered, 100.09s; 독립179/179, sourceLinks18/18, 송하인 방향0; Windows manual-classification 144157757602 success. D01/D03/D04 및 D02 관계 평가·전체 분석 모두 통과. 이 결과와 기존 테스트를 보존한다.
 - 직전 D02 감사에서 반복 관계 내부 direct_slots/anchors가 직접 확정 조건을 재판정하는 중복 책임 확인(R07). 공통 evaluate_quantity_relationships의 기존 direct_best/direct_count/claims/edge 상태로 confirmed_direct를 한 번 산출하고 repeated_item_quantity_relations에 전달. 최종 투영 및 trace도 동일 불변 확정 결과 사용. 반복 함수 내 direct_slots와 anchors 재계산 제거, anchor_owners는 기존 확정 결과의 역방향 인덱스만 구축. 직접 확정 정책 및 기존 독립 선언/관계 점수/원문 순서/열위 내부 관계 처리 불변. 미해결 경쟁에 대한 품목 단위 경계와 양방향/후행 구성 숫자 사례는 이번 중복 책임 제거 범위 밖의 기존 잔여 검증 대상; 오류 입증 없이 확대 수정하지 않는다. 신규 검사나 기존 기대값 변경 없음. B05 VERIFYING, main/업무 정책/학습 저장 불변. 신규 CI 성공 및 설계 감사 전 완료 판단 금지.
+
+
+### 214차 — B05 O01~O10 중복 연산 일괄 최적화 (사용자 승인)
+
+- 기준 d8d6a5b: CI 47080695994 recognition-core success(Windows manual-classification은 착수 시 진행 중). 58ee19d의 296개 native 회귀/독립179/179/원문18/18/송하인0 정상 기준 및 D02 공통 확정 결과 보존. 733204b 대비 운영 388줄 증가를 조사했으나 코드 길이가 곧 불필요성은 아님. 기존 업무 규칙, 후보 경쟁, 점수, 원문/학습/송하인 격리와 기존 정답 유지.
+- O01/O04: ProductProbe 평가 초기화 한 곳, decision은 JSON만 복제; EvaluatedProduct/ProductHit의 관계 후보 배열 및 후보별 구성 좌표는 불변 Arc 공유. scoped 구성 좌표는 해당 span 제한이 있을 때만 새 배열, 원본 유지. 테스트 빈 관계 후보 생성자는 표현 형식만 변경. 캐시 공유 신규 검사 추가.
+- O02: 같은 proof·원문 문맥·명시색 여부·상품 객체에서 호환성 재사용, independent_literals의 빈 proof는 분리. strongest의 동일 등록 설명 검색을 점수(중복 segment 개수 유지)와 명시 근거 집합에 공유. variant별 적격성과 충돌 시 기존 복구 후보 정책 유지. O03: 기존 Catalog에서 2개 구성 옵션의 수량 포함 문구만 사전 준비, 원문 검색 결과는 기존 TermMatches 사용. 다른 상품 업무 규칙이나 전역 캐시 없음.
+- O05: 수량 자체 구성 표제어/모델 겹침 검사는 한 번, 각 variant에서는 그 원문 좌표 겹침만 비교. O06: 같은 후보 pool의 정렬·중복 제거된 역할 좌표 지연 재사용, scope가 바뀌면 파생 좌표 무효화. O07: 기존 원문 경계 후보 우선순위와 최종 선택의 필드 적격 조건은 그대로, 이미 검증한 동일 범위에만 중복 permits 제거, clamp로 좌표가 달라지면 재검증. 최종 assignment graph 검사는 유지. O08: 동일 profile/trace의 원본 probe 평가 재사용, 다른 범위 또는 프로파일은 재평가. O09: 확정 직접 수량 출력 배열 복제 제거; 분리 관계는 direct_count==0에서만 확정하므로 직접 확정 슬롯을 덮어쓰지 않는다. O10: 같은 base composition의 기존 수량 계획만 역할 병합의 기준 투영에 전달; 다른 가설의 관계 경쟁/최종 검증은 생략하지 않는다.
+- 기존 296개 검사 및 독립 정답 변경 없음. 신규 캐시 공유 검증 추가; representation/signature 변경으로 기존 테스트 생성자 및 strongest 호출만 조정. 성능 수치 미측정, CI와 설계 감사 전 완료 판정 금지. D02 기존 미해결 경쟁/작성 방향 위험, B05 잔여 검증은 별개. B05 VERIFYING, main/가중치/학습 저장 불변.
