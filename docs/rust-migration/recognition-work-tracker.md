@@ -524,3 +524,9 @@
 
 - 0f3eefb CI 47078077530 completed/failure: core 144154472382, native 294 passed / 1 failed / 3 ignored / 5 filtered; 독립179/179, sourceLinks18/18, 송하인 방향0, Windows manual-classification 144154472091 success. D01/D03/D04 신규 검사 통과, 운영 변경 없음. D02 b05_d02_resolved_order_anchor_keeps_independent_adjacent_detached_pair 8466행 실패(직전 4개 독립 명시 수량 assertion 통과, 709의 3개 분리 관계 실패). 전체 발주서 운영 경로의 해당 오류는 아직 실행 입증 전.
 - D02 원인: repeated_item_quantity_relations가 Competing과 Dominated를 모두 blocked_items에 넣고 해당 품목의 모든 수량을 blocked_counts로 확장. 독립적으로 확정 가능한 명시 수량을 가진 품목이 반복 관계의 근거에서 소실. 기존 관계 상태·직접 슬롯의 유일성·source claims에서 독립 직접 pair를 도출하고, 그 pair 내부에 속하는 본인 소유 Dominated 숫자만 함께 관측된 내부 역할로 처리하도록 반복 패턴 검사 교체. 다른 품목·수량·미해결 경쟁을 건너뛰거나 미사용 숫자로 강제 연결하지 않음. 원문 이벤트 유지, 기존 양방향/최소 두 쌍/완전 교대 관계 조건 유지. D02 기존 실패 검사 기대값 불변 및 전체 분석 진입점 검사 추가. D01/D03/D04 운영 소스, 기존 정답, 가중치, 학습 저장/main 불변. CI 검증 전 수정 완료 주장 금지. B05 VERIFYING.
+
+
+### 214차 — D02 공통 직접 확정 결과 재사용 (사용자 승인)
+
+- 정상 기준 58ee19d, CI 47079030972 completed/success: core 144157756937 native 296 passed / 0 failed / 3 ignored / 5 filtered, 100.09s; 독립179/179, sourceLinks18/18, 송하인 방향0; Windows manual-classification 144157757602 success. D01/D03/D04 및 D02 관계 평가·전체 분석 모두 통과. 이 결과와 기존 테스트를 보존한다.
+- 직전 D02 감사에서 반복 관계 내부 direct_slots/anchors가 직접 확정 조건을 재판정하는 중복 책임 확인(R07). 공통 evaluate_quantity_relationships의 기존 direct_best/direct_count/claims/edge 상태로 confirmed_direct를 한 번 산출하고 repeated_item_quantity_relations에 전달. 최종 투영 및 trace도 동일 불변 확정 결과 사용. 반복 함수 내 direct_slots와 anchors 재계산 제거, anchor_owners는 기존 확정 결과의 역방향 인덱스만 구축. 직접 확정 정책 및 기존 독립 선언/관계 점수/원문 순서/열위 내부 관계 처리 불변. 미해결 경쟁에 대한 품목 단위 경계와 양방향/후행 구성 숫자 사례는 이번 중복 책임 제거 범위 밖의 기존 잔여 검증 대상; 오류 입증 없이 확대 수정하지 않는다. 신규 검사나 기존 기대값 변경 없음. B05 VERIFYING, main/업무 정책/학습 저장 불변. 신규 CI 성공 및 설계 감사 전 완료 판단 금지.

@@ -3927,7 +3927,8 @@ fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidat
 // missing, repeated or competing slot remains ambiguous rather than
 // being assigned merely because a count is still unused.
 fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
-    standalone:&[usize],claims:&[usize],edges:&[QuantityEdge])->HashMap<usize,usize>{
+    standalone:&[usize],claims:&[usize],edges:&[QuantityEdge],
+    confirmed_direct:&[Option<usize>])->HashMap<usize,usize>{
     let mut blocks=std::collections::BTreeMap::<usize,Vec<(usize,bool,usize)>>::new();
     let mut quantities=standalone.iter().copied().collect::<BTreeSet<_>>();
     for (item,&index) in planned.iter().enumerate(){
@@ -3947,23 +3948,14 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
         .map(|e|e.item).collect::<HashSet<_>>();
     let blocked_counts=blocked_items.iter().flat_map(|&i|hits[planned[i]].quantities.iter().copied())
         .collect::<HashSet<_>>();
-    // Establish the direct anchors from the same resolved graph, not
-    // from the mere presence of a number or an unused quantity.
-    let mut direct_slots=vec![Vec::new();planned.len()];
-    let mut dominated_owner=HashMap::new();
-    for edge in edges.iter().filter(|e|e.direct){
-        if edge.state==QuantityRelationState::Dominated{
-            if claims[edge.source]==1{dominated_owner.insert(edge.source,edge.item);}
-        }else{
-            direct_slots[edge.item].push(edge);
-        }
-    }
-    let anchors=direct_slots.iter().enumerate().filter_map(|(item,slots)|{
-        let [edge]=slots.as_slice()else{return None;};
-        (edge.state==QuantityRelationState::Independent&&edge.supported&&claims[edge.source]==1)
-            .then_some((item,edge.source))
-    }).collect::<HashMap<_,_>>();
-    let anchor_owners=anchors.iter().map(|(&item,&source)|(source,item)).collect::<HashMap<_,_>>();
+    // Direct confirmation belongs to the common relationship evaluator.
+    // Repetition consumes its result; it never re-evaluates direct slots.
+    let dominated_owner=edges.iter().filter(|e|e.direct&&
+        e.state==QuantityRelationState::Dominated&&claims[e.source]==1)
+        .map(|e|(e.source,e.item)).collect::<HashMap<_,_>>();
+    let anchor_owners=confirmed_direct.iter().enumerate()
+        .filter_map(|(item,&source)|source.map(|source|(source,item)))
+        .collect::<HashMap<_,_>>();
     let mut pairs=HashMap::new();
     for (_,mut block) in blocks{
         block.sort_unstable();
@@ -3984,7 +3976,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 // positions. No skipping across unrelated products,
                 // other quantities, or unresolved roles is allowed.
                 let anchor=if first.1{
-                    anchors.get(&first.2).map(|&q|(first.2,q))
+                    confirmed_direct[first.2].map(|q|(first.2,q))
                 }else{
                     anchor_owners.get(&first.2).map(|&item|(item,first.2))
                 };
@@ -4002,7 +3994,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 let hit=&hits[planned[item]];
                 let p=&events[hit.evidence];
                 let q=&events[source];
-                let supported_direct=anchors.get(&item)==Some(&source);
+                let supported_direct=confirmed_direct[item]==Some(source);
                 let supported_detached=hit.quantities.is_empty()&&claims[source]==0&&standalone.contains(&source);
                 if hit.common||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                     FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
@@ -4100,8 +4092,19 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             }
         }
     }
-    let repeated_pairs=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges);
-    let mut selected=vec![None;planned.len()];
+    // Resolve direct relations once from the common graph and its
+    // already accumulated direct competition. Both repeated evidence
+    // and the final projection consume this exact result.
+    let mut confirmed_direct=vec![None;planned.len()];
+    for edge in edges.iter().filter(|e|e.direct){
+        if edge.state==QuantityRelationState::Independent&&
+            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)&&
+            direct_count[edge.item]==1&&claims[edge.source]==1{
+            confirmed_direct[edge.item]=Some(edge.source);
+        }
+    }
+    let repeated_pairs=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct);
+    let mut selected=confirmed_direct.clone();
     for edge in edges{
         let hit=&hits[planned[edge.item]];
         let is_dominated=edge.state==QuantityRelationState::Dominated;
@@ -4113,7 +4116,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         };
         let repeated=repeated_pairs.get(&edge.item)==Some(&edge.source);
         let confirmed=if edge.direct{
-            edge.state==QuantityRelationState::Independent&&recommended&&direct_count[edge.item]==1&&claims[edge.source]==1
+            confirmed_direct[edge.item]==Some(edge.source)
         }else{
             (hit.quantities.is_empty()||(hit.common&&!hit.each))&&
                 direct_count[edge.item]==0&&edge.supported&&
@@ -4122,7 +4125,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
                         !repeated_pairs.values().any(|&q|q==edge.source)&&
                         recommended&&detached_count[edge.item]==1&&source_count.get(&edge.source)==Some(&1)))
         };
-        if confirmed{selected[edge.item]=Some(edge.source);}
+        if confirmed&&!edge.direct{selected[edge.item]=Some(edge.source);}
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":if edge.direct{"quantityLink"}else{"detachedQuantityLink"},
                 "productStartByte":events[hit.evidence].start,
