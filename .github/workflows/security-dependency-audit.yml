@@ -32,6 +32,19 @@ jobs:
           test -f "$CRATE_DIR/Cargo.lock"
           cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path "$CRATE_DIR/Cargo.toml"
           git diff --exit-code -- "$CRATE_DIR/Cargo.lock"
+      - name: Diagnose isolated packager lock mismatch without weakening gate
+        if: ${{ failure() && matrix.crate == 'egui-app/packaging' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          cp egui-app/packaging/Cargo.toml egui-app/packaging/Cargo.lock "$temp/"
+          cp egui-app/packaging/*.rs "$temp/"
+          cargo fetch --target x86_64-pc-windows-msvc --manifest-path "$temp/Cargo.toml"
+          echo PACKAGER_LOCK_DIFF_BEGIN
+          diff -u egui-app/packaging/Cargo.lock "$temp/Cargo.lock" || true
+          echo PACKAGER_LOCK_DIFF_END
       - name: Install pinned RustSec auditor
         working-directory: ${{ runner.temp }}
         run: cargo install cargo-audit --version 0.22.2 --locked
