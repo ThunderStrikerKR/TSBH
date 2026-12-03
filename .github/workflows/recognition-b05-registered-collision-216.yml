@@ -1,0 +1,82 @@
+name: B05 registered identity versus configuration audit 216
+on:
+  push:
+    branches: ['benchmark/recognition-216']
+    paths: ['.github/workflows/recognition-b05-registered-collision-216.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3765c97fb50e7f792fa3c844c763467e2bd8ceda
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Observe synthetic collision and independent-order controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src-tauri/src/business_core/recognition/mod.rs')
+          s=p.read_text()
+          mark='    #[test]\n    fn b05_d02_configuration_layout_preserves_independent_same_line_item(){'
+          assert s.count(mark)==1
+          diagnostic=r'''
+              #[test]
+              fn b05_registered_collision_audit_216(){
+                  for (case,registered,body) in [
+                      ("overlap",true,"GT-1 수량: 4개 가방 포함 2개"),
+                      ("without_registered_product",false,"GT-1 수량: 4개 가방 포함 2개"),
+                      ("explicit_separator",true,"GT-1 수량: 4개 / 가방 포함 2개"),
+                      ("separate_line",true,"GT-1 수량: 4개\n가방 포함 2개"),
+                      ("independent_quantity_label",true,"GT-1 수량: 4개 가방 포함 수량: 2개"),
+                      ("with_following_independent_item",true,"GT-1 수량: 4개 가방 포함 2개 709 3개"),
+                  ]{
+                      let mut catalog=state();
+                      catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+                      catalog["products"][2]["variants"]=json!([
+                          {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+                          {"id":"vwhite","color":"White","option":"가방 포함"}
+                      ]);
+                      if registered{
+                          catalog["products"].as_array_mut().unwrap().push(json!({
+                              "id":"pbag","code":"가방 포함","name":"가방 포함",
+                              "category":"가방","origin":"FACTORY","active":true,
+                              "variants":[{"id":"vbag","color":"Black"}]
+                          }));
+                      }
+                      let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+                      let out=blind_spot_analysis(&raw,&catalog);
+                      let rows=out["recipients"].as_array().unwrap();
+                      let projection=rows.iter().map(|r|json!({
+                          "namePresent":r["name"].as_str().is_some_and(|s|!s.is_empty()),
+                          "addressPresent":r["address"].as_str().is_some_and(|s|!s.is_empty()),
+                          "contactPresent":r["mobile"].as_str().is_some_and(|s|!s.is_empty()),
+                          "items":r["items"].as_array().unwrap().iter().map(|i|json!({
+                              "id":i["productId"],"variant":i["variantId"],"quantity":i["quantity"],
+                              "confirmed":i["quantityConfirmed"],
+                              "sources":i["sources"].as_array().unwrap().iter().map(|s|
+                                  json!({"field":s["field"],"text":s["text"]})).collect::<Vec<_>>()
+                          })).collect::<Vec<_>>()
+                      })).collect::<Vec<_>>();
+                      let candidates=out["candidates"].as_array().unwrap().iter()
+                          .filter(|c|matches!(c["kind"].as_str(),Some("product"|"quantity")))
+                          .map(|c|json!({"kind":c["kind"],"text":c["text"],"assigned":c["recipientId"].is_string(),
+                              "reason":c["reason"]})).collect::<Vec<_>>();
+                      let decisions=out["decisionTrace"]["entries"].as_array().unwrap().iter()
+                          .filter(|e|matches!(e["kind"].as_str(),Some("recordCompositionAlternative"|
+                              "recordCompositionCompetition"|"recordCompositionDecision"|"recordCompositionCommonRelations")))
+                          .collect::<Vec<_>>();
+                      println!("B05_COLLISION_216 {}",json!({"case":case,"recipientCount":rows.len(),
+                          "projection":projection,"candidates":candidates,"decisions":decisions}));
+                  }
+              }
+          '''
+          p.write_text(s.replace(mark,diagnostic+mark,1))
+          PY
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recognition::tests::b05_registered_collision_audit_216 -- --exact --nocapture > /tmp/b05-collision.log 2>&1 || { tail -n 50 /tmp/b05-collision.log; exit 1; }
+          grep '^B05_COLLISION_216 ' /tmp/b05-collision.log
