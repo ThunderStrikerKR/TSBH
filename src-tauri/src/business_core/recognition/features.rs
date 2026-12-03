@@ -511,13 +511,34 @@ fn group_delivery_roles(tokens:&[Token],occurrences:&[DocumentOccurrence<'_>])->
     }
     grouped
 }
-fn subsequence(actual:&[Token],expected:&[u16])->bool{
-    let mut at=0;
-    for t in actual{
-        let Some(next)=expected[at..].iter().position(|&r|r&t.roles!=0)else{return false;};
-        at+=next+1;
+// The same cyclic slot matcher serves definite and competing roles.
+ // Its state is only the next position in one observed template, not a
+ // combination of field assignments. No name slot can be skipped: a
+ // new cycle must consume a written NAME candidate. Other slots may be
+ // absent, as in the previous inter-name subsequence contract.
+fn matches_delivery_layout(tokens:&[Token],layout:&[u16])->bool{
+    let Some(name)=layout.iter().position(|&r|r==NAME)else{return false;};
+    debug_assert!(layout.len()<=CORE.count_ones() as usize);
+    let mut states=1u16;
+    for token in tokens{
+        let mut next=0u16;
+        for state in 0..=layout.len(){
+            if states&(1u16<<state)==0{continue;}
+            let mut slot=state%layout.len();
+            for _ in 0..layout.len(){
+                let role=layout[slot];
+                if role&token.roles!=0{next|=1u16<<(slot+1);}
+                if role==NAME{break;}
+                slot=(slot+1)%layout.len();
+            }
+        }
+        if next==0{return false;}
+        states=next;
     }
-    true
+    // Do not finish a record before its name was consumed. Requiring
+    // the terminal phase to be after NAME preserves the old suffix
+    // contract without manufacturing another recipient.
+    states&!((1u16<<(name+1))-1)!=0
 }
 // Derive a bounded set of layouts from observed inter-name intervals,
 // not permutations of all fields or combinations of recipient owners.
@@ -530,21 +551,23 @@ fn compatible_delivery_patterns(tokens:&[Token])->Vec<Vec<u16>>{
     collect_compatible_delivery_layouts(tokens)
 }
 // Both definite and competing lexical roles use the same observed
-// interval matcher. Only independently written names anchor a cycle.
-// A competing name cannot silently become a different role just to
-// make an interval fit. Learning identity remains the definite view.
+// interval matcher. Definite names establish the independent repeated
+// evidence. Other name candidates can occupy a slot but remain
+// competing hypotheses; the matcher never classifies their source.
+// Learning identity remains the definite view.
 fn compatible_delivery_hypotheses(tokens:&[Token])->Vec<Vec<u16>>{
     if tokens.iter().all(|t|t.roles.count_ones()==1){
         compatible_delivery_patterns(tokens)
     }else{collect_compatible_delivery_layouts(tokens)}
 }
 fn collect_compatible_delivery_layouts(tokens:&[Token])->Vec<Vec<u16>>{
-    if tokens.iter().any(|t|t.roles&CORE==0||
-        (t.roles&NAME!=0&&t.roles!=NAME)){return Vec::new();}
+    if tokens.iter().any(|t|t.roles&CORE==0){return Vec::new();}
     let names=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles==NAME).then_some(i)).collect::<Vec<_>>();
+    // Competing name candidates alone cannot establish an independent
+    // repeated writing convention.
     if names.len()<2{return Vec::new();}
+    let possible=tokens.iter().enumerate().filter_map(|(i,t)|(t.roles&NAME!=0).then_some(i)).collect::<Vec<_>>();
     let first=names[0];let last=*names.last().unwrap();
-    let prefix=&tokens[..first];let suffix=&tokens[last+1..];
     let mut candidates:Vec<Vec<u16>>=Vec::new();
     let mut observed_templates=std::collections::HashSet::<Vec<u16>>::new();
     // Solve only the role slots of a collected local template: at
@@ -572,28 +595,37 @@ fn collect_compatible_delivery_layouts(tokens:&[Token])->Vec<Vec<u16>>{
         if !observed_templates.insert(masks.clone()){return;}
         fit_slots(&masks,0,&mut Vec::with_capacity(masks.len()),&mut candidates);
     };
-    // Edge records and internal intervals all generate the same kind
-    // of hypothesis. A long or irregular interval is not expanded.
+    // Edge and interior templates use candidate name positions,
+    // without selecting those positions as recipient boundaries. The
+    // optional-slot count bounds every local interval and edge window.
+    // A definite name cannot be skipped while proposing an interval.
     let max_optional=CORE.count_ones() as usize-1;
-    let first_gap=&tokens[first+1..names[1]];
-    for cut in 0..=first_gap.len().min(max_optional){offer(prefix,&first_gap[..cut]);}
-    let last_gap=&tokens[names[names.len()-2]+1..last];
-    for count in 0..=last_gap.len().min(max_optional){
-        offer(&last_gap[last_gap.len()-count..],suffix);
+    let firsts=possible.iter().copied().filter(|&i|i<=first&&i<=max_optional).collect::<Vec<_>>();
+    let lasts=possible.iter().copied().filter(|&i|i>=last&&tokens.len()-1-i<=max_optional).collect::<Vec<_>>();
+    for &i in &firsts{
+        let j=names[names.partition_point(|&n|n<=i)];
+        let gap=&tokens[i+1..j];
+        for cut in 0..=gap.len().min(max_optional){offer(&tokens[..i],&gap[..cut]);}
     }
-    offer(prefix,suffix);
-    for pair in names.windows(2){
-        let gap=&tokens[pair[0]+1..pair[1]];
-        if gap.len()>max_optional{continue;}
-        for cut in 0..=gap.len(){offer(&gap[cut..],&gap[..cut]);}
+    for &i in &lasts{
+        let j=names[names.partition_point(|&n|n<i)-1];
+        let gap=&tokens[j+1..i];
+        for count in 0..=gap.len().min(max_optional){
+            offer(&gap[gap.len()-count..],&tokens[i+1..]);
+        }
     }
-    candidates.retain(|layout|{
-        let name=layout.iter().position(|&r|r==NAME).unwrap();
-        let before=&layout[..name];let after=&layout[name+1..];
-        if !subsequence(prefix,before)||!subsequence(suffix,after){return false;}
-        let between=after.iter().chain(before).copied().collect::<Vec<_>>();
-        names.windows(2).all(|p|subsequence(&tokens[p[0]+1..p[1]],&between))
-    });
+    for &i in &firsts{
+        for &j in &lasts{offer(&tokens[..i],&tokens[j+1..]);}
+    }
+    for (at,&i) in possible.iter().enumerate(){
+        for &j in &possible[at+1..]{
+            let gap=&tokens[i+1..j];
+            if gap.len()>max_optional{break;}
+            for cut in 0..=gap.len(){offer(&gap[cut..],&gap[..cut]);}
+            if tokens[j].roles==NAME{break;}
+        }
+    }
+    candidates.retain(|layout|matches_delivery_layout(tokens,layout));
     candidates
 }
 // A block can support an order only when it contains one unambiguous
@@ -913,6 +945,36 @@ mod tests{
         }
         let tokens=token_sequence(&[NAME,ADDRESS,PRODUCT|QUANTITY,NAME,ADDRESS,CONTACT,PRODUCT]);
         assert!(!compatible_delivery_hypotheses(&tokens).is_empty());
+    }
+    #[test]
+    fn competing_name_roles_use_the_same_layout_matcher(){
+        // Both interpretations of the source mask are evaluated in
+        // the original order. Direction agreement need not decide
+        // whether the competing source is a name or product.
+        for (roles,expected) in [
+            (vec![NAME,ADDRESS,NAME|PRODUCT,NAME,ADDRESS,PRODUCT],Some(true)),
+            (vec![ADDRESS,NAME,NAME|PRODUCT,ADDRESS,NAME,PRODUCT],Some(false)),
+            (vec![NAME,ADDRESS,NAME|PRODUCT,ADDRESS,NAME,PRODUCT],None),
+        ]{
+            let tokens=token_sequence(&roles);
+            let hypotheses=compatible_delivery_hypotheses(&tokens);
+            assert!(!hypotheses.is_empty());
+            assert_eq!(infer_delivery_order(&tokens,&find_repeats(&tokens),&hypotheses,ADDRESS),expected);
+            assert_eq!(normalized_pattern(&tokens,&hypotheses),normalized_pattern(&tokens,&[]));
+        }
+        let tokens=token_sequence(&[NAME,ADDRESS,NAME|PRODUCT,ADDRESS,NAME,PRODUCT]);
+        let hypotheses=compatible_delivery_hypotheses(&tokens);
+        assert!(hypotheses.contains(&vec![NAME,ADDRESS,PRODUCT]));
+        assert!(hypotheses.contains(&vec![ADDRESS,NAME,PRODUCT]));
+        // The same matcher permits an ambiguous token as either role
+        // only where the original layout can consume it.
+        let layout=[NAME,ADDRESS,PRODUCT];
+        let as_item=token_sequence(&[NAME,ADDRESS,NAME|PRODUCT,NAME,ADDRESS,PRODUCT]);
+        let as_name=token_sequence(&[NAME,ADDRESS,NAME|PRODUCT,ADDRESS,NAME,ADDRESS,PRODUCT]);
+        assert!(matches_delivery_layout(&as_item,&layout));
+        assert!(matches_delivery_layout(&as_name,&layout));
+        let invalid=token_sequence(&[NAME,ADDRESS,ADDRESS,NAME,PRODUCT]);
+        assert!(!matches_delivery_layout(&invalid,&layout));
     }
     #[test]
     fn written_delivery_order_can_reverse_and_preserves_multiple_contacts(){
