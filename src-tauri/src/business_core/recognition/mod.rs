@@ -8142,13 +8142,67 @@ mod tests {
             e["kind"]=="recordCompositionDecision"&&e["jointCompositionSelected"]==true));
         assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
     }
+    // Business correctness is independent of the stage at which an
+    // independently supported count becomes available. Do not force
+    // an incorrect intermediate result to demonstrate competition.
+    #[test]
+    fn same_line_registered_and_unregistered_orders_preserve_source_counts(){
+        let catalog=state();
+        let raw="수취인: 김가상\n010-1234-5678\n709 1개 미등록 2개";
+        let geometry=SourceGeometry::new(raw);
+        let out=blind_spot_analysis(raw,&catalog);
+        boundary_test_diagnostics(&out);
+        let rows=out["recipients"].as_array().unwrap();
+        println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=21702,{}",rows.len());
+        for span in boundary_diagnostic_spans(&out){
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC representative=21702,{},{},{},{},{}",
+                span[0],span[1],span[2],span[3],span[4]);
+        }
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["name"],"김가상");
+        assert_eq!(rows[0]["mobile"],"010-1234-5678");
+        let items=rows[0]["items"].as_array().unwrap();
+        assert_eq!(items.len(),2);
+        let entries=out["decisionTrace"]["entries"].as_array().unwrap();
+        for (case_index,(id,product,count,quantity)) in [
+            (Some("p709"),"709",1,"1개"),(None,"미등록",2,"2개")
+        ].into_iter().enumerate(){
+            let item=items.iter().find(|i|i["productId"].as_str()==id).expect("separate item identity");
+            assert_eq!(item["quantity"],count);
+            assert_eq!(item["quantityConfirmed"],true);
+            let sources=item["sources"].as_array().unwrap();
+            let p=sources.iter().find(|s|s["field"]=="product").expect("product source");
+            let q=sources.iter().find(|s|s["field"]=="quantity").expect("count source");
+            let product_start=raw.find(product).unwrap();
+            let count_start=raw.find(quantity).unwrap();
+            let count_end=count_start+quantity.len();
+            assert_eq!(p["start"],geometry.utf16(product_start));
+            assert_eq!(p["end"],geometry.utf16(product_start+product.len()));
+            assert_eq!(p["text"],product);
+            assert_eq!(q["start"],geometry.utf16(count_start));
+            assert_eq!(q["end"],geometry.utf16(count_end));
+            assert_eq!(q["text"],quantity);
+            let supported=entries.iter().any(|e|
+                matches!(e["kind"].as_str(),Some("quantityLink"|"detachedQuantityLink"))&&
+                e["productStartByte"]==product_start&&e["startByte"]==count_start&&
+                e["endByte"]==count_end&&e["selected"]==true&&
+                e["relationshipSupported"]==true&&e["eligible"]==true&&e["ambiguous"]==false);
+            println!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=21703,{},{},{}",
+                case_index,count,usize::from(supported));
+            assert!(supported,"confirmed count needs an independent selected source edge");
+        }
+    }
+    // Separate structural responsibility: the common evaluator must
+    // actually evaluate competing extents, and improve an incomplete
+    // initial composition using independently supported source links.
+    // The existing multi-delivery fixture exercises that condition;
+    // no incorrect intermediate SKU or count is mandated.
     #[test]
     fn downstream_item_relations_can_change_the_initial_record_partition(){
         let catalog=state();
-        // There is no explicit clause separator and the second product
-        // is not registered. The local boundary hypothesis cannot
-        // establish both identities before evaluating the actual items.
-        let raw="수취인: 김가상\n010-1234-5678\n709 1개 미등록 2개";
+        let raw=concat!(
+            "수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n709 1개 미등록 2개\n\n",
+            "수취인: 박가상\n부산광역시 해운대구 센텀로 10\n010-2345-6789\nGT-1 3개 미등록 4개");
         let geometry=SourceGeometry::new(raw);
         let mut search=ProductSearch::new(&catalog,"");
         let phone=phone_regex();
@@ -8156,26 +8210,45 @@ mod tests {
         let doc=collect_document(&geometry,&phone,&label,&mut search);
         let shared=features::DocumentFeatures::build(&geometry,&doc);
         let rows=doc.evaluate_rows(&search,shared.as_ref());
-        assert_eq!(rows.iter().filter(|r|r.row.line.number==2).count(),1);
-        let before=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
+        let initial=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
             &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
-        assert!(!before.output["recipients"][0]["items"].as_array().unwrap().iter().any(|i|
-            i["productId"]=="p709"&&i["quantity"]==1&&i["quantityConfirmed"]==true));
-        let out=compare_record_compositions(before,raw,&catalog,None,true,weights::BASELINE,false,
+        let initial_relations=initial.relationships();
+        let mut out=compare_record_compositions(initial,raw,&catalog,None,true,weights::BASELINE,false,
             &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
         boundary_test_diagnostics(&out);
-        assert_eq!(out["recipients"][0]["name"],"김가상");
-        assert_eq!(out["recipients"][0]["mobile"],"010-1234-5678");
-        let items=out["recipients"][0]["items"].as_array().unwrap();
-        assert!(items.iter().any(|i|i["productId"]=="p709"&&i["quantity"]==1&&
-            i["quantityConfirmed"]==true));
-        assert!(out["decisionTrace"]["entries"].as_array().unwrap().iter().any(|e|
-            e["kind"]=="recordCompositionDecision"&&e["alternativeSelected"]==true));
-        // Compare the same final output stage, including the analysis-time facts.
-        let mut out=out;
+        let entries=out["decisionTrace"]["entries"].as_array().unwrap();
+        let viable=entries.iter().filter(|e|e["kind"]=="recordCompositionAlternative"&&
+            e["viable"]==true&&e["preservesRelationships"]==true&&e["newBoundaryRelation"]==true)
+            .map(|e|e["startByte"].as_u64().unwrap()).collect::<BTreeSet<_>>();
+        for product in ["709","GT-1"]{
+            assert!(viable.contains(&(raw.find(product).unwrap() as u64)),
+                "both independently supported boundary alternatives must compete");
+        }
+        assert!(entries.iter().any(|e|e["kind"]=="recordCompositionDecision"&&
+            e["alternativeSelected"]==true&&e["jointCompositionSelected"]==true));
+        let final_relations=boundary_relationships(&out);
+        assert!(final_relations.difference(&initial_relations).any(|r|r.0=="item"),
+            "competition must add an independent item/count relationship");
+        let result_rows=out["recipients"].as_array().unwrap();
+        assert_eq!(result_rows.len(),2);
+        for (i,(name,mobile,product,count,unknown_count)) in [
+            ("김가상","010-1234-5678","p709",1,2),
+            ("박가상","010-2345-6789","pgt",3,4)
+        ].into_iter().enumerate(){
+            let row=&result_rows[i];
+            assert_eq!(row["name"],name);
+            assert_eq!(row["mobile"],mobile);
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),2);
+            assert!(items.iter().any(|i|i["productId"]==product&&i["quantity"]==count&&i["quantityConfirmed"]==true));
+            assert!(items.iter().any(|i|i["productId"].is_null()&&i["quantity"]==unknown_count&&i["quantityConfirmed"]==true));
+        }
         out["materialStates"]=final_material_states(&out,&geometry,&doc);
         attach_source_material_states(&mut out);
-        assert_eq!(analyze(raw,&catalog,None).unwrap()["recipients"],out["recipients"]);
+        let public=blind_spot_analysis(raw,&catalog);
+        for field in ["recipients","candidates","unassigned"]{
+            assert_eq!(public[field],out[field]);
+        }
     }
     #[test]
     fn record_alternatives_reuse_discovered_candidates_in_downstream_composition(){
