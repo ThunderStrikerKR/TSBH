@@ -12,6 +12,8 @@ on:
       - security/auditor/win32-requirements.lock
       - security/ocr/requirements.lock
       - scripts/compare-ocr-candidate-models.py
+      - scripts/verify-ocr-pinned-models.py
+      - scripts/build-fresh-ocr.py
   workflow_dispatch:
 permissions:
   contents: read
@@ -58,6 +60,11 @@ jobs:
         run: |
           python -I -B scripts/compare-ocr-candidate-models.py $env:CANDIDATE_ROOT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify all model files against official pinned revisions
+        shell: pwsh
+        run: |
+          python -I -B scripts/verify-ocr-pinned-models.py $env:CANDIDATE_ROOT (Join-Path $env:RUNNER_TEMP 'pinned-model-review.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Stage public candidate inputs for independent review
         shell: pwsh
         run: |
@@ -66,6 +73,7 @@ jobs:
           Copy-Item -LiteralPath $env:CANDIDATE_ROOT -Destination (Join-Path $stage 'inputs') -Recurse -ErrorAction Stop
           Copy-Item -LiteralPath "$env:CANDIDATE_ROOT.candidate.json" -Destination (Join-Path $stage 'candidate.json') -ErrorAction Stop
           Copy-Item -LiteralPath "$env:CANDIDATE_ROOT.sources.json" -Destination (Join-Path $stage 'sources.json') -ErrorAction Stop
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'pinned-model-review.json') -Destination (Join-Path $stage 'pinned-model-review.json') -ErrorAction Stop
           . ./scripts/ocr-release-trust.ps1
           # Transfer consistency only, NOT independent approval. All bytes are
           # from the clean CI candidate collector, not local/operating data.
@@ -88,5 +96,6 @@ jobs:
           path: |
             release/ocr-inputs-*.candidate.json
             release/ocr-inputs-*.sources.json
+            ${{ runner.temp }}/pinned-model-review.json
           if-no-files-found: error
           retention-days: 7

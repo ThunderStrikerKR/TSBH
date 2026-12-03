@@ -63,6 +63,16 @@ jobs:
               $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
             throw 'Source is not a successful trusted-repository candidate workflow'
           }
+          if ($env:REVIEW_STAGE -eq 'assemble') {
+            $jobs = Invoke-RestMethod -Uri "$uri/jobs?filter=latest&per_page=100" -Headers @{
+              Authorization = "Bearer $env:GH_TOKEN"
+              Accept = 'application/vnd.github+json'
+            }
+            $matches = @($jobs.jobs | Where-Object { $_.name -eq 'candidate' -and $_.conclusion -eq 'success' })
+            if ($matches.Count -ne 1) { throw 'Successful source candidate job required' }
+            $checks = @($matches[0].steps | Where-Object { $_.name -eq 'Verify all model files against official pinned revisions' -and $_.conclusion -eq 'success' })
+            if ($checks.Count -ne 1) { throw 'Pinned model source comparison evidence required; collect a new candidate' }
+          }
           "artifact=$artifact" >> $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -79,6 +89,21 @@ jobs:
           $inputs = Join-Path $root 'inputs'
           $manifest = Join-Path $root 'candidate.json'
           Assert-ApprovedTree $inputs $manifest $env:REVIEWED_SHA256 @('python-embed.zip','pip-wheel.whl','requirements.lock','wheels','models')
+          $sourceReview = Get-Content -LiteralPath (Join-Path $root 'pinned-model-review.json') -Raw | ConvertFrom-Json
+          if ($sourceReview.status -ne 'SOURCE_MATCH_NOT_APPROVED' -or
+              $sourceReview.candidateManifestSha256 -ine $env:REVIEWED_SHA256 -or
+              @($sourceReview.files).Count -ne 6) { throw 'Pinned source review must match independently reviewed manifest' }
+          $seen = @{}
+          foreach ($entry in $sourceReview.files) {
+            if ($entry.model -cnotin @('PP-OCRv5_mobile_det','korean_PP-OCRv5_mobile_rec') -or
+                $entry.file -cnotin @('inference.json','inference.yml','inference.pdiparams')) {
+              throw 'Unexpected pinned model review path'
+            }
+            $relative = "models/$($entry.model)/$($entry.file)"
+            if ($seen.ContainsKey($relative)) { throw 'Duplicate pinned model review entry' }
+            $seen[$relative] = $true
+            Assert-Sha256 (Join-Path $inputs $relative) $entry.sha256
+          }
           if ((Get-FileHash -LiteralPath (Join-Path $inputs 'requirements.lock') -Algorithm SHA256).Hash -ne
               (Get-FileHash -LiteralPath security/ocr/requirements.lock -Algorithm SHA256).Hash) {
             throw 'Reviewed input lock differs from current committed lock'

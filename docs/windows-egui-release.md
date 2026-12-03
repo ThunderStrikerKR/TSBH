@@ -4,6 +4,11 @@
 
 
 
+## 215차 A02 모델 고정 리비전 출처 대조
+
+- 기존 공식 TAR 비교 뒤 `verify-ocr-pinned-models.py`로 기존 `build-fresh-ocr.py`의 공식 PaddlePaddle 고정 리비전에서 6개 모델 파일을 독립 다운로드하여 크기, 설정 Git blob, 고정 가중치 SHA256 및 후보 바이트 SHA256을 대조한다. 기존 fingerprint 입력 파일은 수정하지 않는다. 후보 manifest와 결합한 `pinned-model-review.json`은 출처 확인 증거이며 승인 아님.
+- 승인 전달 assemble 단계는 해당 검사 성공 기록과 동일 manifest SHA256에 연결된 검토 기록을 요구한다. 이전 후보는 보존하되 신규 출처 검사 없는 run을 이 경로에서 승인 입력으로 사용하지 않는다. 독립 승인/오프라인 설치/Full·Update acceptance는 별도. 신규 네트워크 실행 결과 확인 전 A02는 OPEN.
+
 ## 215차 해시 고정 pip wheel 통합
 
 - 신규 입력 후보 `ocr-inputs-<version>-pinned-pip`는 기존 감사 도구 lock의 pip wheel을 검증된 도구 사본에서 `pip-wheel.whl`로 복사한다. 별도 mutable pip.pyz 다운로드/실행 폐기. 출처 기록은 원래 wheel 파일명·pin·PyPI source를 포함하며 재사용 시 committed pin 재검증.
