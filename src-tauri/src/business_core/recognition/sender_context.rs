@@ -161,6 +161,18 @@ pub(super) fn sender_fields(rows:&[SelectedRecord<'_,'_>])->Value{
     }
     result
 }
+// Only serialize unambiguous field values from already selected typed
+// facts. No text scanning, role reassignment or cross-group fallback.
+pub(super) fn project_matched_fields(facts:&[Value])->Value{
+    let mut fields=json!({});
+    for kind in ["name","address","phone","mobile","postcode"]{
+        let values=facts.iter().filter(|f|f["kind"]==kind)
+            .filter_map(|f|f["value"].as_str()).filter(|v|!v.is_empty())
+            .collect::<std::collections::BTreeSet<_>>();
+        if values.len()==1{fields[kind]=json!(values.into_iter().next().unwrap());}
+    }
+    fields
+}
 pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<'_,'_>],
     geometry:&SourceGeometry<'_>,document:&DocumentCandidates<'_,'_>,profile:weights::Profile)->Option<Value>{
     let ctx=client?;
@@ -211,12 +223,19 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
         // share a record; only isolate a record when its entire material
         // content is accounted for. Mixed-owner records remain available.
         let mut covered=Vec::new();
+        // Typed facts are captured at the same decision that covers the
+        // source. Subsequent projection must not infer their type again.
+        let mut matched_fields=Vec::new();
+        let fact=|kind:&str,value:&str,a:usize,b:usize|json!({
+            "kind":kind,"value":value,"start":geometry.utf16(line.start+a),
+            "end":geometry.utf16(line.start+b)});
         let mut name_record=false;
         let mut matched_name=None;
         if name_exact{
             let value=if prefix_match.is_some(){prefix.unwrap_or(name_source)}else{name_source};
             if let Some(at)=line.text.find(value){
                 covered.push((at,at+value.len()));name_record=true;
+                matched_fields.push(fact("name",value,at,at+value.len()));
                 matched_name=Some(DocumentSpan{start:line.start+at,end:line.start+at+value.len()});
             }
         }else if row.contacts.is_empty()&&row.address_candidates.is_empty()&&row.quantities.is_empty()&&
@@ -229,6 +248,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
             address_record=true;
             if v["corroboratedCore"]==true||v["normalizedExact"]==true{
                 covered.push(candidate.span);
+                matched_fields.push(fact("address",&candidate.value,candidate.span.0,candidate.span.1));
             }
         }
         if row.address_candidates.is_empty()&&row.contacts.is_empty()&&
@@ -237,10 +257,14 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
             if addresses.iter().any(|v|v["corroboratedCore"]==true||v["normalizedExact"]==true){
                 let start=line.text.len()-line.text.trim_start().len();
                 covered.push((start,start+raw.len()));
+                matched_fields.push(fact("address",raw,start,start+raw.len()));
             }
         }
         for (candidate,v) in row.contacts.iter().zip(&contacts){
-            if v["exact"]==true{covered.push(candidate.span);}
+            if v["exact"]==true{
+                covered.push(candidate.span);
+                matched_fields.push(fact(candidate.kind,&candidate.value,candidate.span.0,candidate.span.1));
+            }
         }
         covered.sort_unstable();
         let mut cursor=0;
@@ -285,6 +309,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
                 "addressContradiction":contradiction,"weightedEvidence":profile.dealer_match_score(scores),
                 "addresses":addresses,"contactMatches":contacts,"addressCore":addr,
                 "contactExact":contact_exact,"coveredByDealerFields":eligible,"productConflict":product_conflict,
+                "matchedFields":matched_fields,
                 "coveredFieldSpans":covered.iter().map(|&(a,b)|json!({"start":geometry.utf16(line.start+a),
                     "end":geometry.utf16(line.start+b)})).collect::<Vec<_>>(),
                 "direction":if mode=="AGENCY"{"sender"}else{"recipient"}}));
