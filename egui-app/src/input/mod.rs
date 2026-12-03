@@ -144,7 +144,14 @@ fn phone_separator_delete(before:&str,raw:&str,index:usize,backspace:bool)->Opti
     Some((without,digit))
 }
 
-fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,response:&mut Response){
+/// Capture the selection before TextEdit collapses it during a delete.
+fn phone_cursor_before_edit(ui:&Ui)->Option<(egui::Id,egui::text::CCursorRange)>{
+    let id=ui.ctx().memory(|memory|memory.focused())?;
+    let state=egui::TextEdit::load_state(ui.ctx(),id)?;
+    Some((id,state.cursor.char_range()?))
+}
+
+fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Option<(egui::Id,egui::text::CCursorRange)>,response:&Response){
     if !response.changed(){return;}
     let deletion=ui.input(|input|{
         let mut keys=input.events.iter().filter_map(|event|match event{
@@ -160,13 +167,18 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,response:&mut Respo
     });
     let mut corrected_cursor=None;
     if response.has_focus(){
-        if let Some(backspace)=deletion{
+        if let Some(backspace)=deletion.filter(|_|before_cursor.as_ref().is_some_and(|(id,range)|
+            *id==response.id && range.primary.index==range.secondary.index)){
             if let Some(range)=egui::TextEdit::load_state(ui.ctx(),response.id)
                 .and_then(|state|state.cursor.char_range()){
                 if range.primary.index==range.secondary.index{
-                    if let Some((edited,index))=phone_separator_delete(before,value,range.primary.index,backspace){
-                        *value=edited;
-                        corrected_cursor=Some(index);
+                    let old=before_cursor.as_ref().map(|(_,r)|r.primary.index);
+                    let expected=if backspace{range.primary.index.checked_add(1)}else{Some(range.primary.index)};
+                    if old==expected{
+                        if let Some((edited,index))=phone_separator_delete(before,value,range.primary.index,backspace){
+                            *value=edited;
+                            corrected_cursor=Some(index);
+                        }
                     }
                 }
             }
@@ -193,11 +205,12 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,response:&mut Respo
 /// Phone forms retain the geometry and permission scope of the original field.
 pub(crate) fn phone_field(ui:&mut Ui,value:&mut String,width:f32,enabled:Option<bool>)->Response{
     let before=value.clone();
-    let mut response=match enabled{
+    let before_cursor=phone_cursor_before_edit(ui);
+    let response=match enabled{
         Some(enabled)=>compact_text_field(ui,value,width,enabled),
         None=>flexible_text_field(ui,value,width,""),
     };
-    normalize_phone_edit(ui,value,&before,&mut response);
+    normalize_phone_edit(ui,value,&before,before_cursor,&response);
     response
 }
 
@@ -315,6 +328,19 @@ mod phone_format_tests{
         }
     }
 
+    #[test]
+    fn deleting_selected_separator_does_not_remove_unselected_digits(){
+        for inline in [false,true]{
+            for key in [egui::Key::Delete,egui::Key::Backspace]{
+                let ctx=crate::ui_test_support::test_context();
+                let mut value="010-5555-1234".to_owned();
+                let id=render_phone(&ctx,&mut value,vec![],inline);
+                select_phone(&ctx,id,3,4);
+                render_phone(&ctx,&mut value,vec![key_event(key)],inline);
+                assert_eq!(value,"010-5555-1234","{key:?} must not delete an unselected digit");
+            }
+        }
+    }
     #[test]
     fn phone_cursor_preserves_digit_position_and_separator_deletion(){
         assert_eq!(digit_cursor_after_format("01055555555","010-5555-5555",11,'-'),13);
@@ -816,10 +842,11 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let role=crate::highlight::Role::RequiredInput;
     if required{crate::highlight::field_background(ui,cell,role,true);}
     let before=phone_number.then(||value.clone());
+    let before_cursor=if phone_number{phone_cursor_before_edit(ui)}else{None};
     let edit=reception_recipient_text_edit(value,cell.width(),linked&&!required,phone_number);
     let edit=if required{edit.frame(false)}else{edit};
-    let mut response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
-    if let Some(before)=before{normalize_phone_edit(ui,value,&before,&mut response);}
+    let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
+    if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
     if required{crate::highlight::field_outline(ui,cell,role);}
     response
 }
