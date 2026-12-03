@@ -1,0 +1,47 @@
+name: Recognition B05 integrity diagnosis 216
+on:
+  push:
+    branches: ['benchmark/recognition-216']
+    paths: ['.github/workflows/recognition-b05-integrity-216.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9877fcd4b0a5cba81fca8269c0a3681c49a0dbe0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Inspect synthetic D02 cases through the common analysis entrypoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src-tauri/src/business_core/recognition/mod.rs')
+          s=p.read_text()
+          start=s.index('    fn b05_d02_configuration_layout_preserves_independent_same_line_item(){')
+          end=s.index('    #[test]',start)
+          old=s[start:end]
+          a=old.index('            assert_eq!(rows.len(),1);')
+          b=old.index('        }\n    }',a)
+          old=old.replace('let out=blind_spot_analysis(&raw,&catalog);','let out=analyze_with_trace(&raw,&catalog,None,true).unwrap();')
+          a=old.index('            assert_eq!(rows.len(),1);')
+          b=old.index('        }\\n    }',a)
+          new=old[:a]+'''        let projection=rows.iter().map(|r|json!({"items":r["items"].as_array().map(|items|items.iter().map(|i|json!({
+              "id":i["productId"],"quantity":i["quantity"],"confirmed":i["quantityConfirmed"],
+              "sources":i["sources"].as_array().map(|v|v.iter().map(|s|json!({"field":s["field"],"text":s["text"]})).collect::<Vec<_>>())
+          })).collect::<Vec<_>>())})).collect::<Vec<_>>();
+          let candidates=out["candidates"].as_array().unwrap().iter().filter(|c|matches!(c["kind"].as_str(),Some("product"|"quantity")))
+              .map(|c|json!({"kind":c["kind"],"text":c["text"],"recipient":c["recipientId"].is_string(),"reason":c["reason"]})).collect::<Vec<_>>();
+          let comparisons=out["decisionTrace"]["entries"].as_array().unwrap().iter().filter(|e|
+              matches!(e["kind"].as_str(),Some("recordCompositionAlternative"|"recordCompositionDecision"))).collect::<Vec<_>>();
+          println!("D02_SYNTHETIC {}",json!({"body":body,"recipientCount":rows.len(),"projection":projection,"candidates":candidates,"comparisons":comparisons}));
+          '''+old[b:]
+          p.write_text(s[:start]+new+s[end:])
+          PY
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recognition::tests::b05_d02_configuration_layout_preserves_independent_same_line_item -- --exact --nocapture > /tmp/d02.log 2>&1 || { tail -n 60 /tmp/d02.log; exit 1; }
+          grep '^D02_SYNTHETIC ' /tmp/d02.log
