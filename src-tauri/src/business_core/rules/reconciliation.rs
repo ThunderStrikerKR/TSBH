@@ -155,7 +155,9 @@ fn explicit_sender_address(text:&str)->String{
     }
     String::new()
 }
-pub(super) fn explicit_sender(raw:&str,base:&Value)->Option<Value>{
+// Legacy orders without a native analysis marker only. Never used by
+// queue transfer or export; new analysis persists even a null review.
+fn explicit_sender(raw:&str,base:&Value)->Option<Value>{
     let mut offset=0;
     for line in raw.split_inclusive('\n'){
         if let Some(name)=explicit_sender_name(line.trim_end_matches('\n').trim_end_matches('\r')){
@@ -230,62 +232,112 @@ pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
     }
     Some(result)
 }
+// All callers share this projection. Only the historical pre-native
+// order path may use the old source parser.
+fn resolve_sender(state:&Value,order:&Value,base:&Value,legacy:bool)->Value{
+    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
+        return company_client(state);
+    }
+    if let Some(sender)=recognized_sender(order,base){return sender;}
+    if legacy{
+        let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
+        if let Some(sender)=explicit_sender(raw,base){return sender;}
+    }
+    base.clone()
+}
+pub(super) fn sender_for_confirmation(state:&Value,order:&Value)->Value{
+    let base=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    resolve_sender(state,order,base,true)
+}
 pub(super) fn sender_for(state:&Value,order:&Value)->Value {
     if has_value(field(order,"senderSnapshot")){
         return field(order,"senderSnapshot").clone();
     }
-    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
-        return company_client(state);
-    }
-    // senderFor uses the frozen order clientSnapshot BEFORE a changing
-    // master-client record, independently of the order confirmation stage.
     let base=order.get("clientSnapshot").filter(|c|!c.is_null())
         .or_else(||find_by_id(field(state,"clients"),str_field(order,"clientId")))
-        .cloned().unwrap_or(Value::Null);
-    let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
-    recognized_sender(order,&base).or_else(||explicit_sender(raw,&base)).unwrap_or(base)
+        .unwrap_or(&Value::Null);
+    resolve_sender(state,order,base,true)
 }
-/// Complete missing label fields at export without rewriting frozen evidence.
-/// AGENCY may only use its own dealer or explicit sender, never house settings.
-pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
-    let present=|value:&Value,key:&str|!str_field(value,key).trim().is_empty();
-    if present(frozen,"name")&&present(frozen,"address")&&
-        (present(frozen,"phone")||present(frozen,"mobile")){
-        return frozen.clone();
-    }
-    let kind=str_field(order,"orderType");
-    // Missing fields from an independent or unresolved sender stay missing.
-    // Export must not restore the dealer identity after reception isolated it.
-    if kind=="AGENCY"&&active_sender_review(order).is_some_and(|r|
-        r["dispatch"].is_object()&&r["dispatch"]["sameDealer"]!=true){
-        return frozen.clone();
-    }
-    let source=match kind{
-        "DEALER"|"RETAIL"=>company_client(state),
-        "AGENCY"=>{
-            let id=str_field(order,"clientId");
-            let Some(client)=find_by_id(field(state,"clients"),id)
-                .filter(|client|!id.is_empty()&&!has_value(field(client,"deletedAt")))
-                else{return frozen.clone()};
-            let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
-            recognized_sender(order,client).or_else(||explicit_sender(raw,client)).unwrap_or_else(||client.clone())
-        },
-        _=>return frozen.clone(),
-    };
-    if kind=="AGENCY" && ((present(frozen,"id")&&str_field(frozen,"id")!=str_field(&source,"id"))||
-        (present(frozen,"name")&&str_field(frozen,"name").trim()!=str_field(&source,"name").trim())){
-        return frozen.clone();
-    }
+pub(super) fn sender_for_transfer(state:&Value,order:&Value,shipment:&Value)->Value{
+    if has_value(field(order,"senderSnapshot")){return field(order,"senderSnapshot").clone();}
+    // Older orders may have frozen sender information only on the shipment.
+    if has_value(field(shipment,"sender")){return field(shipment,"sender").clone();}
+    let base=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    resolve_sender(state,order,base,false)
+}
+fn sender_value_present(value:&Value,key:&str)->bool{
+    !str_field(value,key).trim().is_empty()
+}
+fn sender_complete(value:&Value)->bool{
+    sender_value_present(value,"name")&&sender_value_present(value,"address")&&
+        (sender_value_present(value,"phone")||sender_value_present(value,"mobile"))
+}
+fn compatible_sender_identity(a:&Value,b:&Value)->bool{
+    ["id","name"].iter().all(|key|!sender_value_present(a,key)||
+        !sender_value_present(b,key)||str_field(a,key).trim()==str_field(b,key).trim())
+}
+fn complete_sender_fields(frozen:&Value,source:&Value)->Value{
+    if !compatible_sender_identity(frozen,source){return frozen.clone();}
     let mut result=if frozen.is_object(){frozen.clone()}else{json!({})};
-    for key in ["name","address","postcode"]{
-        if !present(&result,key)&&present(&source,key){result[key]=field(&source,key).clone();}
+    let present=sender_value_present;
+    if !present(&result,"name")&&present(source,"name"){result["name"]=source["name"].clone();}
+    // Address and postcode are one dependent group. A postcode from a
+    // different address is never a valid completion of the frozen address.
+    if !present(&result,"address")&&present(source,"address")&&
+        (!present(&result,"postcode")||
+            (present(source,"postcode")&&str_field(&result,"postcode")==str_field(source,"postcode"))){
+        result["address"]=source["address"].clone();
+    }
+    if !present(&result,"postcode")&&present(source,"postcode")&&
+        present(&result,"address")&&str_field(&result,"address").trim()==str_field(source,"address").trim(){
+        result["postcode"]=source["postcode"].clone();
     }
     if !present(&result,"phone")&&!present(&result,"mobile"){
         for key in ["phone","mobile"]{
-            if present(&source,key){result[key]=field(&source,key).clone();}
+            if present(source,key){result[key]=field(source,key).clone();}
         }
     }
     result
+}
+/// Excel output never parses the order text or chooses a different owner.
+pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
+    if sender_complete(frozen){return frozen.clone();}
+    let kind=str_field(order,"orderType");
+    // Frozen order evidence precedes a mutable live review or master record.
+    let confirmed=order.pointer("/confirmationSnapshot/data").filter(|v|v.is_object()).unwrap_or(order);
+    let snapshot=order.get("senderSnapshot").filter(|v|v.is_object())
+        .or_else(||confirmed.get("senderSnapshot").filter(|v|v.is_object()));
+    let mut result=frozen.clone();
+    if let Some(snapshot)=snapshot{
+        result=complete_sender_fields(&result,snapshot);
+    }
+    if sender_complete(&result){return result;}
+    let source=match kind{
+        "DEALER"|"RETAIL"=>company_client(state),
+        "AGENCY"=>{
+            let id=str_field(confirmed,"clientId");
+            let Some(client)=find_by_id(field(state,"clients"),id)
+                .filter(|client|!id.is_empty()&&!has_value(field(client,"deletedAt")))
+                else{return result;};
+            // Only a source-bound dealer decision, explicit release, or
+            // a matching frozen dealer identity authorizes master completion.
+            let known=match confirmed.get("senderReview"){
+                Some(r) if r.is_null()=>true,
+                Some(r) if r["released"]==true=>
+                    r["sourceRaw"].as_str()==Some(field(confirmed,"analysisRaw").as_str().unwrap_or_else(||str_field(confirmed,"raw")))&&
+                    r["clientId"].as_str()==Some(id)&&r["orderType"]=="AGENCY",
+                Some(_)=>active_sender_review(confirmed).is_some_and(|r|r["dispatch"]["sameDealer"]==true),
+                None=>sender_value_present(&result,"name")&&
+                    str_field(&result,"name").trim()==str_field(client,"name").trim()&&
+                    compatible_sender_identity(&result,client),
+            };
+            if !known{return result;}
+            if !compatible_sender_identity(&result,client){return result;}
+            client.clone()
+        },
+        _=>return result,
+    };
+    complete_sender_fields(&result,&source)
 }
 fn signature(order:&Value,recipient:&Value,sender:&Value)->String {
     let sender_data=json!([field(sender,"name"),field(sender,"displayName"),
@@ -318,9 +370,15 @@ fn compatible_info_signature(order:&Value,recipient:&Value,sender:&Value,old:&st
     if old==current || has_value(field(order,"senderSnapshot")) || old.is_empty(){
         return current;
     }
-    let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
-    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")) ||
-        raw.lines().any(|line|explicit_sender_name(line).is_some()){
+    let explicit=if order.get("senderReview").is_some(){
+        active_sender_review(order).is_some_and(|r|
+            r["dispatch"]["status"]=="explicit"||
+            (r["dispatch"].is_null()&&sender_value_present(&r["fields"],"name")))
+    }else{
+        let raw=field(order,"analysisRaw").as_str().unwrap_or_else(||str_field(order,"raw"));
+        raw.lines().any(|line|explicit_sender_name(line).is_some())
+    };
+    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")) || explicit{
         let mut legacy=sender.clone();
         if let Some(map)=legacy.as_object_mut(){
             map.insert("displayName".into(),field(sender,"name").clone());
@@ -938,6 +996,33 @@ mod retired_sender_name_tests{
         assert_eq!(sender_for_export(&state,&order,&ambiguous),ambiguous);
         order["senderReview"]["released"]=json!(true);
         assert_eq!(sender_for(&state,&order)["name"],"등록 상호");
+    }
+    #[test]
+    fn sender_handoff_uses_frozen_decision_and_never_reparses_at_export(){
+        let state=json!({"clients":[{"id":"c","name":"등록 상호","address":"변경 주소",
+            "postcode":"12345","phone":"02-1234-5678"}],
+            "settings":{"senderName":"반도스탠드","senderAddress":"회사 주소","senderPhone":"02-9999-8888"}});
+        let raw="송하인: 다른 상호\n수취인: 가상 이름\n주소: 가상 주소\n010-1234-5678";
+        let mut order=json!({"raw":raw,"analysisRaw":raw,"clientId":"c","orderType":"AGENCY","senderReview":null});
+        assert_eq!(sender_for_confirmation(&state,&order)["name"],"등록 상호");
+        assert_eq!(sender_for(&state,&order)["phone"],"02-1234-5678");
+        assert_eq!(sender_for_transfer(&state,&order,&json!({}))["name"],"등록 상호");
+        order["senderSnapshot"]=json!({"name":"별도 상호","address":"별도 주소","phone":""});
+        assert_eq!(sender_for_transfer(&state,&order,&json!({"sender":{"name":"등록 상호"}})),order["senderSnapshot"]);
+        // A later review or master change cannot authorize a different owner.
+        assert_eq!(sender_for_export(&state,&order,&order["senderSnapshot"]),order["senderSnapshot"]);
+        let old=json!({"clientId":"c","orderType":"AGENCY","raw":raw});
+        assert_eq!(sender_for_export(&state,&old,&json!({"name":"다른 상호"})),json!({"name":"다른 상호"}));
+        let old_dealer=json!({"name":"등록 상호","id":"c","address":"이전 주소","phone":""});
+        let completed=sender_for_export(&state,&old,&old_dealer);
+        assert_eq!(completed["address"],"이전 주소");
+        assert!(completed.get("postcode").is_none());
+        assert_eq!(completed["phone"],"02-1234-5678");
+        for kind in ["DEALER","RETAIL"]{
+            let order=json!({"orderType":kind,"clientId":"c","senderReview":null});
+            assert_eq!(sender_for_transfer(&state,&order,&json!({}))["name"],"반도스탠드");
+            assert_eq!(sender_for_export(&state,&order,&json!({"name":"반도스탠드"}))["address"],"회사 주소");
+        }
     }
     #[test]
     fn generated_senders_use_official_name_and_preserve_legacy_signature(){
