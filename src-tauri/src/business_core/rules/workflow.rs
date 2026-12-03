@@ -254,7 +254,8 @@ fn append_event(state:&mut Value,payload:&Value,action:&str,ids:&[String],
     if !["실제 출고 운임 입력","매장 발송 확인"].contains(&action) {
         set(&mut event,"groupId",json!(group_id))?;
     }
-    if !["처리완료 / 엑셀 관리 목록 이관","처리완료 / 퀵 발송 대기","처리완료 / 엑셀 관리 목록 이관 및 퀵 발송 대기","실제 입금 기록",
+    if !["처리완료 / 엑셀 관리 목록 이관","실제 입금 기록",
+        "처리완료 / 퀵 발송 대기","처리완료 / 엑셀 관리 목록 이관 및 퀵 발송 대기",
         "엑셀 이관 복구","퀵 배송 접수 복귀","매장 발송 확인",
         "전달 후 변경 요청 기록","묶음 입금 계좌 변경",
         "실제 배송 완료 / 운임 검증"].contains(&action) {
