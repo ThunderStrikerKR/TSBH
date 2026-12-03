@@ -4778,7 +4778,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone())?;
-    let mut result=if document.incomplete||shared_features.is_none(){base}else{
+    let mut result=if document.incomplete||shared_features.is_none(){base.output}else{
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
@@ -5111,64 +5111,71 @@ fn boundary_diagnostic_spans(value:&Value)->Vec<Vec<u64>>{
     }
     spans
 }
-// Boundary alternatives may add genuine unregistered items. They cannot
-// establish an independent item by consuming a quantity still competing
-// with a complete registered configuration of another written item.
-// Compare the same source spans and identity-specific configuration
-// evidence, not the number of output relations or a selected variant.
-fn split_reuses_competing_configuration<'a,'s>(base:&Value,next:&Value,
-    whole:&LineCandidates<'a>,geometry:&SourceGeometry<'a>,
-    search:&mut ProductSearch<'a,'s>)->bool{
-    let span=|s:&Value|s["start"].as_u64().zip(s["end"].as_u64());
-    let contains=|outer:(u64,u64),inner:(u64,u64)|
-        outer.0<=inner.0&&inner.1<=outer.1;
-    let line_span=(geometry.utf16(whole.line.start) as u64,
-        geometry.utf16(whole.line.start+whole.line.text.len()) as u64);
-    let source=|item:&Value,field:&str|item["sources"].as_array()
-        .and_then(|sources|sources.iter().find(|s|s["field"]==field)).and_then(span);
-    let mut competing=Vec::new();
-    for item in next["recipients"].as_array().into_iter().flatten()
-        .flat_map(|row|row["items"].as_array().into_iter().flatten()){
-        if !item["productId"].is_null()||item["quantityConfirmed"]!=true{continue;}
-        let (Some(p),Some(q))=(source(item,"product"),source(item,"quantity"))else{continue;};
-        if !contains(line_span,p)||!contains(line_span,q){continue;}
-        // The original composition must retain this exact quantity as
-        // unassigned. Already independent item/count relations remain.
-        if base["candidates"].as_array().into_iter().flatten().any(|c|
-            c["kind"]=="quantity"&&c["recipientId"].is_null()&&span(c)==Some(q)){
-            competing.push((p,q));
-        }
-    }
-    if competing.is_empty(){return false;}
-    let text=whole.line.text.trim();
-    if !search.probes.contains_key(text){return false;}
-    let offset=whole.line.start+whole.line.text.len()-whole.line.text.trim_start().len();
-    let evaluated=search.evaluation(text);
-    for item in base["recipients"].as_array().into_iter().flatten()
-        .flat_map(|row|row["items"].as_array().into_iter().flatten()){
-        let Some(id)=item["productId"].as_str()else{continue;};
-        if item["quantityConfirmed"]!=true{continue;}
-        let (Some(p),Some(q))=(source(item,"product"),source(item,"quantity"))else{continue;};
-        if !contains(line_span,p)||!contains(line_span,q){continue;}
-        for relation in evaluated.relations.iter().filter(|r|
-            r.product_id==id&&r.relation_status.participates()){
-            let identity=(geometry.utf16(offset+relation.span.0) as u64,
-                geometry.utf16(offset+relation.span.1) as u64);
-            if !contains(p,identity){continue;}
-            for &(a,b) in relation.configuration.iter(){
-                let config=(geometry.utf16(offset+a) as u64,geometry.utf16(offset+b) as u64);
-                // The base item and its confirmed order count must be
-                // independent of the option's numeric source.
-                if config.0<p.1&&p.0<config.1||config.0<q.1&&q.0<config.1{continue;}
-                if competing.iter().any(|&(p,q)|contains(config,p)&&contains(config,q)){
-                    return true;
-                }
+// Use the common item/quantity plan and its exact scoped candidates.
+// No public JSON, repeated probe evaluation or selected SKU is required.
+struct BoundaryItemRelation{
+    product:(usize,usize),
+    order_quantity:(usize,usize),
+    source_start:usize,
+    candidates:Arc<[model::ProductRelationCandidate]>,
+}
+#[derive(Default)]
+struct RecordItemRelations{
+    by_line:HashMap<usize,Vec<BoundaryItemRelation>>,
+}
+impl RecordItemRelations{
+    fn from_plan(hits:&[ProductHit],events:&[Evidence],
+        attachments:&[Vec<(usize,usize)>],quantity_links:&[Vec<Option<usize>>],
+        boundary_lines:&HashSet<usize>)->Self{
+        let mut result=Self::default();
+        if boundary_lines.is_empty(){return result;}
+        for (index,hit) in hits.iter().enumerate(){
+            let e=&events[hit.evidence];
+            if !boundary_lines.contains(&e.line){continue;}
+            let product=(e.start,e.end);
+            let mut seen=HashSet::new();
+            for &(row,item) in &attachments[index]{
+                let Some(q)=quantity_links[row][item]else{continue;};
+                if !seen.insert(q){continue;}
+                let count=&events[q];
+                result.by_line.entry(e.line).or_default().push(BoundaryItemRelation{
+                    product,order_quantity:(count.start,count.end),source_start:hit.source_start,
+                    candidates:hit.identity_candidates.clone(),
+                });
             }
         }
+        result
     }
-    false
+    // Evaluate conflicting original roles, not the registration status
+    // of the projected items. Only a new item/count relation wholly
+    // supported by another item's competing configuration is at issue.
+    // Preserve a separately established order quantity for that item.
+    fn configuration_conflicts(&self,next:&Self,line:usize)->bool{
+        let (Some(base),Some(other))=(self.by_line.get(&line),next.by_line.get(&line))else{return false;};
+        let contains=|outer:(usize,usize),inner:(usize,usize)|
+            outer.0<=inner.0&&inner.1<=outer.1;
+        other.iter().filter(|new|!base.iter().any(|old|
+            old.product==new.product&&old.order_quantity==new.order_quantity))
+            .any(|new|base.iter().any(|old|{
+                if FieldTypeCandidate::overlaps(old.product,new.product)||
+                    FieldTypeCandidate::overlaps(old.order_quantity,new.order_quantity){return false;}
+                old.candidates.iter().filter(|r|r.relation_status.participates()).any(|r|{
+                    let identity=(old.source_start+r.span.0,old.source_start+r.span.1);
+                    contains(old.product,identity)&&r.configuration.iter().any(|&(a,b)|{
+                        let config=(old.source_start+a,old.source_start+b);
+                        !FieldTypeCandidate::overlaps(config,old.product)&&
+                            !FieldTypeCandidate::overlaps(config,old.order_quantity)&&
+                            contains(config,new.product)&&contains(config,new.order_quantity)
+                    })
+                })
+            }))
+    }
 }
-fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value,client:Option<&Value>,
+struct RecordComposition{
+    output:Value,
+    item_relations:RecordItemRelations,
+}
+fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
@@ -5195,31 +5202,31 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                 let r=&document.rows[i].line;(r.start,r.text.len(),false)
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
-            let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base));
+            let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base.output));
             let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
-            let relations=boundary_relationships(&next);
+            let relations=boundary_relationships(&next.output);
             // Retain independent established relationships, not the
             // previous partition coordinates. A mere increase in row
             // count or isolated names cannot prove a better boundary.
             let affected=[(geometry.utf16(whole.line.start) as u64,
                 geometry.utf16(whole.line.start+whole.line.text.len()) as u64)];
-            let corrections=boundary_owner_corrections(&base,&next,geometry,&affected);
+            let corrections=boundary_owner_corrections(&base.output,&next.output,geometry,&affected);
             let corrected=corrected_boundary_relations(base_relations,&corrections);
             let preserves=corrected.is_subset(&relations);
             let new_boundary_relation=relations.difference(&corrected).any(|r|r.0!="name"&&
                 affected.iter().any(|&(a,b)|a<=r.1&&r.2<=b));
             let configuration_conflict=preserves&&new_boundary_relation&&
-                split_reuses_competing_configuration(&base,&next,whole,geometry,search);
+                base.item_relations.configuration_conflicts(&next.item_relations,whole.line.number);
             let viable=preserves&&!configuration_conflict&&
                 ((corrections.is_empty()&&relations!=corrected)||new_boundary_relation);
             if include_trace{
                 comparisons.push(json!({"kind":"recordCompositionAlternative",
                     "startByte":whole.line.start,"partition":p,"recordCount":partition.rows.len(),
                     "preservesRelationships":preserves,"correctedOwners":corrections.len(),
-                    "baseRecipients":base["recipients"].as_array().map_or(0,Vec::len),
-                    "nextRecipients":next["recipients"].as_array().map_or(0,Vec::len),
+                    "baseRecipients":base.output["recipients"].as_array().map_or(0,Vec::len),
+                    "nextRecipients":next.output["recipients"].as_array().map_or(0,Vec::len),
                     "baseRelationships":base_relations.len(),"nextRelationships":relations.len(),
                     "lostRelationships":corrected.difference(&relations).count(),
                     "newRelationships":relations.difference(&corrected).count(),
@@ -5227,14 +5234,14 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                     "configurationConflict":configuration_conflict,"viable":viable,
                     // Numeric coordinates and role flags permit debugging
                     // synthetic fixtures without printing personal values.
-                    "baseSpans":boundary_diagnostic_spans(&base),"nextSpans":boundary_diagnostic_spans(&next)}));
+                    "baseSpans":boundary_diagnostic_spans(&base.output),"nextSpans":boundary_diagnostic_spans(&next.output)}));
             }
             if viable{
                 if let Some((_,_,previous,previous_relations))=winners.iter().find(|(group,_,_,_)|*group==g){
-                    if previous_relations!=&relations||previous["recipients"]!=next["recipients"]{
+                    if previous_relations!=&relations||previous["recipients"]!=next.output["recipients"]{
                         ambiguous=true;
                     }
-                }else{winners.push((g,p,next,relations));}
+                }else{winners.push((g,p,next.output,relations));}
             }
         }
     }
@@ -5243,7 +5250,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     let mut joint_evaluated=false;
     if !ambiguous{
         if count==1{
-            base=winners.pop().unwrap().2;
+            base.output=winners.pop().unwrap().2;
             accepted=true;
         }else if count>1{
             let choices=winners.iter().map(|(g,p,_,_)|(*g,*p)).collect::<Vec<_>>();
@@ -5258,17 +5265,19 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             // Re-evaluate the combined partitions. Every independent
             // relationship from the winning single hypotheses must
             // survive, rather than accumulating their scores.
-            let corrections=boundary_owner_corrections(&base,&next,geometry,&affected);
+            let corrections=boundary_owner_corrections(&base.output,&next.output,geometry,&affected);
             let expected=winners.iter().flat_map(|(_,_,_,r)|
                 corrected_boundary_relations(r,&corrections)).collect::<BoundaryRelations>();
-            if expected.is_subset(&boundary_relationships(&next)){
-                base=next;
+            if expected.is_subset(&boundary_relationships(&next.output))&&
+                choices.iter().all(|&(g,_)|!base.item_relations.configuration_conflicts(&next.item_relations,
+                    document.rows[document.partitions[g][0].rows[0]].line.number)){
+                base.output=next.output;
                 accepted=true;
             }else{ambiguous=true;}
         }
     }
     if include_trace&&!comparisons.is_empty(){
-        if let Some(log)=base["decisionTrace"]["entries"].as_array_mut(){
+        if let Some(log)=base.output["decisionTrace"]["entries"].as_array_mut(){
             log.extend(comparisons);
             log.push(json!({"kind":"recordCompositionDecision","alternativeSelected":accepted,
                 "multipleSupportedAlternatives":ambiguous,"viableBoundaryCount":count,
@@ -5276,13 +5285,13 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                 "jointCompositionSelected":joint_evaluated&&accepted}));
         }
     }
-    Ok(base)
+    Ok(base.output)
 }
 fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,
     person_label:&Regex,mut search:&mut ProductSearch<'a,'s>,
-    rows:Vec<SelectedRecord<'_,'a>>)->Result<Value,String>{
+    rows:Vec<SelectedRecord<'_,'a>>)->Result<RecordComposition,String>{
     let mut trace=include_trace.then(Vec::<Value>::new);
     // This is only the cache-completeness signal, not certification that
     // all competing record/zone/type hypotheses have been discovered.
@@ -5827,7 +5836,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         if include_trace{empty["decisionTrace"]=json!({"complete":true,"entries":[]});}
         if experiment{empty["weightExperiment"]=json!({"profile":profile.id,"version":profile.version,
             "pattern":null,"complete":!document.incomplete});}
-        return Ok(empty);
+        return Ok(RecordComposition{output:empty,item_relations:RecordItemRelations::default()});
     }
     let reverse_roles=competing_product_roles(raw,&events,&product_hits,&search,include_trace,profile);
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
@@ -6095,6 +6104,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let ItemQuantityPlan{attachments,quantity_links}=plan_item_quantities(
         &product_hits,&events,recipients.len(),&product_owners,&detached_owners,
         &mut trace,&geometry,shared_features.as_ref(),profile,&mut HashMap::new());
+    // Only items on competing boundary lines need this view of the plan.
+    let boundary_lines=document.partitions.iter().filter(|g|g.len()>1)
+        .map(|g|document.rows[g[0].rows[0]].line.number).collect::<HashSet<_>>();
+    let item_relations=RecordItemRelations::from_plan(&product_hits,&events,
+        &attachments,&quantity_links,&boundary_lines);
     for (hit_index,hit) in product_hits.iter().enumerate() {
         let attach_to=&attachments[hit_index];
         if attach_to.is_empty()&&!hit.common{
@@ -6331,7 +6345,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             "pattern":shared_features.as_ref().map(|f|json!({"version":f.pattern.version,"roles":f.pattern.roles})),
             "complete":shared_features.is_some()});
     }
-    Ok(result)
+    Ok(RecordComposition{output:result,item_relations})
 }
 
 fn reanalyze(payload: &Value) -> Result<Value, String> {
@@ -7533,7 +7547,7 @@ mod tests {
         assert_eq!(rows.iter().filter(|r|r.row.line.number==2).count(),1);
         let before=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
             &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
-        assert!(!before["recipients"][0]["items"].as_array().unwrap().iter().any(|i|
+        assert!(!before.output["recipients"][0]["items"].as_array().unwrap().iter().any(|i|
             i["productId"]=="p709"&&i["quantity"]==1&&i["quantityConfirmed"]==true));
         let out=compare_record_compositions(before,raw,&catalog,None,true,weights::BASELINE,false,
             &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
