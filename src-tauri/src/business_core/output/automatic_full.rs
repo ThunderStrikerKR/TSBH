@@ -205,6 +205,14 @@ fn price_issues(view:&Value,client:&Value,account:Option<&Value>,
     }
     Ok(distinct(issues))
 }
+fn quick_charge(row:&Value,ship:&Value)->Option<i64>{
+    let origins=rows(row,"items").iter().map(|i|string(i,"origin")).collect::<HashSet<_>>();
+    if origins.is_empty(){return None;}
+    origins.into_iter().try_fold(0_i64,|sum,origin|{
+        let n=ship["charges"][origin].as_i64().filter(|n|*n>=0)?;
+        sum.checked_add(n).filter(|n|*n<=9_007_199_254_740_991)
+    })
+}
 fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
     account:Option<&Value>,include_links:bool)->Result<Value,String>{
     let client=resolved_client(state,view).cloned().unwrap_or_else(||json!({
@@ -240,7 +248,8 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
         recipients.push(json!({
             "name":string(row,"name"),"items":items,
             "freightCode":freight,"freightExempt":exempt,"applyVat":vat,
-            "shipping":amount.get("shipping"),"vat":amount.get("vat")
+            "shipping":amount.get("shipping"),"vat":amount.get("vat"),
+            "quickDelivery":is_true(row,"quickDelivery"),"quickCharge":quick_charge(row,ship)
         }));
     }
     let totals=amounts.iter().map(|(_,a)|opt_i64(a,"total"))
@@ -286,6 +295,7 @@ pub(super) fn payment_notice(payload:&Value)->Result<Value,String>{
     let gid=string(payload,"groupId");
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
     let (view,amounts,_)=group_view(state,gid)?;
+    if rules::is_direct_shipment(&view){return Err("직접발송 주문은 계좌 안내를 하지 않습니다.".into());}
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
     }));
@@ -313,6 +323,33 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
     let include_links=is_true(payload,"includeLinks");
     let (view,amounts,step)=group_view(state,gid)?;
+    if rules::is_direct_shipment(&view){
+        if string(payload,"mode")=="payment_copy_status"{return Ok(json!({"copied":false}));}
+        let wf=rules::execute("workflow_issues",json!({"state":state,"groupId":gid}))?;
+        let request=automatic_request::execute(&json!({
+            "settings":state["settings"],"order":view,"issues":wf["issues"],"step":step.min(1)
+        }))?;
+        let mut plain=string(&request,"requestText").to_owned();
+        for (row,(ship,_)) in rows(&view,"recipients").iter().zip(&amounts){
+            if !is_true(row,"quickDelivery"){continue;}
+            if let Some(amount)=quick_charge(row,ship){
+                let code=row.get("freightCode").and_then(Value::as_str).unwrap_or_else(||string(&view,"freightCode"));
+                let line=super::messages::quick_freight_line(&state["settings"],code,&json!(amount))?;
+                if !plain.is_empty(){plain.push_str("\n");}
+                let name=string(row,"name");
+                if !name.is_empty(){plain.push_str(name);plain.push_str(" ");}
+                plain.push_str(&line);
+            }
+        }
+        let links=distinct(rows(&view,"recipients").iter().flat_map(|r|rows(r,"items"))
+            .filter(|i|url_is_official(string(i,"url")))
+            .map(|i|format!("{}\n{}",string(i,"name"),string(i,"url"))));
+        let linked=if plain.is_empty()||links.is_empty(){plain.clone()}
+            else{format!("{plain}\n\n{}",links.join("\n"))};
+        return Ok(json!({"phase":"request","text":if include_links{&linked}else{&plain},
+            "textWithLinks":linked,"paymentIssues":[],"signature":null,
+            "validRequestLinks":links,"copied":false}));
+    }
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
     }));
@@ -473,6 +510,24 @@ mod automatic_preview_cache_tests{
                     "queue":[],"events":[]}
             }
         })
+    }
+    #[test]
+    fn quick_notice_displays_manual_fee_and_collect_excludes_it_from_billing(){
+        let mut p=fixture();
+        p["state"]["orders"][0]["recipients"][0]["quickDelivery"]=json!(true);
+        p["state"]["orders"][0]["recipients"][0]["freightCode"]=json!("010");
+        p["state"]["workflow"]["shipments"][0]["charges"]["FACTORY"]=json!(25000);
+        let prepaid=payment_notice(&p).unwrap();
+        assert!(string(&prepaid,"payment").contains("퀵 운임 : 25,000원"));
+        assert!(string(&prepaid,"payment").contains("합계 : 38,500원"));
+        p["state"]["orders"][0]["recipients"][0]["freightCode"]=json!("020");
+        let collect=payment_notice(&p).unwrap();
+        assert!(string(&collect,"payment").contains("퀵 운임 : 착불 (25,000원)"));
+        assert!(string(&collect,"payment").contains("합계 : 11,000원"));
+        p["state"]["orders"][0]["recipients"][0]["quickDelivery"]=json!(false);
+        let parcel=payment_notice(&p).unwrap();
+        assert!(string(&parcel,"payment").contains("운임 : 착불"));
+        assert!(!string(&parcel,"payment").contains("퀵 운임"));
     }
     #[test]
     fn automatic_preview_cache_link_variants_preserve_payment_signature(){

@@ -166,8 +166,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     let shipments = state.get("workflow").map(|w| children(w, "shipments")).unwrap_or(&[]);
     let ship = find_by_id(shipments, shipment_id);
     let ship = match ship {
-        Some(s) if active(s, "transferred") && s.get("step").and_then(Value::as_i64) == Some(4)
-            && !active(s, "legacyArchived") => s,
+        Some(s) if active(s, "transferred") && !active(s, "legacyArchived") => s,
         _ => return Err(format!("{} 이관이 완료된 배송 건인지 확인하세요.", label)),
     };
     let entry_id = text(entry, "id");
@@ -187,9 +186,17 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
         Some(order) if text(order, "deletedAt").is_empty() => order,
         _ => return Err(if factory { "원본 주문을 찾을 수 없습니다." } else { "원본 주문을 찾지 못했습니다." }.into()),
     };
-    let _ = order; // Check that the snapshot's source order still exists.
+    let required_step=if super::super::rules::is_direct_shipment(order){2}else{4};
+    if ship.get("step").and_then(Value::as_i64)!=Some(required_step){
+        return Err(format!("{} 이관이 완료된 배송 건인지 확인하세요.",label));
+    }
     let snapshot = &entry["snapshot"];
     let recipient = &snapshot["recipient"];
+    // Do not submit a quick delivery to a parcel carrier by accident.
+    // A dedicated quick handoff format requires a separate confirmed contract.
+    if recipient["quickDelivery"]==true{
+        return Err("퀵 배송은 택배 엑셀 출력 대상이 아닙니다.".into());
+    }
     let resolved_sender=super::super::rules::sender_for_export(state,order,&snapshot["sender"]);
     let sender = &resolved_sender;
     if trimmed(recipient, "name").is_empty()

@@ -519,7 +519,7 @@ impl PreviewStore {
                      id INTEGER PRIMARY KEY CHECK(id=1),
                      raw TEXT NOT NULL,
                      order_type TEXT NOT NULL DEFAULT 'AGENCY'
-                       CHECK(order_type IN ('AGENCY','DEALER')),
+                       CHECK(order_type IN ('AGENCY','DEALER','RETAIL')),
                      revision INTEGER NOT NULL CHECK(revision >= 0),
                      active_id TEXT NOT NULL DEFAULT '',
                      drafts_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(drafts_json)),
@@ -684,7 +684,7 @@ impl PreviewStore {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN order_type TEXT
                  NOT NULL DEFAULT 'AGENCY'
-                 CHECK(order_type IN ('AGENCY','DEALER'))"
+                 CHECK(order_type IN ('AGENCY','DEALER','RETAIL'))"
             ).map_err(|e| format!("egui 접수 유형 마이그레이션 실패: {e}"))?;
         }
         if !columns.iter().any(|name| name == "active_id") {
@@ -696,6 +696,29 @@ impl PreviewStore {
             conn.execute_batch(
                 "ALTER TABLE working_source ADD COLUMN drafts_json TEXT NOT NULL DEFAULT '[]'"
             ).map_err(|e| format!("egui 접수 목록 마이그레이션 실패: {e}"))?;
+        }
+        // SQLite cannot alter a CHECK constraint. Rebuild only this private
+        // singleton table atomically, retaining every column and value.
+        let source_schema:String=conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='working_source'",
+            [],|r|r.get(0)
+        ).map_err(|e|e.to_string())?;
+        if source_schema.contains("CHECK(order_type IN ('AGENCY','DEALER'))"){
+            let next_schema=source_schema.replacen("CHECK(order_type IN ('AGENCY','DEALER'))",
+                "CHECK(order_type IN ('AGENCY','DEALER','RETAIL'))",1);
+            let next_schema=next_schema.replacen("working_source","working_source_retail_next",1);
+            let migrate=(||->Result<(),String>{
+                conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e|e.to_string())?;
+                conn.execute_batch(&next_schema).map_err(|e|e.to_string())?;
+                conn.execute_batch("INSERT INTO working_source_retail_next SELECT * FROM working_source;
+                    DROP TABLE working_source;
+                    ALTER TABLE working_source_retail_next RENAME TO working_source;
+                    COMMIT;").map_err(|e|e.to_string())
+            })();
+            if let Err(error)=migrate{
+                let _=conn.execute_batch("ROLLBACK;");
+                return Err(format!("직접발송 접수 저장소 마이그레이션 실패: {error}"));
+            }
         }
         // Preserve the fresh permission check formerly performed by reopening.
         crate::private_storage::protect_sqlite_files(&store.path)?;
@@ -748,7 +771,7 @@ impl PreviewStore {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             ).map_err(|e| format!("egui 접수 원문을 복원하지 못했습니다: {e}"))?;
-        if !matches!(order_type.as_str(), "AGENCY" | "DEALER") {
+        if !matches!(order_type.as_str(), "AGENCY" | "DEALER" | "RETAIL") {
             return Err("egui 저장된 접수 유형이 잘못되었습니다.".into());
         }
         let revision = u64::try_from(rev)
@@ -766,7 +789,7 @@ impl PreviewStore {
                 .ok_or("저장된 접수 원문이 잘못되었습니다.")?;
             let kind = row.get("orderType").and_then(Value::as_str)
                 .ok_or("저장된 접수 유형이 잘못되었습니다.")?;
-            if !matches!(kind, "AGENCY" | "DEALER") {
+            if !matches!(kind, "AGENCY" | "DEALER" | "RETAIL") {
                 return Err("저장된 접수 유형이 잘못되었습니다.".into());
             }
             let analysis_raw = row.get("analysisRaw").and_then(Value::as_str)
@@ -1411,7 +1434,7 @@ fn ensure_folder_image_receipts(conn:&Connection)->Result<(),String>{
 }
 
 fn validate_source(source: &WorkingSource) -> Result<(), String> {
-    if !matches!(source.order_type.as_str(), "AGENCY" | "DEALER") {
+    if !matches!(source.order_type.as_str(), "AGENCY" | "DEALER" | "RETAIL") {
         return Err("접수 유형은 대리발송 또는 대리점 납품이어야 합니다.".into());
     }
     let mut ids = HashSet::new();
@@ -1424,7 +1447,7 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         if draft.id.trim().is_empty() || !ids.insert(draft.id.as_str()) {
             return Err("접수 ID가 비었거나 중복되었습니다.".into());
         }
-        if !matches!(draft.order_type.as_str(), "AGENCY" | "DEALER") {
+        if !matches!(draft.order_type.as_str(), "AGENCY" | "DEALER" | "RETAIL") {
             return Err("저장할 접수 유형이 잘못되었습니다.".into());
         }
         if draft.folder_image_key.as_deref().is_some_and(|key|key.len()!=64||!key.bytes().all(|b|b.is_ascii_hexdigit())){
@@ -1454,7 +1477,8 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         }
         match (draft.client_id.as_deref(), draft.client_selection.as_deref()) {
             (None, None) => {}
-            (Some(id), Some(source)) if !id.trim().is_empty() &&
+            (Some(""), Some("AUTO"|"MANUAL")) if draft.order_type=="RETAIL" => {}
+            (Some(id), Some(source)) if draft.order_type!="RETAIL" && !id.trim().is_empty() &&
                 matches!(source, "AUTO" | "MANUAL") => {}
             _ => return Err("거래처 선택 상태가 올바르지 않습니다.".into()),
         }
@@ -1552,7 +1576,7 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
                     let columns=line.as_object().ok_or("수취인 운임 행 오류")?;
                     if columns.keys().any(|key|!matches!(key.as_str(),
                         "recipientId"|"origin"|"appliedCharge"|"billableCharge"
-                        |"freightCode"|"source")) {
+                        |"freightCode"|"source"|"billingReason")) {
                         return Err("허용되지 않은 운임 계산 필드입니다.".into());
                     }
                     if !matches!(line["origin"].as_str(),Some("FACTORY")|Some("STORE")){

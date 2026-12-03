@@ -64,6 +64,9 @@ pub struct GroupRow {
     pub issues: Vec<Value>,
 }
 impl GroupRow {
+    pub fn is_direct_shipment(&self)->bool{
+        self.shipments.first().is_some_and(|ship|ship.recipient["_directShipment"]==true)
+    }
     pub fn message_text(&self,include_links:bool)->Option<&str>{
         if include_links{
             self.automatic_text_with_links.as_deref().or(self.automatic_text.as_deref())
@@ -182,7 +185,7 @@ pub(crate) use crate::review_panel::notice::workflow_review_extra_messages;
 /// The persistent accent and the sequential focus use the same native
 /// freight issue and the exact per-origin projected amount.
 pub fn missing_freight_origin(group:&GroupRow,ship:&ShipmentRow,origin:&str)->bool{
-    !ship.transferred && !ship.collect && !ship.freight_editing_blocked &&
+    !ship.transferred && (!ship.collect || ship.recipient["quickDelivery"]==true) && !ship.freight_editing_blocked &&
         ["FACTORY","STORE"].contains(&origin) &&
         ship.display_charges.get(origin).copied().flatten().is_none() &&
         rows(field(&ship.recipient,"items")).iter().any(|item|text(item,"origin")==origin) &&
@@ -200,7 +203,7 @@ pub fn missing_freight_target<'a>(group:&'a GroupRow,issue:&Value,preferred:&str
     if rid.is_empty()||oid.is_empty(){return None;}
     let target=|ship:&'a ShipmentRow|{
         if ship.recipient_id!=rid||ship.order_id!=oid||ship.transferred||
-            ship.collect||ship.freight_editing_blocked{return None;}
+            (ship.collect && ship.recipient["quickDelivery"]!=true)||ship.freight_editing_blocked{return None;}
         rows(field(&ship.recipient,"items")).iter().filter_map(|item|{
             let origin=text(item,"origin");
             (["FACTORY","STORE"].contains(&origin)&&
@@ -370,6 +373,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             // Preserve the actual effective VAT choice in the presentation
             // projection even for legacy rows inheriting order.applyVat.
             display_recipient["vatOverride"]=field(native_ship,"vatIncluded").clone();
+            if crate::gateway::rules::is_direct_shipment(order){
+                display_recipient["_directShipment"]=json!(true);
+            }
             if let Some(row)=rows(field(&shipment_read,"shipments")).iter()
                 .find(|row|text(row,"shipmentId")==text(ship,"id")){
                 display_recipient["_editPermissions"]=field(row,"editPermissions").clone();
@@ -392,7 +398,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
                         (origin.clone(),value.as_i64())).collect())
                     .unwrap_or_default(),
                 freight_exempt:field(native_ship,"billingReasons").as_object()
-                    .is_some_and(|reasons|reasons.values().any(|v|v.as_str()==Some("EXEMPT"))),
+                    .is_some_and(|reasons|if crate::gateway::rules::is_direct_shipment(order){
+                        !reasons.is_empty() && reasons.values().all(|v|v.as_str()==Some("DIRECT_EXEMPT"))
+                    }else{reasons.values().any(|v|v.as_str()==Some("EXEMPT"))}),
                 freight_editing_blocked:field(native_ship,"freightEditingBlocked")
                     .as_bool().unwrap_or(false),
                 collect:text(native_ship,"freightCode")=="020",

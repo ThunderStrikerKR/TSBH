@@ -94,7 +94,7 @@ pub(super) fn vat_rate(recipient:&Value)->Result<i64,String>{
     }
     Ok(rate)
 }
-fn item_subtotal<'a>(items:impl IntoIterator<Item=&'a Value>)->Option<i64>{
+pub(super) fn item_subtotal<'a>(items:impl IntoIterator<Item=&'a Value>)->Option<i64>{
     let amounts=items.into_iter().map(|item|{
         if str_field(item,"productId").is_empty() || str_field(item,"variantId").is_empty(){
             return None;
@@ -182,6 +182,7 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
                  field(ship,"step").as_i64().is_some_and(|step|step>=3)))
             .map(|ship|str_field(ship,"recipientId").to_string()).collect()
     };
+    let direct=super::direct_shipment_policy::enabled(&order);
     let recipients = order.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or_else(|| "수취인 목록을 확인하세요.".to_string())?;
     for recipient in recipients {
@@ -194,7 +195,9 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
             let vid = str_field(item, "variantId").to_string();
             if vid.is_empty() { continue; }
             if let Some(product) = find_by_id(products, &pid) {
-                let unit_price = resolve_unit_price(product, &vid, client)?;
+                let unit_price = if direct {
+                    super::direct_shipment_policy::catalog_price(product,&vid)
+                }else{resolve_unit_price(product, &vid, client)?};
                 set(item, "unitPrice", unit_price)?;
                 if flag(field(item, "modelProposal"), "required") {
                     if let Some(variant) = rows(field(product, "variants"))
@@ -227,7 +230,7 @@ fn reception_totals(order:&Value,client:&Value,freight:&Value)->Result<Value,Str
         let bundles=rows(field(freight,"bundles")).iter()
             .filter(|bundle|field(bundle,"recipientId")==field(recipient,"id"))
             .collect::<Vec<_>>();
-        let shipping=if flag(client,"shippingFeeExcluded"){Some(0)}
+        let shipping=if !super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded") && !flag(recipient,"quickDelivery"){Some(0)}
             else if bundles.is_empty(){None}
             else{
                 bundles.iter()
@@ -284,7 +287,9 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     // Drafts inherit the selected dealer's default. An explicit recipient
     // override always wins. Store the resolved default for the UI and the
     // first-confirmation workflow; do not modify any confirmed order.
-    if let Some(default)=field(client,"defaultApplyVat").as_bool(){
+    if super::direct_shipment_policy::enabled(&order){
+        super::direct_shipment_policy::default_vat(&mut order)?;
+    }else if let Some(default)=field(client,"defaultApplyVat").as_bool(){
         set(&mut order,"applyVat",json!(default))?;
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
             set(row,"vatDefault",json!(default))?;
@@ -442,7 +447,8 @@ impl ReceptionEditQuoteCache{
         let total=payable(subtotal,shipping,vat);
         // shippingFee on the order is the aggregate bundle quote, not the
         // per-recipient total (a recipient with no bundles remains pending).
-        let shipping_fee=if flag(client,"shippingFeeExcluded"){Some(0)}
+        let shipping_fee=if !super::direct_shipment_policy::enabled(original) && flag(client,"shippingFeeExcluded") &&
+            !rows(field(original,"recipients")).iter().any(|row|flag(row,"quickDelivery")){Some(0)}
             else if freight_lines.is_empty(){None}
             else{freight_lines.iter().map(|line|safe(field(line,"billableCharge")))
                 .collect::<Option<Vec<_>>>().and_then(checked_sum)};

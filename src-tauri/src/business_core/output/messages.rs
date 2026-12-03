@@ -35,6 +35,7 @@ fn template_default(key: &str) -> Option<(&'static str, &'static [&'static str])
         "paymentGreeting" => Some(("안녕하세요.", &[])),
         "paymentItem" => Some(("{상품명} * {수량}개 : {금액}", &["상품명", "수량", "금액"])),
         "paymentFreight" => Some(("운임 : {운임}", &["운임"])),
+        "paymentQuickFreight" => Some(("퀵 운임 : {운임}", &["운임"])),
         "paymentVat" => Some(("부가세 : {부가세}", &["부가세"])),
         "paymentTotal" => Some(("합계 : {합계} 입니다.", &["합계"])),
         "paymentAccount" => Some(("{은행명} {계좌번호} {예금주} 입니다.", &["은행명", "계좌번호", "예금주"])),
@@ -61,6 +62,7 @@ fn template_label(key: &str) -> &str {
         "paymentGreeting" => "입금 안내 인사말",
         "paymentItem" => "상품별 금액 표시",
         "paymentFreight" => "운임 안내",
+        "paymentQuickFreight" => "퀵 운임 안내",
         "paymentVat" => "부가세 안내",
         "paymentTotal" => "총 청구액 안내",
         "paymentAccount" => "입금 계좌 안내",
@@ -77,7 +79,7 @@ fn allowed_variables(key: &str) -> &'static [&'static str] {
         "colorDefault" => &["색상", "상품명"],
         "quantityOne" => &["수취인", "상품명"],
         "paymentItem" => &["상품명", "수량", "금액"],
-        "paymentFreight" => &["운임"],
+        "paymentFreight" | "paymentQuickFreight" => &["운임"],
         "paymentVat" => &["부가세"],
         "paymentTotal" => &["합계"],
         "paymentAccount" => &["은행명", "계좌번호", "예금주"],
@@ -87,7 +89,7 @@ fn allowed_variables(key: &str) -> &'static [&'static str] {
 pub(super) fn validate_templates(settings: &Value) -> Result<(), String> {
     let edits = settings.get("automaticMessageTemplates").and_then(Value::as_object);
     let Some(edits) = edits else { return Ok(()) };
-    if edits.len() > 20 {
+    if edits.len() > 21 {
         return Err("등록할 수 없는 자동 메시지 유형이 포함됐습니다.".into());
     }
     let re = regex::Regex::new(r"\{([^{}]*)\}").unwrap();
@@ -186,6 +188,11 @@ fn once(items: impl IntoIterator<Item=String>) -> Vec<String> {
     let mut seen = HashSet::new();
     items.into_iter().filter(|item| seen.insert(item.to_owned())).collect()
 }
+pub(super) fn quick_freight_line(settings:&Value,code:&str,amount:&Value)->Result<String,String>{
+    let amount=money(amount);
+    let freight=if code=="020"{format!("착불 ({amount})")}else{amount};
+    render(settings,"paymentQuickFreight",&json!({"운임":freight}))
+}
 pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String> {
     let recipients = payload.get("recipients").and_then(Value::as_array)
         .ok_or("입금 안내용 배송 건 정보가 없습니다.")?;
@@ -249,7 +256,11 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
             else if recipient.get("freightExempt").and_then(Value::as_bool)==Some(true) {
                 "면제".into()
             } else { money(&recipient["shipping"]) };
-        parts.push(render(settings, "paymentFreight", &json!({"운임":freight}))?);
+        if recipient["quickDelivery"]==true{
+            parts.push(quick_freight_line(settings,freight_code,&recipient["quickCharge"])?);
+        }else{
+            parts.push(render(settings, "paymentFreight", &json!({"운임":freight}))?);
+        }
         let vat = recipient.get("applyVat").and_then(Value::as_bool)
             .ok_or("부가세 적용 기준이 없습니다.")?;
         vat_flags.push(vat);

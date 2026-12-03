@@ -302,6 +302,8 @@ fn payment_renotice_required(state:&Value,group_id:&str)->Result<bool,String>{
 /// identities can be proven unchanged. Missing evidence stays conservative.
 pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
     let (gi,ships)=active_shipments(state,group_id)?;
+    let (order,_)=context(state,ships[0])?;
+    if super::direct_shipment_policy::enabled(order){return Ok(false);}
     let group=&state["workflow"]["groups"][gi];
     if payment_renotice_required(state,group_id)?{return Ok(true);}
     let Some(notice)=rows(field(group,"notices")).last()else{
@@ -378,7 +380,9 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         let shipment_fee=if let Some(client)=w::party(state,shipment_order){
             w::billable_fee_total(ship,row,shipment_order,client)
         }else{w::fee_total(ship,row,shipment_order)};
-        if shipment_fee.is_none() &&
+        let quick_missing=flag(row,"quickDelivery") && rows(field(row,"items")).iter().any(|item|
+            super::manual_freight(row,str_field(item,"origin")).ok().flatten().is_none());
+        if (shipment_fee.is_none() || quick_missing) &&
             !issues.iter().any(|i|str_field(i,"recipientId")==str_field(row,"id")&&
                 has_value(field(i,"itemId"))&&str_field(i,"severity")=="ACTION"&&
                 ["MODEL","MODEL_CHOICE","ALIAS_CONFLICT","QUANTITY_LINK",
@@ -388,7 +392,9 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         }
     }
     if str_field(order,"orderType")=="RETAIL"{
-        issues.retain(|i|!["PRICE","FREIGHT"].contains(&str_field(i,"kind")));
+        if !super::direct_shipment_policy::enabled(order){
+            issues.retain(|i|!["PRICE","FREIGHT"].contains(&str_field(i,"kind")));
+        }
         return Ok(issues);
     }
     let client=w::party(state,order).ok_or(super::terminology::SHIPMENT_LINK_REQUIRED)?;
@@ -450,6 +456,15 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
         let (order,row)=context(state,ship)?;
         let name=if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")};
         let prefix=format!("{name}: ");
+        if next>=2 && flag(row,"quickDelivery") &&
+            rows(field(row,"items")).iter().any(|item|
+                super::manual_freight(row,str_field(item,"origin")).ok().flatten().is_none()){
+            messages.push(format!("{prefix}퀵 배송 운임을 직접 입력하세요."));
+        }
+        if super::direct_shipment_policy::enabled(order) && next>=2 &&
+            field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null(){
+            messages.push(format!("{prefix}판매금액 / 운임 미확정"));
+        }
         if str_field(order,"orderType")!="RETAIL"{
             if next>=2&&field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null()
                 &&messages.is_empty(){

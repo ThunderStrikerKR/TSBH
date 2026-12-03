@@ -212,6 +212,13 @@ pub fn analyze_raw(
     windows: Value, active_chat_handle: Option<String>,
     manual_client_id: Option<String>,
 ) -> Result<ReceptionAnalysis, String> {
+    analyze_raw_for_type(gateway,raw,windows,active_chat_handle,manual_client_id,false)
+}
+
+pub fn analyze_raw_for_type(
+    gateway:&dyn BandoGateway,raw:&str,windows:Value,active_chat_handle:Option<String>,
+    manual_client_id:Option<String>,direct:bool
+)->Result<ReceptionAnalysis,String>{
     if raw.trim().is_empty() {
         return Err("발주원문을 먼저 입력하세요.".to_owned());
     }
@@ -227,12 +234,10 @@ pub fn analyze_raw(
         "windows": windows,
         "activeChatHandle": active_chat_handle,
     });
-    let client_match = gateway.execute(
-        ReadOperation::AutoMatchReceptionClient, context.clone()
-    )?;
-    let candidates = gateway.execute(
-        ReadOperation::ReceptionClientCandidates, context
-    )?;
+    let client_match = if direct{json!({"clientId":"","name":"반도스탠드","source":"DIRECT_RETAIL"})}
+        else{gateway.execute(ReadOperation::AutoMatchReceptionClient,context.clone())?};
+    let candidates = if direct{json!({"candidates":[]})}
+        else{gateway.execute(ReadOperation::ReceptionClientCandidates, context)?};
     let client_candidates = candidates.get("candidates").and_then(Value::as_array)
         .cloned().unwrap_or_default();
 
@@ -245,9 +250,9 @@ pub fn analyze_raw(
     };
     let automatic = client_match.get("clientId").and_then(Value::as_str)
         .and_then(client_for);
-    let matched_client_name = automatic.map(|client| text(client, "name").to_owned());
-    let selected = manual_client_id.as_deref().and_then(client_for).or(automatic);
-    let chosen_client_name = selected.map(|client| text(client, "name").to_owned());
+    let matched_client_name = if direct{Some("반도스탠드".into())}else{automatic.map(|client| text(client, "name").to_owned())};
+    let selected = if direct{None}else{manual_client_id.as_deref().and_then(client_for).or(automatic)};
+    let chosen_client_name = if direct{Some("반도스탠드".into())}else{selected.map(|client| text(client, "name").to_owned())};
 
     // The client ID is valid for Rust product aliases, but this name-only
     // index has NO price tier. Passing only the ID deliberately leaves price

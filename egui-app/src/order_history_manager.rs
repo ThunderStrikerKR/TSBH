@@ -180,6 +180,8 @@ struct HistorySnapshot {
 }
 
 struct MemoEditor {
+    quick:bool,
+    editing:bool,
     shipment_id:String,
     expected_revision:Option<u64>,
     original:String,
@@ -499,6 +501,14 @@ fn paint_detail_products(ui:&Ui,rect:Rect,text:&str)->bool{
         ui,rect.width(),text,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
     crate::table::paint_shipment_detail_products(ui,rect,galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
 }
+fn quick_phone_editor(ship:&Value,revision:Option<u64>)->MemoEditor{
+    let original=field(ship,"quickDriverPhone").to_owned();
+    MemoEditor{quick:true,editing:original.is_empty(),shipment_id:field(ship,"id").to_owned(),
+        expected_revision:revision,draft:original.clone(),original,updated_at:field(ship,"quickDriverPhoneUpdatedAt").to_owned()}
+}
+fn is_quick_history_shipment(ship:&Value,row:&Value)->bool{
+    ship["quickSnapshot"]["recipient"]["quickDelivery"]==true || row["quickDelivery"]==true
+}
 fn history_shipment_logistics(shipment:Option<&Value>)->(String,String){
     // A detail block belongs to exactly one shipment. Never merge freight or
     // tracking from two distinct shipments for the same recipient.
@@ -592,8 +602,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             paint_center(ui,columns[3],field(row,"status"));
             let total=won(&row["total"]);
             let mut cautions=Vec::new();
-            if field(&row["order"],"orderType")=="RETAIL"{
-                cautions.push("소매 주문 / 결제 증빙 별도 확인");
+            if field(&row["order"],"orderType")=="RETAIL" &&
+                row["order"]["directShipmentVersion"].as_i64()!=Some(1){
+                cautions.push("이전 방식의 소매 주문");
             }
             if row["display"]["paymentEvidenceMissing"]==true{
                 cautions.push("기존 입금 표시 / 입금 기록 미확인");
@@ -632,6 +643,11 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 ui.make_persistent_id(("history-payment-time",id)),
                 history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
             let message=field(&row["display"],"trackingMessage");
+            let quick_ships=rows(&snapshot.state["workflow"]["shipments"]).iter().filter(|s|
+                field(s,"orderId")==id && s["legacyArchived"]!=true && s["transferred"]==true &&
+                rows(&row["recipients"]).iter().any(|r|field(r,"id")==field(s,"recipientId")&&is_quick_history_shipment(s,r))
+            ).collect::<Vec<_>>();
+            let all_quick=!quick_ships.is_empty() && rows(&row["recipients"]).iter().all(|r|r["quickDelivery"]==true);
             // Two independent compact action slots; the data-row click
             // region ends before this cell.
             let control=columns[6].shrink2(
@@ -648,11 +664,16 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     #[cfg(test)]
                     crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
-                    let copy=crate::button::action_with_min_width(actions,"운송장 복사",
-                        theme::ButtonRole::Standard,!message.is_empty(),copy_width);
+                    let copy=crate::button::action_with_min_width(actions,if all_quick{"전화번호"}else{"운송장 복사"},
+                        theme::ButtonRole::Standard,all_quick||!message.is_empty(),copy_width);
                     #[cfg(test)]
                     crate::ui_test_support::record("history order copy action",copy.rect);
-                    if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
+                    if copy.clicked(){
+                        if all_quick{
+                            if quick_ships.len()==1{*pending_memo=Some(quick_phone_editor(quick_ships[0],snapshot.state["revision"].as_u64()));}
+                            else if !expanded.contains(id){*pending_toggle=Some(id.to_owned());}
+                        }else{actions.ctx().copy_text(message.to_owned());}
+                    }
                 });
         },
         HistoryLine::Recipient(_,recipient_index,shipment_index)=>{
@@ -675,10 +696,20 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             let products=history_detail_products(snapshot,order_index,
                 recipient_index,shipment_index);
             let (freight,tracking)=history_shipment_logistics(shipment);
-            let freight_label=if freight=="운임 미확인"{freight.clone()}
-                else{format!("운임 {freight}")};
-            let tracking_label=if tracking=="운송장 미확인"{tracking.clone()}
-                else{format!("송장 {tracking}")};
+            let quick=shipment.is_some_and(|s|is_quick_history_shipment(s,recipient));
+            let freight_label=if quick{
+                let amount=shipment.and_then(|s|s["charges"].as_object())
+                    .and_then(|m|m.values().try_fold(0_i64,|sum,v|sum.checked_add(v.as_i64()?)));
+                let collect=field(display_recipient,"freightCode")=="020";
+                match amount{
+                    Some(n)=>format!("퀵 운임 {}{}",if collect{"착불 "}else{""},crate::display_format::display_won(n)),
+                    None=>"퀵 운임 미확인".to_owned()
+                }
+            }else if freight=="운임 미확인"{freight.clone()}else{format!("운임 {freight}")};
+            let tracking_label=if quick{
+                let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
+                if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}
+            }else if tracking=="운송장 미확인"{tracking.clone()}else{format!("송장 {tracking}")};
             paint_text(ui,columns[0],name,typography::ManagementTableCellRole::ClientName,false);
             let products_overflow=paint_detail_products(ui,columns[1],&products);
             paint_text(ui,columns[2],&freight_label,typography::ManagementTableCellRole::Description,false);
@@ -711,6 +742,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     if memo_button.clicked(){
                         if let Some(ship)=shipment{
                             *pending_memo=Some(MemoEditor{
+                                quick:false,editing:true,
                                 shipment_id:field(ship,"id").to_owned(),
                                 expected_revision:snapshot.state["revision"].as_u64(),
                                 original:memo_text.to_owned(),
@@ -719,11 +751,12 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                             });
                         }
                     }
-                    if crate::button::action(actions,"운송장 복사",
+                    if crate::button::action(actions,if quick{"전화번호"}else{"운송장 복사"},
                         theme::ButtonRole::Standard,
-                        shipment.is_some() && tracking!="운송장 미확인"
+                        shipment.is_some_and(|s|if quick{s["transferred"]==true}else{tracking!="운송장 미확인"})
                     ).clicked(){
-                        actions.ctx().copy_text(tracking.clone());
+                        if quick{if let Some(ship)=shipment{*pending_memo=Some(quick_phone_editor(ship,snapshot.state["revision"].as_u64()));}}
+                        else{actions.ctx().copy_text(tracking.clone());}
                     }
                 });
         },
@@ -940,8 +973,13 @@ impl OrderHistoryManager {
                 if self.memo_editor.as_ref().is_some_and(|editor|
                     editor.shipment_id==job.shipment_id){
                     match answer {
-                        Ok(_)=>{
-                            self.memo_editor=None;
+                        Ok(result)=>{
+                            if let Some(editor)=self.memo_editor.as_mut().filter(|e|e.quick){
+                                editor.original=field(&result,"phone").to_owned();
+                                editor.draft=editor.original.clone();editor.editing=false;
+                                editor.expected_revision=result["revision"].as_u64();
+                                editor.updated_at=field(&result,"updatedAt").to_owned();
+                            }else{self.memo_editor=None;}
                             self.memo_error=None;
                             self.refresh(ctx);
                         },
@@ -974,6 +1012,7 @@ impl OrderHistoryManager {
 
     pub fn show_memo_modal(&mut self,ctx:&egui::Context,work_area:Rect){
         if self.memo_editor.is_none(){return;}
+        if self.memo_editor.as_ref().is_some_and(|e|e.quick){self.show_quick_phone_modal(ctx,work_area);return;}
         crate::popup::modal_backdrop(ctx,"history-memo-modal-backdrop",false);
         let busy=self.memo_save_job.is_some();
         let writable=self.gateway.shipment_memo_write_enabled() && !self.refresh_job.required() && self.error.is_none();
@@ -1060,6 +1099,51 @@ impl OrderHistoryManager {
                 });
                 self.memo_error=None;
             }
+        }
+    }
+
+    fn show_quick_phone_modal(&mut self,ctx:&egui::Context,work_area:Rect){
+        let busy=self.memo_save_job.is_some();
+        let writable=self.gateway.shipment_memo_write_enabled()&&!self.refresh_job.required()&&self.error.is_none();
+        let Some(editor)=self.memo_editor.as_mut()else{return;};
+        let mut close=false;let mut save=false;
+        let width=crate::popup::modal_bounded_content_width(work_area.width(),360.0);
+        crate::popup::modal_backdrop(ctx,"history-quick-phone-backdrop",false);
+        crate::popup::modal_window(ctx,"퀵 기사 전화번호","history-quick-phone",work_area)
+            .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
+                crate::popup::modal_flow_workspace(ui,|workspace|{
+                    close=workspace.header("퀵 기사 전화번호","닫기",!busy);
+                    workspace.scroll_region("history-quick-phone-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                        ui.label(typography::caption("전화번호"));
+                        let width=ui.available_width();
+                        let input=crate::input::compact_text_field(ui,&mut editor.draft,width,editor.editing&&writable&&!busy);
+                        crate::floating_notice::section(ui.ctx(),"history.quick-phone.save",input.rect);
+                    });
+                    workspace.footer_single(|bar|{
+                        if crate::button::action(bar,"변경",theme::ButtonRole::Standard,writable&&!busy&&!editor.editing&&!editor.original.is_empty()).clicked(){editor.editing=true;}
+                        if crate::button::action(bar,"복사",theme::ButtonRole::Standard,!busy&&!editor.original.is_empty()).clicked(){bar.ctx().copy_text(editor.original.clone());}
+                        let save_button=crate::button::action(bar,"저장",theme::ButtonRole::Primary,writable&&!busy&&editor.editing&&editor.draft!=editor.original&&editor.expected_revision.is_some()&&crate::order_history_memo::valid_quick_phone(&editor.draft));
+                        crate::floating_notice::clicked(bar.ctx(),"history.quick-phone.save",&save_button);
+                        if save_button.clicked(){save=true;}
+                    });
+                    crate::floating_notice::sync(ctx,"history.quick-phone.error","history.quick-phone.save",
+                        crate::floating_notice::Tone::Error,if close||save{None}else{self.memo_error.as_deref()});
+                });
+            });
+        if close&&!busy{self.memo_editor=None;self.memo_error=None;return;}
+        if save&&!busy&&writable{
+            let Some(revision)=editor.expected_revision else{return;};
+            let shipment_id=editor.shipment_id.clone();
+            let phone=editor.draft.clone();
+            let (sender,receiver)=mpsc::channel();
+            let gateway=Arc::clone(&self.gateway);let wake=ctx.clone();
+            let target=shipment_id.clone();
+            std::thread::spawn(move||{
+                let _=sender.send(gateway.save_quick_driver_phone(revision,&target,&phone));
+                wake.request_repaint();
+            });
+            self.memo_save_job=Some(MemoSaveJob{shipment_id,receiver});
+            self.memo_error=None;
         }
     }
 

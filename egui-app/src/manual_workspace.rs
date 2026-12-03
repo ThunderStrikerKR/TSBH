@@ -49,7 +49,7 @@ pub fn native_order(
     let now=chrono::Utc::now().to_rfc3339();
     let initialized=gateway.execute(ReadOperation::NewReception,json!({
         "action":"new_reception","id":row.id,"clientId":row.client_id,
-        "orderType":row.order_type,"now":now
+        "orderType":row.order_type,"now":now,"directShipment":row.order_type=="RETAIL"
     }))?;
     let mut order=initialized.get("order").filter(|v|v.is_object())
         .ok_or("발주서를 준비하지 못했습니다.")?.clone();
@@ -88,7 +88,7 @@ pub fn native_direct_order(
     let now=chrono::Utc::now().to_rfc3339();
     let initialized=gateway.execute(ReadOperation::NewReception,json!({
         "action":"new_reception","id":row.id,"clientId":row.client_id,
-        "orderType":row.order_type,"now":now
+        "orderType":row.order_type,"now":now,"directShipment":row.order_type=="RETAIL"
     }))?;
     let mut order=initialized.get("order").filter(|v|v.is_object())
         .ok_or("직접 입력을 시작하지 못했습니다.")?.clone();
@@ -440,7 +440,7 @@ fn manual_worksheet_cells(model:&Value)
                 push(Some(text(item,"id").to_owned()),field,4+index,column);
             }
         }
-        if text(row,"freightCode")!="020"{
+        if text(row,"freightCode")!="020" || row["quickDelivery"]==true{
             push(None,"shippingCharge",4+items.len(),2);
         }
     }
@@ -565,7 +565,10 @@ fn manual_view_quote(
     })).ok()?;
     let updated=preview.get("order")?;
     let state=gateway.load_business_state().ok()?;
-    let client=list(&state,"clients").iter().find(|client|text(client,"id")==id)?;
+    let company=crate::gateway::rules::is_direct_shipment(updated)
+        .then(||crate::gateway::rules::direct_shipment_party(&state));
+    let client=if let Some(company)=company.as_ref(){company}
+        else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};
     let inputs=price_input_snapshot(updated);
     let basis=crate::pricing_basis::snapshot(&state,client,updated);
     if let Some(previous)=previous.filter(|quote|
@@ -631,6 +634,7 @@ fn price_input_snapshot(order:&Value)->Value{
             "dispatchOrigin":get("dispatchOrigin"),
             "freightCode":get("freightCode"),
             "shippingCharges":get("shippingCharges"),
+            "quickDelivery":get("quickDelivery"),
             "shippingCharge":get("shippingCharge"),
             "remoteDelivery":get("remoteDelivery"),
             "vatDefault":get("vatDefault"),
@@ -866,7 +870,7 @@ pub fn apply_inline(
             "validationApproval"|"cancelValidationApproval"|"requestCustomerInquiry"|"cancelCustomerInquiry"=>"native_validation_approval",
             "name"|"address"|"mobile"|"phone"|"note"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
-            "remoteDelivery"|"vatOverride"=>"set_manual_delivery_option",
+            "remoteDelivery"|"vatOverride"|"quickDelivery"=>"set_manual_delivery_option",
             "vatSettings"=>"set_manual_vat_settings",
             "addItem"=>"add_manual_item",
             _=>return Err("지원하지 않는 수취인 입력 항목입니다.".into())
@@ -1051,9 +1055,12 @@ pub fn apply_inline(
     let (quote,quote_error)=if let Some(id)=source.client_id.as_deref(){
         let result=(||->Result<Value,String>{
             let state=gateway.load_business_state()?;
-            let client=state["clients"].as_array().and_then(|clients|
+            let company=crate::gateway::rules::is_direct_shipment(&updated)
+                .then(||crate::gateway::rules::direct_shipment_party(&state));
+            let client=if let Some(company)=company.as_ref(){company}
+                else{state["clients"].as_array().and_then(|clients|
                 clients.iter().find(|client|client["id"].as_str()==Some(id))
-            ).ok_or("거래처의 가격 기준이 없습니다.")?;
+            ).ok_or("거래처의 가격 기준이 없습니다.")?};
             let basis=crate::pricing_basis::snapshot(&state,client,&updated);
             // The native PRICE MASTER must also be unchanged. An unrelated
             // database revision does not alter this order-scoped dependency.
@@ -1907,10 +1914,13 @@ impl ManualWorkspace {
                 let (quote,quote_error)=if let Some(id)=selected_client.as_deref(){
                     let result=(||->Result<Value,String>{
                         let state=service.load_business_state()?;
-                        let client=state["clients"].as_array()
+                        let company=crate::gateway::rules::is_direct_shipment(&order)
+                            .then(||crate::gateway::rules::direct_shipment_party(&state));
+                        let client=if let Some(company)=company.as_ref(){company}
+                            else{state["clients"].as_array()
                             .and_then(|clients|clients.iter().find(|client|
                                 client["id"].as_str()==Some(id)))
-                            .ok_or("선택한 거래처의 단가 기준을 찾지 못했습니다.")?;
+                            .ok_or("선택한 거래처의 단가 기준을 찾지 못했습니다.")?};
                         let basis=crate::pricing_basis::snapshot(&state,client,&order);
                         if price_inputs_unchanged &&
                            cached_quote.as_ref().is_some_and(|saved|
@@ -2587,8 +2597,8 @@ impl ManualWorkspace {
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                 Some(code=="020"),
                                                                 remote_ready.then_some(remote),
-                                                                true,can_mutate,can_mutate,can_mutate,true,
-                                                                crate::indexed_freight_exempt(quote_index.as_deref(),row)
+                                                                true,can_mutate,can_mutate,can_mutate && row["quickDelivery"]!=true,true,
+                                                                (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {
                                                                 self.queue_cell_selection(
@@ -2599,8 +2609,8 @@ impl ManualWorkspace {
                                                                 );
                                                             }
                                                             if self.selected_item.is_none() &&
-                                                                self.selected_field=="shippingCharge" && code!="020" &&
-                                                                !crate::indexed_freight_exempt(quote_index.as_deref(),row) &&
+                                                                self.selected_field=="shippingCharge" && (code!="020" || row["quickDelivery"]==true) &&
+                                                                (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
                                                                 self.cell_editor_open() {
                                                                 if let Some(rect)=freight.amount_rect {
                                                                     let (_,navigation,finished)=
@@ -2637,10 +2647,13 @@ impl ManualWorkspace {
                                                             let origin=if text(row,"dispatchOrigin")=="STORE"{
                                                                 "STORE"
                                                             }else{"FACTORY"};
-                                                            if let Some(next_origin)=
-                                                                crate::composite_reception::reception_item_origin_action_editable(
-                                                                    items_ui,Some(origin),can_mutate
-                                                                ){
+                                                            let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate)));
+                                                            if let Some(checked)=quick{
+                                                                chosen=Some(("set_manual_delivery_option".into(),
+                                                                    json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));
+                                                            }
+                                                            if let Some(next_origin)=next_origin{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{
                                                                         "recipientId":rid,"field":"dispatchOrigin"
@@ -2905,7 +2918,7 @@ impl ManualWorkspace {
                 }else if self.selected_field=="shippingCharge"{
                     let collect=self.model.as_ref().and_then(|model|
                         list(model,"rows").get(self.selected_recipient)
-                    ).is_some_and(|row|text(row,"freightCode")=="020");
+                    ).is_some_and(|row|text(row,"freightCode")=="020" && row["quickDelivery"]!=true);
                     if collect {
                         self.error=Some("착불인 주문은 운임을 수정할 수 없습니다.".into());
                         self.pending_select_after_apply=None;
@@ -3769,7 +3782,7 @@ mod manual_workspace_modal_routing_tests {
         assert!(layout.contains("ScrollBarVisibility::VisibleWhenNeeded"));
         assert!(layout.contains("reception_freight_row_controls("),
             "freight controls must use the Reception component in the scroll");
-        assert!(layout.contains("reception_item_origin_action_editable("),
+        assert!(layout.contains("reception_origin_and_quick("),
             "dispatch origin must stay inside the product/freight card");
         assert!(layout.contains("self.selected_field==\"shippingCharge\""),
             "freight direct editing must remain accessible");
@@ -3800,7 +3813,7 @@ mod manual_workspace_modal_routing_tests {
             "reception_item_row(",
             "reception_item_header_action(",
             "reception_freight_row_controls(",
-            "reception_item_origin_action_editable(",
+            "reception_origin_and_quick(",
             "reception_recipient_navigator("
         ] {
             assert!(render.contains(common),"{common} is not reused");

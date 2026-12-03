@@ -380,6 +380,14 @@ fn edit_fields(
                 }))?;
             }
         }
+        if let Some(quick)=row.get("quickDelivery"){
+            let enabled=quick.as_bool().ok_or("퀵 배송 선택값이 잘못되었습니다.")?;
+            if list(native,"rows")?[idx].get("quickDelivery").and_then(Value::as_bool).unwrap_or(false)!=enabled{
+                apply_step("set_manual_delivery_option",native,keys,json!({
+                    "cell":{"recipientId":rid,"field":"quickDelivery"},"value":enabled
+                }))?;
+            }
+        }
         if let Some(charges)=row.get("shippingCharges"){
             let map=charges.as_object().ok_or("수취인 운임 정보 형식 오류")?;
             if map.keys().any(|key|!matches!(key.as_str(),"FACTORY"|"STORE")){

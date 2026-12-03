@@ -95,7 +95,7 @@ pub(super) fn resolve_recipient(recipient: &Value) -> Result<Value, String> {
     } else {
         analysis["suggestedChecked"].as_bool().unwrap_or(false)
     };
-    analysis["checked"] = json!(checked);
+    analysis["checked"] = json!(checked && !super::flag(recipient,"quickDelivery"));
     analysis["manual"] = json!(manually_set);
     // Tie a visible engine decision to the exact delivery address.
     // Async UI results from an old address must never auto-check a new one.

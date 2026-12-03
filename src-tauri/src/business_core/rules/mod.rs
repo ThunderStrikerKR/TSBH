@@ -160,6 +160,19 @@ mod manual_structure;
 mod message_template_validation;
 mod catalog_item;
 mod retail_operations;
+mod direct_shipment_policy;
+pub(crate) use direct_shipment_policy::enabled as is_direct_shipment;
+pub(crate) fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
+    reconciliation::company_client(state)
+}
+pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),String>{
+    if flag(recipient,"quickDelivery")==quick{return Ok(());}
+    set(recipient,"quickDelivery",json!(quick))?;
+    // Never reuse a manual parcel amount as a quick fee, or vice versa.
+    set(recipient,"shippingCharges",json!({}))?;
+    if let Some(map)=recipient.as_object_mut(){map.remove("shippingCharge");}
+    Ok(())
+}
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;
@@ -215,6 +228,12 @@ pub(crate) fn validate_workflow_transition(state:&Value,before:&Value)->Result<(
 /// immutable. Only reply targets and newly appended evidence are validated.
 pub(crate) fn validate_workflow_transition_shared_core(state:&Value,before:&Value)->Result<(),String>{
     validation::validate_factory_transition(state,before)
+}
+
+pub(crate) fn valid_quick_phone(phone:&str)->bool{
+    if !phone.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|' ')){return false;}
+    let digits=phone.chars().filter(|c|c.is_ascii_digit()).collect::<String>();
+    (10..=11).contains(&digits.len()) && ["010","011","016","017","018","019"].iter().any(|p|digits.starts_with(*p))
 }
 
 pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {

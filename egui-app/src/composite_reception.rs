@@ -460,12 +460,22 @@ pub(crate) fn freight_actions_need_second_row(available_width:f32)->bool{
 /// Workflow freight rows have independent permissions: the amount can be
 /// blocked for COD/waived shipments while the freight-code and locality
 /// controls remain available until the shipment is transferred.
-pub(crate) struct FreightRowState{exempt:bool,required:bool,editing:bool}
+pub(crate) struct FreightRowState{exempt:bool,required:bool,editing:bool,editable_exempt:bool,quick:bool}
 impl From<bool> for FreightRowState{
-    fn from(exempt:bool)->Self{Self{exempt,required:false,editing:false}}
+    fn from(exempt:bool)->Self{Self{exempt,required:false,editing:false,editable_exempt:false,quick:false}}
 }
 impl From<(bool,bool,bool)> for FreightRowState{
-    fn from((exempt,required,editing):(bool,bool,bool))->Self{Self{exempt,required,editing}}
+    fn from((exempt,required,editing):(bool,bool,bool))->Self{Self{exempt,required,editing,editable_exempt:false,quick:false}}
+}
+impl From<(bool,bool,bool,bool)> for FreightRowState{
+    fn from((exempt,required,editing,editable_exempt):(bool,bool,bool,bool))->Self{
+        Self{exempt,required,editing,editable_exempt,quick:false}
+    }
+}
+impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
+    fn from((exempt,required,editing,editable_exempt,quick):(bool,bool,bool,bool,bool))->Self{
+        Self{exempt,required,editing,editable_exempt,quick}
+    }
 }
 pub fn reception_freight_row_controls(
     ui:&mut Ui,label:&str,amount:Option<i64>,collect:Option<bool>,
@@ -473,7 +483,7 @@ pub fn reception_freight_row_controls(
     amount_editable:bool,collect_editable:bool,remote_editable:bool,
     remote_visible:bool,state:impl Into<FreightRowState>
 )->ReceptionFreightEdit{
-    let FreightRowState{exempt,required,editing}=state.into();
+    let FreightRowState{exempt,required,editing,editable_exempt,quick}=state.into();
     let mut clicked=false;
     let mut amount_click_pos=None;
     let mut remote_clicked=false;
@@ -517,7 +527,7 @@ pub fn reception_freight_row_controls(
                 let role=crate::highlight::freight_role(required,crate::one_touch::stage(price).freight());
                 let displayed=reception_freight_money_readonly(price,&mut amount_text,(exempt,role,editing));
                 amount_rect=Some(displayed.rect);
-                if amount_editable && collect!=Some(true) && !exempt{
+                if amount_editable && (collect!=Some(true) || quick) && (!exempt || editable_exempt){
                     let hit=price.interact(
                         displayed.rect,
                         price.make_persistent_id(("edit-applied-freight",label)),
@@ -591,7 +601,13 @@ pub fn reception_freight_row_controls(
 pub fn reception_item_origin_action_editable(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool
 )->Option<&'static str>{
+    reception_origin_and_quick(ui,dispatch_origin,editable,None).0
+}
+pub(crate) fn reception_origin_and_quick(
+    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
+)->(Option<&'static str>,Option<bool>){
     let mut selection=None;
+    let mut quick_change=None;
     ui.horizontal(|bar|{
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
             let button=|right:&mut Ui,label:&str,selected:bool|{
@@ -605,10 +621,13 @@ pub fn reception_item_origin_action_editable(
             if button(right,"공장",dispatch_origin==Some("FACTORY")){
                 selection=Some("FACTORY");
             }
+            if let Some((mut checked,enabled))=quick{
+                if checkbox(right,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
+            }
             right.label(typography::caption("발송지:"));
         });
     });
-    selection
+    (selection,quick_change)
 }
 
 /// In the dedicated "발주서 합계" card, show the right-aligned total amount

@@ -95,7 +95,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             let vat = super::pricing::vat_applies(order, recipient);
             let freight_code = workflow::shipment_freight_code(order, recipient);
             let excluded = workflow::party(state, order)
-                .is_some_and(|client| flag(client, "shippingFeeExcluded"));
+                .is_some_and(|client| flag(client, "shippingFeeExcluded")) && !flag(recipient,"quickDelivery");
             let remote = super::remote_delivery::resolve_shipment(recipient,ship,order)?;
             let mut display_charges = serde_json::Map::new();
             let mut billing_reasons = serde_json::Map::new();
@@ -105,7 +105,10 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(ship,"charges"),origin)),recipient,ship,order);
                 let (amount,reason)=super::shipping::billing_charge(applied,excluded,freight_code);
-                display_charges.insert(origin.to_string(),json!(amount));
+                let reason=if super::direct_shipment_policy::enabled(order) && !flag(recipient,"quickDelivery") && reason=="CHARGED" && amount==Some(0){
+                    "DIRECT_EXEMPT"
+                }else{reason};
+                display_charges.insert(origin.to_string(),json!(if flag(recipient,"quickDelivery"){applied}else{amount}));
                 billing_reasons.insert(origin.to_string(),json!(reason));
             }
             all_vat &= vat;
@@ -132,7 +135,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 "freightCode": freight_code,
                 "displayCharges": display_charges,
                 "billingReasons": billing_reasons,
-                "freightEditingBlocked": freight_code == "020" || excluded,
+                "freightEditingBlocked": (freight_code == "020" || excluded) && !flag(recipient,"quickDelivery"),
                 "vatIncluded": vat
             });
             // Omit the optional locality projection for ordinary orders to
@@ -148,7 +151,8 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
         let step=super::workflow_stages::prefix(stage_validity);
         let needs_notice = workflow_issues::notice_pending(state, group_id)?;
         if needs_notice{stage_validity[2]=false;stage_validity[3]=false;}
-        let next_step = if needs_notice && step >= 2 { 3 } else { step + 1 };
+        let next_step = if super::direct_shipment_policy::enabled(first_order) && step>=2 {5}
+            else if needs_notice && step >= 2 { 3 } else { step + 1 };
         let blockers = if next_step <= 4 {
             workflow_issues::stage_issues(state, group_id, next_step)?
         } else { Vec::new() };

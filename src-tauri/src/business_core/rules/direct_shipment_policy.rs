@@ -1,0 +1,135 @@
+//! Direct-shipment policy for new RETAIL receipts only. Historical RETAIL
+//! orders keep their frozen prices and approval records. The common pricing,
+//! shipping, and stage reducers remain the owners of their respective data.
+use serde_json::{json,Value};
+use super::{field,rows,safe,set,str_field};
+
+pub(crate) fn enabled(order:&Value)->bool{
+    str_field(order,"orderType")=="RETAIL" &&
+        field(order,"directShipmentVersion").as_i64()==Some(1)
+}
+
+pub(super) fn catalog_price(product:&Value,variant_id:&str)->Value{
+    rows(field(product,"variants")).iter()
+        .find(|variant|str_field(variant,"id")==variant_id)
+        .and_then(|variant|safe(field(variant,"retail")))
+        .filter(|amount|*amount>0).map_or(Value::Null,|amount|json!(amount))
+}
+
+pub(super) fn default_vat(order:&mut Value)->Result<(),String>{
+    let default=field(order,"applyVat").as_bool().unwrap_or(true);
+    for recipient in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
+        if field(recipient,"vatDefault").is_null(){set(recipient,"vatDefault",json!(default))?;}
+        if field(recipient,"vatRateBps").is_null(){set(recipient,"vatRateBps",json!(0))?;}
+    }
+    Ok(())
+}
+
+pub(super) fn automatic_fee(recipient:&Value)->Option<i64>{
+    if super::flag(recipient,"quickDelivery"){return None;}
+    super::pricing::item_subtotal(rows(field(recipient,"items")).iter())
+        .map(|total|if total>=80_000{0}else{3_000})
+}
+
+/// A single automatic customer charge per recipient, even if a shipment
+/// contains both origins. Physical delivery grouping remains unchanged.
+/// Existing per-origin staff overrides and remote rules remain in the
+/// shared shipping pipeline; final recipient-level edit wiring is separate.
+pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),String>{
+    for recipient in rows(field(order,"recipients")){
+        let id=str_field(recipient,"id");
+        let mut indices=bundles.iter().enumerate().filter(|(_,bundle)|
+            str_field(bundle,"recipientId")==id).map(|(i,_)|i).collect::<Vec<_>>();
+        if indices.is_empty(){continue;}
+        indices.sort_by_key(|i|if str_field(&bundles[*i],"origin")==str_field(recipient,"dispatchOrigin"){0}else{1});
+        if super::flag(recipient,"quickDelivery"){continue;}
+        let fee=automatic_fee(recipient);
+        for (position,index) in indices.into_iter().enumerate(){
+            let base=if position==0{fee}else{fee.map(|_|0)};
+            let applied=super::remote_delivery::multiply(base,recipient);
+            let bundle=&mut bundles[index];
+            set(bundle,"baseRecommendation",json!(base))?;
+            set(bundle,"recommendation",json!(applied))?;
+            set(bundle,"source",json!("DIRECT_RETAIL"))?;
+            set(bundle,"reason",json!(if base.is_none(){"상품금액 확인 필요"}else{"수취인별 직접발송 기본 운임"}))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn row(id:&str,amount:i64)->Value{
+        json!({"id":id,"items":[{"id":"i","productId":"p","variantId":"v",
+            "unitPrice":amount,"quantity":1,"origin":"FACTORY"}]})
+    }
+    #[test]
+    fn direct_retail_threshold_is_per_recipient_and_exact(){
+        for (amount,expected) in [(79_999,3_000),(80_000,0),(80_001,0)]{
+            assert_eq!(automatic_fee(&row("r",amount)),Some(expected));
+        }
+        let mut unknown=row("r",80_000);
+        unknown["items"][0]["unitPrice"]=Value::Null;
+        assert_eq!(automatic_fee(&unknown),None);
+    }
+    #[test]
+    fn mixed_origins_do_not_duplicate_automatic_fee(){
+        let mut r=row("r",40_000);
+        r["dispatchOrigin"]=json!("FACTORY");
+        r["items"].as_array_mut().unwrap().push(json!({
+            "productId":"p2","variantId":"v2","unitPrice":30_000,"quantity":1,"origin":"STORE"
+        }));
+        let order=json!({"orderType":"RETAIL","directShipmentVersion":1,"recipients":[r,row("s",80_000)]});
+        let mut bundles=vec![json!({"recipientId":"r","origin":"STORE"}),
+            json!({"recipientId":"r","origin":"FACTORY"}),json!({"recipientId":"s","origin":"FACTORY"})];
+        apply_base_freight(&order,&mut bundles).unwrap();
+        assert_eq!(bundles[0]["baseRecommendation"],0);
+        assert_eq!(bundles[1]["baseRecommendation"],3000);
+        assert_eq!(bundles[2]["baseRecommendation"],0);
+    }
+    #[test]
+    fn zero_rate_uses_common_vat_calculation_and_preserves_edits(){
+        let mut order=json!({"orderType":"RETAIL","directShipmentVersion":1,
+            "applyVat":true,"recipients":[row("r",70_000)]});
+        default_vat(&mut order).unwrap();
+        for checked in [true,false]{
+            order["recipients"][0]["vatOverride"]=json!(checked);
+            let totals=super::super::pricing::shipment_amounts(&order,&order["recipients"][0],Some(3000)).unwrap();
+            assert_eq!(totals["total"],73000);
+        }
+        order["recipients"][0]["vatRateBps"]=json!(1000);
+        order["recipients"][0]["vatOverride"]=json!(true);
+        default_vat(&mut order).unwrap();
+        let totals=super::super::pricing::shipment_amounts(&order,&order["recipients"][0],Some(3000)).unwrap();
+        assert_eq!(totals["total"],80300);
+    }
+    #[test]
+    fn quick_mode_resets_manual_amounts_and_excludes_parcel_combinations(){
+        let mut recipient=row("r",70_000);
+        recipient["shippingCharges"]=json!({"FACTORY":3000});
+        let agency=json!({"orderType":"AGENCY"});
+        let dealer=json!({"orderType":"DEALER"});
+        let retail=json!({"orderType":"RETAIL","directShipmentVersion":1});
+        assert!(super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+        assert!(super::super::shipping::parcel_combination_allowed(&dealer,&recipient));
+        assert!(!super::super::shipping::parcel_combination_allowed(&retail,&recipient));
+        super::super::set_quick_delivery(&mut recipient,true).unwrap();
+        assert_eq!(recipient["shippingCharges"],json!({}));
+        assert_eq!(automatic_fee(&recipient),None);
+        assert!(!super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+        assert!(!super::super::shipping::parcel_combination_allowed(&dealer,&recipient));
+        recipient["shippingCharges"]=json!({"FACTORY":25000});
+        super::super::set_quick_delivery(&mut recipient,false).unwrap();
+        assert_eq!(recipient["shippingCharges"],json!({}));
+        assert_eq!(automatic_fee(&recipient),Some(3000));
+        assert!(super::super::shipping::parcel_combination_allowed(&agency,&recipient));
+    }
+    #[test]
+    fn legacy_orders_do_not_acquire_new_policy(){
+        assert!(!enabled(&json!({"orderType":"RETAIL"})));
+        assert!(!enabled(&json!({"orderType":"AGENCY","directShipmentVersion":1})));
+        assert!(enabled(&json!({"orderType":"RETAIL","directShipmentVersion":1})));
+        assert_eq!(catalog_price(&json!({"variants":[{"id":"v","retail":35000,"wholesale":10000}]}),"v"),35000);
+    }
+}

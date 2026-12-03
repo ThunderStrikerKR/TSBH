@@ -614,7 +614,8 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                     "quantity",item.get("quantity"),1,None,None);
             }
             let price=field(item,"unitPrice").as_i64();
-            if str_field(o,"orderType")!="RETAIL"&&!str_field(o,"clientId").is_empty()&&
+            if (super::direct_shipment_policy::enabled(o) ||
+                (str_field(o,"orderType")!="RETAIL"&&!str_field(o,"clientId").is_empty()))&&
                !str_field(item,"productId").is_empty()&&!str_field(item,"variantId").is_empty()&&
                 price.is_none_or(|n|!(0..=super::MAX_SAFE).contains(&n)){
                 add(&mut issues,o,Some(row),Some(item),"PRICE","판매가를 등록하세요",

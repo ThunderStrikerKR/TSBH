@@ -355,7 +355,7 @@ fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool)->Vec<In
         push(Some(id),"unitPrice",index+1,2,6+index*2,editable);
     }
     push(None,"shippingCharge",items.len()+1,2,5+items.len()*2,
-        editable && recipient["freightCode"].as_str()!=Some("020"));
+        editable && (recipient["freightCode"].as_str()!=Some("020") || recipient["quickDelivery"]==true));
     entries
 }
 // Confirmed rows reuse the worksheet grid; each dispatch origin has its own freight cell.
@@ -667,7 +667,7 @@ fn confirmable_reception_quote(
     source:&WorkingReception,quote:&serde_json::Value
 )->bool{
     let Some(client_id)=source.client_id.as_deref()
-        .filter(|id|!id.trim().is_empty()) else{return false;};
+        .filter(|id|source.order_type=="RETAIL" || !id.trim().is_empty()) else{return false;};
     let source_ready=if source.raw.trim().is_empty(){
         source.manual_model.as_ref().is_some_and(|model|
             model.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT") &&
@@ -677,7 +677,7 @@ fn confirmable_reception_quote(
         source.analysis_raw.as_deref()==Some(source.raw.as_str()) &&
             source.analysis_evidence.is_some()
     };
-    source_ready && source.order_type!="RETAIL" &&
+    source_ready &&
         quote.get("orderId").and_then(serde_json::Value::as_str)==Some(source.id.as_str()) &&
         quote.get("sourceRaw").and_then(serde_json::Value::as_str)==Some(source.raw.as_str()) &&
         quote.get("orderType").and_then(serde_json::Value::as_str)==Some(source.order_type.as_str()) &&
@@ -808,10 +808,14 @@ pub(crate) fn indexed_quote(quote:&serde_json::Value)->Arc<QuoteDisplayIndex>{
 }
 fn clear_quote_display_cache(){QUOTE_DISPLAY_CACHE.with(|cache|cache.borrow_mut().clear());}
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
+    if recipient["quickDelivery"]==true{return false;}
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
-        .is_some_and(|line|line["billingReason"].as_str()==Some("EXEMPT"))
+        .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
+    if recipient["quickDelivery"]==true{
+        return quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
+    }
     if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let line=quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
@@ -821,6 +825,9 @@ fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_js
 /// Display the charged freight, not the retained parcel tariff.
 /// Legacy prepaid snapshots may contain only appliedCharge.
 fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_json::Value)->Option<i64>{
+    if recipient["quickDelivery"]==true{
+        return quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
+    }
     if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let line=quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
@@ -1704,13 +1711,15 @@ impl BandoEgui {
         let gateway=Arc::clone(&self.gateway);
         let old_quote=quote.clone();
         let selected_id=client_id.clone();
+        let retail=row.order_type=="RETAIL";
         let mut read=screen_refresh::ReadRefresh::default();
         read.submit(ctx.clone(),move||->Result<bool,String>{
                 let state=gateway.load_business_state()?;
-                let client=state.get("clients").and_then(serde_json::Value::as_array)
+                let company=retail.then(||gateway::rules::direct_shipment_party(&state));
+                let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(serde_json::Value::as_array)
                     .and_then(|clients|clients.iter().find(|client|
                         client["id"].as_str()==Some(selected_id.as_str())))
-                    .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?;
+                    .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
                 let order=serde_json::json!({"recipients":rows});
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
@@ -2825,7 +2834,7 @@ impl BandoEgui {
         let Some(ship)=group.shipments.iter().find(|s|
             s.id==selection.shipment_id && s.order_id==selection.order_id)else{return;};
         let editable=ship.edit_allowed("recipient");
-        let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
+        let freight_editable=editable && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true);
         if !confirmed_navigation_entries(ship,editable,freight_editable).iter()
             .any(|entry|entry.cell.enabled && entry.target==target){return;}
         let original=if target.field=="shippingCharge"{
@@ -4328,7 +4337,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     }
 
     fn open_client_chooser(&mut self, ctx: &egui::Context) {
-        if self.client_chooser.is_some(){return;}
+        if self.client_chooser.is_some() || self.order_type==OrderType::Retail{return;}
         // Do not display a chooser that could submit a conflicting request.
         match self.reception_job_admission(ReceptionJob::ManualClient,false){
             JobAdmission::Start=>{},
@@ -4580,6 +4589,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             draft.client_selection.as_deref() == Some("MANUAL") ||
             draft.manual_model.is_some()
         ).and_then(|draft| draft.client_id.clone());
+        let retail=self.order_type==OrderType::Retail;
         let manual_receipt=association.filter(|draft|
             draft.manual_model.is_some()
         ).cloned();
@@ -4587,9 +4597,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_receiver = Some(receiver);
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
-                let mut analysis=reception_service::analyze_raw(
+                let mut analysis=if retail{reception_service::analyze_raw_for_type(
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,true
+                )?}else{reception_service::analyze_raw(
                     gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id
-                )?;
+                )?};
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
                     // not a fresh UI parser. The source must still be exact.
@@ -4719,11 +4731,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let matched=row.client_match.as_ref()?;
         if !matches!(matched.get("source").and_then(serde_json::Value::as_str),
-            Some("KAKAO_TITLE"|"KAKAO_REMEMBERED"|"RAW_EXPLICIT")){
+            Some("KAKAO_TITLE"|"KAKAO_REMEMBERED"|"RAW_EXPLICIT"|"DIRECT_RETAIL")){
             return None;
         }
         matched.get("clientId").and_then(serde_json::Value::as_str)
-            .filter(|id|!id.trim().is_empty()).map(str::to_owned)
+            .filter(|id|row.order_type=="RETAIL" || !id.trim().is_empty()).map(str::to_owned)
     }
 
     fn retry_auto_client_change(&mut self,ctx:&egui::Context){
@@ -4777,6 +4789,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if !valid {return;}
         match result {
             Ok(result) if result.client_id==pending.client_id => {
+                if pending.order_type=="RETAIL"{
+                    if let (Some(analysis),Some(recognition))=(self.analysis.as_mut(),result.recognition.as_ref()){
+                        analysis.recognition=recognition.clone();
+                        analysis.linked_spans=source_highlight::collect(&self.raw_source,recognition);
+                        analysis.chosen_client_name=Some("반도스탠드".into());
+                    }
+                }
                 if let Some(row)=self.drafts.iter_mut().find(|row|
                     row.id==pending.order_id
                 ){
@@ -6946,7 +6965,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     ui.ctx(),"reception.client_change",card_rect
                 );
                 if crate::composite_client::reception_client_summary_card_editable(
-                    ui,card_rect,linked_id.is_some(),display,name,true
+                    ui,card_rect,linked_id.is_some(),display,
+                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        self.order_type!=OrderType::Retail
                 ){
                     open_client_chooser=true;
                 }
@@ -7019,7 +7040,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         ui.ctx(),"reception.client_change",card_rect
                     );
                     if crate::composite_client::reception_client_summary_card_editable(
-                        ui,card_rect,linked_id.is_some(),display,name,true
+                        ui,card_rect,linked_id.is_some(),display,
+                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        self.order_type!=OrderType::Retail
                     ){
                         open_client_chooser=true;
                     }
@@ -7274,15 +7297,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             intake,"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."
                         );
                         intake.add_space(theme::SPACE_8);
-                        let (agency, dealer) = crate::button::paired_actions(
-                            intake,
-                            ("대리발송", ButtonRole::Emphasized, can_receive_clipboard),
-                            ("대리점 납품", ButtonRole::Emphasized, can_receive_clipboard),
-                        );
-                        if agency.clicked() {
-                            start_clipboard = Some(OrderType::Agency);
-                        } else if dealer.clicked() {
-                            start_clipboard = Some(OrderType::Dealer);
+                        if crate::button::three_standard_actions_fit(intake,intake.available_width()){
+                            intake.horizontal_wrapped(|row|{
+                                for (label,kind) in [("대리발송",OrderType::Agency),
+                                    ("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]{
+                                    if crate::button::action(row,label,ButtonRole::Emphasized,can_receive_clipboard).clicked(){
+                                        start_clipboard=Some(kind);
+                                    }
+                                }
+                            });
+                        }else{
+                            let (agency,dealer)=crate::button::paired_actions(intake,
+                                ("대리발송",ButtonRole::Emphasized,can_receive_clipboard),
+                                ("대리점 납품",ButtonRole::Emphasized,can_receive_clipboard));
+                            if agency.clicked(){start_clipboard=Some(OrderType::Agency);}
+                            else if dealer.clicked(){start_clipboard=Some(OrderType::Dealer);}
+                            if crate::button::action(intake,"직접발송",ButtonRole::Emphasized,can_receive_clipboard).clicked(){
+                                start_clipboard=Some(OrderType::Retail);
+                            }
                         }
                         intake.add_space(theme::SPACE_8);
                         crate::composite_reception::reception_capture_shortcut_hint(intake);
@@ -7442,7 +7474,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 && (group.automatic_phase.as_deref()!=Some("payment")
                     ||(group.automatic_payment_issues.is_empty()
                         && group.automatic_signature.as_deref().is_some_and(|value|!value.is_empty())));
-            let hover_stage=if self.workflow_ui.active_stage_preview()==Some(group.id.as_str()) && self.workflow_freight_editor.is_none(){one_touch::Stage::from_step(group.step)}else{one_touch::Stage::None};
+            let hover_stage=if self.workflow_ui.active_stage_preview()==Some(group.id.as_str()) && self.workflow_freight_editor.is_none() && !(group.is_direct_shipment() && group.step>=2){one_touch::Stage::from_step(group.step)}else{one_touch::Stage::None};
             let payment_emphasis=can_copy && group.automatic_phase.as_deref()==Some("payment") && matches!(hover_stage,one_touch::Stage::PaymentCopy|one_touch::Stage::PaymentConfirm);
             let mut copy_with_greeting=None;
             // A presentation preference survives frames and hover transitions.
@@ -7690,7 +7722,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let group=&board.groups[group_index];
             let ship=&group.shipments[ship_index];
             let required=review_panel::RequiredFields::from_issues(&group.issues,&ship.order_id,&ship.recipient_id);
-            let hover_stage=if self.workflow_ui.active_stage_preview()==Some(group.id.as_str()) && self.workflow_freight_editor.is_none(){one_touch::Stage::from_step(group.step)}else{one_touch::Stage::None};
+            let hover_stage=if self.workflow_ui.active_stage_preview()==Some(group.id.as_str()) && self.workflow_freight_editor.is_none() && !(group.is_direct_shipment() && group.step>=2){one_touch::Stage::from_step(group.step)}else{one_touch::Stage::None};
             let remote=ship.remote.as_ref().and_then(|r|r["status"].as_str()).is_some_and(|s|matches!(s,"auto"|"review"));
             one_touch::set(ui.ctx(),hover_stage,remote);
             one_touch::prepare_reveal(ui.ctx(),hover_stage,&group.id,&ship.id);
@@ -8052,7 +8084,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }else{None};
                                             let amount_editable=self.gateway.workflow_write_enabled()
                                                 && self.workflow_mutation_ready() && !self.reception_modal_open()
-                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && !ship.collect
+                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true)
                                                 && !self.workflow_freight_editor.as_ref().is_some_and(|e|
                                                     e.shipment_id==ship.id && e.origin==*origin);
                                             let required_freight=workflow_board::missing_freight_origin(group,ship,origin);
@@ -8063,7 +8095,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 contents,label,amount,Some(ship.collect),remote,
                                                 origin.as_str()=="FACTORY",amount_editable,
-                                                controls_editable,controls_editable,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight)
+                                                controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
                                             );
                                             if freight_actions.amount_clicked{
                                                 workflow_freight_open=Some((
@@ -8128,9 +8160,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         let origin=ship.recipient.get("dispatchOrigin")
                                             .and_then(serde_json::Value::as_str);
-                                        workflow_origin_change=crate::composite_reception::reception_item_origin_action_editable(
-                                            contents,origin,origin_editable
-                                        ).filter(|selected|Some(*selected)!=origin);
+                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                            contents,origin,origin_editable,
+                                            Some((ship.recipient["quickDelivery"]==true,controls_editable))
+                                        );
+                                        workflow_origin_change=next_origin.filter(|selected|Some(*selected)!=origin);
+                                        if let (Some(checked),Some(origin))=(quick,origins.first()){
+                                            workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
+                                        }
                             }
                         );
                         // Whole-order billing is rendered in its own section.
@@ -8212,7 +8249,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 let editable=self.gateway.workflow_write_enabled() && self.workflow_mutation_ready()
                     && !self.reception_modal_open()
                     && ship.edit_allowed("recipient");
-                let freight_editable=editable && !ship.freight_editing_blocked && !ship.collect;
+                let freight_editable=editable && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true);
                 let entries=confirmed_navigation_entries(ship,editable,freight_editable);
                 let next=resolve_inline_navigation(&entries,&current,key);
                 if next.is_some() || key.commits_at_boundary(){
@@ -8940,9 +8977,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // not to the scrollable freight and item content.
                                         let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                             items_ui,"운임",line_fee,cod,remote,
-                                            true,editable,editable,editable,true,
+                                            true,editable,editable,editable && recipient["quickDelivery"]!=true,true,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
-                                                self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target))
+                                                self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
+                                                self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
                                         );
                                         if freight_actions.amount_clicked{
                                             inline_open=Some((
@@ -8971,7 +9009,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         if let (Some(editor),Some(rect))=(
                                             self.inline_editor.as_mut()
-                                                .filter(|edit|edit.target==freight_target && cod!=Some(true)),
+                                                .filter(|edit|edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
                                             freight_actions.amount_rect
                                         ){
                                             let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));
@@ -8997,11 +9035,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }
                                         items_ui.add_space(theme::SPACE_8);
-                                        if let Some(value)=
-                                            crate::composite_reception::reception_item_origin_action_editable(
-                                                items_ui,origin,editable
-                                            )
-                                        {
+                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable)));
+                                        if let Some(checked)=quick{
+                                            inline_command=Some((InlineTarget{
+                                                recipient_id:recipient_id.to_owned(),item_id:None,field:"quickDelivery"
+                                            },checked.to_string()));
+                                        }
+                                        if let Some(value)=next_origin{
                                             inline_command=Some((
                                                 InlineTarget{
                                                     recipient_id:recipient_id.to_owned(),
@@ -9161,7 +9202,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             if target.field=="addItem"{
                 self.open_product_picker(target.recipient_id,ui.ctx());
             }else if self.inline_editor.is_none() && self.inline_change.is_none(){
-                let value=if target.field=="remoteDelivery"{
+                let value=if matches!(target.field,"remoteDelivery"|"quickDelivery"){
                     serde_json::json!(value=="true")
                 }else{
                     serde_json::json!(value)
@@ -9290,7 +9331,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             return;
         };
         let Some(client_id)=source.client_id.clone()
-            .filter(|id|!id.trim().is_empty()) else{
+            .filter(|id|source.order_type=="RETAIL" || !id.trim().is_empty()) else{
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
                 "거래처를 먼저 선택하세요."
@@ -10170,7 +10211,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if group.transferred{return;}
         let renotice_approved=group.issues.iter().any(|issue|
             issue["kind"]=="NOTICE" && issue["resolution"]=="USER_APPROVED");
-        if (group.step==2 || (group.needs_notice && group.step>=2)) && !group.payment_copied && !renotice_approved{
+        if group.is_direct_shipment(){
+            let action=if group.step>=2{"process_group"}else{"advance_group"};
+            self.start_workflow_action(action,id,None,None,false,ctx);
+        }else if (group.step==2 || (group.needs_notice && group.step>=2)) && !group.payment_copied && !renotice_approved{
             self.workflow_dialog=Some(WorkflowDialog::PaymentNotice(id.to_owned()));
         }else{
             let action=if group.step>=4 && !group.needs_notice{"process_group"}

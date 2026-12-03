@@ -9,12 +9,19 @@ pub(super) fn new_reception(payload:&Value)->Result<Value,String> {
     let id=required_str(payload,"id")?;
     let client_id=str_field(payload,"clientId");
     let order_type=payload.get("orderType").and_then(Value::as_str).unwrap_or("AGENCY");
-    Ok(json!({"id":id,"clientId":client_id,"raw":"","channel":"카카오톡",
+    let direct=order_type=="RETAIL" && super::flag(payload,"directShipment");
+    if direct && !client_id.is_empty(){return Err("직접발송에 거래처 ID를 지정할 수 없습니다.".into());}
+    let mut order=json!({"id":id,"clientId":client_id,"raw":"","channel":"카카오톡",
         "recipients":[],"shippingFee":null,"applyVat":false,
         "vatAmount":null,"status":"RECEIVED","notified":false,
         "paid":false,"postpaidApproved":false,"freightCode":"010",
         "createdAt":now,"updatedAt":now,"orderType":order_type,
-        "receptionVersion":1}))
+        "receptionVersion":1});
+    if direct {
+        set(&mut order,"directShipmentVersion",json!(1))?;
+        set(&mut order,"applyVat",json!(true))?;
+    }
+    Ok(order)
 }
 fn replace_reception(payload:&Value)->Result<Value,String>{
     let original=req(payload,"order")?;

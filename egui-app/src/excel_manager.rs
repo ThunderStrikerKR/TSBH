@@ -22,6 +22,25 @@ fn rows(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}
 fn find<'a>(array:&'a Value,id:&str)->Option<&'a Value>{
     rows(array).iter().find(|v|text(v,"id")==id)
 }
+fn management_delivery_summary(state:&Value,order:&Value)->String{
+    let (mut parcel,mut quick)=(0,0);
+    for ship in rows(&state["workflow"]["shipments"]).iter().filter(|s|
+        text(s,"orderId")==text(order,"id")&&s["legacyArchived"]!=true){
+        if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true ||
+            find(&order["recipients"],text(ship,"recipientId")).is_some_and(|r|r["quickDelivery"]==true){
+            quick+=1;
+        }else{parcel+=1;}
+    }
+    match (parcel,quick){
+        (0,q) if q>0=>format!("퀵 배송 {q}건"),
+        (p,0)=>format!("택배 {p}건"),
+        (p,q)=>format!("택배 {p}건, 퀵 배송 {q}건")
+    }
+}
+fn management_permissions(writable:bool,quick_sent:bool,has_queue:bool,quick_pending:bool)->(bool,bool){
+    // Store parcel dispatch is shipment-scoped; restoring reception is order-scoped.
+    (writable&&has_queue,writable&&!quick_sent&&(has_queue||quick_pending))
+}
 fn datetime(raw:&str)->String{
     if let Ok(dt)=DateTime::parse_from_rfc3339(raw){
         return dt.with_timezone(&FixedOffset::east_opt(9*3600).unwrap())
@@ -94,6 +113,7 @@ fn records(state:&Value,reads:&Value,tab:Tab,search:&str)->Vec<QueueRow>{
         let Some(original)=find(&order["recipients"],text(ship,"recipientId")) else {continue};
         let recipient=q.get("snapshot").and_then(|s|s.get("recipient"))
             .filter(|value|value.is_object()).unwrap_or(original);
+        if recipient["quickDelivery"]==true || original["quickDelivery"]==true{continue;}
         let client=rows(&reads["shipments"]).iter()
             .find(|r|text(r,"shipmentId")==text(ship,"id"))
             .and_then(|r|r.get("client")).cloned().unwrap_or(Value::Null);
@@ -709,12 +729,15 @@ impl ExcelManager{
             if text(order,"orderType")=="RETAIL"{"반도스탠드".to_owned()}
             else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
         });
-        let count=rows(&state["workflow"]["shipments"]).iter()
-            .filter(|ship|text(ship,"orderId")==id&&ship["legacyArchived"]!=true).count();
+        let delivery_summary=management_delivery_summary(state,order);
         let items=Self::management_items(order);
         let busy=self.operation.is_some();
         let writable=!busy&&!self.refresh_job.pending()&&!self.refresh_job.required()&&self.gateway.excel_write_enabled();
-        let queue_writable=writable&&entry.is_some();
+        let quick_pending=rows(&state["workflow"]["shipments"]).iter().find(|s|
+            text(s,"orderId")==id && s["transferred"]==true && s["legacyArchived"]!=true &&
+            s["quickSnapshot"].is_object() && text(s,"quickDriverPhone").is_empty());
+        let quick_sent=rows(&state["workflow"]["shipments"]).iter().any(|s|text(s,"orderId")==id && s["legacyArchived"]!=true && !text(s,"quickDriverPhone").is_empty());
+        let (parcel_writable,restore_writable)=management_permissions(writable,quick_sent,entry.is_some(),quick_pending.is_some());
         let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
             .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
         let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
@@ -732,9 +755,10 @@ impl ExcelManager{
             let decision=crate::popup::show_delete_confirmation(
                 ctx,work_area,"excel-queued-order-delete","주문 삭제","주문 삭제",
                 !busy,writable,crate::popup::DeleteBody::Plain,|ui|{
-                    ui.label(format!("{} / 택배 {}건",customer,count));
+                    ui.label(format!("{} / {}",customer,delivery_summary));
                     ui.label("주문 및 배송 정보가 폐기되며 판매량과 일일 결산에서 제외됩니다.");
                     if has_tracking{ui.label("등록된 운송장 번호가 폐기됩니다.");}
+                    if quick_sent{ui.label("등록된 퀵 기사 전화번호가 폐기됩니다. 퀵 발송 취소는 직접 처리해 주세요.");}
                     if has_payment{ui.label("해당 주문의 입금 내역이 폐기됩니다. 입금액 환불은 직접 처리해 주세요.");}
                     if has_export||has_tracking{
                         ui.label("작성된 발송 및 취합 Excel에서 해당 주문 행을 삭제합니다.");
@@ -756,16 +780,16 @@ impl ExcelManager{
                             ui.horizontal(|summary|{
                                 summary.label(typography::section_heading(&customer));
                                 summary.with_layout(egui::Layout::right_to_left(Align::Center),|right|{
-                                    right.label(typography::body(&format!("택배 {count}건")));
+                                    right.label(typography::body(&delivery_summary));
                                 });
                             });
                             crate::ui_primitives::section_divider(ui);
                             Self::management_items_table(ui,&id,&items);
                             crate::ui_primitives::section_divider(ui);
-                            if entry.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
+                            if entry.is_none()&&quick_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
                             if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",
-                                theme::ButtonRole::Standard,queue_writable,width).clicked(){action=Some("mark_store_sent");}
+                                theme::ButtonRole::Standard,parcel_writable,width).clicked(){action=Some("mark_store_sent");}
                         });
                         workspace.footer(
                             |left|{
@@ -775,7 +799,8 @@ impl ExcelManager{
                             },
                             |right|{
                                 if crate::button::action(right,"접수 화면으로 되돌리기",
-                                    theme::ButtonRole::Standard,queue_writable&&!retail).clicked(){
+                                    theme::ButtonRole::Standard,restore_writable&&(!retail ||
+                                        order["directShipmentVersion"].as_i64()==Some(1))).clicked(){
                                     action=Some("restore_queued_order");
                                 }
                             }
@@ -793,6 +818,12 @@ impl ExcelManager{
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
             }
         }else if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
+        else if action==Some("restore_queued_order"){
+            if let (Some(ship),Some(revision))=(quick_pending,state["revision"].as_u64()){
+                let shipment=text(ship,"id").to_owned();
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(revision,"restore_queued_order",&shipment,"","",Value::Null));
+            }
+        }
         crate::floating_notice::sync(ctx,"excel.error","excel.action",crate::floating_notice::Tone::Error,self.error.as_deref());
     }
     pub fn show_page(&mut self,ui:&mut Ui){
@@ -1122,6 +1153,16 @@ impl ExcelManager{
 mod table_state_tests {
     use super::*;
 
+    #[test]
+    fn quick_dispatch_does_not_block_store_parcel_action(){
+        assert_eq!(management_permissions(true,true,true,false),(true,false));
+        assert_eq!(management_permissions(true,false,true,true),(true,true));
+        assert_eq!(management_permissions(true,false,false,true),(false,true));
+        assert_eq!(management_permissions(false,true,true,true),(false,false));
+        let order=json!({"id":"o","recipients":[{"id":"r1","quickDelivery":true},{"id":"r2"}]});
+        let state=json!({"workflow":{"shipments":[{"orderId":"o","recipientId":"r1"},{"orderId":"o","recipientId":"r2"},{"orderId":"o","recipientId":"r2","legacyArchived":true}]}});
+        assert_eq!(management_delivery_summary(&state,&order),"택배 1건, 퀵 배송 1건");
+    }
     #[test]
     fn order_management_items_reserve_ten_rows_in_scrollable_popup(){
         for count in [0,1,10,11,20]{

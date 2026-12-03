@@ -60,11 +60,17 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         }else{"처리 중"}.into()
     }
     if ships.iter().any(|s|!flag(s,"transferred")){return "처리 중".into()}
-    let ids=ships.iter().map(|s|str_field(s,"id")).collect::<HashSet<_>>();
+    let quick=|s:&Value| flag(field(field(s,"quickSnapshot"),"recipient"),"quickDelivery") ||
+        order.is_some_and(|o|find_by_id(field(o,"recipients"),str_field(s,"recipientId")).is_some_and(|r|flag(r,"quickDelivery")));
+    let quick_pending=ships.iter().any(|s|quick(s)&&str_field(s,"quickDriverPhone").is_empty());
+    if ships.iter().all(|s|quick(s)){
+        return if quick_pending{"퀵 발송 대기"}else{"퀵 발송 완료"}.into();
+    }
+    let ids=ships.iter().filter(|s|!quick(s)).map(|s|str_field(s,"id")).collect::<HashSet<_>>();
     let entries=rows(field(field(state,"workflow"),"queue")).iter()
         .filter(|q|ids.contains(str_field(q,"shipmentId")) &&
             str_field(q,"status")!="CANCELLED").collect::<Vec<_>>();
-    if ships.iter().any(|s| !entries.iter().any(|e|
+    if ships.iter().filter(|s|!quick(s)).any(|s| !entries.iter().any(|e|
         str_field(e,"shipmentId")==str_field(s,"id"))) ||
         entries.iter().any(|e|str_field(e,"status")=="QUEUED"){
         return "엑셀 추출 대기".into()
@@ -73,6 +79,7 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         ["EXPORTED","STORE_SENT"].contains(&str_field(e,"status"))){
         return "엑셀 추출 대기".into()
     }
+    if quick_pending{return "퀵 발송 대기".into();}
     let factory=entries.iter().filter(|e|str_field(e,"origin")=="FACTORY").collect::<Vec<_>>();
     let replies=rows(field(state,"factoryReplies")).iter()
         .flat_map(|reply|rows(field(reply,"rows"))).collect::<Vec<_>>();
@@ -316,7 +323,7 @@ fn enrich_view(
         let order_id=str_field(order,"id").to_owned();
         let shipment_ids=rows(field(row,"shipmentIds")).iter()
             .filter_map(Value::as_str).collect::<HashSet<_>>();
-        let evidence_missing=flag(order,"paid") &&
+        let evidence_missing=str_field(order,"orderType")!="RETAIL" && flag(order,"paid") &&
             !rows(field(field(state,"workflow"),"payments")).iter().any(|p|
                 rows(field(p,"allocations")).iter()
                     .any(|a|shipment_ids.contains(str_field(a,"shipmentId"))));
@@ -374,6 +381,7 @@ fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->String {
         if str_field(ship,"orderId")!=order_id{continue}
         let recipient=order.and_then(|o|rows(field(o,"recipients")).iter()
             .find(|r|str_field(r,"id")==str_field(ship,"recipientId")));
+        if flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") || recipient.is_some_and(|r|flag(r,"quickDelivery")){continue;}
         let recipient_name=recipient
             .map(|r|str_field(r,"name")).unwrap_or("수취인");
         let tracking=field(ship,"tracking");
@@ -409,6 +417,22 @@ mod tests {
         let rows=list(&state,"","2026-11-13").unwrap();
         assert_eq!(rows[0]["status"],"엑셀 추출 완료");
         assert_eq!(rows[0]["total"],Value::Null);
+    }
+    #[test]
+    fn quick_history_uses_driver_registration_and_keeps_parcel_tracking_separate(){
+        let mut state=json!({"orders":[{"id":"o","recipients":[{"id":"r","quickDelivery":true}]}],
+            "workflow":{"shipments":[{"id":"s","orderId":"o","recipientId":"r","transferred":true}],"queue":[],"groups":[]}});
+        assert_eq!(status(&state,"o"),"퀵 발송 대기");
+        state["workflow"]["shipments"][0]["quickDriverPhone"]=json!("010-0000-0000");
+        assert_eq!(status(&state,"o"),"퀵 발송 완료");
+        assert!(tracking_message(&state,"o",&json!([])).is_empty());
+        state["orders"][0]["recipients"].as_array_mut().unwrap().push(json!({"id":"r2"}));
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({"id":"s2","orderId":"o","recipientId":"r2","transferred":true,"tracking":{"STORE":"123456789"}}));
+        state["workflow"]["queue"]=json!([{"shipmentId":"s2","origin":"STORE","status":"QUEUED"}]);
+        assert_eq!(status(&state,"o"),"엑셀 추출 대기");
+        state["workflow"]["queue"][0]["status"]=json!("STORE_SENT");
+        assert_eq!(status(&state,"o"),"엑셀 추출 완료");
+        assert!(tracking_message(&state,"o",&json!([])).contains("123456789"));
     }
     #[test] fn factory_reply_completes_only_with_applied_matching_tracking(){
         let state=json!({"orders":[{"id":"o1","clientId":"c1","raw":"709","createdAt":"2026-11-13",

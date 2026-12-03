@@ -90,8 +90,8 @@ pub fn prepare_cancellable(
     ){
         return Err("원문이나 접수 유형과 일치하지 않는 수동 수정 내역은 재적용할 수 없습니다.".into());
     }
-    if target_id.trim().is_empty() {
-        return Err("변경할 거래처가 없습니다.".into());
+    if (source.order_type=="RETAIL") != target_id.trim().is_empty() {
+        return Err("접수 유형에 맞는 거래처 정보를 확인하세요.".into());
     }
     if source.analysis_raw.as_deref()!=Some(source.raw.as_str()) ||
        source.analysis_evidence.is_none() {
@@ -103,6 +103,7 @@ pub fn prepare_cancellable(
     // the current Rust catalog; no pricing or production order mutation.
     // This is an intentional separate scope from full change_order_client.
     if gateway.isolated_client_identity_link() {
+        if source.order_type=="RETAIL"{return Err("직접발송 금액 계산에는 운영 업무 DB가 필요합니다.".into());}
         if source.pricing_preview.is_some() {
             // Do not silently downgrade an existing native pricing result
             // into a name-only association. Historical bridge-version
@@ -141,8 +142,8 @@ pub fn prepare_cancellable(
         target_id:&str,cancel:&AtomicBool
     )->Result<ChangeResult,String>{
         check_cancelled(cancel)?;
-        if target_id.trim().is_empty(){
-            return Err("변경할 거래처가 없습니다.".into());
+        if (source.order_type=="RETAIL") != target_id.trim().is_empty(){
+            return Err("접수 유형에 맞는 거래처 정보를 확인하세요.".into());
         }
         let saved=source.manual_model.as_ref()
             .filter(|saved|saved.get("mode").and_then(Value::as_str)==Some("DIRECT"))
@@ -166,6 +167,7 @@ pub fn prepare_cancellable(
 
         // An isolated catalog supports identity only. Never invent prices.
         if gateway.isolated_client_identity_link(){
+            if source.order_type=="RETAIL"{return Err("직접발송 금액 계산에는 운영 업무 DB가 필요합니다.".into());}
             let index=gateway.load_catalog()?;
             check_cancelled(cancel)?;
             let exists=index.get("clients").and_then(Value::as_array)
@@ -196,23 +198,27 @@ pub fn prepare_cancellable(
             )){
             return Err("운영 DB에 이미 존재하는 주문은 egui 미확정 발주서로 수정할 수 없습니다.".into());
         }
-        let client=state.get("clients").and_then(Value::as_array)
+        let direct=source.order_type=="RETAIL";
+        let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+        let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
             .and_then(|clients|clients.iter().find(|client|
                 client.get("id").and_then(Value::as_str)==Some(target_id) &&
                 client.get("deletedAt").is_none_or(Value::is_null) &&
                 client.get("active")!=Some(&Value::Bool(false))
-            )).ok_or("운영 거래처 명단에서 선택한 거래처를 확인할 수 없습니다.")?;
+            )).ok_or("운영 거래처 명단에서 선택한 거래처를 확인할 수 없습니다.")?};
         let now=Utc::now().to_rfc3339();
         let created=gateway.execute(ReadOperation::NewReception,json!({
             "action":"new_reception","id":source.id,
-            "clientId":"","now":now,"orderType":source.order_type
+            "clientId":"","now":now,"orderType":source.order_type,"directShipment":direct
         }))?;
         check_cancelled(cancel)?;
         let blank=required(&created,"order")?;
-        let changed=gateway.execute(ReadOperation::ChangeOrderClient,json!({
+        let changed=if direct{
+            let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
+        }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
             "action":"change_order_client","state":state,"order":blank,
             "dealerId":target_id,"now":now
-        }))?;
+        }))?};
         check_cancelled(cancel)?;
         let selected=required(&changed,"order")?;
         let applied=gateway.execute(ReadOperation::ManualClassification,json!({
@@ -274,13 +280,15 @@ pub fn prepare_cancellable(
     // A stale quote is NEVER copied to a newly selected client. This worker
     // already calculates fresh prices from the latest native business state;
     // blocking on the unrelated global revision only prevents valid edits.
-    let client=state.get("clients").and_then(Value::as_array)
+    let direct=source.order_type=="RETAIL";
+    let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+    let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
         .and_then(|clients|clients.iter().find(|c|
             c.get("id").and_then(Value::as_str)==Some(target_id) &&
             c.get("deletedAt").is_none_or(Value::is_null) &&
             c.get("active")!=Some(&Value::Bool(false))
         ))
-        .ok_or("운영 거래처 명단에서 선택한 거래처를 확인할 수 없습니다.")?;
+        .ok_or("운영 거래처 명단에서 선택한 거래처를 확인할 수 없습니다.")?};
     let now=Utc::now().to_rfc3339();
     // Client-specific product aliases can change the recognized product IDs.
     // Re-recognize using the SELECTED full master client and catalog before
@@ -298,14 +306,16 @@ pub fn prepare_cancellable(
     // full business Order and cannot be passed directly to change_client.
     let created=gateway.execute(ReadOperation::NewReception,json!({
         "action":"new_reception", "id":source.id,
-        "clientId":"", "now":now, "orderType":source.order_type,
+        "clientId":"", "now":now, "orderType":source.order_type,"directShipment":direct,
     }))?;
     check_cancelled(cancel)?;
     let blank=required(&created,"order")?;
-    let changed=gateway.execute(ReadOperation::ChangeOrderClient,json!({
+    let changed=if direct{
+        let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
+    }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
         "action":"change_order_client", "state":state, "order":blank,
         "dealerId":target_id, "now":now,
-    }))?;
+    }))?};
     check_cancelled(cancel)?;
     let selected=required(&changed,"order")?;
     // Only native Rust may merge recognized recipients, stable item IDs and
@@ -419,6 +429,7 @@ pub fn prepare_cancellable(
         "pricingBasis":crate::pricing_basis::snapshot(&state,client,order),
     });
     let mut display=evidence;
+    if direct{display["recipients"]=order["recipients"].clone();}
     crate::reception_service::scope_display_recognition(&source.id,&mut display)?;
     Ok(ChangeResult {
         client_id:target_id.to_owned(),

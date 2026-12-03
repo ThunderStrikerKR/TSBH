@@ -180,7 +180,7 @@ pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result
             "paidAllocated":paid,"paymentApproved":approved,"outstanding":outstanding,
             "freightCost":if complete {Some(freight_value)} else {None},
             "freightComplete":complete,
-            "cashEvidenceMissing":order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
+            "cashEvidenceMissing":s(order,"orderType")!="RETAIL" && order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
             "legacyDate":legacy,
             "shipmentIds":row["shipmentIds"]
         }));
@@ -296,6 +296,16 @@ mod tests {
         assert_eq!(result["freightUnknown"], json!(1));
     }
 
+    #[test]
+    fn quick_prepaid_and_collect_use_existing_cost_aggregation(){
+        let result=settlement_with_shipments(json!([
+            {"id":"shipment-a","recipientId":"recipient-a","quickDriverPhone":"010-0000-0001","actualFreight":{"factory":25000}},
+            {"id":"shipment-b","recipientId":"recipient-b","quickDriverPhone":"010-0000-0002","actualFreight":{"factory":0}}
+        ]),json!(["shipment-a","shipment-b"]));
+        assert_eq!(result["orderRows"][0]["freightComplete"],true);
+        assert_eq!(result["actualFreightKnown"],25000);
+        assert_eq!(result["freightUnknown"],0);
+    }
     #[test]
     fn complete_actual_freight_preserves_independent_shipping_charge() {
         let result = settlement_with_shipments(json!([
