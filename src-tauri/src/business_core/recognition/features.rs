@@ -134,9 +134,7 @@ pub(super) struct PatternIdentity{
 }
 pub(super) struct DocumentFeatures<'g,'a,'s>{
     geometry:&'g SourceGeometry<'a>,
-    isolated:Vec<DocumentSpan>,
-    removed_lines:Vec<usize>,
-    pub(super) occurrences:&'g [DocumentOccurrence<'s>],
+     pub(super) occurrences:&'g [DocumentOccurrence<'s>],
     pub(super) slots:Vec<FeatureSlot>,
     structural:Vec<Token>,
     pub(super) repeats:Vec<Repeat>,
@@ -177,10 +175,7 @@ impl DeliveryCycles{
 }
 impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     pub(super) fn build(geometry:&'g SourceGeometry<'a>,document:&'g DocumentCandidates<'a,'s>)->Option<Self>{
-        Self::build_isolated(geometry,document,&[])
-    }
-    pub(super) fn build_isolated(geometry:&'g SourceGeometry<'a>,document:&'g DocumentCandidates<'a,'s>,
-        sender_spans:&[DocumentSpan])->Option<Self>{
+ 
         let occurrences=document.complete_occurrences()?;
         let mut slots=Vec::new();
         let mut begin=0;
@@ -190,13 +185,12 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             while end<occurrences.len()&&occurrences[end].span.start==start{end+=1;}
             let group=&occurrences[begin..end];
             let pos=position(geometry,start);
-            let roles=group.iter().filter(|c|!sender_overlap(c.span,sender_spans))
-                .fold(0,|mask,c|mask|role(c.kind));
+            let roles=group.iter().fold(0,|mask,c|mask|role(c.kind));
             let span=DocumentSpan{start,end:group.iter().map(|c|c.span.end).max().unwrap_or(start)};
             slots.push(FeatureSlot{span,line:pos.line,paragraph:pos.paragraph,roles,candidates:begin..end});
             begin=end;
         }
-        let structural=structural_tokens(&slots,occurrences,sender_spans);
+        let structural=structural_tokens(&slots,occurrences);
         let repeats=find_repeats(&structural);
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_patterns(&grouped);
@@ -223,13 +217,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        let removed_lines=geometry.lines.iter().filter(|line|{
-            !line.text.trim().is_empty()&&sender_spans.iter().any(|s|
-                s.start<=line.start+line.text.len()-line.text.trim_start().len()&&
-                line.start+line.text.trim_end().len()<=s.end)
-        }).map(|line|line.number).collect();
-        Some(Self{geometry,isolated:sender_spans.to_vec(),removed_lines,occurrences,slots,
-            structural,repeats,local,pattern,delivery_patterns,next_same_role})
+        Some(Self{geometry,occurrences,slots,structural,repeats,local,pattern,delivery_patterns,next_same_role})
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
@@ -368,42 +356,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let b=self.slots.get(to)?;
         Some(self.between(a.span.start,b.span.start))
     }
-    pub(super) fn between(&self,from:usize,to:usize)->Relation{
-        let mut r=relation(self.geometry,from,to);
-        if self.isolated.is_empty()||from==to{return r;}
-        let lo=from.min(to);let hi=from.max(to);
-        let a=position(self.geometry,lo);let b=position(self.geometry,hi);
-        let first=self.removed_lines.partition_point(|&n|n<=a.line);
-        let last=self.removed_lines.partition_point(|&n|n<b.line);
-        let count=last.saturating_sub(first);
-        let sign=if from<to{1}else{-1};
-        r.line_delta-=sign*count as i64;
-        r.gap.content_lines=r.gap.content_lines.saturating_sub(count);
-        // Remove the union of covered material and the terminator of
-        // a fully isolated intervening line. Preserve written blank lines.
-        let mut removed=Vec::new();
-        for s in &self.isolated{
-            if lo<s.end&&s.start<hi{
-                removed.push(DocumentSpan{start:s.start.max(lo),end:s.end.min(hi)});
-            }
-        }
-        for &n in &self.removed_lines[first..last.max(first)]{
-            let line=&self.geometry.lines[n];
-            let start=line.start.max(lo);let end=line.terminator_end.min(hi);
-            if start<end{removed.push(DocumentSpan{start,end});}
-        }
-        removed.sort_unstable();
-        let mut end=lo;
-        for s in removed{
-            let start=s.start.max(end);
-            if start>=s.end{continue;}
-            let x=position(self.geometry,start);let y=position(self.geometry,s.end);
-            r.scalar_delta-=sign*delta(x.scalar,y.scalar);
-            r.utf16_delta-=sign*delta(x.utf16,y.utf16);
-            end=s.end;
-        }
-        r
-    }
+    pub(super) fn between(&self,from:usize,to:usize)->Relation{relation(self.geometry,from,to)}
     // Evidence of a shared repeated cycle, not merely a shared document.
     // Unknown offsets or non-repeating sections provide no repeat vote.
     pub(super) fn repeat_relation(&self,a:usize,b:usize)->Option<(usize,usize,usize)>{
@@ -614,14 +567,7 @@ fn observed_delivery_order(tokens:&[Token],field:u16)->Option<bool>{
     }
     match (before,after){(false,true)=>Some(true),(true,false)=>Some(false),_=>None}
 }
-// Sorted, nonoverlapping selected records. A crossing alternative is
-// not independent delivery evidence; the original candidate stays indexed.
-fn sender_overlap(span:DocumentSpan,excluded:&[DocumentSpan])->bool{
-    let i=excluded.partition_point(|s|s.end<=span.start);
-    excluded.get(i).is_some_and(|s|s.start<span.end)
-}
-fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>],
-    sender_spans:&[DocumentSpan])->Vec<Token>{
+fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])->Vec<Token>{
     let mut tokens:Vec<Token>=Vec::new();
     let mut role_end=[0usize;5];
     let mut last_line=None;
@@ -631,7 +577,7 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>],
         let mut end=slot.span.start;
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
-            if r==0||c.span.end<=c.span.start||sender_overlap(c.span,sender_spans){continue;}
+            if r==0||c.span.end<=c.span.start{continue;}
             let bit=r.trailing_zeros() as usize;
             // Nested suffixes of the same role are alternatives within
             // one source field, not an additional written field.
@@ -642,7 +588,7 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>],
         }
         for c in &occurrences[slot.candidates.clone()]{
             let r=role(c.kind)&CORE;
-            if r!=0&&!sender_overlap(c.span,sender_spans){
+            if r!=0{
                 let bit=r.trailing_zeros() as usize;role_end[bit]=role_end[bit].max(c.span.end);
             }
         }

@@ -10,6 +10,7 @@ mod observations;
 mod learning_context;
 mod learning_profile;
 mod sender_context;
+mod recipient_projection;
 #[cfg(test)]
 mod learning_evaluation;
 #[path = "../postcode.rs"]
@@ -1551,6 +1552,10 @@ fn physical_line_contexts<'r,'a:'r>(geometry:&SourceGeometry<'_>,rows:impl IntoI
 // field and inherited-zone candidates are evidence, not final ownership.
 fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Regex,
     search:&mut ProductSearch<'a,'s>)->DocumentCandidates<'a,'s>{
+    collect_document_view(geometry,phone,label,search,false)
+}
+fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Regex,
+    search:&mut ProductSearch<'a,'s>,sender_only:bool)->DocumentCandidates<'a,'s>{
     search.source=Some(geometry.raw);
     let sender=Regex::new(r"^(?:보내는\s*(?:분|사람|곳)|송하인(?:명)?)\s*[:：]").expect("sender prefix");
     let note_label=Regex::new(
@@ -1691,6 +1696,13 @@ fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Rege
             address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false}
     }).collect::<Vec<_>>();
+    if sender_only{
+        // Only source-local lexical fields and competing catalog identities
+        // are needed by the sender prepass. No recipient name proposals,
+        // recipient adjacency features, or recipient product slices.
+        for row in &rows{search.prepare(row.line.text);}
+        return DocumentCandidates::new(geometry,rows,partitions,search);
+    }
     let contexts=physical_line_contexts(geometry,&rows);
     for row in &mut rows{
         let line=&row.line;
@@ -4260,29 +4272,26 @@ fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, St
 fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool)->Result<Value,String>{
     analyze_with_profile(raw,state,client,include_trace,weights::BASELINE,false)
 }
-fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
-    profile:weights::Profile,experiment:bool)->Result<Value,String>{
-    let client_id = client_id(client);
-    let phone=phone_regex();
-    let person_label=recipient_label();
-    let mut search=ProductSearch::new(state,client_id);
-    search.trace=include_trace;
-    search.profile=profile;
-    let geometry=SourceGeometry::new(raw);
-    let document=collect_document(&geometry,&phone,&person_label,&mut search);
-    let shared_features=features::DocumentFeatures::build(&geometry,&document);
-    evaluate_prepared(raw,state,client,include_trace,profile,experiment,&geometry,&document,
-        &shared_features,&person_label,&mut search)
+struct SenderPreparation{
+    spans:Vec<DocumentSpan>,
+    context:Option<Value>,
+    audit:Vec<Value>,
 }
-fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
-    include_trace:bool,profile:weights::Profile,experiment:bool,
-    geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
-    shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
-    let mut rows=document.evaluate_rows(search,shared_features.as_ref());
+fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
+    profile:weights::Profile)->SenderPreparation{
+    let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
+        c["id"].as_str().is_some_and(|id|!id.is_empty()));
+    if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
+        return SenderPreparation{spans:Vec::new(),context:None,audit:Vec::new()};
+    }
+    let geometry=SourceGeometry::new(raw);
+    let mut search=ProductSearch::new(state,client_id(client));
+    search.profile=profile;
+    let document=collect_document_view(&geometry,&phone_regex(),&recipient_label(),&mut search,true);
+    let mut rows=document.evaluate_rows(&search,None);
     // All sender-bearing source views compete before recipient evaluation.
     // Reuse discovered partitions; no reparsing or source-coordinate edits.
-    let mut sender_context=sender_context::evaluate(state,client,&rows,geometry,document,profile);
+    let mut sender_context=sender_context::evaluate(state,client,&rows,&geometry,&document,profile);
     if sender_context.as_ref().is_some_and(|c|c["orderType"]=="AGENCY")&&!document.incomplete{
         let mut views=vec![rows.clone()];
         for (g,group) in document.partitions.iter().enumerate(){
@@ -4292,7 +4301,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
             if !group.iter().flat_map(|p|&p.rows).any(|&i|
                 document.rows[i].explicit_zone==Some(SourceZone::Recipient)){continue;}
             for p in 1..group.len(){
-                let trial=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
+                let trial=document.evaluate_row_partition(&search,None,&[(g,p)]);
                 let extents=|r:&[SelectedRecord<'_,'_>]|r.iter().map(|x|
                     (x.row.line.start,x.row.line.text.len(),x.zone,x.unresolved)).collect::<Vec<_>>();
                 let key=extents(&trial);
@@ -4306,7 +4315,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         // Do not manufacture a tie from duplicate physical hypotheses.
         let mut seen=HashSet::new();
         for view in views{
-            let Some(context)=sender_context::evaluate(state,client,&view,geometry,document,profile)else{continue;};
+            let Some(context)=sender_context::evaluate(state,client,&view,&geometry,&document,profile)else{continue;};
             for (indices,comparison) in sender_context::sender_hypotheses(&context,&view,profile){
                 let key=indices.iter().map(|&i|(view[i].row.line.start,view[i].row.line.text.len()))
                     .collect::<Vec<_>>();
@@ -4341,35 +4350,68 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
             if include_trace{context["hypothesisComparisons"]=json!(comparisons);}
         }
     }
-    let final_sender_spans=sender_context::isolated_ranges(&rows);
-    let isolated_features=if final_sender_spans.is_empty(){None}else{
-        features::DocumentFeatures::build_isolated(geometry,document,&final_sender_spans)
-    };
-    let shared_features=if final_sender_spans.is_empty(){shared_features}else{&isolated_features};
+    let spans=sender_context::isolated_ranges(&rows);
+    let audit=if include_trace{document.occurrences.iter().filter(|c|
+        spans.iter().any(|s|s.start<=c.span.start&&c.span.end<=s.end)).map(|c|
+        json!({"kind":"sourceCandidate","family":c.kind,"startByte":c.span.start,
+            "endByte":c.span.end,"productId":c.product,"projectedSpan":false,
+            "disposition":"isolated_sender"})).collect()}else{Vec::new()};
+    SenderPreparation{spans,context:sender_context,audit}
+}
+fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
+    profile:weights::Profile,experiment:bool)->Result<Value,String>{
+    let prepared=prepare_sender(raw,state,client,include_trace,profile);
+    let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
+    let source=projection.text();
+    let phone=phone_regex();
+    let person_label=recipient_label();
+    let mut search=ProductSearch::new(state,client_id(client));
+    search.trace=include_trace;
+    search.profile=profile;
+    let geometry=SourceGeometry::new(source);
+    let document=collect_document(&geometry,&phone,&person_label,&mut search);
+    let shared_features=features::DocumentFeatures::build(&geometry,&document);
+    let mut result=evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
+        &shared_features,&person_label,&mut search)?;
+    projection.restore(&mut result)?;
+    attach_sender_preparation(&mut result,raw,prepared);
+    Ok(result)
+}
+fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparation){
+    if let Some(context)=prepared.context{result["senderContext"]=context;}
+    if !prepared.spans.is_empty(){
+        let geometry=SourceGeometry::new(raw);
+        result["senderIsolationSpans"]=json!(prepared.spans.iter().map(|s|
+            json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)})).collect::<Vec<_>>());
+    }
+    if let Some(log)=result.get_mut("decisionTrace").and_then(|t|t.get_mut("entries"))
+        .and_then(Value::as_array_mut){log.extend(prepared.audit);}
+}
+fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
+    include_trace:bool,profile:weights::Profile,experiment:bool,
+    geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
+    shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
+    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone())?;
     let mut result=if document.incomplete||shared_features.is_none(){base}else{
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
-    if let Some(context)=sender_context{result["senderContext"]=context;}
-    // Absence is a conclusion of the winning graph, not a candidate
-    // or a score. No automatic assignment runs after this projection.
-    if !final_sender_spans.is_empty(){
-        result["senderIsolationSpans"]=json!(final_sender_spans.iter().map(|s|
-            json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)})).collect::<Vec<_>>());
-    }
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
 }
-
-// Diagnostic fitting reuses one immutable discovery and feature graph.
-// Only the profile-dependent decisions in the probe cache are invalidated.
+// Freeze the isolated input for profile replay; a different sender
+// extent is a different evidence set, not a comparable weight trial.
 fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],mut observe:impl FnMut(usize,&Value))->Result<(),String>{
+    let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
+    let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
+    let source=projection.text();
     let mut search=ProductSearch::new(state,client_id(client));
-    let geometry=SourceGeometry::new(raw);
+    let geometry=SourceGeometry::new(source);
     let phone=phone_regex();
     let label=recipient_label();
     let document=collect_document(&geometry,&phone,&label,&mut search);
@@ -4378,12 +4420,16 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     let count=search.probes.len();
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
+        let sender=prepare_sender(raw,state,client,false,profile);
+        if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
         search.profile=profile;
         for probe in search.probes.values_mut(){probe.evaluated=None;}
-        let out=evaluate_prepared(raw,state,client,false,profile,false,&geometry,&document,
+        let mut out=evaluate_prepared(source,state,client,false,profile,false,&geometry,&document,
             &shared,&label,&mut search)?;
         if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
             ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
+        projection.restore(&mut out)?;
+        attach_sender_preparation(&mut out,raw,sender);
         observe(i,&out);
     }
     Ok(())
@@ -4467,10 +4513,7 @@ fn final_material_states(result:&Value,geometry:&SourceGeometry<'_>,
         if let Some(r)=role(c.kind){
             let a=geometry.utf16(c.span.start) as u64;
             let b=geometry.utf16(c.span.end) as u64;
-            let isolated=result["senderIsolationSpans"].as_array().is_some_and(|spans|
-                spans.iter().any(|s|s["start"].as_u64().zip(s["end"].as_u64())
-                    .is_some_and(|(x,y)|x<b&&a<y)));
-            if !isolated&&!covered(a,b){unresolved.insert((scope(a),r));}
+            if !covered(a,b){unresolved.insert((scope(a),r));}
         }
     }
     let absent=|owner:usize,r:&str|if document.incomplete{"INCOMPLETE"}
@@ -4693,16 +4736,14 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
     // The baseline row sequence has already been evaluated. The
     // candidate pool and selected extents are immutable throughout
     // comparison; avoid rescanning the initial partition.
-    let sender_spans=sender_context::isolated_ranges(selected);
-    let mut base_relations=None;
+     let mut base_relations=None;
     let mut winners=Vec::<(usize,usize,Value,BoundaryRelations)>::new();
     let mut ambiguous=false;
     let mut comparisons=Vec::new();
     for (g,group) in document.partitions.iter().enumerate(){
         if group.len()<2{continue;}
         let whole=&document.rows[group[0].rows[0]];
-        if sender_spans.iter().any(|s|s.start<whole.line.start+whole.line.text.len()&&whole.line.start<s.end){continue;}
-        if whole.ignored||whole.note.is_some()||whole.dispatch||
+         if whole.ignored||whole.note.is_some()||whole.dispatch||
             group.iter().flat_map(|p|&p.rows).any(|&i|
                 matches!(document.rows[i].explicit_zone,Some(SourceZone::Sender|SourceZone::Common))){continue;}
         let original=selected.iter().filter(|s|s.row.line.number==whole.line.number)
@@ -4715,8 +4756,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
             }).collect::<Vec<_>>();
             if !evaluated_extents.insert(extent){continue;}
             let base_relations=base_relations.get_or_insert_with(||boundary_relationships(&base));
-            let mut rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
-            if !sender_context::apply_isolation(&mut rows,&sender_spans){continue;}
+            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&[(g,p)]);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             let relations=boundary_relationships(&next);
@@ -4767,8 +4807,7 @@ fn compare_record_compositions<'a,'s>(mut base:Value,raw:&'a str,state:&'s Value
                 let line=&document.rows[document.partitions[g][0].rows[0]].line;
                 (geometry.utf16(line.start) as u64,geometry.utf16(line.start+line.text.len()) as u64)
             }).collect::<Vec<_>>();
-            let mut rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
-            if !sender_context::apply_isolation(&mut rows,&sender_spans){return Ok(base);}
+            let rows=document.evaluate_row_partition(search,shared_features.as_ref(),&choices);
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
                 geometry,document,shared_features,person_label,search,rows)?;
             joint_evaluated=true;
@@ -6563,20 +6602,46 @@ mod tests {
     }
     #[test]
     fn isolated_sender_line_does_not_increase_recipient_relation_distance(){
-        let state=state();
         let raw="김가상\n가상악기사\n010-2345-6789";
-        let geometry=SourceGeometry::new(raw);
-        let mut search=ProductSearch::new(&state,"");
-        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
         let start=raw.find("가상악기사").unwrap();
-        let isolated=features::DocumentFeatures::build_isolated(&geometry,&document,
+        let projection=recipient_projection::Projection::new(raw,
             &[DocumentSpan{start,end:start+"가상악기사".len()}]).unwrap();
-        let relation=isolated.between(0,raw.find("010").unwrap());
         let plain="김가상\n010-2345-6789";
-        let plain_geometry=SourceGeometry::new(plain);
-        let expected=features::relation(&plain_geometry,0,plain.find("010").unwrap());
-        assert_eq!(relation,expected);
-        assert_eq!(isolated.between(raw.find("010").unwrap(),0).line_delta,-1);
+        assert_eq!(projection.text(),plain);
+        let geometry=SourceGeometry::new(projection.text());
+        let relation=features::relation(&geometry,0,plain.find("010").unwrap());
+        assert_eq!(relation.line_delta,1);
+        assert_eq!(features::relation(&geometry,plain.find("010").unwrap(),0).line_delta,-1);
+    }
+    #[test]
+    fn recipient_analysis_uses_only_projected_geometry_and_restores_source_spans(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사","address":"경기도 성남시 분당구 불정로 6",
+            "phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let plain="수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-2345-6789\n709 1개";
+        let dealer="가상악기사\n경기도 성남시 분당구 불정로 6\n02-123-4567\n";
+        let base=analyze(plain,&state,Some(&client)).unwrap();
+        let raw=format!("{dealer}{plain}");
+        let out=analyze_with_trace(&raw,&state,Some(&client),true).unwrap();
+        assert_eq!(out["senderContext"]["hypothesisApplied"],true);
+        for key in ["name","address","phone","mobile","note"]{
+            assert_eq!(out["recipients"][0][key],base["recipients"][0][key],"{key}");
+        }
+        let local=|v:&Value|v["documentStructure"]["slots"].as_array().unwrap().iter()
+            .map(|s|json!([s["line"],s["scalar"],s["paragraph"],s["roles"]])).collect::<Vec<_>>();
+        assert_eq!(local(&out),local(&base));
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        for c in out["candidates"].as_array().unwrap(){
+            let a=c["start"].as_u64().unwrap() as usize;
+            let b=c["end"].as_u64().unwrap() as usize;
+            assert_eq!(String::from_utf16(&units[a..b]).unwrap(),c["text"].as_str().unwrap());
+            assert!(a>=dealer.encode_utf16().count());
+            assert_eq!(c["id"],format!("{}:{a}:{b}",c["kind"].as_str().unwrap()));
+        }
+        let item=&out["recipients"][0]["items"][0];
+        assert_eq!(item["quantity"],1);
+        assert!(item["sources"].as_array().unwrap().iter().all(|s|s["targetId"]==item["id"]));
     }
     #[test]
     fn explicit_sender_isolation_preserves_recipient_pattern_and_source_candidates(){

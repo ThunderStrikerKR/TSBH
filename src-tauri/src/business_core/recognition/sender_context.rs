@@ -107,6 +107,16 @@ fn best_name(value:&str,client:&Value)->Option<(bool,usize,i64)>{
             (a==b,d,similarity(d,a.chars().count().max(b.chars().count())))})
         .min_by_key(|&(_,d,score)|(d,-score))
 }
+fn lexical_identity(row:&super::LineCandidates<'_>)->Option<(usize,usize)>{
+    if let Some(span)=row.explicit_name{return Some(span);}
+    let end=row.address.into_iter().chain(row.contacts.iter().map(|c|c.span.0)).min();
+    if let Some(end)=end{
+        return super::composite_name_before_address(&row.line.text[..end]);
+    }
+    super::trim_span(row.line.text,0,row.line.text.len()).filter(|&(a,b)|
+        row.quantities.is_empty()&&!super::other_recipient_field(&row.line.text[a..b])&&
+        super::weak_recipient_hint(&row.line.text[a..b]))
+}
 pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<'_,'_>],
     geometry:&SourceGeometry<'_>,document:&DocumentCandidates<'_,'_>,profile:weights::Profile)->Option<Value>{
     let ctx=client?;
@@ -166,7 +176,7 @@ pub(super) fn evaluate(state:&Value,client:Option<&Value>,rows:&[SelectedRecord<
                 matched_name=Some(DocumentSpan{start:line.start+at,end:line.start+at+value.len()});
             }
         }else if row.contacts.is_empty()&&row.address_candidates.is_empty()&&row.quantities.is_empty()&&
-            row.names.iter().any(|n|line.text[n.span.0..n.span.1].trim()==name_source){
+            lexical_identity(row).is_some_and(|(a,b)|line.text[a..b].trim()==name_source){
             name_record=true;
         }
         let mut address_record=false;
@@ -275,9 +285,9 @@ fn independent_destination(rows:&[SelectedRecord<'_,'_>],eligible:&[bool],
         }
         // A lexical name alternative inside an address or a phone
         // is not independent proof of a destination identity.
-        let independent_name=row.names.iter().any(|n|
-            !row.address_candidates.iter().any(|a|n.span.0<a.span.1&&a.span.0<n.span.1)&&
-            !row.contacts.iter().any(|c|n.span.0<c.span.1&&c.span.0<n.span.1));
+        let independent_name=lexical_identity(row).is_some_and(|(a,b)|
+            !row.address_candidates.iter().any(|c|a<c.span.1&&c.span.0<b)&&
+            !row.contacts.iter().any(|c|a<c.span.1&&c.span.0<b));
         if !independent_name||!row.quantities.is_empty(){continue;}
         for (j,other) in rows.iter().enumerate(){
             if !outside(j){continue;}
@@ -403,19 +413,6 @@ pub(super) fn consider_validated<T>(best:&mut Option<(i64,T)>,tied:&mut bool,
         Some((score,_)) if margin==*score=>{*tied=true;},
         _=>{}
     }
-}
-// Preserve the selected sender mask across recipient-only partition
-// alternatives. Crossing records cannot reintroduce isolated material.
-pub(super) fn apply_isolation(rows:&mut [SelectedRecord<'_,'_>],spans:&[DocumentSpan])->bool{
-    for row in rows{
-        let a=row.row.line.start;let b=a+row.row.line.text.len();
-        let intersects=spans.iter().any(|s|s.start<b&&a<s.end);
-        if !intersects{continue;}
-        if !spans.iter().any(|s|s.start<=a&&b<=s.end)||
-            matches!(row.zone,SourceZone::Recipient|SourceZone::Common){return false;}
-        row.zone=SourceZone::Sender;row.unresolved=false;
-    }
-    true
 }
 #[cfg(test)]
 mod tests{
