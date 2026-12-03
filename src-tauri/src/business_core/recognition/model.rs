@@ -20,6 +20,7 @@ pub(crate) struct Decision {
     pub(crate) alias_id: Option<String>,
     pub(crate) span: Option<(usize, usize)>,
     trace: Option<Vec<Value>>,
+    pub(super) relation_spans: Vec<(usize,usize)>,
 }
 
 fn str_field<'a>(v: &'a Value, name: &str) -> &'a str {
@@ -824,6 +825,13 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
 pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
+    quantity_role_spans_for_identity(text,pool,None)
+}
+// Only independently confirmed identity may narrow configuration evidence.
+// Keep every written model/alias span as a competing numeric identity;
+// a different product's option cannot consume the confirmed item's count.
+pub(super) fn quantity_role_spans_for_identity(text:&str,pool:&ProductHypotheses<'_>,
+    confirmed:Option<&str>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
     let text=pool.context.as_deref().unwrap_or(text);
     let mut identities=Vec::new();
     let mut products=HashMap::<&str,&Value>::new();
@@ -842,6 +850,7 @@ pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(
     let mut configuration=Vec::new();
     let mut cache=TermMatches::new();
     for p in products.values(){
+        if confirmed.is_some_and(|id|str_field(p,"id")!=id){continue;}
         if str_field(p,"sellingUnit")!="2개 구성"{continue;}
         for variant in variants(p){
             let option=str_field(variant,"option").trim();
@@ -1148,6 +1157,17 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     } else { (None,None,source.trim().to_owned(),"FACTORY".to_owned()) };
     let span = chosen.as_ref().map(|e|e.span)
         .or_else(|| available.first().map(|e|e.span));
+    // Do not use the rank-ordered, capped display list as the relationship
+    // hypothesis pool. Recover positioned occurrences for surviving identities.
+    let mut relation_spans=Vec::new();
+    if let Some(ref e)=chosen{relation_spans.push(e.span);}
+    else{
+        let ids=available.iter().map(|e|str_field(e.p,"id")).collect::<HashSet<_>>();
+        visit_occurrences(hypotheses,|_,id,_,span|{
+            if ids.contains(id)&&span.0<span.1{relation_spans.push(span);}
+        });
+        relation_spans.sort_unstable();relation_spans.dedup();
+    }
     // Diagnostic evidence is produced only on request; it does not
     // change ranking or expose new default fields in the existing UI.
     let candidate_trace=trace.then(||{
@@ -1195,7 +1215,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             .unwrap_or_else(|| span.map(|(a,b)| source[a..b].to_owned())
                 .unwrap_or_else(|| source.to_owned())),
         reason, candidates, alias_id: first_alias.map(|a|str_field(a,"id").to_owned()),
-        span,trace:candidate_trace,
+        span,trace:candidate_trace,relation_spans,
     }
 }
 pub(crate) fn decision_json(decision: &Decision) -> Value {
