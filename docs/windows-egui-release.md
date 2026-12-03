@@ -4,6 +4,11 @@
 
 
 
+## 215차 바이트코드 검사 환경 복구
+
+- run 47210367993은 Ubuntu 26.04의 setup-python 3.11.9 미지원으로 compiler 설치 단계에서 실패. 후보 바이트코드 비교 미실행. 나머지 보안 CI 3건 통과.
+- Windows runner에서 기존 공식 CPython 3.11.9 x64 embed ZIP의 독립 고정 SHA256을 검증한 별도 compiler를 사용한다. 후보 runtime이나 wheel을 import/실행하지 않으며 동일 원본 ZIP, manifest, cache 수 및 byte-for-byte 판정 기준을 유지한다. 검사 workflow/스크립트 변경도 push 검사 대상에 포함. 비교 성공과 runtime 승인 전까지 OPEN.
+
 ## 215차 조립 결과 독립 전수 검사
 
 - 원본 921184796 bytes ZIP을 분할 자료 4개에서 재결합해 원본 SHA256 일치, 후보 manifest 816e44b64157e8e40be8e15ab1537d7d7d0174218f768a56098c727733924526 및 runtime 24440개 파일 개별 SHA256, 안전 경로·중복 검사 완료. 승인 입력 72개 재해시, CPython/wheel의 원본 14448개 설치 파일 모두 일치, 누락/충돌/변경 0, 모델 6개 일치.
