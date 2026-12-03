@@ -739,6 +739,7 @@ pub(super) struct ProductHypotheses<'a>{
     registered_model:bool,
     model_spans:Vec<(usize,usize)>,
     context:Option<String>,
+    configuration_context:Option<String>,
     branded:Vec<&'a Value>,
     known_brand:bool,
 }
@@ -829,7 +830,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let branded=ps.iter().copied().filter(|p|
         brand_matches(text,&brand_words(state,p))).collect();
     let known_brand=known_brand(text,state);
-    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,branded,known_brand}
+    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_context:None,branded,known_brand}
 }
 // Borrow every currently discovered positioned identity. The document
 // supplies its absolute source offset; no regex or SKU evaluation here.
@@ -855,7 +856,7 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
 pub(super) fn quantity_role_spans(text:&str,pool:&ProductHypotheses<'_>)->(Vec<(usize,usize)>,Vec<(usize,usize)>){
-    let text=pool.context.as_deref().unwrap_or(text);
+    let text=pool.configuration_context.as_deref().or(pool.context.as_deref()).unwrap_or(text);
     let mut identities=Vec::new();
     let mut products=HashMap::<&str,&Value>::new();
     for entry in pool.names.iter().filter(|e|e.priority>=2)
@@ -899,8 +900,14 @@ fn configuration_spans(text:&str,p:&Value,cache:&mut TermMatches)->Vec<(usize,us
 // A rejected representative cannot veto another eligible occurrence.
 // Returning None means every positioned identity is in conflict, not
 // a new unknown product. No rank, selected SKU or display list is used.
+#[cfg(test)]
 pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
     permits:impl Fn((usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
+    source_scope_with_configuration(text,pool,state,&permits,&permits)
+}
+pub(super) fn source_scope_with_configuration<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
+    permits:impl Fn((usize,usize))->bool,
+    permits_configuration:impl Fn((usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
     let mut any=false;
     let mut excluded=false;
     visit_occurrences(pool,|_,_,_,span|{any=true;excluded|=!permits(span);});
@@ -912,15 +919,22 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     // This string is evaluation context only; original source offsets,
     // evidence text and user-facing values still refer to text.
     let mut context=None::<String>;
+    let mut configuration_context=None::<String>;
+    let mut distinct_configuration=false;
     for (start,ch) in text.char_indices(){
         let end=start+ch.len_utf8();
-        if !permits((start,end)){
-            let target=context.get_or_insert_with(||text.to_owned());
-            let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
-            target.replace_range(start..end,barrier);
+        let identity=permits((start,end));
+        let configuration=permits_configuration((start,end));
+        distinct_configuration|=identity!=configuration;
+        let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
+        if !identity{
+            context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
+        }
+        if !configuration{
+            configuration_context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
         }
     }
-    if !excluded&&context.is_none(){return Some(None);}
+    if !excluded&&context.is_none()&&!distinct_configuration{return Some(None);}
     let mut scoped=pool.clone();
     scoped.names.retain(|e|permits(e.span));
     scoped.family.retain(|e|permits(e.span));
@@ -945,6 +959,11 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
         scoped.semantic_allowed=!scoped.semantic.is_empty()&&
             !semantic_competing_code(context);
     }
+    scoped.configuration_context=if distinct_configuration{
+        // Some(original) is intentional when only quantity roles were
+        // masked in the identity view.
+        Some(configuration_context.unwrap_or_else(||text.to_owned()))
+    }else{None};
     scoped.context=context;
     if any&&scoped.names.is_empty()&&scoped.family.is_empty()&&scoped.color_codes.is_empty()&&
         scoped.semantic.is_empty()&&scoped.aliases.is_empty(){return None;}
@@ -978,6 +997,7 @@ fn explicit_color<'a>(words:&'a [(String,(usize,usize))],hints:&[&'a ColorHint])
 pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,trace:bool,profile:Profile)->Decision{
     let source=text;
     let text=hypotheses.context.as_deref().unwrap_or(source);
+    let configuration_text=hypotheses.configuration_context.as_deref().unwrap_or(text);
     let ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
     let holes_missing=no_holes(text);
@@ -1253,7 +1273,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             else{eligible.into_iter().map(|v|{
                 let variant=str_field(v,"id");
                 ((!variant.is_empty()).then(||variant.to_owned()),
-                    variant_configuration_spans(text,entry.p,v,&mut relation_cache))
+                    variant_configuration_spans(configuration_text,entry.p,v,&mut relation_cache))
             }).collect::<Vec<_>>()}
         };
         // Same-identity nested spelling spans describe one occurrence.
