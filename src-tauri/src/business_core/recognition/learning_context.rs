@@ -277,7 +277,29 @@ fn repeat_observations(structure:&Value,types:&[&Value],client:Option<&str>)->Ve
     let mut positions=positions.into_iter().map(|(start,paragraph,mask)|
         (start,Some((paragraph,mask)))).collect::<BTreeMap<_,_>>();
     for &start in by_start.keys(){positions.entry(start).or_insert(None);}
-    let positions=positions.into_iter().collect::<Vec<_>>();
+    // Resolve original structural source ancestry before constructing
+    // the verified role sequence. The common projection has already
+    // distinguished independent tokens from nested same-role candidates.
+    // Only an unassigned alternative contained by a verified parent
+    // is redundant. A separately assigned/corrected interior source
+    // remains an independent verification boundary.
+    let nested=super::features::frozen_nested_role_parents(structure);
+    let dependent=|start:usize|->bool{
+        let Some(&(parent,limit,bit))=nested.get(&start)else{return false;};
+        let Some([o])=by_start.get(&parent).map(Vec::as_slice)else{return false;};
+        if !eligible(o)||one(o,"initialCandidates")
+            .is_none_or(|k|super::features::learning_role(k)!=bit){return false;}
+        let Some(end)=o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok())else{return false;};
+        if start>=end||end>limit{return false;}
+        by_start.get(&start).is_none_or(|os|os.iter().all(|o|{
+            o["outcome"]=="unresolved_evidence"&&o["eligibleForCandidateLearning"]!=true&&
+                one(o,"initialCandidates").is_some_and(|k|super::features::learning_role(k)==bit)&&
+                (o["finalCandidates"].is_null()||o["finalCandidates"].as_array().is_some_and(Vec::is_empty))&&
+                o["source"]["end"].as_u64().and_then(|v|usize::try_from(v).ok())
+                    .is_some_and(|b|start<b&&b<=end)
+        }))
+    };
+    let positions=positions.into_iter().filter(|(start,_)|!dependent(*start)).collect::<Vec<_>>();
     let mut region=Vec::<VerifiedRoleSlot>::new();
     let mut blocked_until=0;
     let ends=rows(&structure["structuralSlots"]).filter_map(|s|Some((

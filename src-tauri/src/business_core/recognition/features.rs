@@ -30,6 +30,47 @@ pub(super) fn learning_role(kind:&str)->u16{
     if kind=="product"{PRODUCT}else{role(kind)&CORE}
 }
 
+// Read the already normalized structural projection, not another
+// lexical normalization algorithm. A slot without its own structural
+// token can be a nested alternative of a single same-role token.
+// A merged quantity has a different role and is never hidden here.
+// Return only source ancestry proved by the frozen common feature view.
+pub(super) fn frozen_nested_role_parents(structure:&serde_json::Value)
+    ->std::collections::BTreeMap<usize,(usize,usize,u16)>{
+    use std::collections::BTreeMap;
+    let mut result=BTreeMap::new();
+    let Some(slots)=structure["slots"].as_array()else{return result;};
+    let Some(structural)=structure["structuralSlots"].as_array()else{return result;};
+    let number=|v:&serde_json::Value,key:&str|usize::try_from(v[key].as_u64()?).ok();
+    let positions=slots.iter().filter_map(|v|Some((number(v,"start")?,(
+        number(v,"line")?,u16::try_from(v["roles"].as_u64()?).ok()?))))
+        .collect::<BTreeMap<_,_>>();
+    let tokens=structural.iter().map(|v|Some((
+        number(v,"start")?,number(v,"end")?,u16::try_from(v["roles"].as_u64()?).ok()?
+    ))).collect::<Option<Vec<_>>>();
+    let Some(tokens)=tokens else{return result;};
+    if !tokens.iter().all(|&(a,b,_)|a<b)||
+        !tokens.windows(2).all(|w|w[0].0<w[1].0){return result;}
+    // Prefix maxima detect competing overlapping structural tokens
+    // without rescanning all preceding candidates for each lexical slot.
+    let mut maximum=0usize;
+    let prior_end=tokens.iter().map(|&(_,end,_)|{
+        let prior=maximum;maximum=maximum.max(end);prior
+    }).collect::<Vec<_>>();
+    for (&start,&(line,roles)) in &positions{
+        let bit=roles&CORE;
+        if bit.count_ones()!=1||roles&NOTE!=0{continue;}
+        let Some(i)=tokens.partition_point(|t|t.0<=start).checked_sub(1)else{continue;};
+        let (a,b,mask)=tokens[i];
+        if a>=start||start>=b||prior_end[i]>start||mask!=bit{continue;}
+        if positions.get(&a).is_some_and(|&(parent_line,parent_roles)|
+            parent_line==line&&parent_roles&CORE==bit&&parent_roles&NOTE==0){
+            result.insert(start,(a,b,bit));
+        }
+    }
+    result
+}
+
 // Relative target identity inside a frozen document, not an absolute
 // offset or generated item ID. The nearest target retains the old label.
 pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:(usize,usize),
@@ -806,6 +847,59 @@ mod tests{
         first["documentStructure"]=json!({"slots":[{"start":0,"roles":8},{"start":2,"roles":8},{"start":8,"roles":8}]});
         assert_eq!(learning_target_rank(&first,15,(0,5),"product"),Some(2));
         assert_eq!(learning_target_rank(&first,15,(2,5),"product"),Some(2));
+    }
+    #[test]
+    fn common_nested_address_projection_preserves_verified_repeat_learning(){
+        use serde_json::{json,Value};
+        let raw="가 ABC DEF\n나 GHI JKL";
+        let geometry=SourceGeometry::new(raw);
+        let mut occurrences=Vec::new();
+        let mut candidates=Vec::new();
+        let mut recipients=Vec::new();
+        for (i,(name,address,suffix)) in [("가","ABC DEF","DEF"),("나","GHI JKL","JKL")].into_iter().enumerate(){
+            let mut sources=Vec::new();
+            for (kind,word,linked) in [("name",name,true),("address",address,true),("address",suffix,false)]{
+                let start=raw.find(word).unwrap();let end=start+word.len();
+                occurrences.push(DocumentOccurrence{span:DocumentSpan{start,end},kind,product:None,alias:None});
+                let a=geometry.utf16(start);let b=geometry.utf16(end);
+                candidates.push(json!({"start":a,"end":b,"text":word,"kind":kind,"value":word}));
+                if linked{sources.push(json!({"start":a,"end":b,"text":word,"field":kind}));}
+            }
+            recipients.push(json!({"id":format!("r{i}"),"name":name,"address":address,
+                "sources":sources,"items":[]}));
+        }
+        occurrences.sort_unstable();
+        let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),
+            occurrences,incomplete:false};
+        let features=DocumentFeatures::build(&geometry,&document).unwrap();
+        let structure=features.learning_projection();
+        assert_eq!(structure["slots"].as_array().unwrap().len(),6);
+        assert_eq!(structure["structuralSlots"].as_array().unwrap().len(),4);
+        assert_eq!(frozen_nested_role_parents(&structure).len(),2);
+        assert_eq!(structure["repeats"][0]["period"],2);
+        let first=json!({"recipients":recipients,"candidates":candidates,"documentStructure":structure});
+        let mut order=json!({"id":"nested","learningActive":true,"confirmedAt":"2026-01-01T00:00:00Z",
+            "recognitionAuditEvents":[],"confirmationSnapshot":{"raw":raw,"at":"2026-01-01T00:00:00Z",
+                "recipients":recipients,"recognitionBaseline":{"schemaVersion":1,
+                    "auditEventIds":[],"initialAnalysis":first}}});
+        let repeat=|order:&Value|{
+            let report=super::super::learning_context::summarize_confirmation(order).unwrap();
+            report["fieldContextStatistics"].as_array().unwrap().iter().find(|row|
+                serde_json::from_str::<Value>(row["key"].as_str().unwrap()).unwrap()["task"]=="repeat").cloned()
+        };
+        let counts=repeat(&order).unwrap();
+        assert_eq!(counts["counts"]["weakCandidates"]["[2,2,0]"],1);
+        // The same nested source with a separate final assignment is not
+        // a redundant lexical alternative. It must block that repeat.
+        let suffix=&candidates[2];
+        order["confirmationSnapshot"]["recipients"][0]["sources"].as_array_mut().unwrap()
+            .push(json!({"start":suffix["start"],"end":suffix["end"],"text":suffix["text"],"field":"address"}));
+        assert!(repeat(&order).is_none());
+        // A different core role at the nested start is a competitor,
+        // even when the original token covers its coordinates.
+        let mut competing=structure.clone();
+        competing["slots"][2]["roles"]=json!(ADDRESS|PRODUCT);
+        assert_eq!(frozen_nested_role_parents(&competing).len(),1);
     }
     #[test]
     fn exact_and_incomplete_repetition_preserve_source_boundaries(){
