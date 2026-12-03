@@ -1,0 +1,77 @@
+name: B05 ambiguous boundary preservation audit 216
+on:
+  push:
+    branches: ['benchmark/recognition-216']
+    paths: ['.github/workflows/recognition-b05-ambiguous-216.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5742d261ee5cd5e066ef0e399477b7f2d5c49ba1
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Inspect common independent facts in genuinely competing synthetic layouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('src-tauri/src/business_core/recognition/mod.rs')
+          s=p.read_text()
+          mark='    #[test]\n    fn b05_d02_configuration_layout_preserves_independent_same_line_item(){'
+          assert s.count(mark)==1
+          diagnostic=r'''
+              #[test]
+              fn b05_ambiguous_boundary_audit_216(){
+                  for (case,body) in [
+                      (0,"GT-1 수량: 4개 가방 포함 2개 GT-1 수량: 3개"),
+                      (1,"GT-1 수량: 4개 가방 포함 2개 709 수량: 3개"),
+                      (2,"GT-1 수량: 4개 가방 포함 2개"),
+                  ]{
+                      let mut catalog=state();
+                      let options=json!([
+                          {"id":"vblack","color":"Black","option":"가방 포함 2개"},
+                          {"id":"vwhite","color":"White","option":"가방 포함"}
+                      ]);
+                      catalog["products"][2]["sellingUnit"]=json!("2개 구성");
+                      catalog["products"][2]["variants"]=options.clone();
+                      if case==1{
+                          catalog["products"][0]["sellingUnit"]=json!("2개 구성");
+                          catalog["products"][0]["variants"]=options.clone();
+                      }
+                      if case==2{
+                          catalog["products"].as_array_mut().unwrap().push(json!({
+                              "id":"pbag","code":"가방 포함","name":"가방 포함",
+                              "category":"가방","origin":"FACTORY","active":true,
+                              "variants":[{"id":"vbag","color":"Black"}]
+                          }));
+                      }
+                      let raw=format!("수취인: 김가상\n주소: 서울특별시 마포구 월드컵로 20\n010-1234-5678\n{body}");
+                      let out=blind_spot_analysis(&raw,&catalog);
+                      let rows=out["recipients"].as_array().unwrap();
+                      let projection=rows.iter().map(|r|json!({
+                          "namePresent":r["name"].as_str().is_some_and(|s|!s.is_empty()),
+                          "addressPresent":r["address"].as_str().is_some_and(|s|!s.is_empty()),
+                          "contactPresent":r["mobile"].as_str().is_some_and(|s|!s.is_empty()),
+                          "items":r["items"].as_array().unwrap().iter().map(|i|json!({
+                              "id":i["productId"],"variant":i["variantId"],"quantity":i["quantity"],
+                              "confirmed":i["quantityConfirmed"],"raw":i["raw"]
+                          })).collect::<Vec<_>>()
+                      })).collect::<Vec<_>>();
+                      let decisions=out["decisionTrace"]["entries"].as_array().unwrap().iter()
+                          .filter(|e|matches!(e["kind"].as_str(),Some("recordCompositionCompetition"|"recordCompositionDecision")))
+                          .collect::<Vec<_>>();
+                      println!("B05_AMBIGUOUS_216 {}",json!({"case":case,"recipientCount":rows.len(),
+                          "projection":projection,"decisions":decisions}));
+                  }
+              }
+          '''
+          p.write_text(s.replace(mark,diagnostic+mark,1))
+          PY
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recognition::tests::b05_ambiguous_boundary_audit_216 -- --exact --nocapture > /tmp/b05-audit.log 2>&1 || { tail -n 50 /tmp/b05-audit.log; exit 1; }
+          grep '^B05_AMBIGUOUS_216 ' /tmp/b05-audit.log
