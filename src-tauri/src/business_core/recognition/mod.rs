@@ -4318,7 +4318,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
         let mut seen=HashSet::new();
         for view in views{
             let Some(context)=sender_context::evaluate(state,client,&view,&geometry,&document,profile)else{continue;};
-            for (indices,comparison) in sender_context::sender_hypotheses(&context,&view,&geometry,shared.as_ref(),profile){
+            for (indices,comparison) in sender_context::sender_classification_candidates(&context,&view,&geometry,shared.as_ref(),profile){
                 let key=indices.iter().map(|&i|(view[i].row.line.start,view[i].row.line.text.len()))
                     .collect::<Vec<_>>();
                 if !seen.insert(key){continue;}
@@ -4339,8 +4339,11 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
                     spans.push(json!({"start":geometry.utf16(line.start),
                         "end":geometry.utf16(line.start+line.text.len())}));
                 }
+                // The classification and isolation use exactly the same
+                // indices: no subsequent field/extent ranking.
                 context["hypothesisApplied"]=json!(true);
                 context["competition"]=comparison;
+                context["classifiedSenderSpans"]=json!(spans);
                 context["isolatedSpans"]=json!(spans);
                 rows=view;
                 sender_context=Some(context);
@@ -4403,6 +4406,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
         if let Some(context)=prepared.context.as_mut(){
             context["hypothesisApplied"]=json!(false);
             context["isolatedSpans"]=json!([]);
+            context["classifiedSenderSpans"]=json!([]);
             context["releasedByUser"]=json!(true);
         }
     }
@@ -6632,6 +6636,24 @@ mod tests {
                 assert_eq!(out["documentStructure"]["pattern"],plain["documentStructure"]["pattern"]);
             }
         }
+    }
+    #[test]
+    fn confirmed_dealer_identity_run_isolated_without_subrange_competition(){
+        let mut state=state();
+        state["clients"]=json!([{"id":"c","name":"가상악기사",
+            "address":"경기도 성남시 분당구 불정로 6","phone":"02-123-4567","active":true}]);
+        let client=json!({"id":"c","orderType":"AGENCY"});
+        let raw="가상악기사\n경기도 성남시 분당구 불정로 6\n02-123-4567\n수취인: 김가상\n서울특별시 마포구 월드컵로 20\n709 1개";
+        let out=analyze_with_trace(raw,&state,Some(&client),true).unwrap();
+        assert_eq!(out["senderContext"]["competition"]["classificationUnit"],"complete_dealer_identity_run");
+        assert_eq!(out["senderContext"]["evaluatedHypotheses"],1);
+        assert_eq!(out["senderContext"]["classifiedSenderSpans"],out["senderIsolationSpans"]);
+        assert_eq!(out["senderIsolationSpans"].as_array().unwrap().len(),3);
+        assert_eq!(out["senderReview"]["fields"]["phone"],"02-123-4567");
+        assert!(out["recipients"].as_array().unwrap().iter().all(|r|
+            r["phone"]!="02-123-4567"&&r["mobile"]!="02-123-4567"));
+        let direct=analyze(raw,&state,Some(&json!({"id":"c","orderType":"DEALER"}))).unwrap();
+        assert_eq!(direct["senderContext"]["hypothesisApplied"],false);
     }
     #[test]
     fn inferred_dealer_sender_isolation_reaches_final_recipient_pattern(){

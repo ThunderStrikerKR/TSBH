@@ -509,7 +509,7 @@ fn competing_relations(rows:&[SelectedRecord<'_,'_>],indexed:&[Option<&Value>],
     }
     (configuration_support(&sender,profile),configuration_support(&recipient,profile))
 }
-pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
+pub(super) fn sender_classification_candidates(context:&Value,rows:&[SelectedRecord<'_,'_>],
     geometry:&SourceGeometry<'_>,shared:Option<&super::features::DocumentFeatures<'_,'_,'_>>,
     profile:weights::Profile)->Vec<(Vec<usize>,Value)>{
     if context["orderType"]!="AGENCY"{return Vec::new();}
@@ -540,29 +540,30 @@ pub(super) fn sender_hypotheses(context:&Value,rows:&[SelectedRecord<'_,'_>],
         let mut end=start+1;
         while end<rows.len()&&eligible[end]&&
             rows[end].row.line.paragraph==rows[start].row.line.paragraph{end+=1;}
-        // A run containing contradictory independent evidence remains
-        // unresolved; it is not an invitation to delete the conflicting text.
-        for a in start..end{
-            let mut block=Vec::new();let mut indices=Vec::new();
-            for i in a..end{
-                block.push(indexed[i].unwrap());indices.push(i);
-                let (sender,opposition,supported)=compare_block(&block,profile);
-                let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
-                let (sender_relation,recipient_relation)=competing_relations(rows,&indexed,&indices,&eligible,geometry,shared,orders,profile);
-                let candidate_orders=shared.map(|f|f.delivery_orders_in(&ranges_for(rows,|i|!indices.contains(&i))))
-                    .unwrap_or([None,None]);
-                let pattern_delta=pattern_prior(candidate_orders,profile)-baseline_prior;
-                let joint=sender-opposition+sender_relation-recipient_relation+pattern_delta;
-                hypotheses.push((indices.clone(),json!({"senderEvidence":sender,
-                    "opposingEvidence":opposition,"supportedTypes":supported,
-                    "margin":sender-opposition,"senderRelationEvidence":sender_relation,
-                    "recipientRelationEvidence":recipient_relation,"jointMargin":joint,
-                    "observedRecipientDirections":orders,"candidateRecipientDirections":candidate_orders,
-                    "patternPriorDelta":pattern_delta,
-                    "independentDestinationEvidence":destination,
-                    "sourceCompatible":!contradiction,"probabilityCalibrated":false})));
-            }
-        }
+        // Classify the entire source-compatible dealer identity run once.
+        // Subranges are not separate ownership hypotheses: excluding an
+        // already supported dealer field to raise a score must not change
+        // the isolation extent. Explicit recipient/common ownership and
+        // unaccounted material already break eligibility. A contested
+        // run remains unconfirmed rather than silently truncating it.
+        let indices=(start..end).collect::<Vec<_>>();
+        let block=indices.iter().map(|&i|indexed[i].unwrap()).collect::<Vec<_>>();
+        let (sender,opposition,supported)=compare_block(&block,profile);
+        let contradiction=block.iter().any(|r|r["addressContradiction"]==true);
+        let (sender_relation,recipient_relation)=competing_relations(rows,&indexed,&indices,&eligible,geometry,shared,orders,profile);
+        let candidate_orders=shared.map(|f|f.delivery_orders_in(&ranges_for(rows,|i|!indices.contains(&i))))
+            .unwrap_or([None,None]);
+        let pattern_delta=pattern_prior(candidate_orders,profile)-baseline_prior;
+        let joint=sender-opposition+sender_relation-recipient_relation+pattern_delta;
+        hypotheses.push((indices,json!({"senderEvidence":sender,
+            "opposingEvidence":opposition,"supportedTypes":supported,
+            "margin":sender-opposition,"senderRelationEvidence":sender_relation,
+            "recipientRelationEvidence":recipient_relation,"jointMargin":joint,
+            "observedRecipientDirections":orders,"candidateRecipientDirections":candidate_orders,
+            "patternPriorDelta":pattern_delta,
+            "independentDestinationEvidence":destination,
+            "sourceCompatible":!contradiction,"probabilityCalibrated":false,
+            "classificationUnit":"complete_dealer_identity_run"})));
         start=end;
     }
     hypotheses
