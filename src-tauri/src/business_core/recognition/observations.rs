@@ -1149,8 +1149,11 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
         let new=after.get(&(position,task));
         let old_rows=&first["recipients"];
         let new_rows=&snapshot["recipients"];
-        let old_state=field_state(&units,old_rows,position,task);
-        let new_state=field_state(&units,new_rows,position,task);
+        // Absence from the linked source index is already known.
+        // Raw-only discovery may be large; do not rescan every order
+        // row for candidates with no old or new source binding.
+        let old_state=old.and_then(|_|field_state(&units,old_rows,position,task));
+        let new_state=new.and_then(|_|field_state(&units,new_rows,position,task));
         let mut status;
         // The source union is diagnostic. Only independently linked
         // snapshot facts can establish the old and new selected values.
@@ -1201,8 +1204,18 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
             "requiresReview":status!="unchanged_observed"
         }));
     }
-    observations.extend(owner_observations(&units,first,&snapshot["recipients"],&relation_sources));
-    observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&relation_sources));
+    observations.extend(owner_observations(&units,first,&snapshot["recipients"],&bound_relation_sources));
+    observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&bound_relation_sources));
+    // The absent binding is a fact from the same source index, not a
+    // failed attempt to reconstruct a recipient/item from raw text.
+    for ((s,task),kinds) in relation_sources{
+        if bound_relation_sources.contains_key(&(s,task)){continue;}
+        let kind=kinds.iter().next().filter(|_|kinds.len()==1);
+        observations.push(json!({"source":span_json(s),"task":task,"sourceKind":kind,
+            "sourceHypotheses":kinds,"initialAnchor":null,"finalAnchor":null,
+            "initialCandidates":null,"finalCandidates":null,"outcome":"unresolved_evidence",
+            "eligibleForCandidateLearning":false,"requiresReview":true}));
+    }
     for o in &mut observations{
         let task=o["task"].as_str().unwrap_or("");
         if let Some(task)=match task{
@@ -1220,6 +1233,15 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
         }
     }
     reconcile_owner_audits(payload,&units,first,&mut observations)?;
+    for o in &mut observations{
+        let status=match o["outcome"].as_str(){
+            Some("explicit_correction_observed")=>"verified_transition",
+            Some("unchanged_observed")=>"unchanged_comparison",
+            Some("changed_requires_review")=>"unverified_change",
+            _=>"no_comparable_transition",
+        };
+        o["auditEvidenceStatus"]=json!(status);
+    }
     verify_learning_sources(&units,first,&mut observations);
     revalidate_later_edits(payload,&units,&mut observations)?;
     let coverage=audit_coverage(payload);
