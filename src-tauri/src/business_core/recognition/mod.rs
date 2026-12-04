@@ -4154,6 +4154,10 @@ struct QuantityEdge{
     source:usize,item:usize,direct:bool,supported:bool,score:i64,
     state:QuantityRelationState,
 }
+// A direct relation must be independent and unique on both ends.
+fn independent_direct_relation(independent:bool,source_claims:usize,item_claims:usize)->bool{
+    independent&&source_claims==1&&item_claims==1
+}
 fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize){
     match *best{
         Some((previous,_)) if previous>score=>{},
@@ -4359,9 +4363,9 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     // and the final projection consume this exact result.
     let mut confirmed_direct=vec![None;planned.len()];
     for edge in edges.iter().filter(|e|e.direct){
-        if edge.state==QuantityRelationState::Independent&&
-            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source)&&
-            direct_count[edge.item]==1&&claims[edge.source]==1{
+        if independent_direct_relation(edge.state==QuantityRelationState::Independent,
+            claims[edge.source],direct_count[edge.item])&&
+            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source){
             confirmed_direct[edge.item]=Some(edge.source);
         }
     }
@@ -5000,6 +5004,39 @@ fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparati
 // Independent evidence is a projection of the immutable discovery
 // graph. No selected record, FieldTypeSelection, ProductHit, profile,
 // output row, or decision trace can enter this interface.
+// Joint resolution of direct source claims uses the same two-end
+// uniqueness condition as the operational direct quantity graph. The
+// immutable role boundaries and competing extents are compared before
+// emitting any proof. A source pair is not another weighted decision.
+fn resolve_source_quantity_pairs(
+    boundaries:&BTreeSet<((usize,usize),&'static str)>,
+    pairs:&BTreeSet<((usize,usize),(usize,usize))>,
+    item_claims:&BTreeMap<(usize,usize),BTreeSet<(usize,usize)>>)
+    ->Vec<((usize,usize),(usize,usize))>{
+    let conflict=|span:(usize,usize),kind:&str|boundaries.iter().any(|&(other,role)|
+        role!=kind&&!address_contact_compatible(role,kind)&&FieldTypeCandidate::overlaps(span,other));
+    let viable=pairs.iter().copied().filter(|&(source,target)|
+        independent_direct_relation(!conflict(source,"quantity")&&!conflict(target,"product"),1,
+            item_claims.get(&target).map_or(0,BTreeSet::len))).collect::<Vec<_>>();
+    // Distinct pairs may overlap on either end. Compare all relevant
+    // extents using an interval sweep, not previously accepted pairs.
+    let mut extents=viable.iter().enumerate().flat_map(|(i,&(s,t))|
+        [(s.0,s.1,i,false),(t.0,t.1,i,true)]).collect::<Vec<_>>();
+    extents.sort_unstable();
+    let mut competing=BTreeSet::new();
+    let mut active=Vec::<(usize,usize,usize,bool)>::new();
+    for e in extents{
+        active.retain(|p|p.1>e.0);
+        for p in &active{
+            if p.2==e.2{continue;}
+            // Separate count or identity claims consuming intersecting
+            // original characters are competing, even across roles.
+            competing.insert(p.2);competing.insert(e.2);
+        }
+        active.push(e);
+    }
+    viable.into_iter().enumerate().filter_map(|(i,p)|(!competing.contains(&i)).then_some(p)).collect()
+}
 fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
     search:&ProductSearch<'_,'_>,structure:&mut Value){
     type Extent=(usize,usize);
@@ -5060,6 +5097,14 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                 if independent.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
                 independent.push(target);
             }
+            // The written recipient and independent item extent are
+            // a distinct relation. Do not require a quantity to exist.
+            if let (Some(name),[target])=(explicit,independent.as_slice()){
+                let target=at(*target);
+                if !FieldTypeCandidate::overlaps(target,absolute(name)){
+                    relations.insert(("product_ownership",target,absolute(name)));
+                }
+            }
             // These are direct source claims only, not detached distance
             // winners. An ambiguous count or identity remains ambiguous.
             for q in &counts{
@@ -5078,9 +5123,7 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                 }
                 let target=at(independent[0]);
                 count_claims.entry(source).or_default().insert(target);
-                if let Some(name)=explicit{
-                    relations.insert(("product_ownership",target,absolute(name)));
-                }
+
             }
         }
     }
@@ -5089,8 +5132,12 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
     // ownership of a common order. Do not elevate a lexical repeat or
     // nearest-name hypothesis to a proven relation.
     relations.retain(|(task,s,_)|*task!="product_ownership"||!in_common(*s));
+    // Freeze all independent field boundaries before comparing pairs.
+    // Collect each relation and all rival claims, then resolve both ends
+    // in a batch. No projection may insert a boundary during evaluation.
+    let mut direct_pairs=BTreeSet::new();
+    let mut item_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
     for (source,targets) in count_claims{
-        if disputed_counts.contains(&source)||in_common(source){continue;}
         let mut extents=targets.into_iter().collect::<Vec<_>>();
         extents.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
         let mut distinct=Vec::<Extent>::new();
@@ -5098,15 +5145,19 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             if distinct.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
             distinct.push(target);
         }
-        let [target]=distinct.as_slice()else{continue;};
-        if in_common(*target)||FieldTypeCandidate::overlaps(source,*target){continue;}
-        // No independently bounded field may be consumed by the pair.
-        let conflict=|span:Extent,kind:&str|boundaries.iter().any(|&(other,role)|
-            role!=kind&&!address_contact_compatible(role,kind)&&FieldTypeCandidate::overlaps(span,other));
-        if conflict(source,"quantity")||conflict(*target,"product"){continue;}
-        relations.insert(("quantity_link",source,*target));
+        for &target in &distinct{item_claims.entry(target).or_default().insert(source);}
+        if let [target]=distinct.as_slice(){
+            if !disputed_counts.contains(&source)&&!in_common(source)&&!in_common(*target)&&
+                !FieldTypeCandidate::overlaps(source,*target){
+                direct_pairs.insert((source,*target));
+            }
+        }
+    }
+    let supported=resolve_source_quantity_pairs(&boundaries,&direct_pairs,&item_claims);
+    for (source,target) in supported{
+        relations.insert(("quantity_link",source,target));
         boundaries.insert((source,"quantity"));
-        boundaries.insert((*target,"product"));
+        boundaries.insert((target,"product"));
     }
     structure["learningSourceEvidence"]["boundaries"]=json!(boundaries.into_iter().map(|(span,kind)|{
         let mut v=wire(span);v["kind"]=json!(kind);v
@@ -8999,6 +9050,21 @@ mod tests {
         assert!(after[1].dominates(&after[0],&after));
         assert_eq!(before.iter().map(|c|(c.kind,c.span)).collect::<Vec<_>>(),
             after.iter().map(|c|(c.kind,c.span)).collect::<Vec<_>>());
+    }
+    #[test]
+    fn direct_source_relations_resolve_competition_before_projecting_boundaries(){
+        // Abstract source extents exercise a conflict in both directions
+        // without inventing an invalid business order as a positive case.
+        let boundaries=BTreeSet::new();
+        let pairs=[((4,6),(0,3)),((9,11),(5,8)),((19,21),(15,18))];
+        let claims=pairs.iter().map(|&(s,t)|(t,BTreeSet::from([s]))).collect();
+        for order in [pairs,pairs.into_iter().rev().collect::<Vec<_>>().try_into().unwrap()]{
+            let pool=order.into_iter().collect();
+            assert_eq!(resolve_source_quantity_pairs(&boundaries,&pool,&claims),vec![pairs[2]]);
+        }
+        let disputed=BTreeMap::from([((15,18),BTreeSet::from([(19,21),(22,24)]))]);
+        let only= BTreeSet::from([pairs[2]]);
+        assert!(resolve_source_quantity_pairs(&boundaries,&only,&disputed).is_empty());
     }
     #[test]
     fn learning_source_projection_is_invariant_to_local_role_decision_and_profile(){
