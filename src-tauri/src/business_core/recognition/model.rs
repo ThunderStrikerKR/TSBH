@@ -121,9 +121,9 @@ fn no_holes(text: &str) -> bool {
         r"민\s*판|무\s*타공|비\s*타공|구멍\s*(?:없음|없는|안\s*뚫린)"
     ).expect("static regex")).is_match(text)
 }
-fn with_holes(text: &str) -> bool {
+fn with_holes(text: &str,missing:bool) -> bool {
     static WITH_HOLES:OnceLock<Regex>=OnceLock::new();
-    !no_holes(text) && WITH_HOLES.get_or_init(||Regex::new(
+    !missing && WITH_HOLES.get_or_init(||Regex::new(
         r"(?:^|[\s/,(])타\s*공|구멍\s*(?:있는|있음|뚫린)"
     ).expect("static regex")).is_match(text)
 }
@@ -381,13 +381,13 @@ fn brand_matches(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w|!w.is_empty() && lower.contains(&w.to_lowercase()))
 }
 fn filter_business_candidates<'a>(
-    text: &str,branded:&[&Value],mut entries:Vec<Entry<'a>>
+    bando:bool,branded:&[&Value],mut entries:Vec<Entry<'a>>
 ) -> Vec<Entry<'a>> {
     if !branded.is_empty() {
         entries.retain(|e|branded.iter().any(|p|str_field(p,"id")==str_field(e.p,"id")));
     } else if entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")&&
         entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL"){
-        let catalog=if brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]){
+        let catalog=if bando{
             "BANDOSTAND"
         }else{"BANDOMALL"};
         entries.retain(|e|str_field(e.p,"catalog")==catalog);
@@ -477,10 +477,9 @@ fn configuration_compatible(p:&Value,proof:&HashSet<String>,verified:&HashSet<St
 fn qualifies(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>)->bool{
     configuration_compatible(p,proof,verified,None)
 }
-fn option_score(text: &str, p: &Value) -> usize {
-    str_field(p, "name").split('/').skip(1)
-        .filter(|s| !s.trim().is_empty() && find_term(text, s.trim(), false).is_some())
-        .count()
+fn option_score(facts:&SourceLexicalFacts,p:&Value)->usize{
+    str_field(p,"name").split('/').skip(1)
+        .filter(|s|!s.trim().is_empty()&&facts.descriptors.contains(s.trim())).count()
 }
 fn terms(p: &Value) -> Vec<(String, u8, bool)> {
     let mut xs = vec![(str_field(p, "name").to_owned(), 3, false)];
@@ -525,9 +524,9 @@ fn evidence<'a>(text:&str,p:&'a Value,terms:&[(String,u8,bool)],verified:&HashSe
 // Compare the actual source evidence, not term insertion order.
 // A literal model/name is an explicit identity assertion; a weaker
 // description cannot silently replace an incompatible literal identity.
-fn candidate_rank(text:&str,e:&Entry<'_>)->(u8,usize,usize){
+fn candidate_rank(text:&str,facts:&SourceLexicalFacts,e:&Entry<'_>)->(u8,usize,usize){
     (e.priority,text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count(),
-        if e.priority>=2{option_score(text,e.p)}else{0})
+        if e.priority>=2{option_score(facts,e.p)}else{0})
 }
 fn color_compatible(p:&Value,color:Option<&str>)->bool{
     color.is_none_or(|c|variants(p).iter().any(|v|norm_color(str_field(v,"color"))==c))
@@ -547,7 +546,7 @@ fn independent_literal_occurrences<'a>(text:&str,entries:&[Entry<'a>])->bool{
         str_field(a.p,"id")!=str_field(b.p,"id")&&
         (a.span.1<=b.span.0||b.span.1<=a.span.0)))
 }
-fn strongest_source<'a>(text: &str, entries: Vec<Entry<'a>>,
+fn strongest_source<'a>(text:&str,facts:&SourceLexicalFacts, entries: Vec<Entry<'a>>,
     color:Option<&str>,mut compatible_for:impl FnMut(&Value,Option<&str>)->bool) -> Vec<Entry<'a>> {
     let literal=entries.iter().any(|e|e.priority>=2);
     let mut compatibility=HashMap::<&str,(bool,bool)>::new();
@@ -558,7 +557,7 @@ fn strongest_source<'a>(text: &str, entries: Vec<Entry<'a>>,
         });
     }
     let compatible=compatibility.values().any(|&(option,_)|option);
-    let full_length=text.chars().filter(|c|!c.is_whitespace()).count();
+    let full_length=facts.full_length;
     // Evaluate explicit compatibility at the original model occurrence,
     // before ranking. A compatible color on the same written identity
     // may distinguish independent sale units; it cannot replace a
@@ -569,23 +568,13 @@ fn strongest_source<'a>(text: &str, entries: Vec<Entry<'a>>,
         eligible.iter().filter(|e|compatibility[str_field(e.p,"id")].1).map(|e|e.span)
             .collect::<HashSet<_>>()
     }else{HashSet::new()};
-    let mut score_options=HashMap::<&str,(usize,usize,HashSet<&str>)>::new();
+    let mut score_options=HashMap::<&str,HashSet<&str>>::new();
     let ranked=eligible.into_iter().filter(|e|
         !matching_spans.contains(&e.span)||compatibility[str_field(e.p,"id")].1)
         .map(|entry|{
             score_options.entry(str_field(entry.p,"id")).or_insert_with(||{
-                let mut matched=0;
-                let mut total=0;
-                let mut descriptors=HashSet::new();
-                for segment in str_field(entry.p,"name").split('/').skip(1).map(str::trim)
-                    .filter(|s|!s.is_empty()){
-                    total+=1;
-                    if find_term(text,segment,false).is_some(){
-                        matched+=1;
-                        descriptors.insert(segment);
-                    }
-                }
-                (matched,total,descriptors)
+                str_field(entry.p,"name").split('/').skip(1).map(str::trim)
+                    .filter(|s|!s.is_empty()&&facts.descriptors.contains(*s)).collect()
             });
             let length=text[entry.span.0..entry.span.1].chars().filter(|c|!c.is_whitespace()).count();
             // Within one identity the descriptor score is constant.
@@ -609,8 +598,8 @@ fn strongest_source<'a>(text: &str, entries: Vec<Entry<'a>>,
             // occurrence is independent evidence of greater specificity.
             // A longer weak description is not a stronger model identity.
             let extended=contains&&other.span!=entry.span&&explicit_literal[j];
-            let a=&score_options[str_field(entry.p,"id")].2;
-            let b=&score_options[str_field(other.p,"id")].2;
+            let a=&score_options[str_field(entry.p,"id")];
+            let b=&score_options[str_field(other.p,"id")];
             let explicit_descriptors=literal&&other.span==entry.span&&
                 a.is_subset(b)&&a!=b;
             extended||explicit_descriptors
@@ -627,20 +616,21 @@ fn strongest_source<'a>(text: &str, entries: Vec<Entry<'a>>,
     indices.into_iter().map(|i|ranked[i].0.clone()).collect()
 }
 // Recommendation ordering is downstream of independent source proof.
-fn rank_entries(text:&str,entries:&mut [Entry<'_>],profile:Profile){
-    let full_length=text.chars().filter(|c|!c.is_whitespace()).count();
+fn rank_entries(text:&str,facts:&SourceLexicalFacts,entries:&mut [Entry<'_>],profile:Profile){
+    let full_length=facts.full_length;
     entries.sort_by_cached_key(|e|{
         let length=text[e.span.0..e.span.1].chars().filter(|c|!c.is_whitespace()).count();
         let count=str_field(e.p,"name").split('/').skip(1).filter(|s|!s.trim().is_empty()).count();
-        let score=profile.sku(length,if e.priority>=2{option_score(text,e.p)}else{0},full_length,count);
+        let score=profile.sku(length,if e.priority>=2{option_score(facts,e.p)}else{0},full_length,count);
         (std::cmp::Reverse(score),e.span,str_field(e.p,"id").to_owned())
     });
 }
 #[cfg(test)]
 fn strongest<'a>(text:&str,entries:Vec<Entry<'a>>,profile:Profile,color:Option<&str>,
     compatible_for:impl FnMut(&Value,Option<&str>)->bool)->Vec<Entry<'a>>{
-    let mut entries=strongest_source(text,entries,color,compatible_for);
-    rank_entries(text,&mut entries,profile);
+    let facts=SourceLexicalFacts::collect(text,entries.iter().map(|e|e.p),&mut TermMatches::new());
+    let mut entries=strongest_source(text,&facts,entries,color,compatible_for);
+    rank_entries(text,&facts,&mut entries,profile);
     entries
 }
 fn numeric_family_reference(text:&str)->Option<(&str,(usize,usize))>{
@@ -651,14 +641,14 @@ fn numeric_family_reference(text:&str)->Option<(&str,(usize,usize))>{
     let base=captures.get(1)?.as_str();
     is_boundary(text,whole.start(),whole.end()).then_some((base,(whole.start(),whole.end())))
 }
-fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
+fn name_entries<'a>(text:&str,facts:&SourceLexicalFacts,mut entries: Vec<Entry<'a>>,
     verified: &HashSet<String>,written:&Option<String>,color_conflict:bool) -> Vec<Entry<'a>> {
-    if no_holes(text) {
+    if facts.holes_missing {
         entries.retain(|e| top(e.p, verified) != Some("PERFORATED"));
-    } else if with_holes(text) {
+    } else if facts.holes_present {
         entries.retain(|e| top(e.p, verified) != Some("UNPERFORATED"));
     }
-    if let Some((base,(start,end)))=numeric_family_reference(text){
+    if let Some((base,(start,end)))=facts.numeric.as_ref().map(|(base,span)|(base.as_str(),*span)){
             if verified.contains(base) {
                 // Family defaults refine a bare numeric reference only.
                 // A longer, independently registered model at the same
@@ -671,7 +661,7 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                 if has_extended_model{
                     return entries;
                 }
-                let desired = if no_holes(text) { "UNPERFORATED" } else { "PERFORATED" };
+                let desired = if facts.holes_missing { "UNPERFORATED" } else { "PERFORATED" };
                 let family: Vec<_> = entries.iter()
                     .filter(|e| score_model(e.p).map_or(false, |(b,_,_)| b == base)
                         && top(e.p, verified) == Some(desired))
@@ -746,11 +736,41 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
         .flat_map(|p|spans.iter().map(move |&span|Entry{p,priority:1,span})).collect();
     (entries,allowed)
 }
+// Source facts used by identity and recommendation belong to the
+// existing lexical hypothesis pool. Descriptor matching shares the
+// collection's term scan; context changes use this same producer.
+#[derive(Clone,PartialEq,Eq)]
+struct SourceLexicalFacts{
+    full_length:usize,
+    holes_missing:bool,
+    holes_present:bool,
+    category:Option<&'static str>,
+    numeric:Option<(String,(usize,usize))>,
+    bando:bool,
+    descriptors:HashSet<String>,
+}
+impl SourceLexicalFacts{
+    fn collect<'a>(text:&str,products:impl Iterator<Item=&'a Value>,matches:&mut TermMatches)->Self{
+        let holes_missing=no_holes(text);
+        let mut terms=HashSet::new();
+        for p in products{
+            terms.extend(str_field(p,"name").split('/').skip(1).map(str::trim).filter(|s|!s.is_empty()));
+        }
+        let descriptors=terms.into_iter().filter(|term|!all_terms(text,term,false,matches).is_empty())
+            .map(str::to_owned).collect();
+        Self{full_length:text.chars().filter(|c|!c.is_whitespace()).count(),
+            holes_missing,holes_present:with_holes(text,holes_missing),category:category(text),
+            numeric:numeric_family_reference(text).map(|(base,span)|(base.to_owned(),span)),
+            bando:brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]),
+            descriptors}
+    }
+}
 // The five candidate families are collected before any identity is
 // selected. The evaluator cannot create a new catalog hypothesis.
 // The common evaluator applies business constraints to source-backed candidates.
 #[derive(Clone)]
 pub(super) struct ProductHypotheses<'a>{
+    facts:SourceLexicalFacts,
     verified:Arc<HashSet<String>>,
     names:Vec<Entry<'a>>,
     family:Vec<Entry<'a>>,
@@ -868,7 +888,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let registered_model=!model_spans.is_empty();
     let proof=qualifiers_with_model_boundaries(text,&model_spans);
     let branded=ps.iter().copied().filter(|p|
-        brand_matches(text,&brand_words(state,p))).collect();
+        brand_matches(text,&brand_words(state,p))).collect::<Vec<_>>();
     let known_brand=known_brand(text,state);
     let mut configuration_occurrences=HashMap::new();
     let mut seen=HashSet::new();
@@ -886,7 +906,17 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
             }
         }
     }
-    ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,role_spans:OnceLock::new(),source_identity:OnceLock::new(),branded,known_brand}
+    let facts=SourceLexicalFacts::collect(text,names.iter().chain(&family).chain(&color_codes)
+        .chain(&semantic).map(|e|e.p).chain(aliases.iter().map(|a|a.product))
+        .chain(branded.iter().copied()),&mut cache);
+    ProductHypotheses{facts,verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,role_spans:OnceLock::new(),source_identity:OnceLock::new(),branded,known_brand}
+}
+impl<'a> ProductHypotheses<'a>{
+    fn context_facts(&self,text:&str)->SourceLexicalFacts{
+        SourceLexicalFacts::collect(text,self.names.iter().chain(&self.family).chain(&self.color_codes)
+            .chain(&self.semantic).map(|e|e.p).chain(self.aliases.iter().map(|a|a.product))
+            .chain(self.branded.iter().copied()),&mut TermMatches::new())
+    }
 }
 // Borrow every currently discovered positioned identity. The document
 // supplies its absolute source offset; no regex or SKU evaluation here.
@@ -1026,26 +1056,12 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state
     if !excluded_occurrence&&!excluded_metadata&&key.configuration.is_empty()&&
         key.product.iter().all(|&span|permits_role("product_context",span)){
         if let Some(context)=masked_source_context(text,|span|key.permits("product",span)){
-            let same_literal_context=text.chars().filter(|c|!c.is_whitespace()).count()==
-                context.chars().filter(|c|!c.is_whitespace()).count()&&
-                no_holes(text)==no_holes(&context)&&with_holes(text)==with_holes(&context)&&
-                category(text)==category(&context)&&
-                numeric_family_reference(text)==numeric_family_reference(&context)&&
+            if pool.context_facts(&context)==pool.facts&&
                 qualifiers_with_model_boundaries(&context,&pool.model_spans)==pool.proof&&
                 (pool.semantic.is_empty()||pool.semantic_allowed==!semantic_competing_code(&context))&&
                 known_brand(&context,state)==pool.known_brand&&
-                pool.branded.iter().all(|p|brand_matches(&context,&brand_words(state,p)))&&
-                brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"])==
-                    brand_matches(&context,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]);
-            if same_literal_context{
-                let mut seen=HashSet::new();
-                let same_descriptors=pool.names.iter().chain(&pool.family).chain(&pool.color_codes)
-                    .chain(&pool.semantic).map(|e|e.p).chain(pool.aliases.iter().map(|a|a.product))
-                    .chain(pool.branded.iter().copied()).filter(|p|seen.insert(*p as *const Value))
-                    .all(|p|str_field(p,"name").split('/').skip(1).map(str::trim)
-                        .filter(|s|!s.is_empty()).all(|s|
-                            find_term(text,s,false).is_some()==find_term(&context,s,false).is_some()));
-                if same_descriptors{return SourceScopeCondition::default();}
+                pool.branded.iter().all(|p|brand_matches(&context,&brand_words(state,p))){
+                return SourceScopeCondition::default();
             }
         }
     }
@@ -1101,6 +1117,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     scoped.model_spans.retain(|&span|permits(span));
     scoped.registered_model=!scoped.model_spans.is_empty();
     if let Some(ref context)=context{
+        scoped.facts=pool.context_facts(context);
         scoped.proof=qualifiers_with_model_boundaries(context,&scoped.model_spans);
         scoped.branded.retain(|p|brand_matches(context,&brand_words(state,p)));
         scoped.known_brand=known_brand(context,state);
@@ -1169,7 +1186,8 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
     let text=hypotheses.context.as_deref().unwrap_or(source);
     let ProductHypotheses{verified,names,family,aliases,lead_spans,color_hints,color_codes,
         semantic,semantic_allowed,written,proof,branded,known_brand,..}=hypotheses;
-    let holes_missing=no_holes(text);
+    let facts=&hypotheses.facts;
+    let holes_missing=facts.holes_missing;
     let mut eligible_names=names.clone();
     eligible_names.extend(family.iter().filter(|e|{
         let desired=if holes_missing{"UNPERFORATED"}else{"PERFORATED"};
@@ -1198,7 +1216,7 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
     // Family constraints collect the eligible pool, not the score winners.
     // Attached colors have their own positioned candidates below.
     let mut entries=if independent_literals{names.clone()}else{
-        name_entries(text,names.clone(),verified,&written_color,written_conflict||color_conflict)
+        name_entries(text,facts,names.clone(),verified,&written_color,written_conflict||color_conflict)
     };
     if !hints.is_empty(){
         // Keep every eligible attached-color occurrence and every
@@ -1215,15 +1233,15 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
         // the record boundary distinguishes the items, they are not
         // proof against another explicitly written occurrence.
         let no_proof=HashSet::new();
-        strongest_source(text,entries,None,|p,color|
+        strongest_source(text,facts,entries,None,|p,color|
             configuration_compatible(p,&no_proof,verified,color))
     }else{
-        strongest_source(text,filter_business_candidates(text,branded,entries),
+        strongest_source(text,facts,filter_business_candidates(facts.bando,branded,entries),
             explicit.as_deref(),&mut compatible_for)
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=strongest_source(text,filter_business_candidates(text,branded,semantic.clone()),
+        let filtered=strongest_source(text,facts,filter_business_candidates(facts.bando,branded,semantic.clone()),
             explicit.as_deref(),&mut compatible_for);
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
@@ -1315,12 +1333,12 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
                 !registration_error(a)))
         || (exact.is_empty() && scoped_ids.len()>1);
     let category_mismatch = tentative.as_ref().map_or(false, |pick| {
-        let declared = category(text);
+        let declared = facts.category;
         let item_type = category(&format!("{} {} {}",str_field(pick.p,"category"),
             str_field(pick.p,"subtitle"),str_field(pick.p,"name")));
         declared.is_some() && item_type.is_some() && declared != item_type
     });
-    let broad = category(text).is_some() && code_entries.is_empty() && aliases.is_empty();
+    let broad = facts.category.is_some() && code_entries.is_empty() && aliases.is_empty();
     let rank_source=if !ranked_entries{Vec::new()}else if alias_conflict||category_mismatch{
         exact.clone()
     }else{entries.clone()};
@@ -1462,7 +1480,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let evaluated=source_identity(source,hypotheses);
     let mut available=evaluated.available.clone();
     let mut rank_source=evaluated.rank_source.clone();
-    rank_entries(text,&mut rank_source,profile);
+    rank_entries(text,&hypotheses.facts,&mut rank_source,profile);
     let ranks=rank_source.iter().enumerate().map(|(i,e)|(str_field(e.p,"id"),i)).collect::<HashMap<_,_>>();
     available.sort_by_key(|e|ranks.get(str_field(e.p,"id")).copied().unwrap_or(usize::MAX));
     let chosen=evaluated.identity_proof.as_ref().map(|(entry,_)|entry);
@@ -1515,7 +1533,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             let id=str_field(entry.p,"id");
             if !seen.insert((family,id,entry.span)){continue;}
             out.push(json!({"family":family,"productId":id,"startByte":entry.span.0,
-                "endByte":entry.span.1,"rank":candidate_rank(text,entry),
+                "endByte":entry.span.1,"rank":candidate_rank(text,&hypotheses.facts,entry),
                 "optionCompatible":compatible_for(entry.p,None),
                 "colorCompatible":explicit.as_ref().is_none_or(|color|variants(entry.p).iter()
                     .any(|v|norm_color(str_field(v,"color"))==*color)),
