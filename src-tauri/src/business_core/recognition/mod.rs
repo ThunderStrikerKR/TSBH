@@ -1258,6 +1258,9 @@ struct ProductSlice<'a>{
     table_quantities:Vec<ts_semantics::TableQuantity>,
     contact_spans:Vec<(usize,usize)>,
     explicit_quantities:Vec<quantity::Quantity>,
+    // Immutable unscoped role evaluation belongs to this source slice.
+    // A consumer may project it, but cannot recompute the same input.
+    source_roles:std::sync::OnceLock<ItemQuantityRoles>,
 }
 fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(usize,usize)>,
     phone:&Regex,search:&mut ProductSearch<'a,'_>)->Option<ProductSlice<'a>>{
@@ -1283,7 +1286,8 @@ fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(us
         quantity::for_product_with_explicit(matching,false,allow_trailing,explicit)
     };
     let contact_spans=phone.find_iter(text).map(|m|(m.start(),m.end())).collect();
-    Some(ProductSlice{text,matching,offset,quantities,table_quantities,contact_spans,explicit_quantities})
+    Some(ProductSlice{text,matching,offset,quantities,table_quantities,contact_spans,explicit_quantities,
+        source_roles:std::sync::OnceLock::new()})
 }
 // Compare the collected identity occurrences and numeric cells, not
 // the selected product's representative endpoint. Explicit column roles
@@ -1335,6 +1339,17 @@ fn collected_item_quantities(slice:&ProductSlice<'_>,line:usize,geometry:&Source
 // The existing variant-specific order/configuration comparison is
 // common source evaluation, not a selection of a catalog winner.
 type CountRole=((usize,usize),Vec<usize>,Vec<usize>,bool);
+type ItemQuantityRoles=(Vec<quantity::Quantity>,Vec<quantity::Quantity>,Vec<CountRole>);
+impl ProductSlice<'_>{
+    fn source_quantity_roles(&self,line:usize,geometry:&SourceGeometry<'_>,
+        pool:&model::ProductHypotheses<'_>)->&ItemQuantityRoles{
+        self.source_roles.get_or_init(||{
+            let (identities,configuration)=model::quantity_role_spans(self.matching,pool);
+            let relations=model::source_relation_candidates(self.matching,pool);
+            evaluate_item_quantity_roles(self,line,geometry,identities,configuration,relations)
+        })
+    }
+}
 fn evaluate_item_quantity_roles(slice:&ProductSlice<'_>,line:usize,geometry:&SourceGeometry<'_>,
     identity_spans:&[(usize,usize)],configuration_spans:&[(usize,usize)],
     relations:&[model::ProductRelationCandidate])
@@ -5235,6 +5250,9 @@ struct QuantitySourceContext{
     target:QuantitySourceExtent,
     identities:Vec<QuantitySourceIdentity>,
     observations:BTreeMap<QuantitySourceIdentity,BTreeSet<QuantityIdentityObservation>>,
+    // Membership of the record in the already collected partition
+    // hypotheses. This is not the selected business partition.
+    partitions:BTreeSet<(usize,usize)>,
     roles:BTreeMap<QuantitySourceExtent,QuantityRoleAlternatives>,
 }
 impl QuantitySourceContext{
@@ -5285,7 +5303,6 @@ fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&
     disputed:&BTreeSet<QuantitySourceExtent>)
     ->DirectQuantityEvaluation<QuantitySourceExtent,QuantitySourceExtent>{
     type Extent=QuantitySourceExtent;
-    let claims=|source|count_claims.get(&source).map_or(0,BTreeSet::len);
     let mut observations=BTreeMap::<(Extent,Extent),Vec<(usize,QuantityRelationState)>>::new();
     let local=contexts.iter().enumerate().map(|(i,context)|{
         let edges=context.roles.iter().map(|(&source,role)|(context.target,source,
@@ -5296,6 +5313,11 @@ fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&
         }
         // Collect possible witnesses only. No per-slice uniqueness
         // judgment can exclude an observation.
+        // The local witness proposal must not count a claimant belonging
+        // exclusively to another partition as a simultaneous claimant.
+        let claims=|source|contexts.iter().filter(|other|
+            !context.partitions.is_disjoint(&other.partitions)&&other.roles.contains_key(&source))
+            .map(|other|other.target).collect::<BTreeSet<_>>().len();
         direct_dominance_candidates(&edges,claims,|_,source|context.roles.get(&source))
     }).collect::<Vec<_>>();
     let mut proposed=BTreeMap::<(Extent,Extent),BTreeSet<(Extent,Extent)>>::new();
@@ -5375,9 +5397,16 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             }
         }
     }
+    // Record membership comes from the immutable discovery graph.
+    let mut memberships=vec![BTreeSet::new();document.rows.len()];
+    for (g,group) in document.partitions.iter().enumerate(){
+        for (p,partition) in group.iter().enumerate(){
+            for &r in &partition.rows{memberships[r].insert((g,p));}
+        }
+    }
     // Retain all raw record alternatives. A competing claim is never
     // silently replaced by the partition that happened to win.
-    for row in &document.rows{
+    for (row_index,row) in document.rows.iter().enumerate(){
         let line=&row.line;
         let absolute=|(a,b):Extent|(line.start+a,line.start+b);
         if row.zone==SourceZone::Sender||row.ignored{continue;}
@@ -5413,10 +5442,8 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
         if row.labelled_postcode{continue;}
         for slice in row.product_slices.values(){
             let Some(probe)=search.probes.get(slice.matching)else{continue;};
-            let (identities,configuration)=model::quantity_role_spans(slice.matching,&probe.hypotheses);
             let evaluated=model::source_relation_candidates(slice.matching,&probe.hypotheses);
-            let (counts,competing,roles)=evaluate_item_quantity_roles(
-                slice,line.number,geometry,identities,configuration,evaluated);
+            let (counts,competing,roles)=slice.source_quantity_roles(line.number,geometry,&probe.hypotheses);
             let at=|(a,b):Extent|absolute((slice.offset+a,slice.offset+b));
             #[cfg(test)]
             {
@@ -5430,13 +5457,13 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                         learning_relation_probe(4,&[base,i,cfg.0,cfg.1]);
                     }
                 }
-                for (span,order,cfg,declared) in &roles{
+                for (span,order,cfg,declared) in roles{
                     let q=at(*span);
                     learning_relation_probe(5,&[base,q.0,q.1,order.len(),cfg.len(),*declared as usize]);
                     for &i in order{learning_relation_probe(12,&[base,q.0,q.1,0,i]);}
                     for &i in cfg{learning_relation_probe(12,&[base,q.0,q.1,1,i]);}
                 }
-                for q in &competing{
+                for q in competing{
                     let span=at((q.start,q.end));
                     learning_relation_probe(6,&[base,span.0,span.1]);
                 }
@@ -5496,7 +5523,8 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                 }
                 if !context.is_empty(){role_contexts.push(QuantitySourceContext{
                     extent:at((0,slice.text.len())),target,identities:semantic_identities.clone(),
-                    observations:identity_observations.clone(),roles:context
+                    observations:identity_observations.clone(),
+                    partitions:memberships[row_index].clone(),roles:context
                 });}
             }
         }
@@ -6694,11 +6722,15 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             evaluate_product_relations(skip_until,pool,include_trace,profile)
         }else{search.evaluation(skip_until)};
         let relation_spans=evaluated.spans(line.start+slice.offset);
-        let pool=scope.as_ref().or_else(||search.probes.get(skip_until).map(|p|&p.hypotheses));
-        let (identity_spans,configuration_spans)=pool
-            .map(|p|model::quantity_role_spans(skip_until,p)).unwrap_or_default();
-        let (quantity_values,competing_quantities,quantity_roles)=evaluate_item_quantity_roles(
-            slice,line.number,geometry,identity_spans,configuration_spans,&evaluated.relations);
+        let (quantity_values,competing_quantities,quantity_roles)=if let Some(pool)=scope.as_ref(){
+            // A different field condition may change the role input.
+            // Do not reuse unscoped facts across incompatible conditions.
+            let (identities,configuration)=model::quantity_role_spans(skip_until,pool);
+            evaluate_item_quantity_roles(slice,line.number,geometry,identities,configuration,&evaluated.relations)
+        }else{
+            let pool=&search.probes.get(skip_until).expect("prepared source pool").hypotheses;
+            slice.source_quantity_roles(line.number,geometry,pool).clone()
+        };
         #[cfg(test)]
         {
             let base=line.start+slice.offset;
@@ -9437,7 +9469,8 @@ mod tests {
             if different_identity{identities[1].0="other".to_owned();}
             let observations=BTreeMap::from([(identities[0].clone(),BTreeSet::from([(vec![(3,7)],"independentLiteral")])),
                 (identities[1].clone(),BTreeSet::from([(vec![],"independentLiteral")]))]);
-            QuantitySourceContext{extent:(0,if extended{raw.len()}else{weak.1}),target,identities,observations,roles}
+            QuantitySourceContext{extent:(0,if extended{raw.len()}else{weak.1}),target,identities,observations,
+                partitions:BTreeSet::from([(0,0)]),roles}
         };
         let boundaries=BTreeSet::new();
         let claims=BTreeMap::from([(weak,BTreeSet::from([target])),(strong,BTreeSet::from([target]))]);
