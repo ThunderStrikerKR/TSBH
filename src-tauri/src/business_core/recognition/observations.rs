@@ -102,11 +102,19 @@ fn same_delivery_value(kind:&str,field:&str,actual:&str,original:&str)->bool{
     if kind=="address" && field=="address"{
         // Combined address fragments are valid only at token boundaries.
         // Do not promote a stale link after replacing the building number.
-        return actual.match_indices(original).any(|(start,text)|{
+        let matches=|value:&str|actual.match_indices(value).any(|(start,text)|{
             let end=start+text.len();
             actual[..start].chars().next_back().is_none_or(char::is_whitespace)
                 && actual[end..].chars().next().is_none_or(char::is_whitespace)
         });
+        if matches(original){return true;}
+        // Reuse the operational address normalization for a written
+        // address envelope containing a separately parsed phone. Do
+        // not recover the normalized value from a selected candidate.
+        static PHONE:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+        super::address_text_candidate(original,0,PHONE.get_or_init(super::phone_regex))
+            .is_some_and(|c|c.span==(0,original.len())&&matches(&c.value))
+
     }
     if contact(kind)&&contact(field){
         let digits=|s:&str|s.chars().filter(char::is_ascii_digit).collect::<String>();
@@ -216,19 +224,27 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
             let label=labels.next()?;
             labels.next().is_none().then(||label.to_owned())
         };
+        let modern=matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),
+            Some(1..=super::features::LEARNING_SOURCE_EVIDENCE_VERSION));
         let label=|anchor:Span|{
-            if matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),
-                Some(1..=super::features::LEARNING_SOURCE_EVIDENCE_VERSION)){
-                relationship_label(first,s,anchor,task)
-            }else{trace_label(anchor).or_else(||relationship_label(first,s,anchor,task))}
+            if modern{relationship_label(first,s,anchor,task)}
+            else{trace_label(anchor).or_else(||relationship_label(first,s,anchor,task))}
         };
         let initial_relation=initial.and_then(label);
         let final_relation=final_anchor.and_then(label);
         // Keep the established weak-sample scope unless independent
         // proof establishes a new relation. Trace never vetoes a
         // verifiable changed assignment.
+        let verified_neighbors=if modern{
+            let previous=before.names.range(..s).rev().map(|(&p,_)|p)
+                .find(|&p|p.1<=s.0&&before.has_unique_anchor(p));
+            let next=before.names.range((s.1,0)..).map(|(&p,_)|p)
+                .find(|&p|p.0>=s.1&&before.has_unique_anchor(p));
+            previous.is_some()&&next.is_some()&&(initial==previous||initial==next)
+        }else{false};
         let weak_context=initial.is_some_and(|p|evidence.supports_relation(s,task,p,kind))||
-            (entries.len()==1&&entries.iter().any(|d|{
+            verified_neighbors||
+            (!modern&&entries.len()==1&&entries.iter().any(|d|{
                 let cs=rows(&d["candidates"]).filter_map(|c|{
                     let p=position(units,&c["anchor"])?;
                     (c["anchor"]["kind"]=="name"&&before.has_unique_anchor(p))
