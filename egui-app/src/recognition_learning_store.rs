@@ -117,6 +117,25 @@ fn existing(tx:&Transaction<'_>,scope:&str,id:&str)->Result<Vec<Fact>,String>{
     rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
 
+// Validate the affected aggregate keys against the authoritative facts
+// in the same transaction as the delta. This is a read-only check of
+// touched keys, not a rebuild or a second contribution calculation.
+fn verify_affected_totals(tx:&Transaction<'_>,scope:&str,old:&[Fact],new:&[Fact])->Result<(),String>{
+    let keys=old.iter().chain(new).map(|f|(&f.0,&f.1,&f.2,&f.3)).collect::<BTreeSet<_>>();
+    let mut stmt=tx.prepare_cached("SELECT
+        (SELECT SUM(amount) FROM recognition_learning_facts
+         WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6),
+        (SELECT amount FROM recognition_learning_totals
+         WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6)")
+        .map_err(|e|e.to_string())?;
+    for (family,key,metric,candidate) in keys{
+        let (expected,stored):(Option<i64>,Option<i64>)=stmt.query_row(
+            params![scope,FEATURE_VERSION,family,key,metric,candidate],|r|Ok((r.get(0)?,r.get(1)?)))
+            .map_err(|e|e.to_string())?;
+        if expected!=stored{return Err("기존 학습 합계 불일치: 갱신을 중단했습니다.".into());}
+    }
+    Ok(())
+}
 fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,String>{
     let old=existing(tx,scope,id)?;
     // A previously sealed contribution must be verified even on a source
@@ -127,6 +146,7 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Stri
     if let Some(proof)=proof{
         if fact_proof(&old)?!=proof{return Err("기존 학습 기여 내용 손상".into());}
     }
+    verify_affected_totals(tx,scope,&old,new)?;
     if old==new{return Ok(false);}
     // Keep unchanged facts and totals intact; only apply the sorted diff.
     let key=|f:&Fact|(f.0.clone(),f.1.clone(),f.2.clone(),f.3.clone());
@@ -136,13 +156,7 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Stri
         tx.execute("INSERT INTO recognition_learning_orders VALUES(?1,?2,?3)",params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
     }
     for ((family,k,metric,candidate),n) in &previous{
-        if next.get(&(family.clone(),k.clone(),metric.clone(),candidate.clone()))==Some(n){
-            let valid:i64=tx.query_row("SELECT count(*) FROM recognition_learning_totals
-                WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6 AND amount>=?7",
-                params![scope,FEATURE_VERSION,family,k,metric,candidate,n],|r|r.get(0)).map_err(|e|e.to_string())?;
-            if valid!=1{return Err("기존 학습 합계 불일치: 갱신을 중단했습니다.".into());}
-            continue;
-        }
+        if next.get(&(family.clone(),k.clone(),metric.clone(),candidate.clone()))==Some(n){continue;}
         let changed=tx.execute("UPDATE recognition_learning_totals SET amount=amount-?7
             WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6 AND amount>=?7",
             params![scope,FEATURE_VERSION,family,k,metric,candidate,n]).map_err(|e|e.to_string())?;
@@ -303,23 +317,57 @@ pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(
     clear_pending(tx,scope,&prepared.id)
 }
 pub(super) fn pattern_totals(conn:&Connection,scope:&str,pattern:&Value)->Result<Vec<Value>,String>{
-    // Keep physical prior facts for atomic delta replacement, but do not
-    // expose a pattern total while one of its contributors is pending.
-    let pending:i64=conn.query_row("SELECT EXISTS(SELECT 1 FROM recognition_learning_pending p
-        JOIN recognition_learning_facts f USING(scope,feature_version,order_id)
-        WHERE p.scope=?1 AND p.feature_version=?2
-        AND json_extract(f.context_key,'$.pattern')=json(?3))",
-        params![scope,FEATURE_VERSION,pattern.to_string()],|r|r.get(0)).map_err(|e|e.to_string())?;
-    if pending!=0{return Err("학습 기여량 갱신 대기: 해당 패턴 통계 사용 보류".into());}
-    let mut stmt=conn.prepare("SELECT context_key,metric,candidate,amount
-        FROM recognition_learning_totals WHERE scope=?1 AND feature_version=?2
-        AND json_extract(context_key,'$.pattern')=json(?3)
-        ORDER BY context_key,metric,candidate").map_err(|e|e.to_string())?;
-    let rows=stmt.query_map(params![scope,FEATURE_VERSION,pattern.to_string()],|r|
-        Ok(json!({"key":r.get::<_,String>(0)?,"metric":r.get::<_,String>(1)?,
-            "candidate":r.get::<_,String>(2)?,"amount":r.get::<_,i64>(3)?})))
+    // A single statement observes pending, contribution versions,
+    // facts and the cached aggregate in one SQLite read snapshot.
+    // Check only the requested pattern; unrelated pending orders or
+    // incompatible contributions do not invalidate other patterns.
+    let mut stmt=conn.prepare("WITH
+        matching AS (
+            SELECT f.* FROM recognition_learning_facts f
+            WHERE f.scope=?1 AND f.feature_version=?2
+            AND json_extract(f.context_key,'$.pattern')=json(?3)
+        ), expected AS (
+            SELECT family,context_key,metric,candidate,SUM(amount) AS amount
+            FROM matching GROUP BY family,context_key,metric,candidate
+        ), stored AS (
+            SELECT family,context_key,metric,candidate,amount
+            FROM recognition_learning_totals WHERE scope=?1 AND feature_version=?2
+            AND json_extract(context_key,'$.pattern')=json(?3)
+        ), validation AS (
+            SELECT CASE
+                WHEN EXISTS(SELECT 1 FROM matching f JOIN recognition_learning_pending p
+                    USING(scope,feature_version,order_id)) THEN 1
+                WHEN EXISTS(SELECT 1 FROM matching f
+                    LEFT JOIN recognition_learning_fingerprints v USING(scope,feature_version,order_id)
+                    LEFT JOIN recognition_learning_fact_proofs p USING(scope,feature_version,order_id)
+                    WHERE v.contribution_version IS NULL OR v.contribution_version<>?4
+                        OR p.digest IS NULL) THEN 2
+                WHEN EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM stored)
+                  OR EXISTS(SELECT * FROM stored EXCEPT SELECT * FROM expected) THEN 3
+                ELSE 0 END AS problem
+        )
+        SELECT problem,context_key,metric,candidate,amount
+        FROM validation LEFT JOIN stored ON problem=0
+        ORDER BY context_key,metric,candidate,family").map_err(|e|e.to_string())?;
+    let mut rows=stmt.query(params![scope,FEATURE_VERSION,pattern.to_string(),CONTRIBUTION_VERSION])
         .map_err(|e|e.to_string())?;
-    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+    let mut out=Vec::new();
+    while let Some(row)=rows.next().map_err(|e|e.to_string())?{
+        let problem:i64=row.get(0).map_err(|e|e.to_string())?;
+        match problem{
+            1=>return Err("학습 기여량 갱신 대기: 해당 패턴 통계 사용 보류".into()),
+            2=>return Err("학습 기여량 규격 또는 증명 불일치: 해당 패턴 통계 사용 보류".into()),
+            3=>return Err("학습 합계 불일치: 해당 패턴 통계 사용 보류".into()),
+            _=>{}
+        }
+        let key:Option<String>=row.get(1).map_err(|e|e.to_string())?;
+        if let Some(key)=key{
+            out.push(json!({"key":key,"metric":row.get::<_,String>(2).map_err(|e|e.to_string())?,
+                "candidate":row.get::<_,String>(3).map_err(|e|e.to_string())?,
+                "amount":row.get::<_,i64>(4).map_err(|e|e.to_string())?}));
+        }
+    }
+    Ok(out)
 }
 #[cfg(test)]
 mod pattern_learning_ledger_tests{
@@ -328,6 +376,47 @@ mod pattern_learning_ledger_tests{
         let key=json!({"pattern":{"version":1,"roles":[role]},"task":"type","feature":null,"client":null}).to_string();
         let facts=if amount>0{vec![("fieldContextStatistics".into(),key,"weakCandidates".into(),"name".into(),amount)]}else{vec![]};
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
+    }
+    #[test]
+    fn unchanged_or_replacement_rejects_corrupt_affected_aggregate(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let a=prepared("a",1,2);let b=prepared("b",1,3);let other=prepared("c",2,4);
+        let tx=conn.transaction().unwrap();
+        for p in [&a,&b,&other]{apply(&tx,"db",p).unwrap();}
+        tx.commit().unwrap();
+        // The stored sum exceeds either contributor: the old >= check
+        // would accept it, including the identical-contribution path.
+        conn.execute("UPDATE recognition_learning_totals SET amount=6
+            WHERE context_key=?1",params![&a.facts[0].1]).unwrap();
+        let tx=conn.transaction().unwrap();
+        assert!(apply(&tx,"db",&a).is_err());
+        assert!(apply(&tx,"db",&prepared("a",1,7)).is_err());
+        assert_eq!(existing(&tx,"db","a").unwrap(),a.facts);
+        tx.rollback().unwrap();
+        assert!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[1]})).is_err());
+        assert_eq!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[2]})).unwrap()[0]["amount"],4);
+        conn.execute("DELETE FROM recognition_learning_totals WHERE context_key=?1",
+            params![&a.facts[0].1]).unwrap();
+        let tx=conn.transaction().unwrap();
+        assert!(apply(&tx,"db",&a).is_err());
+        tx.rollback().unwrap();
+    }
+    #[test]
+    fn pattern_read_rejects_mixed_contribution_versions_without_global_veto(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let a=prepared("a",1,2);let b=prepared("b",1,3);let c=prepared("c",2,4);
+        let tx=conn.transaction().unwrap();
+        for p in [&a,&b,&c]{apply(&tx,"db",p).unwrap();}
+        tx.commit().unwrap();
+        conn.execute("UPDATE recognition_learning_fingerprints SET contribution_version=?1 WHERE order_id='b'",
+            params![CONTRIBUTION_VERSION-1]).unwrap();
+        assert!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[1]})).is_err());
+        assert_eq!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[2]})).unwrap()[0]["amount"],4);
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&b).unwrap();tx.commit().unwrap();
+        assert_eq!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[1]})).unwrap()[0]["amount"],5);
     }
     #[test]
     fn pending_delta_preserves_sealed_facts_and_rolls_back(){
