@@ -5697,6 +5697,7 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
         for (p,partition) in group.iter().enumerate(){
             let mut input=PartitionRelationInput::default();
             for &row in &partition.rows{input.include(&inputs[row]);}
+            debug_assert!(input.contexts.iter().all(|c|c.partitions.contains(&(g,p))));
             let line=document.rows[partition.rows[0]].line.number;
             // Ownership is evaluated in the same condition, rather than
             // by a document-wide union of scope rivals.
@@ -5745,9 +5746,13 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
     }
     DocumentRelationEvaluation{views,boundaries,relations}
 }
-fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
-    search:&ProductSearch<'_,'_>,structure:&mut Value){
-    let common=document.source_relations.get_or_init(||evaluate_document_relations(document,geometry,search));
+impl DocumentCandidates<'_,'_>{
+    fn evaluate_source_relations(&self,geometry:&SourceGeometry<'_>,search:&ProductSearch<'_,'_>)
+        ->&DocumentRelationEvaluation{
+        self.source_relations.get_or_init(||evaluate_document_relations(self,geometry,search))
+    }
+}
+fn project_learning_sources(common:&DocumentRelationEvaluation,geometry:&SourceGeometry<'_>,structure:&mut Value){
     let wire=|(start,end):QuantitySourceExtent|json!({"start":geometry.utf16(start),"end":geometry.utf16(end)});
     structure["learningSourceEvidence"]["boundaries"]=json!(common.boundaries.iter().map(|&(span,kind)|{
         let mut v=wire(span);v["kind"]=json!(kind);v
@@ -5761,12 +5766,10 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
-    if shared_features.is_some(){
-        document.source_relations.get_or_init(||evaluate_document_relations(document,geometry,search));
-    }
-    let independent_structure=shared_features.as_ref().map(|features|{
+    let common=shared_features.as_ref().map(|_|document.evaluate_source_relations(geometry,search));
+    let independent_structure=shared_features.as_ref().zip(common).map(|(features,relations)|{
         let mut structure=features.learning_projection();
-        project_learning_sources(document,geometry,search,&mut structure);
+        project_learning_sources(relations,geometry,&mut structure);
         structure
     });
     let rows=document.evaluate_rows(search,shared_features.as_ref());
@@ -9695,6 +9698,74 @@ mod tests {
             ==QuantityRelationState::Competing);
     }
     #[test]
+    fn partition_competition_retains_shared_observation_without_union_of_alternatives(){
+        let raw="AB CD 2 EF 3";
+        let a=(0,2);let b=(3,5);let c=(8,10);
+        let q=(6,7);let z=(11,12);
+        let make=|target:QuantitySourceExtent,source:QuantitySourceExtent,partitions:BTreeSet<(usize,usize)>|QuantitySourceContext{
+            extent:(0,raw.len()),target,identities:vec![(format!("p{}",target.0),None,target)],
+            observations:BTreeMap::new(),partitions,
+            roles:BTreeMap::from([(source,QuantityRoleAlternatives{
+                source:source.0,order:vec![0],configuration:vec![],declared_order:false})])};
+        let a_row=PartitionRelationInput{contexts:vec![make(a,q,BTreeSet::from([(0,0),(0,1)]))],
+            ..Default::default()};
+        let b_row=PartitionRelationInput{contexts:vec![make(b,q,BTreeSet::from([(0,0)]))],
+            ..Default::default()};
+        let c_row=PartitionRelationInput{contexts:vec![make(c,z,BTreeSet::from([(0,1)]))],
+            ..Default::default()};
+        for reverse in [false,true]{
+            let mut first=PartitionRelationInput::default();
+            let mut second=PartitionRelationInput::default();
+            for row in if reverse{[&b_row,&a_row]}else{[&a_row,&b_row]}{first.include(row);}
+            for row in if reverse{[&c_row,&a_row]}else{[&a_row,&c_row]}{second.include(row);}
+            assert_eq!(first.claims()[&q],BTreeSet::from([a,b]));
+            assert_eq!(second.claims()[&q],BTreeSet::from([a]));
+            // Repeated observations of A in the same condition are not
+            // additional claimants.
+            second.include(&a_row);
+            let first=PartitionRelationEvaluation::evaluate(0,first,raw);
+            let second=PartitionRelationEvaluation::evaluate(0,second,raw);
+            assert!(first.direct.confirmed.is_empty());
+            assert_eq!(second.direct.confirmed,BTreeMap::from([(a,q),(c,z)]));
+            assert!(!second.supports_alternative(&first,a,q,raw));
+            assert!(second.supports_alternative(&first,c,z,raw));
+        }
+        let mut first=a_row.clone();
+        first.disputed.insert(q);
+        first.boundaries.insert((q,"name"));
+        let first=PartitionRelationEvaluation::evaluate(0,first,raw);
+        let second=PartitionRelationEvaluation::evaluate(0,a_row,raw);
+        assert!(first.direct.confirmed.is_empty());
+        assert_eq!(second.direct.confirmed.get(&a),Some(&q));
+    }
+    #[test]
+    fn business_consumes_matching_common_direct_condition_without_redeciding(){
+        let raw="709 2개";
+        let target=(0,3);let count=(4,raw.len());
+        let candidates:Arc<[model::ProductRelationCandidate]>=vec![model::ProductRelationCandidate{
+            product_id:"p709".into(),variant_id:None,span:target,configuration:Arc::from([]),
+            relation_status:model::IdentityRelationStatus::IndependentLiteral}].into();
+        let (identities,_,observations)=QuantitySourceContext::canonical_roles(&candidates,0);
+        let role=QuantityRoleAlternatives{source:1,order:vec![0],configuration:vec![],declared_order:false};
+        let input=PartitionRelationInput{
+            contexts:vec![QuantitySourceContext{extent:(0,raw.len()),target,identities,observations,
+                partitions:BTreeSet::from([(0,0)]),roles:BTreeMap::from([(count,role.clone())])}],
+            ..Default::default()};
+        let view=PartitionRelationEvaluation::evaluate(0,input,raw);
+        let events=[Evidence{kind:"product",value:"709".into(),start:0,end:3,line:0,paragraph:0,
+            reason:"test",recipient:None,item_id:None},
+            Evidence{kind:"quantity",value:"2".into(),start:4,end:raw.len(),line:0,paragraph:0,
+                reason:"test",recipient:None,item_id:None}];
+        let mut hits=[ProductHit{evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
+            identity_candidates:candidates,quantity_roles:vec![role],quantities:vec![1],scope:ItemScope::Individual,each:false}];
+        let edges=[(0,1,QuantityRelationState::Independent)];
+        let projected=project_common_direct(&view,&edges,&hits,&[0],&events,&[0,1]).unwrap();
+        assert_eq!(projected.confirmed,BTreeMap::from([(0,1)]));
+        assert!(project_common_direct(&view,&edges,&hits,&[0],&events,&[0,2]).is_none());
+        hits[0].quantity_roles[0].declared_order=true;
+        assert!(project_common_direct(&view,&edges,&hits,&[0],&events,&[0,1]).is_none());
+    }
+    #[test]
     fn conditional_direct_dominance_requires_witness_to_survive_joint_competition(){
         // The precise abstract dependency counterexample from audit
         // ab75e79. This is a resolver test, not a claim that lexical
@@ -9746,7 +9817,8 @@ mod tests {
         let shared=features::DocumentFeatures::build(&geometry,&document).unwrap();
         let evidence=|search:&ProductSearch<'_,'_>|{
             let mut result=shared.learning_projection();
-            project_learning_sources(&document,&geometry,search,&mut result);
+            let relations=document.evaluate_source_relations(&geometry,search);
+            project_learning_sources(relations,&geometry,&mut result);
             result["learningSourceEvidence"].clone()
         };
         let before=evidence(&search);
