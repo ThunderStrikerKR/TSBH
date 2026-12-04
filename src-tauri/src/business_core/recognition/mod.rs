@@ -876,9 +876,6 @@ struct FieldTypeSelection{
     unresolved:Vec<FieldTypeCandidate>,
     // A local rank loss is not a source constraint on a recipient.
     recipient_alternatives:Vec<FieldTypeCandidate>,
-    // Hard source boundaries, before weighted selection. The learner
-    // must not turn a winner or rejected rival into a proof.
-    learning_boundaries:Vec<FieldTypeCandidate>,
 }
 impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
@@ -996,8 +993,6 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     let dominated=candidates.iter().map(|candidate|candidates.iter().any(|other|
         other.dominates(candidate,&candidates))).collect::<Vec<_>>();
     let mut result=FieldTypeSelection::default();
-    result.learning_boundaries=candidates.iter().copied().filter(|c|c.structural&&
-        !candidates.iter().any(|r|r!=c&&r.structural&&c.competes(r))).collect();
     result.rejected.extend(invalid_addresses.iter().copied());
     for (i,candidate) in candidates.iter().copied().enumerate(){
         if dominated[i]{
@@ -1320,6 +1315,22 @@ fn select_table_quantity_candidates(quantities:&[ts_semantics::TableQuantity],ba
 // Quantity and a registered identity/configuration may consume the
 // same characters. Preserve a conflicting quantity as review evidence
 // instead of deleting all order counts based on the selected variant.
+// Reuse the collected count alternatives for every consumer. The
+// source-evidence reader never depends on a projected ProductHit.
+fn collected_item_quantities(slice:&ProductSlice<'_>,line:usize,geometry:&SourceGeometry<'_>,
+    identities:&[(usize,usize)])->(Vec<quantity::Quantity>,Vec<quantity::Quantity>,bool){
+    if !slice.text.contains('|'){return (slice.quantities.clone(),Vec::new(),false);}
+    let bars=slice.text.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
+    let header_quantity=geometry.lines[..line].iter().rev()
+        .filter(|l|l.text.contains('|')).find_map(|l|{
+            let cells=l.text.split('|').map(str::trim).collect::<Vec<_>>();
+            (cells.len()==bars.len()+1&&cells.iter().any(|c|
+                matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
+                .then(||cells.iter().position(|&c|c=="수량")).flatten()
+        });
+    let (a,b)=select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,identities);
+    (a,b,header_quantity.is_some())
+}
 fn declared_order_quantity(text:&str,q:&quantity::Quantity)->bool{
     static LABEL:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     text.get(..q.start).is_some_and(|prefix|
@@ -4986,11 +4997,134 @@ fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparati
     if let Some(log)=result.get_mut("decisionTrace").and_then(|t|t.get_mut("entries"))
         .and_then(Value::as_array_mut){log.extend(prepared.audit);}
 }
+// Independent evidence is a projection of the immutable discovery
+// graph. No selected record, FieldTypeSelection, ProductHit, profile,
+// output row, or decision trace can enter this interface.
+fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
+    search:&ProductSearch<'_,'_>,structure:&mut Value){
+    type Extent=(usize,usize);
+    let wire=|(start,end):Extent|json!({"start":geometry.utf16(start),"end":geometry.utf16(end)});
+    let mut boundaries=BTreeSet::<(Extent,&'static str)>::new();
+    let mut relations=BTreeSet::<(&'static str,Extent,Extent)>::new();
+    let mut disputed_counts=BTreeSet::<Extent>::new();
+    let mut count_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
+    let mut common_spans=Vec::<Extent>::new();
+    // Retain all raw record alternatives. A competing claim is never
+    // silently replaced by the partition that happened to win.
+    for row in &document.rows{
+        let line=&row.line;
+        let absolute=|(a,b):Extent|(line.start+a,line.start+b);
+        let extent=(line.start,line.start+line.text.len());
+        if row.zone==SourceZone::Sender||row.ignored{continue;}
+        if row.zone==SourceZone::Common||row.common_hint{common_spans.push(extent);}
+        let explicit=row.explicit_name;
+        if let Some(name)=explicit{boundaries.insert((absolute(name),"name"));}
+        if let Some(note)=row.note.as_ref().filter(|n|n.span.0<n.span.1){
+            boundaries.insert((absolute(note.span),"note"));
+            continue;
+        }
+        if row.dispatch{
+            if let Some(span)=trim_span(line.text,0,line.text.len()){
+                boundaries.insert((absolute(span),"note"));
+            }
+            continue;
+        }
+        if let Some(postcode)=row.postal_span{boundaries.insert((absolute(postcode),"postcode"));}
+        // Same written field bounds as the operational field evaluator.
+        let distinct=DocumentCandidates::conflicting_addresses(row);
+        for address in row.independent_addresses(){
+            if distinct.iter().filter(|a|address.span.0<=a.span.0&&a.span.1<=address.span.1).count()>1{continue;}
+            let span=absolute(address.span);
+            boundaries.insert((span,"address"));
+            if let Some(name)=explicit{relations.insert(("recipient_ownership",span,absolute(name)));}
+        }
+        for contact in &row.contacts{
+            if !row.independent_of_explicit_name(contact.span){continue;}
+            let span=absolute(contact.span);
+            boundaries.insert((span,contact.kind));
+            if let Some(name)=explicit{relations.insert(("recipient_ownership",span,absolute(name)));}
+        }
+        // Reuse all cached source slices and their original identity /
+        // configuration claims. Do not re-run product or quantity scoring.
+        if row.labelled_postcode||row.zone==SourceZone::Common||row.common_hint{continue;}
+        for slice in row.product_slices.values(){
+            let Some(probe)=search.probes.get(slice.matching)else{continue;};
+            let (identities,configuration)=model::quantity_role_spans(slice.matching,&probe.hypotheses);
+            let (counts,competing,_)=collected_item_quantities(slice,line.number,geometry,identities);
+            let at=|(a,b):Extent|absolute((slice.offset+a,slice.offset+b));
+            for q in competing{disputed_counts.insert(at((q.start,q.end)));}
+            let mut targets=identities.iter().copied().collect::<Vec<_>>();
+            targets.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
+            let mut independent=Vec::<Extent>::new();
+            for target in targets{
+                if independent.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
+                independent.push(target);
+            }
+            // These are direct source claims only, not detached distance
+            // winners. An ambiguous count or identity remains ambiguous.
+            for q in &counts{
+                let source=at((q.start,q.end));
+                if q.value<=0||quantity_role_conflict(slice.text,q,identities,configuration){
+                    disputed_counts.insert(source);continue;
+                }
+                if independent.len()!=1||counts.len()!=1{
+                    // A wider unpartitioned slice is not a negative
+                    // proof against a separately bounded clause. Retain
+                    // every possible identity as a competing claim.
+                    if independent.len()>1{
+                        count_claims.entry(source).or_default().extend(independent.iter().copied().map(at));
+                    }
+                    continue;
+                }
+                let target=at(independent[0]);
+                count_claims.entry(source).or_default().insert(target);
+                if let Some(name)=explicit{
+                    relations.insert(("product_ownership",target,absolute(name)));
+                }
+            }
+        }
+    }
+    let in_common=|s:Extent|common_spans.iter().any(|&p|FieldTypeCandidate::overlaps(p,s));
+    // Explicit written owner relations must not imply individual
+    // ownership of a common order. Do not elevate a lexical repeat or
+    // nearest-name hypothesis to a proven relation.
+    relations.retain(|(task,s,_)|*task!="product_ownership"||!in_common(*s));
+    for (source,targets) in count_claims{
+        if disputed_counts.contains(&source)||in_common(source){continue;}
+        let mut extents=targets.into_iter().collect::<Vec<_>>();
+        extents.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
+        let mut distinct=Vec::<Extent>::new();
+        for target in extents{
+            if distinct.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
+            distinct.push(target);
+        }
+        let [target]=distinct.as_slice()else{continue;};
+        if in_common(*target)||FieldTypeCandidate::overlaps(source,*target){continue;}
+        // No independently bounded field may be consumed by the pair.
+        let conflict=|span:Extent,kind:&str|boundaries.iter().any(|&(other,role)|
+            role!=kind&&!address_contact_compatible(role,kind)&&FieldTypeCandidate::overlaps(span,other));
+        if conflict(source,"quantity")||conflict(*target,"product"){continue;}
+        relations.insert(("quantity_link",source,*target));
+        boundaries.insert((source,"quantity"));
+        boundaries.insert((*target,"product"));
+    }
+    structure["learningSourceEvidence"]["boundaries"]=json!(boundaries.into_iter().map(|(span,kind)|{
+        let mut v=wire(span);v["kind"]=json!(kind);v
+    }).collect::<Vec<_>>());
+    structure["learningSourceEvidence"]["relations"]=json!(relations.into_iter().map(|(task,source,target)|
+        json!({"task":task,"source":wire(source),"target":wire(target)})).collect::<Vec<_>>());
+}
+
 fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    let independent_structure=shared_features.as_ref().map(|features|{
+        let mut structure=features.learning_projection();
+        project_learning_sources(document,geometry,search,&mut structure);
+        structure
+    });
     let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone())?;
@@ -4998,6 +5132,8 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
             geometry,document,shared_features,person_label,search,&rows)?
     };
+    // The exact same source evidence accompanies every selected view.
+    result["documentStructure"]=independent_structure.unwrap_or(Value::Null);
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
@@ -6151,19 +6287,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         let pool=scope.as_ref().or_else(||search.probes.get(skip_until).map(|p|&p.hypotheses));
         let (identity_spans,configuration_spans)=pool
             .map(|p|model::quantity_role_spans(skip_until,p)).unwrap_or_default();
-        let mut declared_table_count=false;
-        let (quantity_values,mut competing_quantities)=if trimmed.contains('|'){
-            let bars=trimmed.match_indices('|').map(|(at,_)|at).collect::<Vec<_>>();
-            let header_quantity=geometry.lines[..line.number].iter().rev()
-                .filter(|l|l.text.contains('|')).find_map(|l|{
-                    let cells=l.text.split('|').map(str::trim).collect::<Vec<_>>();
-                    (cells.len()==bars.len()+1&&cells.iter().any(|c|
-                        matches!(*c,"품명"|"품목"|"제품명"|"모델명")))
-                        .then(||cells.iter().position(|&c|c=="수량")).flatten()
-                });
-            declared_table_count=header_quantity.is_some();
-            select_table_quantity_candidates(&slice.table_quantities,&bars,header_quantity,identity_spans)
-        }else{(slice.quantities.clone(),Vec::new())};
+        let (quantity_values,mut competing_quantities,declared_table_count)=
+            collected_item_quantities(slice,line.number,geometry,identity_spans);
         // Preserve the identity-specific role alternatives, not a
         // winner-dependent union of catalog configuration spans.
         let mut quantity_roles=Vec::new();
@@ -6920,88 +7045,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     }).collect();
     let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned,
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
-        "documentStructure":shared_features.as_ref().map(|f|f.learning_projection())});
-    // Record existing hard source relations, not the selected ownership
-    // or the winning score. This view is also available without UI trace.
-    if shared_features.is_some()&&!document.incomplete{
-        let wire=|s:DocumentSpan|json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)});
-        let mut boundaries=BTreeSet::new();
-        for (row,selection) in rows.iter().zip(&field_selections){
-            if row.unresolved||row.zone==SourceZone::Sender{continue;}
-            if let Some(selection)=selection{
-                for c in &selection.learning_boundaries{
-                    let span=DocumentSpan::in_record(&row.row.line,c.span);
-                    boundaries.insert((span.start,span.end,c.kind));
-                }
-            }
-        }
-        let mut relations=BTreeSet::new();
-        let mut excluded_products=product_hits.iter().filter(|h|!h.scope.is_individual()).map(|h|{
-            let e=&events[h.evidence];(e.start,e.end)
-        }).collect::<Vec<_>>();
-        excluded_products.extend(rows.iter().filter(|r|r.zone==SourceZone::Common).map(|r|
-            (r.row.line.start,r.row.line.start+r.row.line.text.len())));
-        excluded_products.sort_unstable();
-        let mut excluded:Vec<(usize,usize)>=Vec::new();
-        for (a,b) in excluded_products{
-            if let Some(last)=excluded.last_mut().filter(|last|a<=last.1){last.1=last.1.max(b);}
-            else{excluded.push((a,b));}
-        }
-        let excluded_product=|s:DocumentSpan|{
-            let i=excluded.partition_point(|&(_,b)|b<=s.start);
-            excluded.get(i).is_some_and(|&(a,_)|a<s.end)
-        };
-        // Use the common lexical delivery-cycle relation as additional
-        // independent evidence; a mere next/previous name or a score
-        // does not prove ownership. Every cycle must have a unique name
-        // occurrence. Explicit written records remain constraints.
-        let cycle=|at:usize|shared_features.as_ref().and_then(|f|
-            f.delivery_repeat_relation(at,at)).map(|(run,cycle,_)|(run,cycle));
-        let mut cycle_names=BTreeMap::<(usize,usize),BTreeSet<(usize,usize)>>::new();
-        for c in document.occurrences.iter().filter(|c|c.kind=="name"){
-            if let Some(key)=cycle(c.span.start){cycle_names.entry(key).or_default().insert((c.span.start,c.span.end));}
-        }
-        for c in &document.occurrences{
-            let task=match c.kind{
-                "address"|"phone"|"mobile"=>"recipient_ownership",
-                "registered"|"alias"|"semantic"=>"product_ownership",
-                _=>continue,
-            };
-            if task=="product_ownership"&&excluded_product(c.span){continue;}
-            let target=explicit_recipient_record(c.span,&rows).or_else(||
-                cycle(c.span.start).and_then(|key|cycle_names.get(&key))
-                    .filter(|names|names.len()==1).and_then(|names|names.iter().next())
-                    .map(|&(start,end)|DocumentSpan{start,end}));
-            let Some(target)=target else{continue;};
-            if target.start<c.span.end&&c.span.start<target.end{continue;}
-            relations.insert((task,c.span.start,c.span.end,target.start,target.end));
-        }
-        // The same direct-claim graph used by quantity planning supplies
-        // explicit declared order slots. Detached score winners do not
-        // become source proofs. Conflicting/multiple claims remain open.
-        let claims=direct_quantity_claims(&product_hits,events.len());
-        for h in &product_hits{
-            if !h.scope.is_individual(){continue;}
-            let mut counts=h.quantities.clone();counts.sort_unstable();counts.dedup();
-            let [q]=counts.as_slice()else{continue;};
-            if claims[*q]!=1||h.disputed_count(*q)||
-                !h.count_role(*q).is_some_and(|r|r.declared_order){continue;}
-            let (source,target)=(&events[*q],&events[h.evidence]);
-            relations.insert(("quantity_link",source.start,source.end,target.start,target.end));
-            boundaries.insert((source.start,source.end,"quantity"));
-            // The written product/count relation also corroborates the
-            // product role without requiring a selected catalog ID.
-            boundaries.insert((target.start,target.end,"product"));
-        }
-        result["documentStructure"]["learningSourceEvidence"]["boundaries"]=json!(
-            boundaries.into_iter().map(|(a,b,kind)|{
-                let mut v=wire(DocumentSpan{start:a,end:b});v["kind"]=json!(kind);v
-            }).collect::<Vec<_>>());
-        result["documentStructure"]["learningSourceEvidence"]["relations"]=json!(
-            relations.into_iter().map(|(task,a,b,c,d)|json!({"task":task,
-                "source":wire(DocumentSpan{start:a,end:b}),"target":wire(DocumentSpan{start:c,end:d})}))
-                .collect::<Vec<_>>());
-    }
+        "documentStructure":null});
     if document.incomplete{result["recognitionComplete"]=json!(false);}
     if let Some(mut log)=trace{
         // Every evaluated SKU probe is traceable back to its original
