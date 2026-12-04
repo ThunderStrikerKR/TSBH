@@ -1699,7 +1699,7 @@ mod tests{
         }
         occurrences.sort_unstable();
         let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),
-            occurrences,incomplete:false};
+            occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let structure=super::super::features::DocumentFeatures::build(&geometry,&document)
             .unwrap().learning_projection();
         let last=structure["slots"].as_array().unwrap().last().unwrap();
