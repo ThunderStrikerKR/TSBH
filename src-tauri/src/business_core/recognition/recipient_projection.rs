@@ -175,7 +175,19 @@ impl<'a> Projection<'a>{
         if let Some(structure)=result.get_mut("documentStructure"){
             for key in ["slots","structuralSlots","repeats"]{
                 if let Some(slots)=structure.get_mut(key).and_then(Value::as_array_mut){
-                    for slot in slots{self.span(slot,&local,&original,false)?;}
+                    for slot in slots{
+                        self.span(slot,&local,&original,false)?;
+                        if key=="slots"{
+                            if let Some(nested)=slot["structuralSource"]["nested"].as_array_mut(){
+                                for source in nested{
+                                    for (field,end) in [("end",true),("parentStart",false),("parentEnd",true)]{
+                                        let at=source[field].as_u64().ok_or("종속 원문 좌표 누락")?;
+                                        source[field]=json!(self.unit(&local,&original,at,end)?);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -242,6 +254,25 @@ fn rewrite_ids(v:&mut Value,ids:&HashMap<String,String>){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn projection_restores_nested_source_provenance_without_changing_local_geometry(){
+        let raw="송하인\n가 ABC DEF";
+        let start=raw.find('가').unwrap();
+        let p=Projection::new(raw,&[DocumentSpan{start:0,end:start-1}]).unwrap();
+        assert_eq!(p.text(),"가 ABC DEF");
+        let mut result=json!({"documentStructure":{"slots":[
+            {"start":2,"line":0,"scalar":2,"paragraph":0,"structuralSource":{"nested":[]}},
+            {"start":6,"line":0,"scalar":6,"paragraph":0,"structuralSource":{"nested":[
+                {"end":9,"parentStart":2,"parentEnd":9,"role":4}]}}] }});
+        p.restore(&mut result).unwrap();
+        let slots=&result["documentStructure"]["slots"];
+        let prefix=raw[..start].encode_utf16().count();
+        assert_eq!(slots[0]["start"],json!(prefix+2));
+        assert_eq!(slots[1]["start"],json!(prefix+6));
+        assert_eq!(slots[1]["scalar"],6);
+        assert_eq!(slots[1]["structuralSource"]["nested"][0],
+            json!({"end":prefix+9,"parentStart":prefix+2,"parentEnd":prefix+9,"role":4}));
+    }
     #[test]
     fn projection_preserves_blank_lines_and_original_utf16(){
         let raw="😀김가상\r\n가상악기사\r\n\r\n010-2345-6789";
