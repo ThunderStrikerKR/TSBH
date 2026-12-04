@@ -643,6 +643,14 @@ fn strongest<'a>(text:&str,entries:Vec<Entry<'a>>,profile:Profile,color:Option<&
     rank_entries(text,&mut entries,profile);
     entries
 }
+fn numeric_family_reference(text:&str)->Option<(&str,(usize,usize))>{
+    static NUMERIC:OnceLock<Regex>=OnceLock::new();
+    let numeric=NUMERIC.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex"));
+    let captures=numeric.captures(text)?;
+    let whole=captures.get(0)?;
+    let base=captures.get(1)?.as_str();
+    is_boundary(text,whole.start(),whole.end()).then_some((base,(whole.start(),whole.end())))
+}
 fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
     verified: &HashSet<String>,written:&Option<String>,color_conflict:bool) -> Vec<Entry<'a>> {
     if no_holes(text) {
@@ -650,18 +658,14 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
     } else if with_holes(text) {
         entries.retain(|e| top(e.p, verified) != Some("UNPERFORATED"));
     }
-    static NUMERIC:OnceLock<Regex>=OnceLock::new();
-    let numeric=NUMERIC.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex"));
-    if let Some(m) = numeric.captures(text) {
-        if let Some(whole) = m.get(0) {
-            let base = m.get(1).map(|n| n.as_str()).unwrap_or("");
-            if is_boundary(text, whole.start(), whole.end()) && verified.contains(base) {
+    if let Some((base,(start,end)))=numeric_family_reference(text){
+            if verified.contains(base) {
                 // Family defaults refine a bare numeric reference only.
                 // A longer, independently registered model at the same
                 // occurrence is literal identity evidence, not a default
                 // family choice. Keep the normal candidate competition.
                 let has_extended_model=entries.iter().any(|e|
-                    e.priority>=2&&e.span.0<=whole.start()&&e.span.1>whole.end()&&
+                    e.priority>=2&&e.span.0<=start&&e.span.1>end&&
                     model_names(e.p).iter().any(|name|
                         model_key(name)==model_key(&text[e.span.0..e.span.1])));
                 if has_extended_model{
@@ -688,7 +692,6 @@ fn name_entries<'a>(text: &str, mut entries: Vec<Entry<'a>>,
                     return selected;
                 }
             }
-        }
     }
     entries
 }
@@ -979,7 +982,18 @@ impl SourceScopeCondition{
         !(if kind=="configuration"{&self.configuration}else{&self.product}).contains(&span)
     }
 }
-pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,
+fn masked_source_context(text:&str,permits:impl Fn((usize,usize))->bool)->Option<String>{
+    let mut context=None::<String>;
+    for (start,ch) in text.char_indices(){
+        let end=start+ch.len_utf8();
+        if !permits((start,end)){
+            let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
+            context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
+        }
+    }
+    context
+}
+pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state:&Value,
     permits_role:impl Fn(&'static str,(usize,usize))->bool)->SourceScopeCondition{
     let mut key=SourceScopeCondition::default();
     let mut visit=|span|{
@@ -987,16 +1001,53 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,
     };
     visit_occurrences(pool,|_,_,_,span|visit(span));
     visit_lexical_occurrences(pool,|_,span|visit(span));
-    for (start,ch) in text.char_indices(){visit((start,start+ch.len_utf8()));}
+    let excluded_occurrence=!key.product.is_empty();
+    for (start,ch) in text.char_indices(){
+        let span=(start,start+ch.len_utf8());
+        if !permits_role("product",span){key.product.insert(span);}
+    }
     for &span in pool.configuration_occurrences.values().flat_map(|spans|spans.iter()){
         if !permits_role("configuration",span){key.configuration.insert(span);}
     }
     // Same no-op condition as source_scope. Non-triggering metadata
     // spans matter only when a restricted pool is actually needed.
     if key==SourceScopeCondition::default(){return key;}
+    let mut excluded_metadata=false;
     for &span in pool.lead_spans.values().chain(pool.model_spans.iter())
         .chain(pool.written.iter().map(|(_,span)|span)){
-        if !permits_role("product",span){key.product.insert(span);}
+        if !permits_role("product",span){key.product.insert(span);excluded_metadata=true;}
+    }
+    // A selected count is still a separate source role. Its character
+    // restriction need not create a new product input if it changes
+    // none of the existing lexical inputs. Do not relax occurrence,
+    // configuration, rejected or unresolved field constraints.
+    // This is the existing pre-evaluation key, not a comparison of
+    // evaluated candidates or a second identity/role cache.
+    if !excluded_occurrence&&!excluded_metadata&&key.configuration.is_empty()&&
+        key.product.iter().all(|&span|permits_role("product_context",span)){
+        if let Some(context)=masked_source_context(text,|span|key.permits("product",span)){
+            let same_literal_context=text.chars().filter(|c|!c.is_whitespace()).count()==
+                context.chars().filter(|c|!c.is_whitespace()).count()&&
+                no_holes(text)==no_holes(&context)&&with_holes(text)==with_holes(&context)&&
+                category(text)==category(&context)&&
+                numeric_family_reference(text)==numeric_family_reference(&context)&&
+                qualifiers_with_model_boundaries(&context,&pool.model_spans)==pool.proof&&
+                (pool.semantic.is_empty()||pool.semantic_allowed==!semantic_competing_code(&context))&&
+                known_brand(&context,state)==pool.known_brand&&
+                pool.branded.iter().all(|p|brand_matches(&context,&brand_words(state,p)))&&
+                brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"])==
+                    brand_matches(&context,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]);
+            if same_literal_context{
+                let mut seen=HashSet::new();
+                let same_descriptors=pool.names.iter().chain(&pool.family).chain(&pool.color_codes)
+                    .chain(&pool.semantic).map(|e|e.p).chain(pool.aliases.iter().map(|a|a.product))
+                    .chain(pool.branded.iter().copied()).filter(|p|seen.insert(*p as *const Value))
+                    .all(|p|str_field(p,"name").split('/').skip(1).map(str::trim)
+                        .filter(|s|!s.is_empty()).all(|s|
+                            find_term(text,s,false).is_some()==find_term(&context,s,false).is_some()));
+                if same_descriptors{return SourceScopeCondition::default();}
+            }
+        }
     }
     key
 }
@@ -1026,14 +1077,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     // normalized option or brand can be fabricated across the gap.
     // This string is evaluation context only; original source offsets,
     // evidence text and user-facing values still refer to text.
-    let mut context=None::<String>;
-    for (start,ch) in text.char_indices(){
-        let end=start+ch.len_utf8();
-        if !permits((start,end)){
-            let barrier=match ch.len_utf8(){1=>"#",2=>"×",3=>"■",_=>"🟥"};
-            context.get_or_insert_with(||text.to_owned()).replace_range(start..end,barrier);
-        }
-    }
+    let context=masked_source_context(text,permits);
     // Configuration is a positioned lexical candidate, not a second
     // textual analysis. Test its own role against the common graph.
     excluded|=pool.configuration_occurrences.values().flat_map(|spans|spans.iter())

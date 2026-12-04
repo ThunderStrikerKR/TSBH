@@ -905,10 +905,15 @@ struct FieldTypeSelection{
 }
 impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
+        // A product context query only identifies barriers attributable
+        // solely to a selected count. The product/quantity conflict
+        // itself remains unchanged for positioned occurrences.
+        let context=kind=="product_context";
+        let kind=if context{"product"}else{kind};
         let candidate=FieldTypeCandidate{kind,span,priority:0,score:0,structural:false};
         !self.rejected.iter().any(|c|c.kind==kind&&c.span==span)&&
             !self.unresolved.iter().any(|c|(c.kind==kind&&c.span==span)||c.competes(&candidate))&&
-            !self.selected.iter().any(|c|c.competes(&candidate))
+            !self.selected.iter().any(|c|(!context||c.kind!="quantity")&&c.competes(&candidate))
     }
 }
 type FieldBoundary=(&'static str,(usize,usize));
@@ -1399,15 +1404,15 @@ impl SourceItemRelations{
     }
 }
 impl ProductSlice<'_>{
-    fn source_scope_condition(&self,pool:&model::ProductHypotheses<'_>,
+    fn source_scope_condition(&self,pool:&model::ProductHypotheses<'_>,state:&Value,
         fields:&FieldTypeSelection)->model::SourceScopeCondition{
-        model::source_scope_condition(self.matching,pool,|kind,(a,b)|
+        model::source_scope_condition(self.matching,pool,state,|kind,(a,b)|
             fields.permits(kind,(self.offset+a,self.offset+b)))
     }
     #[cfg(test)]
     fn source_scope<'s>(&self,pool:&model::ProductHypotheses<'s>,state:&Value,
         fields:&FieldTypeSelection)->Option<Option<model::ProductHypotheses<'s>>>{
-        let key=self.source_scope_condition(pool,fields);
+        let key=self.source_scope_condition(pool,state,fields);
         model::source_scope(self.matching,pool,state,|kind,span|key.permits(kind,span))
     }
     fn source_relation_input(&self,line:usize,geometry:&SourceGeometry<'_>,
@@ -4640,7 +4645,7 @@ fn project_common_direct(view:&PartitionRelationEvaluation,requests:&[(usize,Vec
                 // Synthetic legacy fixtures have no document source
                 // reference. Retain the full original integrity check.
                 let (ids,indices,observations)=QuantitySourceContext::canonical_roles(
-                    hit.relation_candidates(),hit.source_start);
+                    hit.relation_candidates().iter().enumerate(),hit.source_start);
                 let canonical=|role:&[usize]|{
                     let mut v=role.iter().filter_map(|i|indices.get(i).copied()).collect::<Vec<_>>();
                     v.sort_unstable();v.dedup();v
@@ -5397,10 +5402,10 @@ struct QuantitySourceContext{
 impl QuantitySourceContext{
     // Compare positions and semantic candidate identity rather than
     // variant indices belonging to a different product probe.
-    fn canonical_roles(candidates:&[model::ProductRelationCandidate],base:usize)
+    fn canonical_roles<'c>(candidates:impl IntoIterator<Item=(usize,&'c model::ProductRelationCandidate)>,base:usize)
         ->(Vec<QuantitySourceIdentity>,BTreeMap<usize,usize>,
             BTreeMap<QuantitySourceIdentity,BTreeSet<QuantityIdentityObservation>>){
-        let mut indexed=candidates.iter().enumerate().filter(|(_,c)|c.relation_status.participates())
+        let mut indexed=candidates.into_iter().filter(|(_,c)|c.relation_status.participates())
             .map(|(i,c)|{
                 let mut config=c.configuration.iter().map(|&(a,b)|(base+a,base+b)).collect::<Vec<_>>();
                 config.sort_unstable();config.dedup();
@@ -6227,13 +6232,9 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
                 let relevant=evaluated.iter().enumerate().filter(|(index,candidate)|
                     candidate.relation_status.participates()&&
                     (candidate.span==target||roles.iter().any(|(_,_,configuration,_)|
-                        configuration.contains(index))))
-                    .map(|(i,c)|(i,c.clone())).collect::<Vec<_>>();
-                let local_candidates=relevant.iter().map(|(_,c)|c.clone()).collect::<Vec<_>>();
-                let (semantic_identities,local_indices,identity_observations)=QuantitySourceContext::canonical_roles(
-                    &local_candidates,line.start+slice.offset);
-                let semantic_indices=relevant.iter().enumerate().filter_map(|(i,(original,_))|
-                    local_indices.get(&i).map(|&index|(*original,index))).collect::<BTreeMap<_,_>>();
+                        configuration.contains(index))));
+                let (semantic_identities,semantic_indices,identity_observations)=
+                    QuantitySourceContext::canonical_roles(relevant,line.start+slice.offset);
                 let canonical=|indices:&[usize],own:bool|{
                     let mut ids=indices.iter().filter(|&&i|!own||evaluated[i].span==target)
                         .filter_map(|i|semantic_indices.get(i).copied()).collect::<Vec<_>>();
@@ -6726,7 +6727,8 @@ impl RecordItemRelations{
                 let count=&events[q];
                 result.by_line.entry(e.line).or_default().push(BoundaryItemRelation{
                     product,order_quantity:(count.start,count.end),source_start:hit.source_start,
-                    candidates:hit.identity_candidates.clone(),
+                    candidates:hit.source_input.as_ref().map_or_else(||
+                        hit.identity_candidates.clone(),|input|input.candidates.clone()),
                 });
             }
         }
@@ -7492,7 +7494,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // the SKU and its source span. Reuse the exact same surviving
         // candidate pool for the quantity/configuration comparison.
         let Some((condition,scope))=search.probes.get(skip_until).and_then(|p|{
-            let condition=slice.source_scope_condition(&p.hypotheses,field_selection);
+            let condition=slice.source_scope_condition(&p.hypotheses,state,field_selection);
             let scope=p.scoped_pool(skip_until,state,&condition)?;
             Some((condition,scope))
         })else{
@@ -7510,11 +7512,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         }else{search.evaluation(skip_until)};
         evaluated.relations=source_input.candidates.clone();
         let relation_spans=evaluated.spans(line.start+slice.offset);
-        let (quantity_values,competing_quantities,quantity_roles)=source_input.roles.clone();
+        let (quantity_values,competing_quantities,quantity_roles)=&source_input.roles;
         #[cfg(test)]
         {
             let base=line.start+slice.offset;
-            for (span,order,cfg,declared) in &quantity_roles{
+            for (span,order,cfg,declared) in quantity_roles{
                 learning_relation_probe(11,&[base,base+span.0,base+span.1,order.len(),cfg.len(),*declared as usize]);
             }
         }
@@ -7595,7 +7597,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 add_match(&mut deferred,line,a,b,"product",raw[start..end].to_owned(),
                     "상품 원문 경계 상충; 확인 필요");
             }
-            for q in &quantity_values{
+            for q in quantity_values{
                 if field_selection.permits("quantity",(offset+q.start,offset+q.end)){
                     add_match(&mut deferred,line,offset+q.start,offset+q.end,"quantity",
                         q.value.to_string(),"품목 경계 상충; 수량 확인 필요");
@@ -7620,7 +7622,6 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             continue;
         }
         let mut quantity_indexes = Vec::new();
-        let mut positioned_quantity_roles=Vec::new();
         for q in quantity_values {
             if !field_selection.permits("quantity",(offset+q.start,offset+q.end)){continue;}
             debug_assert!(document.contains_span("quantity",
@@ -7631,10 +7632,6 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 "quantity",q.value.to_string(),if disputed{"상품 구성과 주문 수량 상충; 확인 필요"}
                     else{"상품 행에 명시된 수량"});
             quantity_indexes.push(source);
-            if let Some((_,order,configuration,declared_order))=roles{
-                positioned_quantity_roles.push(QuantityRoleAlternatives{source,
-                    order:order.clone(),configuration:configuration.clone(),declared_order:*declared_order});
-            }
         }
         // The matching slice excludes recipient text, but preserve the
         // historical product raw line for reanalysis and manual identity.
@@ -7646,8 +7643,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             source_input:Some(source_input),
             evidence:product_evidence,source_start:line.start+offset,
             line:line.number,raw:original_product_line.to_owned(),
-            decision:matched,identity_candidates:evaluated.relations,
-            quantity_roles:positioned_quantity_roles,quantities:quantity_indexes,
+            decision:matched,identity_candidates:Arc::default(),
+            quantity_roles:Vec::new(),quantities:quantity_indexes,
             // An inferred hint in the entire row is not an item-scope
             // instruction: a separately recognized name/address may
             // contain the same words. Use the item source extent, while
@@ -8203,15 +8200,18 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         for hit in &product_hits{
             // Original candidate coordinates and their own quantity
             // interpretations remain traceable after role projection.
-            if hit.identity_candidates.len()<=1&&hit.quantity_roles.is_empty(){continue;}
-            let candidates=hit.identity_candidates.iter().map(|c|json!({
+            let candidate_refs=hit.relation_candidates();
+            let role_refs=hit.quantities.iter().filter_map(|&source|hit.relation_role(source,&events))
+                .collect::<Vec<_>>();
+            if candidate_refs.len()<=1&&role_refs.is_empty(){continue;}
+            let candidates=candidate_refs.iter().map(|c|json!({
                 "productId":c.product_id,"variantId":c.variant_id,
                 "identityEvidence":c.relation_status.label(),"applicable":c.relation_status.participates(),
                 "startByte":hit.source_start+c.span.0,"endByte":hit.source_start+c.span.1,
                 "configuration":c.configuration.iter().map(|&(a,b)|json!({
                     "startByte":hit.source_start+a,"endByte":hit.source_start+b})).collect::<Vec<_>>()
             })).collect::<Vec<_>>();
-            let roles=hit.quantity_roles.iter().map(|r|json!({
+            let roles=role_refs.iter().map(|r|json!({
                 "startByte":events[r.source].start,"endByte":events[r.source].end,
                 "orderCandidates":r.order,"configurationCandidates":r.configuration,
                 "declaredOrder":r.declared_order
@@ -8309,7 +8309,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 // Keep identity proof coordinates, not a display envelope
                 // or a provisional option value. Quantity status comes
                 // from the same item plan, not a second decision.
-                for c in hit.identity_candidates.iter().filter(|c|c.product_id==id&&matches!(c.relation_status,
+                for c in hit.relation_candidates().iter().filter(|c|c.product_id==id&&matches!(c.relation_status,
                     model::IdentityRelationStatus::IndependentLiteral|model::IdentityRelationStatus::IndependentAlias|
                     model::IdentityRelationStatus::IndependentSemantic)){
                     let key=(geometry.utf16(hit.source_start+c.span.0) as u64,
@@ -10516,7 +10516,7 @@ mod tests {
             relation_status:model::IdentityRelationStatus::IndependentLiteral};
         let first=candidate(vec![]);
         let second=candidate(vec![(3,4)]);
-        let (ids,index,observations)=QuantitySourceContext::canonical_roles(&[second.clone(),first,second],0);
+        let (ids,index,observations)=QuantitySourceContext::canonical_roles([second.clone(),first,second].iter().enumerate(),0);
         assert_eq!(ids.len(),2);
         assert_eq!(ids[0],ids[1]);
         assert_eq!(index[&0],index[&2]);
@@ -10554,20 +10554,7 @@ mod tests {
             &geometry,&document,&shared,&recipient_label(),&mut search).unwrap();
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
-        let stored=slice.source_roles.lock().unwrap();
-        // Failure-only diagnosis of the original sharing invariant. CI
-        // publishes the panic location, not raw assertion values.
-        // These checks cannot turn an original failure into a pass.
-        if stored.len()!=1{
-            assert_eq!(stored.len(),2,"number of competing input keys");
-            assert!(stored.values().all(|input|input.candidates==first.candidates),"candidate observations differ");
-            assert!(stored.values().all(|input|input.roles==first.roles),"quantity roles differ");
-            assert!(stored.keys().all(|key|slice.matching.char_indices().all(|(a,ch)|{
-                let span=(a,a+ch.len_utf8());
-                key.permits("product",span)||first.roles.0.iter().any(|q|q.start<=span.0&&span.1<=q.end)
-            })),"product character barrier outside the retained quantity");
-        }
-        assert_eq!(stored.len(),1);
+        assert_eq!(slice.source_roles.lock().unwrap().len(),1);
     }
     #[test]
     fn scoped_source_condition_is_identified_before_pool_identity_and_role_evaluation(){
@@ -10583,7 +10570,7 @@ mod tests {
         let roles_before=SOURCE_ROLE_EVALUATIONS.with(|n|n.get());
         let fields=FieldTypeSelection{selected:vec![FieldTypeCandidate{kind:"name",
             span:(4,raw.len()),priority:3,score:1,structural:true}],..Default::default()};
-        let key=slice.source_scope_condition(&probe.hypotheses,&fields);
+        let key=slice.source_scope_condition(&probe.hypotheses,&catalog,&fields);
         assert_ne!(key,model::SourceScopeCondition::default());
         assert_eq!(model::source_evaluation_counts(),before);
         let pool=probe.scoped_pool(slice.matching,&catalog,&key).unwrap().unwrap();
@@ -10596,7 +10583,7 @@ mod tests {
         let mut same_fields=fields;
         same_fields.selected[0].score=100;
         same_fields.selected.push(same_fields.selected[0].clone());
-        let same=slice.source_scope_condition(&probe.hypotheses,&same_fields);
+        let same=slice.source_scope_condition(&probe.hypotheses,&catalog,&same_fields);
         assert_eq!(key,same);
         let second_pool=probe.scoped_pool(slice.matching,&catalog,&same).unwrap().unwrap();
         let second=slice.relation_input_for_condition(row.line.number,&geometry,&second_pool,&same);
