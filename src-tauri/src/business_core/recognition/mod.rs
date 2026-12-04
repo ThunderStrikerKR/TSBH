@@ -5080,6 +5080,15 @@ fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparati
 // uniqueness condition as the operational direct quantity graph. The
 // immutable role boundaries and competing extents are compared before
 // emitting any proof. A source pair is not another weighted decision.
+// Temporary, synthetic-test-only probe. Reuse the existing numeric-only
+// CI diagnostic channel; no order text, catalog values or production
+// trace is emitted. Tag 22100 identifies the learning relationship audit.
+#[cfg(test)]
+fn learning_relation_probe(stage:usize,values:&[usize]){
+    if std::thread::current().name()!=Some("recognition::tests::independently_declared_order_quantity_survives_variant_role_conflict"){return;}
+    let payload=values.iter().map(|v|v.to_string()).collect::<Vec<_>>().join(",");
+    eprintln!("SYNTHETIC_RECIPIENT_DIAGNOSTIC choice=22100,{stage},{payload}");
+}
 fn resolve_source_quantity_pairs(
     boundaries:&BTreeSet<((usize,usize),&'static str)>,
     claims:&[((usize,usize),(usize,usize),QuantityRelationState)])
@@ -5110,6 +5119,11 @@ fn resolve_source_quantity_pairs(
         begin=end;
     }
     let edges=claims.iter().map(|&(target,source,state)|{
+        #[cfg(test)]
+        learning_relation_probe(8,&[target.0,target.1,source.0,source.1,state as usize,
+            conflict(source,"quantity") as usize,conflict(target,"product") as usize,
+            competing.contains(&(source,false)) as usize,competing.contains(&(target,true)) as usize,
+            source_claims.get(&source).map_or(0,BTreeSet::len)]);
         let state=if state==QuantityRelationState::Independent&&
             (conflict(source,"quantity")||conflict(target,"product")||
                 competing.contains(&(source,false))||competing.contains(&(target,true))){
@@ -5134,6 +5148,16 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
     // Preserve each slice's variant indices in its own context.
     let mut role_contexts=Vec::<(Extent,BTreeMap<Extent,QuantityRoleAlternatives>)>::new();
     let mut non_individual_items=BTreeSet::<Extent>::new();
+    #[cfg(test)]
+    for (g,group) in document.partitions.iter().enumerate(){
+        for (p,partition) in group.iter().enumerate(){
+            for &r in &partition.rows{
+                let l=&document.rows[r].line;
+                learning_relation_probe(1,&[g,p,r,l.start,l.start+l.text.len(),
+                    partition.configuration_layout as usize,partition.configuration_claims.len()]);
+            }
+        }
+    }
     // Retain all raw record alternatives. A competing claim is never
     // silently replaced by the partition that happened to win.
     for row in &document.rows{
@@ -5177,6 +5201,29 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             let (counts,competing,roles)=evaluate_item_quantity_roles(
                 slice,line.number,geometry,identities,configuration,evaluated);
             let at=|(a,b):Extent|absolute((slice.offset+a,slice.offset+b));
+            #[cfg(test)]
+            {
+                let base=line.start+slice.offset;
+                learning_relation_probe(2,&[line.start,line.start+line.text.len(),base,base+slice.text.len(),evaluated.len()]);
+                for (i,c) in evaluated.iter().enumerate(){
+                    let span=at(c.span);
+                    learning_relation_probe(3,&[base,i,span.0,span.1,c.relation_status.participates() as usize]);
+                    for &v in c.configuration.iter(){
+                        let cfg=at(v);
+                        learning_relation_probe(4,&[base,i,cfg.0,cfg.1]);
+                    }
+                }
+                for (span,order,cfg,declared) in &roles{
+                    let q=at(*span);
+                    learning_relation_probe(5,&[base,q.0,q.1,order.len(),cfg.len(),*declared as usize]);
+                    for &i in order{learning_relation_probe(12,&[base,q.0,q.1,0,i]);}
+                    for &i in cfg{learning_relation_probe(12,&[base,q.0,q.1,1,i]);}
+                }
+                for q in &competing{
+                    let span=at((q.start,q.end));
+                    learning_relation_probe(6,&[base,span.0,span.1]);
+                }
+            }
             let scope=evaluate_scope_markers(slice.text,row.explicit_zone==Some(SourceZone::Common),|span|{
                 let span=(slice.offset+span.0,slice.offset+span.1);
                 // The explicit written name is a hard constraint; other
@@ -5246,6 +5293,9 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             count_claims.get(&source).map_or(0,BTreeSet::len),|_,source|roles.get(&source));
         for (item,source,state) in edges{
             let state=if dominated.contains(&(item,source)){QuantityRelationState::Dominated}else{state};
+            #[cfg(test)]
+            learning_relation_probe(7,&[item.0,item.1,source.0,source.1,state as usize,
+                count_claims.get(&source).map_or(0,BTreeSet::len)]);
             evaluated_states.entry((item,source)).and_modify(|old|{
                 // Conflicting contexts remain competing, not selected
                 // by the order in which a slice was registered.
@@ -5271,8 +5321,16 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             direct_edges.push((target,source,state));
         }
     }
+    #[cfg(test)]
+    for &(span,role) in &boundaries{
+        let code=match role{"name"=>1,"address"=>2,"phone"=>3,"mobile"=>4,"note"=>5,"postcode"=>6,"product"=>7,"quantity"=>8,_=>0};
+        learning_relation_probe(9,&[span.0,span.1,code]);
+    }
     let supported=resolve_source_quantity_pairs(&boundaries,&direct_edges);
     for (source,target) in supported{
+        #[cfg(test)]
+        learning_relation_probe(10,&[source.0,source.1,target.0,target.1,
+            geometry.utf16(source.0),geometry.utf16(source.1),geometry.utf16(target.0),geometry.utf16(target.1)]);
         relations.insert(("quantity_link",source,target));
         boundaries.insert((source,"quantity"));
         boundaries.insert((target,"product"));
@@ -6458,6 +6516,13 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             .map(|p|model::quantity_role_spans(skip_until,p)).unwrap_or_default();
         let (quantity_values,competing_quantities,quantity_roles)=evaluate_item_quantity_roles(
             slice,line.number,geometry,identity_spans,configuration_spans,&evaluated.relations);
+        #[cfg(test)]
+        {
+            let base=line.start+slice.offset;
+            for (span,order,cfg,declared) in &quantity_roles{
+                learning_relation_probe(11,&[base,base+span.0,base+span.1,order.len(),cfg.len(),*declared as usize]);
+            }
+        }
         let matched=evaluated.decision;
         // A number whose role competes with a product/configuration
         // remains a source candidate but is not a free detached count.
