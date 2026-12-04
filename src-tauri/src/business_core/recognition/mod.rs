@@ -4289,19 +4289,14 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
     base
 }
-fn quantity_score(product:&Evidence,quantity:&Evidence,geometry:&SourceGeometry<'_>,
-    features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile)->(i64,Option<bool>){
-    let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
-        |f|f.between(product.start,quantity.start));
-    let repeat=features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start));
-    let score=profile.quantity_link(effective_line_distance(&relation),
-        relation.scalar_delta.unsigned_abs() as usize,relation.same_paragraph,repeat);
-    (score,repeat)
+fn quantity_score(edge:&QuantityEdge,profile:weights::Profile)->(i64,Option<bool>){
+    (profile.quantity_link(edge.line_distance,edge.scalar_distance,edge.same_paragraph,edge.repeat),edge.repeat)
 }
 // Count distinct item hypotheses referring to each original quantity
 // before any item is projected. A shared source is not permission for
 // whichever item is emitted first to consume it. Explicit per-recipient
 // quantities may be reused only by the same common ProductHit.
+#[cfg(test)]
 fn direct_quantity_claims(hits:&[ProductHit],event_count:usize)->Vec<usize>{
     let mut claims=vec![0;event_count];
     let mut seen=vec![None;event_count];
@@ -4322,8 +4317,21 @@ fn direct_quantity_claims(hits:&[ProductHit],event_count:usize)->Vec<usize>{
 enum QuantityRelationState{Independent,Competing,Dominated}
 #[derive(Clone,Copy)]
 struct QuantityEdge{
-    source:usize,item:usize,direct:bool,supported:bool,score:i64,
+    source:usize,item:usize,direct:bool,supported:bool,
     state:QuantityRelationState,
+    line_distance:i64,scalar_distance:usize,same_paragraph:bool,repeat:Option<bool>,
+}
+// This replaces the former score-bearing graph assembled by the
+// business consumer. Only recommendation/placement uses weights.
+struct QuantityCompetition{
+    direct:DirectQuantityEvaluation<usize,usize>,
+    edges:Vec<QuantityEdge>,
+    ineligible:Vec<(usize,usize)>,
+    confirmed_direct:Vec<Option<usize>>,
+    repeated:HashMap<usize,usize>,
+    direct_count:Vec<usize>,
+    detached_count:Vec<usize>,
+    source_count:HashMap<usize,usize>,
 }
 // A single direct-relation resolver for all consumers. Preserve every
 // non-dominated edge: a competing edge must count against uniqueness
@@ -4478,7 +4486,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
         let h=&hits[index];
         let e=&events[h.evidence];
         blocks.entry(e.paragraph).or_default().push((e.start,true,item));
-        quantities.extend(h.quantities.iter().copied());
+        quantities.extend(DocumentRelationEvaluation::quantity_references(h,events));
     }
     for q in quantities{
         let e=&events[q];
@@ -4489,7 +4497,8 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     // A dominated configuration rival is not an unresolved order slot.
     let blocked_items=edges.iter().filter(|e|e.direct&&e.state==QuantityRelationState::Competing)
         .map(|e|e.item).collect::<HashSet<_>>();
-    let blocked_counts=blocked_items.iter().flat_map(|&i|hits[planned[i]].quantities.iter().copied())
+    let blocked_counts=blocked_items.iter().flat_map(|&i|
+        DocumentRelationEvaluation::quantity_references(&hits[planned[i]],events))
         .collect::<HashSet<_>>();
     // Direct confirmation belongs to the common relationship evaluator.
     // Repetition consumes its result; it never re-evaluates direct slots.
@@ -4559,7 +4568,8 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 let p=&events[hit.evidence];
                 let q=&events[source];
                 let supported_direct=confirmed_direct[item]==Some(source);
-                let supported_detached=hit.quantities.is_empty()&&claims[source]==0&&standalone.contains(&source);
+                let supported_detached=DocumentRelationEvaluation::quantity_references(hit,events).is_empty()&&
+                    claims[source]==0&&standalone.contains(&source);
                 if hit.scope.is_common()||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                     FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
                     !(supported_direct||supported_detached){
@@ -4666,75 +4676,44 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->Vec<Option<usize>>{
     if planned.is_empty(){return Vec::new();}
-    // Obtain the condition's unweighted direct relation result before
-    // constructing the business-only score/trace projection.
+    // Only the common owner constructs the unweighted direct,
+    // detached and repeated competition. The business consumer
+    // recommends and places items under the established weights.
     let common=features.and_then(|f|f.document.source_relations.get());
-    let evaluated=DocumentRelationEvaluation::direct_for_projection(common,hits,planned,events,claims);
-    let mut edges=Vec::<QuantityEdge>::new();
-    for (item,&hit_index) in planned.iter().enumerate(){
-        let hit=&hits[hit_index];
-        let product=&events[hit.evidence];
-        let mut direct=hit.quantities.clone();
-        direct.sort_unstable();
-        direct.dedup();
-        for (source,is_direct) in direct.into_iter().map(|i|(i,true))
-            .chain(standalone.iter().copied().map(|i|(i,false))){
-            let quantity=&events[source];
-            if is_direct&&!direct_order_eligible(hit,quantity){
-                if let Some(log)=trace.as_mut(){
-                    log.push(json!({"kind":"quantityLink","productStartByte":product.start,
-                        "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
-                        "normalizedScore":null,"weightVersion":profile.version,"weightProfile":profile.id,
-                        "scoreRole":"competitive","eligible":false,"recommended":false,"selected":false,
-                        "explicitEach":hit.each,"common":hit.scope.is_common(),
-                        "competingItemClaims":claims[source],"ambiguous":claims[source]>1}));
-                }
-                continue;
-            }
-            let (score,repeat)=*scores.entry((hit.evidence,source)).or_insert_with(||
-                quantity_score(product,quantity,geometry,features,profile));
-            // A unique remaining pair is not source relationship evidence.
-            // The original pair must have a direct, local or repeated
-            // relation regardless of how many other candidates survive.
-            let supported=is_direct||repeat!=Some(false)&&
-                (product.paragraph==quantity.paragraph||repeat==Some(true));
-            let state=if is_direct{evaluated.states[&(item,source)]}
-                else{QuantityRelationState::Independent};
-            edges.push(QuantityEdge{source,item,direct:is_direct,supported,score,state});
+    let QuantityCompetition{direct:evaluated,edges,ineligible,confirmed_direct,repeated:repeated_pairs,
+        direct_count,detached_count,source_count}=
+        DocumentRelationEvaluation::quantity_competition(common,hits,planned,events,claims,standalone,geometry,features);
+    for (item,source) in ineligible{
+        if let Some(log)=trace.as_mut(){
+            let hit=&hits[planned[item]];
+            let product=&events[hit.evidence];let quantity=&events[source];
+            log.push(json!({"kind":"quantityLink","productStartByte":product.start,
+                "startByte":quantity.start,"endByte":quantity.end,"recipient":recipient,
+                "normalizedScore":null,"weightVersion":profile.version,"weightProfile":profile.id,
+                "scoreRole":"competitive","eligible":false,"recommended":false,"selected":false,
+                "explicitEach":hit.each,"common":hit.scope.is_common(),
+                "competingItemClaims":claims[source],"ambiguous":claims[source]>1}));
         }
     }
-    // Direct and detached relationships use the same edge evaluation.
-    // Explicit relationships are constraints, not an extra numeric weight.
-    // Keep detached edges of directly linked items as rivals so missing
-    // quantities cannot steal a source from its actual item.
     let mut direct_best=vec![None;planned.len()];
     let mut detached_best=vec![None;planned.len()];
-    let mut direct_count=vec![0usize;planned.len()];
-    let mut detached_count=vec![0usize;planned.len()];
     let mut source_best=HashMap::<usize,Option<(i64,Option<usize>)>>::new();
-    let mut source_count=HashMap::<usize,usize>::new();
-    for edge in &edges{
+    let scored=edges.into_iter().map(|edge|{
+        let hit=&hits[planned[edge.item]];
+        let (score,_)=*scores.entry((hit.evidence,edge.source)).or_insert_with(||quantity_score(&edge,profile));
+        (edge,score)
+    }).collect::<Vec<_>>();
+    for &(edge,score) in &scored{
         if edge.direct{
             if edge.state==QuantityRelationState::Dominated{continue;}
-            direct_count[edge.item]+=1;
-            update_quantity_best(&mut direct_best[edge.item],edge.score,edge.source);
+            update_quantity_best(&mut direct_best[edge.item],score,edge.source);
         }else{
-            update_quantity_best(&mut detached_best[edge.item],edge.score,edge.source);
-            update_quantity_best(source_best.entry(edge.source).or_default(),edge.score,edge.item);
-            if edge.supported{
-                detached_count[edge.item]+=1;
-                *source_count.entry(edge.source).or_default()+=1;
-            }
+            update_quantity_best(&mut detached_best[edge.item],score,edge.source);
+            update_quantity_best(source_best.entry(edge.source).or_default(),score,edge.item);
         }
     }
-    // Resolve direct relations once from the common graph and its
-    // already accumulated direct competition. Both repeated evidence
-    // and the final projection consume this exact result.
-    let mut confirmed_direct=vec![None;planned.len()];
-    for (&item,&source) in &evaluated.confirmed{confirmed_direct[item]=Some(source);}
-    let repeated_pairs=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct);
     let mut selected=confirmed_direct;
-    for edge in edges{
+    for (edge,score) in scored{
         let hit=&hits[planned[edge.item]];
         let is_dominated=edge.state==QuantityRelationState::Dominated;
         let recommended=if is_dominated{false}else if edge.direct{
@@ -4749,7 +4728,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             // its confirmation below requires direct_count == 0.
             selected[edge.item]==Some(edge.source)
         }else{
-            (hit.quantities.is_empty()||(hit.scope.is_common()&&!hit.each))&&
+            (DocumentRelationEvaluation::quantity_references(hit,events).is_empty()||(hit.scope.is_common()&&!hit.each))&&
                 direct_count[edge.item]==0&&edge.supported&&
                 (repeated||
                     (!repeated_pairs.contains_key(&edge.item)&&
@@ -4761,7 +4740,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             log.push(json!({"kind":if edge.direct{"quantityLink"}else{"detachedQuantityLink"},
                 "productStartByte":events[hit.evidence].start,
                 "startByte":events[edge.source].start,"endByte":events[edge.source].end,
-                "recipient":recipient,"candidateItem":edge.item,"normalizedScore":edge.score,
+                "recipient":recipient,"candidateItem":edge.item,"normalizedScore":score,
                 "weightVersion":profile.version,"weightProfile":profile.id,
                 "scoreRole":"competitive","eligible":edge.supported,
                 "relationshipSupported":edge.supported,"recommended":!is_dominated&&(recommended||repeated),"selected":confirmed,
@@ -4785,7 +4764,7 @@ fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:us
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->ItemQuantityPlan{
-    let claims=direct_quantity_claims(hits,events.len());
+    let claims=DocumentRelationEvaluation::quantity_claims(hits,events);
     let mut item_hits=vec![Vec::<usize>::new();recipient_count];
     let mut attachments=vec![Vec::<(usize,usize)>::new();hits.len()];
     // Explicit common-order defaults use the final independent item
@@ -4840,7 +4819,7 @@ fn composition_quantity_plan(composition:&CompositionEvaluation,hits:&[ProductHi
 fn independent_quantity_pairs(hits:&[ProductHit],events:&[Evidence],geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->HashSet<(usize,usize)>{
-    let claims=direct_quantity_claims(hits,events.len());
+    let claims=DocumentRelationEvaluation::quantity_claims(hits,events);
     let product_lines=hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
     let planned=(0..hits.len()).filter(|&i|hits[i].scope.is_individual()).collect::<Vec<_>>();
     let standalone=events.iter().enumerate().filter_map(|(i,e)|
@@ -5737,6 +5716,64 @@ struct DocumentRelationEvaluation{
     relations:BTreeSet<PositionedRelation>,
 }
 impl DocumentRelationEvaluation{
+    fn quantity_references(hit:&ProductHit,events:&[Evidence])->Vec<usize>{
+        // Project allowed event references back to the common source
+        // quantities. The business projection cannot fabricate a new
+        // count observation. Legacy no-source hypotheses keep their
+        // existing logical-slot constraints.
+        let allowed=hit.quantities.iter().copied().collect::<BTreeSet<_>>();
+        if let Some(input)=&hit.source_input{
+            let spans=input.roles.0.iter().map(|q|
+                (hit.source_start+q.start,hit.source_start+q.end)).collect::<BTreeSet<_>>();
+            allowed.into_iter().filter(|&source|spans.contains(&(events[source].start,events[source].end))).collect()
+        }else{allowed.into_iter().collect()}
+    }
+    fn quantity_claims(hits:&[ProductHit],events:&[Evidence])->Vec<usize>{
+        let mut claims=vec![0;events.len()];
+        for hit in hits{
+            for source in Self::quantity_references(hit,events){claims[source]+=1;}
+        }
+        claims
+    }
+    fn quantity_competition(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],events:&[Evidence],
+        claims:&[usize],standalone:&[usize],geometry:&SourceGeometry<'_>,
+        features:Option<&features::DocumentFeatures<'_,'_,'_>>)->QuantityCompetition{
+        let direct=Self::direct_for_projection(common,hits,planned,events,claims);
+        let mut edges=Vec::new();
+        let mut ineligible=Vec::new();
+        let mut direct_count=vec![0;planned.len()];
+        let mut detached_count=vec![0;planned.len()];
+        let mut source_count=HashMap::new();
+        for (item,&hit_index) in planned.iter().enumerate(){
+            let hit=&hits[hit_index];let product=&events[hit.evidence];
+            let counts=Self::quantity_references(hit,events);
+            for (source,is_direct) in counts.into_iter().map(|i|(i,true))
+                .chain(standalone.iter().copied().map(|i|(i,false))){
+                let quantity=&events[source];
+                if is_direct&&!direct_order_eligible(hit,quantity){
+                    ineligible.push((item,source));continue;
+                }
+                let relation=features.map_or_else(||features::relation(geometry,product.start,quantity.start),
+                    |f|f.between(product.start,quantity.start));
+                let repeat=features.and_then(|f|f.same_repeat_cycle(product.start,quantity.start));
+                // Same original paragraph/repeat constraints; no
+                // recommended score is part of source competition.
+                let supported=is_direct||repeat!=Some(false)&&
+                    (product.paragraph==quantity.paragraph||repeat==Some(true));
+                let state=if is_direct{direct.states[&(item,source)]}else{QuantityRelationState::Independent};
+                if is_direct&&state!=QuantityRelationState::Dominated{direct_count[item]+=1;}
+                if !is_direct&&supported{detached_count[item]+=1;*source_count.entry(source).or_insert(0)+=1;}
+                edges.push(QuantityEdge{source,item,direct:is_direct,supported,state,
+                    line_distance:effective_line_distance(&relation),
+                    scalar_distance:relation.scalar_delta.unsigned_abs() as usize,
+                    same_paragraph:relation.same_paragraph,repeat});
+            }
+        }
+        let mut confirmed_direct=vec![None;planned.len()];
+        for (&item,&source) in &direct.confirmed{confirmed_direct[item]=Some(source);}
+        let repeated=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct);
+        QuantityCompetition{direct,edges,ineligible,confirmed_direct,repeated,direct_count,detached_count,source_count}
+    }
     fn direct_for_projection(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],
         events:&[Evidence],claims:&[usize])->DirectQuantityEvaluation<usize,usize>{
         // The business projection supplies its logical slot and
@@ -5745,8 +5782,8 @@ impl DocumentRelationEvaluation{
         let mut by_condition=BTreeMap::<(usize,Option<SourceSliceCondition>),Vec<_>>::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];
-            let quantities=hit.quantities.iter().copied().filter(|&source|
-                direct_order_eligible(hit,&events[source])).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            let quantities=Self::quantity_references(hit,events).into_iter().filter(|&source|
+                direct_order_eligible(hit,&events[source])).collect::<Vec<_>>();
             if !quantities.is_empty(){
                 by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,quantities));
             }
