@@ -1383,9 +1383,11 @@ fn source_candidate_observation(c:&model::ProductRelationCandidate)->SourceCandi
 #[cfg(test)]
 thread_local!{
     static SOURCE_ROLE_EVALUATIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
+    static DIRECT_RELATION_EVALUATIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
 }
 #[derive(Debug,PartialEq)]
 struct SourceItemRelations{
+    condition:model::SourceScopeCondition,
     candidates:Arc<[model::ProductRelationCandidate]>,
     roles:ItemQuantityRoles,
 }
@@ -1425,7 +1427,7 @@ impl ProductSlice<'_>{
             #[cfg(test)]
             SOURCE_ROLE_EVALUATIONS.with(|n|n.set(n.get()+1));
             let roles=evaluate_item_quantity_roles(self,line,geometry,identities,configuration,&candidates);
-            Arc::new(SourceItemRelations{candidates:candidates.into(),roles})
+            Arc::new(SourceItemRelations{condition:key.clone(),candidates:candidates.into(),roles})
         }).clone()
     }
 }
@@ -4381,6 +4383,8 @@ fn evaluate_direct_quantity_graph<I:Copy+Ord,S:Copy+Ord>(
     positions:impl Fn(I,S)->Option<((usize,usize),(usize,usize))>,
     blocked:impl Fn(I,S)->bool,
     proposed:&BTreeMap<(I,S),BTreeSet<(I,S)>>)->DirectQuantityEvaluation<I,S>{
+    #[cfg(test)]
+    DIRECT_RELATION_EVALUATIONS.with(|n|n.set(n.get()+1));
     type Extent=(usize,usize);
     let mut states=BTreeMap::<(I,S),QuantityRelationState>::new();
     let mut by_item=BTreeMap::<I,BTreeSet<(I,S)>>::new();
@@ -4573,13 +4577,13 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
 // direct component and the semantic role observations match. A business
 // display envelope, different field scope or a shared count is not a
 // reason to substitute a different condition's proof.
-fn project_common_direct(view:&PartitionRelationEvaluation,edges:&[(usize,usize,QuantityRelationState)],
+fn project_common_direct(view:&PartitionRelationEvaluation,requests:&[(usize,Vec<usize>)],
     hits:&[ProductHit],planned:&[usize],events:&[Evidence],claims:&[usize])
     ->Option<DirectQuantityEvaluation<usize,usize>>{
     // A conditional source proof is not interchangeable with a
     // logical business slot unless its role inputs match and every
     // participating identity condition is retained below.
-    if edges.len()!=view.direct.states.len(){return None;}
+    if requests.iter().map(|(_,sources)|sources.len()).sum::<usize>()!=view.direct.states.len(){return None;}
     if !view.identity_conditions.is_empty(){
         let active=view.identity_conditions.iter().flat_map(|c|c.identities.iter().cloned())
             .collect::<BTreeSet<_>>();
@@ -4590,8 +4594,12 @@ fn project_common_direct(view:&PartitionRelationEvaluation,edges:&[(usize,usize,
     }
     let mut mapping=BTreeMap::new();
     let counts=view.input.claims();
-    for &(item,source,state) in edges{
+    for (item,source) in requests.iter().flat_map(|(item,sources)|
+        sources.iter().map(move |&source|(*item,source))){
         let hit=&hits[planned[item]];
+        let state=if hit.relation_role(source,events).is_some_and(|r|r.competes_as_configuration()){
+            QuantityRelationState::Competing
+        }else{QuantityRelationState::Independent};
         let p=&events[hit.evidence];
         let q=&events[source];
         if p.line!=view.line||q.line!=view.line{return None;}
@@ -5590,16 +5598,24 @@ struct PartitionRelationEvaluation{
 // can be wider than independent source extents), exact semantic role
 // inputs and source claim counts. Event vector indices are only local
 // projection addresses, never the identity of the stored condition.
-type ScopedIdentityRole=SourceCandidateObservation;
+#[derive(PartialEq,Eq,PartialOrd,Ord)]
+enum ScopedItemInput{
+    Shared(model::SourceScopeCondition),
+    // Only a legacy/synthetic item lacking a source reference carries
+    // its own observation facts. It is never a learning proof.
+    Legacy(Vec<SourceCandidateObservation>),
+}
 #[derive(PartialEq,Eq,PartialOrd,Ord)]
 struct ScopedDirectItem{
     condition:Option<SourceSliceCondition>,
     extent:QuantitySourceExtent,
     source_start:usize,
-    identities:Vec<ScopedIdentityRole>,
+    input:ScopedItemInput,
     scope:ItemScope,
     each:bool,
-    counts:Vec<(usize,QuantityRelationState,Option<QuantityRoleAlternatives>)>,
+    // Eligible source references, not a computed competition graph.
+    // The optional role is only for legacy no-input requests.
+    counts:Vec<(usize,Option<QuantityRoleAlternatives>)>,
 }
 #[derive(PartialEq,Eq,PartialOrd,Ord)]
 struct ScopedDirectCondition{
@@ -5607,16 +5623,23 @@ struct ScopedDirectCondition{
     items:Vec<ScopedDirectItem>,
 }
 impl ScopedDirectCondition{
-    fn from_projection(component:&[(usize,usize,QuantityRelationState)],hits:&[ProductHit],
-        planned:&[usize],events:&[Evidence],claims:&[usize])->(Self,Vec<usize>,Vec<usize>){
-        let mut sources=component.iter().map(|&(_,source,_)|source)
+    fn from_requests(requests:&[(usize,Vec<usize>)],hits:&[ProductHit],
+        planned:&[usize],events:&[Evidence],claims:&[usize])
+        ->(Self,Vec<usize>,Vec<usize>,Vec<Option<Arc<SourceItemRelations>>>){
+        let mut sources=requests.iter().flat_map(|(_,counts)|counts.iter().copied())
             .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         sources.sort_unstable_by_key(|&s|(events[s].start,events[s].end,s));
         let source_indices=sources.iter().enumerate().map(|(i,&s)|(s,i)).collect::<BTreeMap<_,_>>();
-        let mut items=component.iter().map(|&(item,_,_)|item).collect::<BTreeSet<_>>()
-            .into_iter().map(|item|{
-                let hit=&hits[planned[item]];
-                let product=&events[hit.evidence];
+        let mut items=requests.iter().map(|(item,counts)|{
+            let hit=&hits[planned[*item]];
+            let product=&events[hit.evidence];
+            let (input,mut counts)=if let Some(input)=&hit.source_input{
+                // The pre-evaluation condition and positioned slice
+                // identify the shared input. No second candidate/role
+                // array is needed to identify this request.
+                (ScopedItemInput::Shared(input.condition.clone()),
+                    counts.iter().map(|source|(source_indices[source],None)).collect::<Vec<_>>())
+            }else{
                 let candidates=hit.relation_candidates();
                 let mut identities=candidates.iter().map(source_candidate_observation).collect::<Vec<_>>();
                 identities.sort_unstable();identities.dedup();
@@ -5625,39 +5648,54 @@ impl ScopedDirectCondition{
                     .collect::<BTreeMap<_,_>>();
                 let canonical=|role:&[usize]|{
                     let mut mapped=role.iter().filter_map(|i|indices.get(i).copied()).collect::<Vec<_>>();
-                    // Legacy synthetic or incomplete inputs can carry
-                    // abstract roles without a catalog candidate pool.
                     if candidates.is_empty(){mapped=role.to_vec();}
                     mapped.sort_unstable();mapped.dedup();mapped
                 };
-                let mut counts=component.iter().filter(|&&(i,_,_)|i==item).map(|&(_,source,state)|{
+                let roles=counts.iter().map(|&source|{
                     let index=source_indices[&source];
-                    let role=hit.relation_role(source,events).map(|mut role|{
+                    let role=hit.count_role(source).cloned().map(|mut role|{
                         role.source=index;
                         role.order=canonical(&role.order);
                         role.configuration=canonical(&role.configuration);
                         role
                     });
-                    (index,state,role)
-                }).collect::<Vec<_>>();
-                counts.sort_unstable();
-                (ScopedDirectItem{condition:hit.source_condition,extent:(product.start,product.end),
-                    source_start:hit.source_start,identities,scope:hit.scope,each:hit.each,counts},item)
-            }).collect::<Vec<_>>();
+                    (index,role)
+                }).collect();
+                (ScopedItemInput::Legacy(identities),roles)
+            };
+            counts.sort_unstable();
+            (ScopedDirectItem{condition:hit.source_condition,extent:(product.start,product.end),
+                source_start:hit.source_start,input,scope:hit.scope,each:hit.each,counts},*item,hit.source_input.clone())
+        }).collect::<Vec<_>>();
         items.sort_unstable_by(|a,b|a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        let (items,item_indices)=items.into_iter().unzip();
-        let condition=Self{sources:sources.iter().map(|&s|((events[s].start,events[s].end),claims[s])).collect(),items};
-        (condition,item_indices,sources)
+        let mut slots=Vec::new();let mut item_indices=Vec::new();let mut inputs=Vec::new();
+        for (slot,item,input) in items{slots.push(slot);item_indices.push(item);inputs.push(input);}
+        let condition=Self{sources:sources.iter().map(|&s|((events[s].start,events[s].end),claims[s])).collect(),items:slots};
+        (condition,item_indices,sources,inputs)
     }
-    fn evaluate(&self)->DirectQuantityEvaluation<usize,usize>{
-        let edges=self.items.iter().enumerate().flat_map(|(item,record)|
-            record.counts.iter().map(move |&(source,state,_)|(item,source,state))).collect::<Vec<_>>();
+    fn evaluate(&self,inputs:&[Option<Arc<SourceItemRelations>>])->DirectQuantityEvaluation<usize,usize>{
+        // Construct the entire role/competition input here, inside
+        // the document-owned condition evaluation, on a cache miss.
+        let mut roles=BTreeMap::<(usize,usize),QuantityRoleAlternatives>::new();
+        let mut edges=Vec::new();
+        for (item,record) in self.items.iter().enumerate(){
+            for (source,legacy) in &record.counts{
+                let (a,b)=self.sources[*source].0;
+                let role=if let Some(input)=&inputs[item]{
+                    a.checked_sub(record.source_start).zip(b.checked_sub(record.source_start))
+                        .and_then(|span|input.count_role(span,*source))
+                }else{legacy.clone()};
+                let state=if role.as_ref().is_some_and(QuantityRoleAlternatives::competes_as_configuration){
+                    QuantityRelationState::Competing
+                }else{QuantityRelationState::Independent};
+                if let Some(role)=role{roles.insert((item,*source),role);}
+                edges.push((item,*source,state));
+            }
+        }
         let claims=|source:usize|self.sources[source].1;
-        let proposed=direct_dominance_candidates(&edges,claims,|item,source|
-            self.items[item].counts.iter().find(|(s,..)|*s==source).and_then(|(_,_,role)|role.as_ref()));
-        // A logical business slot is not necessarily a positioned
-        // source endpoint. Preserve the established distinction; this
-        // condition cannot be exported as independent learning proof.
+        let proposed=direct_dominance_candidates(&edges,claims,|item,source|roles.get(&(item,source)));
+        // Logical business slots retain the original endpoint semantics.
+        // Their results cannot be exported as independent source proof.
         evaluate_direct_quantity_graph(&edges,claims,|_,_|None,|_,_|false,&proposed)
     }
     fn project(result:&DirectQuantityEvaluation<usize,usize>,items:&[usize],sources:&[usize])
@@ -5685,17 +5723,16 @@ struct DocumentRelationEvaluation{
 impl DocumentRelationEvaluation{
     fn direct_for_projection(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],
         events:&[Evidence],claims:&[usize])->DirectQuantityEvaluation<usize,usize>{
-        // Conditions are requested from the unweighted role projection,
-        // not reconstructed from a separately evaluated business graph.
+        // The business projection supplies its logical slot and
+        // permitted source references. It does not supply edge states,
+        // role arrays or a completed competition graph.
         let mut by_condition=BTreeMap::<(usize,Option<SourceSliceCondition>),Vec<_>>::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];
-            let quantities=hit.quantities.iter().copied().collect::<BTreeSet<_>>();
-            for source in quantities{
-                if !direct_order_eligible(hit,&events[source]){continue;}
-                let state=if hit.relation_role(source,events).is_some_and(|r|r.competes_as_configuration()){QuantityRelationState::Competing}
-                    else{QuantityRelationState::Independent};
-                by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,source,state));
+            let quantities=hit.quantities.iter().copied().filter(|&source|
+                direct_order_eligible(hit,&events[source])).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            if !quantities.is_empty(){
+                by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,quantities));
             }
         }
         let mut result=DirectQuantityEvaluation{states:BTreeMap::new(),dominance:BTreeMap::new(),confirmed:BTreeMap::new()};
@@ -5707,16 +5744,16 @@ impl DocumentRelationEvaluation{
                 // original logical-slot semantics, once per input.
                 // Global source claim counts keep cross-condition
                 // shared quantities from becoming unique.
-                let (condition,items,sources)=ScopedDirectCondition::from_projection(
+                let (condition,items,sources,inputs)=ScopedDirectCondition::from_requests(
                     &component,hits,planned,events,claims);
                 if let Some(owner)=common{
                     let mut stored=owner.scoped_direct.lock().expect("document relation conditions");
-                    let direct=stored.entry(condition).or_insert_with_key(|c|c.evaluate());
+                    let direct=stored.entry(condition).or_insert_with_key(|c|c.evaluate(&inputs));
                     ScopedDirectCondition::project(direct,&items,&sources)
                 }else{
                     // An incomplete document has no independent source
                     // projection. Use the same condition evaluation.
-                    ScopedDirectCondition::project(&condition.evaluate(),&items,&sources)
+                    ScopedDirectCondition::project(&condition.evaluate(&inputs),&items,&sources)
                 }
             };
             result.states.extend(evaluated.states);
@@ -10203,7 +10240,7 @@ mod tests {
                 reason:"test",recipient:None,item_id:None}];
         let mut hits=[ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
             identity_candidates:candidates,quantity_roles:vec![role],quantities:vec![1],scope:ItemScope::Individual,each:false}];
-        let edges=[(0,1,QuantityRelationState::Independent)];
+        let edges=[(0,vec![1])];
         let projected=project_common_direct(&view,&edges,&hits,&[0],&events,&[0,1]).unwrap();
         assert_eq!(projected.confirmed,BTreeMap::from([(0,1)]));
         assert!(project_common_direct(&view,&edges,&hits,&[0],&events,&[0,2]).is_none());
@@ -10253,6 +10290,40 @@ mod tests {
             &[q,p],&[2,0]);
         assert!(distinct.confirmed.is_empty());
         assert_eq!(owner.scoped_direct.lock().unwrap().len(),2);
+    }
+    #[test]
+    fn direct_source_reference_requests_do_not_rebuild_or_resolve_the_same_graph(){
+        let catalog=state();
+        let raw="709 2개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&catalog,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let row=&document.rows[document.partitions[0][0].rows[0]];
+        let owner=document.evaluate_source_relations(&geometry,&search);
+        let view=&owner.views[&(row.index,None)];
+        let input=view.input.source_input.as_ref().unwrap().clone();
+        let p=Evidence{kind:"product",value:"709".into(),start:0,end:3,line:row.line.number,paragraph:0,
+            reason:"test",recipient:None,item_id:None};
+        let q=Evidence{kind:"quantity",value:"2".into(),start:4,end:raw.len(),line:row.line.number,paragraph:0,
+            reason:"test",recipient:None,item_id:None};
+        let hit=|evidence,source|ProductHit{source_condition:Some((row.index,None)),source_input:Some(input.clone()),
+            evidence,source_start:row.line.start,line:row.line.number,raw:raw.into(),decision:Value::Null,
+            identity_candidates:Arc::from([]),quantity_roles:vec![],quantities:vec![source],scope:ItemScope::Individual,each:false};
+        let before=DIRECT_RELATION_EVALUATIONS.with(|n|n.get());
+        let first=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(0,1)],&[0],
+            &[p.clone(),q.clone()],&[0,1]);
+        assert_eq!(first.confirmed,BTreeMap::from([(0,1)]));
+        assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before);
+        let mut logical=p;
+        logical.end=raw.len();
+        let first=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(0,1)],&[0],
+            &[logical.clone(),q.clone()],&[0,1]);
+        assert_eq!(first.confirmed,BTreeMap::from([(0,1)]));
+        assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before+1);
+        let second=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(1,0)],&[0],
+            &[q,logical],&[1,0]);
+        assert_eq!(second.confirmed,BTreeMap::from([(0,0)]));
+        assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before+1);
     }
     #[test]
     fn variant_order_roles_compete_only_in_their_identity_conditions(){
