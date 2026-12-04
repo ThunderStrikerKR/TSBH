@@ -141,6 +141,9 @@ type SourceSliceCondition=(usize,Option<(usize,usize)>);
 #[derive(Clone, Debug, PartialEq)]
 struct ProductHit {
     source_condition:Option<SourceSliceCondition>,
+    // A projected item references the immutable input owned by its
+    // source slice. Business output/trace cannot replace its role facts.
+    source_input:Option<Arc<SourceItemRelations>>,
     evidence: usize,
     source_start: usize,
     line: usize,
@@ -176,8 +179,15 @@ impl ProductHit{
     fn count_role(&self,source:usize)->Option<&QuantityRoleAlternatives>{
         self.quantity_roles.iter().find(|r|r.source==source)
     }
-    fn disputed_count(&self,source:usize)->bool{
-        self.count_role(source).is_some_and(QuantityRoleAlternatives::competes_as_configuration)
+    fn relation_role(&self,source:usize,events:&[Evidence])->Option<QuantityRoleAlternatives>{
+        if let Some(input)=&self.source_input{
+            let q=&events[source];
+            let span=(q.start.checked_sub(self.source_start)?,q.end.checked_sub(self.source_start)?);
+            input.count_role(span,source)
+        }else{self.count_role(source).cloned()}
+    }
+    fn relation_candidates(&self)->&[model::ProductRelationCandidate]{
+        self.source_input.as_ref().map_or(self.identity_candidates.as_ref(),|input|input.candidates.as_ref())
     }
 }
 /// The only public entrypoint. Returns an error instead of guessing on malformed input.
@@ -1262,9 +1272,9 @@ struct ProductSlice<'a>{
     table_quantities:Vec<ts_semantics::TableQuantity>,
     contact_spans:Vec<(usize,usize)>,
     explicit_quantities:Vec<quantity::Quantity>,
-    // Immutable unscoped role evaluation belongs to this source slice.
-    // A consumer may project it, but cannot recompute the same input.
-    source_roles:std::sync::OnceLock<ItemQuantityRoles>,
+    // All semantic source conditions, not only the unscoped pool,
+    // belong to the existing document-owned slice.
+    source_roles:std::sync::Mutex<BTreeMap<SourceItemCondition,Arc<SourceItemRelations>>>,
 }
 fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(usize,usize)>,
     phone:&Regex,search:&mut ProductSearch<'a,'_>)->Option<ProductSlice<'a>>{
@@ -1291,7 +1301,7 @@ fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(us
     };
     let contact_spans=phone.find_iter(text).map(|m|(m.start(),m.end())).collect();
     Some(ProductSlice{text,matching,offset,quantities,table_quantities,contact_spans,explicit_quantities,
-        source_roles:std::sync::OnceLock::new()})
+        source_roles:std::sync::Mutex::new(BTreeMap::new())})
 }
 // Compare the collected identity occurrences and numeric cells, not
 // the selected product's representative endpoint. Explicit column roles
@@ -1344,14 +1354,54 @@ fn collected_item_quantities(slice:&ProductSlice<'_>,line:usize,geometry:&Source
 // common source evaluation, not a selection of a catalog winner.
 type CountRole=((usize,usize),Vec<usize>,Vec<usize>,bool);
 type ItemQuantityRoles=(Vec<quantity::Quantity>,Vec<quantity::Quantity>,Vec<CountRole>);
+// A source observation includes its configuration and evidence status.
+// Two observations of the same SKU/span need not have the same role.
+type SourceCandidateObservation=(QuantitySourceExtent,String,Option<String>,Vec<QuantitySourceExtent>,&'static str);
+fn source_candidate_observation(c:&model::ProductRelationCandidate)->SourceCandidateObservation{
+    let mut configuration=c.configuration.to_vec();
+    configuration.sort_unstable();configuration.dedup();
+    (c.span,c.product_id.clone(),c.variant_id.clone(),configuration,c.relation_status.label())
+}
+#[derive(Debug,PartialEq,Eq,PartialOrd,Ord)]
+struct SourceItemCondition{
+    identity_spans:Vec<QuantitySourceExtent>,
+    configuration_spans:Vec<QuantitySourceExtent>,
+    candidates:Vec<SourceCandidateObservation>,
+}
+#[derive(Debug,PartialEq)]
+struct SourceItemRelations{
+    candidates:Arc<[model::ProductRelationCandidate]>,
+    roles:ItemQuantityRoles,
+}
+impl SourceItemRelations{
+    fn count_role(&self,span:QuantitySourceExtent,source:usize)->Option<QuantityRoleAlternatives>{
+        self.roles.2.iter().find(|(s,..)|*s==span).map(|(_,order,configuration,declared_order)|
+            QuantityRoleAlternatives{source,order:order.clone(),configuration:configuration.clone(),
+                declared_order:*declared_order})
+    }
+}
 impl ProductSlice<'_>{
-    fn source_quantity_roles(&self,line:usize,geometry:&SourceGeometry<'_>,
-        pool:&model::ProductHypotheses<'_>)->&ItemQuantityRoles{
-        self.source_roles.get_or_init(||{
-            let (identities,configuration)=model::quantity_role_spans(self.matching,pool);
-            let relations=model::source_relation_candidates(self.matching,pool);
-            evaluate_item_quantity_roles(self,line,geometry,identities,configuration,relations)
-        })
+    fn source_scope<'s>(&self,pool:&model::ProductHypotheses<'s>,state:&Value,
+        fields:&FieldTypeSelection)->Option<Option<model::ProductHypotheses<'s>>>{
+        model::source_scope(self.matching,pool,state,|kind,(a,b)|
+            fields.permits(kind,(self.offset+a,self.offset+b)))
+    }
+    fn source_relation_input(&self,line:usize,geometry:&SourceGeometry<'_>,
+        pool:&model::ProductHypotheses<'_>)->Arc<SourceItemRelations>{
+        let (identities,configuration)=model::quantity_role_spans(self.matching,pool);
+        let mut candidates=model::source_relation_candidates(self.matching,pool).to_vec();
+        candidates.sort_by_cached_key(source_candidate_observation);
+        candidates.dedup_by(|a,b|source_candidate_observation(a)==source_candidate_observation(b));
+        let key=SourceItemCondition{identity_spans:identities.to_vec(),configuration_spans:configuration.to_vec(),
+            candidates:candidates.iter().map(source_candidate_observation).collect()};
+        let mut stored=self.source_roles.lock().expect("source item conditions");
+        stored.entry(key).or_insert_with_key(|key|{
+            // Generate the shared role input before either consumer
+            // chooses its result. All role indices refer to this pool.
+            let roles=evaluate_item_quantity_roles(self,line,geometry,
+                &key.identity_spans,&key.configuration_spans,&candidates);
+            Arc::new(SourceItemRelations{candidates:candidates.into(),roles})
+        }).clone()
     }
 }
 fn evaluate_item_quantity_roles(slice:&ProductSlice<'_>,line:usize,geometry:&SourceGeometry<'_>,
@@ -3647,7 +3697,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
         evidence.kind="product";
         evidence.start=name.start+a;evidence.end=name.start+b;
         evidence.reason="배송·수량 공동 평가에서 선택된 상품";
-        let hit=ProductHit{source_condition:None,evidence:source,source_start:name.start,line:name.line,
+        let hit=ProductHit{source_condition:None,source_input:None,evidence:source,source_start:name.start,line:name.line,
             raw:term.to_owned(),decision,identity_candidates:evaluated.relations,
             quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         result.push((source,evidence,hit));
@@ -4516,12 +4566,12 @@ fn project_common_direct(view:&PartitionRelationEvaluation,edges:&[(usize,usize,
             view.input.disputed.contains(&count)||source_pair_blocked(&view.input.boundaries,target,count){
             return None;
         }
-        let (ids,indices,observations)=QuantitySourceContext::canonical_roles(&hit.identity_candidates,hit.source_start);
+        let (ids,indices,observations)=QuantitySourceContext::canonical_roles(hit.relation_candidates(),hit.source_start);
         let canonical=|role:&[usize]|{
             let mut v=role.iter().filter_map(|i|indices.get(i).copied()).collect::<Vec<_>>();
             v.sort_unstable();v.dedup();v
         };
-        let (order,configuration,declared)=hit.count_role(source).map(|r|
+        let (order,configuration,declared)=hit.relation_role(source,events).map(|r|
             (canonical(&r.order),canonical(&r.configuration),r.declared_order))
             .unwrap_or_default();
         let mut found=false;
@@ -5464,7 +5514,7 @@ struct PartitionRelationEvaluation{
 // can be wider than independent source extents), exact semantic role
 // inputs and source claim counts. Event vector indices are only local
 // projection addresses, never the identity of the stored condition.
-type ScopedIdentityRole=(String,Option<String>,QuantitySourceExtent,Vec<QuantitySourceExtent>,&'static str);
+type ScopedIdentityRole=SourceCandidateObservation;
 #[derive(PartialEq,Eq,PartialOrd,Ord)]
 struct ScopedDirectItem{
     condition:Option<SourceSliceCondition>,
@@ -5491,15 +5541,30 @@ impl ScopedDirectCondition{
             .into_iter().map(|item|{
                 let hit=&hits[planned[item]];
                 let product=&events[hit.evidence];
+                let candidates=hit.relation_candidates();
+                let mut identities=candidates.iter().map(source_candidate_observation).collect::<Vec<_>>();
+                identities.sort_unstable();identities.dedup();
+                let indices=candidates.iter().enumerate().map(|(i,c)|
+                    (i,identities.binary_search(&source_candidate_observation(c)).expect("source observation")))
+                    .collect::<BTreeMap<_,_>>();
+                let canonical=|role:&[usize]|{
+                    let mut mapped=role.iter().filter_map(|i|indices.get(i).copied()).collect::<Vec<_>>();
+                    // Legacy synthetic or incomplete inputs can carry
+                    // abstract roles without a catalog candidate pool.
+                    if candidates.is_empty(){mapped=role.to_vec();}
+                    mapped.sort_unstable();mapped.dedup();mapped
+                };
                 let mut counts=component.iter().filter(|&&(i,_,_)|i==item).map(|&(_,source,state)|{
                     let index=source_indices[&source];
-                    let role=hit.count_role(source).cloned().map(|mut role|{role.source=index;role});
+                    let role=hit.relation_role(source,events).map(|mut role|{
+                        role.source=index;
+                        role.order=canonical(&role.order);
+                        role.configuration=canonical(&role.configuration);
+                        role
+                    });
                     (index,state,role)
                 }).collect::<Vec<_>>();
                 counts.sort_unstable();
-                let identities=hit.identity_candidates.iter().map(|c|
-                    (c.product_id.clone(),c.variant_id.clone(),c.span,c.configuration.to_vec(),
-                        c.relation_status.label())).collect();
                 (ScopedDirectItem{condition:hit.source_condition,extent:(product.start,product.end),
                     source_start:hit.source_start,identities,scope:hit.scope,each:hit.each,counts},item)
             }).collect::<Vec<_>>();
@@ -5552,7 +5617,7 @@ impl DocumentRelationEvaluation{
             let quantities=hit.quantities.iter().copied().collect::<BTreeSet<_>>();
             for source in quantities{
                 if !direct_order_eligible(hit,&events[source]){continue;}
-                let state=if hit.disputed_count(source){QuantityRelationState::Competing}
+                let state=if hit.relation_role(source,events).is_some_and(|r|r.competes_as_configuration()){QuantityRelationState::Competing}
                     else{QuantityRelationState::Independent};
                 by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,source,state));
             }
@@ -5692,8 +5757,9 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
             let disputed_counts=&mut condition.disputed;
             let role_contexts=&mut condition.contexts;
             let non_individual_items=&mut condition.non_individual;
-            let evaluated=model::source_relation_candidates(slice.matching,&probe.hypotheses);
-            let (counts,competing,roles)=slice.source_quantity_roles(line.number,geometry,&probe.hypotheses);
+            let source_input=slice.source_relation_input(line.number,geometry,&probe.hypotheses);
+            let evaluated=source_input.candidates.as_ref();
+            let (counts,competing,roles)=&source_input.roles;
             let at=|(a,b):Extent|absolute((slice.offset+a,slice.offset+b));
             #[cfg(test)]
             {
@@ -7021,25 +7087,22 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // the SKU and its source span. Reuse the exact same surviving
         // candidate pool for the quantity/configuration comparison.
         let Some(scope)=search.probes.get(skip_until).and_then(|p|
-            model::source_scope(skip_until,&p.hypotheses,state,|kind,(a,b)|
-                field_selection.permits(kind,(slice.offset+a,slice.offset+b))))else{
+            slice.source_scope(&p.hypotheses,state,field_selection))else{
             add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"product",
                 trimmed.to_owned(),"상품과 다른 정보의 원문 구간 상충; 확인 필요");
             continue;
         };
-        let evaluated=if let Some(ref pool)=scope{
+        // The same document-owned slice supplies the unscoped and
+        // scoped relation inputs before weighted business SKU selection.
+        let pool=scope.as_ref().unwrap_or(&search.probes.get(skip_until)
+            .expect("prepared source pool").hypotheses);
+        let source_input=slice.source_relation_input(line.number,geometry,pool);
+        let mut evaluated=if let Some(ref pool)=scope{
             evaluate_product_relations(skip_until,pool,include_trace,profile)
         }else{search.evaluation(skip_until)};
+        evaluated.relations=source_input.candidates.clone();
         let relation_spans=evaluated.spans(line.start+slice.offset);
-        let (quantity_values,competing_quantities,quantity_roles)=if let Some(pool)=scope.as_ref(){
-            // A different field condition may change the role input.
-            // Do not reuse unscoped facts across incompatible conditions.
-            let (identities,configuration)=model::quantity_role_spans(skip_until,pool);
-            evaluate_item_quantity_roles(slice,line.number,geometry,identities,configuration,&evaluated.relations)
-        }else{
-            let pool=&search.probes.get(skip_until).expect("prepared source pool").hypotheses;
-            slice.source_quantity_roles(line.number,geometry,pool).clone()
-        };
+        let (quantity_values,competing_quantities,quantity_roles)=source_input.roles.clone();
         #[cfg(test)]
         {
             let base=line.start+slice.offset;
@@ -7172,6 +7235,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             "product",original_product_line.to_owned(),"상품명/모델명/별칭 인식 근거");
         product_hits.push(ProductHit {
             source_condition:Some((row.index,name_span)),
+            source_input:Some(source_input),
             evidence:product_evidence,source_start:line.start+offset,
             line:line.number,raw:original_product_line.to_owned(),
             decision:matched,identity_candidates:evaluated.relations,
@@ -8265,7 +8329,7 @@ mod tests {
             Evidence{kind:"quantity",value:"3".into(),start:raw.find("3개").unwrap(),
                 end:raw.len(),line:2,paragraph:1,reason:"test",recipient:None,item_id:None}
         ];
-        let hit=ProductHit{source_condition:None,evidence:0,source_start:0,line:0,raw:"709".into(),
+        let hit=ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:"709".into(),
             decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         for profile in weights::EXPERIMENTS{
             assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&[1],0,
@@ -8282,7 +8346,7 @@ mod tests {
             Evidence{kind:"product",value:"GT-1".into(),start:raw.find("GT-1").unwrap(),
                 end:raw.len(),line:1,paragraph:0,reason:"test",recipient:None,item_id:None}
         ];
-        let hit=|evidence,common|ProductHit{source_condition:None,evidence,source_start:events[evidence].start,
+        let hit=|evidence,common|ProductHit{source_condition:None,source_input:None,evidence,source_start:events[evidence].start,
             line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
             quantities:vec![],scope:if common{ItemScope::Common}else{ItemScope::Individual},each:false};
         for order in [false,true]{
@@ -9293,7 +9357,7 @@ mod tests {
                 Evidence{kind:"quantity",value:"2".into(),start:q,end:raw.len(),line:0,paragraph:0,
                     reason:"test",recipient:None,item_id:None}
             ];
-            let hit=ProductHit{source_condition:None,evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
+            let hit=ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
                 identity_candidates:candidates.into(),quantity_roles:vec![],quantities:vec![1],scope,each:false};
             let hits=[hit];
             let plan=plan_item_quantities(&hits,&events,2,&[None],&[None,None],
@@ -9863,7 +9927,7 @@ mod tests {
             reason:"test",recipient:None,item_id:None},
             Evidence{kind:"quantity",value:"2".into(),start:4,end:raw.len(),line:0,paragraph:0,
                 reason:"test",recipient:None,item_id:None}];
-        let mut hits=[ProductHit{source_condition:None,evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
+        let mut hits=[ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:raw.into(),decision:Value::Null,
             identity_candidates:candidates,quantity_roles:vec![role],quantities:vec![1],scope:ItemScope::Individual,each:false}];
         let edges=[(0,1,QuantityRelationState::Independent)];
         let projected=project_common_direct(&view,&edges,&hits,&[0],&events,&[0,1]).unwrap();
@@ -9900,7 +9964,7 @@ mod tests {
             reason:"test",recipient:None,item_id:None};
         let q=Evidence{kind:"quantity",value:"2".into(),start:4,end:8,line:0,paragraph:0,
             reason:"test",recipient:None,item_id:None};
-        let hit=|evidence,source|ProductHit{source_condition:None,evidence,source_start:0,line:0,raw:"709 2개".into(),
+        let hit=|evidence,source|ProductHit{source_condition:None,source_input:None,evidence,source_start:0,line:0,raw:"709 2개".into(),
             decision:Value::Null,identity_candidates:Arc::from([]),
             quantity_roles:vec![QuantityRoleAlternatives{source,order:vec![],configuration:vec![],declared_order:true}],
             quantities:vec![source],scope:ItemScope::Individual,each:false};
@@ -9915,6 +9979,25 @@ mod tests {
             &[q,p],&[2,0]);
         assert!(distinct.confirmed.is_empty());
         assert_eq!(owner.scoped_direct.lock().unwrap().len(),2);
+    }
+    #[test]
+    fn source_item_conditions_share_inputs_before_business_selection(){
+        let catalog=state();
+        let raw="709 2개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&catalog,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let row=&document.rows[document.partitions[0][0].rows[0]];
+        let slice=&row.product_slices[&None];
+        let pool=&search.probes[slice.matching].hypotheses;
+        let first=slice.source_relation_input(row.line.number,&geometry,pool);
+        let fields=FieldTypeSelection::default();
+        assert!(slice.source_scope(pool,&catalog,&fields).is_some_and(|p|p.is_none()));
+        let second=slice.source_relation_input(row.line.number,&geometry,pool);
+        assert!(Arc::ptr_eq(&first,&second));
+        assert!(!first.candidates.is_empty());
+        assert_eq!(first.roles.0.len(),1);
+        assert_eq!(slice.source_roles.lock().unwrap().len(),1);
     }
     #[test]
     fn conditional_direct_dominance_requires_witness_to_survive_joint_competition(){
@@ -10041,7 +10124,7 @@ mod tests {
             start,end,line:0,paragraph:0,reason:"test",recipient:None,item_id:None};
         let events=vec![make("product",0,3,"가"),make("product",4,7,"나"),
             make("quantity",8,9,"2")];
-        let make_hit=|evidence,common,each|ProductHit{source_condition:None,evidence,source_start:0,line:0,
+        let make_hit=|evidence,common,each|ProductHit{source_condition:None,source_input:None,evidence,source_start:0,line:0,
             raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![2],scope:if common{ItemScope::Common}else{ItemScope::Individual},each};
         let first=make_hit(0,false,false);
         let second=make_hit(1,false,false);
@@ -10075,7 +10158,7 @@ mod tests {
         };
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
-        let hit=|evidence,quantities|ProductHit{source_condition:None,evidence,source_start:0,line:0,
+        let hit=|evidence,quantities|ProductHit{source_condition:None,source_input:None,evidence,source_start:0,line:0,
             raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities,scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0,vec![2]),hit(1,vec![])];
         let claims=direct_quantity_claims(&hits,events.len());
@@ -10120,7 +10203,7 @@ mod tests {
         };
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
-        let hit=|evidence:usize|ProductHit{source_condition:None,evidence,source_start:events[evidence].start,line:events[evidence].line,
+        let hit=|evidence:usize|ProductHit{source_condition:None,source_input:None,evidence,source_start:events[evidence].start,line:events[evidence].line,
             raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0),hit(1)];
         for profile in weights::EXPERIMENTS{
@@ -10198,7 +10281,7 @@ mod tests {
                 line:p.line,paragraph:p.paragraph,reason:"test",recipient:None,item_id:None}
         };
         let events=vec![make("product","가"),make("product","나"),make("quantity","3")];
-        let hit=|evidence:usize|ProductHit{source_condition:None,evidence,source_start:events[evidence].start,
+        let hit=|evidence:usize|ProductHit{source_condition:None,source_input:None,evidence,source_start:events[evidence].start,
             line:events[evidence].line,raw:raw.to_owned(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
             quantities:vec![],scope:ItemScope::Individual,each:false};
         let hits=vec![hit(0),hit(1)];
@@ -10397,7 +10480,7 @@ mod tests {
         let qs=quantity::extract(raw);
         assert!(!declared_order_quantity(raw,&qs[0]));
         assert!(declared_order_quantity(raw,&qs[1]));
-        let mut hit=ProductHit{source_condition:None,evidence:0,source_start:0,line:0,raw:raw.into(),
+        let mut hit=ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:raw.into(),
             decision:Value::Null,identity_candidates:Arc::default(),quantities:vec![1,2],
             quantity_roles:vec![QuantityRoleAlternatives{source:1,order:vec![0],
                 configuration:vec![1],declared_order:false},
@@ -10437,7 +10520,7 @@ mod tests {
         }
         let hits=(0..3).map(|i|{
             let e=&events[i*2];
-            ProductHit{source_condition:None,evidence:i*2,source_start:e.start,line:i,raw:e.value.clone(),
+            ProductHit{source_condition:None,source_input:None,evidence:i*2,source_start:e.start,line:i,raw:e.value.clone(),
                 decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:i*2+1,order:vec![0],
                     configuration:vec![1],declared_order:false}]}else{vec![]},
@@ -10463,7 +10546,7 @@ mod tests {
         let events=vec![make("product","가","가"),make("quantity","2","2개"),
             make("product","나","나"),make("quantity","3","3개"),make("product","다","다"),
             make("quantity","4","4개")];
-        let hits=[0usize,2,4].into_iter().map(|evidence|ProductHit{source_condition:None,
+        let hits=[0usize,2,4].into_iter().map(|evidence|ProductHit{source_condition:None,source_input:None,
             evidence,source_start:events[evidence].start,line:events[evidence].line,
             raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),
             quantity_roles:if evidence==0{vec![QuantityRoleAlternatives{source:1,
@@ -10501,7 +10584,7 @@ mod tests {
         }
         let hits=[0usize,2,4].into_iter().enumerate().map(|(i,evidence)|{
             let e=&events[evidence];
-            ProductHit{source_condition:None,evidence,source_start:e.start,line:e.line,raw:e.value.clone(),
+            ProductHit{source_condition:None,source_input:None,evidence,source_start:e.start,line:e.line,raw:e.value.clone(),
                 decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if i<2{vec![QuantityRoleAlternatives{source:evidence+1,order:vec![0],
                     configuration:vec![1],declared_order:false}]}else{vec![]},
@@ -10617,9 +10700,9 @@ mod tests {
         let events=vec![make("product","709","709"),make("quantity","3","3개"),
             make("product","GT-1","GT-1"),make("quantity","2","2개"),make("quantity","4","4개")];
         let hits=vec![
-            ProductHit{source_condition:None,evidence:0,source_start:events[0].start,line:events[0].line,raw:"709".into(),decision:Value::Null,
+            ProductHit{source_condition:None,source_input:None,evidence:0,source_start:events[0].start,line:events[0].line,raw:"709".into(),decision:Value::Null,
                 identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false},
-            ProductHit{source_condition:None,evidence:2,source_start:events[2].start,line:events[2].line,raw:geometry.lines[events[2].line].text.into(),
+            ProductHit{source_condition:None,source_input:None,evidence:2,source_start:events[2].start,line:events[2].line,raw:geometry.lines[events[2].line].text.into(),
                 decision:Value::Null,identity_candidates:Arc::default(),scope:ItemScope::Individual,each:false,
                 quantities:vec![3,4],quantity_roles:vec![
                     QuantityRoleAlternatives{source:3,order:vec![0],configuration:vec![1],declared_order:false},
@@ -10655,7 +10738,7 @@ mod tests {
                 make("quantity","6","6개"),make("product","라","라"),
                 make("quantity","4","4개"),make("product","마","마"),
                 make("quantity","5","5개")];
-            let hits=[0usize,2,4,7,9].into_iter().map(|evidence|ProductHit{source_condition:None,
+            let hits=[0usize,2,4,7,9].into_iter().map(|evidence|ProductHit{source_condition:None,source_input:None,
                 evidence,source_start:events[evidence].start,line:events[evidence].line,
                 raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),
                 quantity_roles:if evidence==4{vec![QuantityRoleAlternatives{source:5,
@@ -11623,7 +11706,7 @@ mod tests {
             };
             let events=vec![make("product","가"),make("product","나"),
                 make("quantity","2"),make("quantity","3")];
-            let hits=(0..2).map(|evidence|ProductHit{source_condition:None,evidence,source_start:events[evidence].start,
+            let hits=(0..2).map(|evidence|ProductHit{source_condition:None,source_input:None,evidence,source_start:events[evidence].start,
                 line:events[evidence].line,raw:events[evidence].value.clone(),decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],
                 quantities:vec![],scope:ItemScope::Individual,each:false}).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
