@@ -938,10 +938,40 @@ fn evidence_role(kind:&str)->Option<&'static str>{
         _=>None,
     }
 }
+// Index interval unions per role once. Eligibility checks must not
+// rescan every original candidate for each learning observation.
+struct RoleEvidenceIndex{
+    exact:BTreeMap<Span,BTreeSet<&'static str>>,
+    coverage:BTreeMap<&'static str,Vec<Span>>,
+}
+impl RoleEvidenceIndex{
+    fn new(exact:BTreeMap<Span,BTreeSet<&'static str>>)->Self{
+        let mut coverage=BTreeMap::<&'static str,Vec<Span>>::new();
+        for (&s,roles) in &exact{
+            for &role in roles{
+                let spans=coverage.entry(role).or_default();
+                if let Some(last)=spans.last_mut().filter(|last|s.0<=last.1){
+                    last.1=last.1.max(s.1);
+                }else{spans.push(s);}
+            }
+        }
+        Self{exact,coverage}
+    }
+    fn conflicts(&self,s:Span,role:&str)->bool{
+        self.coverage.iter().filter(|(r,_)|**r!=role).any(|(_,spans)|{
+            let at=spans.partition_point(|p|p.1<=s.0);
+            spans.get(at).is_some_and(|p|p.0<s.1)
+        })
+    }
+    fn exact_role(&self,s:Span,role:&str)->bool{
+        self.exact.get(&s).is_some_and(|rs|rs.len()==1&&rs.contains(role))
+    }
+}
 struct LearningSourceEvidence{
     available:bool,
-    candidates:BTreeMap<Span,BTreeSet<&'static str>>,
-    boundaries:BTreeMap<Span,BTreeSet<&'static str>>,
+    candidates:RoleEvidenceIndex,
+    boundaries:RoleEvidenceIndex,
+    lexical_contacts:BTreeSet<Span>,
     relations:BTreeMap<(Span,String),BTreeSet<Span>>,
     isolated:Vec<Span>,
 }
@@ -949,7 +979,11 @@ impl LearningSourceEvidence{
     fn new(units:&[u16],first:&Value)->Self{
         let wire=&first["documentStructure"]["learningSourceEvidence"];
         let available=wire["version"]==1&&["occurrences","boundaries","relations"].iter()
-            .all(|key|wire[*key].is_array())&&first["recognitionComplete"]!=false;
+            .all(|key|wire[*key].is_array())&&first["recognitionComplete"]!=false&&
+            ["occurrences","boundaries"].iter().all(|key|
+                rows(&wire[*key]).all(|v|position(units,v).is_some()&&v["kind"].is_string()))&&
+            rows(&wire["relations"]).all(|v|position(units,&v["source"]).is_some()&&
+                position(units,&v["target"]).is_some()&&v["task"].is_string());
         let index=|key:&str|{
             let mut out=BTreeMap::<Span,BTreeSet<&'static str>>::new();
             for v in rows(&wire[key]){
@@ -967,25 +1001,32 @@ impl LearningSourceEvidence{
                 relations.entry((s,task.to_owned())).or_default().insert(t);
             }
         }
-        let isolated=rows(&first["senderIsolationSpans"]).filter_map(|v|position(units,v)).collect();
-        Self{available,candidates:index("occurrences"),boundaries:index("boundaries"),relations,isolated}
+        let isolated=rows(&first["senderIsolationSpans"]).chain(
+            // Releasing a sender is a manual intervention, not an
+            // untouched recipient-training sample. Preserve other spans.
+            rows(if first["senderReview"]["released"]==true{
+                &first["senderReview"]["spans"]
+            }else{&Value::Null})).filter_map(|v|position(units,v)).collect();
+        let lexical_contacts=rows(&wire["occurrences"]).filter(|v|matches!(v["kind"].as_str(),Some("phone"|"mobile")))
+            .filter_map(|v|position(units,v)).collect();
+        Self{available,candidates:RoleEvidenceIndex::new(index("occurrences")),
+            boundaries:RoleEvidenceIndex::new(index("boundaries")),lexical_contacts,relations,isolated}
     }
     fn isolated(&self,s:Span)->bool{
         self.isolated.iter().any(|&(a,b)|a<s.1&&s.0<b)
     }
     fn conflicting_boundary(&self,s:Span,role:&str)->bool{
-        self.boundaries.range(..(s.1,0)).any(|(&(a,b),rs)|
-            a<s.1&&s.0<b&&rs.iter().any(|r|*r!=role))
+        self.available&&self.boundaries.conflicts(s,role)
     }
     fn supports_role(&self,s:Span,kind:&str)->bool{
         let Some(role)=evidence_role(kind)else{return false;};
         if !self.available||role=="other"||self.isolated(s)||self.conflicting_boundary(s,role){return false;}
-        if self.boundaries.get(&s).is_some_and(|rs|rs.len()==1&&rs.contains(role)){return true;}
+        if self.boundaries.exact_role(s,role){return true;}
         // Without a hard boundary, require the exact source role and
         // no overlapping rival role. No score, distance, or first winner.
-        self.candidates.get(&s).is_some_and(|rs|rs.len()==1&&rs.contains(role))&&
-            !self.candidates.range(..(s.1,0)).any(|(&(a,b),rs)|
-                a<s.1&&s.0<b&&rs.iter().any(|r|*r!=role))
+        // A lexical-only contact is a rival, never positive proof.
+        (role!="contact"||self.lexical_contacts.contains(&s))&&
+            self.candidates.exact_role(s,role)&&!self.candidates.conflicts(s,role)
     }
     fn supports_relation(&self,s:Span,task:&str,target:Span,kind:&str)->bool{
         if !self.supports_role(s,kind)||self.isolated(target){return false;}
@@ -1032,8 +1073,7 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
             "type"=>evidence.supports_role(s,kind),
             "recipient_ownership"|"product_ownership"|"quantity_link"=>
                 position(units,&o["finalAnchor"]).is_some_and(|t|evidence.supports_relation(s,task,t,kind)),
-            "product"|"variant"|"quantity"=>!evidence_role(kind).is_some_and(|r|
-                evidence.conflicting_boundary(s,r)),
+            "product"|"variant"|"quantity"=>evidence.supports_role(s,kind),
             _=>false,
         };
         if !supported{withhold(o,"independent_source_support_unavailable");}
