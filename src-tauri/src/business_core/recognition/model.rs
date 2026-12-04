@@ -740,7 +740,7 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
 // existing lexical hypothesis pool. Descriptor matching shares the
 // collection's term scan; context changes use this same producer.
 #[derive(Clone,PartialEq,Eq)]
-struct SourceLexicalFacts{
+pub(super) struct SourceLexicalFacts{
     full_length:usize,
     holes_missing:bool,
     holes_present:bool,
@@ -1024,7 +1024,7 @@ fn masked_source_context(text:&str,permits:impl Fn((usize,usize))->bool)->Option
     context
 }
 pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state:&Value,
-    permits_role:impl Fn(&'static str,(usize,usize))->bool)->SourceScopeCondition{
+    permits_role:impl Fn(&'static str,(usize,usize))->bool)->(SourceScopeCondition,Option<SourceLexicalFacts>){
     let mut key=SourceScopeCondition::default();
     let mut visit=|span|{
         if !permits_role("product",span){key.product.insert(span);}
@@ -1041,7 +1041,7 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state
     }
     // Same no-op condition as source_scope. Non-triggering metadata
     // spans matter only when a restricted pool is actually needed.
-    if key==SourceScopeCondition::default(){return key;}
+    if key==SourceScopeCondition::default(){return (key,None);}
     let mut excluded_metadata=false;
     for &span in pool.lead_spans.values().chain(pool.model_spans.iter())
         .chain(pool.written.iter().map(|(_,span)|span)){
@@ -1056,16 +1056,18 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state
     if !excluded_occurrence&&!excluded_metadata&&key.configuration.is_empty()&&
         key.product.iter().all(|&span|permits_role("product_context",span)){
         if let Some(context)=masked_source_context(text,|span|key.permits("product",span)){
-            if pool.context_facts(&context)==pool.facts&&
+            let facts=pool.context_facts(&context);
+            if facts==pool.facts&&
                 qualifiers_with_model_boundaries(&context,&pool.model_spans)==pool.proof&&
                 (pool.semantic.is_empty()||pool.semantic_allowed==!semantic_competing_code(&context))&&
                 known_brand(&context,state)==pool.known_brand&&
                 pool.branded.iter().all(|p|brand_matches(&context,&brand_words(state,p))){
-                return SourceScopeCondition::default();
+                return (SourceScopeCondition::default(),None);
             }
+            return (key,Some(facts));
         }
     }
-    key
+    (key,None)
 }
 #[cfg(test)]
 thread_local!{
@@ -1081,7 +1083,8 @@ pub(super) fn source_evaluation_counts()->(usize,usize){
 // Returning None means every positioned identity is in conflict, not
 // a new unknown product. No rank, selected SKU or display list is used.
 pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
-    permits_role:impl Fn(&'static str,(usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
+    permits_role:impl Fn(&'static str,(usize,usize))->bool,facts:Option<SourceLexicalFacts>)
+    ->Option<Option<ProductHypotheses<'a>>>{
     let permits=|span|permits_role("product",span);
     let mut any=false;
     let mut excluded=false;
@@ -1117,7 +1120,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     scoped.model_spans.retain(|&span|permits(span));
     scoped.registered_model=!scoped.model_spans.is_empty();
     if let Some(ref context)=context{
-        scoped.facts=pool.context_facts(context);
+        scoped.facts=facts.unwrap_or_else(||pool.context_facts(context));
         scoped.proof=qualifiers_with_model_boundaries(context,&scoped.model_spans);
         scoped.branded.retain(|p|brand_matches(context,&brand_words(state,p)));
         scoped.known_brand=known_brand(context,state);
@@ -1768,7 +1771,7 @@ mod option_boundary_tests {
             let raw="가상브랜드 가방 포함 화이트 GT-1 가방 미포함";
             let pool=collect(raw,&state,"");
             let at=raw.find("GT-1").unwrap();
-            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at,None).unwrap().unwrap();
             let d=evaluate_with_profile(raw,&scope,false,profile);
             assert_eq!(d.product_id.as_deref(),Some("plain"));
             assert_eq!(d.span,Some((at,at+4)));
@@ -1776,7 +1779,7 @@ mod option_boundary_tests {
             let raw="민판 709";
             let pool=collect(raw,&state,"");
             let at=raw.find("709").unwrap();
-            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at,None).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scope,false,profile).product_id.as_deref(),Some("holes"));
         }
     }
@@ -1790,14 +1793,14 @@ mod option_boundary_tests {
         let pool=collect(raw,&state,"");
         for profile in super::super::weights::EXPERIMENTS{
             assert!(evaluate_with_profile(raw,&pool,false,profile).product_id.is_none());
-            let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
+            let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5,None).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scoped,false,profile).product_id.as_deref(),Some("b"));
-            assert!(source_scope(raw,&pool,&state,|_,_|false).is_none());
-            assert!(source_scope(raw,&pool,&state,|_,_|true).unwrap().is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|false,None).is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|true,None).unwrap().is_none());
         }
         let raw="GT-1 가상별칭";
         let pool=collect(raw,&state,"");
-        let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
+        let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5,None).unwrap().unwrap();
         assert_eq!(evaluate(raw,&scoped).product_id.as_deref(),Some("b"));
     }
     #[test]
