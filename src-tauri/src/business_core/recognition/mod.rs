@@ -10324,7 +10324,7 @@ mod tests {
         let candidates:Arc<[model::ProductRelationCandidate]>=vec![model::ProductRelationCandidate{
             product_id:"p709".into(),variant_id:None,span:target,configuration:Arc::from([]),
             relation_status:model::IdentityRelationStatus::IndependentLiteral}].into();
-        let (identities,_,observations)=QuantitySourceContext::canonical_roles(&candidates,0);
+        let (identities,_,observations)=QuantitySourceContext::canonical_roles(candidates.iter().enumerate(),0);
         let role=QuantityRoleAlternatives{source:1,order:vec![0],configuration:vec![],declared_order:false};
         let input=PartitionRelationInput{
             contexts:vec![QuantitySourceContext{extent:(0,raw.len()),target,identities,observations,
