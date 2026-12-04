@@ -115,17 +115,48 @@ fn top(p: &Value, verified: &HashSet<String>) -> Option<&'static str> {
         Some("PERFORATED")
     } else { None }
 }
-fn no_holes(text: &str) -> bool {
-    static NO_HOLES:OnceLock<Regex>=OnceLock::new();
-    NO_HOLES.get_or_init(||Regex::new(
-        r"민\s*판|무\s*타공|비\s*타공|구멍\s*(?:없음|없는|안\s*뚫린)"
-    ).expect("static regex")).is_match(text)
+fn dependency_span(text:&str,(a,b):(usize,usize),boundary:bool)->(usize,usize){
+    if !boundary{return (a,b);}
+    (text[..a].char_indices().next_back().map_or(a,|(i,_)|i),
+        b+text[b..].chars().next().map_or(0,char::len_utf8))
 }
-fn with_holes(text: &str,missing:bool) -> bool {
+// Lowercasing can expand a source character. Translate a matched
+// normalized interval back to the original source, including omitted
+// whitespace between its endpoints.
+fn normalized_dependency(text:&str,start:usize,end:usize,strip_space:bool)->(usize,usize){
+    let mut offset=0;
+    let mut first=None;
+    let mut last=0;
+    for (a,ch) in text.char_indices(){
+        if strip_space&&ch.is_whitespace(){continue;}
+        let len=ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if offset<end&&start<offset+len{
+            first.get_or_insert(a);
+            last=a+ch.len_utf8();
+        }
+        offset+=len;
+        if offset>=end{break;}
+    }
+    first.map_or((0,text.len()),|a|(a,last))
+}
+fn no_holes(text:&str,deps:&mut Vec<(usize,usize)>)->bool {
+    static NO_HOLES:OnceLock<Regex>=OnceLock::new();
+    let re=NO_HOLES.get_or_init(||Regex::new(
+        r"민\s*판|무\s*타공|비\s*타공|구멍\s*(?:없음|없는|안\s*뚫린)"
+    ).expect("static regex"));
+    let before=deps.len();
+    deps.extend(re.find_iter(text).map(|m|(m.start(),m.end())));
+    deps.len()!=before
+}
+fn with_holes(text:&str,missing:bool,deps:&mut Vec<(usize,usize)>)->bool{
+    if missing{return false;}
     static WITH_HOLES:OnceLock<Regex>=OnceLock::new();
-    !missing && WITH_HOLES.get_or_init(||Regex::new(
+    let re=WITH_HOLES.get_or_init(||Regex::new(
         r"(?:^|[\s/,(])타\s*공|구멍\s*(?:있는|있음|뚫린)"
-    ).expect("static regex")).is_match(text)
+    ).expect("static regex"));
+    let before=deps.len();
+    deps.extend(re.find_iter(text).map(|m|(m.start(),m.end())));
+    deps.len()!=before
 }
 fn is_boundary(text: &str, begin: usize, end: usize) -> bool {
     let disallow = |ch: char| ch.is_ascii_alphanumeric() || ch == '-';
@@ -234,16 +265,21 @@ fn required_digits_present(text:&str,term:&str)->bool{
 }
 // Equivalent registered spellings share a single scan within this probe.
 // Store every accepted occurrence rather than only the first match.
-type TermMatches=HashMap<String,Vec<(usize,usize)>>;
-fn all_terms<'a>(text:&str,term:&str,is_model:bool,cache:&'a mut TermMatches)->&'a [(usize,usize)]{
+type TermMatches=HashMap<String,(Vec<(usize,usize)>,Vec<(usize,usize)>)>;
+fn term_observations<'a>(text:&str,term:&str,is_model:bool,cache:&'a mut TermMatches)
+    ->(&'a [(usize,usize)],&'a [(usize,usize)]){
     let term=term.trim();
-    if term.is_empty()||!required_digits_present(text,term){return &[];}
+    if term.is_empty()||!required_digits_present(text,term){return (&[],&[]);}
     let pattern=spell(term,is_model);
-    cache.entry(pattern.clone()).or_insert_with(||{
-        term_regex(&pattern).map_or_else(Vec::new,|re|
-            re.find_iter(text).filter(|m|is_boundary(text,m.start(),m.end()))
-                .map(|m|(m.start(),m.end())).collect())
-    }).as_slice()
+    let (accepted,rejected)=cache.entry(pattern.clone()).or_insert_with(||{
+        term_regex(&pattern).map_or_else(Default::default,|re|
+            re.find_iter(text).map(|m|(m.start(),m.end()))
+                .partition(|&(a,b)|is_boundary(text,a,b)))
+    });
+    (accepted,rejected)
+}
+fn all_terms<'a>(text:&str,term:&str,is_model:bool,cache:&'a mut TermMatches)->&'a [(usize,usize)]{
+    term_observations(text,term,is_model,cache).0
 }
 pub(crate) fn model_names(p: &Value) -> Vec<String> {
     let name = lead(p);
@@ -255,16 +291,20 @@ pub(crate) fn model_names(p: &Value) -> Vec<String> {
     if bare == name { vec![name.to_owned()] }
     else { vec![name.to_owned(), bare.into_owned()] }
 }
-pub(crate) fn category(text: &str) -> Option<&'static str> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let key = text.to_lowercase();
-    if key.contains("키보드스탠드") || key.contains("건반스탠드") || key.contains("키보드") {
-        Some("키보드")
-    } else if key.contains("마이크스탠드") || key.contains("마이크") {
-        Some("마이크")
-    } else if key.contains("보면대") || key.contains("악보대") {
-        Some("보면대")
-    } else { None }
+pub(crate) fn category(text:&str)->Option<&'static str>{
+    category_observed(text,None)
+}
+fn category_observed(text:&str,mut deps:Option<&mut Vec<(usize,usize)>>)->Option<&'static str>{
+    let key=text.chars().filter(|c|!c.is_whitespace()).collect::<String>().to_lowercase();
+    for (category,words) in [("키보드",&["키보드스탠드","건반스탠드","키보드"][..]),
+        ("마이크",&["마이크스탠드","마이크"][..]),("보면대",&["보면대","악보대"][..])]{
+        let matched=words.iter().find_map(|word|key.find(word).map(|a|(a,a+word.len())));
+        if let Some((a,b))=matched{
+            if let Some(ref mut deps)=deps{deps.push(normalized_dependency(text,a,b,true));}
+            return Some(category);
+        }
+    }
+    None
 }
 fn generic(text: &str) -> bool {
     let key: String = text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
@@ -376,9 +416,21 @@ fn brand_words<'a>(state: &'a Value, p: &Value) -> Vec<&'a str> {
             words
         }).filter(|w|!w.is_empty()).collect()
 }
-fn brand_matches(text: &str, words: &[&str]) -> bool {
-    let lower=text.to_lowercase();
-    words.iter().any(|w|!w.is_empty() && lower.contains(&w.to_lowercase()))
+fn brand_matches(text:&str,lower:&str,words:&[&str],deps:&mut Vec<(usize,usize)>)->bool{
+    // Scope barriers must not manufacture a registered literal.
+    // Contextual Unicode lowercasing (final sigma) can depend on
+    // surrounding characters, so retain that source dependency.
+    if words.iter().any(|w|w.contains(['#','×','■','🟥']))||text.contains('Σ'){
+        deps.push((0,text.len()));
+    }
+    for word in words.iter().filter(|w|!w.is_empty()){
+        let word=word.to_lowercase();
+        if let Some(a)=lower.find(&word){
+            deps.push(normalized_dependency(text,a,a+word.len(),false));
+            return true;
+        }
+    }
+    false
 }
 fn filter_business_candidates<'a>(
     bando:bool,branded:&[&Value],mut entries:Vec<Entry<'a>>
@@ -399,13 +451,13 @@ fn filter_business_candidates<'a>(
     }
     entries
 }
-fn known_brand(text:&str,state:&Value)->bool{
+fn known_brand(text:&str,lower:&str,state:&Value,deps:&mut Vec<(usize,usize)>)->bool{
     state.get("brands").and_then(Value::as_array).map_or(false,|brands|
         brands.iter().any(|b|{
             let mut words=vec![str_field(b,"name"),str_field(b,"korean")];
             words.extend(b.get("aliases").and_then(Value::as_array)
                 .into_iter().flatten().filter_map(Value::as_str));
-            brand_matches(text,&words)
+            brand_matches(text,lower,&words,deps)
         }))
 }
 
@@ -413,6 +465,10 @@ fn qualifiers(text: &str) -> HashSet<String> {
     qualifiers_with_model_boundaries(text,&[])
 }
 fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->HashSet<String>{
+    qualifiers_observed(text,model_spans,None)
+}
+fn qualifiers_observed(text:&str,model_spans:&[(usize,usize)],
+    mut deps:Option<&mut Vec<(usize,usize)>>)->HashSet<String>{
     // Most historical qualifiers intentionally tolerate whitespace. Do NOT
     // concatenate whitespace for A/B type: "...LP-WA 타입B" would fabricate
     // "A타입" across the model-code boundary and select the WRONG SKU.
@@ -422,6 +478,9 @@ fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->Has
         r"(?:가방|바퀴)(?:미포함|포함|미장착|장착)|민판|무타공상판|무타공|비타공상판|타공상판|\d+(?:\.\d+)?cm"
     ).expect("static regex"));
     let mut found: HashSet<String> = re.find_iter(&input).map(|m| {
+        if let Some(ref mut deps)=deps{
+            deps.push(normalized_dependency(text,m.start(),m.end(),true));
+        }
         let t = m.as_str();
         if t == "민판" || t.starts_with("무타공") { "비타공상판".to_owned() }
         else { t.to_owned() }
@@ -438,6 +497,9 @@ fn qualifiers_with_model_boundaries(text:&str,model_spans:&[(usize,usize)])->Has
             .map(|expression|Regex::new(expression).expect("type expression"))) {
         for c in type_re.captures_iter(text) {
             let Some(span)=c.get(0) else {continue};
+            if let Some(ref mut deps)=deps{
+                deps.push(dependency_span(text,(span.start(),span.end()),true));
+            }
             // Complete option tokens can begin at a registered model's end,
             // but must never consume characters belonging to that model.
             if model_spans.iter().any(|&(a,b)|a<span.end()&&span.start()<b){continue;}
@@ -633,7 +695,10 @@ fn strongest<'a>(text:&str,entries:Vec<Entry<'a>>,profile:Profile,color:Option<&
     rank_entries(text,&facts,&mut entries,profile);
     entries
 }
-fn numeric_family_reference(text:&str)->Option<(&str,(usize,usize))>{
+fn numeric_family_reference<'a>(text:&'a str,deps:&mut Vec<(usize,usize)>)->Option<(&'a str,(usize,usize))>{
+    static NUMERIC_RUN:OnceLock<Regex>=OnceLock::new();
+    let runs=NUMERIC_RUN.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?\d{3,}").expect("numeric source dependency"));
+    deps.extend(runs.find_iter(text).map(|m|dependency_span(text,(m.start(),m.end()),true)));
     static NUMERIC:OnceLock<Regex>=OnceLock::new();
     let numeric=NUMERIC.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex"));
     let captures=numeric.captures(text)?;
@@ -713,13 +778,16 @@ fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,by_id:&HashMap<&st
 // orders even when the catalog uses "지휘자 보면대". Do not override explicit
 // model codes, registered names, or dealer aliases. More than one active
 // conductor SKU must remain an unresolved choice.
-fn semantic_competing_code(text:&str)->bool{
+fn semantic_competing_code(text:&str,deps:&mut Vec<(usize,usize)>)->bool{
+    const TOKEN:&str=r"(?i)(?:^|[\s(/])(?:BD\s*[- ]*)?(?:[A-Z]{1,7}[- ]?\d+|\d{3}(?:-\d+)?)";
+    static POTENTIAL:OnceLock<Regex>=OnceLock::new();
     static COMPETING_CODE:OnceLock<Regex>=OnceLock::new();
-    COMPETING_CODE.get_or_init(||Regex::new(
-        r"(?i)(?:^|[\s(/])(?:BD\s*[- ]*)?(?:[A-Z]{1,7}[- ]?\d+|\d{3}(?:-\d+)?)(?:\b|\s|$)"
-    ).expect("independent model token")).is_match(text)
+    deps.extend(POTENTIAL.get_or_init(||Regex::new(TOKEN).expect("model source dependency"))
+        .find_iter(text).map(|m|dependency_span(text,(m.start(),m.end()),true)));
+    COMPETING_CODE.get_or_init(||Regex::new(&format!("{}{}",TOKEN,r"(?:\b|\s|$)"))
+        .expect("independent model token")).is_match(text)
 }
-fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a>>,bool) {
+fn conductor_semantic_entries<'a>(text:&str,ps:&[&'a Value],deps:&mut Vec<(usize,usize)>)->(Vec<Entry<'a>>,bool){
     static PHRASE:OnceLock<Regex>=OnceLock::new();
     let phrase=PHRASE.get_or_init(||Regex::new(
         r"지휘(?:자)?\s*용?\s*(?:악보\s*스탠드|보면대|악보대|뮤직\s*스탠드)"
@@ -728,7 +796,7 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
     if spans.is_empty(){return (vec![],false);}
     // A separate model token is stronger evidence, even when it is not
     // registered in this catalog. Never silently reinterpret its model.
-    let allowed=!semantic_competing_code(text);
+    let allowed=!semantic_competing_code(text,deps);
     let entries=ps.iter().copied()
         .filter(|p| str_field(p,"category").contains("보면대")
             && str_field(p,"name").contains("지휘자")
@@ -740,7 +808,7 @@ fn conductor_semantic_entries<'a>(text: &str, ps: &[&'a Value]) -> (Vec<Entry<'a
 // existing lexical hypothesis pool. Descriptor matching shares the
 // collection's term scan; context changes use this same producer.
 #[derive(Clone,PartialEq,Eq)]
-pub(super) struct SourceLexicalFacts{
+struct SourceLexicalFacts{
     full_length:usize,
     holes_missing:bool,
     holes_present:bool,
@@ -748,21 +816,33 @@ pub(super) struct SourceLexicalFacts{
     numeric:Option<(String,(usize,usize))>,
     bando:bool,
     descriptors:HashSet<String>,
+    // Original lexical matches, rejected boundary candidates, and
+    // context on which the source judgments depend. A restriction
+    // outside these dependencies cannot change the collected facts.
+    dependencies:Vec<(usize,usize)>,
 }
 impl SourceLexicalFacts{
     fn collect<'a>(text:&str,products:impl Iterator<Item=&'a Value>,matches:&mut TermMatches)->Self{
-        let holes_missing=no_holes(text);
+        #[cfg(test)]
+        LEXICAL_EVALUATIONS.with(|n|n.set(n.get()+1));
+        let mut dependencies=Vec::new();
+        let holes_missing=no_holes(text,&mut dependencies);
         let mut terms=HashSet::new();
         for p in products{
             terms.extend(str_field(p,"name").split('/').skip(1).map(str::trim).filter(|s|!s.is_empty()));
         }
-        let descriptors=terms.into_iter().filter(|term|!all_terms(text,term,false,matches).is_empty())
-            .map(str::to_owned).collect();
+        let descriptors=terms.into_iter().filter(|term|{
+            if term.contains(['#','×','■','🟥']){dependencies.push((0,text.len()));}
+            let (accepted,rejected)=term_observations(text,term,false,matches);
+            dependencies.extend(accepted.iter().chain(rejected).map(|&span|dependency_span(text,span,true)));
+            !accepted.is_empty()
+        }).map(str::to_owned).collect();
+        let holes_present=with_holes(text,holes_missing,&mut dependencies);
+        let category=category_observed(text,Some(&mut dependencies));
+        let numeric=numeric_family_reference(text,&mut dependencies).map(|(base,span)|(base.to_owned(),span));
+        let bando=brand_matches(text,&text.to_lowercase(),&["반도스탠드","BANDO STAND","BANDOSTAND","반도"],&mut dependencies);
         Self{full_length:text.chars().filter(|c|!c.is_whitespace()).count(),
-            holes_missing,holes_present:with_holes(text,holes_missing),category:category(text),
-            numeric:numeric_family_reference(text).map(|(base,span)|(base.to_owned(),span)),
-            bando:brand_matches(text,&["반도스탠드","BANDO STAND","BANDOSTAND","반도"]),
-            descriptors}
+            holes_missing,holes_present,category,numeric,bando,descriptors,dependencies}
     }
 }
 // The five candidate families are collected before any identity is
@@ -868,7 +948,8 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let color_codes=color_hints.iter().flat_map(|h|
         catalog.model_index.get(&model_key(&h.base)).into_iter().flatten().copied()
         .map(move |p|Entry{p,priority:2,span:h.span})).collect::<Vec<_>>();
-    let (semantic,semantic_allowed)=conductor_semantic_entries(text,ps);
+    let mut dependencies=Vec::new();
+    let (semantic,semantic_allowed)=conductor_semantic_entries(text,ps,&mut dependencies);
     let mut lexical=Vec::new();
     static OPTIONS:OnceLock<Regex>=OnceLock::new();
     let options=OPTIONS.get_or_init(||Regex::new(r"(?i)(?:가방|바퀴)\s*(?:미포함|포함|미장착|장착)|민판|무타공\s*상판|무타공|비타공\s*상판|타공\s*상판|\d+(?:\.\d+)?\s*cm|[ab]\s*타입|타입\s*[:：]?\s*[ab]").expect("option spans"));
@@ -886,10 +967,11 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let model_spans=catalog.models().flat_map(|name|
         all_terms(text,name,true,&mut cache).to_vec()).collect::<Vec<_>>();
     let registered_model=!model_spans.is_empty();
-    let proof=qualifiers_with_model_boundaries(text,&model_spans);
+    let proof=qualifiers_observed(text,&model_spans,Some(&mut dependencies));
+    let lower=text.to_lowercase();
     let branded=ps.iter().copied().filter(|p|
-        brand_matches(text,&brand_words(state,p))).collect::<Vec<_>>();
-    let known_brand=known_brand(text,state);
+        brand_matches(text,&lower,&brand_words(state,p),&mut dependencies)).collect::<Vec<_>>();
+    let known_brand=known_brand(text,&lower,state,&mut dependencies);
     let mut configuration_occurrences=HashMap::new();
     let mut seen=HashSet::new();
     for p in names.iter().chain(&family).chain(&color_codes).chain(&semantic).map(|e|e.p)
@@ -906,9 +988,12 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
             }
         }
     }
-    let facts=SourceLexicalFacts::collect(text,names.iter().chain(&family).chain(&color_codes)
+    let mut facts=SourceLexicalFacts::collect(text,names.iter().chain(&family).chain(&color_codes)
         .chain(&semantic).map(|e|e.p).chain(aliases.iter().map(|a|a.product))
         .chain(branded.iter().copied()),&mut cache);
+    facts.dependencies.extend(dependencies);
+    facts.dependencies.sort_unstable();
+    facts.dependencies.dedup();
     ProductHypotheses{facts,verified,names,family,aliases,lead_spans,color_hints,color_codes,semantic,semantic_allowed,lexical,written,proof,registered_model,model_spans,context:None,configuration_occurrences,role_spans:OnceLock::new(),source_identity:OnceLock::new(),branded,known_brand}
 }
 impl<'a> ProductHypotheses<'a>{
@@ -1023,8 +1108,8 @@ fn masked_source_context(text:&str,permits:impl Fn((usize,usize))->bool)->Option
     }
     context
 }
-pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state:&Value,
-    permits_role:impl Fn(&'static str,(usize,usize))->bool)->(SourceScopeCondition,Option<SourceLexicalFacts>){
+pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,
+    permits_role:impl Fn(&'static str,(usize,usize))->bool)->SourceScopeCondition{
     let mut key=SourceScopeCondition::default();
     let mut visit=|span|{
         if !permits_role("product",span){key.product.insert(span);}
@@ -1041,7 +1126,7 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state
     }
     // Same no-op condition as source_scope. Non-triggering metadata
     // spans matter only when a restricted pool is actually needed.
-    if key==SourceScopeCondition::default(){return (key,None);}
+    if key==SourceScopeCondition::default(){return key;}
     let mut excluded_metadata=false;
     for &span in pool.lead_spans.values().chain(pool.model_spans.iter())
         .chain(pool.written.iter().map(|(_,span)|span)){
@@ -1054,37 +1139,31 @@ pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,state
     // This is the existing pre-evaluation key, not a comparison of
     // evaluated candidates or a second identity/role cache.
     if !excluded_occurrence&&!excluded_metadata&&key.configuration.is_empty()&&
-        key.product.iter().all(|&span|permits_role("product_context",span)){
-        if let Some(context)=masked_source_context(text,|span|key.permits("product",span)){
-            let facts=pool.context_facts(&context);
-            if facts==pool.facts&&
-                qualifiers_with_model_boundaries(&context,&pool.model_spans)==pool.proof&&
-                (pool.semantic.is_empty()||pool.semantic_allowed==!semantic_competing_code(&context))&&
-                known_brand(&context,state)==pool.known_brand&&
-                pool.branded.iter().all(|p|brand_matches(&context,&brand_words(state,p))){
-                return (SourceScopeCondition::default(),None);
-            }
-            return (key,Some(facts));
-        }
+        key.product.iter().all(|&span|permits_role("product_context",span)&&
+            text.get(span.0..span.1).is_some_and(|s|s.chars().all(|c|!c.is_whitespace()))&&
+            pool.facts.dependencies.iter().all(|&(a,b)|b<=span.0||span.1<=a)){
+        return SourceScopeCondition::default();
     }
-    (key,None)
+    key
 }
 #[cfg(test)]
 thread_local!{
     static SOURCE_EVALUATION_COUNTS:std::cell::Cell<(usize,usize)>=const{std::cell::Cell::new((0,0))};
+    static LEXICAL_EVALUATIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
 }
 #[cfg(test)]
 pub(super) fn source_evaluation_counts()->(usize,usize){
     SOURCE_EVALUATION_COUNTS.with(|counts|counts.get())
 }
+#[cfg(test)]
+pub(super) fn lexical_evaluations()->usize{LEXICAL_EVALUATIONS.with(|n|n.get())}
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
 // A rejected representative cannot veto another eligible occurrence.
 // Returning None means every positioned identity is in conflict, not
 // a new unknown product. No rank, selected SKU or display list is used.
 pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Value,
-    permits_role:impl Fn(&'static str,(usize,usize))->bool,facts:Option<SourceLexicalFacts>)
-    ->Option<Option<ProductHypotheses<'a>>>{
+    permits_role:impl Fn(&'static str,(usize,usize))->bool)->Option<Option<ProductHypotheses<'a>>>{
     let permits=|span|permits_role("product",span);
     let mut any=false;
     let mut excluded=false;
@@ -1120,14 +1199,14 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     scoped.model_spans.retain(|&span|permits(span));
     scoped.registered_model=!scoped.model_spans.is_empty();
     if let Some(ref context)=context{
-        scoped.facts=facts.unwrap_or_else(||pool.context_facts(context));
-        scoped.proof=qualifiers_with_model_boundaries(context,&scoped.model_spans);
-        scoped.branded.retain(|p|brand_matches(context,&brand_words(state,p)));
-        scoped.known_brand=known_brand(context,state);
-        // A rejected independent code must not veto an independently
-        // retained semantic identity. Reuse the same lexical code rule.
+        scoped.facts=pool.context_facts(context);
+        let deps=&mut scoped.facts.dependencies;
+        scoped.proof=qualifiers_observed(context,&scoped.model_spans,Some(deps));
+        let lower=context.to_lowercase();
+        scoped.branded.retain(|p|brand_matches(context,&lower,&brand_words(state,p),deps));
+        scoped.known_brand=known_brand(context,&lower,state,deps);
         scoped.semantic_allowed=!scoped.semantic.is_empty()&&
-            !semantic_competing_code(context);
+            !semantic_competing_code(context,deps);
     }
     scoped.configuration_occurrences.retain(|_,spans|{
         if spans.iter().any(|&span|!permits_role("configuration",span)){
@@ -1771,7 +1850,7 @@ mod option_boundary_tests {
             let raw="가상브랜드 가방 포함 화이트 GT-1 가방 미포함";
             let pool=collect(raw,&state,"");
             let at=raw.find("GT-1").unwrap();
-            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at,None).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
             let d=evaluate_with_profile(raw,&scope,false,profile);
             assert_eq!(d.product_id.as_deref(),Some("plain"));
             assert_eq!(d.span,Some((at,at+4)));
@@ -1779,7 +1858,7 @@ mod option_boundary_tests {
             let raw="민판 709";
             let pool=collect(raw,&state,"");
             let at=raw.find("709").unwrap();
-            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at,None).unwrap().unwrap();
+            let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scope,false,profile).product_id.as_deref(),Some("holes"));
         }
     }
@@ -1793,14 +1872,14 @@ mod option_boundary_tests {
         let pool=collect(raw,&state,"");
         for profile in super::super::weights::EXPERIMENTS{
             assert!(evaluate_with_profile(raw,&pool,false,profile).product_id.is_none());
-            let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5,None).unwrap().unwrap();
+            let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
             assert_eq!(evaluate_with_profile(raw,&scoped,false,profile).product_id.as_deref(),Some("b"));
-            assert!(source_scope(raw,&pool,&state,|_,_|false,None).is_none());
-            assert!(source_scope(raw,&pool,&state,|_,_|true,None).unwrap().is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|false).is_none());
+            assert!(source_scope(raw,&pool,&state,|_,_|true).unwrap().is_none());
         }
         let raw="GT-1 가상별칭";
         let pool=collect(raw,&state,"");
-        let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5,None).unwrap().unwrap();
+        let scoped=source_scope(raw,&pool,&state,|_,(a,_)|a>=5).unwrap().unwrap();
         assert_eq!(evaluate(raw,&scoped).product_id.as_deref(),Some("b"));
     }
     #[test]

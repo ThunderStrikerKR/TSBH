@@ -720,14 +720,14 @@ struct ProductProbe<'s>{
         Option<Arc<model::ProductHypotheses<'s>>>>>,
 }
 impl<'s> ProductProbe<'s>{
-    fn scoped_pool(&self,text:&str,state:&Value,key:&model::SourceScopeCondition,
-        facts:Option<model::SourceLexicalFacts>)->Option<Option<Arc<model::ProductHypotheses<'s>>>>{
+    fn scoped_pool(&self,text:&str,state:&Value,key:&model::SourceScopeCondition)
+        ->Option<Option<Arc<model::ProductHypotheses<'s>>>>{
         if *key==model::SourceScopeCondition::default(){return Some(None);}
         let mut scoped=self.scoped.lock().expect("source occurrence conditions");
         // A non-default key records an exclusion that triggers the
         // existing scope operation. None is a proven rejected scope.
         scoped.entry(key.clone()).or_insert_with(||{
-            model::source_scope(text,&self.hypotheses,state,|kind,span|key.permits(kind,span),facts)
+            model::source_scope(text,&self.hypotheses,state,|kind,span|key.permits(kind,span))
                 .flatten().map(Arc::new)
         }).clone().map(Some)
     }
@@ -1407,16 +1407,16 @@ impl SourceItemRelations{
     }
 }
 impl ProductSlice<'_>{
-    fn source_scope_condition(&self,pool:&model::ProductHypotheses<'_>,state:&Value,
-        fields:&FieldTypeSelection)->(model::SourceScopeCondition,Option<model::SourceLexicalFacts>){
-        model::source_scope_condition(self.matching,pool,state,|kind,(a,b)|
+    fn source_scope_condition(&self,pool:&model::ProductHypotheses<'_>,
+        fields:&FieldTypeSelection)->model::SourceScopeCondition{
+        model::source_scope_condition(self.matching,pool,|kind,(a,b)|
             fields.permits(kind,(self.offset+a,self.offset+b)))
     }
     #[cfg(test)]
     fn source_scope<'s>(&self,pool:&model::ProductHypotheses<'s>,state:&Value,
         fields:&FieldTypeSelection)->Option<Option<model::ProductHypotheses<'s>>>{
-        let (key,facts)=self.source_scope_condition(pool,state,fields);
-        model::source_scope(self.matching,pool,state,|kind,span|key.permits(kind,span),facts)
+        let key=self.source_scope_condition(pool,fields);
+        model::source_scope(self.matching,pool,state,|kind,span|key.permits(kind,span))
     }
     fn source_relation_input(&self,line:usize,geometry:&SourceGeometry<'_>,
         pool:&model::ProductHypotheses<'_>)->Arc<SourceItemRelations>{
@@ -5826,7 +5826,7 @@ impl DocumentRelationEvaluation{
     }
 }
 impl QuantitySourceContext{
-     fn roles_for_identity(&self,identity:&QuantitySourceIdentity)->BTreeSet<QuantitySourceExtent>{
+    fn roles_for_identity(&self,identity:&QuantitySourceIdentity)->BTreeSet<QuantitySourceExtent>{
         let indices=self.observations.iter().enumerate().filter_map(|(i,(id,_))|
             (id==identity).then_some(i)).collect::<Vec<_>>();
         self.roles.iter().filter_map(|(&span,role)|{
@@ -7505,8 +7505,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // the SKU and its source span. Reuse the exact same surviving
         // candidate pool for the quantity/configuration comparison.
         let Some((condition,scope))=search.probes.get(skip_until).and_then(|p|{
-            let (condition,facts)=slice.source_scope_condition(&p.hypotheses,state,field_selection);
-            let scope=p.scoped_pool(skip_until,state,&condition,facts)?;
+            let condition=slice.source_scope_condition(&p.hypotheses,field_selection);
+            let scope=p.scoped_pool(skip_until,state,&condition)?;
             Some((condition,scope))
         })else{
             add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"product",
@@ -10558,6 +10558,14 @@ mod tests {
         assert!(slice.source_scope(pool,&catalog,&fields).is_some_and(|p|p.is_none()));
         let second=slice.source_relation_input(row.line.number,&geometry,pool);
         assert!(Arc::ptr_eq(&first,&second));
+        let selected_count=FieldTypeSelection{selected:vec![FieldTypeCandidate{
+            kind:"quantity",span:(4,raw.len()),priority:3,score:1,structural:true}],..Default::default()};
+        let lexical=model::lexical_evaluations();
+        for _ in 0..2{
+            let key=slice.source_scope_condition(pool,&selected_count);
+            assert_eq!(key,model::SourceScopeCondition::default());
+        }
+        assert_eq!(model::lexical_evaluations(),lexical);
         assert!(!first.candidates.is_empty());
         assert_eq!(first.roles.0.len(),1);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
@@ -10582,10 +10590,10 @@ mod tests {
         let roles_before=SOURCE_ROLE_EVALUATIONS.with(|n|n.get());
         let fields=FieldTypeSelection{selected:vec![FieldTypeCandidate{kind:"name",
             span:(4,raw.len()),priority:3,score:1,structural:true}],..Default::default()};
-        let (key,facts)=slice.source_scope_condition(&probe.hypotheses,&catalog,&fields);
+        let key=slice.source_scope_condition(&probe.hypotheses,&fields);
         assert_ne!(key,model::SourceScopeCondition::default());
         assert_eq!(model::source_evaluation_counts(),before);
-        let pool=probe.scoped_pool(slice.matching,&catalog,&key,facts).unwrap().unwrap();
+        let pool=probe.scoped_pool(slice.matching,&catalog,&key).unwrap().unwrap();
         let first=slice.relation_input_for_condition(row.line.number,&geometry,&pool,&key);
         let evaluated=model::source_evaluation_counts();
         assert_eq!(evaluated,(before.0+1,before.1+1));
@@ -10595,9 +10603,9 @@ mod tests {
         let mut same_fields=fields;
         same_fields.selected[0].score=100;
         same_fields.selected.push(same_fields.selected[0].clone());
-        let (same,facts)=slice.source_scope_condition(&probe.hypotheses,&catalog,&same_fields);
+        let same=slice.source_scope_condition(&probe.hypotheses,&same_fields);
         assert_eq!(key,same);
-        let second_pool=probe.scoped_pool(slice.matching,&catalog,&same,facts).unwrap().unwrap();
+        let second_pool=probe.scoped_pool(slice.matching,&catalog,&same).unwrap().unwrap();
         let second=slice.relation_input_for_condition(row.line.number,&geometry,&second_pool,&same);
         assert!(Arc::ptr_eq(&pool,&second_pool)&&Arc::ptr_eq(&first,&second));
         assert_eq!(model::source_evaluation_counts(),evaluated);
@@ -11089,7 +11097,7 @@ mod tests {
         fields.unresolved.push(FieldTypeCandidate{kind:"name",span:(0,4),
             priority:3,score:0,structural:false});
         let original=&search.probes[raw].hypotheses;
-        let scoped=model::source_scope(raw,original,&state,|kind,span|fields.permits(kind,span),None)
+        let scoped=model::source_scope(raw,original,&state,|kind,span|fields.permits(kind,span))
             .unwrap().unwrap();
         for profile in weights::EXPERIMENTS{
             let result=evaluate_product_probe(raw,&scoped,false,profile);
@@ -11247,7 +11255,7 @@ mod tests {
         let mut fields=FieldTypeSelection::default();
         fields.selected.extend(qs.iter().map(|q|FieldTypeCandidate{
             kind:"quantity",span:(q.start,q.end),priority:2,score:0,structural:false}));
-        let scoped=model::source_scope(raw,&pool,&catalog,|kind,span|fields.permits(kind,span),None)
+        let scoped=model::source_scope(raw,&pool,&catalog,|kind,span|fields.permits(kind,span))
             .unwrap().unwrap();
         let result=evaluate_product_relations(raw,&scoped,false,weights::BASELINE);
         assert_eq!(result.decision["productId"],"pgt");
@@ -11261,7 +11269,7 @@ mod tests {
         let at=raw.find("가방").unwrap();
         fields.selected.push(FieldTypeCandidate{kind:"note",span:(at,qs[0].end),
             priority:3,score:0,structural:true});
-        let scoped=model::source_scope(raw,&pool,&catalog,|kind,span|fields.permits(kind,span),None)
+        let scoped=model::source_scope(raw,&pool,&catalog,|kind,span|fields.permits(kind,span))
             .unwrap().unwrap();
         assert!(evaluate_product_relations(raw,&scoped,false,weights::BASELINE).relations.iter()
             .all(|c|c.configuration.is_empty()));
