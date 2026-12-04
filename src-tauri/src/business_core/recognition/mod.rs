@@ -902,16 +902,11 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
         // Reuse the established separate-destination constraint: an
         // envelope covering two independently delimited addresses is
         // not itself a single deliverable address.
-        let distinct=DocumentCandidates::conflicting_addresses(row);
-        for address in row.independent_addresses(){
-            let candidate=offer("address",address.span,3,true);
-            let covered=distinct.iter().filter(|other|
-                address.span.0<=other.span.0&&other.span.1<=address.span.1).count();
-            if covered>1{
-                invalid_addresses.push(candidate);
-            }else{
-                candidates.push(candidate);
-            }
+        for &span in &row.field_constraints.addresses{
+            candidates.push(offer("address",span,3,true));
+        }
+        for &span in &row.field_constraints.invalid_addresses{
+            invalid_addresses.push(offer("address",span,3,true));
         }
     }
     for q in quantities{
@@ -1451,6 +1446,52 @@ struct SenderFieldCandidate{
     span:(usize,usize),
     value:String,
 }
+// A record hypothesis owns its independently established delivery
+// constraints. Keep alternatives local to the record; neither consumer
+// re-derives the address-envelope validity or contact boundary from
+// the chosen field projection.
+#[derive(Default)]
+struct RecordFieldConstraints{
+    fixed:Vec<FieldBoundary>,
+    addresses:Vec<(usize,usize)>,
+    invalid_addresses:Vec<(usize,usize)>,
+}
+impl RecordFieldConstraints{
+    fn collect(row:&LineCandidates<'_>)->Self{
+        let mut result=Self::default();
+        if let Some(span)=row.postal_span{result.fixed.push(("postcode",span));}
+        for contact in &row.contacts{
+            if row.independent_of_explicit_name(contact.span){
+                result.fixed.push((contact.kind,contact.span));
+            }
+        }
+        // Reuse the established separate-destination constraint, with
+        // the complete original address alternatives. Nested suffixes
+        // inside one destination are not independent destinations.
+        let addresses=row.independent_addresses().collect::<Vec<_>>();
+        let independent=addresses.iter().copied().filter(|c|{
+            let geographic=address_pattern().find(&c.value).is_some_and(|m|m.start()==0);
+            geographic&&!addresses.iter().any(|other|
+                other.span.0>c.span.0&&other.span.1<=c.span.1&&
+                address_pattern().find(&other.value).is_some_and(|m|m.start()==0))
+        }).collect::<Vec<_>>();
+        let mut distinct=Vec::<&TextCandidate>::new();
+        for c in &independent{
+            if independent.iter().any(|other|
+                (c.span.1<=other.span.0||other.span.1<=c.span.0)&&c.value!=other.value)
+                &&!distinct.iter().any(|other|other.span==c.span){
+                distinct.push(*c);
+            }
+        }
+        for address in addresses{
+            let covered=distinct.iter().filter(|other|
+                address.span.0<=other.span.0&&other.span.1<=address.span.1).count();
+            if covered>1{result.invalid_addresses.push(address.span);}
+            else{result.addresses.push(address.span);}
+        }
+        result
+    }
+}
 struct LineCandidates<'a>{
     line:RecordSlice<'a>,
     raw_address:Option<usize>,
@@ -1471,6 +1512,7 @@ struct LineCandidates<'a>{
     contacts:Vec<ContactCandidate>,
     quantities:Vec<quantity::Quantity>,
     address_candidates:Vec<TextCandidate>,
+    field_constraints:RecordFieldConstraints,
     note:Option<TextCandidate>,
     dispatch:bool,
     address_detail:bool,
@@ -1812,27 +1854,6 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
         }
         selected
     }
-    // Independent complete address ranges, rather than administrative
-    // suffixes nested inside a single address. A full-tail hypothesis
-    // that contains a second disjoint geographic address is not itself
-    // evidence for combining the destinations.
-    fn conflicting_addresses<'r>(row:&'r LineCandidates<'_>)->Vec<&'r TextCandidate>{
-        let independent=row.independent_addresses().filter(|c|{
-            let geographic=address_pattern().find(&c.value).is_some_and(|m|m.start()==0);
-            geographic&&!row.independent_addresses().any(|other|
-                other.span.0>c.span.0&&other.span.1<=c.span.1&&
-                address_pattern().find(&other.value).is_some_and(|m|m.start()==0))
-        }).collect::<Vec<_>>();
-        let mut alternatives=Vec::new();
-        for c in &independent{
-            if independent.iter().any(|other|
-                (c.span.1<=other.span.0||other.span.1<=c.span.0)&&c.value!=other.value)
-                &&!alternatives.iter().any(|other:&&TextCandidate|other.span==c.span){
-                alternatives.push(*c);
-            }
-        }
-        alternatives
-    }
     fn complete_occurrences(&self)->Option<&[DocumentOccurrence<'s>]>{
         (!self.incomplete).then_some(self.occurrences.as_slice())
     }
@@ -2089,11 +2110,14 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         let ignored=is_money_or_header(text);
         let labelled_postcode=postcode::labelled_line(text).is_some();
         let postal_span=address_postcode_span(line.text,address);
-        LineCandidates{line,raw_address,address,explicit_name,label_only,near_delivery:false,
+        let mut row=LineCandidates{line,raw_address,address,explicit_name,label_only,near_delivery:false,
             after_label:false,zone,explicit_zone,sender_heading,sender_name,sender_name_label,
             sender_fields:vec![],common_hint,names:vec![],contact_spans,contacts,quantities,
-            address_candidates,note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
-            product_slices:HashMap::new(),model_before_address:false}
+            address_candidates,field_constraints:RecordFieldConstraints::default(),
+            note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
+            product_slices:HashMap::new(),model_before_address:false};
+        row.field_constraints=RecordFieldConstraints::collect(&row);
+        row
     }).collect::<Vec<_>>();
     let contexts=physical_line_contexts(geometry,&rows);
     for row in &mut rows{
@@ -5369,20 +5393,20 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             }
             continue;
         }
-        if let Some(postcode)=row.postal_span{boundaries.insert((absolute(postcode),"postcode"));}
-        // Same written field bounds as the operational field evaluator.
-        let distinct=DocumentCandidates::conflicting_addresses(row);
-        for address in row.independent_addresses(){
-            if distinct.iter().filter(|a|address.span.0<=a.span.0&&a.span.1<=address.span.1).count()>1{continue;}
-            let span=absolute(address.span);
+        // Consume the record's shared field constraints. The projection
+        // must not recompute whether an address envelope spans multiple
+        // independent destinations or a contact is inside a name.
+        for &local in &row.field_constraints.addresses{
+            let span=absolute(local);
             boundaries.insert((span,"address"));
             if let Some(name)=explicit{relations.insert(("recipient_ownership",span,absolute(name)));}
         }
-        for contact in &row.contacts{
-            if !row.independent_of_explicit_name(contact.span){continue;}
-            let span=absolute(contact.span);
-            boundaries.insert((span,contact.kind));
-            if let Some(name)=explicit{relations.insert(("recipient_ownership",span,absolute(name)));}
+        for &(kind,local) in &row.field_constraints.fixed{
+            let span=absolute(local);
+            boundaries.insert((span,kind));
+            if matches!(kind,"phone"|"mobile"){
+                if let Some(name)=explicit{relations.insert(("recipient_ownership",span,absolute(name)));}
+            }
         }
         // Reuse all cached source slices and their original identity /
         // configuration claims. Do not re-run product or quantity scoring.
@@ -6541,22 +6565,16 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         }
         // Existing independently established field boundaries enter the
         // same type competition before any of them is projected.
-        let mut boundaries=Vec::<FieldBoundary>::new();
-        if let Some(span)=row.postal_span{boundaries.push(("postcode",span));}
-        for contact in &row.contacts{
-            if row.independent_of_explicit_name(contact.span){
-                boundaries.push((contact.kind,contact.span));
-            }
-        }
+        let boundaries=&row.field_constraints.fixed;
         let field_selection=if row.explicit_zone==Some(SourceZone::Common)||selection.product_clause{
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,&boundaries,&row.quantities,Some(row))
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,boundaries,&row.quantities,Some(row))
             }else if document.incomplete&&explicit_name.is_some(){
                 // Protect the explicit name and independently collected
                 // delivery fields without evaluating unavailable probes.
                 let proposal=NameProposal{span:explicit_name.expect("explicit name"),
                     requirement:NameRequirement::Structural};
-                evaluate_field_types(line.text,&[proposal],&mut search,&mut trace,&boundaries,&[],Some(row))
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,&boundaries,&row.quantities,Some(row))};
+                evaluate_field_types(line.text,&[proposal],&mut search,&mut trace,boundaries,&[],Some(row))
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,boundaries,&row.quantities,Some(row))};
         *field_selections.last_mut().expect("selected record")=Some(field_selection);
         let field_selection=field_selections.last().and_then(Option::as_ref).expect("field decision");
         for selected in field_selection.selected.iter().filter(|c|c.kind=="address"){
