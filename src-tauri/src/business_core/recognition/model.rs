@@ -889,6 +889,43 @@ pub(super) fn visit_lexical_occurrences(pool:&ProductHypotheses<'_>,mut visit:im
 // Source-role constraints shared by product and quantity evaluation.
 // No chosen SKU, representative rank, first variant or candidate display
 // limit participates. Only actual registered source occurrences do.
+// The source interpretation of a scope marker is shared by the
+// ordinary relation evaluator and the immutable lexical hypothesis pool.
+pub(super) fn scope_hint_covered(hint:(usize,usize),identity:(usize,usize),
+    configuration:&[(usize,usize)])->bool{
+    std::iter::once(identity).chain(configuration.iter().copied())
+        .any(|(a,b)|a<=hint.0&&hint.1<=b)
+}
+// Retain every original variant interpretation of the written scope
+// marker. No preferred identity, option, score, or displayed list enters
+// this projection. A competing explanation remains uncertainty.
+pub(super) fn source_scope_hint_coverage(pool:&ProductHypotheses<'_>,hint:(usize,usize))->(bool,bool){
+    let mut explained=false;
+    let mut unexplained=false;
+    let mut visit=|p:&Value,identity:(usize,usize)|{
+        let options=variants(p);
+        if options.is_empty(){
+            let covered=scope_hint_covered(hint,identity,&[]);
+            explained|=covered;unexplained|=!covered;
+        }else{
+            for variant in options{
+                let config=pool.configuration_occurrences.get(&(str_field(p,"id"),str_field(variant,"id")))
+                    .map(|spans|spans.as_ref()).unwrap_or(&[]);
+                let covered=scope_hint_covered(hint,identity,config);
+                explained|=covered;unexplained|=!covered;
+            }
+        }
+    };
+    for e in pool.names.iter().filter(|e|e.priority>=2)
+        .chain(pool.family.iter()).chain(pool.color_codes.iter())
+        .chain(pool.semantic.iter().filter(|_|pool.semantic_allowed)){
+        visit(e.p,e.span);
+    }
+    for alias in &pool.aliases{
+        for &span in &alias.spans{visit(alias.product,span);}
+    }
+    (explained,unexplained)
+}
 pub(super) fn quantity_role_spans<'p>(_text:&str,pool:&'p ProductHypotheses<'_>)->(&'p [(usize,usize)],&'p [(usize,usize)]){
     let spans=pool.role_spans.get_or_init(||{
     let mut identities=Vec::new();
