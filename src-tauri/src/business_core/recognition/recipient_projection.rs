@@ -191,6 +191,18 @@ impl<'a> Projection<'a>{
                 }
             }
         }
+        if let Some(evidence)=result.get_mut("documentStructure").and_then(|v|v.get_mut("learningSourceEvidence")){
+            for key in ["occurrences","boundaries"]{
+                if let Some(sources)=evidence.get_mut(key).and_then(Value::as_array_mut){
+                    for source in sources{self.span(source,&local,&original,false)?;}
+                }
+            }
+            if let Some(relations)=evidence.get_mut("relations").and_then(Value::as_array_mut){
+                for relation in relations{
+                    for key in ["source","target"]{self.span(&mut relation[key],&local,&original,false)?;}
+                }
+            }
+        }
         if let Some(trace)=result.get_mut("decisionTrace").and_then(|v|v.get_mut("entries"))
             .and_then(Value::as_array_mut){
             for entry in trace{self.trace(entry,&local,&original)?;}
