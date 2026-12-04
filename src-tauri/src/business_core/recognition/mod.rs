@@ -9001,6 +9001,45 @@ mod tests {
             after.iter().map(|c|(c.kind,c.span)).collect::<Vec<_>>());
     }
     #[test]
+    fn learning_source_projection_is_invariant_to_local_role_decision_and_profile(){
+        let state=state();
+        let raw="GT-1 010-1234-5678\n수취인: 김가상\n709 2개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&state,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let shared=features::DocumentFeatures::build(&geometry,&document).unwrap();
+        let evidence=|search:&ProductSearch<'_,'_>|{
+            let mut result=shared.learning_projection();
+            project_learning_sources(&document,&geometry,search,&mut result);
+            result["learningSourceEvidence"].clone()
+        };
+        let before=evidence(&search);
+        let row=&document.rows[document.partitions[0][0].rows[0]];
+        let original=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None);
+        assert!(original.name.is_none());
+        let mut trial=weights::BASELINE;
+        trial.type_adjustments[weights::TYPE_ROLES.iter().position(|r|*r=="name").unwrap()]=10_000;
+        search.profile=trial;
+        for probe in search.probes.values_mut(){probe.evaluated=None;}
+        let changed=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None);
+        assert_ne!(original.name,changed.name,"exercise a changed decision, not only two identical results");
+        assert_eq!(before,evidence(&search));
+        let mut all=Vec::new();
+        replay_common_profiles(raw,&state,None,&[weights::BASELINE,trial],|_,out|
+            all.push(out["documentStructure"]["learningSourceEvidence"].clone())).unwrap();
+        assert_eq!(all.len(),2);
+        assert_eq!(all[0],all[1]);
+        assert_eq!(before,all[0]);
+        // Normal written counts without the extra '수량:' label must
+        // use the same preselection direct-claim evidence.
+        let at=|token:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count()})
+        };
+        assert!(before["relations"].as_array().unwrap().iter().any(|r|
+            r["task"]=="quantity_link"&&r["source"]==at("2개")&&r["target"]==at("709")));
+    }
+    #[test]
     fn baseline_candidate_trace_does_not_change_business_result(){
         let state=state();
         let raw="수취인: 김가상\n서울특별시 마포구 월드컵로 20\nGT-1 2개";
