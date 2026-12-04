@@ -5556,7 +5556,7 @@ impl PartitionRelationInput{
             self.configuration_claims.entry(condition).or_default().extend(claims.iter().cloned());
         }
         for (identity,scope) in &row.scope_observations{
-            self.scope_observations.entry(identity.clone()).or_default().extend(scope.iter().copied());
+            self.scope_observations.entry(identity.clone()).or_default().extend(scope.iter().cloned());
         }
         self.boundaries.extend(row.boundaries.iter().copied());
         self.conditional_boundaries.extend(row.conditional_boundaries.iter().copied());
