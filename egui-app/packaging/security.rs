@@ -81,12 +81,60 @@ fn registered_digest(record:&Value)->Result<String>{
     }
     Ok(digest.to_ascii_lowercase())
 }
+// An independently compared legacy inventory is allowed only as a read-only
+// Update baseline. It cannot authorize Full creation or arbitrary variants.
+fn reviewed_update_digest(record:&Value,current:&str,fingerprint:&str)->Result<Option<String>>{
+    let Some(review)=record.get("reviewedUpdateBaseline")else{return Ok(None);};
+    if review["purpose"]!="UPDATE_REFERENCE_ONLY"||review["comparedToManifestSha256"].as_str()!=Some(current){
+        return fail("Invalid independently reviewed Update baseline record");
+    }
+    if review["ocrFingerprint"].as_str()!=Some(fingerprint){return Ok(None);}
+    let digest=review["manifestSha256"].as_str().ok_or("Missing reviewed Update baseline digest")?;
+    if digest.len()!=64||!digest.bytes().all(|c|c.is_ascii_hexdigit()){
+        return fail("Invalid reviewed Update baseline digest");
+    }
+    Ok(Some(digest.to_ascii_lowercase()))
+}
+fn approved_baseline(release:&Path,hashes:&std::collections::BTreeMap<String,String>,digests:&[String])->Result<super::archive::Inventory>{
+    let data=super::archive::inventory_bytes(hashes.clone())?;
+    let found=super::archive::hash_bytes(&data);
+    for digest in digests{
+        let manifest=release.join(format!("ocr-approval-{digest}.json"));
+        if std::fs::symlink_metadata(&manifest).is_ok(){
+            let inventory=super::archive::Inventory::load(&manifest,digest)?;
+            if inventory.matches_baseline_hashes(hashes){
+                println!("[OCR] Using tracked independent approval {digest}; no environment setup required.");
+                return Ok(inventory);
+            }
+        }else if found.eq_ignore_ascii_case(digest){
+            let scratch=super::Scratch::new(release)?;
+            let candidate=scratch.0.join("approval.json");
+            {
+                use std::io::Write;
+                let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate)?;
+                file.write_all(&data)?;file.sync_all()?;
+            }
+            super::archive::Inventory::load(&candidate,digest)?;
+            super::archive::publish(&candidate,&manifest)?;
+            let inventory=super::archive::Inventory::load(&manifest,digest)?;
+            println!("[OCR] Using tracked independent approval {digest}; no environment setup required.");
+            return Ok(inventory);
+        }
+    }
+    fail(format!("Local OCR does not match an independently approved inventory (reconstructed {found}). Keep the old ZIP; obtain the approved Full ZIP or provide an explicit independently reviewed approval pair."))
+}
 pub fn default_approval(repo:&Path,release:&Path,source:&super::policy::Source,fingerprint:&str)->Result<super::archive::Inventory>{
     let relative="security/ocr/reviewed-runtime-request.json";
     git(repo,&["ls-files","--error-unmatch",relative])?;
     let record=repo.join(relative);
     super::archive::regular(&record)?;
-    let digest=registered_digest(&super::read_json(&record)?)?;
+    let record=super::read_json(&record)?;
+    let digest=registered_digest(&record)?;
+    if let super::policy::Source::Baseline(zip)=source{
+        let mut digests=vec![digest.clone()];
+        if let Some(legacy)=reviewed_update_digest(&record,&digest,fingerprint)?{digests.push(legacy);}
+        return approved_baseline(release,&super::archive::baseline_hashes(zip,fingerprint)?,&digests);
+    }
     let manifest=release.join(format!("ocr-approval-{digest}.json"));
     if !std::fs::symlink_metadata(&manifest).is_ok(){
         // Reconstruct only from the selected local OCR. Never use its own
@@ -181,6 +229,25 @@ mod tests{
         assert!(complete_pair(vec![Some("path".into()),None]).is_none());
         assert!(complete_pair(vec![None,Some("hash".into())]).is_none());
         assert_eq!(complete_pair(vec![Some("path".into()),Some("hash".into())]).unwrap(),(PathBuf::from("path"),"hash".into()));
+    }
+    #[test]fn reviewed_update_baseline_requires_exact_independent_digest(){
+        let scratch=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let mut hashes=std::collections::BTreeMap::new();
+        for path in super::super::archive::required(){
+            hashes.insert(path,super::super::archive::hash_bytes(b"fixture"));
+        }
+        let primary="a".repeat(64);
+        let fp="b".repeat(64);
+        let legacy=super::super::archive::hash_bytes(&super::super::archive::inventory_bytes(hashes.clone()).unwrap());
+        let review=json!({"reviewedUpdateBaseline":{"purpose":"UPDATE_REFERENCE_ONLY","comparedToManifestSha256":primary,"ocrFingerprint":fp,"manifestSha256":legacy}});
+        assert_eq!(reviewed_update_digest(&review,&primary,&fp).unwrap(),Some(legacy.clone()));
+        assert!(reviewed_update_digest(&review,&primary,"different").unwrap().is_none());
+        assert!(reviewed_update_digest(&review,"different",&fp).is_err());
+        assert!(approved_baseline(&scratch.0,&hashes,&[primary.clone()]).is_err());
+        assert!(approved_baseline(&scratch.0,&hashes,&[primary.clone(),legacy.clone()]).is_ok());
+        assert!(approved_baseline(&scratch.0,&hashes,&[primary.clone(),legacy.clone()]).is_ok());
+        hashes.insert("runtime/python.exe".into(),super::super::archive::hash_bytes(b"changed"));
+        assert!(approved_baseline(&scratch.0,&hashes,&[primary,legacy]).is_err());
     }
     #[test]fn source_ci_rejects_stale_or_failed_latest(){
         let run=|id,status:&str,sha:&str|json!({"id":id,"path":"p","head_sha":sha,"head_repository":{"full_name":"ThunderStrikerKR/TSBH"},"event":"push","status":"completed","conclusion":status});

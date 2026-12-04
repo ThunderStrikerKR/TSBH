@@ -4,6 +4,12 @@
 
 
 
+## v0.8.1 기존 OCR Update 기준 재사용 (2026-12-05)
+
+- 사용자 첨부 v0.8.1 Full ZIP SHA256 5036ba19372d1f5c5e34685c338977abd287bae0d8a1ca5e6f49ba2b3b6f51f5와 검증된 v0.8.2 Full ZIP(artifact 15787325036, SHA256 27d4d902d3978b49a0bb9f3717faa2963748a0775a837bcaaf946537d074c3a7)을 읽기 전용 전수 대조. 현재 독립 승인 목록 digest 03dfee1c… 일치 확인. 경로 구분자 정규화 후 14682개 중 동일 14639, 추가/누락 0, 차이 43(래퍼 EXE 24: 동일 스텁/내부 코드, 임시 interpreter 경로와 시각 차이; RECORD 18: 대응 래퍼의 해시·크기; bundle-info 1). Python/라이브러리/모델과 호환 지문 동일. RECORD의 설치 시 상대 경로가 배포 tree와 다르므로 대응 bin 파일 이름과 해시·크기를 대조했으며 CLI wrapper 이식성을 승인하지 않는다.
+- 사용자 재사용 요청 범위에서 이번 전수 비교의 정확한 목록 digest 009c01eb17c6c1bfe1918c149f9994b9866c4d066c8e4462ef8519c035e3b5d4를 기존 review record의 Update 참조 전용 기록으로 보존. 기준 독립 승인 digest와 호환 지문에 결합하며 Full 생성/임의 변형을 승인하지 않는다. 기존 ZIP 구분자만 읽기 전용 기준 ZIP 검사에서 정규화하며 경로 검증·정규화 충돌 거부 유지, 새 ZIP/추출 정책 불변. 기본 기준 ZIP은 전체 해시를 한 번 계산해 승인된 목록 또는 고정 digest와 일치할 때만 채택하고 metadata/정확한 source CI를 유지한다. 명시적 승인 경로 및 Full 검증 유지. 사용자 PC 파일/환경 변경 없음.
+- PATCH/STATIC: 기존 baseline/metadata fixture에 구형 경로, 충돌 및 traversal 거부, 고정 digest 일치/변조 거부 추가. 신규 CI 및 Windows 패키징 검증은 OPEN.
+
 ## 사용자 PC OCR 승인 불일치 후속 수정 (2026-12-05)
 
 - 기준 main ec0b615. 기본 CMD는 호환 지문만으로 가장 최근 Full ZIP 하나를 선결정하던 경로에서, 동일 호환 기준의 Full 후보들을 수정일 역순으로 독립 승인/metadata/전체 해시까지 검사하고 처음 검증된 참조만 선택하도록 수정한다. 명시적 BaselineZip은 실패 시 다른 ZIP으로 전환하지 않는다. 검증된 후보가 없으면 기존 ZIP을 보존하고 중단한다. 선택 경로 및 불일치 digest를 로그에 출력한다.

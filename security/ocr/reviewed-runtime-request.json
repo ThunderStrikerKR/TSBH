@@ -29,5 +29,24 @@
     "artifactId": "15779369198",
     "artifactSha256": "6a2294515529b65de357f01c0a9b378f4cd99e9792582f4f20ca1015fafd7c70",
     "manifestSha256": "03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5"
+  },
+  "reviewedUpdateBaseline": {
+    "purpose": "UPDATE_REFERENCE_ONLY",
+    "comparedToManifestSha256": "03dfee1ce8cd77137f51d113df6f66926bc8e9436f2681f9a5172c6188117ce5",
+    "ocrFingerprint": "55895e554d00a9a725da2ad76395b3438c82d602ac0457246d64cbfd327e81ba",
+    "manifestSha256": "009c01eb17c6c1bfe1918c149f9994b9866c4d066c8e4462ef8519c035e3b5d4",
+    "reviewEvidence": {
+      "sourceArchiveSha256": "5036ba19372d1f5c5e34685c338977abd287bae0d8a1ca5e6f49ba2b3b6f51f5",
+      "comparedFullArchiveSha256": "27d4d902d3978b49a0bb9f3717faa2963748a0775a837bcaaf946537d074c3a7",
+      "comparedArtifactId": "15787325036",
+      "allFiles": 14682,
+      "identicalFiles": 14639,
+      "changedWrappers": 24,
+      "changedRecords": 18,
+      "changedBundleInfo": 1,
+      "addedFiles": 0,
+      "removedFiles": 0,
+      "scope": "Read-only independent comparison of user-supplied v0.8.1 ZIP against verified Full ZIP. Exact per-file SHA256, normalized Windows ZIP separators; matching executable wrapper stubs and embedded Python code and ZIP metadata apart from timestamps and interpreter path; changed RECORD hash/size entries verified against the corresponding installed bin wrappers. Same runtime identity, interpreter, libraries and model bytes. No execution, no Full approval, no arbitrary variant acceptance."
+    }
   }
 }

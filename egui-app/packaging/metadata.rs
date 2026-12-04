@@ -95,7 +95,7 @@ fn zip_inventory_checked(path:&Path,mut check:impl FnMut(&str,&[u8])->Result<()>
     let mut folders=BTreeSet::new();let mut processed=BTreeSet::new();let mut out=Inventory::new();
     for i in 0..zip.len(){
         let mut e=zip.by_index(i)?;
-        let name=e.name()?.into_owned();
+        let name=archive::baseline_name(&e.name()?);
         // Windows treats directory spelling case-insensitively. Refuse
         // noncanonical spellings rather than silently omit installed metadata.
         if name.to_ascii_lowercase().starts_with(&ZIP_SITE.to_ascii_lowercase())&&!name.starts_with(ZIP_SITE){
@@ -154,6 +154,14 @@ mod tests{
             w.write_all(&fs::read(site.join(relative)).unwrap()).unwrap();
         }w.finish().unwrap();
         compare(&expected,&zip_inventory(&zip).unwrap()).unwrap();
+        let legacy=s.0.join("legacy.zip");
+        let mut w=zip::ZipWriter::new(fs::File::create(&legacy).unwrap());
+        for (n,v) in &expected{
+            let relative=format!("{n}-{v}.dist-info/METADATA");
+            w.start_file(format!("{ZIP_SITE}{relative}").replace('/',"\\"),zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(&fs::read(site.join(relative)).unwrap()).unwrap();
+        }w.finish().unwrap();
+        compare(&expected,&zip_inventory(&legacy).unwrap()).unwrap();
         let mut wrong=expected.clone();wrong.remove("paddleocr");assert!(compare(&expected,&wrong).is_err());
         wrong=expected.clone();wrong.insert("unexpected".into(),"1".into());assert!(compare(&expected,&wrong).is_err());
         wrong=expected.clone();wrong.insert("paddleocr".into(),"0".into());assert!(compare(&expected,&wrong).is_err());

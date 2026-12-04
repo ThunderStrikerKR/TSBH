@@ -81,10 +81,16 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
         let inventory=explicit.as_ref().or(tracked.as_ref()).ok_or("Missing independent OCR approval")?;
         // A baseline is a reference only; nothing from it is copied into Update.
         // Resolve automatic candidates against the independent inventory, not
-        // only the compatibility stamp. Verify metadata before the full read.
+        // only the compatibility stamp. Both metadata and complete inventory
+        // must match independently approved bytes.
         if let policy::Source::Baseline(zip)=source{
             timed("approved wheel metadata preflight",||metadata::verify_zip(&lock,zip,inventory))?;
-            timed("complete OCR integrity verification",||inventory.verify_baseline(zip,&fingerprint))?;
+            // Tracked default approval has already read and verified the entire
+            // baseline against a fixed independent inventory. Explicit approval
+            // loads only a manifest, so it still needs the full verification.
+            if explicit.is_some(){
+                timed("complete OCR integrity verification",||inventory.verify_baseline(zip,&fingerprint))?;
+            }
         }
         Ok(tracked)
     })?;

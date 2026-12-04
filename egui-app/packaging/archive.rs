@@ -263,28 +263,33 @@ impl Inventory{
         if seen!=self.expected{return fail("Approved OCR tree differs from inventory");}
         Ok(())
     }
+    pub fn matches_baseline_hashes(&self,hashes:&BTreeMap<String,String>)->bool{
+        hashes.len()==self.expected.len()&&hashes.iter().all(|(p,h)|self.expected.get(&p.to_lowercase())==Some(h))
+    }
     pub fn verify_baseline(&self,path:&Path,fingerprint:&str)->Result<()>{
-        let seen=baseline_hashes(path,fingerprint)?.into_iter().map(|(p,h)|(p.to_lowercase(),h)).collect::<BTreeMap<_,_>>();
-        if seen!=self.expected{return fail("Approved baseline differs from inventory");}
+        if !self.matches_baseline_hashes(&baseline_hashes(path,fingerprint)?){return fail("Approved baseline differs from inventory");}
         Ok(())
     }
 }
-fn baseline_hashes(path:&Path,fingerprint:&str)->Result<BTreeMap<String,String>>{
+// Only read-only baseline inspection accepts the historical Windows ZIP
+// separator. Extraction and new archive creation retain their strict policy.
+pub fn baseline_name(name:&str)->String{name.replace('\\',"/")}
+pub fn baseline_hashes(path:&Path,fingerprint:&str)->Result<BTreeMap<String,String>>{
     regular(path)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;
     let mut seen=BTreeMap::new();let mut names=BTreeSet::new();let mut stamp=None;
     for i in 0..zip.len(){
         let mut entry=zip.by_index(i)?;
-        let name=entry.name()?.into_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
+        let name=baseline_name(&entry.name()?);if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
         let dir=entry.is_dir();let relative=name[4..].trim_end_matches('/');
         if relative.is_empty()&&dir{continue;}
         if !allowed(relative,dir)||entry.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe baseline entry");}
+        if !names.insert(relative.to_lowercase()){return fail("Duplicate baseline entry");}
         if dir{if entry.size()!=0{return fail("Nonempty directory entry");}continue;}
         let hash=if relative=="bando-runtime-id.txt"{
             if entry.size()>128{return fail("Oversized OCR identity");}
             let mut data=Vec::new();entry.read_to_end(&mut data)?;
             stamp=Some(String::from_utf8(data.clone())?);hash_bytes(&data)
         }else{hash_reader(&mut entry)?};
-        if !names.insert(relative.to_lowercase()){return fail("Duplicate baseline entry");}
         seen.insert(relative.to_owned(),hash);
     }
     if stamp.as_deref().map(str::trim)!=Some(fingerprint){return fail("OCR baseline identity mismatch");}
@@ -292,12 +297,20 @@ fn baseline_hashes(path:&Path,fingerprint:&str)->Result<BTreeMap<String,String>>
 }
 pub fn baseline_compatible(path:&Path,fingerprint:&str)->Result<bool>{
     regular(path)?;let mut a=ZipArchive::new(fs::File::open(path)?)?;
-    let mut required:Vec<_>=required().into_iter().map(|p|format!("ocr/{p}")).collect();
+    let mut required:BTreeSet<_>=required().into_iter().map(|p|format!("ocr/{p}")).collect();
     required.extend(["ocr-required-id.txt","build-info.json","BANDO-HUB.exe"].into_iter().map(str::to_owned));
-    for p in required{if !a.by_name(&p).is_ok_and(|e|e.size()>0){return Ok(false);}}
-    let mut e=a.by_name("ocr/bando-runtime-id.txt")?;
-    if e.size()>128{return Ok(false);}
-    let mut s=String::new();e.read_to_string(&mut s)?;Ok(s.trim()==fingerprint)
+    let mut compatible=false;
+    for i in 0..a.len(){
+        let mut e=a.by_index(i)?;let name=baseline_name(&e.name()?);
+        if required.contains(&name)&&!e.is_dir()&&e.size()>0{
+            required.remove(&name);
+            if name=="ocr/bando-runtime-id.txt"{
+                if e.size()>128{return Ok(false);}
+                let mut s=String::new();e.read_to_string(&mut s)?;compatible=s.trim()==fingerprint;
+            }
+        }
+    }
+    Ok(required.is_empty()&&compatible)
 }
 pub fn write_zip(root:&Path,path:&Path)->Result<()>{
     let mut zip=ZipWriter::new(fs::OpenOptions::new().write(true).create_new(true).open(path)?);
@@ -392,6 +405,27 @@ mod tests{
         fs::write(root.join("runtime/python.exe"),b"changed").unwrap();
         assert!(restore_approval(&source,&rejected,&digest,&fp).is_err());
         assert!(!rejected.exists());
+    }
+    #[test]fn legacy_baseline_separators_are_read_only_and_collisions_rejected(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let fp="a".repeat(64);
+        let make=|name:&str,extra:Option<&str>|{
+            let p=s.0.join(name);let mut w=ZipWriter::new(fs::File::create(&p).unwrap());
+            for rel in required(){
+                w.start_file(format!("ocr/{}",rel).replace('/',"\\"),SimpleFileOptions::default()).unwrap();
+                w.write_all(if rel=="bando-runtime-id.txt"{fp.as_bytes()}else{b"fixture"}).unwrap();
+            }
+            for n in ["ocr-required-id.txt","build-info.json","BANDO-HUB.exe"]{
+                w.start_file(n,SimpleFileOptions::default()).unwrap();w.write_all(b"fixture").unwrap();
+            }
+            if let Some(n)=extra{w.start_file(n,SimpleFileOptions::default()).unwrap();w.write_all(b"bad").unwrap();}
+            w.finish().unwrap();p
+        };
+        let good=make("legacy.zip",None);
+        assert!(baseline_compatible(&good,&fp).unwrap());
+        assert_eq!(baseline_hashes(&good,&fp).unwrap().len(),required().len());
+        assert!(baseline_hashes(&make("duplicate.zip",Some("ocr/runtime/python.exe")),&fp).is_err());
+        assert!(baseline_hashes(&make("traversal.zip",Some("ocr\\runtime\\..\\bad")),&fp).is_err());
     }
     #[test]fn path_policy(){for p in ["../a","a/../b","a\\b","C:/a","a//b","a/CON","a.","a "]{assert!(!safe_relative(p),"{p}");}assert!(allowed("runtime/python.exe",false));assert!(!allowed("runtime/.env",false));assert!(!allowed("runtime/customer.db",false));assert!(!allowed("runtime/test.csv",false));assert!(allowed(FIXTURES[0],false));assert!(!allowed(FIXTURES[0],true));}
     #[test]fn zip_roundtrip(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let root=s.0.join("source");fs::create_dir(&root).unwrap();fs::write(root.join(".hidden"),b"sample").unwrap();fs::write(root.join("BANDO-HUB.exe"),b"synthetic").unwrap();let zip=s.0.join("test.zip");write_zip(&root,&zip).unwrap();let out=s.0.join("out");extract(&zip,&out).unwrap();assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&out).unwrap());}
