@@ -478,7 +478,10 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
             slots.insert(start,(line,scalar,paragraph));
         }
     }
-    let mut types=rows(&compared["observations"]).filter(|o|o["task"]=="type")
+    // The existing structural provenance already includes raw
+    // occurrences. Discovery-only diagnostics are not selected type
+    // observations and must not duplicate those source slots.
+    let mut types=rows(&compared["observations"]).filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true)
         .collect::<Vec<_>>();
     types.sort_by_key(|o|span_start(o).unwrap_or(u64::MAX));
     let verified=verified_structure(structure,&types,client);
@@ -572,6 +575,9 @@ fn contribution(order:&Value)->Result<Option<(BTreeMap<String,FieldCounts>,Strin
     if compared["status"]!="compared"||coverage!="verified_manifest"{return Ok(Some((groups,coverage)));}
     let client=client_context(order,&compared);
     for o in rows(&compared["observations"]){
+        // Raw hypotheses are observable, but not new approved training
+        // facts or per-order candidate-count contributions.
+        if o["sourceOnly"]==true{continue;}
         let Some(task)=o["task"].as_str().filter(|t|matches!(*t,"type"|"product"|"variant"|"quantity"|"recipient_ownership"|"product_ownership"|"quantity_link"))else{continue;};
         let mut scoped=client.as_deref();
         if o["outcome"]=="explicit_correction_observed"&&
