@@ -1581,6 +1581,7 @@ struct DocumentCandidates<'a,'s>{
     boundary_lines:HashSet<usize>,
     occurrences:Vec<DocumentOccurrence<'s>>,
     incomplete:bool,
+    source_relations:std::sync::OnceLock<DocumentRelationEvaluation>,
 }
 impl<'a,'s> DocumentCandidates<'a,'s>{
     fn new(geometry:&SourceGeometry<'a>,rows:Vec<LineCandidates<'a>>,
@@ -1663,7 +1664,8 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
         }
         let boundary_lines=partitions.iter().filter(|g|g.len()>1)
             .map(|g|rows[g[0].rows[0]].line.number).collect();
-        Self{rows,partitions,boundary_lines,occurrences:occurrences.into_iter().collect(),incomplete:search.truncated}
+        Self{rows,partitions,boundary_lines,occurrences:occurrences.into_iter().collect(),incomplete:search.truncated,
+            source_relations:std::sync::OnceLock::new()}
     }
     // Choose a complete record partition after discovery from the same
     // row pool that supplied the common features. Do not emit overlapping
@@ -4487,6 +4489,58 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     }
     pairs
 }
+// Consume an already evaluated partition only if the entire written
+// direct component and the semantic role observations match. A business
+// display envelope, different field scope or a shared count is not a
+// reason to substitute a different condition's proof.
+fn project_common_direct(view:&PartitionRelationEvaluation,edges:&[(usize,usize,QuantityRelationState)],
+    hits:&[ProductHit],planned:&[usize],events:&[Evidence],claims:&[usize])
+    ->Option<DirectQuantityEvaluation<usize,usize>>{
+    if edges.len()!=view.direct.states.len(){return None;}
+    let mut mapping=BTreeMap::new();
+    let counts=view.input.claims();
+    for &(item,source,state) in edges{
+        let hit=&hits[planned[item]];
+        let p=&events[hit.evidence];
+        let q=&events[source];
+        if p.line!=view.line||q.line!=view.line{return None;}
+        let target=(p.start,p.end);let count=(q.start,q.end);
+        let key=(target,count);
+        if counts.get(&count).map_or(0,BTreeSet::len)!=claims[source]||
+            !view.direct.states.contains_key(&key)||
+            view.input.disputed.contains(&count)||source_pair_blocked(&view.input.boundaries,target,count){
+            return None;
+        }
+        let (ids,indices,observations)=QuantitySourceContext::canonical_roles(&hit.identity_candidates,hit.source_start);
+        let canonical=|role:&[usize]|{
+            let mut v=role.iter().filter_map(|i|indices.get(i).copied()).collect::<Vec<_>>();
+            v.sort_unstable();v.dedup();v
+        };
+        let (order,configuration,declared)=hit.count_role(source).map(|r|
+            (canonical(&r.order),canonical(&r.configuration),r.declared_order))
+            .unwrap_or_default();
+        let mut found=false;
+        for context in view.input.contexts.iter().filter(|c|c.target==target&&c.roles.contains_key(&count)){
+            let role=&context.roles[&count];
+            if context.extent.0!=hit.source_start||context.identities!=ids||context.observations!=observations||
+                role.order!=order||role.configuration!=configuration||role.declared_order!=declared||
+                (if role.competes_as_configuration(){QuantityRelationState::Competing}
+                    else{QuantityRelationState::Independent})!=state{return None;}
+            found=true;
+        }
+        if !found||mapping.insert(key,(item,source)).is_some(){return None;}
+    }
+    // The old projected graph has logical endpoints. Reuse only
+    // conditions without an additional positioned overlap constraint.
+    let extents=mapping.keys().flat_map(|&(t,s)|[(t,true),(s,false)]).collect::<BTreeSet<_>>();
+    let spans=extents.into_iter().collect::<Vec<_>>();
+    if spans.iter().enumerate().any(|(i,(a,_))|spans[i+1..].iter()
+        .any(|(b,_)|FieldTypeCandidate::overlaps(*a,*b))){return None;}
+    let states=view.direct.states.iter().map(|(k,&v)|(mapping[k],v)).collect();
+    let dominance=view.direct.dominance.iter().map(|(k,w)|(mapping[k],w.iter().map(|v|mapping[v]).collect())).collect();
+    let confirmed=view.direct.confirmed.iter().map(|(&t,&s)|mapping[&(t,s)]).collect();
+    Some(DirectQuantityEvaluation{states,dominance,confirmed})
+}
 fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
     claims:&[usize],standalone:&[usize],recipient:usize,
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
@@ -4541,14 +4595,36 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     // collection or before the independent comparison.
     let direct=edges.iter().filter(|e|e.direct&&e.supported)
         .map(|e|(e.item,e.source,e.state)).collect::<Vec<_>>();
-    let proposed=direct_dominance_candidates(&direct,|source|claims[source],
-        |item,source|hits[planned[item]].count_role(source));
-    // The selected composition has its own already evaluated field
-    // constraints. Its display extents are not independent source
-    // boundaries. Preserve the logical direct graph until the common
-    // positioned relation input replaces this projected graph.
-    let evaluated=evaluate_direct_quantity_graph(&direct,|source|claims[source],
-        |_,_|None,|_,_|false,&proposed);
+    let mut evaluated=DirectQuantityEvaluation{states:BTreeMap::new(),dominance:BTreeMap::new(),confirmed:BTreeMap::new()};
+    let mut remaining=Vec::new();
+    let mut by_line=BTreeMap::<usize,Vec<_>>::new();
+    for edge in direct{by_line.entry(hits[planned[edge.0]].line).or_default().push(edge);}
+    for (line,component) in by_line{
+        let common=features.and_then(|f|f.document.source_relations.get()).and_then(|relations|{
+            let mut matches=relations.views.values().filter(|v|v.line==line)
+                .filter_map(|v|project_common_direct(v,&component,hits,planned,events,claims));
+            let first=matches.next()?;
+            matches.all(|v|v.states==first.states&&v.dominance==first.dominance&&v.confirmed==first.confirmed)
+                .then_some(first)
+        });
+        if let Some(shared)=common{
+            evaluated.states.extend(shared.states);
+            evaluated.dominance.extend(shared.dominance);
+            evaluated.confirmed.extend(shared.confirmed);
+        }else{remaining.extend(component);}
+    }
+    if !remaining.is_empty(){
+        // Distinct business field/ownership conditions still require
+        // their own result. No independently evaluated matching
+        // component is submitted to the resolver a second time.
+        let proposed=direct_dominance_candidates(&remaining,|source|claims[source],
+            |item,source|hits[planned[item]].count_role(source));
+        let other=evaluate_direct_quantity_graph(&remaining,|source|claims[source],
+            |_,_|None,|_,_|false,&proposed);
+        evaluated.states.extend(other.states);
+        evaluated.dominance.extend(other.dominance);
+        evaluated.confirmed.extend(other.confirmed);
+    }
     for edge in &mut edges{
         if edge.direct{
             if let Some(&state)=evaluated.states.get(&(edge.item,edge.source)){edge.state=state;}
@@ -5245,6 +5321,7 @@ fn resolve_source_quantity_pairs(
 type QuantitySourceExtent=(usize,usize);
 type QuantitySourceIdentity=(String,Option<String>,QuantitySourceExtent);
 type QuantityIdentityObservation=(Vec<QuantitySourceExtent>,&'static str);
+#[derive(Clone)]
 struct QuantitySourceContext{
     extent:QuantitySourceExtent,
     target:QuantitySourceExtent,
@@ -5313,24 +5390,28 @@ fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&
         }
         // Collect possible witnesses only. No per-slice uniqueness
         // judgment can exclude an observation.
-        // The local witness proposal must not count a claimant belonging
-        // exclusively to another partition as a simultaneous claimant.
-        let claims=|source|contexts.iter().filter(|other|
-            !context.partitions.is_disjoint(&other.partitions)&&other.roles.contains_key(&source))
-            .map(|other|other.target).collect::<BTreeSet<_>>().len();
+        // All inputs belong to this one partition. Never union the
+        // claimant sets of two alternative partition conditions.
+        let claims=|source|count_claims.get(&source).map_or(0,BTreeSet::len);
         direct_dominance_candidates(&edges,claims,|_,source|context.roles.get(&source))
     }).collect::<Vec<_>>();
     let mut proposed=BTreeMap::<(Extent,Extent),BTreeSet<(Extent,Extent)>>::new();
     let mut direct_edges=Vec::new();
     let mut normalized_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
-    // Preserve the historical written item extent normalization before
-    // competition; no later projection can discard a witness.
+    // Normalize only equivalent positioned catalog roles in this
+    // condition; a contained different identity is still a rival.
+    let identity_at=|target:Extent|contexts.iter().filter(|c|c.target==target)
+        .flat_map(|c|c.identities.iter().filter(move |id|id.2==target)
+            .map(|id|(id.0.clone(),id.1.clone()))).collect::<BTreeSet<_>>();
     for (&source,targets) in count_claims{
         let mut extents=targets.iter().copied().collect::<Vec<_>>();
         extents.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
         let mut distinct=Vec::<Extent>::new();
         for target in extents{
-            if distinct.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
+            if distinct.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1&&{
+                let outer=identity_at(*p);
+                !outer.is_empty()&&outer==identity_at(target)
+            }){continue;}
             distinct.push(target);
         }
         for target in distinct{
@@ -5376,17 +5457,79 @@ fn contextual_quantity_states(contexts:&[QuantitySourceContext],raw:&str,
     ->BTreeMap<(QuantitySourceExtent,QuantitySourceExtent),QuantityRelationState>{
     evaluate_contextual_direct_quantities(contexts,raw,boundaries,count_claims,&BTreeSet::new()).states
 }
-fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
-    search:&ProductSearch<'_,'_>,structure:&mut Value){
-    type Extent=(usize,usize);
-    let wire=|(start,end):Extent|json!({"start":geometry.utf16(start),"end":geometry.utf16(end)});
-    let mut boundaries=BTreeSet::<(Extent,&'static str)>::new();
-    let mut relations=BTreeSet::<(&'static str,Extent,Extent)>::new();
-    let mut disputed_counts=BTreeSet::<Extent>::new();
-    let mut count_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
-    // Preserve each slice's variant indices in its own context.
-    let mut role_contexts=Vec::<QuantitySourceContext>::new();
-    let mut non_individual_items=BTreeSet::<Extent>::new();
+type PositionedRelation=(&'static str,QuantitySourceExtent,QuantitySourceExtent);
+#[derive(Default,Clone)]
+struct PartitionRelationInput{
+    contexts:Vec<QuantitySourceContext>,
+    boundaries:BTreeSet<(QuantitySourceExtent,&'static str)>,
+    disputed:BTreeSet<QuantitySourceExtent>,
+    non_individual:BTreeSet<QuantitySourceExtent>,
+    relations:BTreeSet<PositionedRelation>,
+}
+impl PartitionRelationInput{
+    fn include(&mut self,row:&Self){
+        self.contexts.extend(row.contexts.iter().cloned());
+        self.boundaries.extend(row.boundaries.iter().copied());
+        self.disputed.extend(row.disputed.iter().copied());
+        self.non_individual.extend(row.non_individual.iter().copied());
+        self.relations.extend(row.relations.iter().copied());
+    }
+    fn claims(&self)->BTreeMap<QuantitySourceExtent,BTreeSet<QuantitySourceExtent>>{
+        let mut claims=BTreeMap::<_,BTreeSet<_>>::new();
+        for c in &self.contexts{
+            for &source in c.roles.keys(){claims.entry(source).or_default().insert(c.target);}
+        }
+        claims
+    }
+}
+struct PartitionRelationEvaluation{
+    line:usize,
+    input:PartitionRelationInput,
+    direct:DirectQuantityEvaluation<QuantitySourceExtent,QuantitySourceExtent>,
+}
+struct DocumentRelationEvaluation{
+    views:BTreeMap<(usize,usize),PartitionRelationEvaluation>,
+    boundaries:BTreeSet<(QuantitySourceExtent,&'static str)>,
+    relations:BTreeSet<PositionedRelation>,
+}
+impl PartitionRelationEvaluation{
+    fn evaluate(line:usize,input:PartitionRelationInput,raw:&str)->Self{
+        let claims=input.claims();
+        let direct=evaluate_contextual_direct_quantities(&input.contexts,raw,&input.boundaries,
+            &claims,&input.disputed);
+        Self{line,input,direct}
+    }
+    // A relation in another alternative is not a simultaneous rival.
+    // It is evidence against an unconditional proof unless the
+    // supporting alternative independently explains that observation.
+    // Do not modify either condition's evaluation result here.
+    fn supports_alternative(&self,other:&Self,target:QuantitySourceExtent,
+        source:QuantitySourceExtent,raw:&str)->bool{
+        if other.input.disputed.contains(&source)||
+            source_pair_blocked(&other.input.boundaries,target,source){return false;}
+        let pair=(target,source);
+        for (&(t,s),&state) in &other.direct.states{
+            if state==QuantityRelationState::Dominated{continue;}
+            let related=FieldTypeCandidate::overlaps(t,target)||FieldTypeCandidate::overlaps(s,source)||
+                FieldTypeCandidate::overlaps(t,source)||FieldTypeCandidate::overlaps(s,target);
+            if !related{continue;}
+            if (t,s)==pair&&other.direct.confirmed.get(&target)==Some(&source){continue;}
+            // An extended evidence view can explain a weaker observation
+            // only when its witness survived that view's entire competition.
+            let explained=t==target&&state==QuantityRelationState::Competing&&
+                self.direct.dominance.get(&(t,s)).is_some_and(|w|w.contains(&pair))&&
+                other.input.contexts.iter().filter(|c|c.target==t&&c.roles.contains_key(&s)).all(|weak|
+                    self.input.contexts.iter().any(|strong|
+                        strong.target==target&&strong.roles.contains_key(&source)&&
+                        strong.extends(weak,raw,&other.input.boundaries)));
+            if !explained{return false;}
+        }
+        true
+    }
+}
+fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
+    search:&ProductSearch<'_,'_>)->DocumentRelationEvaluation{
+    type Extent=QuantitySourceExtent;
     #[cfg(test)]
     for (g,group) in document.partitions.iter().enumerate(){
         for (p,partition) in group.iter().enumerate(){
@@ -5404,9 +5547,16 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             for &r in &partition.rows{memberships[r].insert((g,p));}
         }
     }
-    // Retain all raw record alternatives. A competing claim is never
-    // silently replaced by the partition that happened to win.
+    // A row is observed once. Its facts are subsequently included
+    // only in the existing partitions to which the row belongs.
+    let mut inputs=(0..document.rows.len()).map(|_|PartitionRelationInput::default()).collect::<Vec<_>>();
     for (row_index,row) in document.rows.iter().enumerate(){
+        let input=&mut inputs[row_index];
+        let boundaries=&mut input.boundaries;
+        let relations=&mut input.relations;
+        let disputed_counts=&mut input.disputed;
+        let role_contexts=&mut input.contexts;
+        let non_individual_items=&mut input.non_individual;
         let line=&row.line;
         let absolute=|(a,b):Extent|(line.start+a,line.start+b);
         if row.zone==SourceZone::Sender||row.ignored{continue;}
@@ -5484,7 +5634,15 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             targets.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
             let mut independent=Vec::<Extent>::new();
             for target in targets{
-                if independent.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
+                let same_identity=|outer:Extent,inner:Extent|{
+                    let ids=|span:Extent|evaluated.iter().filter(|c|
+                        c.relation_status.participates()&&c.span==span)
+                        .map(|c|(&c.product_id,&c.variant_id)).collect::<BTreeSet<_>>();
+                    let outer_ids=ids(outer);
+                    !outer_ids.is_empty()&&outer_ids==ids(inner)
+                };
+                if independent.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1&&
+                    same_identity(*p,target)){continue;}
                 independent.push(target);
             }
             // Scope constrains individual ownership, not an otherwise
@@ -5513,7 +5671,6 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                 let mut context=BTreeMap::new();
                 for q in counts.iter().filter(|q|q.value>0){
                     let source=at((q.start,q.end));
-                    count_claims.entry(source).or_default().insert(target);
                     let role=roles.iter().find(|(s,..)|*s==(q.start,q.end))
                         .map(|(_,order,configuration,declared)|QuantityRoleAlternatives{
                             source:source.0,order:canonical(order),configuration:canonical(configuration),declared_order:*declared})
@@ -5529,33 +5686,73 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             }
         }
     }
-    // Shared or contested scope is not proof of an individual owner.
-    // The established shared-source eligibility check still governs
-    // whether a written product/count fact can contribute a vote.
-    relations.retain(|(task,s,_)|*task!="product_ownership"||
-        !non_individual_items.iter().any(|&p|FieldTypeCandidate::overlaps(p,*s)));
-    // Freeze all independent field boundaries before comparing pairs.
-    // Collect each relation and all rival claims, then resolve both ends
-    // in a batch. No projection may insert a boundary during evaluation.
-    let evaluated=evaluate_contextual_direct_quantities(&role_contexts,geometry.raw,&boundaries,
-        &count_claims,&disputed_counts);
-    #[cfg(test)]
-    for &(span,role) in &boundaries{
-        let code=match role{"name"=>1,"address"=>2,"phone"=>3,"mobile"=>4,"note"=>5,"postcode"=>6,"product"=>7,"quantity"=>8,_=>0};
-        learning_relation_probe(9,&[span.0,span.1,code]);
+    let mut views=BTreeMap::new();
+    let mut boundaries=BTreeSet::new();
+    let mut relations=BTreeSet::new();
+    // Direct written item/count endpoints lie within one physical line.
+    // Evaluate the existing alternatives of each line independently;
+    // no Cartesian product of unrelated document partitions.
+    for (g,group) in document.partitions.iter().enumerate(){
+        let mut local=Vec::new();
+        for (p,partition) in group.iter().enumerate(){
+            let mut input=PartitionRelationInput::default();
+            for &row in &partition.rows{input.include(&inputs[row]);}
+            let line=document.rows[partition.rows[0]].line.number;
+            // Ownership is evaluated in the same condition, rather than
+            // by a document-wide union of scope rivals.
+            let scope=&input.non_individual;
+            input.relations.retain(|(task,s,_)|*task!="product_ownership"||
+                !scope.iter().any(|&other|FieldTypeCandidate::overlaps(other,*s)));
+            local.push((p,PartitionRelationEvaluation::evaluate(line,input,geometry.raw)));
+        }
+        // Compare alternatives without changing their local results.
+        // Missing observation is not itself a contradictory relation.
+        for (_,view) in &local{
+            for &(span,role) in &view.input.boundaries{
+                if local.iter().all(|(_,other)|!other.input.boundaries.iter().any(|&(r,k)|
+                    k!=role&&!address_contact_compatible(k,role)&&FieldTypeCandidate::overlaps(r,span))){
+                    boundaries.insert((span,role));
+                }
+            }
+            for &(task,source,target) in &view.input.relations{
+                let consistent=local.iter().all(|(_,other)|{
+                    let source_kind=if task=="product_ownership"{"product"}else{
+                        view.input.boundaries.iter().find(|(s,_)|*s==source).map_or("",|(_,k)|*k)
+                    };
+                    !(task=="product_ownership"&&other.input.non_individual.iter()
+                        .any(|&s|FieldTypeCandidate::overlaps(s,source)))&&
+                    !other.input.relations.iter().any(|&(k,s,t)|k==task&&
+                        FieldTypeCandidate::overlaps(s,source)&&t!=target)&&
+                    !other.input.boundaries.iter().any(|&(s,k)|
+                        ((k!="name"&&FieldTypeCandidate::overlaps(s,target))||
+                         (k!=source_kind&&!address_contact_compatible(k,source_kind)&&
+                          FieldTypeCandidate::overlaps(s,source))))
+                });
+                if consistent{relations.insert((task,source,target));}
+            }
+            for (&target,&source) in &view.direct.confirmed{
+                if local.iter().all(|(_,other)|view.supports_alternative(other,target,source,geometry.raw)){
+                    #[cfg(test)]
+                    learning_relation_probe(10,&[source.0,source.1,target.0,target.1,
+                        geometry.utf16(source.0),geometry.utf16(source.1),geometry.utf16(target.0),geometry.utf16(target.1)]);
+                    relations.insert(("quantity_link",source,target));
+                    boundaries.insert((source,"quantity"));
+                    boundaries.insert((target,"product"));
+                }
+            }
+        }
+        for (p,view) in local{views.insert((g,p),view);}
     }
-    for (target,source) in evaluated.confirmed{
-        #[cfg(test)]
-        learning_relation_probe(10,&[source.0,source.1,target.0,target.1,
-            geometry.utf16(source.0),geometry.utf16(source.1),geometry.utf16(target.0),geometry.utf16(target.1)]);
-        relations.insert(("quantity_link",source,target));
-        boundaries.insert((source,"quantity"));
-        boundaries.insert((target,"product"));
-    }
-    structure["learningSourceEvidence"]["boundaries"]=json!(boundaries.into_iter().map(|(span,kind)|{
+    DocumentRelationEvaluation{views,boundaries,relations}
+}
+fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
+    search:&ProductSearch<'_,'_>,structure:&mut Value){
+    let common=document.source_relations.get_or_init(||evaluate_document_relations(document,geometry,search));
+    let wire=|(start,end):QuantitySourceExtent|json!({"start":geometry.utf16(start),"end":geometry.utf16(end)});
+    structure["learningSourceEvidence"]["boundaries"]=json!(common.boundaries.iter().map(|&(span,kind)|{
         let mut v=wire(span);v["kind"]=json!(kind);v
     }).collect::<Vec<_>>());
-    structure["learningSourceEvidence"]["relations"]=json!(relations.into_iter().map(|(task,source,target)|
+    structure["learningSourceEvidence"]["relations"]=json!(common.relations.iter().map(|&(task,source,target)|
         json!({"task":task,"source":wire(source),"target":wire(target)})).collect::<Vec<_>>());
 }
 
@@ -5564,6 +5761,9 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    if shared_features.is_some(){
+        document.source_relations.get_or_init(||evaluate_document_relations(document,geometry,search));
+    }
     let independent_structure=shared_features.as_ref().map(|features|{
         let mut structure=features.learning_projection();
         project_learning_sources(document,geometry,search,&mut structure);
