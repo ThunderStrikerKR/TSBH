@@ -601,12 +601,22 @@ fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,eve
         let state=|rs:&Value|field_state(units,rs,s,task);
         if o["outcome"]=="unchanged_observed"{
             let initial=singleton(&o["initialCandidates"]);
-            let changed=events.iter().any(|e|
-                state(&e["beforeRows"]).as_deref()!=initial ||
-                state(&e["afterRows"]).as_deref()!=initial);
-            if !changed && (relevant.is_empty() || task=="product"&&relevant.iter().all(|(_,c)|
-                c["beforeValue"]["productId"]==c["afterValue"]["productId"]&&
-                c["method"]!="explicit_binding")){continue;}
+            let same_fact=|rs:&Value|{
+                if state(rs).as_deref()!=initial{return false;}
+                if task!="variant"{return true;}
+                // A value-preserving move is not a variant change, but
+                // an intermediate option intervention is not untouched.
+                unique_source_target(units,initial_rows,s).zip(unique_source_target(units,rs,s))
+                    .is_some_and(|((a,_),(b,_))|
+                        a["productId"]==b["productId"]&&option_target(a)==option_target(b)&&
+                        extra_option_labels(a)==extra_option_labels(b))
+            };
+            let changed=events.iter().any(|e|!same_fact(&e["beforeRows"])||!same_fact(&e["afterRows"]));
+            let only_other_fact=task!="type"&&relevant.iter().all(|(_,c)|
+                (c["method"]=="explicit_binding"&&c["kind"]!="type_change")||
+                (task=="product"&&c["beforeValue"]["productId"]==c["afterValue"]["productId"]&&
+                    c["method"]!="explicit_binding"));
+            if !changed&&(relevant.is_empty()||only_other_fact){continue;}
             o["outcome"]=json!("changed_requires_review");
             o["reason"]=json!("intervention_without_final_change");
             o["eligibleForCandidateLearning"]=json!(false);
@@ -1184,6 +1194,54 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn all_role_transitions_share_the_relationship_source_union(){
+        let roles=["name","address","phone","mobile","product","quantity","note"];
+        let task=|r:&str|match r{
+            "address"|"phone"|"mobile"=>Some("recipient_ownership"),
+            "product"=>Some("product_ownership"),"quantity"=>Some("quantity_link"),_=>None
+        };
+        for old in roles{
+            for new in roles{
+                let mut before=Candidates::new();let mut after=Candidates::new();
+                add(&mut before,(1,2),"type",old);add(&mut after,(1,2),"type",new);
+                let sources=relationship_sources(&before,&after);
+                let expected=[task(old),task(new)].into_iter().flatten().collect::<BTreeSet<_>>();
+                assert_eq!(sources.keys().map(|(_,task)|*task).collect::<BTreeSet<_>>(),expected);
+                // Collection does not assert eligibility or invent a
+                // relationship on either side of a role transition.
+                for (t,kind) in [(task(old),old),(task(new),new)]{
+                    if let Some(t)=t{assert!(sources[&((1,2),t)].contains(kind));}
+                }
+            }
+        }
+    }
+    #[test]
+    fn common_analysis_proves_written_relationships_not_arbitrary_transfers(){
+        let raw="송하인: 가상상사\n02-123-4567\n수취인: 김가상 010-2345-6789\nGT-1 수량: 2개\n\n수취인: 이가상 010-3456-7890\n709 수량: 3개";
+        let state=json!({"products":[
+            {"id":"pgt","code":"GT-1","name":"GT-1 / 기타 스탠드","category":"기타",
+                "origin":"FACTORY","active":true,"variants":[{"id":"vgt","color":"Black"}]},
+            {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대",
+                "origin":"FACTORY","active":true,"variants":[{"id":"v709","color":"Black"}]}
+            ],"aliases":[],"clients":[]});
+        let first=super::super::analyze(raw,&state,None).unwrap();
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let evidence=LearningSourceEvidence::new(&units,&first);
+        assert!(evidence.available);
+        let at=|token:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            (start,start+token.encode_utf16().count())
+        };
+        assert!(evidence.supports_role(at("김가상"),"name"));
+        assert!(evidence.supports_relation(at("010-2345-6789"),"recipient_ownership",
+            at("김가상"),"mobile"));
+        assert!(!evidence.supports_relation(at("010-2345-6789"),"recipient_ownership",
+            at("이가상"),"mobile"));
+        assert!(evidence.supports_relation(at("2개"),"quantity_link",at("GT-1"),"quantity"));
+        assert!(!evidence.supports_relation(at("2개"),"quantity_link",at("709"),"quantity"));
+        assert!(!evidence.supports_role(at("02-123-4567"),"phone"));
+    }
     #[test]
     fn unresolved_identity_does_not_erase_verified_count_value_or_item_link(){
         let raw="GT-1 3개";
