@@ -9156,6 +9156,12 @@ mod tests {
         assert_eq!(resolve_source_quantity_pairs(&boundaries,&unresolved),vec![((19,21),(15,18))]);
         unresolved.reverse();
         assert_eq!(resolve_source_quantity_pairs(&boundaries,&unresolved),vec![((19,21),(15,18))]);
+        // A genuinely dominated role is different from an unresolved
+        // rival. Its range cannot block another independent relation.
+        let mut dominated=claims;
+        dominated[1].2=QuantityRelationState::Dominated;
+        assert_eq!(resolve_source_quantity_pairs(&boundaries,&dominated),
+            vec![((4,6),(0,3)),((19,21),(15,18))]);
         // The same direct graph is used by normal quantity evaluation.
         // A competing direct edge counts; a dominated edge does not.
         for state in [QuantityRelationState::Competing,QuantityRelationState::Dominated]{
@@ -10194,6 +10200,15 @@ mod tests {
         assert!(items[0]["sources"].as_array().unwrap().iter().any(|s|s["field"]=="quantity"&&s["text"]=="3개"));
         assert!(result["candidates"].as_array().unwrap().iter().any(|s|s["kind"]=="quantity"&&
             s["text"]=="2개"&&s["recipientId"].is_null()));
+        // The previously approved ordinary order is also the
+        // end-to-end source-evidence regression, not a fabricated proof.
+        let relations=result["documentStructure"]["learningSourceEvidence"]["relations"].as_array().unwrap();
+        let at=|token:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count()})
+        };
+        assert!(relations.iter().any(|r|r["task"]=="quantity_link"&&r["source"]==at("3개")&&r["target"]==at("GT-1")));
+        assert!(!relations.iter().any(|r|r["task"]=="quantity_link"&&r["source"]==at("2개")));
     }
     #[test]
     fn ambiguous_model_keeps_written_item_role_and_independent_count(){
