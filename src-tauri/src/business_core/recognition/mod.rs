@@ -824,6 +824,12 @@ struct FieldTypeCandidate{
     score:i64,
     structural:bool,
 }
+// Delivery address envelopes and their separately written contacts
+// are compatible in both the common field graph and learning evidence.
+fn address_contact_compatible(a:&str,b:&str)->bool{
+    let contact=|k:&str|matches!(k,"phone"|"mobile"|"contact");
+    (a=="address"&&contact(b))||(b=="address"&&contact(a))
+}
 impl FieldTypeCandidate{
     fn overlaps(a:(usize,usize),b:(usize,usize))->bool{a.0<b.1&&b.0<a.1}
     fn competes(&self,other:&Self)->bool{
@@ -835,8 +841,7 @@ impl FieldTypeCandidate{
         }
         // The collected address value masks independently parsed phones.
         // Their envelope can overlap without consuming the same characters.
-        if (self.kind=="address"&&matches!(other.kind,"phone"|"mobile"))||
-            (other.kind=="address"&&matches!(self.kind,"phone"|"mobile")){return false;}
+        if address_contact_compatible(self.kind,other.kind){return false;}
         // A catalog configuration is evidence for the item/quantity
         // role graph, not another delivery field. The same characters
         // may be a written option or count until that graph compares them.
