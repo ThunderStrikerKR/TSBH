@@ -1252,7 +1252,12 @@ mod tests{
         let first=json!({"recipients":before,"candidates":candidates,
             "documentStructure":{"schemaVersion":2,"pattern":{"version":1,"roles":[1,8]},
                 "slots":[],"repeats":[],"structuralSlots":[{"start":a["start"],"end":a["end"],"roles":8},
-                    {"start":b["start"],"end":b["end"],"roles":8}]}});
+                    {"start":b["start"],"end":b["end"],"roles":8}],
+                "learningSourceEvidence":{"version":1,"occurrences":[
+                    {"start":a["start"],"end":a["end"],"kind":"registered"},
+                    {"start":b["start"],"end":b["end"],"kind":"registered"},
+                    {"start":q["start"],"end":q["end"],"kind":"quantity"}],
+                    "boundaries":[],"relations":[{"task":"quantity_link","source":q,"target":b}]}}});
         let mut block=q.clone();block["id"]=json!("q");
         let old_cell=json!({"recipientId":"r","itemId":"a","field":"quantity","value":"2"});
         let new_cell=json!({"recipientId":"r","itemId":"b","field":"quantity","value":"2"});
@@ -1273,6 +1278,21 @@ mod tests{
             serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="quantity_link").unwrap();
         assert_eq!(row["counts"]["explicitNegativeCandidates"]["previous:2"],1);
         assert_eq!(row["counts"]["explicitPositiveCandidates"]["previous"],1);
+        // The exact same manual transfer and values must not learn
+        // if the original source graph cannot corroborate the new link.
+        let mut unsupported=order.clone();
+        unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["documentStructure"]["learningSourceEvidence"]["relations"]=json!([]);
+        unsupported["recognitionAuditEvents"][0]["initialAnalysis"]=
+            unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+        let compared=compare(&unsupported).unwrap();
+        let link=rows(&compared["observations"]).find(|o|o["task"]=="quantity_link").unwrap();
+        assert_eq!(link["outcome"],"changed_requires_review");
+        assert_eq!(link["eligibleForCandidateLearning"],false);
+        assert!(link.get("positiveCandidates").is_none()&&link.get("negativeCandidates").is_none());
+        let count=rows(&compared["observations"]).find(|o|o["task"]=="quantity").unwrap();
+        assert_eq!(count["outcome"],"unchanged_observed");
+        assert_eq!(count["eligibleForCandidateLearning"],true);
         order["recognitionAuditEvents"]=json!([]);
         assert!(rows(&super::super::learning_context::summarize_confirmation(&order).unwrap()["fieldContextStatistics"]).next().is_none());
     }
@@ -1435,7 +1455,10 @@ mod tests{
             "roles":super::super::features::learning_role(k)})).collect::<Vec<_>>();
         let first=json!({"recipients":before,"candidates":candidates,"documentStructure":{
             "schemaVersion":2,"pattern":{"version":3,"roles":[1,8,1,16]},
-            "slots":slots,"structuralSlots":structural,"repeats":[]}});
+            "slots":slots,"structuralSlots":structural,"repeats":[],
+            "learningSourceEvidence":{"version":1,
+                "occurrences":[{"start":d["start"],"end":d["end"],"kind":"registered"}],
+                "boundaries":[],"relations":[]}}});
         p["learningActive"]=json!(true);
         p["confirmationSnapshot"]["recipients"]=after.clone();
         p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]=first.clone();
@@ -1487,6 +1510,23 @@ mod tests{
                 serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]=="repeat").cloned();
             repeat
         };
+        // The common discovery mask alone no longer proves the
+        // semantics of a manual correction. First assert that the
+        // competing roles without independent proof are held.
+        let compared_without_proof=compare(&competing).unwrap();
+        assert_eq!(compared_without_proof["auditCoverage"],"verified_manifest");
+        assert!(rows(&compared_without_proof["observations"]).any(|o|o["task"]=="type"&&
+            o["initialCandidates"]==json!(["quantity"])&&o["finalCandidates"]==json!(["product"])&&
+            o["outcome"]=="changed_requires_review"&&o["eligibleForCandidateLearning"]==false));
+        assert!(check(&competing).is_none());
+        // Unit fixture for downstream structural learning: inject the
+        // independent hard source-role record, not an initial winner.
+        // Production emission is separately tested through analyze().
+        competing["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["documentStructure"]["learningSourceEvidence"]["boundaries"]=
+            json!([{"start":d["start"],"end":d["end"],"kind":"product"}]);
+        competing["recognitionAuditEvents"][0]["initialAnalysis"]=
+            competing["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
         let compared=compare(&competing).unwrap();
         assert_eq!(compared["auditCoverage"],"verified_manifest");
         assert!(rows(&compared["observations"]).any(|o|o["task"]=="type"&&
@@ -1527,7 +1567,8 @@ mod tests{
         p["learningActive"]=json!(true);
         p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=json!({
             "schemaVersion":2,"pattern":{"version":1,"roles":[8]},"slots":[{"start":0,"line":0,"scalar":0,"paragraph":0}],
-            "repeats":[]});
+            "repeats":[],"learningSourceEvidence":{"version":1,
+                "occurrences":[{"start":0,"end":3,"kind":"registered"}],"boundaries":[],"relations":[]}});
         p["recognitionAuditEvents"][0]["initialAnalysis"]=p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
         p["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["audit"]);
         let o=field_observation(&p,"type");
@@ -1539,6 +1580,19 @@ mod tests{
             serde_json::from_str::<Value>(row["key"].as_str().unwrap()).unwrap()["task"]=="type").unwrap();
         assert_eq!(type_row["counts"]["explicitNegativeCandidates"]["quantity"],1);
         assert_eq!(type_row["counts"]["explicitPositiveCandidates"]["product"],1);
+        // A source-less external replacement does not acquire a type
+        // vote just because its exact block and audit chain match.
+        for occurrences in [json!([]),json!([{"start":0,"end":3,"kind":"quantity"}]),
+            json!([{"start":0,"end":3,"kind":"registered"},{"start":0,"end":3,"kind":"quantity"}])]{
+            let mut unsupported=p.clone();
+            unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["documentStructure"]["learningSourceEvidence"]["occurrences"]=occurrences;
+            unsupported["recognitionAuditEvents"][0]["initialAnalysis"]=
+                unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+            let o=field_observation(&unsupported,"type");
+            assert_eq!(o["outcome"],"changed_requires_review");
+            assert_eq!(o["eligibleForCandidateLearning"],false);
+        }
         p["recognitionAuditEvents"]=json!([]);
         assert!(rows(&super::super::learning_context::summarize_confirmation(&p).unwrap()["fieldContextStatistics"]).next().is_none());
     }
