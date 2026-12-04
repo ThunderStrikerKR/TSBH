@@ -148,6 +148,7 @@ pub(super) struct PatternIdentity{
 }
 pub(super) struct DocumentFeatures<'g,'a,'s>{
     geometry:&'g SourceGeometry<'a>,
+    pub(super) document:&'g DocumentCandidates<'a,'s>,
      pub(super) occurrences:&'g [DocumentOccurrence<'s>],
     pub(super) slots:Vec<FeatureSlot>,
     structural:Vec<Token>,
@@ -232,7 +233,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role})
+        Some(Self{geometry,document,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role})
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
