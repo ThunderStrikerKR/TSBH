@@ -14,7 +14,7 @@ const CORE:u16=NAME|CONTACT|ADDRESS|PRODUCT|QUANTITY;
 const LOCAL_PERIOD_LIMIT:usize=32;
 // Scope and direct-relation proof semantics changed; older proof records
 // are retained for replay, not accepted as current independent proof.
-pub(super) const LEARNING_SOURCE_EVIDENCE_VERSION:u64=3;
+pub(super) const LEARNING_SOURCE_EVIDENCE_VERSION:u64=4;
 
 fn role(kind:&str)->u16{
     match kind{
