@@ -217,7 +217,8 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
             labels.next().is_none().then(||label.to_owned())
         };
         let label=|anchor:Span|{
-            if matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),Some(1|2)){
+            if matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),
+                Some(1..=super::features::LEARNING_SOURCE_EVIDENCE_VERSION)){
                 relationship_label(first,s,anchor,task)
             }else{trace_label(anchor).or_else(||relationship_label(first,s,anchor,task))}
         };
@@ -971,7 +972,7 @@ struct LearningSourceEvidence{
 impl LearningSourceEvidence{
     fn new(units:&[u16],first:&Value)->Self{
         let wire=&first["documentStructure"]["learningSourceEvidence"];
-        let available=wire["version"]==2&&["occurrences","boundaries","relations"].iter()
+        let available=wire["version"].as_u64()==Some(super::features::LEARNING_SOURCE_EVIDENCE_VERSION)&&["occurrences","boundaries","relations"].iter()
             .all(|key|wire[*key].is_array())&&first["recognitionComplete"]!=false&&
             ["occurrences","boundaries"].iter().all(|key|
                 rows(&wire[*key]).all(|v|position(units,v).is_some()&&v["kind"].is_string()))&&
@@ -1208,7 +1209,7 @@ mod tests{
         // different initial/final decisions, including no proof.
         let raw="A B 2개";
         let units=raw.encode_utf16().collect::<Vec<_>>();
-        let mut first=json!({"documentStructure":{"learningSourceEvidence":{"version":2,
+        let mut first=json!({"documentStructure":{"learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
             "occurrences":[{"start":0,"end":1,"kind":"registered"},
                 {"start":2,"end":3,"kind":"registered"},{"start":4,"end":6,"kind":"quantity"}],
             "boundaries":[],"relations":[{"task":"quantity_link","source":{"start":4,"end":6},
@@ -1226,6 +1227,12 @@ mod tests{
             assert_eq!(cases[0]["reason"],"conflicting_source_relation");
             assert_eq!(cases[1]["eligibleForCandidateLearning"],true);
         }
+        let mut legacy=first.clone();
+        legacy["documentStructure"]["learningSourceEvidence"]["version"]=json!(2);
+        let mut previous=[obs(2,true)];
+        verify_learning_sources(&units,&legacy,&mut previous);
+        assert_eq!(previous[0]["eligibleForCandidateLearning"],false);
+        assert_eq!(previous[0]["sourceEvidenceStatus"],"unproven");
         first["documentStructure"]["learningSourceEvidence"]["relations"]=json!([]);
         let mut cases=[obs(0,false),obs(2,true)];
         verify_learning_sources(&units,&first,&mut cases);
@@ -1327,7 +1334,7 @@ mod tests{
             "documentStructure":{"schemaVersion":2,"pattern":{"version":1,"roles":[1,8]},
                 "slots":[],"repeats":[],"structuralSlots":[{"start":a["start"],"end":a["end"],"roles":8},
                     {"start":b["start"],"end":b["end"],"roles":8}],
-                "learningSourceEvidence":{"version":2,"occurrences":[
+                "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,"occurrences":[
                     {"start":a["start"],"end":a["end"],"kind":"registered"},
                     {"start":b["start"],"end":b["end"],"kind":"registered"},
                     {"start":q["start"],"end":q["end"],"kind":"quantity"}],
@@ -1530,7 +1537,7 @@ mod tests{
         let first=json!({"recipients":before,"candidates":candidates,"documentStructure":{
             "schemaVersion":2,"pattern":{"version":3,"roles":[1,8,1,16]},
             "slots":slots,"structuralSlots":structural,"repeats":[],
-            "learningSourceEvidence":{"version":2,
+            "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
                 "occurrences":[{"start":d["start"],"end":d["end"],"kind":"registered"}],
                 "boundaries":[],"relations":[]}}});
         p["learningActive"]=json!(true);
@@ -1652,7 +1659,7 @@ mod tests{
         p["learningActive"]=json!(true);
         p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=json!({
             "schemaVersion":2,"pattern":{"version":1,"roles":[8]},"slots":[{"start":0,"line":0,"scalar":0,"paragraph":0}],
-            "repeats":[],"learningSourceEvidence":{"version":2,
+            "repeats":[],"learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
                 "occurrences":[{"start":0,"end":3,"kind":"registered"}],"boundaries":[],"relations":[]}});
         p["recognitionAuditEvents"][0]["initialAnalysis"]=p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
         p["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["audit"]);
