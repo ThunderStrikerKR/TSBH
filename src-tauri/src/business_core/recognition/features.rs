@@ -884,7 +884,7 @@ mod tests{
         }
         occurrences.sort_unstable();
         let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),
-            occurrences,incomplete:false};
+            occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let features=DocumentFeatures::build(&geometry,&document).unwrap();
         let structure=features.learning_projection();
         assert_eq!(structure["slots"].as_array().unwrap().len(),6);
@@ -920,7 +920,7 @@ mod tests{
             kind:"registered",product:Some("p"),alias:None});
         competing_occurrences.sort_unstable();
         let competing_document=DocumentCandidates{rows:vec![],partitions:vec![],
-            boundary_lines:Default::default(),occurrences:competing_occurrences,incomplete:false};
+            boundary_lines:Default::default(),occurrences:competing_occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let competing=DocumentFeatures::build(&geometry,&competing_document).unwrap().learning_projection();
         assert_eq!(competing["slots"][2]["structuralSource"]["independentRoles"],PRODUCT);
         assert_eq!(competing["slots"][2]["structuralSource"]["nested"][0]["role"],ADDRESS);
@@ -934,7 +934,7 @@ mod tests{
         }
         auxiliary_occurrences.sort_unstable();
         let auxiliary_document=DocumentCandidates{rows:vec![],partitions:vec![],
-            boundary_lines:Default::default(),occurrences:auxiliary_occurrences,incomplete:false};
+            boundary_lines:Default::default(),occurrences:auxiliary_occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let auxiliary=DocumentFeatures::build(&geometry,&auxiliary_document).unwrap().learning_projection();
         assert_eq!(auxiliary["structuralSlots"],structure["structuralSlots"]);
         assert_eq!(auxiliary["repeats"],structure["repeats"]);
@@ -983,7 +983,7 @@ mod tests{
                 let end=start+text.len();cursor=end;
                 DocumentOccurrence{span:DocumentSpan{start,end},kind,product,alias:None}
             }).collect();
-            let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false};
+            let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
             let features=DocumentFeatures::build(&geometry,&document).unwrap();
             assert_eq!(features.occurrences.len(),fields.len());
             assert_eq!(features.candidate_gap(0,1),Some((1,1)));
@@ -1039,7 +1039,7 @@ mod tests{
                 let end=start+text.len();cursor=end;
                 DocumentOccurrence{span:DocumentSpan{start,end},kind,product:None,alias:None}
             }).collect();
-        let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false};
+        let document=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let features=DocumentFeatures::build(&geometry,&document).unwrap();
         let orders=features.delivery_patterns.iter().filter_map(|layout|{
             let n=layout.iter().position(|&r|r==NAME)?;
@@ -1150,7 +1150,7 @@ mod tests{
                 let end=start+text.len();cursor=end;
                 DocumentOccurrence{span:DocumentSpan{start,end},kind,product:None,alias:None}
             }).collect();
-        let doc=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false};
+        let doc=DocumentCandidates{rows:vec![],partitions:vec![],boundary_lines:Default::default(),occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
         let features=DocumentFeatures::build(&geometry,&doc).unwrap();
         let grouped=group_delivery_roles(&features.structural,&doc.occurrences);
         let old=legacy_v3_learning_layouts(&grouped);
