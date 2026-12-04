@@ -711,6 +711,23 @@ fn recipient_proposals<'a>(line:&'a str,address:Option<usize>,contact:Option<usi
 struct ProductProbe<'s>{
     hypotheses:model::ProductHypotheses<'s>,
     evaluated:Option<EvaluatedProduct>,
+    // Restricted hypotheses are derivatives of this existing lexical
+    // pool. Their identity is the pre-evaluation occurrence condition.
+    scoped:std::sync::Mutex<BTreeMap<model::SourceScopeCondition,
+        Option<Arc<model::ProductHypotheses<'s>>>>>,
+}
+impl<'s> ProductProbe<'s>{
+    fn scoped_pool(&self,text:&str,state:&Value,key:&model::SourceScopeCondition)
+        ->Option<Option<Arc<model::ProductHypotheses<'s>>>>{
+        if *key==model::SourceScopeCondition::default(){return Some(None);}
+        let mut scoped=self.scoped.lock().expect("source occurrence conditions");
+        // A non-default key records an exclusion that triggers the
+        // existing scope operation. None is a proven rejected scope.
+        scoped.entry(key.clone()).or_insert_with(||{
+            model::source_scope(text,&self.hypotheses,state,|kind,span|key.permits(kind,span))
+                .flatten().map(Arc::new)
+        }).clone().map(Some)
+    }
 }
 #[derive(Clone)]
 struct EvaluatedProduct{
@@ -788,7 +805,8 @@ impl<'a,'s> ProductSearch<'a,'s>{
             return;
         }
         self.probes.insert(text,ProductProbe{
-            hypotheses:model::collect_prepared(text,self.state,self.client,&self.catalog),evaluated:None});
+            hypotheses:model::collect_prepared(text,self.state,self.client,&self.catalog),evaluated:None,
+            scoped:std::sync::Mutex::new(BTreeMap::new())});
     }
     fn ensure_evaluated(&mut self,text:&'a str){
         self.prepare(text);
@@ -1274,7 +1292,7 @@ struct ProductSlice<'a>{
     explicit_quantities:Vec<quantity::Quantity>,
     // All semantic source conditions, not only the unscoped pool,
     // belong to the existing document-owned slice.
-    source_roles:std::sync::Mutex<BTreeMap<SourceItemCondition,Arc<SourceItemRelations>>>,
+    source_roles:std::sync::Mutex<BTreeMap<model::SourceScopeCondition,Arc<SourceItemRelations>>>,
 }
 fn product_slice<'a>(line:&RecordSlice<'a>,address:Option<usize>,name:Option<(usize,usize)>,
     phone:&Regex,search:&mut ProductSearch<'a,'_>)->Option<ProductSlice<'a>>{
@@ -1362,11 +1380,9 @@ fn source_candidate_observation(c:&model::ProductRelationCandidate)->SourceCandi
     configuration.sort_unstable();configuration.dedup();
     (c.span,c.product_id.clone(),c.variant_id.clone(),configuration,c.relation_status.label())
 }
-#[derive(Debug,PartialEq,Eq,PartialOrd,Ord)]
-struct SourceItemCondition{
-    identity_spans:Vec<QuantitySourceExtent>,
-    configuration_spans:Vec<QuantitySourceExtent>,
-    candidates:Vec<SourceCandidateObservation>,
+#[cfg(test)]
+thread_local!{
+    static SOURCE_ROLE_EVALUATIONS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};
 }
 #[derive(Debug,PartialEq)]
 struct SourceItemRelations{
@@ -1381,25 +1397,34 @@ impl SourceItemRelations{
     }
 }
 impl ProductSlice<'_>{
+    fn source_scope_condition(&self,pool:&model::ProductHypotheses<'_>,
+        fields:&FieldTypeSelection)->model::SourceScopeCondition{
+        model::source_scope_condition(self.matching,pool,|kind,(a,b)|
+            fields.permits(kind,(self.offset+a,self.offset+b)))
+    }
+    #[cfg(test)]
     fn source_scope<'s>(&self,pool:&model::ProductHypotheses<'s>,state:&Value,
         fields:&FieldTypeSelection)->Option<Option<model::ProductHypotheses<'s>>>{
-        model::source_scope(self.matching,pool,state,|kind,(a,b)|
-            fields.permits(kind,(self.offset+a,self.offset+b)))
+        let key=self.source_scope_condition(pool,fields);
+        model::source_scope(self.matching,pool,state,|kind,span|key.permits(kind,span))
     }
     fn source_relation_input(&self,line:usize,geometry:&SourceGeometry<'_>,
         pool:&model::ProductHypotheses<'_>)->Arc<SourceItemRelations>{
-        let (identities,configuration)=model::quantity_role_spans(self.matching,pool);
-        let mut candidates=model::source_relation_candidates(self.matching,pool).to_vec();
-        candidates.sort_by_cached_key(source_candidate_observation);
-        candidates.dedup_by(|a,b|source_candidate_observation(a)==source_candidate_observation(b));
-        let key=SourceItemCondition{identity_spans:identities.to_vec(),configuration_spans:configuration.to_vec(),
-            candidates:candidates.iter().map(source_candidate_observation).collect()};
+        self.relation_input_for_condition(line,geometry,pool,&model::SourceScopeCondition::default())
+    }
+    fn relation_input_for_condition(&self,line:usize,geometry:&SourceGeometry<'_>,
+        pool:&model::ProductHypotheses<'_>,key:&model::SourceScopeCondition)->Arc<SourceItemRelations>{
         let mut stored=self.source_roles.lock().expect("source item conditions");
-        stored.entry(key).or_insert_with_key(|key|{
-            // Generate the shared role input before either consumer
-            // chooses its result. All role indices refer to this pool.
-            let roles=evaluate_item_quantity_roles(self,line,geometry,
-                &key.identity_spans,&key.configuration_spans,&candidates);
+        stored.entry(key.clone()).or_insert_with(||{
+            // Candidate/identity and role evaluation are behind the
+            // lookup, not required to construct its identity.
+            let (identities,configuration)=model::quantity_role_spans(self.matching,pool);
+            let mut candidates=model::source_relation_candidates(self.matching,pool).to_vec();
+            candidates.sort_by_cached_key(source_candidate_observation);
+            candidates.dedup_by(|a,b|source_candidate_observation(a)==source_candidate_observation(b));
+            #[cfg(test)]
+            SOURCE_ROLE_EVALUATIONS.with(|n|n.set(n.get()+1));
+            let roles=evaluate_item_quantity_roles(self,line,geometry,identities,configuration,&candidates);
             Arc::new(SourceItemRelations{candidates:candidates.into(),roles})
         }).clone()
     }
@@ -7249,17 +7274,20 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // positioned identity with the common field graph before choosing
         // the SKU and its source span. Reuse the exact same surviving
         // candidate pool for the quantity/configuration comparison.
-        let Some(scope)=search.probes.get(skip_until).and_then(|p|
-            slice.source_scope(&p.hypotheses,state,field_selection))else{
+        let Some((condition,scope))=search.probes.get(skip_until).and_then(|p|{
+            let condition=slice.source_scope_condition(&p.hypotheses,field_selection);
+            let scope=p.scoped_pool(skip_until,state,&condition)?;
+            Some((condition,scope))
+        })else{
             add_match(&mut deferred,line,slice.offset,slice.offset+trimmed.len(),"product",
                 trimmed.to_owned(),"상품과 다른 정보의 원문 구간 상충; 확인 필요");
             continue;
         };
         // The same document-owned slice supplies the unscoped and
         // scoped relation inputs before weighted business SKU selection.
-        let pool=scope.as_ref().unwrap_or(&search.probes.get(skip_until)
+        let pool=scope.as_deref().unwrap_or(&search.probes.get(skip_until)
             .expect("prepared source pool").hypotheses);
-        let source_input=slice.source_relation_input(line.number,geometry,pool);
+        let source_input=slice.relation_input_for_condition(line.number,geometry,pool,&condition);
         let mut evaluated=if let Some(ref pool)=scope{
             evaluate_product_relations(skip_until,pool,include_trace,profile)
         }else{search.evaluation(skip_until)};
@@ -10204,6 +10232,43 @@ mod tests {
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
+    }
+    #[test]
+    fn scoped_source_condition_is_identified_before_pool_identity_and_role_evaluation(){
+        let catalog=state();
+        let raw="709 2개";
+        let geometry=SourceGeometry::new(raw);
+        let mut search=ProductSearch::new(&catalog,"");
+        let document=collect_document(&geometry,&phone_regex(),&recipient_label(),&mut search);
+        let row=&document.rows[document.partitions[0][0].rows[0]];
+        let slice=&row.product_slices[&None];
+        let probe=&search.probes[slice.matching];
+        let before=model::source_evaluation_counts();
+        let roles_before=SOURCE_ROLE_EVALUATIONS.with(|n|n.get());
+        let fields=FieldTypeSelection{selected:vec![FieldTypeCandidate{kind:"name",
+            span:(4,raw.len()),priority:3,score:1,structural:true}],..Default::default()};
+        let key=slice.source_scope_condition(&probe.hypotheses,&fields);
+        assert_ne!(key,model::SourceScopeCondition::default());
+        assert_eq!(model::source_evaluation_counts(),before);
+        let pool=probe.scoped_pool(slice.matching,&catalog,&key).unwrap().unwrap();
+        let first=slice.relation_input_for_condition(row.line.number,&geometry,&pool,&key);
+        let evaluated=model::source_evaluation_counts();
+        assert_eq!(evaluated,(before.0+1,before.1+1));
+        assert_eq!(SOURCE_ROLE_EVALUATIONS.with(|n|n.get()),roles_before+1);
+        // Scores and repeated field occurrences do not change the
+        // positioned permit decisions that identify this condition.
+        let mut same_fields=fields;
+        same_fields.selected[0].score=100;
+        same_fields.selected.push(same_fields.selected[0].clone());
+        let same=slice.source_scope_condition(&probe.hypotheses,&same_fields);
+        assert_eq!(key,same);
+        let second_pool=probe.scoped_pool(slice.matching,&catalog,&same).unwrap().unwrap();
+        let second=slice.relation_input_for_condition(row.line.number,&geometry,&second_pool,&same);
+        assert!(Arc::ptr_eq(&pool,&second_pool)&&Arc::ptr_eq(&first,&second));
+        assert_eq!(model::source_evaluation_counts(),evaluated);
+        assert_eq!(SOURCE_ROLE_EVALUATIONS.with(|n|n.get()),roles_before+1);
+        let unrestricted=slice.source_relation_input(row.line.number,&geometry,&probe.hypotheses);
+        assert!(!Arc::ptr_eq(&first,&unrestricted));
     }
     #[test]
     fn configuration_fragment_comparison_requires_independent_owner_and_positioned_evidence(){
