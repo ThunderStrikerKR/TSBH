@@ -1209,33 +1209,42 @@ fn common_item_hint(text:&str)->bool{common_item_pattern().is_match(text)}
 // establish common distribution while a rival explains the same text
 // as an item configuration. Preserve the pre-existing hint syntax for
 // an undisputed source; a distinct explicit common label is authoritative.
-fn evaluate_item_scope(text:&str,offset:usize,explicit:bool,
-    fields:&FieldTypeSelection,identities:&[model::ProductRelationCandidate])->ItemScope{
+// One scope-marker comparison for operational and independent-source
+// evidence. The consumers supply their own proven/competing field and
+// identity evidence, never a second interpretation of the marker.
+fn evaluate_scope_markers(text:&str,explicit:bool,mut fields:impl FnMut((usize,usize))->(bool,bool),
+    mut catalog:impl FnMut((usize,usize))->(bool,bool))->ItemScope{
     if explicit{return ItemScope::Common;}
     let mut competing=false;
     for hint in common_item_pattern().find_iter(text){
         let span=(hint.start(),hint.end());
-        let absolute=(offset+span.0,offset+span.1);
-        let other_field=|c:&FieldTypeCandidate|matches!(c.kind,"name"|"address"|"phone"|"mobile"|"note")&&
-            FieldTypeCandidate::overlaps(c.span,absolute);
-        if fields.selected.iter().any(other_field){continue;}
-        if fields.unresolved.iter().chain(&fields.recipient_alternatives).any(other_field){
-            competing=true;continue;
-        }
-        let mut explained=false;
-        let mut unexplained=false;
-        for c in identities.iter().filter(|c|c.relation_status.participates()){
-            if std::iter::once(c.span).chain(c.configuration.iter().copied())
-                .any(|(a,b)|a<=span.0&&span.1<=b){explained=true;}
-            else{unexplained=true;}
-        }
-        match (explained,unexplained){
+        let (protected,uncertain)=fields(span);
+        if protected{continue;}
+        if uncertain{competing=true;continue;}
+        match catalog(span){
             (true,true)=>competing=true,
             (true,false)=>{},
             (false,_)=>return ItemScope::Common,
         }
     }
     if competing{ItemScope::Competing}else{ItemScope::Individual}
+}
+fn evaluate_item_scope(text:&str,offset:usize,explicit:bool,
+    fields:&FieldTypeSelection,identities:&[model::ProductRelationCandidate])->ItemScope{
+    evaluate_scope_markers(text,explicit,|span|{
+        let absolute=(offset+span.0,offset+span.1);
+        let other_field=|c:&FieldTypeCandidate|matches!(c.kind,"name"|"address"|"phone"|"mobile"|"note")&&
+            FieldTypeCandidate::overlaps(c.span,absolute);
+        (fields.selected.iter().any(other_field),
+            fields.unresolved.iter().chain(&fields.recipient_alternatives).any(other_field))
+    },|span|{
+        let mut explained=false;let mut unexplained=false;
+        for c in identities.iter().filter(|c|c.relation_status.participates()){
+            let covered=model::scope_hint_covered(span,c.span,&c.configuration);
+            explained|=covered;unexplained|=!covered;
+        }
+        (explained,unexplained)
+    })
 }
 #[derive(Debug)]
 struct ContactCandidate{
@@ -5021,19 +5030,17 @@ fn resolve_source_quantity_pairs(
     // Distinct pairs may overlap on either end. Compare all relevant
     // extents using an interval sweep, not previously accepted pairs.
     let mut extents=viable.iter().enumerate().flat_map(|(i,&(s,t))|
-        [(s.0,s.1,i,false),(t.0,t.1,i,true)]).collect::<Vec<_>>();
+        [(s.0,s.1,i),(t.0,t.1,i)]).collect::<Vec<_>>();
     extents.sort_unstable();
     let mut competing=BTreeSet::new();
-    let mut active=Vec::<(usize,usize,usize,bool)>::new();
-    for e in extents{
-        active.retain(|p|p.1>e.0);
-        for p in &active{
-            if p.2==e.2{continue;}
-            // Separate count or identity claims consuming intersecting
-            // original characters are competing, even across roles.
-            competing.insert(p.2);competing.insert(e.2);
+    let mut begin=0;
+    while begin<extents.len(){
+        let mut end=begin+1;let mut far=extents[begin].1;
+        while end<extents.len()&&extents[end].0<far{
+            far=far.max(extents[end].1);end+=1;
         }
-        active.push(e);
+        if end-begin>1{competing.extend(extents[begin..end].iter().map(|e|e.2));}
+        begin=end;
     }
     viable.into_iter().enumerate().filter_map(|(i,p)|(!competing.contains(&i)).then_some(p)).collect()
 }
@@ -5045,15 +5052,13 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
     let mut relations=BTreeSet::<(&'static str,Extent,Extent)>::new();
     let mut disputed_counts=BTreeSet::<Extent>::new();
     let mut count_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
-    let mut common_spans=Vec::<Extent>::new();
+    let mut non_individual_items=BTreeSet::<Extent>::new();
     // Retain all raw record alternatives. A competing claim is never
     // silently replaced by the partition that happened to win.
     for row in &document.rows{
         let line=&row.line;
         let absolute=|(a,b):Extent|(line.start+a,line.start+b);
-        let extent=(line.start,line.start+line.text.len());
         if row.zone==SourceZone::Sender||row.ignored{continue;}
-        if row.zone==SourceZone::Common||row.common_hint{common_spans.push(extent);}
         let explicit=row.explicit_name;
         if let Some(name)=explicit{boundaries.insert((absolute(name),"name"));}
         if let Some(note)=row.note.as_ref().filter(|n|n.span.0<n.span.1){
@@ -5083,12 +5088,22 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
         }
         // Reuse all cached source slices and their original identity /
         // configuration claims. Do not re-run product or quantity scoring.
-        if row.labelled_postcode||row.zone==SourceZone::Common||row.common_hint{continue;}
+        if row.labelled_postcode{continue;}
         for slice in row.product_slices.values(){
             let Some(probe)=search.probes.get(slice.matching)else{continue;};
             let (identities,configuration)=model::quantity_role_spans(slice.matching,&probe.hypotheses);
             let (counts,competing,_)=collected_item_quantities(slice,line.number,geometry,identities);
             let at=|(a,b):Extent|absolute((slice.offset+a,slice.offset+b));
+            let scope=evaluate_scope_markers(slice.text,row.explicit_zone==Some(SourceZone::Common),|span|{
+                let span=(slice.offset+span.0,slice.offset+span.1);
+                // The explicit written name is a hard constraint; other
+                // lexical field alternatives remain competing evidence.
+                let protected=row.explicit_name.is_some_and(|n|FieldTypeCandidate::overlaps(n,span));
+                let uncertain=row.names.iter().any(|n|FieldTypeCandidate::overlaps(n.span,span))||
+                    row.address_candidates.iter().any(|a|FieldTypeCandidate::overlaps(a.span,span))||
+                    row.contacts.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span));
+                (protected,uncertain)
+            },|span|model::source_scope_hint_coverage(&probe.hypotheses,span));
             for q in competing{disputed_counts.insert(at((q.start,q.end)));}
             let mut targets=identities.iter().copied().collect::<Vec<_>>();
             targets.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
@@ -5096,6 +5111,12 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             for target in targets{
                 if independent.last().is_some_and(|p|p.0<=target.0&&target.1<=p.1){continue;}
                 independent.push(target);
+            }
+            // Scope constrains individual ownership, not an otherwise
+            // independent item/count fact. Preserve all scope rivals
+            // at the item extent instead of excluding an entire record.
+            if !scope.is_individual(){
+                non_individual_items.extend(independent.iter().copied().map(at));
             }
             // The written recipient and independent item extent are
             // a distinct relation. Do not require a quantity to exist.
@@ -5127,11 +5148,11 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             }
         }
     }
-    let in_common=|s:Extent|common_spans.iter().any(|&p|FieldTypeCandidate::overlaps(p,s));
-    // Explicit written owner relations must not imply individual
-    // ownership of a common order. Do not elevate a lexical repeat or
-    // nearest-name hypothesis to a proven relation.
-    relations.retain(|(task,s,_)|*task!="product_ownership"||!in_common(*s));
+    // Shared or contested scope is not proof of an individual owner.
+    // The established shared-source eligibility check still governs
+    // whether a written product/count fact can contribute a vote.
+    relations.retain(|(task,s,_)|*task!="product_ownership"||
+        !non_individual_items.iter().any(|&p|FieldTypeCandidate::overlaps(p,*s)));
     // Freeze all independent field boundaries before comparing pairs.
     // Collect each relation and all rival claims, then resolve both ends
     // in a batch. No projection may insert a boundary during evaluation.
@@ -5147,8 +5168,7 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
         }
         for &target in &distinct{item_claims.entry(target).or_default().insert(source);}
         if let [target]=distinct.as_slice(){
-            if !disputed_counts.contains(&source)&&!in_common(source)&&!in_common(*target)&&
-                !FieldTypeCandidate::overlaps(source,*target){
+            if !disputed_counts.contains(&source)&&!FieldTypeCandidate::overlaps(source,*target){
                 direct_pairs.insert((source,*target));
             }
         }
