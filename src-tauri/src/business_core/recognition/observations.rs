@@ -173,14 +173,15 @@ impl<'a> OwnerIndex<'a>{
         self.unique_anchor(first.row)
     }
 }
-fn owner_observations(units:&[u16],first:&Value,final_rows:&Value)->Vec<Value>{
+fn owner_observations(units:&[u16],first:&Value,final_rows:&Value,
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
     let before=OwnerIndex::new(units,&first["recipients"]);
     let after=OwnerIndex::new(units,final_rows);
-    owner_observations_indexed(units,first,&before,&after)
+    owner_observations_indexed(units,first,&before,&after,sources)
 }
-fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,after:&OwnerIndex<'_>)->Vec<Value>{
+fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,after:&OwnerIndex<'_>,
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
     let trace=&first["recipientOwnerTrace"];
-    if trace["schemaVersion"]!=1{return Vec::new();}
     let mut originals=BTreeMap::<Span,Vec<&Value>>::new();
     for candidate in rows(&first["candidates"]){
         if let Some(s)=span(units,candidate){
@@ -188,22 +189,28 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
         }
     }
     let mut decisions=BTreeMap::<Span,Vec<&Value>>::new();
-    for d in rows(&trace["decisions"]){
-        if let Some(s)=position(units,&d["source"]){
-            decisions.entry(s).or_default().push(d);
+    if trace["schemaVersion"]==1{
+        for d in rows(&trace["decisions"]){
+            if let Some(s)=position(units,&d["source"]){
+                decisions.entry(s).or_default().push(d);
+            }
         }
     }
     let mut result=Vec::new();
-    for (s,entries) in decisions{
-        let d=entries[0];
-        let kind=d["source"]["kind"].as_str().unwrap_or("");
+    for (&(s,task),kinds) in sources{
+        if task!="recipient_ownership"{continue;}
+        let entries=decisions.get(&s).map(Vec::as_slice).unwrap_or(&[]);
+        // phone/mobile are two storage slots for the same source role.
+        let kind=originals.get(&s).filter(|v|v.len()==1).and_then(|v|v.first())
+            .and_then(|v|v["kind"].as_str()).filter(|k|kinds.contains(*k))
+            .or_else(||kinds.iter().next().map(String::as_str)).unwrap_or("");
         if !delivery(kind){continue;}
         let mut initial=None;
         let mut final_anchor=None;
         let mut initial_relation=None;
         let mut final_relation=None;
         let mut reason="ambiguous_or_stale_source";
-        if entries.len()==1{
+        if let [d]=entries{
             let selected=position(units,&d["selectedAnchor"])
                 .filter(|_|d["selectedAnchor"]["kind"]=="name");
             let candidates=rows(&d["candidates"]).filter_map(|c|{
@@ -222,15 +229,35 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
                 if initial.is_some() && initial==selected && candidates.len()==2 &&
                     candidates[0].0!=candidates[1].0 && candidates[0].1!=candidates[1].1 &&
                     candidates.iter().all(|(p,_)|before.has_unique_anchor(*p)){
-                    initial_relation=initial.and_then(relation);
-                    final_relation=final_anchor.map(|p|relation(p).unwrap_or("outside_traced_candidates"));
+                    initial_relation=initial.and_then(relation).map(str::to_owned);
+                    final_relation=final_anchor.and_then(|p|relation(p).map(str::to_owned)
+                        .or_else(||relationship_label(first,s,p,"recipient_ownership")));
                     reason=if initial_relation.is_none(){"initial_anchor_not_traced"}
                         else if final_anchor.is_none(){"final_owner_unverified"}
-                        else if final_relation==Some("outside_traced_candidates"){"final_anchor_not_traced"}
+                        else if final_relation.is_none(){"final_anchor_not_traced"}
                         else if initial==final_anchor{"same_verified_anchor"}
                         else{"different_verified_anchor"};
                 }else{reason="initial_owner_unverified";}
             }
+        }else if entries.is_empty(){
+            // Collect a relationship even when the old adjacent trace
+            // did not represent it. A change still requires both
+            // verified source anchors and independent source proof
+            // at the shared learning gate. No new weak vote solely
+            // from a single or untraced candidate.
+            let original=String::from_utf16_lossy(&units[s.0..s.1]);
+            let original=originals.get(&s).filter(|v|v.len()==1).and_then(|v|v.first())
+                .filter(|c|c["kind"].as_str()==Some(kind)).and_then(|c|c["value"].as_str())
+                .unwrap_or(&original);
+            initial=before.owner(s,kind,original);
+            final_anchor=after.owner(s,kind,original);
+            initial_relation=initial.and_then(|p|relationship_label(first,s,p,task));
+            final_relation=final_anchor.and_then(|p|relationship_label(first,s,p,task));
+            reason=if originals.get(&s).is_some_and(|v|v.len()==1)&&initial.is_some()&&
+                final_anchor.is_some()&&initial!=final_anchor&&initial_relation.is_some()&&
+                final_relation.is_some()&&initial_relation!=final_relation{
+                "different_verified_anchor"
+            }else{"untraced_or_unresolved_source"};
         }
         let outcome=match reason{
             "same_verified_anchor"=>"unchanged_observed",
@@ -726,7 +753,10 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
             observation["reason"]=json!("explicit_intervention_without_final_change");
             continue;
         }
-        if observation["reason"]!="different_verified_anchor"{continue;}
+        if observation["reason"]!="different_verified_anchor"||
+            singleton(&observation["initialCandidates"]).is_none()||
+            singleton(&observation["finalCandidates"]).is_none()||
+            observation["initialCandidates"]==observation["finalCandidates"]{continue;}
         let (Some(initial),Some(final_anchor))=(position(units,&observation["initialAnchor"]),
             position(units,&observation["finalAnchor"]))else{continue;};
         let Some(chain)=verified_chain(&ordered,initial,final_anchor,state)else{continue;};
@@ -1083,7 +1113,7 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
             "requiresReview":status!="unchanged_observed"
         }));
     }
-    observations.extend(owner_observations(&units,first,&snapshot["recipients"]));
+    observations.extend(owner_observations(&units,first,&snapshot["recipients"],&relation_sources));
     observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&relation_sources));
     reconcile_owner_audits(payload,&units,first,&mut observations)?;
     verify_learning_sources(&units,first,&mut observations);
