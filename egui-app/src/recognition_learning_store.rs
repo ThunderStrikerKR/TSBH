@@ -10,7 +10,7 @@ use std::collections::{BTreeMap,BTreeSet};
 const FEATURE_VERSION:i64=2;
 // Bump whenever the meaning of a contribution or its input changes,
 // even if the public context feature keys stay the same.
-const CONTRIBUTION_VERSION:i64=16;
+const CONTRIBUTION_VERSION:i64=17;
 const SCALARS:[&str;7]=["observationCount","independentOrders","weakIndependentOrders",
     "weakUnchangedCount","explicitCorrectionCount","explicitCorrectionOrders","pendingCorrectionCount"];
 const MAPS:[&str;6]=["weakCandidates","explicitPositiveCandidates","explicitNegativeCandidates",
