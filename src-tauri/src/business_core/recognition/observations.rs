@@ -993,7 +993,7 @@ struct LearningSourceEvidence{
 impl LearningSourceEvidence{
     fn new(units:&[u16],first:&Value)->Self{
         let wire=&first["documentStructure"]["learningSourceEvidence"];
-        let available=wire["version"]==1&&["occurrences","boundaries","relations"].iter()
+        let available=wire["version"]==2&&["occurrences","boundaries","relations"].iter()
             .all(|key|wire[*key].is_array())&&first["recognitionComplete"]!=false&&
             ["occurrences","boundaries"].iter().all(|key|
                 rows(&wire[*key]).all(|v|position(units,v).is_some()&&v["kind"].is_string()))&&
@@ -1043,6 +1043,13 @@ impl LearningSourceEvidence{
         (role!="contact"||self.lexical_contacts.contains(&s))&&
             self.candidates.exact_role(s,role)&&!self.candidates.conflicts(s,role)
     }
+    // A missing proof is not a contradiction. A unique, independently
+    // supported rival is a contradiction for weak and strong alike.
+    fn contradicts_relation(&self,s:Span,task:&str,target:Span,kind:&str)->bool{
+        let Some(targets)=self.relations.get(&(s,task.to_owned())).filter(|_|self.available)else{return false;};
+        if targets.len()!=1||targets.contains(&target){return false;}
+        targets.iter().any(|&rival|self.supports_relation(s,task,rival,kind))
+    }
     fn supports_relation(&self,s:Span,task:&str,target:Span,kind:&str)->bool{
         if !self.supports_role(s,kind)||self.isolated(target){return false;}
         let target_kind=if task=="quantity_link"{"product"}else{"name"};
@@ -1078,17 +1085,26 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
         // written values. Keep those facts separate from ownership.
         // For untouched observations retain the established weak status
         // unless new hard source evidence contradicts the type.
-        if !corrected{
-            if evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r)){
-                withhold(o,"conflicting_source_boundary");
-            }
-            continue;
+        // Both strengths must respect the same source contradictions.
+        // An unchanged result needs no new affirmative proof, but cannot
+        // receive weak credit when the independent source disproves it.
+        if evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r)){
+            withhold(o,"conflicting_source_boundary");continue;
         }
+        if matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link")&&
+            position(units,&o["finalAnchor"]).is_some_and(|t|evidence.contradicts_relation(s,task,t,kind)){
+            withhold(o,"conflicting_source_relation");continue;
+        }
+        if !corrected{continue;}
         let supported=match task{
             "type"=>evidence.supports_role(s,kind),
             "recipient_ownership"|"product_ownership"|"quantity_link"=>
                 position(units,&o["finalAnchor"]).is_some_and(|t|evidence.supports_relation(s,task,t,kind)),
-            "product"|"variant"|"quantity"=>evidence.supports_role(s,kind),
+            // These have already passed their independent, source-based
+            // product/option/count proof in reconcile_field_audits.
+            // Do not require a second positive role proof or discard
+            // verified values merely because a legacy relation is absent.
+            "product"|"variant"|"quantity"=>true,
             _=>false,
         };
         if !supported{withhold(o,"independent_source_support_unavailable");}
@@ -1222,6 +1238,36 @@ mod tests{
         }
     }
     #[test]
+    fn independent_relation_contradiction_applies_to_weak_and_corrected_observations(){
+        // Unit proof fixture: compare the same source facts against
+        // different initial/final decisions, including no proof.
+        let raw="A B 2개";
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let mut first=json!({"documentStructure":{"learningSourceEvidence":{"version":2,
+            "occurrences":[{"start":0,"end":1,"kind":"registered"},
+                {"start":2,"end":3,"kind":"registered"},{"start":4,"end":6,"kind":"quantity"}],
+            "boundaries":[],"relations":[{"task":"quantity_link","source":{"start":4,"end":6},
+                "target":{"start":2,"end":3}}]}}});
+        let obs=|target:usize,corrected:bool|json!({
+            "task":"quantity_link","sourceKind":"quantity","source":{"start":4,"end":6},
+            "finalAnchor":{"start":target,"end":target+1},
+            "initialCandidates":["previous:2"],"finalCandidates":[if target==0{"previous:2"}else{"previous"}],
+            "outcome":if corrected{"explicit_correction_observed"}else{"unchanged_observed"},
+            "eligibleForCandidateLearning":true});
+        for corrected in [false,true]{
+            let mut cases=[obs(0,corrected),obs(2,corrected)];
+            verify_learning_sources(&units,&first,&mut cases);
+            assert_eq!(cases[0]["eligibleForCandidateLearning"],false);
+            assert_eq!(cases[0]["reason"],"conflicting_source_relation");
+            assert_eq!(cases[1]["eligibleForCandidateLearning"],true);
+        }
+        first["documentStructure"]["learningSourceEvidence"]["relations"]=json!([]);
+        let mut cases=[obs(0,false),obs(2,true)];
+        verify_learning_sources(&units,&first,&mut cases);
+        assert_eq!(cases[0]["eligibleForCandidateLearning"],true);
+        assert_eq!(cases[1]["eligibleForCandidateLearning"],false);
+    }
+    #[test]
     fn common_analysis_proves_written_relationships_not_arbitrary_transfers(){
         let raw="송하인: 가상상사\n02-123-4567\n수취인: 김가상 010-2345-6789\nGT-1 수량: 2개\n\n수취인: 이가상 010-3456-7890\n709 수량: 3개";
         let state=json!({"products":[
@@ -1316,7 +1362,7 @@ mod tests{
             "documentStructure":{"schemaVersion":2,"pattern":{"version":1,"roles":[1,8]},
                 "slots":[],"repeats":[],"structuralSlots":[{"start":a["start"],"end":a["end"],"roles":8},
                     {"start":b["start"],"end":b["end"],"roles":8}],
-                "learningSourceEvidence":{"version":1,"occurrences":[
+                "learningSourceEvidence":{"version":2,"occurrences":[
                     {"start":a["start"],"end":a["end"],"kind":"registered"},
                     {"start":b["start"],"end":b["end"],"kind":"registered"},
                     {"start":q["start"],"end":q["end"],"kind":"quantity"}],
@@ -1519,7 +1565,7 @@ mod tests{
         let first=json!({"recipients":before,"candidates":candidates,"documentStructure":{
             "schemaVersion":2,"pattern":{"version":3,"roles":[1,8,1,16]},
             "slots":slots,"structuralSlots":structural,"repeats":[],
-            "learningSourceEvidence":{"version":1,
+            "learningSourceEvidence":{"version":2,
                 "occurrences":[{"start":d["start"],"end":d["end"],"kind":"registered"}],
                 "boundaries":[],"relations":[]}}});
         p["learningActive"]=json!(true);
@@ -1630,7 +1676,7 @@ mod tests{
         p["learningActive"]=json!(true);
         p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]=json!({
             "schemaVersion":2,"pattern":{"version":1,"roles":[8]},"slots":[{"start":0,"line":0,"scalar":0,"paragraph":0}],
-            "repeats":[],"learningSourceEvidence":{"version":1,
+            "repeats":[],"learningSourceEvidence":{"version":2,
                 "occurrences":[{"start":0,"end":3,"kind":"registered"}],"boundaries":[],"relations":[]}});
         p["recognitionAuditEvents"][0]["initialAnalysis"]=p["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
         p["confirmationSnapshot"]["recognitionBaseline"]["auditEventIds"]=json!(["audit"]);
