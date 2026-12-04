@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - security/ocr/reviewed-runtime-request.json
+      - .github/workflows/egui-portable-acceptance.yml
 permissions:
   contents: read
   actions: read

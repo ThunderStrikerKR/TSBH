@@ -49,10 +49,57 @@ pub fn scoped_values(names:&[&str])->Result<Vec<String>>{
     let process=names.iter().map(|name|process_value(name)).collect::<Result<Vec<_>>>()?;
     resolve_scope(process,||names.iter().map(|name|user_value(name)).collect::<Result<Vec<_>>>())
 }
-pub fn approval(o:&Options)->Result<(PathBuf,String)>{
-    if let (Some(p),Some(d))=(&o.approval,&o.digest){return Ok((p.clone(),d.clone()));}
-    let values=scoped_values(&["BANDO_OCR_APPROVAL_MANIFEST","BANDO_OCR_APPROVAL_SHA256"])?;
-    Ok((PathBuf::from(&values[0]),values[1].clone()))
+fn complete_pair(values:Vec<Option<String>>)->Option<(PathBuf,String)>{
+    let mut values=values.into_iter();
+    Some((PathBuf::from(values.next()??),values.next()??))
+}
+pub fn approval(o:&Options)->Result<Option<(PathBuf,String)>>{
+    if let (Some(p),Some(d))=(&o.approval,&o.digest){return Ok(Some((p.clone(),d.clone())));}
+    let names=["BANDO_OCR_APPROVAL_MANIFEST","BANDO_OCR_APPROVAL_SHA256"];
+    let process=names.iter().map(|n|process_value(n)).collect::<Result<Vec<_>>>()?;
+    if process.iter().any(Option::is_some){
+        if let Some(pair)=complete_pair(process){return Ok(Some(pair));}
+        println!("[OCR] Ignoring incomplete process approval pair; using tracked independent approval.");
+        return Ok(None);
+    }
+    let user=names.iter().map(|n|user_value(n)).collect::<Result<Vec<_>>>()?;
+    if user.iter().any(Option::is_some){
+        if let Some(pair)=complete_pair(user){return Ok(Some(pair));}
+        println!("[OCR] Ignoring incomplete user approval pair; using tracked independent approval.");
+    }
+    Ok(None)
+}
+fn registered_digest(record:&Value)->Result<String>{
+    if record["schemaVersion"]!=1||record["purpose"]!="REGISTER_INDEPENDENTLY_REVIEWED_RUNTIME_FOR_PORTABLE_ACCEPTANCE"{
+        return fail("Invalid tracked independent OCR review");
+    }
+    let digest=record["manifestSha256"].as_str().ok_or("Missing independent OCR approval digest")?;
+    if digest.len()!=64||!digest.bytes().all(|c|c.is_ascii_hexdigit())||
+        record["registeredRuntime"]["manifestSha256"].as_str()!=Some(digest)||
+        record["registeredRuntime"]["artifactId"].as_str().is_none_or(|v|v.is_empty()||!v.bytes().all(|b|b.is_ascii_digit())){
+        return fail("No registered independent OCR approval matches this review");
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+pub fn default_approval(repo:&Path,release:&Path,source:&super::policy::Source,fingerprint:&str)->Result<super::archive::Inventory>{
+    let relative="security/ocr/reviewed-runtime-request.json";
+    git(repo,&["ls-files","--error-unmatch",relative])?;
+    let record=repo.join(relative);
+    super::archive::regular(&record)?;
+    let digest=registered_digest(&super::read_json(&record)?)?;
+    let manifest=release.join(format!("ocr-approval-{digest}.json"));
+    if !std::fs::symlink_metadata(&manifest).is_ok(){
+        // Reconstruct only from the selected local OCR. Never use its own
+        // calculated digest as the trusted digest, or download/execute it.
+        let scratch=super::Scratch::new(release)?;
+        let candidate=scratch.0.join("approval.json");
+        super::archive::restore_approval(source,&candidate,&digest,fingerprint)?;
+        super::archive::Inventory::load(&candidate,&digest)?;
+        super::archive::publish(&candidate,&manifest)?;
+    }
+    let inventory=super::archive::Inventory::load(&manifest,&digest)?;
+    println!("[OCR] Using tracked independent approval {digest}; no environment setup required.");
+    Ok(inventory)
 }
 fn git(repo:&Path,args:&[&str])->Result<String>{capture(Command::new("git").current_dir(repo).args(args))}
 pub fn same_checkout(repo:&Path,commit:&str)->Result<()>{
@@ -125,6 +172,16 @@ pub fn full_dependency_audit(repo:&Path,scratch:&Path,source:&Path)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;use serde_json::json;
+    #[test]fn default_approval_requires_registered_matching_digest(){
+        let digest="a".repeat(64);
+        let mut r=json!({"schemaVersion":1,"purpose":"REGISTER_INDEPENDENTLY_REVIEWED_RUNTIME_FOR_PORTABLE_ACCEPTANCE","manifestSha256":digest,"registeredRuntime":{"artifactId":"1","manifestSha256":digest}});
+        assert_eq!(registered_digest(&r).unwrap(),digest);
+        r["registeredRuntime"]["manifestSha256"]=json!("b".repeat(64));
+        assert!(registered_digest(&r).is_err());
+        assert!(complete_pair(vec![Some("path".into()),None]).is_none());
+        assert!(complete_pair(vec![None,Some("hash".into())]).is_none());
+        assert_eq!(complete_pair(vec![Some("path".into()),Some("hash".into())]).unwrap(),(PathBuf::from("path"),"hash".into()));
+    }
     #[test]fn source_ci_rejects_stale_or_failed_latest(){
         let run=|id,status:&str,sha:&str|json!({"id":id,"path":"p","head_sha":sha,"head_repository":{"full_name":"ThunderStrikerKR/TSBH"},"event":"push","status":"completed","conclusion":status});
         assert!(select_run(&json!({"total_count":2,"workflow_runs":[run(1,"success","a"),run(2,"failure","a")]}),"a","p").is_err());

@@ -82,8 +82,23 @@ jobs:
           if ($full.Count -ne 1) { throw 'Expected exactly one approved full package' }
           $fullHash = (Get-FileHash -LiteralPath $full[0].FullName -Algorithm SHA256).Hash
           $timer.Restart()
-          & ./PACKAGE_WINDOWS_EGUI.cmd -Update -BaselineZip $full[0].FullName
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise the default double-click route with no inherited approval
+          # settings. The tracked review digest is the trust anchor.
+          $savedManifest = $env:BANDO_OCR_APPROVAL_MANIFEST
+          $savedDigest = $env:BANDO_OCR_APPROVAL_SHA256
+          $savedRuntime = $env:BANDO_OCR_RUNTIME_DIR
+          try {
+            Remove-Item Env:BANDO_OCR_APPROVAL_MANIFEST,Env:BANDO_OCR_APPROVAL_SHA256,Env:BANDO_OCR_RUNTIME_DIR -ErrorAction SilentlyContinue
+            $log = & ./PACKAGE_WINDOWS_EGUI.cmd 2>&1
+            $code = $LASTEXITCODE
+            $log | ForEach-Object { Write-Host $_ }
+            if ($code -ne 0) { exit $code }
+            if (($log | Out-String) -notmatch 'Using tracked independent approval' -or ($log | Out-String) -notmatch '\[PACKAGE\] update') { throw 'Default CMD did not select independently approved Update' }
+          } finally {
+            $env:BANDO_OCR_APPROVAL_MANIFEST = $savedManifest
+            $env:BANDO_OCR_APPROVAL_SHA256 = $savedDigest
+            $env:BANDO_OCR_RUNTIME_DIR = $savedRuntime
+          }
           $timer.Stop()
           $updateSeconds = $timer.Elapsed.TotalSeconds
           $updates = @(Get-ChildItem -LiteralPath release -Filter 'BANDO-HUB-v*-update-x64.zip' -File)

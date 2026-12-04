@@ -4,6 +4,13 @@
 
 
 
+## 215차 사용자 PC 기본 CMD 승인 정보 복구
+
+- 사용자 PC에서 Rust compile 통과 후 `Incomplete independent approval configuration; do not mix scopes` 발생. CI가 환경변수 완전한 쌍을 미리 공급하여 인수 없는 로컬 실행을 검증하지 못한 누락으로 이전 종료 상태를 기본 CMD 범위에서 재개한다.
+- 독립 승인된 기존 review record의 registeredRuntime과 manifestSha256 일치를 확인한 뒤, 로컬에서 선택된 OCR 기준 ZIP/트리의 원본 경로 및 SHA256 목록을 정렬·기존과 동일한 JSON 형식으로 재구성한다. **고정된 독립 검토 해시와 정확히 일치할 때만** release/ocr-approval-<digest>.json을 생성·재사용한다. 현재 승인 원본 manifest 14682개/2720850 bytes의 canonical serialization 일치 확인. 로컬에서 계산한 digest를 승인값으로 사용하지 않는다. 모든 기존 무결성/CI/감사/추론 기준 유지. 완전한 명시적 인수 및 환경변수 쌍은 유지하고, 불완전한 환경변수 쌍은 혼합하지 않고 고정 승인 경로로 전환한다. Windows 사용자 설정을 수정하지 않는다.
+- 호환되고 승인된 기존 Full ZIP이 있으면 인수 없는 CMD로 Update 자동 선택. 과거 미승인/다른 승인 OCR은 여전히 거부하며 ZIP을 보존한다. 처음부터 승인된 런타임이나 Full ZIP이 없거나 기존 ZIP의 내용이 승인 기록과 다르면 승인 Full ZIP을 1회 확보해야 한다. 이전 검증 artifact 15787325036 (run 47225864129)의 Full ZIP SHA256 27d4d902d3978b49a0bb9f3717faa2963748a0775a837bcaaf946537d074c3a7. 아티팩트는 보존기간 및 GitHub 접근 조건이 있으므로 자동 네트워크 다운로드 또는 배포는 추가하지 않는다. 사용자 자료/임의 OCR을 승인하지 않는다.
+- 신규 Windows acceptance는 Full 생성 후 승인 환경변수 제거 및 인수 없는 CMD 호출을 직접 검증하고, Update 자동 선택/독립 승인 기록 재구성/기존 전체 설치 검증을 요구한다. 신규 commit의 CI와 사용자 PC 재검증 전 OPEN.
+
 ## 215차 패키징 단일 엔진 전환 및 최종 재검증
 
 - 비교 기준 source `3fbfa5855be0a498e6f059c100abee35d8538b94`, run 47218536883: 양 엔진 Full/Update 생성, 네트워크 차단 OCR 및 격리 DB EXE/CMD 시작 검사 성공. legacy job 144660513943은 자체 Full ZIP 명시 선택을 거부(일반 Update는 외부 승인 runtime으로 대체), maintenance 실패; ZIP 내부 원본이 업로드되지 않아 구형 결함의 세부 원인은 미확정. Rust job 144660514066은 303개 이미지 원본 일치 및 일반 ZIP 불변, 잘못된 approval SHA256 거부 및 모든 기존 ZIP 보존 로그를 모두 출력. CI FAIL은 의도된 비정상 종료 코드 1이 검사의 마지막 종료 코드로 남은 오류. 두 job 모두 결론 failure로 비교 artifact 없음. 두 엔진 전체 CI PASS라고 기록하지 않는다.

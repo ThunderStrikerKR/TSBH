@@ -52,7 +52,7 @@ fn timed<T>(name:&str,operation:impl FnOnce()->Result<T>)->Result<T>{
     result
 }
 fn package(repo:&Path,opts:policy::Options)->Result<()>{
-    // This program is a candidate until equivalent full/update acceptance.
+    // Native packaging entry point, with independent OCR approval required.
     if !cfg!(all(target_os="windows",target_arch="x86_64")){return fail("Windows x64 required");}
     let release=repo.join("release");
     fs::create_dir_all(&release)?;archive::directory(&release)?;
@@ -68,10 +68,15 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // Fail fast: local configuration and small-file checks before network,
     // large OCR payload hashing/copying, audit bootstrap and release build.
     let commit=timed("local Git checkout and tracked locks",||security::source_checkout(repo))?;
-    let (approval,digest)=timed("independent approval configuration",||security::approval(&opts))?;
-    let inventory=timed("approval manifest SHA256 and schema",||archive::Inventory::load(&approval,&digest))?;
+    let approval=timed("independent approval configuration",||security::approval(&opts))?;
+    // Explicit invalid approval must still fail before selecting or reading OCR.
+    let explicit=approval.map(|(path,digest)|timed("approval manifest SHA256 and schema",||archive::Inventory::load(&path,&digest))).transpose()?;
     let fingerprint=timed("OCR compatibility fingerprint",||policy::fingerprint(repo))?;
     let selected=timed("OCR reference selection",||policy::select(repo,&release,&fingerprint,&opts))?;
+    let inventory=match explicit{
+        Some(inventory)=>inventory,
+        None=>timed("tracked independent OCR approval",||security::default_approval(repo,&release,&selected,&fingerprint))?,
+    };
     println!("[PACKAGE] {}",selected.kind());
     let full=matches!(&selected,policy::Source::Full(_));
     let final_zip=release.join(policy::package_name(&version,full,opts.images));

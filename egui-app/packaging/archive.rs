@@ -128,6 +128,32 @@ pub fn packaging_lock(release:&Path)->Result<fs::File>{
 pub fn tree_hashes(root:&Path)->Result<BTreeMap<String,String>>{
     let mut out=BTreeMap::new();for (name,path,dir) in walk(root)?{if !dir{out.insert(name,hash_file(&path)?);}}Ok(out)
 }
+/// Canonical candidate inventory bytes. Serialization alone is never approval.
+pub fn inventory_bytes(hashes:BTreeMap<String,String>)->Result<Vec<u8>>{
+    let entries=hashes.into_iter().map(|(path,sha256)|serde_json::json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
+    let mut data=serde_json::to_vec_pretty(&serde_json::json!({"schemaVersion":1,"files":entries}))?;
+    data.push(b'\n');Ok(data)
+}
+pub fn restore_approval(source:&super::policy::Source,path:&Path,digest:&str,fingerprint:&str)->Result<()>{
+    let hashes=match source{
+        super::policy::Source::Full(root)|super::policy::Source::Existing(root)=>{
+            let mut hashes=BTreeMap::new();
+            for (name,file,dir) in walk(root)?{
+                if !allowed(&name,dir){return fail(format!("Blocked OCR path: {name}"));}
+                if !dir{hashes.insert(name,hash_file(&file)?);}
+            }
+            if fs::read_to_string(root.join("bando-runtime-id.txt"))?.trim()!=fingerprint{return fail("OCR identity mismatch");}
+            hashes
+        }
+        super::policy::Source::Baseline(zip)=>baseline_hashes(zip,fingerprint)?,
+    };
+    let data=inventory_bytes(hashes)?;
+    if !valid_hash(digest)||!hash_bytes(&data).eq_ignore_ascii_case(digest){
+        return fail("Local OCR does not match the independently approved inventory. Keep the old ZIP; obtain the approved Full ZIP or provide an explicit independently reviewed approval pair.");
+    }
+    let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(&data)?;file.sync_all()?;Ok(())
+}
 // Temporary staging files do not need separate durable syncs; verify
 // their contents independently before use and sync the final archive.
 fn copy_temp_hash(from:&Path,to:&Path)->Result<String>{
@@ -237,25 +263,31 @@ impl Inventory{
         Ok(())
     }
     pub fn verify_baseline(&self,path:&Path,fingerprint:&str)->Result<()>{
-        regular(path)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;
-        let mut seen=BTreeMap::new();let mut stamp=None;
-        for i in 0..zip.len(){
-            let mut entry=zip.by_index(i)?;
-            let name=entry.name()?.into_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
-            let dir=entry.is_dir();let relative=name[4..].trim_end_matches('/');
-            if relative.is_empty()&&dir{continue;}
-            if !allowed(relative,dir)||entry.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe baseline entry");}
-            if dir{if entry.size()!=0{return fail("Nonempty directory entry");}continue;}
-            let hash=if relative=="bando-runtime-id.txt"{
-                if entry.size()>128{return fail("Oversized OCR identity");}
-                let mut data=Vec::new();entry.read_to_end(&mut data)?;
-                stamp=Some(String::from_utf8(data.clone())?);hash_bytes(&data)
-            }else{hash_reader(&mut entry)?};
-            if seen.insert(relative.to_lowercase(),hash).is_some(){return fail("Duplicate baseline entry");}
-        }
-        if seen!=self.expected||stamp.as_deref().map(str::trim)!=Some(fingerprint){return fail("Approved baseline differs from inventory");}
+        let seen=baseline_hashes(path,fingerprint)?.into_iter().map(|(p,h)|(p.to_lowercase(),h)).collect::<BTreeMap<_,_>>();
+        if seen!=self.expected{return fail("Approved baseline differs from inventory");}
         Ok(())
     }
+}
+fn baseline_hashes(path:&Path,fingerprint:&str)->Result<BTreeMap<String,String>>{
+    regular(path)?;let mut zip=ZipArchive::new(fs::File::open(path)?)?;
+    let mut seen=BTreeMap::new();let mut names=BTreeSet::new();let mut stamp=None;
+    for i in 0..zip.len(){
+        let mut entry=zip.by_index(i)?;
+        let name=entry.name()?.into_owned();if !name.to_ascii_lowercase().starts_with("ocr/"){continue;}
+        let dir=entry.is_dir();let relative=name[4..].trim_end_matches('/');
+        if relative.is_empty()&&dir{continue;}
+        if !allowed(relative,dir)||entry.unix_mode().is_some_and(|m|m&0o170000==0o120000){return fail("Unsafe baseline entry");}
+        if dir{if entry.size()!=0{return fail("Nonempty directory entry");}continue;}
+        let hash=if relative=="bando-runtime-id.txt"{
+            if entry.size()>128{return fail("Oversized OCR identity");}
+            let mut data=Vec::new();entry.read_to_end(&mut data)?;
+            stamp=Some(String::from_utf8(data.clone())?);hash_bytes(&data)
+        }else{hash_reader(&mut entry)?};
+        if !names.insert(relative.to_lowercase()){return fail("Duplicate baseline entry");}
+        seen.insert(relative.to_owned(),hash);
+    }
+    if stamp.as_deref().map(str::trim)!=Some(fingerprint){return fail("OCR baseline identity mismatch");}
+    Ok(seen)
 }
 pub fn baseline_compatible(path:&Path,fingerprint:&str)->Result<bool>{
     regular(path)?;let mut a=ZipArchive::new(fs::File::open(path)?)?;
@@ -330,6 +362,36 @@ pub fn publish(candidate:&Path,dest:&Path)->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn restore_only_preapproved_inventory_from_tree_and_zip(){
+        let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();
+        let root=s.0.join("ocr");fs::create_dir(&root).unwrap();
+        let fp="a".repeat(64);
+        for name in required(){
+            let p=root.join(&name);fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p,if name=="bando-runtime-id.txt"{fp.as_bytes()}else{b"fixture"}).unwrap();
+        }
+        let bytes=inventory_bytes(tree_hashes(&root).unwrap()).unwrap();
+        let digest=hash_bytes(&bytes);
+        let path=s.0.join("approval.json");
+        let source=super::super::policy::Source::Full(root.clone());
+        restore_approval(&source,&path,&digest,&fp).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),bytes);
+        Inventory::load(&path,&digest).unwrap().verify_tree(&root,&fp).unwrap();
+        let zip=s.0.join("baseline.zip");write_zip(&s.0.join("ocr"),&zip).unwrap();
+        // A full archive has an ocr/ prefix, unlike a runtime-only archive.
+        fs::remove_file(&zip).unwrap();let stage=s.0.join("stage");fs::create_dir(&stage).unwrap();
+        copy_tree(&root,&stage.join("ocr")).unwrap();write_zip(&stage,&zip).unwrap();
+        let from_zip=s.0.join("zip-approval.json");
+        let baseline=super::super::policy::Source::Baseline(zip);
+        restore_approval(&baseline,&from_zip,&digest,&fp).unwrap();
+        assert_eq!(fs::read(&from_zip).unwrap(),bytes);
+        let rejected=s.0.join("reject.json");
+        assert!(restore_approval(&baseline,&rejected,&"0".repeat(64),&fp).is_err());
+        assert!(!rejected.exists());
+        fs::write(root.join("runtime/python.exe"),b"changed").unwrap();
+        assert!(restore_approval(&source,&rejected,&digest,&fp).is_err());
+        assert!(!rejected.exists());
+    }
     #[test]fn path_policy(){for p in ["../a","a/../b","a\\b","C:/a","a//b","a/CON","a.","a "]{assert!(!safe_relative(p),"{p}");}assert!(allowed("runtime/python.exe",false));assert!(!allowed("runtime/.env",false));assert!(!allowed("runtime/customer.db",false));assert!(!allowed("runtime/test.csv",false));assert!(allowed(FIXTURES[0],false));assert!(!allowed(FIXTURES[0],true));}
     #[test]fn zip_roundtrip(){let s=crate::Scratch::new(&std::env::temp_dir()).unwrap();let root=s.0.join("source");fs::create_dir(&root).unwrap();fs::write(root.join(".hidden"),b"sample").unwrap();fs::write(root.join("BANDO-HUB.exe"),b"synthetic").unwrap();let zip=s.0.join("test.zip");write_zip(&root,&zip).unwrap();let out=s.0.join("out");extract(&zip,&out).unwrap();assert_eq!(tree_hashes(&root).unwrap(),tree_hashes(&out).unwrap());}
     #[test]fn inventory_rejects_modified_missing_and_extra_files(){

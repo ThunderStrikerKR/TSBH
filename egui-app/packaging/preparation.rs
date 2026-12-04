@@ -26,10 +26,9 @@ fn candidate_inventory(root:&Path,out:&Path)->Result<()>{
     let hashes=archive::tree_hashes(root)?;
     if hashes.is_empty(){return fail("Empty OCR candidate");}
     if hashes.keys().any(|p|p.to_ascii_lowercase().starts_with("runtime/lib/site-packages/")&&p.to_ascii_lowercase().ends_with(".pyc")){return fail("OCR candidate contains unexpected standalone Python bytecode");}
-    let entries=hashes.into_iter().map(|(path,sha256)|json!({"path":path,"sha256":sha256})).collect::<Vec<_>>();
-    let data=serde_json::to_vec_pretty(&json!({"schemaVersion":1,"files":entries}))?;
+    let data=archive::inventory_bytes(hashes)?;
     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(out)?;
-    file.write_all(&data)?;file.write_all(b"\n")?;file.sync_all()?;
+    file.write_all(&data)?;file.sync_all()?;
     println!("[CANDIDATE ONLY] {}\n[CANDIDATE SHA256] {}",out.display(),archive::hash_file(out)?);
     println!("Independent review required. This is NOT an approval.");
     Ok(())
