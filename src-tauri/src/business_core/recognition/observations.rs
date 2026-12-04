@@ -865,7 +865,11 @@ fn check_comparison_budget(payload:&Value,raw:&str,first:&Value,final_rows:&Valu
     }
     let candidates=rows(&first["candidates"]).count();
     let traces=rows(&first["recipientOwnerTrace"]["decisions"]).count();
-    if candidates>4096||traces>4096||total>16384{return Err(LIMIT.into());}
+    let source_evidence=&first["documentStructure"]["learningSourceEvidence"];
+    let evidence_count=["occurrences","boundaries","relations"].iter().map(|key|
+        rows(&source_evidence[*key]).count()).fold(0usize,usize::saturating_add);
+    // Never truncate a proof list and then treat the surviving rival as unique.
+    if candidates>4096||traces>4096||total>16384||evidence_count>100_000{return Err(LIMIT.into());}
     let mut count=0usize;
     for event in events{
         count+=1;
@@ -968,7 +972,8 @@ impl RoleEvidenceIndex{
         Self{exact,coverage}
     }
     fn conflicts(&self,s:Span,role:&str)->bool{
-        self.coverage.iter().filter(|(r,_)|**r!=role).any(|(_,spans)|{
+        self.coverage.iter().filter(|(r,_)|**r!=role&&
+            !super::address_contact_compatible(r,role)).any(|(_,spans)|{
             let at=spans.partition_point(|p|p.1<=s.0);
             spans.get(at).is_some_and(|p|p.0<s.1)
         })
