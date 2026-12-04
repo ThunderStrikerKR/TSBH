@@ -4583,7 +4583,8 @@ fn project_common_direct(view:&PartitionRelationEvaluation,edges:&[(usize,usize,
     if !view.identity_conditions.is_empty(){
         let active=view.identity_conditions.iter().flat_map(|c|c.identities.iter().cloned())
             .collect::<BTreeSet<_>>();
-        if view.input.contexts.iter().flat_map(|c|c.identities.iter()).any(|id|!active.contains(id)){
+        if view.input.contexts.iter().flat_map(|c|c.identities.iter()).any(|id|
+            view.identity_conditions.iter().any(|c|c.component.contains(&id.2))&&!active.contains(id)){
             return None;
         }
     }
@@ -5418,13 +5419,17 @@ impl QuantitySourceContext{
                 (i,(c.product_id.clone(),c.variant_id.clone(),(base+c.span.0,base+c.span.1)),
                     (config,c.relation_status.label()))
             }).collect::<Vec<_>>();
-        indexed.sort_by(|a,b|a.1.cmp(&b.1));
+        indexed.sort_by(|a,b|a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
         let mut identities=Vec::new();
         let mut indices=BTreeMap::new();
         let mut observations=BTreeMap::<_,BTreeSet<_>>::new();
         for (i,identity,evidence) in indexed{
-            observations.entry(identity.clone()).or_default().insert(evidence);
-            if identities.last()!=Some(&identity){identities.push(identity);}
+            // The role index names the exact observation, not merely
+            // the SKU/position. Distinct observations of one identity
+            // retain separate role support. Only exact duplicates share.
+            if observations.entry(identity.clone()).or_default().insert(evidence){
+                identities.push(identity);
+            }
             indices.insert(i,identities.len()-1);
         }
         (identities,indices,observations)
@@ -5571,6 +5576,7 @@ impl PartitionRelationInput{
 // support different order-count roles. A condition contains precisely
 // the order-role observations permitted by that identity hypothesis.
 struct IdentityQuantityCondition{
+    component:BTreeSet<QuantitySourceExtent>,
     identities:BTreeSet<QuantitySourceIdentity>,
     direct:DirectQuantityEvaluation<QuantitySourceExtent,QuantitySourceExtent>,
 }
@@ -5721,85 +5727,144 @@ impl DocumentRelationEvaluation{
     }
 }
 impl QuantitySourceContext{
-    fn identity_role_conditions(&self)->BTreeMap<BTreeSet<QuantitySourceExtent>,BTreeSet<QuantitySourceIdentity>>{
-        let mut conditions=BTreeMap::<_,BTreeSet<_>>::new();
-        // Distinct positioned item roles are not mutually exclusive
-        // merely because one catalog decision can represent them.
-        // Only the same written target supports this local alternative.
-        if self.identities.len()<2||self.identities.iter().any(|id|id.2!=self.target){
-            return conditions;
-        }
-        // An unclassified role is retained in every condition. For
-        // classified roles require complete catalog participation;
-        // do not turn a missing observation into a negative fact.
-        if self.roles.values().any(|role|
-            (!role.order.is_empty()||!role.configuration.is_empty())&&
-            (0..self.identities.len()).any(|i|!role.order.contains(&i)&&!role.configuration.contains(&i))){
-            return conditions;
-        }
-        for (i,identity) in self.identities.iter().enumerate(){
-            let active=self.roles.iter().filter_map(|(&span,role)|
-                (role.order.contains(&i)||(role.order.is_empty()&&role.configuration.is_empty()))
-                    .then_some(span)).collect::<BTreeSet<_>>();
-            // Equal role conditions are shared, not a Cartesian
-            // product of variants with unrelated field alternatives.
-            conditions.entry(active).or_default().insert(identity.clone());
-        }
-        if conditions.len()<2{conditions.clear();}
-        conditions
+    fn observation_role_indices(&self,identity:&QuantitySourceIdentity,
+        observation:&QuantityIdentityObservation)->Option<usize>{
+        let indices=self.identities.iter().enumerate().filter_map(|(i,id)|
+            (id==identity).then_some(i)).collect::<Vec<_>>();
+        let observations=self.observations.get(identity)?;
+        if indices.len()!=observations.len(){return None;}
+        observations.iter().position(|o|o==observation).map(|i|indices[i])
     }
+    fn roles_for_identity(&self,identity:&QuantitySourceIdentity)->BTreeSet<QuantitySourceExtent>{
+        let indices=self.identities.iter().enumerate().filter_map(|(i,id)|
+            (id==identity).then_some(i)).collect::<Vec<_>>();
+        self.roles.iter().filter_map(|(&span,role)|{
+            // No observation is not proof of a configuration role.
+            // All observations of the requested written identity must
+            // explicitly support configuration-only before exclusion.
+            let configuration_only=!indices.is_empty()&&indices.iter().all(|i|
+                role.configuration.contains(i)&&!role.order.contains(i));
+            (!configuration_only).then_some(span)
+        }).collect()
+    }
+}
+// Existing direct competition connects targets and count endpoints,
+// including overlaps. Partition only independent components; never
+// enumerate independent choices across the whole document.
+fn quantity_context_components(contexts:&[QuantitySourceContext])->Vec<Vec<usize>>{
+    let mut parent=(0..contexts.len()).collect::<Vec<_>>();
+    fn root(parent:&mut [usize],mut i:usize)->usize{
+        while parent[i]!=i{let next=parent[i];parent[i]=parent[next];i=next;}i
+    }
+    let endpoints=contexts.iter().map(|c|
+        std::iter::once(c.target).chain(c.roles.keys().copied()).collect::<BTreeSet<_>>())
+        .collect::<Vec<_>>();
+    for (i,spans) in endpoints.iter().enumerate(){
+        for (j,others) in endpoints.iter().enumerate().take(i){
+            if spans.iter().any(|&a|others.iter().any(|&b|
+                a==b||FieldTypeCandidate::overlaps(a,b))){
+                let left=root(&mut parent,i);let right=root(&mut parent,j);
+                parent[left]=right;
+            }
+        }
+    }
+    let mut groups=BTreeMap::<usize,Vec<usize>>::new();
+    for i in 0..contexts.len(){groups.entry(root(&mut parent,i)).or_default().push(i);}
+    groups.into_values().collect()
+}
+fn compare_identity_conditions(conditions:&[IdentityQuantityCondition])
+    ->DirectQuantityEvaluation<QuantitySourceExtent,QuantitySourceExtent>{
+    // Independent conditions are compared as proofs, not merged into
+    // a second competition. Every retained witness must survive.
+    let mut confirmed=conditions[0].direct.confirmed.clone();
+    confirmed.retain(|item,source|conditions.iter().all(|c|c.direct.confirmed.get(item)==Some(source)));
+    let keys=conditions.iter().flat_map(|c|c.direct.states.keys().copied()).collect::<BTreeSet<_>>();
+    let mut states=BTreeMap::new();
+    let mut dominance=BTreeMap::new();
+    for key in keys{
+        let observations=conditions.iter().filter_map(|c|
+            c.direct.states.get(&key).map(|&state|(state,&c.direct.dominance))).collect::<Vec<_>>();
+        let witnesses=if observations.iter().all(|(state,_)|*state==QuantityRelationState::Dominated){
+            observations.iter().filter_map(|(_,proof)|proof.get(&key)).cloned()
+                .reduce(|a,b|a.intersection(&b).copied().collect::<BTreeSet<_>>())
+                .unwrap_or_default().into_iter().filter(|&(item,source)|confirmed.get(&item)==Some(&source))
+                .collect::<BTreeSet<_>>()
+        }else{BTreeSet::new()};
+        let state=if !witnesses.is_empty(){
+            dominance.insert(key,witnesses);
+            QuantityRelationState::Dominated
+        }else if observations.len()==conditions.len()&&
+            observations.iter().all(|(state,_)|*state==QuantityRelationState::Independent){
+            QuantityRelationState::Independent
+        }else{QuantityRelationState::Competing};
+        states.insert(key,state);
+    }
+    DirectQuantityEvaluation{states,dominance,confirmed}
 }
 impl PartitionRelationEvaluation{
     fn evaluate(line:usize,input:PartitionRelationInput,raw:&str)->Self{
         let mut identity_conditions=Vec::new();
-        if let [context]=input.contexts.as_slice(){
-            for (active,identities) in context.identity_role_conditions(){
-                let mut scoped=context.clone();
-                scoped.roles.retain(|span,_|active.contains(span));
-                // Preserve the full order/configuration support of
-                // each retained role. Its ambiguity is not erased by
-                // assuming one variant. A declared-order witness must
-                // still prove dominance in this condition's graph.
-                let claims=active.iter().map(|&span|(span,BTreeSet::from([context.target])))
-                    .collect::<BTreeMap<_,_>>();
-                let direct=evaluate_contextual_direct_quantities(&[scoped],raw,&input.boundaries,
-                    &claims,&input.disputed);
-                identity_conditions.push(IdentityQuantityCondition{identities,direct});
+        let mut direct=DirectQuantityEvaluation{states:BTreeMap::new(),dominance:BTreeMap::new(),confirmed:BTreeMap::new()};
+        for component in quantity_context_components(&input.contexts){
+            let contexts=component.iter().map(|&i|&input.contexts[i]).collect::<Vec<_>>();
+            let targets=contexts.iter().map(|c|c.target).collect::<BTreeSet<_>>();
+            let original=contexts.iter().map(|c|c.roles.keys().copied().collect::<BTreeSet<_>>()).collect::<Vec<_>>();
+            let mut graphs=BTreeMap::from([(original.clone(),BTreeSet::<QuantitySourceIdentity>::new())]);
+            for &target in &targets{
+                // Alternatives of the same written target, not of
+                // unrelated positions. Separate observations of one
+                // identity are retained together unless source
+                // evidence proves a different condition.
+                let identities=contexts.iter().flat_map(|c|c.identities.iter())
+                    .filter(|id|id.2==target).cloned().collect::<BTreeSet<_>>();
+                if identities.is_empty(){continue;}
+                let mut choices=BTreeMap::<Vec<BTreeSet<QuantitySourceExtent>>,BTreeSet<QuantitySourceIdentity>>::new();
+                for identity in identities{
+                    let roles=contexts.iter().enumerate().map(|(i,c)|
+                        if c.target==target{c.roles_for_identity(&identity)}else{original[i].clone()})
+                        .collect::<Vec<_>>();
+                    choices.entry(roles).or_default().insert(identity);
+                }
+                // Only combine dependent alternatives in this
+                // connected competition, deduplicating equal role
+                // graphs at each step. Independent components never
+                // multiply one another's conditions.
+                let mut next=BTreeMap::<_,BTreeSet<_>>::new();
+                for (active,previous) in graphs{
+                    for (choice,identities) in &choices{
+                        let roles=active.iter().zip(choice).map(|(a,b)|a.intersection(b).copied()
+                            .collect::<BTreeSet<_>>()).collect::<Vec<_>>();
+                        let selected=next.entry(roles).or_default();
+                        selected.extend(previous.iter().cloned());
+                        selected.extend(identities.iter().cloned());
+                    }
+                }
+                graphs=next;
             }
+            let conditional=graphs.len()>1||graphs.keys().next()!=Some(&original);
+            let mut evaluated=Vec::new();
+            for (active,identities) in graphs{
+                let scoped=contexts.iter().zip(&active).map(|(context,roles)|{
+                    let mut copy=(**context).clone();
+                    copy.roles.retain(|span,_|roles.contains(span));
+                    copy
+                }).collect::<Vec<_>>();
+                let mut claims=BTreeMap::<_,BTreeSet<_>>::new();
+                for c in &scoped{for &source in c.roles.keys(){claims.entry(source).or_default().insert(c.target);}}
+                let result=evaluate_contextual_direct_quantities(&scoped,raw,&input.boundaries,&claims,&input.disputed);
+                evaluated.push(IdentityQuantityCondition{component:targets.clone(),identities,direct:result});
+            }
+            let result=if conditional{
+                let result=compare_identity_conditions(&evaluated);
+                identity_conditions.extend(evaluated);
+                result
+            }else{
+                evaluated.pop().expect("one unconditional competition").direct
+            };
+            direct.states.extend(result.states);
+            direct.dominance.extend(result.dominance);
+            direct.confirmed.extend(result.confirmed);
         }
-        let direct=if identity_conditions.is_empty(){
-            let claims=input.claims();
-            evaluate_contextual_direct_quantities(&input.contexts,raw,&input.boundaries,&claims,&input.disputed)
-        }else{
-            // Compare independently resolved identity conditions.
-            // This is a proof projection, not a union of their rivals
-            // followed by another direct-graph resolution.
-            let mut confirmed=identity_conditions[0].direct.confirmed.clone();
-            confirmed.retain(|item,source|identity_conditions.iter().all(|c|c.direct.confirmed.get(item)==Some(source)));
-            let keys=identity_conditions.iter().flat_map(|c|c.direct.states.keys().copied())
-                .collect::<BTreeSet<_>>();
-            let mut states=BTreeMap::new();
-            let mut dominance=BTreeMap::new();
-            for key in keys{
-                let observations=identity_conditions.iter().filter_map(|c|
-                    c.direct.states.get(&key).map(|&state|(state,&c.direct.dominance))).collect::<Vec<_>>();
-                let witnesses=if observations.iter().all(|(state,_)|*state==QuantityRelationState::Dominated){
-                    observations.iter().filter_map(|(_,proof)|proof.get(&key)).cloned()
-                        .reduce(|a,b|a.intersection(&b).copied().collect::<BTreeSet<_>>())
-                        .unwrap_or_default().into_iter().filter(|&(item,source)|confirmed.get(&item)==Some(&source))
-                        .collect::<BTreeSet<_>>()
-                }else{BTreeSet::new()};
-                let state=if !witnesses.is_empty(){
-                    dominance.insert(key,witnesses);
-                    QuantityRelationState::Dominated
-                }else if observations.len()==identity_conditions.len()&&
-                    observations.iter().all(|(state,_)|*state==QuantityRelationState::Independent){
-                    QuantityRelationState::Independent
-                }else{QuantityRelationState::Competing};
-                states.insert(key,state);
-            }
-            DirectQuantityEvaluation{states,dominance,confirmed}
-        };
         Self{line,input,direct,identity_conditions}
     }
     // A relation in another alternative is not a simultaneous rival.
@@ -5818,17 +5883,35 @@ impl PartitionRelationEvaluation{
         // and neither condition's direct result is modified.
         let contains=|outer:QuantitySourceExtent,inner:QuantitySourceExtent|
             outer.0<=inner.0&&inner.1<=outer.1;
-        for claims in self.input.configuration_claims.values(){
+        for (&(group,_partition),claims) in &self.input.configuration_claims{
             for claim in claims.iter().filter(|claim|
                 contains(claim.fragment,target)&&contains(claim.fragment,source)){
-                let supported=other.input.contexts.iter().any(|context|
-                    contains(context.target,claim.identity)&&
-                    other.direct.confirmed.get(&context.target).is_some_and(|&count|
-                        !FieldTypeCandidate::overlaps(count,claim.fragment))&&
+                let supported=other.input.contexts.iter().any(|context|{
+                    if !contains(context.target,claim.identity)||
+                        !context.partitions.iter().any(|&(g,_)|g==group){return false;}
+                    let Some(&count)=other.direct.confirmed.get(&context.target)else{return false;};
+                    if FieldTypeCandidate::overlaps(count,claim.fragment){return false;}
+                    let Some(role)=context.roles.get(&count)else{return false;};
                     context.observations.iter().any(|(identity,observations)|
                         identity.0==claim.product_id&&identity.2==claim.identity&&
-                        observations.iter().any(|(configuration,_)|
-                            configuration.iter().any(|&span|contains(span,claim.fragment)))));
+                        observations.iter().any(|observation|{
+                            let (configuration,_)=observation;
+                            if !configuration.iter().any(|&span|contains(span,claim.fragment)){return false;}
+                            let Some(index)=context.observation_role_indices(identity,observation)else{return false;};
+                            let order=role.order.contains(&index)||
+                                (role.order.is_empty()&&role.configuration.is_empty());
+                            if !order||role.configuration.contains(&index){return false;}
+                            // Same evidence condition must support the
+                            // owner/count proof. A different partition
+                            // in the same group may refute a split, but
+                            // unrelated groups and variant witnesses
+                            // cannot be combined.
+                            let conditions=other.identity_conditions.iter().filter(|c|
+                                c.component.contains(&context.target)).collect::<Vec<_>>();
+                            conditions.is_empty()||conditions.iter().any(|c|
+                                c.identities.contains(identity)&&c.direct.confirmed.get(&context.target)==Some(&count))
+                        }))
+                });
                 if supported{return false;}
             }
         }
@@ -10204,6 +10287,57 @@ mod tests {
         let first=view.identity_conditions.iter().find(|c|c.identities.contains(&a)).unwrap();
         assert!(first.direct.states.contains_key(&(target,x))&&first.direct.states.contains_key(&(target,y)));
         assert!(view.direct.confirmed.is_empty());
+    }
+    #[test]
+    fn dependent_targets_share_competition_but_independent_targets_do_not_multiply_conditions(){
+        let raw="AB 2 3 4 CD 5";
+        let target=(0,2);let x=(3,4);let y=(5,6);let r=(7,8);
+        let other=(9,11);let z=(12,13);
+        let a=("p".to_owned(),Some("a".to_owned()),target);
+        let b=("p".to_owned(),Some("b".to_owned()),target);
+        let c=("other".to_owned(),None,other);
+        let make=|source,order,configuration,declared_order|QuantityRoleAlternatives{
+            source,order,configuration,declared_order};
+        let main=QuantitySourceContext{extent:(0,raw.len()),target,identities:vec![a.clone(),b.clone()],
+            observations:BTreeMap::new(),partitions:BTreeSet::from([(0,0)]),
+            roles:BTreeMap::from([(x,make(x.0,vec![0],vec![1],false)),
+                (y,make(y.0,vec![1],vec![0],false)),(r,make(r.0,vec![0,1],vec![],true))])};
+        let sibling=QuantitySourceContext{extent:(0,raw.len()),target:other,identities:vec![c],
+            observations:BTreeMap::new(),partitions:BTreeSet::from([(0,0)]),
+            roles:BTreeMap::from([(z,make(z.0,vec![0],vec![],false))])};
+        let independent=PartitionRelationEvaluation::evaluate(0,PartitionRelationInput{
+            contexts:vec![main.clone(),sibling.clone()],..Default::default()},raw);
+        assert_eq!(independent.identity_conditions.len(),2);
+        assert_eq!(independent.direct.confirmed,BTreeMap::from([(target,r),(other,z)]));
+        assert!(independent.identity_conditions.iter().all(|c|c.component==BTreeSet::from([target])));
+        let mut dependent=sibling;
+        dependent.roles.insert(r,make(r.0,vec![0],vec![],false));
+        let joint=PartitionRelationEvaluation::evaluate(0,PartitionRelationInput{
+            contexts:vec![main,dependent],..Default::default()},raw);
+        assert_eq!(joint.identity_conditions.len(),2);
+        assert!(joint.identity_conditions.iter().all(|c|
+            c.component==BTreeSet::from([target,other])&&c.direct.states.contains_key(&(other,r))));
+        assert!(joint.direct.confirmed.is_empty());
+    }
+    #[test]
+    fn canonical_count_roles_distinguish_observations_of_one_identity(){
+        let span=(0,2);
+        let candidate=|configuration:Vec<(usize,usize)>|model::ProductRelationCandidate{
+            product_id:"p".into(),variant_id:Some("v".into()),span,configuration:configuration.into(),
+            relation_status:model::IdentityRelationStatus::IndependentLiteral};
+        let first=candidate(vec![]);
+        let second=candidate(vec![(3,4)]);
+        let (ids,index,observations)=QuantitySourceContext::canonical_roles(&[second.clone(),first,second],0);
+        assert_eq!(ids.len(),2);
+        assert_eq!(ids[0],ids[1]);
+        assert_eq!(index[&0],index[&2]);
+        assert_ne!(index[&0],index[&1]);
+        assert_eq!(observations[&ids[0]].len(),2);
+        let context=QuantitySourceContext{extent:(0,4),target:span,identities:ids.clone(),observations,
+            partitions:BTreeSet::new(),roles:BTreeMap::from([((3,4),QuantityRoleAlternatives{
+                source:3,order:vec![index[&1]],configuration:vec![index[&0]],declared_order:false})])};
+        assert!(context.roles_for_identity(&ids[0]).contains(&(3,4)));
+        assert!(context.roles[&(3,4)].competes_as_configuration());
     }
     #[test]
     fn source_item_conditions_share_inputs_before_business_selection(){
