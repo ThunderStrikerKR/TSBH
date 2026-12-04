@@ -1,7 +1,7 @@
 use super::weights::{Profile,BASELINE};
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
@@ -965,6 +965,49 @@ pub(super) fn configuration_connections(pool:&ProductHypotheses<'_>,
     }
     result.sort_unstable();result.dedup();result
 }
+// This condition is formed from the collected positions, not from
+// evaluated catalog identities. Its owner is one immutable text probe.
+// Character barriers and full occurrence exclusions are distinct: a
+// rejected whole span need not reject every character in that span.
+#[derive(Clone,Debug,Default,PartialEq,Eq,PartialOrd,Ord)]
+pub(super) struct SourceScopeCondition{
+    product:BTreeSet<(usize,usize)>,
+    configuration:BTreeSet<(usize,usize)>,
+}
+impl SourceScopeCondition{
+    pub(super) fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
+        !(if kind=="configuration"{&self.configuration}else{&self.product}).contains(&span)
+    }
+}
+pub(super) fn source_scope_condition(text:&str,pool:&ProductHypotheses<'_>,
+    permits_role:impl Fn(&'static str,(usize,usize))->bool)->SourceScopeCondition{
+    let mut key=SourceScopeCondition::default();
+    let mut visit=|span|{
+        if !permits_role("product",span){key.product.insert(span);}
+    };
+    visit_occurrences(pool,|_,_,_,span|visit(span));
+    visit_lexical_occurrences(pool,|_,span|visit(span));
+    for (start,ch) in text.char_indices(){visit((start,start+ch.len_utf8()));}
+    for &span in pool.configuration_occurrences.values().flat_map(|spans|spans.iter()){
+        if !permits_role("configuration",span){key.configuration.insert(span);}
+    }
+    // Same no-op condition as source_scope. Non-triggering metadata
+    // spans matter only when a restricted pool is actually needed.
+    if key==SourceScopeCondition::default(){return key;}
+    for &span in pool.lead_spans.values().chain(pool.model_spans.iter())
+        .chain(pool.written.iter().map(|(_,span)|span)){
+        if !permits_role("product",span){key.product.insert(span);}
+    }
+    key
+}
+#[cfg(test)]
+thread_local!{
+    static SOURCE_EVALUATION_COUNTS:std::cell::Cell<(usize,usize)>=const{std::cell::Cell::new((0,0))};
+}
+#[cfg(test)]
+pub(super) fn source_evaluation_counts()->(usize,usize){
+    SOURCE_EVALUATION_COUNTS.with(|counts|counts.get())
+}
 // Restrict a single common hypothesis pool by source-role conflicts
 // BEFORE evaluating product identity. The original pool is immutable.
 // A rejected representative cannot veto another eligible occurrence.
@@ -996,6 +1039,8 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
     excluded|=pool.configuration_occurrences.values().flat_map(|spans|spans.iter())
         .any(|&span|!permits_role("configuration",span));
     if !excluded&&context.is_none(){return Some(None);}
+    #[cfg(test)]
+    SOURCE_EVALUATION_COUNTS.with(|counts|{let (scope,identity)=counts.get();counts.set((scope+1,identity));});
     let mut scoped=pool.clone();
     scoped.names.retain(|e|permits(e.span));
     scoped.family.retain(|e|permits(e.span));
@@ -1357,7 +1402,11 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
         first_alias,kind,reason,alias_registration_warning,relation_candidates}
 }
 fn source_identity<'p,'a>(text:&str,pool:&'p ProductHypotheses<'a>)->&'p SourceIdentityEvaluation<'a>{
-    pool.source_identity.get_or_init(||Arc::new(evaluate_identity_source(text,pool))).as_ref()
+    pool.source_identity.get_or_init(||{
+        #[cfg(test)]
+        SOURCE_EVALUATION_COUNTS.with(|counts|{let (scope,identity)=counts.get();counts.set((scope,identity+1));});
+        Arc::new(evaluate_identity_source(text,pool))
+    }).as_ref()
 }
 pub(super) fn source_relation_candidates<'p>(text:&str,pool:&'p ProductHypotheses<'_>)
     ->&'p [ProductRelationCandidate]{
