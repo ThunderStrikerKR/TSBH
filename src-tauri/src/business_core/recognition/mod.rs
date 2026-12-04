@@ -5155,18 +5155,11 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                 if q.value<=0||quantity_role_conflict(slice.text,q,identities,configuration){
                     disputed_counts.insert(source);continue;
                 }
-                if independent.len()!=1||counts.len()!=1{
-                    // A wider unpartitioned slice is not a negative
-                    // proof against a separately bounded clause. Retain
-                    // every possible identity as a competing claim.
-                    if independent.len()>1{
-                        count_claims.entry(source).or_default().extend(independent.iter().copied().map(at));
-                    }
-                    continue;
-                }
-                let target=at(independent[0]);
-                count_claims.entry(source).or_default().insert(target);
-
+                // Record every surviving source claim, including
+                // multiple counts for a single item. A narrower slice
+                // cannot silently hide a rival count. The common direct
+                // graph decides uniqueness only after collection.
+                count_claims.entry(source).or_default().extend(independent.iter().copied().map(at));
             }
         }
     }
