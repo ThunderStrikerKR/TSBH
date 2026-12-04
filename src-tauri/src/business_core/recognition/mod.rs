@@ -10554,7 +10554,20 @@ mod tests {
             &geometry,&document,&shared,&recipient_label(),&mut search).unwrap();
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
-        assert_eq!(slice.source_roles.lock().unwrap().len(),1);
+        let stored=slice.source_roles.lock().unwrap();
+        // Failure-only diagnosis of the original sharing invariant. CI
+        // publishes the panic location, not raw assertion values.
+        // These checks cannot turn an original failure into a pass.
+        if stored.len()!=1{
+            assert_eq!(stored.len(),2,"number of competing input keys");
+            assert!(stored.values().all(|input|input.candidates==first.candidates),"candidate observations differ");
+            assert!(stored.values().all(|input|input.roles==first.roles),"quantity roles differ");
+            assert!(stored.keys().all(|key|slice.matching.char_indices().all(|(a,ch)|{
+                let span=(a,a+ch.len_utf8());
+                key.permits("product",span)||first.roles.0.iter().any(|q|q.start<=span.0&&span.1<=q.end)
+            })),"product character barrier outside the retained quantity");
+        }
+        assert_eq!(stored.len(),1);
     }
     #[test]
     fn scoped_source_condition_is_identified_before_pool_identity_and_role_evaluation(){
