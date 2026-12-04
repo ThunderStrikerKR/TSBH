@@ -51,6 +51,39 @@ fn linked(units:&[u16],recipients:&Value,out:&mut Candidates){
     }
 }
 
+// The before/after source-role union is shared by field and relationship
+// observations. A newly bound role is observable even if the old
+// engine called it something else; missing facts remain unresolved.
+fn source_facts(units:&[u16],first:&Value,final_rows:&Value)->(Candidates,Candidates){
+    let mut before=Candidates::new();
+    let mut after=Candidates::new();
+    linked(units,&first["recipients"],&mut before);
+    before.retain(|(_,task),_|*task!="type");
+    for candidate in rows(&first["candidates"]){
+        if let (Some(s),Some(kind))=(span(units,candidate),candidate["kind"].as_str()){
+            add(&mut before,s,"type",kind);
+        }
+    }
+    linked(units,final_rows,&mut after);
+    (before,after)
+}
+fn relationship_sources(before:&Candidates,after:&Candidates)->BTreeMap<(Span,&'static str),BTreeSet<String>>{
+    let mut result=BTreeMap::<(Span,&'static str),BTreeSet<String>>::new();
+    for ((s,task),values) in before.iter().chain(after.iter()){
+        if *task!="type"{continue;}
+        for kind in values{
+            let relation=match kind.as_str(){
+                "address"|"phone"|"mobile"=>"recipient_ownership",
+                "product"=>"product_ownership",
+                "quantity"=>"quantity_link",
+                _=>continue,
+            };
+            result.entry((*s,relation)).or_default().insert(kind.clone());
+        }
+    }
+    result
+}
+
 // Ownership identity is a verified name span, never a generated row ID,
 // row position or a name string shared by two destinations.
 pub(super) fn position(units:&[u16],v:&Value)->Option<Span>{
@@ -460,24 +493,28 @@ fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>
     let rank=super::features::learning_target_rank(first,s.0,target,kind)?;
     Some(if rank==1{direction.to_owned()}else{format!("{direction}:{rank}")})
 }
+#[cfg(test)]
 fn item_relationship_observations(units:&[u16],first:&Value,final_rows:&Value)->Vec<Value>{
+    let (before,after)=source_facts(units,first,final_rows);
+    item_relationships_from_sources(units,first,final_rows,&relationship_sources(&before,&after))
+}
+fn item_relationships_from_sources(units:&[u16],first:&Value,final_rows:&Value,
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
     let mut result=Vec::new();
-    let mut seen=BTreeSet::new();
-    for c in rows(&first["candidates"]){
-        let task=match c["kind"].as_str(){Some("product")=>"product_ownership",Some("quantity")=>"quantity_link",_=>continue};
-        let Some(s)=span(units,c)else{continue;};
-        if !seen.insert((s,task)){continue;}
-        if rows(&first["candidates"]).filter(|x|span(units,x)==Some(s)).count()!=1{continue;}
+    for (&(s,task),kinds) in sources{
+        if !matches!(task,"product_ownership"|"quantity_link"){continue;}
+        let Some(kind)=kinds.iter().next().filter(|_|kinds.len()==1)else{continue;};
         let a=item_relationship(units,&first["recipients"],s,task);
         let b=item_relationship(units,final_rows,s,task);
         let before=a.and_then(|p|relationship_label(first,s,p,task));
         let after=b.and_then(|p|relationship_label(first,s,p,task));
+        let original_count=rows(&first["candidates"]).filter(|x|span(units,x)==Some(s)).count();
         let outcome=match (&before,&after){
-            (Some(_),Some(_)) if a==b=>"unchanged_observed",
-            (Some(_),Some(_)) if a!=b=>"changed_requires_review",
+            (Some(_),Some(_)) if original_count==1&&a==b=>"unchanged_observed",
+            (Some(_),Some(_)) if original_count==1&&a!=b=>"changed_requires_review",
             _=>"unresolved_evidence"
         };
-        result.push(json!({"source":span_json(s),"sourceKind":c["kind"],"task":task,
+        result.push(json!({"source":span_json(s),"sourceKind":kind,"task":task,
             "initialAnchor":a.map(span_json),"finalAnchor":b.map(span_json),
             "initialCandidates":before.map(|x|vec![x]),"finalCandidates":after.map(|x|vec![x]),
             "outcome":outcome,"eligibleForCandidateLearning":outcome=="unchanged_observed",
@@ -855,6 +892,124 @@ fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])
     Ok(())
 }
 
+// Common source-role evidence is a discovery record, not a frozen
+// classification. Preserve ambiguity: a unique hard boundary may
+// corroborate a correction, but the old or new selected role is never
+// used to resolve competing lexical occurrences.
+fn evidence_role(kind:&str)->Option<&'static str>{
+    match kind{
+        "name"=>Some("name"),
+        "address"|"address_detail"=>Some("address"),
+        "phone"|"mobile"|"contact_lexical"=>Some("contact"),
+        "product"|"registered"|"alias"|"semantic"=>Some("product"),
+        "quantity"=>Some("quantity"),
+        "note"|"dispatch"=>Some("note"),
+        "configuration"|"color"|"postcode"|"excluded"=>Some("other"),
+        _=>None,
+    }
+}
+struct LearningSourceEvidence{
+    available:bool,
+    candidates:BTreeMap<Span,BTreeSet<&'static str>>,
+    boundaries:BTreeMap<Span,BTreeSet<&'static str>>,
+    relations:BTreeMap<(Span,String),BTreeSet<Span>>,
+    isolated:Vec<Span>,
+}
+impl LearningSourceEvidence{
+    fn new(units:&[u16],first:&Value)->Self{
+        let wire=&first["documentStructure"]["learningSourceEvidence"];
+        let available=wire["version"]==1&&["occurrences","boundaries","relations"].iter()
+            .all(|key|wire[*key].is_array())&&first["recognitionComplete"]!=false;
+        let index=|key:&str|{
+            let mut out=BTreeMap::<Span,BTreeSet<&'static str>>::new();
+            for v in rows(&wire[key]){
+                let Some(s)=position(units,v)else{continue;};
+                let Some(role)=v["kind"].as_str().and_then(evidence_role)else{continue;};
+                out.entry(s).or_default().insert(role);
+            }
+            out
+        };
+        let mut relations=BTreeMap::<(Span,String),BTreeSet<Span>>::new();
+        for v in rows(&wire["relations"]){
+            let (Some(s),Some(t),Some(task))=(position(units,&v["source"]),
+                position(units,&v["target"]),v["task"].as_str())else{continue;};
+            if matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link"){
+                relations.entry((s,task.to_owned())).or_default().insert(t);
+            }
+        }
+        let isolated=rows(&first["senderIsolationSpans"]).filter_map(|v|position(units,v)).collect();
+        Self{available,candidates:index("occurrences"),boundaries:index("boundaries"),relations,isolated}
+    }
+    fn isolated(&self,s:Span)->bool{
+        self.isolated.iter().any(|&(a,b)|a<s.1&&s.0<b)
+    }
+    fn conflicting_boundary(&self,s:Span,role:&str)->bool{
+        self.boundaries.range(..(s.1,0)).any(|(&(a,b),rs)|
+            a<s.1&&s.0<b&&rs.iter().any(|r|*r!=role))
+    }
+    fn supports_role(&self,s:Span,kind:&str)->bool{
+        let Some(role)=evidence_role(kind)else{return false;};
+        if !self.available||role=="other"||self.isolated(s)||self.conflicting_boundary(s,role){return false;}
+        if self.boundaries.get(&s).is_some_and(|rs|rs.len()==1&&rs.contains(role)){return true;}
+        // Without a hard boundary, require the exact source role and
+        // no overlapping rival role. No score, distance, or first winner.
+        self.candidates.get(&s).is_some_and(|rs|rs.len()==1&&rs.contains(role))&&
+            !self.candidates.range(..(s.1,0)).any(|(&(a,b),rs)|
+                a<s.1&&s.0<b&&rs.iter().any(|r|*r!=role))
+    }
+    fn supports_relation(&self,s:Span,task:&str,target:Span,kind:&str)->bool{
+        if !self.supports_role(s,kind)||self.isolated(target){return false;}
+        let target_kind=if task=="quantity_link"{"product"}else{"name"};
+        self.supports_role(target,target_kind)&&
+            self.relations.get(&(s,task.to_owned())).is_some_and(|targets|
+                targets.len()==1&&targets.contains(&target))
+    }
+}
+fn withhold(o:&mut Value,reason:&str){
+    o["outcome"]=json!("changed_requires_review");
+    o["eligibleForCandidateLearning"]=json!(false);
+    o["requiresReview"]=json!(true);
+    o["reason"]=json!(reason);
+    if let Some(v)=o.as_object_mut(){v.remove("positiveCandidates");v.remove("negativeCandidates");}
+}
+// One eligibility gate before every consumer, including derived
+// sequence/distance/repeat evidence. Do not invalidate an unrelated
+// value or type merely because an ownership change lacks support.
+fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
+    let evidence=LearningSourceEvidence::new(units,first);
+    for o in observations.iter_mut().filter(|o|o["eligibleForCandidateLearning"]==true){
+        let Some(s)=position(units,&o["source"])else{withhold(o,"invalid_learning_source");continue;};
+        let task=o["task"].as_str().unwrap_or("");
+        let corrected=o["outcome"]=="explicit_correction_observed";
+        let kind=if task=="type"{singleton(&o["finalCandidates"]).unwrap_or("")}
+            else if matches!(task,"product"|"variant"|"product_ownership"){"product"}
+            else if matches!(task,"quantity"|"quantity_link"){"quantity"}
+            else{o["sourceKind"].as_str().unwrap_or("")};
+        if evidence.isolated(s)||position(units,&o["finalAnchor"]).is_some_and(|t|evidence.isolated(t)){
+            withhold(o,"isolated_sender_source");continue;
+        }
+        // The existing product/option/count verifiers prove their own
+        // written values. Keep those facts separate from ownership.
+        // For untouched observations retain the established weak status
+        // unless new hard source evidence contradicts the type.
+        if !corrected{
+            if evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r)){
+                withhold(o,"conflicting_source_boundary");
+            }
+            continue;
+        }
+        let supported=match task{
+            "type"=>evidence.supports_role(s,kind),
+            "recipient_ownership"|"product_ownership"|"quantity_link"=>
+                position(units,&o["finalAnchor"]).is_some_and(|t|evidence.supports_relation(s,task,t,kind)),
+            "product"|"variant"|"quantity"=>!evidence_role(kind).is_some_and(|r|
+                evidence.conflicting_boundary(s,r)),
+            _=>false,
+        };
+        if !supported{withhold(o,"independent_source_support_unavailable");}
+    }
+}
+
 pub(super) fn compare(payload:&Value)->Result<Value,String>{
     let snapshot=&payload["confirmationSnapshot"];
     let Some(raw)=snapshot["raw"].as_str().filter(|raw|!raw.trim().is_empty())
@@ -867,18 +1022,8 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
     }
     check_comparison_budget(payload,raw,first,&snapshot["recipients"])?;
     let units=raw.encode_utf16().collect::<Vec<_>>();
-    let mut before=Candidates::new();
-    let mut after=Candidates::new();
-    linked(&units,&first["recipients"],&mut before);
-    // Candidate kinds are the actual first classification. Do not confuse
-    // a second phone's effective destination field with the original kind.
-    before.retain(|(_,task),_|*task!="type");
-    for candidate in rows(&first["candidates"]){
-        if let (Some(s),Some(kind))=(span(&units,candidate),candidate["kind"].as_str()){
-            add(&mut before,s,"type",kind);
-        }
-    }
-    linked(&units,&snapshot["recipients"],&mut after);
+    let (before,after)=source_facts(&units,first,&snapshot["recipients"]);
+    let relation_sources=relationship_sources(&before,&after);
     let keys=before.keys().chain(after.keys()).copied().collect::<BTreeSet<_>>();
     let mut observations=Vec::new();
     for (position,task) in keys{
@@ -939,8 +1084,9 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
         }));
     }
     observations.extend(owner_observations(&units,first,&snapshot["recipients"]));
-    observations.extend(item_relationship_observations(&units,first,&snapshot["recipients"]));
+    observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&relation_sources));
     reconcile_owner_audits(payload,&units,first,&mut observations)?;
+    verify_learning_sources(&units,first,&mut observations);
     revalidate_later_edits(payload,&units,&mut observations)?;
     let coverage=audit_coverage(payload);
     if matches!(coverage,"invalid_manifest"|"incomplete_history") ||
