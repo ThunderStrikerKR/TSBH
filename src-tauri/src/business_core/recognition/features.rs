@@ -50,12 +50,23 @@ pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:
             }
         }
     }
-    // Legacy projections lack structural token bounds. Exact original
-    // candidates supply the fallback; start-only slots cannot prove a
-    // distinct written occurrence.
-    for c in first["candidates"].as_array().into_iter().flatten(){
-        if c["kind"].as_str()==Some(target_kind){
-            if let Some(range)=bounds(c){spans.push(range);}
+    // Modern rank uses the common discovery pool, including roles
+    // that the first selected result did not project. Keep the older
+    // source representation only for older snapshots.
+    let evidence=&structure["learningSourceEvidence"];
+    if evidence["version"]==1{
+        for c in evidence["occurrences"].as_array().into_iter().flatten(){
+            let kind=c["kind"].as_str().unwrap_or("");
+            let target=if target_kind=="product"{matches!(kind,"registered"|"alias"|"semantic"|"product")}
+                else{kind==target_kind};
+            if target{if let Some(range)=bounds(c){spans.push(range);}}
+        }
+    }else{
+        // Legacy start-only slots cannot prove a distinct occurrence.
+        for c in first["candidates"].as_array().into_iter().flatten(){
+            if c["kind"].as_str()==Some(target_kind){
+                if let Some(range)=bounds(c){spans.push(range);}
+            }
         }
     }
     spans.sort_unstable_by_key(|&(a,b)|(a,std::cmp::Reverse(b)));
@@ -436,6 +447,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         // Keep the role family (including non-core alternatives) and its
         // extent rather than guessing a role from an aggregated slot mask.
         let occurrences=self.occurrences.iter().filter(|c|
+            c.span.start<c.span.end&&
             !matches!(c.kind,"record_boundary"|"recipient_zone"|"common_zone"|"sender_zone"))
             .map(|c|json!({"start":self.geometry.utf16(c.span.start),
                 "end":self.geometry.utf16(c.span.end),"kind":c.kind}))
