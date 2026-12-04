@@ -4,6 +4,11 @@
 
 
 
+## 기본 Update CMD CI stderr 처리 수정 (2026-12-05)
+
+- 기준 4fb7260 push CI 6/7 성공. portable acceptance 47397487707 / job 145270946595에서 Full ZIP 생성·압축 해제 OCR 무결성·한글 BMP 추론·ZIP 게시 성공(SHA256 79ce6511042245d4821f4ac3cc7355220fc7adf3929c6378de5150d19f2b7f23). 기본 Update CMD 출력 수집 중 Windows PowerShell의 `NativeCommandError`가 Cargo의 정상 `Finished release profile` stderr를 중단 오류로 처리. Update 종료 코드/후속 검증 결과는 회수되지 않음.
+- 해당 workflow 실행 단계만 기존 다른 검증과 동일한 pwsh로 전환하고 PSNativeCommandUseErrorActionPreference를 false로 명시한다. CMD의 종료 코드 즉시 검사, 승인 로그·Update 선택·ZIP 크기/보존 해시 및 후속 검사 전부 유지. Rust 엔진·승인 목록 변경 없음. 신규 CI 및 사용자 PC 결과는 OPEN.
+
 ## v0.8.1 기존 OCR Update 기준 재사용 (2026-12-05)
 
 - 사용자 첨부 v0.8.1 Full ZIP SHA256 5036ba19372d1f5c5e34685c338977abd287bae0d8a1ca5e6f49ba2b3b6f51f5와 검증된 v0.8.2 Full ZIP(artifact 15787325036, SHA256 27d4d902d3978b49a0bb9f3717faa2963748a0775a837bcaaf946537d074c3a7)을 읽기 전용 전수 대조. 현재 독립 승인 목록 digest 03dfee1c… 일치 확인. 경로 구분자 정규화 후 14682개 중 동일 14639, 추가/누락 0, 차이 43(래퍼 EXE 24: 동일 스텁/내부 코드, 임시 interpreter 경로와 시각 차이; RECORD 18: 대응 래퍼의 해시·크기; bundle-info 1). Python/라이브러리/모델과 호환 지문 동일. RECORD의 설치 시 상대 경로가 배포 tree와 다르므로 대응 bin 파일 이름과 해시·크기를 대조했으며 CLI wrapper 이식성을 승인하지 않는다.

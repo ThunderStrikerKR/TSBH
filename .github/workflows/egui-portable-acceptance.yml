@@ -70,8 +70,10 @@ jobs:
       # The real packaging script independently requires successful exact-SHA
       # push/dispatch security CI and approved OCR inventory. No PR or cache bypass.
       - name: Generate actual approved full and ordinary update ZIPs
-        shell: powershell
+        shell: pwsh
         run: |
+          # Cargo reports normal build progress on stderr; use the native exit code.
+          $PSNativeCommandUseErrorActionPreference = $false
           $env:BANDO_OCR_RUNTIME_DIR = $env:BANDO_APPROVED_OCR_ROOT
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
           & ./PACKAGE_WINDOWS_EGUI.cmd -Full -PreparedOcrRoot $env:BANDO_APPROVED_OCR_ROOT
