@@ -68,6 +68,25 @@ fn source_facts(units:&[u16],first:&Value,final_rows:&Value)->(Candidates,Candid
     linked(units,final_rows,&mut after);
     (before,after)
 }
+// Common discovery is a third input, never an invented before fact.
+// Include existing field families only; configuration and color
+// remain product attributes rather than new standalone tasks.
+fn independent_source_facts(units:&[u16],first:&Value)->Candidates{
+    let evidence=&first["documentStructure"]["learningSourceEvidence"];
+    let mut out=Candidates::new();
+    for c in rows(&evidence["occurrences"]).chain(rows(&evidence["boundaries"])){
+        let Some(s)=position(units,c)else{continue;};
+        let kind=match c["kind"].as_str(){
+            Some("name")=>"name",Some("address"|"address_detail")=>"address",
+            Some("phone")=>"phone",Some("mobile")=>"mobile",
+            Some("product"|"registered"|"alias"|"semantic")=>"product",
+            Some("quantity")=>"quantity",Some("note"|"dispatch")=>"note",
+            _=>continue,
+        };
+        add(&mut out,s,"type",kind);
+    }
+    out
+}
 fn relationship_sources(before:&Candidates,after:&Candidates)->BTreeMap<(Span,&'static str),BTreeSet<String>>{
     let mut result=BTreeMap::<(Span,&'static str),BTreeSet<String>>::new();
     for ((s,task),values) in before.iter().chain(after.iter()){
@@ -265,7 +284,7 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
             // A comparison alone cannot prove deliberate correction.
             // Audit reconciliation remains a separate P02 requirement.
             "requiresReview":outcome!="unchanged_observed",
-            "eligibleForCandidateLearning":outcome=="unchanged_observed",
+            "eligibleForCandidateLearning":false,
             "contexts":[]
         }));
     }
@@ -535,7 +554,7 @@ fn item_relationships_from_sources(units:&[u16],first:&Value,final_rows:&Value,
         result.push(json!({"source":span_json(s),"sourceKind":kind,"task":task,
             "initialAnchor":a.map(span_json),"finalAnchor":b.map(span_json),
             "initialCandidates":before.map(|x|vec![x]),"finalCandidates":after.map(|x|vec![x]),
-            "outcome":outcome,"eligibleForCandidateLearning":outcome=="unchanged_observed",
+            "outcome":outcome,"eligibleForCandidateLearning":false,
             "requiresReview":outcome!="unchanged_observed"}));
     }
     result
@@ -653,7 +672,7 @@ fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,eve
         if !verified{continue;}
         o["outcome"]=json!("explicit_correction_observed");
         o["reason"]=json!("verified_source_grounded_field_correction");
-        o["eligibleForCandidateLearning"]=json!(true);
+        
         o["requiresReview"]=json!(false);
         o["negativeCandidates"]=o["initialCandidates"].clone();
         o["positiveCandidates"]=o["finalCandidates"].clone();
@@ -726,7 +745,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
                 &&audit_target(units,&event["afterRows"],&c["target"],s).is_some()).count()==1
         }){continue;}
         o["outcome"]=json!("explicit_correction_observed");
-        o["eligibleForCandidateLearning"]=json!(true);o["requiresReview"]=json!(false);
+        o["requiresReview"]=json!(false);
         o["negativeCandidates"]=o["initialCandidates"].clone();
         o["positiveCandidates"]=o["finalCandidates"].clone();
         if chain.same_client{
@@ -786,7 +805,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
         if targets.next().is_some()||new.unique_anchor(target_index)!=Some(final_anchor){continue;}
         observation["outcome"]=json!("explicit_correction_observed");
         observation["reason"]=json!("verified_explicit_owner_reassignment");
-        observation["eligibleForCandidateLearning"]=json!(true);
+        
         observation["requiresReview"]=json!(false);
         observation["negativeCandidates"]=observation["initialCandidates"].clone();
         observation["positiveCandidates"]=observation["finalCandidates"].clone();
@@ -1064,7 +1083,7 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
         let Some(s)=position(units,&o["source"])else{withhold(o,"invalid_learning_source");continue;};
         let task=o["task"].as_str().unwrap_or("");
         let corrected=o["outcome"]=="explicit_correction_observed";
-        let kind=if task=="type"{singleton(&o["finalCandidates"]).unwrap_or("")}
+        let kind=if task=="type"{singleton(&o["finalCandidates"]).or_else(||singleton(&o["sourceHypotheses"])).unwrap_or("")}
             else if matches!(task,"product"|"variant"|"product_ownership"){"product"}
             else if matches!(task,"quantity"|"quantity_link"){"quantity"}
             else{o["sourceKind"].as_str().unwrap_or("")};
@@ -1079,17 +1098,28 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
         // before fact or audit chain; it cannot create a negative vote.
         let source_status=if isolated{"isolated"}else if boundary_conflict||relation_conflict{"contradicted"}
             else if support{"supported"}else{"unproven"};
-        let eligible=o["eligibleForCandidateLearning"]==true;
+        let candidate=matches!(o["outcome"].as_str(),Some("unchanged_observed"|"explicit_correction_observed"))
+            &&o["sourceOnly"]!=true;
         let value_proven=matches!(task,"product"|"variant"|"quantity");
-        if eligible{
+        let targets=if relation&&evidence.available{
+            evidence.relations.get(&(s,task.to_owned())).into_iter().flatten()
+                .filter(|&&t|evidence.supports_relation(s,task,t,kind))
+                .copied().map(span_json).collect::<Vec<_>>()
+        }else{Vec::new()};
+        o["eligibleForCandidateLearning"]=json!(false);
+        if candidate{
             if isolated{withhold(o,"isolated_sender_source");}
             else if boundary_conflict{withhold(o,"conflicting_source_boundary");}
             else if relation_conflict{withhold(o,"conflicting_source_relation");}
             else if corrected&&!support&&!value_proven{
                 withhold(o,"independent_source_support_unavailable");
+            }else{
+                o["eligibleForCandidateLearning"]=json!(true);
+                o["requiresReview"]=json!(false);
             }
         }
         o["sourceEvidenceStatus"]=json!(source_status);
+        if relation{o["independentTargets"]=json!(targets);}
     }
 }
 
@@ -1106,8 +1136,13 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
     check_comparison_budget(payload,raw,first,&snapshot["recipients"])?;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let (before,after)=source_facts(&units,first,&snapshot["recipients"]);
-    let relation_sources=relationship_sources(&before,&after);
-    let keys=before.keys().chain(after.keys()).copied().collect::<BTreeSet<_>>();
+    let discovery=independent_source_facts(&units,first);
+    let bound_relation_sources=relationship_sources(&before,&after);
+    let mut relation_sources=bound_relation_sources.clone();
+    for (key,values) in relationship_sources(&discovery,&Candidates::new()){
+        relation_sources.entry(key).or_default().extend(values);
+    }
+    let keys=before.keys().chain(after.keys()).chain(discovery.keys()).copied().collect::<BTreeSet<_>>();
     let mut observations=Vec::new();
     for (position,task) in keys{
         let old=before.get(&(position,task));
@@ -1155,14 +1190,35 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
         observations.push(json!({
             "source":{"start":position.0,"end":position.1},
             "task":task,
+            "sourceHypotheses":discovery.get(&(position,task)),
+            // Newly visible raw alternatives do not create a new vote
+            // or inflate the existing diagnostics/structure counters.
+            "sourceOnly":old.is_none()&&new.is_none(),
+            "initialFactVerified":old_state.is_some(),"finalFactVerified":new_state.is_some(),
             "initialCandidates":old_state.as_ref().map(|v|vec![v]).map(|v|json!(v)).unwrap_or_else(||json!(old)),
             "finalCandidates":new_state.as_ref().map(|v|vec![v]).map(|v|json!(v)).unwrap_or_else(||json!(new)),
-            "outcome":status,"eligibleForCandidateLearning":status=="unchanged_observed",
+            "outcome":status,"eligibleForCandidateLearning":false,
             "requiresReview":status!="unchanged_observed"
         }));
     }
     observations.extend(owner_observations(&units,first,&snapshot["recipients"],&relation_sources));
     observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&relation_sources));
+    for o in &mut observations{
+        let task=o["task"].as_str().unwrap_or("");
+        if let Some(task)=match task{
+            "recipient_ownership"=>Some("recipient_ownership"),
+            "product_ownership"=>Some("product_ownership"),"quantity_link"=>Some("quantity_link"),_=>None,
+        }{
+            if let Some(s)=position(&units,&o["source"]){
+                let source_only=!bound_relation_sources.contains_key(&(s,task));
+                let has_initial=position(&units,&o["initialAnchor"]).is_some();
+                let has_final=position(&units,&o["finalAnchor"]).is_some();
+                o["sourceOnly"]=json!(source_only);
+                o["initialFactVerified"]=json!(has_initial);
+                o["finalFactVerified"]=json!(has_final);
+            }
+        }
+    }
     reconcile_owner_audits(payload,&units,first,&mut observations)?;
     verify_learning_sources(&units,first,&mut observations);
     revalidate_later_edits(payload,&units,&mut observations)?;
@@ -1192,6 +1248,29 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn independent_discovery_does_not_invent_a_before_fact_or_vote(){
+        let raw="709 2개";
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let first=json!({"recipients":[],"candidates":[],"documentStructure":{
+            "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
+                "occurrences":[{"start":0,"end":3,"kind":"registered"},{"start":4,"end":6,"kind":"quantity"}],
+                "boundaries":[],"relations":[{"task":"quantity_link","source":{"start":4,"end":6},
+                    "target":{"start":0,"end":3}}]}}});
+        let order=json!({"confirmationSnapshot":{"raw":raw,"recipients":[],
+            "recognitionBaseline":{"schemaVersion":1,"initialAnalysis":first}}});
+        let result=compare(&order).unwrap();
+        let type_obs=rows(&result["observations"]).filter(|o|o["task"]=="type").collect::<Vec<_>>();
+        assert_eq!(type_obs.len(),2);
+        assert!(type_obs.iter().all(|o|o["sourceOnly"]==true&&o["initialCandidates"].is_null()&&
+            o["finalCandidates"].is_null()&&o["initialFactVerified"]==false&&
+            o["eligibleForCandidateLearning"]==false&&o["sourceEvidenceStatus"]=="supported"));
+        let q=rows(&result["observations"]).find(|o|o["task"]=="quantity_link").unwrap();
+        assert_eq!(q["sourceOnly"],true);
+        assert_eq!(q["independentTargets"],json!([{"start":0,"end":3}]));
+        assert_eq!(q["eligibleForCandidateLearning"],false);
+        assert!(q.get("negativeCandidates").is_none());
+    }
     #[test]
     fn normalized_address_returns_match_without_accepting_changed_number(){
         let source="서울특별시 마포구 월드컵로 20";
