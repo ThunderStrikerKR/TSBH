@@ -4484,14 +4484,14 @@ fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidat
 // being assigned merely because a count is still unused.
 fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
     standalone:&[usize],claims:&[usize],edges:&[QuantityEdge],
-    confirmed_direct:&[Option<usize>])->HashMap<usize,usize>{
+    confirmed_direct:&[Option<usize>],references:&[Vec<usize>])->HashMap<usize,usize>{
     let mut blocks=std::collections::BTreeMap::<usize,Vec<(usize,bool,usize)>>::new();
     let mut quantities=standalone.iter().copied().collect::<BTreeSet<_>>();
     for (item,&index) in planned.iter().enumerate(){
         let h=&hits[index];
         let e=&events[h.evidence];
         blocks.entry(e.paragraph).or_default().push((e.start,true,item));
-        quantities.extend(DocumentRelationEvaluation::quantity_references(h,events));
+        quantities.extend(references[item].iter().copied());
     }
     for q in quantities{
         let e=&events[q];
@@ -4503,7 +4503,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     let blocked_items=edges.iter().filter(|e|e.direct&&e.state==QuantityRelationState::Competing)
         .map(|e|e.item).collect::<HashSet<_>>();
     let blocked_counts=blocked_items.iter().flat_map(|&i|
-        DocumentRelationEvaluation::quantity_references(&hits[planned[i]],events))
+        references[i].iter().copied())
         .collect::<HashSet<_>>();
     // Direct confirmation belongs to the common relationship evaluator.
     // Repetition consumes its result; it never re-evaluates direct slots.
@@ -4573,7 +4573,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 let p=&events[hit.evidence];
                 let q=&events[source];
                 let supported_direct=confirmed_direct[item]==Some(source);
-                let supported_detached=DocumentRelationEvaluation::quantity_references(hit,events).is_empty()&&
+                let supported_detached=references[item].is_empty()&&
                     claims[source]==0&&standalone.contains(&source);
                 if hit.scope.is_common()||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                     FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
@@ -5743,7 +5743,8 @@ impl DocumentRelationEvaluation{
     fn quantity_competition(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],events:&[Evidence],
         claims:&[usize],standalone:&[usize],geometry:&SourceGeometry<'_>,
         features:Option<&features::DocumentFeatures<'_,'_,'_>>)->QuantityCompetition{
-        let direct=Self::direct_for_projection(common,hits,planned,events,claims);
+        let references=planned.iter().map(|&i|Self::quantity_references(&hits[i],events)).collect::<Vec<_>>();
+        let direct=Self::direct_for_projection(common,hits,planned,events,claims,&references);
         let mut edges=Vec::new();
         let mut ineligible=Vec::new();
         let mut direct_count=vec![0;planned.len()];
@@ -5751,8 +5752,7 @@ impl DocumentRelationEvaluation{
         let mut source_count=HashMap::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];let product=&events[hit.evidence];
-            let counts=Self::quantity_references(hit,events);
-            for (source,is_direct) in counts.into_iter().map(|i|(i,true))
+            for (source,is_direct) in references[item].iter().copied().map(|i|(i,true))
                 .chain(standalone.iter().copied().map(|i|(i,false))){
                 let quantity=&events[source];
                 if is_direct&&!direct_order_eligible(hit,quantity){
@@ -5776,18 +5776,18 @@ impl DocumentRelationEvaluation{
         }
         let mut confirmed_direct=vec![None;planned.len()];
         for (&item,&source) in &direct.confirmed{confirmed_direct[item]=Some(source);}
-        let repeated=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct);
+        let repeated=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct,&references);
         QuantityCompetition{direct,edges,ineligible,confirmed_direct,repeated,direct_count,detached_count,source_count}
     }
     fn direct_for_projection(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],
-        events:&[Evidence],claims:&[usize])->DirectQuantityEvaluation<usize,usize>{
+        events:&[Evidence],claims:&[usize],references:&[Vec<usize>])->DirectQuantityEvaluation<usize,usize>{
         // The business projection supplies its logical slot and
         // permitted source references. It does not supply edge states,
         // role arrays or a completed competition graph.
         let mut by_condition=BTreeMap::<(usize,Option<SourceSliceCondition>),Vec<_>>::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];
-            let quantities=Self::quantity_references(hit,events).into_iter().filter(|&source|
+            let quantities=references[item].iter().copied().filter(|&source|
                 direct_order_eligible(hit,&events[source])).collect::<Vec<_>>();
             if !quantities.is_empty(){
                 by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,quantities));
@@ -10377,14 +10377,14 @@ mod tests {
             quantity_roles:vec![QuantityRoleAlternatives{source,order:vec![],configuration:vec![],declared_order:true}],
             quantities:vec![source],scope:ItemScope::Individual,each:false};
         let first=DocumentRelationEvaluation::direct_for_projection(Some(&owner),&[hit(0,1)],&[0],
-            &[p.clone(),q.clone()],&[0,1]);
+            &[p.clone(),q.clone()],&[0,1],&[vec![1]]);
         let second=DocumentRelationEvaluation::direct_for_projection(Some(&owner),&[hit(1,0)],&[0],
-            &[q.clone(),p.clone()],&[1,0]);
+            &[q.clone(),p.clone()],&[1,0],&[vec![0]]);
         assert_eq!(first.confirmed,BTreeMap::from([(0,1)]));
         assert_eq!(second.confirmed,BTreeMap::from([(0,0)]));
         assert_eq!(owner.scoped_direct.lock().unwrap().len(),1);
         let distinct=DocumentRelationEvaluation::direct_for_projection(Some(&owner),&[hit(1,0)],&[0],
-            &[q,p],&[2,0]);
+            &[q,p],&[2,0],&[vec![0]]);
         assert!(distinct.confirmed.is_empty());
         assert_eq!(owner.scoped_direct.lock().unwrap().len(),2);
     }
@@ -10429,17 +10429,17 @@ mod tests {
             identity_candidates:Arc::from([]),quantity_roles:vec![],quantities:vec![source],scope:ItemScope::Individual,each:false};
         let before=DIRECT_RELATION_EVALUATIONS.with(|n|n.get());
         let first=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(0,1)],&[0],
-            &[p.clone(),q.clone()],&[0,1]);
+            &[p.clone(),q.clone()],&[0,1],&[vec![1]]);
         assert_eq!(first.confirmed,BTreeMap::from([(0,1)]));
         assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before);
         let mut logical=p;
         logical.end=raw.len();
         let first=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(0,1)],&[0],
-            &[logical.clone(),q.clone()],&[0,1]);
+            &[logical.clone(),q.clone()],&[0,1],&[vec![1]]);
         assert_eq!(first.confirmed,BTreeMap::from([(0,1)]));
         assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before+1);
         let second=DocumentRelationEvaluation::direct_for_projection(Some(owner),&[hit(1,0)],&[0],
-            &[q,logical],&[1,0]);
+            &[q,logical],&[1,0],&[vec![0]]);
         assert_eq!(second.confirmed,BTreeMap::from([(0,0)]));
         assert_eq!(DIRECT_RELATION_EVALUATIONS.with(|n|n.get()),before+1);
     }
