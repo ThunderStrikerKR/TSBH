@@ -1205,3 +1205,12 @@
 - 검증 추가: partition_competition_retains_shared_observation_without_union_of_alternatives(공통 A, 배타 대안의 서로 다른 rivals, 역순/중복/국소 disputed 및 경계), business_consumes_matching_common_direct_condition_without_redeciding(공통 결과 대응 및 claim/role 조건 불일치 거부). 기존 검사 기대값 변경 없음. 합성 단위 검증이며 정상 주문 경로 전체의 공통 결과 소비 횟수/모든 조건 대응 및 전체 49전이/통제 성능을 검증했다고 주장하지 않음.
 - 최초 CI 47282787046 recognition-core compile E0063(기존 features fixture 6개, observations fixture 1개 신규 source_relations 초기화 누락); 3f6209e/d6ef56d에서 초기화만 수정. 후속 47282971902는 후속 push로 cancelled. 최신 47283083556(ff5d0c4) 조회: [{"id":144873235092,"name":"recognition-core","status":"in_progress","conclusion":null},{"id":144873235438,"name":"manual-classification","status":"in_progress","conclusion":null}]. 최초 컴파일 단계 오류 이후 최신 compile 성공 확인; 전체 CI 미완료이면 통과 확정 금지. 변경 전 47280543752 337/0/3/5 양 job success 기준 유지.
 - 최종: P04/P05 부분 개선, 직접 관계의 공통 최종 결과 및 partition-local 경쟁으로 이동했으나 전체 통합 완료 아님. 신규 결함/업무/완료 조건 추가 없음. B05 CLOSED, D03 미승인, 기존 25책임/78 ID/12조건(0/12) 유지.
+
+ 
+### 222차 — 221차 23항 구현 인수 및 제한 무결성 확인
+
+- 기준 HEAD 9d5242a, 운영 변경 ff5d0c4 및 선행 f2517c3/1f61ace. 승인 범위 32b1186/7be6615 유지. P01~P03 제외, 기존 원장/공통 필드/조건부 지배/역할 캐시 보존.
+- CI 47283083556 recognition-core 144873235092 success: 339 passed/0 failed/3 ignored/5 filtered, 67.71s. 신규 partition_competition_retains_shared_observation_without_union_of_alternatives, business_consumes_matching_common_direct_condition_without_redeciding 및 기존 conditional_direct_dominance_requires_witness_to_survive_joint_competition PASS. 독립 필드 179/179(sourceLinks 18/18), sender failureCount=0. manual-classification 144873235438 조회 당시 in_progress; 최종 성공 판정 유보.
+- P04: mod.rs:5750~5752 문서 소유 평가 및 :5755~5761 학습 직렬화만 수행 확인. :4603~4614의 동일 조건 공통 결과 재사용은 개선 인정. :4616~4627의 remaining 별도 resolver가 남고 :4652의 반복 관계도 업무 경로에서 평가. 별도 평가 자체가 다른 조건에서 필요할 수 있으므로 모두 오류로 단정하지 않으며 동일 조건의 잔존 중복과 직접 외 승인된 관계의 공동 소유권이 해소될 때까지 P04 부분 개선 유지.
+- P05: :5695~5707 partition별 input/경계/ownership 구성 및 직접 평가, :5709~5745 대안별 결과를 변형하지 않고 독립 근거를 비교하는 개선 인정. 기존 문서 전역 직접 경쟁 합산 제거 확인. 그러나 :5469~5482 행 자료의 집합 합산과 :5670~5685의 context 소속은 partition 단위이며 그 내부의 field/scope/slice별 성립 조건이 아직 완전히 분리되지 않음. 221차 잔존 P05 그대로 유지. 신규 발주서 오판이나 별도 결함을 확인했다고 주장하지 않음.
+- 후속 작업: P04/P05 승인 범위 안에서 공통 평가의 조건별 입력 및 결과 소유권을 완성하고 동일 조건의 중복 경로만 제거한다. 다른 조건의 결과를 강제로 재사용하지 않고 현재 partition-local 경쟁, 독립 대안 비교, 정상 GT-1 및 지배 검증 보존. 기존 회귀 및 CI 기준 유지. 이번 차수는 인수/CI 재조회/호출 구조 확인/기록만; 운영 코드·검사 기대값·가중치·학습 계약·DB·MAIN 변경 없음. 새 업무/완료 조건 없음. B05 CLOSED, D03 미승인, 25책임/78 ID/12조건(0/12) 유지.
