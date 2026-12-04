@@ -5137,6 +5137,108 @@ fn resolve_source_quantity_pairs(
     resolved.sort_unstable();
     resolved
 }
+type QuantitySourceExtent=(usize,usize);
+type QuantitySourceIdentity=(String,Option<String>,QuantitySourceExtent,Vec<QuantitySourceExtent>,&'static str);
+struct QuantitySourceContext{
+    extent:QuantitySourceExtent,
+    target:QuantitySourceExtent,
+    identities:Vec<QuantitySourceIdentity>,
+    roles:BTreeMap<QuantitySourceExtent,QuantityRoleAlternatives>,
+}
+impl QuantitySourceContext{
+    // Compare positions and semantic candidate identity rather than
+    // variant indices belonging to a different product probe.
+    fn canonical_roles(candidates:&[model::ProductRelationCandidate],base:usize)
+        ->(Vec<QuantitySourceIdentity>,BTreeMap<usize,usize>){
+        let mut indexed=candidates.iter().enumerate().filter(|(_,c)|c.relation_status.participates())
+            .map(|(i,c)|{
+                let mut config=c.configuration.iter().map(|&(a,b)|(base+a,base+b)).collect::<Vec<_>>();
+                config.sort_unstable();config.dedup();
+                (i,(c.product_id.clone(),c.variant_id.clone(),(base+c.span.0,base+c.span.1),
+                    config,c.relation_status.label()))
+            }).collect::<Vec<_>>();
+        indexed.sort_by(|a,b|a.1.cmp(&b.1));
+        let mut identities=Vec::new();
+        let mut indices=BTreeMap::new();
+        for (i,identity) in indexed{
+            if identities.last()!=Some(&identity){identities.push(identity);}
+            indices.insert(i,identities.len()-1);
+        }
+        (identities,indices)
+    }
+    // An evidence extension is not a selected partition. The original
+    // identities and all locally observed count roles must survive.
+    // A distinct written clause or field boundary cannot be consumed
+    // by an extension merely because it contains a longer text slice.
+    fn extends(&self,other:&Self,raw:&str,
+        boundaries:&BTreeSet<(QuantitySourceExtent,&'static str)>)->bool{
+        if self.target!=other.target||self.identities!=other.identities||
+            self.identities.is_empty()||self.extent==other.extent||
+            self.extent.0>other.extent.0||self.extent.1<other.extent.1{return false;}
+        let added=[(self.extent.0,other.extent.0),(other.extent.1,self.extent.1)];
+        if added.iter().any(|&(a,b)|a<b&&(
+            raw.get(a..b).is_none_or(|text|text.contains(['/', ';', '；', '|', '\n', '\r']))||
+            boundaries.iter().any(|&(span,kind)|kind!="quantity"&&kind!="product"&&
+                FieldTypeCandidate::overlaps((a,b),span)))){return false;}
+        other.roles.iter().all(|(span,role)|self.roles.get(span).is_some_and(|r|
+            r.order==role.order&&r.configuration==role.configuration&&r.declared_order==role.declared_order))
+    }
+}
+fn contextual_quantity_states(contexts:&[QuantitySourceContext],raw:&str,
+    boundaries:&BTreeSet<(QuantitySourceExtent,&'static str)>,
+    count_claims:&BTreeMap<QuantitySourceExtent,BTreeSet<QuantitySourceExtent>>)
+    ->BTreeMap<(QuantitySourceExtent,QuantitySourceExtent),QuantityRelationState>{
+    type Extent=QuantitySourceExtent;
+    // Evaluate the immutable local graphs with the existing common
+    // dominance and uniqueness functions. Retain each observation.
+    let claims=|source|count_claims.get(&source).map_or(0,BTreeSet::len);
+    let local=contexts.iter().map(|context|{
+        let edges=context.roles.iter().map(|(&source,role)|(context.target,source,
+            if role.competes_as_configuration(){QuantityRelationState::Competing}
+            else{QuantityRelationState::Independent})).collect::<Vec<_>>();
+        let dominated=dominated_direct_edges(&edges,claims,|_,source|context.roles.get(&source));
+        edges.into_iter().map(|(item,source,state)|(item,source,
+            if dominated.contains(&(item,source)){QuantityRelationState::Dominated}else{state}))
+            .collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    let proven=local.iter().map(|edges|resolve_source_quantity_pairs(boundaries,edges))
+        .collect::<Vec<_>>();
+    let mut observations=BTreeMap::<(Extent,Extent),Vec<(usize,QuantityRelationState)>>::new();
+    for (i,edges) in local.iter().enumerate(){
+        for &(item,source,state) in edges{
+            observations.entry((item,source)).or_default().push((i,state));
+        }
+    }
+    // A partial view can lack the very evidence used to dominate a
+    // competing role. Discharge only that observation when a compatible
+    // evidence extension preserves its alternatives and supplies the
+    // independently resolved dominating edge. This does not choose or
+    // delete the partial record partition and does not prefer a state.
+    let mut result=BTreeMap::new();
+    for (&(item,source),views) in &observations{
+        let remaining=views.iter().filter(|&&(i,state)|{
+            if state!=QuantityRelationState::Competing{return true;}
+            let context=&contexts[i];
+            let weak=&context.roles[&source];
+            !views.iter().any(|&(j,other_state)|{
+                if other_state!=QuantityRelationState::Dominated||
+                    !contexts[j].extends(context,raw,boundaries){return false;}
+                proven[j].iter().any(|&(strong,target)|target==item&&strong!=source&&
+                    !context.roles.contains_key(&strong)&&claims(strong)==1&&
+                    contexts[j].roles.get(&strong).is_some_and(|role|role.dominates(weak)))
+            })
+        }).map(|&(_,state)|state).collect::<Vec<_>>();
+        // Unexplained disagreement is not proof of either interpretation.
+        // Only the final proof projection is conservative; the local
+        // observations above retain their separate states.
+        if let Some(&first)=remaining.first(){
+            let state=if remaining.iter().all(|&s|s==first){first}
+                else{QuantityRelationState::Competing};
+            result.insert((item,source),state);
+        }
+    }
+    result
+}
 fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&SourceGeometry<'_>,
     search:&ProductSearch<'_,'_>,structure:&mut Value){
     type Extent=(usize,usize);
@@ -5146,7 +5248,7 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
     let mut disputed_counts=BTreeSet::<Extent>::new();
     let mut count_claims=BTreeMap::<Extent,BTreeSet<Extent>>::new();
     // Preserve each slice's variant indices in its own context.
-    let mut role_contexts=Vec::<(Extent,BTreeMap<Extent,QuantityRoleAlternatives>)>::new();
+    let mut role_contexts=Vec::<QuantitySourceContext>::new();
     let mut non_individual_items=BTreeSet::<Extent>::new();
     #[cfg(test)]
     for (g,group) in document.partitions.iter().enumerate(){
@@ -5260,6 +5362,11 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
             // Preserve all direct claims and the common variant-role
             // evaluation, without reclassifying an option by a union
             // of every possible configuration span.
+            let (semantic_identities,semantic_indices)=QuantitySourceContext::canonical_roles(evaluated,line.start+slice.offset);
+            let canonical=|indices:&[usize]|{
+                let mut ids=indices.iter().filter_map(|i|semantic_indices.get(i).copied()).collect::<Vec<_>>();
+                ids.sort_unstable();ids.dedup();ids
+            };
             for target in independent.iter().copied().map(at){
                 let mut context=BTreeMap::new();
                 for q in counts.iter().filter(|q|q.value>0){
@@ -5267,12 +5374,14 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
                     count_claims.entry(source).or_default().insert(target);
                     let role=roles.iter().find(|(s,..)|*s==(q.start,q.end))
                         .map(|(_,order,configuration,declared)|QuantityRoleAlternatives{
-                            source:source.0,order:order.clone(),configuration:configuration.clone(),declared_order:*declared})
+                            source:source.0,order:canonical(order),configuration:canonical(configuration),declared_order:*declared})
                         .unwrap_or(QuantityRoleAlternatives{source:source.0,order:vec![],
                             configuration:vec![],declared_order:false});
                     context.insert(source,role);
                 }
-                if !context.is_empty(){role_contexts.push((target,context));}
+                if !context.is_empty(){role_contexts.push(QuantitySourceContext{
+                    extent:at((0,slice.text.len())),target,identities:semantic_identities.clone(),roles:context
+                });}
             }
         }
     }
@@ -5284,25 +5393,7 @@ fn project_learning_sources(document:&DocumentCandidates<'_,'_>,geometry:&Source
     // Freeze all independent field boundaries before comparing pairs.
     // Collect each relation and all rival claims, then resolve both ends
     // in a batch. No projection may insert a boundary during evaluation.
-    let mut evaluated_states=BTreeMap::<(Extent,Extent),QuantityRelationState>::new();
-    for (target,roles) in &role_contexts{
-        let edges=roles.iter().map(|(&source,role)|(*target,source,
-            if role.competes_as_configuration(){QuantityRelationState::Competing}
-            else{QuantityRelationState::Independent})).collect::<Vec<_>>();
-        let dominated=dominated_direct_edges(&edges,|source|
-            count_claims.get(&source).map_or(0,BTreeSet::len),|_,source|roles.get(&source));
-        for (item,source,state) in edges{
-            let state=if dominated.contains(&(item,source)){QuantityRelationState::Dominated}else{state};
-            #[cfg(test)]
-            learning_relation_probe(7,&[item.0,item.1,source.0,source.1,state as usize,
-                count_claims.get(&source).map_or(0,BTreeSet::len)]);
-            evaluated_states.entry((item,source)).and_modify(|old|{
-                // Conflicting contexts remain competing, not selected
-                // by the order in which a slice was registered.
-                if *old!=state{*old=QuantityRelationState::Competing;}
-            }).or_insert(state);
-        }
-    }
+    let evaluated_states=contextual_quantity_states(&role_contexts,geometry.raw,&boundaries,&count_claims);
     let mut direct_edges=Vec::new();
     for (source,targets) in count_claims{
         let mut extents=targets.into_iter().collect::<Vec<_>>();
@@ -9239,6 +9330,42 @@ mod tests {
         let disputed=[((15,18),(19,21),QuantityRelationState::Independent),
             ((15,18),(22,24),QuantityRelationState::Competing)];
         assert!(resolve_source_quantity_pairs(&boundaries,&disputed).is_empty());
+    }
+    #[test]
+    fn quantity_context_extension_requires_preserved_roles_and_independent_dominance(){
+        let raw="AB xx 2 q 3";
+        let target=(0,2);let weak=(6,7);let strong=(10,11);
+        let identity=||vec![("p".to_owned(),Some("v1".to_owned()),target,vec![(3,7)],"independentLiteral"),
+            ("p".to_owned(),Some("v2".to_owned()),target,vec![],"independentLiteral")];
+        let role=|source,order,configuration,declared_order|QuantityRoleAlternatives{source,order,configuration,declared_order};
+        let context=|extended:bool,declared:bool,different_identity:bool|{
+            let mut roles=BTreeMap::from([(weak,role(weak.0,vec![1],vec![0],false))]);
+            if extended{roles.insert(strong,role(strong.0,vec![0,1],vec![],declared));}
+            let mut identities=identity();
+            if different_identity{identities[1].0="other".to_owned();}
+            QuantitySourceContext{extent:(0,if extended{raw.len()}else{weak.1}),target,identities,roles}
+        };
+        let boundaries=BTreeSet::new();
+        let claims=BTreeMap::from([(weak,BTreeSet::from([target])),(strong,BTreeSet::from([target]))]);
+        for reverse in [false,true]{
+            let mut contexts=vec![context(false,false,false),context(true,true,false)];
+            if reverse{contexts.reverse();}
+            let states=contextual_quantity_states(&contexts,raw,&boundaries,&claims);
+            assert!(states[&(target,weak)]==QuantityRelationState::Dominated);
+            assert!(states[&(target,strong)]==QuantityRelationState::Independent);
+            let edges=states.into_iter().map(|((t,s),v)|(t,s,v)).collect::<Vec<_>>();
+            assert_eq!(resolve_source_quantity_pairs(&boundaries,&edges),vec![(strong,target)]);
+        }
+        for (declared,different,separator) in [(false,false,false),(true,true,false),(true,false,true)]{
+            let contexts=[context(false,false,false),context(true,declared,different)];
+            let text=if separator{"AB xx 2;q 3"}else{raw};
+            let states=contextual_quantity_states(&contexts,text,&boundaries,&claims);
+            assert!(states[&(target,weak)]==QuantityRelationState::Competing);
+        }
+        let contexts=[context(false,false,false),context(true,true,false)];
+        let boundaries=BTreeSet::from([((8,9),"name")]);
+        assert!(contextual_quantity_states(&contexts,raw,&boundaries,&claims)[&(target,weak)]
+            ==QuantityRelationState::Competing);
     }
     #[test]
     fn learning_source_projection_is_invariant_to_local_role_decision_and_profile(){
