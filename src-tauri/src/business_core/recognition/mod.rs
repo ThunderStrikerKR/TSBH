@@ -6931,19 +6931,44 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             }
         }
         let mut relations=BTreeSet::new();
+        let mut excluded_products=product_hits.iter().filter(|h|!h.scope.is_individual()).map(|h|{
+            let e=&events[h.evidence];(e.start,e.end)
+        }).collect::<Vec<_>>();
+        excluded_products.extend(rows.iter().filter(|r|r.zone==SourceZone::Common).map(|r|
+            (r.row.line.start,r.row.line.start+r.row.line.text.len())));
+        excluded_products.sort_unstable();
+        let mut excluded:Vec<(usize,usize)>=Vec::new();
+        for (a,b) in excluded_products{
+            if let Some(last)=excluded.last_mut().filter(|last|a<=last.1){last.1=last.1.max(b);}
+            else{excluded.push((a,b));}
+        }
+        let excluded_product=|s:DocumentSpan|{
+            let i=excluded.partition_point(|&(_,b)|b<=s.start);
+            excluded.get(i).is_some_and(|&(a,_)|a<s.end)
+        };
+        // Use the common lexical delivery-cycle relation as additional
+        // independent evidence; a mere next/previous name or a score
+        // does not prove ownership. Every cycle must have a unique name
+        // occurrence. Explicit written records remain constraints.
+        let cycle=|at:usize|shared_features.as_ref().and_then(|f|
+            f.delivery_repeat_relation(at,at)).map(|(run,cycle,_)|(run,cycle));
+        let mut cycle_names=BTreeMap::<(usize,usize),BTreeSet<(usize,usize)>>::new();
+        for c in document.occurrences.iter().filter(|c|c.kind=="name"){
+            if let Some(key)=cycle(c.span.start){cycle_names.entry(key).or_default().insert((c.span.start,c.span.end));}
+        }
         for c in &document.occurrences{
             let task=match c.kind{
                 "address"|"phone"|"mobile"=>"recipient_ownership",
                 "registered"|"alias"|"semantic"=>"product_ownership",
                 _=>continue,
             };
-            let Some(target)=explicit_recipient_record(c.span,&rows)else{continue;};
+            if task=="product_ownership"&&excluded_product(c.span){continue;}
+            let target=explicit_recipient_record(c.span,&rows).or_else(||
+                cycle(c.span.start).and_then(|key|cycle_names.get(&key))
+                    .filter(|names|names.len()==1).and_then(|names|names.iter().next())
+                    .map(|&(start,end)|DocumentSpan{start,end}));
+            let Some(target)=target else{continue;};
             if target.start<c.span.end&&c.span.start<target.end{continue;}
-            // A common item is not evidence of an individual owner.
-            if task=="product_ownership"&&product_hits.iter().any(|h|{
-                let e=&events[h.evidence];
-                !h.scope.is_individual()&&e.start<c.span.end&&c.span.start<e.end
-            }){continue;}
             relations.insert((task,c.span.start,c.span.end,target.start,target.end));
         }
         // The same direct-claim graph used by quantity planning supplies
