@@ -432,8 +432,18 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             "start":self.geometry.utf16(r.span.start),"end":self.geometry.utf16(r.span.end),
             "period":r.period,"cycles":r.cycles,"remainder":r.remainder
         })).collect::<Vec<_>>();
+        // Exact lexical occurrences, before any selected field/owner/SKU.
+        // Keep the role family (including non-core alternatives) and its
+        // extent rather than guessing a role from an aggregated slot mask.
+        let occurrences=self.occurrences.iter().filter(|c|
+            !matches!(c.kind,"record_boundary"|"recipient_zone"|"common_zone"|"sender_zone"))
+            .map(|c|json!({"start":self.geometry.utf16(c.span.start),
+                "end":self.geometry.utf16(c.span.end),"kind":c.kind}))
+            .collect::<Vec<_>>();
         json!({"schemaVersion":2,"pattern":{"version":self.pattern.version,"roles":self.pattern.roles},
-            "structuralSourceVersion":1,"slots":slots,"structuralSlots":structural_slots,"repeats":repeats,"order":self.structural_order().collect::<Vec<_>>()})
+            "structuralSourceVersion":1,"slots":slots,"structuralSlots":structural_slots,"repeats":repeats,
+            "order":self.structural_order().collect::<Vec<_>>(),
+            "learningSourceEvidence":{"version":1,"occurrences":occurrences,"boundaries":[],"relations":[]}})
     }
     pub(super) fn structural_order(&self)->impl Iterator<Item=u16>+'_{
         self.structural.iter().map(|t|t.roles)
