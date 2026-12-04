@@ -6229,10 +6229,25 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
                 // configuration rivals are references into the one
                 // source input. Unrelated catalog identities do not
                 // become order-role observations of this target.
+                // A count explained as configuration by every observed
+                // identity of this target cannot be its order edge.
+                // Keep unknown roles and every supported competing order
+                // observation, rather than creating a claim for each count.
+                let own_order=|order:&[usize]|order.iter().any(|&i|evaluated[i].span==target);
+                let possible_counts=counts.iter().filter(|q|q.value>0).filter_map(|q|{
+                    let role=roles.iter().find(|(s,..)|*s==(q.start,q.end));
+                    if role.is_some_and(|(_,order,configuration,_)|
+                        !own_order(order)&&evaluated.iter().enumerate()
+                            .filter(|(_,c)|c.relation_status.participates()&&c.span==target)
+                            .all(|(i,_)|configuration.contains(&i))){
+                        return None;
+                    }
+                    Some((q,role))
+                }).collect::<Vec<_>>();
                 let relevant=evaluated.iter().enumerate().filter(|(index,candidate)|
                     candidate.relation_status.participates()&&
-                    (candidate.span==target||roles.iter().any(|(_,_,configuration,_)|
-                        configuration.contains(index))));
+                    (candidate.span==target||possible_counts.iter().any(|(_,role)|
+                        role.is_some_and(|(_,_,configuration,_)|configuration.contains(index)))));
                 let (semantic_identities,semantic_indices,identity_observations)=
                     QuantitySourceContext::canonical_roles(relevant,line.start+slice.offset);
                 let canonical=|indices:&[usize],own:bool|{
@@ -6241,10 +6256,9 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
                     ids.sort_unstable();ids.dedup();ids
                 };
                 let mut context=BTreeMap::new();
-                for q in counts.iter().filter(|q|q.value>0){
+                for (q,role) in possible_counts{
                     let source=at((q.start,q.end));
-                    let role=roles.iter().find(|(s,..)|*s==(q.start,q.end))
-                        .map(|(_,order,configuration,declared)|QuantityRoleAlternatives{
+                    let role=role.map(|(_,order,configuration,declared)|QuantityRoleAlternatives{
                             source:source.0,order:canonical(order,true),configuration:canonical(configuration,false),declared_order:*declared})
                         .unwrap_or(QuantityRoleAlternatives{source:source.0,order:vec![],
                             configuration:vec![],declared_order:false});
