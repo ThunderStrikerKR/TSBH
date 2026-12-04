@@ -49,7 +49,7 @@ jobs:
         run: |
           & $env:REVIEW_PYTHON -I -B scripts/verify-ocr-runtime-bytecode.py security/ocr/runtime-bytecode-review-request.json (Join-Path $env:RUNNER_TEMP 'runtime-review.zip') (Join-Path $env:RUNNER_TEMP 'bytecode-review.json')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: unapproved-runtime-bytecode-review
