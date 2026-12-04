@@ -915,36 +915,6 @@ pub(super) fn scope_hint_covered(hint:(usize,usize),identity:(usize,usize),
     std::iter::once(identity).chain(configuration.iter().copied())
         .any(|(a,b)|a<=hint.0&&hint.1<=b)
 }
-// Retain every original variant interpretation of the written scope
-// marker. No preferred identity, option, score, or displayed list enters
-// this projection. A competing explanation remains uncertainty.
-pub(super) fn source_scope_hint_coverage(pool:&ProductHypotheses<'_>,hint:(usize,usize))->(bool,bool){
-    let mut explained=false;
-    let mut unexplained=false;
-    let mut visit=|p:&Value,identity:(usize,usize)|{
-        let options=variants(p);
-        if options.is_empty(){
-            let covered=scope_hint_covered(hint,identity,&[]);
-            explained|=covered;unexplained|=!covered;
-        }else{
-            for variant in options{
-                let config=pool.configuration_occurrences.get(&(str_field(p,"id"),str_field(variant,"id")))
-                    .map(|spans|spans.as_ref()).unwrap_or(&[]);
-                let covered=scope_hint_covered(hint,identity,config);
-                explained|=covered;unexplained|=!covered;
-            }
-        }
-    };
-    for e in pool.names.iter().filter(|e|e.priority>=2)
-        .chain(pool.family.iter()).chain(pool.color_codes.iter())
-        .chain(pool.semantic.iter().filter(|_|pool.semantic_allowed)){
-        visit(e.p,e.span);
-    }
-    for alias in &pool.aliases{
-        for &span in &alias.spans{visit(alias.product,span);}
-    }
-    (explained,unexplained)
-}
 pub(super) fn quantity_role_spans<'p>(_text:&str,pool:&'p ProductHypotheses<'_>)->(&'p [(usize,usize)],&'p [(usize,usize)]){
     let spans=pool.role_spans.get_or_init(||{
     let mut identities=Vec::new();
@@ -1600,6 +1570,35 @@ mod option_boundary_tests {
             assert!(decision.trace.as_ref().unwrap().iter().any(|e|
                 e["productId"]=="wrong"&&e["optionCompatible"]==false&&e["selectedIdentity"]==false));
         }
+    }
+    #[test]
+    fn source_identity_is_shared_and_independent_of_candidate_order_and_recommendation_profile(){
+        let state=json!({"products":[
+            {"id":"gt","name":"GT-1 / 기타 스탠드","sellingUnit":"2개 구성","variants":[
+                {"id":"black","color":"Black","option":"가방 포함 2개"},
+                {"id":"white","color":"White","option":"가방 포함"}]},
+            {"id":"other","name":"GT-2 / 기타 스탠드","variants":[{"id":"v","color":"Black"}]}
+        ],"aliases":[{"id":"alias","text":"GT-1 별칭","productId":"gt"}]});
+        let raw="GT-1 가방 포함 2개 수량: 3개";
+        let pool=collect(raw,&state,"");
+        let expected=source_relation_candidates(raw,&pool).to_vec();
+        assert!(!expected.is_empty());
+        for profile in super::super::weights::EXPERIMENTS{
+            assert_eq!(evaluate_with_profile(raw,&pool,false,profile).relation_candidates,expected);
+        }
+        // Change the discovery input before source evaluation, not
+        // after a map or set has already canonicalized it.
+        let mut reversed=pool.clone();
+        reversed.source_identity=OnceLock::new();
+        reversed.names.reverse();reversed.family.reverse();
+        reversed.aliases.reverse();reversed.color_codes.reverse();reversed.semantic.reverse();
+        for alias in &mut reversed.aliases{alias.spans.reverse();}
+        assert_eq!(source_relation_candidates(raw,&reversed),expected.as_slice());
+        let mut catalog=state.clone();
+        catalog["products"].as_array_mut().unwrap().reverse();
+        for p in catalog["products"].as_array_mut().unwrap(){p["variants"].as_array_mut().unwrap().reverse();}
+        let fresh=collect(raw,&catalog,"");
+        assert_eq!(source_relation_candidates(raw,&fresh),expected.as_slice());
     }
     #[test]
     fn incompatible_exact_model_does_not_promote_weaker_description(){
