@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:APPROVED_RUNTIME_RUN_ID -notmatch '^[0-9]+$' -or $env:BANDO_OCR_APPROVAL_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'An approved artifact run ID and independently verified manifest SHA256 are required.' }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: approved-ocr-runtime
           run-id: ${{ inputs.approved_runtime_run_id }}
