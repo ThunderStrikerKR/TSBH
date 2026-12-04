@@ -4319,7 +4319,7 @@ enum QuantityRelationState{Independent,Competing,Dominated}
 struct QuantityEdge{
     source:usize,item:usize,direct:bool,supported:bool,
     state:QuantityRelationState,
-    line_distance:i64,scalar_distance:usize,same_paragraph:bool,repeat:Option<bool>,
+    line_distance:usize,scalar_distance:usize,same_paragraph:bool,repeat:Option<bool>,
 }
 // This replaces the former score-bearing graph assembled by the
 // business consumer. Only recommendation/placement uses weights.
