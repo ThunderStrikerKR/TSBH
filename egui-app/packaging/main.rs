@@ -72,11 +72,23 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     // Explicit invalid approval must still fail before selecting or reading OCR.
     let explicit=approval.map(|(path,digest)|timed("approval manifest SHA256 and schema",||archive::Inventory::load(&path,&digest))).transpose()?;
     let fingerprint=timed("OCR compatibility fingerprint",||policy::fingerprint(repo))?;
-    let selected=timed("OCR reference selection",||policy::select(repo,&release,&fingerprint,&opts))?;
-    let inventory=match explicit{
-        Some(inventory)=>inventory,
-        None=>timed("tracked independent OCR approval",||security::default_approval(repo,&release,&selected,&fingerprint))?,
-    };
+    let candidates=timed("OCR reference selection",||policy::select(repo,&release,&fingerprint,&opts))?;
+    let lock=repo.join("security/ocr/requirements.lock");
+    let (selected,tracked)=policy::choose_approved(candidates,|source|{
+        let tracked=if explicit.is_none(){
+            Some(timed("tracked independent OCR approval",||security::default_approval(repo,&release,source,&fingerprint))?)
+        }else{None};
+        let inventory=explicit.as_ref().or(tracked.as_ref()).ok_or("Missing independent OCR approval")?;
+        // A baseline is a reference only; nothing from it is copied into Update.
+        // Resolve automatic candidates against the independent inventory, not
+        // only the compatibility stamp. Verify metadata before the full read.
+        if let policy::Source::Baseline(zip)=source{
+            timed("approved wheel metadata preflight",||metadata::verify_zip(&lock,zip,inventory))?;
+            timed("complete OCR integrity verification",||inventory.verify_baseline(zip,&fingerprint))?;
+        }
+        Ok(tracked)
+    })?;
+    let inventory=explicit.or(tracked).ok_or("Missing independent OCR approval")?;
     println!("[PACKAGE] {}",selected.kind());
     let full=matches!(&selected,policy::Source::Full(_));
     let final_zip=release.join(policy::package_name(&version,full,opts.images));
@@ -96,19 +108,16 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     let image_hashes=timed("optional product image checks",||{
         if opts.images{Ok(Some(images::stage(repo,&stage)?))}else{Ok(None)}
     })?;
-    let lock=repo.join("security/ocr/requirements.lock");
-    // Read-only metadata checks are bound to the independent approved
-    // per-file hashes, so a changed source cannot pass via an earlier read.
-    timed("approved wheel metadata preflight",||match &selected{
-        policy::Source::Full(root)|policy::Source::Existing(root)=>metadata::verify_approved_tree(&lock,root,&inventory),
-        policy::Source::Baseline(zip)=>metadata::verify_zip(&lock,zip,&inventory),
-    })?;
+    // Full/Existing retain the original source and staging checks.
+    if let policy::Source::Full(root)|policy::Source::Existing(root)=&selected{
+        timed("approved wheel metadata preflight",||metadata::verify_approved_tree(&lock,root,&inventory))?;
+    }
     timed("exact source security CI",||security::source_ci(repo,&commit))?;
-    timed("complete OCR integrity verification",||match &selected{
-        policy::Source::Full(root)=>inventory.stage_verified_tree(root,&stage.join("ocr"),&fingerprint),
-        policy::Source::Existing(root)=>inventory.verify_tree(root,&fingerprint),
-        policy::Source::Baseline(zip)=>inventory.verify_baseline(zip,&fingerprint),
-    })?;
+    match &selected{
+        policy::Source::Full(root)=>timed("complete OCR integrity verification",||inventory.stage_verified_tree(root,&stage.join("ocr"),&fingerprint))?,
+        policy::Source::Existing(root)=>timed("complete OCR integrity verification",||inventory.verify_tree(root,&fingerprint))?,
+        policy::Source::Baseline(_)=>{}, // verified when selecting the reference
+    }
     if full{
         // Independent hash-locked vulnerability audit of the approved staged OCR.
         timed("full OCR dependency audit",||security::full_dependency_audit(repo,&scratch.0,&stage.join("ocr")))?;

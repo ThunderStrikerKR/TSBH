@@ -4,6 +4,13 @@
 
 
 
+## 사용자 PC OCR 승인 불일치 후속 수정 (2026-12-05)
+
+- 기준 main ec0b615. 기본 CMD는 호환 지문만으로 가장 최근 Full ZIP 하나를 선결정하던 경로에서, 동일 호환 기준의 Full 후보들을 수정일 역순으로 독립 승인/metadata/전체 해시까지 검사하고 처음 검증된 참조만 선택하도록 수정한다. 명시적 BaselineZip은 실패 시 다른 ZIP으로 전환하지 않는다. 검증된 후보가 없으면 기존 ZIP을 보존하고 중단한다. 선택 경로 및 불일치 digest를 로그에 출력한다.
+- 기존 독립 승인 digest, Full 검증, Update 기준 ZIP 전체 검증, 정확한 커밋 CI, 데이터/ZIP 보존 계약은 유지한다. Update 기준 ZIP은 결과에 복사하지 않으므로 후보 선택 시 전체 검사 후 같은 검사를 다시 호출하지 않는다. 최초 승인 목록 복원 후 별도 검증은 유지한다. 자동 다운로드/재승인/환경 변경 없음.
+- 기존 승인 Full ZIP artifact 15787325036 (run 47225864129)은 조회 시 expired=false, 만료 2026-12-10T23:48:58Z. 사용자의 로컬 ZIP 및 개별 파일 차이는 미확인. 승인된 Full ZIP이 없으면 수동으로 확보하여 release 폴더에 두어야 한다.
+- PATCH: 자동 선택/명시 선택/모든 후보 실패 및 기존 ZIP 보존 회귀 fixture 추가. STATIC/UNIT/CI/Windows 사용자 PC 검증은 신규 커밋 확인 후 별도 기록한다. 완료 판정 OPEN.
+
 ## 215차 사용자 PC 기본 CMD 승인 정보 복구
 
 - 사용자 PC에서 Rust compile 통과 후 `Incomplete independent approval configuration; do not mix scopes` 발생. CI가 환경변수 완전한 쌍을 미리 공급하여 인수 없는 로컬 실행을 검증하지 못한 누락으로 이전 종료 상태를 기본 CMD 범위에서 재개한다.

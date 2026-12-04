@@ -148,8 +148,9 @@ pub fn restore_approval(source:&super::policy::Source,path:&Path,digest:&str,fin
         super::policy::Source::Baseline(zip)=>baseline_hashes(zip,fingerprint)?,
     };
     let data=inventory_bytes(hashes)?;
-    if !valid_hash(digest)||!hash_bytes(&data).eq_ignore_ascii_case(digest){
-        return fail("Local OCR does not match the independently approved inventory. Keep the old ZIP; obtain the approved Full ZIP or provide an explicit independently reviewed approval pair.");
+    let found=hash_bytes(&data);
+    if !valid_hash(digest)||!found.eq_ignore_ascii_case(digest){
+        return fail(format!("Local OCR does not match the independently approved inventory (expected {digest}, reconstructed {found}). Keep the old ZIP; obtain the approved Full ZIP or provide an explicit independently reviewed approval pair."));
     }
     let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(&data)?;file.sync_all()?;Ok(())
