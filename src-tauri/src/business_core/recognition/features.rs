@@ -12,6 +12,9 @@ const ZONE:u16=64;
 const OTHER:u16=128;
 const CORE:u16=NAME|CONTACT|ADDRESS|PRODUCT|QUANTITY;
 const LOCAL_PERIOD_LIMIT:usize=32;
+// Scope and direct-relation proof semantics changed; older proof records
+// are retained for replay, not accepted as current independent proof.
+pub(super) const LEARNING_SOURCE_EVIDENCE_VERSION:u64=3;
 
 fn role(kind:&str)->u16{
     match kind{
@@ -54,7 +57,7 @@ pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:
     // that the first selected result did not project. Keep the older
     // source representation only for older snapshots.
     let evidence=&structure["learningSourceEvidence"];
-    if matches!(evidence["version"].as_u64(),Some(1|2)){
+    if matches!(evidence["version"].as_u64(),Some(1..=LEARNING_SOURCE_EVIDENCE_VERSION)){
         for c in evidence["occurrences"].as_array().into_iter().flatten(){
             let kind=c["kind"].as_str().unwrap_or("");
             let target=if target_kind=="product"{matches!(kind,"registered"|"alias"|"semantic"|"product")}
@@ -455,7 +458,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         json!({"schemaVersion":2,"pattern":{"version":self.pattern.version,"roles":self.pattern.roles},
             "structuralSourceVersion":1,"slots":slots,"structuralSlots":structural_slots,"repeats":repeats,
             "order":self.structural_order().collect::<Vec<_>>(),
-            "learningSourceEvidence":{"version":2,"occurrences":occurrences,"boundaries":[],"relations":[]}})
+            "learningSourceEvidence":{"version":LEARNING_SOURCE_EVIDENCE_VERSION,"occurrences":occurrences,"boundaries":[],"relations":[]}})
     }
     pub(super) fn structural_order(&self)->impl Iterator<Item=u16>+'_{
         self.structural.iter().map(|t|t.roles)
