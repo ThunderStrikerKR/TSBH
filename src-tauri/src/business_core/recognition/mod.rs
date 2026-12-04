@@ -4163,9 +4163,22 @@ struct QuantityEdge{
     source:usize,item:usize,direct:bool,supported:bool,score:i64,
     state:QuantityRelationState,
 }
-// A direct relation must be independent and unique on both ends.
-fn independent_direct_relation(independent:bool,source_claims:usize,item_claims:usize)->bool{
-    independent&&source_claims==1&&item_claims==1
+// A single direct-relation resolver for all consumers. Preserve every
+// non-dominated edge: a competing edge must count against uniqueness
+// even if it cannot be selected. Scores are irrelevant to the unique
+// independent edge. Endpoint identity is supplied by the common graph.
+fn resolve_direct_quantity_graph<I:Copy+Ord,S:Copy>(
+    edges:impl IntoIterator<Item=(I,S,QuantityRelationState)>,
+    source_claims:impl Fn(S)->usize)->BTreeMap<I,S>{
+    let mut items=BTreeMap::<I,Option<(S,QuantityRelationState)>>::new();
+    for (item,source,state) in edges{
+        if state==QuantityRelationState::Dominated{continue;}
+        items.entry(item).and_modify(|slot|*slot=None).or_insert(Some((source,state)));
+    }
+    items.into_iter().filter_map(|(item,slot)|{
+        let (source,state)=slot?;
+        (state==QuantityRelationState::Independent&&source_claims(source)==1).then_some((item,source))
+    }).collect()
 }
 fn update_quantity_best(best:&mut Option<(i64,Option<usize>)>,score:i64,candidate:usize){
     match *best{
@@ -4371,12 +4384,9 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     // already accumulated direct competition. Both repeated evidence
     // and the final projection consume this exact result.
     let mut confirmed_direct=vec![None;planned.len()];
-    for edge in edges.iter().filter(|e|e.direct){
-        if independent_direct_relation(edge.state==QuantityRelationState::Independent,
-            claims[edge.source],direct_count[edge.item])&&
-            direct_best[edge.item].and_then(|(_,i)|i)==Some(edge.source){
-            confirmed_direct[edge.item]=Some(edge.source);
-        }
+    for (item,source) in resolve_direct_quantity_graph(
+        edges.iter().filter(|e|e.direct).map(|e|(e.item,e.source,e.state)),|source|claims[source]){
+        confirmed_direct[item]=Some(source);
     }
     let repeated_pairs=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct);
     let mut selected=confirmed_direct;
@@ -5024,9 +5034,21 @@ fn resolve_source_quantity_pairs(
     ->Vec<((usize,usize),(usize,usize))>{
     let conflict=|span:(usize,usize),kind:&str|boundaries.iter().any(|&(other,role)|
         role!=kind&&!address_contact_compatible(role,kind)&&FieldTypeCandidate::overlaps(span,other));
-    let viable=pairs.iter().copied().filter(|&(source,target)|
-        independent_direct_relation(!conflict(source,"quantity")&&!conflict(target,"product"),1,
-            item_claims.get(&target).map_or(0,BTreeSet::len))).collect::<Vec<_>>();
+    let mut source_claims=BTreeMap::<(usize,usize),usize>::new();
+    let mut edges=Vec::new();
+    for (&target,sources) in item_claims{
+        for &source in sources{
+            *source_claims.entry(source).or_default()+=1;
+            let independent=pairs.contains(&(source,target))&&
+                !conflict(source,"quantity")&&!conflict(target,"product");
+            edges.push((target,source,if independent{QuantityRelationState::Independent}
+                else{QuantityRelationState::Competing}));
+        }
+    }
+    let mut viable=resolve_direct_quantity_graph(edges,|source|
+        source_claims.get(&source).copied().unwrap_or(0)).into_iter()
+        .map(|(target,source)|(source,target)).collect::<Vec<_>>();
+    viable.sort_unstable();
     // Distinct pairs may overlap on either end. Compare all relevant
     // extents using an interval sweep, not previously accepted pairs.
     let mut extents=viable.iter().enumerate().flat_map(|(i,&(s,t))|
@@ -9081,6 +9103,15 @@ mod tests {
         for order in [pairs,pairs.into_iter().rev().collect::<Vec<_>>().try_into().unwrap()]{
             let pool=order.into_iter().collect();
             assert_eq!(resolve_source_quantity_pairs(&boundaries,&pool,&claims),vec![pairs[2]]);
+        }
+        // The same direct graph is used by normal quantity evaluation.
+        // A competing direct edge counts; a dominated edge does not.
+        for state in [QuantityRelationState::Competing,QuantityRelationState::Dominated]{
+            let edges=[(0usize,0usize,QuantityRelationState::Independent),(0,1,state)];
+            let expected=if state==QuantityRelationState::Dominated{BTreeMap::from([(0,0)])}
+                else{BTreeMap::new()};
+            assert_eq!(resolve_direct_quantity_graph(edges,|_|1),expected);
+            assert_eq!(resolve_direct_quantity_graph(edges.into_iter().rev(),|_|1),expected);
         }
         let disputed=BTreeMap::from([((15,18),BTreeSet::from([(19,21),(22,24)]))]);
         let only= BTreeSet::from([pairs[2]]);
