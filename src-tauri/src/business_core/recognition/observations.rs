@@ -217,7 +217,9 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
             labels.next().is_none().then(||label.to_owned())
         };
         let label=|anchor:Span|{
-            relationship_label(first,s,anchor,task).or_else(||trace_label(anchor))
+            if matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),Some(1|2)){
+                relationship_label(first,s,anchor,task)
+            }else{trace_label(anchor).or_else(||relationship_label(first,s,anchor,task))}
         };
         let initial_relation=initial.and_then(label);
         let final_relation=final_anchor.and_then(label);
@@ -225,15 +227,16 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
         // proof establishes a new relation. Trace never vetoes a
         // verifiable changed assignment.
         let weak_context=initial.is_some_and(|p|evidence.supports_relation(s,task,p,kind))||
-            entries.iter().any(|d|{
+            (entries.len()==1&&entries.iter().any(|d|{
                 let cs=rows(&d["candidates"]).filter_map(|c|{
                     let p=position(units,&c["anchor"])?;
                     (c["anchor"]["kind"]=="name"&&before.has_unique_anchor(p))
                         .then_some((p,c["relation"].as_str()?))
                 }).collect::<Vec<_>>();
                 cs.len()==2&&cs[0].0!=cs[1].0&&cs[0].1!=cs[1].1&&
+                    d["selectedAnchor"]["kind"]=="name"&&
                     initial==position(units,&d["selectedAnchor"])&&initial.is_some()
-            });
+            }));
         let (outcome,reason)=match (initial,final_anchor,&initial_relation,&final_relation){
             (Some(a),Some(b),Some(_),Some(_)) if a==b&&weak_context=>
                 ("unchanged_observed","same_verified_anchor"),
@@ -1056,47 +1059,24 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
         let anchor=position(units,&o["finalAnchor"]);
         let relation=matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link");
         let isolated=evidence.isolated(s)||anchor.is_some_and(|t|evidence.isolated(t));
-        let conflict=evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r))||
-            relation&&anchor.is_some_and(|t|evidence.contradicts_relation(s,task,t,kind));
+        let boundary_conflict=evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r));
+        let relation_conflict=relation&&anchor.is_some_and(|t|evidence.contradicts_relation(s,task,t,kind));
         let support=if relation{anchor.is_some_and(|t|evidence.supports_relation(s,task,t,kind))}
             else{evidence.supports_role(s,kind)};
-        // Assess even unresolved observations, without creating a
-        // missing before fact, audit transition, or new vote.
-        let source_status=if isolated{"isolated"}else if conflict{"contradicted"}
+        // Assess every observation. This is diagnostic for a missing
+        // before fact or audit chain; it cannot create a negative vote.
+        let source_status=if isolated{"isolated"}else if boundary_conflict||relation_conflict{"contradicted"}
             else if support{"supported"}else{"unproven"};
         let eligible=o["eligibleForCandidateLearning"]==true;
-        if !eligible{
-            o["sourceEvidenceStatus"]=json!(source_status);
-            continue;
+        let value_proven=matches!(task,"product"|"variant"|"quantity");
+        if eligible{
+            if isolated{withhold(o,"isolated_sender_source");}
+            else if boundary_conflict{withhold(o,"conflicting_source_boundary");}
+            else if relation_conflict{withhold(o,"conflicting_source_relation");}
+            else if corrected&&!support&&!value_proven{
+                withhold(o,"independent_source_support_unavailable");
+            }
         }
-        if isolated{withhold(o,"isolated_sender_source");continue;}
-        // The existing product/option/count verifiers prove their own
-        // written values. Keep those facts separate from ownership.
-        // For untouched observations retain the established weak status
-        // unless new hard source evidence contradicts the type.
-        // Both strengths must respect the same source contradictions.
-        // An unchanged result needs no new affirmative proof, but cannot
-        // receive weak credit when the independent source disproves it.
-        if evidence_role(kind).is_some_and(|r|evidence.conflicting_boundary(s,r)){
-            withhold(o,"conflicting_source_boundary");continue;
-        }
-        if matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link")&&
-            position(units,&o["finalAnchor"]).is_some_and(|t|evidence.contradicts_relation(s,task,t,kind)){
-            withhold(o,"conflicting_source_relation");continue;
-        }
-        if !corrected{continue;}
-        let supported=match task{
-            "type"=>evidence.supports_role(s,kind),
-            "recipient_ownership"|"product_ownership"|"quantity_link"=>
-                position(units,&o["finalAnchor"]).is_some_and(|t|evidence.supports_relation(s,task,t,kind)),
-            // These have already passed their independent, source-based
-            // product/option/count proof in reconcile_field_audits.
-            // Do not require a second positive role proof or discard
-            // verified values merely because a legacy relation is absent.
-            "product"|"variant"|"quantity"=>true,
-            _=>false,
-        };
-        if !supported{withhold(o,"independent_source_support_unavailable");}
         o["sourceEvidenceStatus"]=json!(source_status);
     }
 }
