@@ -4257,7 +4257,7 @@ struct DirectQuantityEvaluation<I:Ord,S:Ord>{
 fn evaluate_direct_quantity_graph<I:Copy+Ord,S:Copy+Ord>(
     edges:&[(I,S,QuantityRelationState)],
     source_claims:impl Fn(S)->usize,
-    positions:impl Fn(I,S)->((usize,usize),(usize,usize)),
+    positions:impl Fn(I,S)->Option<((usize,usize),(usize,usize))>,
     blocked:impl Fn(I,S)->bool,
     proposed:&BTreeMap<(I,S),BTreeSet<(I,S)>>)->DirectQuantityEvaluation<I,S>{
     type Extent=(usize,usize);
@@ -4277,9 +4277,14 @@ fn evaluate_direct_quantity_graph<I:Copy+Ord,S:Copy+Ord>(
         if state==QuantityRelationState::Dominated{continue;}
         let key=(item,source);
         by_item.entry(item).or_default().insert(key);
-        let (target,count)=positions(item,source);
-        endpoints.entry((target,true)).or_default().insert(key);
-        endpoints.entry((count,false)).or_default().insert(key);
+        // A projected business item envelope is not an independent
+        // positioned endpoint (e.g. an unresolved item may carry its
+        // whole written field). Only source-supported extents can
+        // establish an overlap rival.
+        if let Some((target,count))=positions(item,source){
+            endpoints.entry((target,true)).or_default().insert(key);
+            endpoints.entry((count,false)).or_default().insert(key);
+        }
     }
     // Work only on intersecting positioned endpoints. Equal extents of
     // the same role are one endpoint, not independent overlap rivals.
@@ -4499,10 +4504,12 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         .map(|e|(e.item,e.source,e.state)).collect::<Vec<_>>();
     let proposed=direct_dominance_candidates(&direct,|source|claims[source],
         |item,source|hits[planned[item]].count_role(source));
-    let evaluated=evaluate_direct_quantity_graph(&direct,|source|claims[source],|item,source|{
-        let p=&events[hits[planned[item]].evidence];let q=&events[source];
-        ((p.start,p.end),(q.start,q.end))
-    },|_,_|false,&proposed);
+    // The selected composition has its own already evaluated field
+    // constraints. Its display extents are not independent source
+    // boundaries. Preserve the logical direct graph until the common
+    // positioned relation input replaces this projected graph.
+    let evaluated=evaluate_direct_quantity_graph(&direct,|source|claims[source],
+        |_,_|None,|_,_|false,&proposed);
     for edge in &mut edges{
         if edge.direct{
             if let Some(&state)=evaluated.states.get(&(edge.item,edge.source)){edge.state=state;}
@@ -5191,7 +5198,7 @@ fn resolve_source_quantity_pairs(
     let mut source_claims=BTreeMap::<_,BTreeSet<_>>::new();
     for &(target,source,_) in claims{source_claims.entry(source).or_default().insert(target);}
     let result=evaluate_direct_quantity_graph(claims,|s|source_claims.get(&s).map_or(0,BTreeSet::len),
-        |t,s|(t,s),|t,s|source_pair_blocked(boundaries,t,s),&BTreeMap::new());
+        |t,s|Some((t,s)),|t,s|source_pair_blocked(boundaries,t,s),&BTreeMap::new());
     let mut resolved=result.confirmed.into_iter().map(|(target,source)|(source,target)).collect::<Vec<_>>();
     resolved.sort_unstable();
     resolved
@@ -5314,7 +5321,7 @@ fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&
         }
     }
     evaluate_direct_quantity_graph(&direct_edges,|s|normalized_claims.get(&s).map_or(0,BTreeSet::len),
-        |t,s|(t,s),|t,s|disputed.contains(&s)||source_pair_blocked(boundaries,t,s),&proposed)
+        |t,s|Some((t,s)),|t,s|disputed.contains(&s)||source_pair_blocked(boundaries,t,s),&proposed)
 }
 #[cfg(test)]
 fn contextual_quantity_states(contexts:&[QuantitySourceContext],raw:&str,
@@ -9452,7 +9459,7 @@ mod tests {
                 let mut edges=base.to_vec();
                 if blocked_witness{edges.push((p3,q3,QuantityRelationState::Independent));}
                 if reverse{edges.reverse();}
-                let result=evaluate_direct_quantity_graph(&edges,|_|1,|t,s|(t,s),|_,_|false,&proposed);
+                let result=evaluate_direct_quantity_graph(&edges,|_|1,|t,s|Some((t,s)),|_,_|false,&proposed);
                 assert_eq!(result.confirmed.get(&unrelated.0),Some(&unrelated.1));
                 if blocked_witness{
                     assert!(result.dominance.is_empty());
@@ -9467,7 +9474,7 @@ mod tests {
         }
         // An independent hard field contradiction is not erased by
         // conditional dominance.
-        let result=evaluate_direct_quantity_graph(&base,|_|1,|t,s|(t,s),|t,s|t==p&&s==strong,&proposed);
+        let result=evaluate_direct_quantity_graph(&base,|_|1,|t,s|Some((t,s)),|t,s|t==p&&s==strong,&proposed);
         assert!(result.dominance.is_empty());
         assert_eq!(result.confirmed.len(),1);
         // Even two proposed exclusions cannot mutually justify one
@@ -9475,7 +9482,7 @@ mod tests {
         let cycle=BTreeMap::from([((p,weak),BTreeSet::from([(p,strong)])),
             ((p,strong),BTreeSet::from([(p,weak)]))]);
         let edges=[(p,weak,QuantityRelationState::Competing),(p,strong,QuantityRelationState::Competing)];
-        let result=evaluate_direct_quantity_graph(&edges,|_|1,|t,s|(t,s),|_,_|false,&cycle);
+        let result=evaluate_direct_quantity_graph(&edges,|_|1,|t,s|Some((t,s)),|_,_|false,&cycle);
         assert!(result.dominance.is_empty()&&result.confirmed.is_empty());
     }
     #[test]
