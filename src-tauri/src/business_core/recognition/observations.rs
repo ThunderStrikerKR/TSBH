@@ -112,9 +112,8 @@ fn same_delivery_value(kind:&str,field:&str,actual:&str,original:&str)->bool{
         // address envelope containing a separately parsed phone. Do
         // not recover the normalized value from a selected candidate.
         static PHONE:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
-        super::address_text_candidate(original,0,PHONE.get_or_init(super::phone_regex))
-            .is_some_and(|c|c.span==(0,original.len())&&matches(&c.value))
-
+        return super::address_text_candidate(original,0,PHONE.get_or_init(super::phone_regex))
+            .is_some_and(|c|c.span==(0,original.len())&&matches(&c.value));
     }
     if contact(kind)&&contact(field){
         let digits=|s:&str|s.chars().filter(char::is_ascii_digit).collect::<String>();
@@ -235,16 +234,12 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
         // Keep the established weak-sample scope unless independent
         // proof establishes a new relation. Trace never vetoes a
         // verifiable changed assignment.
-        let verified_neighbors=if modern{
-            let previous=before.names.range(..s).rev().map(|(&p,_)|p)
-                .find(|&p|p.1<=s.0&&before.has_unique_anchor(p));
-            let next=before.names.range((s.1,0)..).map(|(&p,_)|p)
-                .find(|&p|p.0>=s.1&&before.has_unique_anchor(p));
-            previous.is_some()&&next.is_some()&&(initial==previous||initial==next)
-        }else{false};
+        // Preserve the previously approved weak competition context.
+        // Adjacent confirmed names alone do not establish a competing
+        // original-source relationship. A trace is not a veto on a
+        // changed binding; it is evidence of the old weak-sample scope.
         let weak_context=initial.is_some_and(|p|evidence.supports_relation(s,task,p,kind))||
-            verified_neighbors||
-            (!modern&&entries.len()==1&&entries.iter().any(|d|{
+            (entries.len()==1&&entries.iter().any(|d|{
                 let cs=rows(&d["candidates"]).filter_map(|c|{
                     let p=position(units,&c["anchor"])?;
                     (c["anchor"]["kind"]=="name"&&before.has_unique_anchor(p))
@@ -1197,6 +1192,18 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn normalized_address_returns_match_without_accepting_changed_number(){
+        let source="서울특별시 마포구 월드컵로 20";
+        assert!(same_delivery_value("address","address",source,source));
+        assert!(!same_delivery_value("address","address","서울특별시 마포구 월드컵로 21",source));
+        let source="서울특별시 마포구 010-1234-5678 월드컵로 20";
+        let phone=super::super::phone_regex();
+        let normalized=super::super::address_text_candidate(source,0,&phone).unwrap();
+        assert_eq!(normalized.span,(0,source.len()));
+        assert!(same_delivery_value("address","address",&normalized.value,source));
+        assert!(!same_delivery_value("address","address",&normalized.value.replace("20","21"),source));
+    }
     #[test]
     fn all_role_transitions_share_the_relationship_source_union(){
         let roles=["name","address","phone","mobile","product","quantity","note"];
