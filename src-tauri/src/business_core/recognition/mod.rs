@@ -871,6 +871,9 @@ struct FieldTypeSelection{
     unresolved:Vec<FieldTypeCandidate>,
     // A local rank loss is not a source constraint on a recipient.
     recipient_alternatives:Vec<FieldTypeCandidate>,
+    // Hard source boundaries, before weighted selection. The learner
+    // must not turn a winner or rejected rival into a proof.
+    learning_boundaries:Vec<FieldTypeCandidate>,
 }
 impl FieldTypeSelection{
     fn permits(&self,kind:&'static str,span:(usize,usize))->bool{
@@ -988,6 +991,8 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     let dominated=candidates.iter().map(|candidate|candidates.iter().any(|other|
         other.dominates(candidate,&candidates))).collect::<Vec<_>>();
     let mut result=FieldTypeSelection::default();
+    result.learning_boundaries=candidates.iter().copied().filter(|c|c.structural&&
+        !candidates.iter().any(|r|r!=c&&r.structural&&c.competes(r))).collect();
     result.rejected.extend(invalid_addresses.iter().copied());
     for (i,candidate) in candidates.iter().copied().enumerate(){
         if dominated[i]{
@@ -2443,20 +2448,24 @@ fn sole_delivery_relation(anchor:usize,source:usize,events:&[Evidence],
     }
     Some("compatible_document_continuation")
 }
-fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
-    rows:&[SelectedRecord<'_,'_>])->Option<usize>{
-    let e=&events[index];
-    let at=rows.partition_point(|selection|selection.row.line.start<=e.start)
+fn explicit_recipient_record(span:DocumentSpan,rows:&[SelectedRecord<'_,'_>])->Option<DocumentSpan>{
+    let at=rows.partition_point(|selection|selection.row.line.start<=span.start)
         .checked_sub(1)?;
     let selection=&rows[at];
     let row=selection.row;
     if selection.unresolved||selection.zone==SourceZone::Sender{return None;}
     let (a,b)=row.explicit_name?;
     let begin=row.line.start;
-    if e.start<begin||e.end>begin+row.line.text.len(){return None;}
-    let i=anchors.binary_search_by_key(&(begin+a),|&i|events[i].start).ok()?;
+    if span.start<begin||span.end>begin+row.line.text.len(){return None;}
+    Some(DocumentSpan{start:begin+a,end:begin+b})
+}
+fn explicit_recipient_anchor(anchors:&[usize],events:&[Evidence],index:usize,
+    rows:&[SelectedRecord<'_,'_>])->Option<usize>{
+    let e=&events[index];
+    let target=explicit_recipient_record(DocumentSpan{start:e.start,end:e.end},rows)?;
+    let i=anchors.binary_search_by_key(&target.start,|&i|events[i].start).ok()?;
     let anchor=&events[anchors[i]];
-    (anchor.kind=="name"&&anchor.end==begin+b).then_some(i)
+    (anchor.kind=="name"&&anchor.end==target.end).then_some(i)
 }
 impl DeliveryOwnerIndex{
     fn build(anchors:&[usize],events:&[Evidence],rows:&[SelectedRecord<'_,'_>],
@@ -5911,7 +5920,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // become a confirmed dispatch request.
         if row.dispatch{
             let start=line.text.find(text).unwrap_or(0);
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities,None);
+            *field_selections.last_mut().expect("selected record")=Some(
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities,None));
             add_match(&mut events,line,start,start+text.len(),"note",
                 text.to_owned(),"발송 요청일 원문 구간");
             note_continuation=None;
@@ -5956,7 +5966,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             debug_assert!(document.contains_span("note",span));
             // The explicit note boundary is an independently established
             // type decision; do not reinterpret its payload as item fields.
-            let _=evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None);
+            *field_selections.last_mut().expect("selected record")=Some(
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None));
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
             note_continuation=Some((line.paragraph,Some(i)));
@@ -6905,6 +6916,62 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned,
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
         "documentStructure":shared_features.as_ref().map(|f|f.learning_projection())});
+    // Record existing hard source relations, not the selected ownership
+    // or the winning score. This view is also available without UI trace.
+    if shared_features.is_some()&&!document.incomplete{
+        let wire=|s:DocumentSpan|json!({"start":geometry.utf16(s.start),"end":geometry.utf16(s.end)});
+        let mut boundaries=BTreeSet::new();
+        for (row,selection) in rows.iter().zip(&field_selections){
+            if row.unresolved||row.zone==SourceZone::Sender{continue;}
+            if let Some(selection)=selection{
+                for c in &selection.learning_boundaries{
+                    let span=DocumentSpan::in_record(&row.row.line,c.span);
+                    boundaries.insert((span.start,span.end,c.kind));
+                }
+            }
+        }
+        let mut relations=BTreeSet::new();
+        for c in &document.occurrences{
+            let task=match c.kind{
+                "address"|"phone"|"mobile"=>"recipient_ownership",
+                "registered"|"alias"|"semantic"=>"product_ownership",
+                _=>continue,
+            };
+            let Some(target)=explicit_recipient_record(c.span,&rows)else{continue;};
+            if target.start<c.span.end&&c.span.start<target.end{continue;}
+            // A common item is not evidence of an individual owner.
+            if task=="product_ownership"&&product_hits.iter().any(|h|{
+                let e=&events[h.evidence];
+                !h.scope.is_individual()&&e.start<c.span.end&&c.span.start<e.end
+            }){continue;}
+            relations.insert((task,c.span.start,c.span.end,target.start,target.end));
+        }
+        // The same direct-claim graph used by quantity planning supplies
+        // explicit declared order slots. Detached score winners do not
+        // become source proofs. Conflicting/multiple claims remain open.
+        let claims=direct_quantity_claims(&product_hits,events.len());
+        for h in &product_hits{
+            if !h.scope.is_individual(){continue;}
+            let mut counts=h.quantities.clone();counts.sort_unstable();counts.dedup();
+            let [q]=counts.as_slice()else{continue;};
+            if claims[*q]!=1||h.disputed_count(*q)||
+                !h.count_role(*q).is_some_and(|r|r.declared_order){continue;}
+            let (source,target)=(&events[*q],&events[h.evidence]);
+            relations.insert(("quantity_link",source.start,source.end,target.start,target.end));
+            boundaries.insert((source.start,source.end,"quantity"));
+            // The written product/count relation also corroborates the
+            // product role without requiring a selected catalog ID.
+            boundaries.insert((target.start,target.end,"product"));
+        }
+        result["documentStructure"]["learningSourceEvidence"]["boundaries"]=json!(
+            boundaries.into_iter().map(|(a,b,kind)|{
+                let mut v=wire(DocumentSpan{start:a,end:b});v["kind"]=json!(kind);v
+            }).collect::<Vec<_>>());
+        result["documentStructure"]["learningSourceEvidence"]["relations"]=json!(
+            relations.into_iter().map(|(task,a,b,c,d)|json!({"task":task,
+                "source":wire(DocumentSpan{start:a,end:b}),"target":wire(DocumentSpan{start:c,end:d})}))
+                .collect::<Vec<_>>());
+    }
     if document.incomplete{result["recognitionComplete"]=json!(false);}
     if let Some(mut log)=trace{
         // Every evaluated SKU probe is traceable back to its original
