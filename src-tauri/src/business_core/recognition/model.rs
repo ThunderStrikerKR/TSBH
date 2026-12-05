@@ -696,15 +696,28 @@ fn strongest<'a>(text:&str,entries:Vec<Entry<'a>>,profile:Profile,color:Option<&
     entries
 }
 fn numeric_family_reference<'a>(text:&'a str,deps:&mut Vec<(usize,usize)>)->Option<(&'a str,(usize,usize))>{
-    static NUMERIC_RUN:OnceLock<Regex>=OnceLock::new();
-    let runs=NUMERIC_RUN.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?\d{3,}").expect("numeric source dependency"));
-    deps.extend(runs.find_iter(text).map(|m|dependency_span(text,(m.start(),m.end()),true)));
     static NUMERIC:OnceLock<Regex>=OnceLock::new();
-    let numeric=NUMERIC.get_or_init(||Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").expect("static regex"));
-    let captures=numeric.captures(text)?;
-    let whole=captures.get(0)?;
-    let base=captures.get(1)?.as_str();
-    is_boundary(text,whole.start(),whole.end()).then_some((base,(whole.start(),whole.end())))
+    // The same candidate scan supplies the original right-boundary
+    // decision and the dependency of candidates preceding that match.
+    // A rejected right boundary can become valid under restriction.
+    let numeric=NUMERIC.get_or_init(||Regex::new(
+        r"(?i)(?:BD[\s-]*)?(\d{3})(\b|$)?").expect("numeric model token"));
+    let mut start=0;
+    while let Some(captures)=numeric.captures_at(text,start){
+        let whole=captures.get(0)?;
+        let span=(whole.start(),whole.end());
+        deps.push(dependency_span(text,span,true));
+        if captures.get(2).is_some(){
+            let base=captures.get(1)?.as_str();
+            // Preserve the original first right-boundary match even
+            // when its additional left/right ASCII check rejects it.
+            return is_boundary(text,span.0,span.1).then_some((base,span));
+        }
+        // A rejected token must not consume a later overlapping
+        // original match (e.g. a long Unicode digit sequence).
+        start=span.0+text[span.0..].chars().next()?.len_utf8();
+    }
+    None
 }
 fn name_entries<'a>(text:&str,facts:&SourceLexicalFacts,mut entries: Vec<Entry<'a>>,
     verified: &HashSet<String>,written:&Option<String>,color_conflict:bool) -> Vec<Entry<'a>> {
@@ -780,12 +793,31 @@ fn alias_entries<'a>(text:&str,state:&'a Value,client_id:&str,by_id:&HashMap<&st
 // conductor SKU must remain an unresolved choice.
 fn semantic_competing_code(text:&str,deps:&mut Vec<(usize,usize)>)->bool{
     const TOKEN:&str=r"(?i)(?:^|[\s(/])(?:BD\s*[- ]*)?(?:[A-Z]{1,7}[- ]?\d+|\d{3}(?:-\d+)?)";
-    static POTENTIAL:OnceLock<Regex>=OnceLock::new();
     static COMPETING_CODE:OnceLock<Regex>=OnceLock::new();
-    deps.extend(POTENTIAL.get_or_init(||Regex::new(TOKEN).expect("model source dependency"))
-        .find_iter(text).map(|m|dependency_span(text,(m.start(),m.end()),true)));
-    COMPETING_CODE.get_or_init(||Regex::new(&format!("{}{}",TOKEN,r"(?:\b|\s|$)"))
-        .expect("independent model token")).is_match(text)
+    // Prefer the complete original token at each position. The
+    // alternative records a boundary-sensitive candidate only when
+    // that same token is not yet accepted. This is one producer.
+    let re=COMPETING_CODE.get_or_init(||Regex::new(
+        &format!("(?P<valid>{TOKEN}(?:\\b|\\s|$))|{TOKEN}"))
+        .expect("independent model token"));
+    let before=deps.len();
+    let mut start=0;
+    while let Some(captures)=re.captures_at(text,start){
+        let Some(whole)=captures.get(0)else{break;};
+        let span=(whole.start(),whole.end());
+        let dependency=dependency_span(text,span,true);
+        if captures.name("valid").is_some(){
+            // This one surviving witness is sufficient for the
+            // boolean veto. Later unrelated candidates cannot change it.
+            deps.truncate(before);
+            deps.push(dependency);
+            return true;
+        }
+        deps.push(dependency);
+        let Some(ch)=text[span.0..].chars().next()else{break;};
+        start=span.0+ch.len_utf8();
+    }
+    false
 }
 fn conductor_semantic_entries<'a>(text:&str,ps:&[&'a Value],deps:&mut Vec<(usize,usize)>)->(Vec<Entry<'a>>,bool){
     static PHRASE:OnceLock<Regex>=OnceLock::new();
@@ -1992,6 +2024,25 @@ mod option_boundary_tests {
     }
     #[test]
     fn prepared_catalog_shares_model_terms_in_original_order_and_verified_set(){
+        // Original lexical rule equivalence at first matches, rejected
+        // right/left boundaries and overlapping potential tokens.
+        let numeric=Regex::new(r"(?i)(?:BD[\s-]*)?(\d{3})(?:\b|$)").unwrap();
+        let competing=Regex::new(r"(?i)(?:^|[\s(/])(?:BD\s*[- ]*)?(?:[A-Z]{1,7}[- ]?\d+|\d{3}(?:-\d+)?)(?:\b|\s|$)").unwrap();
+        for raw in ["709 100개","BD-709 2개","7090 709","A709 709","709개 710","١٢٣٤ 709",
+            "12345", "BD 1234","A123개 B456","BD A123개 B456","ABC123-4개","(123)","지휘자용 보면대 123개"]{
+            let old=numeric.captures(raw).and_then(|c|{
+                let whole=c.get(0)?;
+                let span=(whole.start(),whole.end());
+                is_boundary(raw,span.0,span.1).then_some((c.get(1)?.as_str(),span))
+            });
+            let mut deps=Vec::new();
+            assert_eq!(numeric_family_reference(raw,&mut deps),old,"{raw}");
+            assert_eq!(semantic_competing_code(raw,&mut Vec::new()),competing.is_match(raw),"{raw}");
+        }
+        let mut deps=Vec::new();
+        assert_eq!(numeric_family_reference("709 100개",&mut deps),Some(("709",(0,3))));
+        assert!(deps.iter().all(|&(_,end)|end<=4));
+
         let state=json!({"products":[
             {"id":"a","name":"BD GT-1 / 기타 거치대"},
             {"id":"b","name":"GT-1 / 화이트"},
