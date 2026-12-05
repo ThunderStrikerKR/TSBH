@@ -157,6 +157,9 @@ fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile],ctx:Op
     Ok(scores)
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
+    Ok(fit_feature(payload,true)?.0)
+}
+fn fit_feature(payload:&Value,include_holdout:bool)->Result<(Value,weights::Profile),String>{
     let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
@@ -212,22 +215,27 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
     let selected=choose(&train);
     let pair=[profiles[0],profiles[selected]];
     let mut validation=[Tally::default(),Tally::default()];
-    for e in test{
+    for e in test.into_iter().filter(|_|include_holdout){
         match collect_order(e,pattern,&pair,ctx.as_ref(),&catalogs){
             Ok(local)=>for (t,l) in validation.iter_mut().zip(&local){t.add(l);},
             Err(_)=>excluded+=1,
         }
     }
-    Ok(json!({"status":"diagnostic_only","pattern":pattern,
+    Ok((json!({"status":"diagnostic_only","pattern":pattern,
         "trialCount":profiles.len(),"search":"finite_single_and_joint_feature_trials_v1",
         "globalOptimumClaimed":false,"chosenParameters":weights::parameters(profiles[selected]),
         "baselineParameters":weights::parameters(profiles[0]),
         "changedParameters":selected!=0,"training":{"baseline":train[0].wire(),"candidate":train[selected].wire()},
-        "holdout":{"baseline":validation[0].wire(),"candidate":validation[1].wire()},
+        "holdout":include_holdout.then(||json!({"baseline":validation[0].wire(),"candidate":validation[1].wire()})),
+        "validationSharedWithProbability":!include_holdout,
         "excludedOrders":excluded,"reservedCalibrationOrders":reserved_calibration,
         "relationContext":ctx.as_ref().map(|c|json!({"task":c.task,"sourceKind":c.kind,"clientId":c.client})),
         "historicalProvenanceVerified":false,
-        "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}))
+        "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}),profiles[selected]))
+}
+pub(super) fn fit_both(payload:&Value)->Result<Value,String>{
+    let (feature,chosen)=fit_feature(payload,false)?;
+    Ok(json!({"feature":feature,"probability":fit_probability_replay(payload,Some(chosen))?}))
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
 // Both analysis and confirmation must belong to the same interval.
@@ -304,6 +312,8 @@ struct ProbabilitySample{
     truth:usize,
     strong:bool,
     baseline_confirmed:bool,
+    blended_confirmed:Option<bool>,
+    feature_confirmed:Option<bool>,
 }
 fn byte_span(raw:&str,geometry:&super::SourceGeometry<'_>,v:&Value)->Option<observations::Span>{
     let a=usize::try_from(v["startByte"].as_u64()?).ok()?;
@@ -372,25 +382,28 @@ fn common_sample(raw:&str,geometry:&super::SourceGeometry<'_>,units:&[u16],out:&
     if labels.iter().collect::<BTreeSet<_>>().len()!=labels.len(){return None;}
     let truth=candidates.iter().position(|&(a,_)|a==target)?;
     if o["finalCandidates"]!=json!([labels[truth]]){return None;}
-    let max=candidates.iter().map(|&(_,s)|s).max()? as f64;
-    let mut base=candidates.iter().map(|&(_,s)|
-        ((s as f64-max)/weights::SCALE as f64).exp()).collect::<Vec<_>>();
+    let base=base_distribution(&candidates.iter().map(|&(_,score)|score).collect::<Vec<_>>())?;
+    Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
+        baseline_confirmed:observations::replay_agreement(raw,out,o),blended_confirmed:None,feature_confirmed:None})
+}
+fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
+    let max=*scores.iter().max()? as f64;
+    let mut base=scores.iter().map(|&score|
+        ((score as f64-max)/weights::SCALE as f64).exp()).collect::<Vec<_>>();
     let sum=base.iter().sum::<f64>();
     for x in &mut base{*x/=sum;}
-    if !probability::valid_distribution(&base,labels.len()){return None;}
-    Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
-        baseline_confirmed:observations::replay_agreement(raw,out,o)})
+    probability::valid_distribution(&base,scores.len()).then_some(base)
 }
 // Trial support distribution. These are not occurrence probabilities:
 // the neutral pseudocount and relative weak credit are diagnostic
 // hypotheses, fitted/checked only on disjoint calibration/validation.
-fn learning_distribution(s:&ProbabilitySample,counts:&Supports,weak:f64)->Option<Vec<f64>>{
-    if !s.labels.iter().any(|k|counts.contains_key(k)){return None;}
-    let mut v=s.labels.iter().map(|k|counts.get(k).map_or(1.0,|c|
+fn learning_distribution(labels:&[String],counts:&Supports,weak:f64)->Option<Vec<f64>>{
+    if !labels.iter().any(|k|counts.contains_key(k)){return None;}
+    let mut v=labels.iter().map(|k|counts.get(k).map_or(1.0,|c|
         (1.0+c.positive as f64+weak*c.weak as f64)/(1.0+c.negative as f64))).collect::<Vec<_>>();
     let sum=v.iter().sum::<f64>();
     for p in &mut v{*p/=sum;}
-    probability::valid_distribution(&v,s.labels.len()).then_some(v)
+    probability::valid_distribution(&v,labels.len()).then_some(v)
 }
 #[derive(Default)]
 struct ProbabilityOrder{
@@ -398,7 +411,8 @@ struct ProbabilityOrder{
     eligible:[usize;2],
     baseline_correct:[usize;2],
 }
-fn probability_order(entry:&Value,ctx:&RelationContext<'_>,catalogs:&FrozenCatalogs<'_>)->Result<ProbabilityOrder,String>{
+fn probability_order(entry:&Value,ctx:&RelationContext<'_>,catalogs:&FrozenCatalogs<'_>,
+    blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>)->Result<ProbabilityOrder,String>{
     let (raw,state,client)=frozen_input(entry,ctx.pattern,catalogs)?;
     let order=&entry["sourceOrder"];
     let compared=verified_comparison(order)?;
@@ -406,19 +420,39 @@ fn probability_order(entry:&Value,ctx:&RelationContext<'_>,catalogs:&FrozenCatal
         return Err("검증된 거래처 문맥 불일치".into());
     }
     let state=super::reception_state(state)?;
-    // No historical provenance claim: this is the current common
-    // evaluator replayed against the caller's matching catalog revision.
-    let out=super::analyze_with_trace(raw,&state,client.as_ref(),true)?;
-    if out["documentStructure"]["pattern"]!=*ctx.pattern{return Err("고정 패턴 재현 불가".into());}
+    // Baseline, feature-weight trial and blended trial use one discovered
+    // graph. Only the held-out order is replayed with the fitted policy;
+    // its observations never enter the fitting counts.
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let geometry=super::SourceGeometry::new(raw);
+    let observations=compared["observations"].as_array().into_iter().flatten()
+        .filter(|o|ctx.matches(o)).collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
-    for o in compared["observations"].as_array().into_iter().flatten().filter(|o|ctx.matches(o)){
-        let label=usize::from(o["outcome"]=="explicit_correction_observed");
-        result.eligible[label]+=1;
-        result.baseline_correct[label]+=usize::from(observations::replay_agreement(raw,&out,o));
-        if let Some(sample)=common_sample(raw,&geometry,&units,&out,o){result.samples.push(sample);}
-    }
+    let mut sample_indices=Vec::new();
+    let mut pattern_ok=true;
+    let mut profiles=vec![weights::BASELINE];
+    let feature_index=feature.map(|profile|{let i=profiles.len();profiles.push(profile);i});
+    let blend_index=blend.map(|_|{let i=profiles.len();profiles.push(weights::BASELINE);i});
+    super::replay_common_profiles_inner(raw,&state,client.as_ref(),&profiles,true,blend,|i,out|{
+        if out["documentStructure"]["pattern"]!=*ctx.pattern{pattern_ok=false;return;}
+        if i==0{
+            for (j,o) in observations.iter().enumerate(){
+                let label=usize::from(o["outcome"]=="explicit_correction_observed");
+                result.eligible[label]+=1;
+                result.baseline_correct[label]+=usize::from(observations::replay_agreement(raw,out,o));
+                if let Some(sample)=common_sample(raw,&geometry,&units,out,o){
+                    sample_indices.push(j);result.samples.push(sample);
+                }
+            }
+        }else{
+            for (sample,&j) in result.samples.iter_mut().zip(&sample_indices){
+                let correct=observations::replay_agreement(raw,out,observations[j]);
+                if Some(i)==feature_index{sample.feature_confirmed=Some(correct);}
+                if Some(i)==blend_index{sample.blended_confirmed=Some(correct);}
+            }
+        }
+    })?;
+    if !pattern_ok{return Err("고정 패턴 재현 불가".into());}
     Ok(result)
 }
 type Calibration=(f64,f64);
@@ -428,6 +462,50 @@ struct ProbabilityFit{
     learning:Calibration,
     weak:f64,
     blend:f64,
+}
+#[derive(Clone,Copy)]
+pub(super) struct BlendSpec<'a>{
+    pattern:&'a Value,task:&'a str,kind:&'a str,counts:&'a Supports,fit:&'a ProbabilityFit,
+}
+// One transient policy over the existing feature projection. It neither
+// discovers candidates nor invents a confirmation rule.
+pub(super) struct BlendReplay<'a>{
+    spec:BlendSpec<'a>,first:Value,
+}
+impl<'a> BlendReplay<'a>{
+    pub(super) fn new(spec:BlendSpec<'a>,structure:Value)->Option<Self>{
+        if structure["pattern"]!=*spec.pattern{return None;}
+        Some(Self{spec,first:json!({"documentStructure":structure})})
+    }
+    pub(super) fn structure(&self)->&Value{&self.first["documentStructure"]}
+    pub(super) fn applies(&self,task:&str,kind:&str)->bool{
+        self.spec.task==task&&self.spec.kind==kind&&self.spec.fit.blend>0.0
+    }
+    // None: keep native recommendation; Some(None): tied recommendation.
+    // Endpoints are exact existing byte spans, projected to UTF-16 by
+    // the same common geometry used for the frozen relationship labels.
+    pub(super) fn rank(&self,task:&str,kind:&str,geometry:&super::SourceGeometry<'_>,
+        source:(usize,usize),targets:impl Iterator<Item=((usize,usize),i64)>)->Option<Option<usize>>{
+        if !self.applies(task,kind){return None;}
+        let source=(geometry.utf16(source.0),geometry.utf16(source.1));
+        let mut labels=Vec::new();let mut scores=Vec::new();
+        let mut unique=BTreeSet::new();
+        for (span,score) in targets{
+            let target=(geometry.utf16(span.0),geometry.utf16(span.1));
+            let label=observations::relationship_label(&self.first,source,target,task)?;
+            if !unique.insert(label.clone()){return None;}
+            labels.push(label);scores.push(score);
+        }
+        if labels.len()<2||labels.len()>4097{return None;}
+        let base=base_distribution(&scores)?;
+        let learned=learning_distribution(&labels,self.spec.counts,self.spec.fit.weak)?;
+        let combined=combined_distribution(&base,&learned,self.spec.fit);
+        let max=combined.iter().copied().reduce(f64::max)?;
+        Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))))
+    }
+}
+fn combined_distribution(base:&[f64],learning:&[f64],fit:&ProbabilityFit)->Vec<f64>{
+    probability::blend_distribution(&transformed(base,fit.base),&transformed(learning,fit.learning),fit.blend)
 }
 fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<ProbabilityFit>{
     // Reuse the retained temperature/smoothing search and blend grid.
@@ -441,7 +519,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
             distribution:s.base.clone(),actual:s.truth}).collect::<Vec<_>>());
         for (fit,&weak) in fits.iter_mut().zip(&weak_trials){
             fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
-                distribution:learning_distribution(s,counts,weak)?,actual:s.truth})).collect::<Vec<_>>());
+                distribution:learning_distribution(&s.labels,counts,weak)?,actual:s.truth})).collect::<Vec<_>>());
         }
     }
     let base=base.parameters()?;
@@ -455,7 +533,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
     for order in orders{
         fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::BlendSample{
             legacy:transformed(&s.base,base),
-            shadow:transformed(&learning_distribution(s,counts,weak)?,learning),
+            shadow:transformed(&learning_distribution(&s.labels,counts,weak)?,learning),
             actual:s.truth})).collect::<Vec<_>>());
     }
     Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?})
@@ -464,6 +542,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
 struct ProbabilityMetrics{
     eligible:usize,baseline_correct:usize,paired:usize,
     base_rank_correct:usize,blend_rank_correct:usize,paired_baseline_confirmed:usize,
+    blended_confirmed:usize,blended_decisions:usize,feature_confirmed:usize,feature_decisions:usize,
     base_loss:f64,blend_loss:f64,orders:usize,base_macro:f64,blend_macro:f64,
 }
 fn correct_rank(p:&[f64],truth:usize)->bool{
@@ -477,10 +556,16 @@ impl ProbabilityMetrics{
         let mut n=0;
         let mut a_loss=0.0;let mut b_loss=0.0;
         for s in order.samples.iter().filter(|s|s.strong==strong){
-            let Some(l)=learning_distribution(s,counts,fit.weak)else{continue;};
+            let Some(l)=learning_distribution(&s.labels,counts,fit.weak)else{continue;};
             let a=transformed(&s.base,fit.base);
-            let b=probability::blend_distribution(&a,&transformed(&l,fit.learning),fit.blend);
+            let b=combined_distribution(&s.base,&l,fit);
             self.paired_baseline_confirmed+=usize::from(s.baseline_confirmed);
+            if let Some(correct)=s.blended_confirmed{
+                self.blended_decisions+=1;self.blended_confirmed+=usize::from(correct);
+            }
+            if let Some(correct)=s.feature_confirmed{
+                self.feature_decisions+=1;self.feature_confirmed+=usize::from(correct);
+            }
             self.base_rank_correct+=usize::from(correct_rank(&a,s.truth));
             self.blend_rank_correct+=usize::from(correct_rank(&b,s.truth));
             a_loss+=probability::multiclass_brier(&a,s.truth);
@@ -496,6 +581,9 @@ impl ProbabilityMetrics{
         json!({"eligible":self.eligible,"baselineConfirmedAgreement":mean(self.baseline_correct as f64,self.eligible),
             "paired":self.paired,"uncovered":self.eligible-self.paired,"pairedOrders":self.orders,
             "pairedBaselineConfirmedAgreement":mean(self.paired_baseline_confirmed as f64,self.paired),
+            "pairedCombinedConfirmedAgreement":mean(self.blended_confirmed as f64,self.blended_decisions),
+            "pairedFeatureConfirmedAgreement":mean(self.feature_confirmed as f64,self.feature_decisions),
+            "combinedDecisionSamples":self.blended_decisions,"featureDecisionSamples":self.feature_decisions,
             "baseRankAgreement":mean(self.base_rank_correct as f64,self.paired),
             "combinedRankAgreement":mean(self.blend_rank_correct as f64,self.paired),
             "baseBrier":mean(self.base_loss,self.paired),"combinedBrier":mean(self.blend_loss,self.paired),
@@ -516,6 +604,9 @@ fn probability_input_eligible(entry:&Value,pattern:&Value,start:&Date,end:&Date,
             date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
 }
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
+    fit_probability_replay(payload,None)
+}
+fn fit_probability_replay(payload:&Value,feature:Option<weights::Profile>)->Result<Value,String>{
     let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
@@ -556,13 +647,14 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
     }
     let mut calibration_orders=Vec::new();
     for e in calibrating{
-        match probability_order(e,&ctx,&catalogs){Ok(order)=>calibration_orders.push(order),Err(_)=>excluded+=1}
+        match probability_order(e,&ctx,&catalogs,None,None){Ok(order)=>calibration_orders.push(order),Err(_)=>excluded+=1}
     }
     let fit=fit_calibration(&calibration_orders,&support);
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
+    let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for e in testing{
-        match probability_order(e,&ctx,&catalogs){
+        match probability_order(e,&ctx,&catalogs,blend,feature){
             Ok(order)=>{
                 validated+=1;
                 for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&order,&support,fit.as_ref(),i==1);}
@@ -578,7 +670,8 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
         "excludedOrders":excluded,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
-        "rankingOnly":true,"featureComparisonOperation":"fit_common_weight_profile",
+        "rankingOnly":metrics.iter().all(|m|m.blended_decisions==0),
+        "featureComparisonOperation":"fit_common_weight_profile","sharedFeatureDecisionReplay":feature.is_some(),
         "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
         "eligibleForAutomaticDecision":false}))
 }
@@ -696,7 +789,8 @@ mod tests{
         // membership are exercised separately through the replay path.
         let order=|truth|ProbabilityOrder{
             samples:vec![ProbabilitySample{base:vec![0.9,0.1],
-                labels:vec!["previous".into(),"next".into()],truth,strong:true,baseline_confirmed:truth==0}],
+                labels:vec!["previous".into(),"next".into()],truth,strong:true,baseline_confirmed:truth==0,
+                blended_confirmed:None,feature_confirmed:None}],
             eligible:[0,1],baseline_correct:[0,usize::from(truth==0)],
         };
         let mut support=Supports::new();

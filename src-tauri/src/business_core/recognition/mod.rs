@@ -273,8 +273,7 @@ pub(crate) fn catalog_input_digest(state:&Value)->Result<String,String>{
     learning_profile::catalog_input_digest(state)
 }
 pub(crate) fn fit_confirmed_profiles(payload:&Value)->Result<Value,String>{
-    Ok(json!({"feature":learning_profile::fit(payload)?,
-        "probability":learning_profile::fit_probabilities(payload)?}))
+    learning_profile::fit_both(payload)
 }
 
 fn reception_state(state:&Value)->Result<Value,String>{
@@ -2914,12 +2913,19 @@ fn assess_recipient_owner(
         evidence.score(profile)+address_votes[i]+pattern_support[i]
     ).collect::<Vec<_>>();
     let best=scores.iter().copied().max();
-    let recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
+    let mut recommended=unique_candidate(scores.iter().enumerate().filter_map(|(i,&s)|
         (Some(s)==best).then_some(i)));
     // Keep ranking even when competing source-record explanations
     // prevent confirmation. Do not invent a confidence threshold or
     // resolve an ambiguous contact by its numerical rank.
     let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
+    if !competing_records&&confirm_document&&anchors.iter().all(|&a|events[a].kind=="name"){
+        if let Some(ranked)=shared.and_then(|f|f.blend.as_ref()).and_then(|blend|
+            blend.rank("recipient_ownership",candidate.kind,geometry,(candidate.start,candidate.end),
+                anchors.iter().zip(&scores).map(|(&a,&score)|((events[a].start,events[a].end),score)))){
+            recommended=ranked;
+        }
+    }
     // A recommendation must also be supported by a distinct source
     // relationship: a unique local block, a repeat, an observed order
     // bracket, or a direct core-field link. Scores alone cannot confirm.
@@ -3125,8 +3131,17 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         (r,in_cycle,preferred,score)
     }).collect::<Vec<_>>();
     let best=candidates.iter().map(|c|c.3).max();
-    let recommended=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
+    let mut recommended=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         (Some(c.3)==best).then_some(i)));
+    let source=&events[evidence_index];
+    if source.kind=="product"&&!local_owner.is_some_and(|(_,r)|r=="explicit_selected_recipient_record")&&
+        anchors.iter().all(|&a|events[a].kind=="name"){
+        if let Some(ranked)=features.and_then(|f|f.blend.as_ref()).and_then(|blend|
+            blend.rank("product_ownership","product",geometry,(source.start,source.end),
+                anchors.iter().zip(&candidates).map(|(&a,c)|((events[a].start,events[a].end),c.3)))){
+            recommended=ranked;
+        }
+    }
     let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         c.1.then_some(i)));
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
@@ -4735,6 +4750,34 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             update_quantity_best(source_best.entry(edge.source).or_default(),score,edge.item);
         }
     }
+    // The learned quantity distribution is conditional on a source
+    // count, so it can replace only the existing source-side detached
+    // recommendation. Never compare normalized probabilities across
+    // different counts or override the independent direct resolver.
+    if let Some(blend)=features.and_then(|f|f.blend.as_ref())
+        .filter(|b|b.applies("quantity_link","quantity")){
+        let mut by_source=BTreeMap::<usize,Vec<(usize,i64)>>::new();
+        let mut unsupported=HashSet::new();
+        for &(edge,score) in &scored{
+            let hit=&hits[planned[edge.item]];
+            if edge.direct||!edge.supported||edge.state==QuantityRelationState::Dominated||
+                hit.each||hit.scope.is_common(){
+                unsupported.insert(edge.source);
+            }else{by_source.entry(edge.source).or_default().push((edge.item,score));}
+        }
+        for (source,group) in by_source{
+            if unsupported.contains(&source){continue;}
+            let count=&events[source];
+            if let Some(ranked)=blend.rank("quantity_link","quantity",geometry,(count.start,count.end),
+                group.iter().map(|&(item,score)|{
+                    let e=&events[hits[planned[item]].evidence];((e.start,e.end),score)
+                })){
+                if let Some(Some((_,owner)))=source_best.get_mut(&source){
+                    *owner=ranked.map(|i|group[i].0);
+                }
+            }
+        }
+    }
     let mut selected=confirmed_direct;
     for (edge,score) in scored{
         let hit=&hits[planned[edge.item]];
@@ -6260,7 +6303,8 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
     let common=shared_features.as_ref().map(|_|document.evaluate_source_relations(geometry,search));
     let independent_structure=shared_features.as_ref().zip(common).map(|(features,relations)|{
-        let mut structure=features.learning_projection();
+        let mut structure=features.blend.as_ref().map(|blend|blend.structure().clone())
+            .unwrap_or_else(||features.learning_projection());
         project_learning_sources(relations,geometry,&mut structure);
         structure
     });
@@ -6280,7 +6324,12 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
 // Freeze the isolated input for profile replay; a different sender
 // extent is a different evidence set, not a comparable weight trial.
 fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
-    profiles:&[weights::Profile],mut observe:impl FnMut(usize,&Value))->Result<(),String>{
+    profiles:&[weights::Profile],observe:impl FnMut(usize,&Value))->Result<(),String>{
+    replay_common_profiles_inner(raw,state,client,profiles,false,None,observe)
+}
+fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
+    profiles:&[weights::Profile],include_trace:bool,blend:Option<learning_profile::BlendSpec<'_>>,
+    mut observe:impl FnMut(usize,&Value))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
     let source=projection.text();
@@ -6289,16 +6338,23 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     let phone=phone_regex();
     let label=recipient_label();
     let document=collect_document(&geometry,&phone,&label,&mut search);
-    let shared=features::DocumentFeatures::build(&geometry,&document);
+    let mut shared=features::DocumentFeatures::build(&geometry,&document);
     if document.incomplete||shared.is_none(){return Err("공통 후보 추출 불완전".into());}
     let count=search.probes.len();
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
-        let sender=prepare_sender(raw,state,client,false,profile);
+        let sender=prepare_sender(raw,state,client,include_trace,profile);
         if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
+        if i+1==profiles.len(){
+            if let Some(spec)=blend{
+                let f=shared.as_mut().ok_or("공통 특징 누락")?;
+                f.blend=learning_profile::BlendReplay::new(spec,f.learning_projection());
+            }
+        }
         search.profile=profile;
+        search.trace=include_trace;
         for probe in search.probes.values_mut(){probe.evaluated=None;}
-        let mut out=evaluate_prepared(source,state,client,false,profile,false,&geometry,&document,
+        let mut out=evaluate_prepared(source,state,client,include_trace,profile,false,&geometry,&document,
             &shared,&label,&mut search)?;
         if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
             ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}

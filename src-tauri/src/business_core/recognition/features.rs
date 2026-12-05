@@ -162,6 +162,9 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
     // Compact directed adjacency. Arbitrary candidate pairs are queried
     // on demand instead of materializing the Cartesian product.
     pub(super) next_same_role:Vec<Vec<usize>>,
+    // Present only during held-out diagnostic replay, never on the
+    // baseline production route.
+    pub(super) blend:Option<super::learning_profile::BlendReplay<'g>>,
 }
 fn delta(from:usize,to:usize)->i64{to as i64-from as i64}
 pub(super) fn position(geometry:&SourceGeometry<'_>,offset:usize)->Position{
@@ -233,7 +236,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,document,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role})
+        Some(Self{geometry,document,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role,blend:None})
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
