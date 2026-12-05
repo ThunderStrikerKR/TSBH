@@ -273,6 +273,7 @@ pub fn analyze_raw_with_sender_review(
     let recognition_client = selected.map(|client| json!({
         "id": text(client, "id"), "orderType": order_type,
     }));
+    let analysis_at=chrono::Utc::now().to_rfc3339();
     let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
         "raw": raw, "state": &state, "client": recognition_client,
         "senderReview":sender_review
@@ -289,6 +290,7 @@ pub fn analyze_raw_with_sender_review(
         "analyzerLabel":"rust.analyze_order",
         "appVersionAtAnalysis":env!("CARGO_PKG_VERSION"),
         "catalogRevision":catalog_revision,
+        "analysisAt":analysis_at,
         "clientId":client_id,
         "clientBasis":client_basis,"orderType":order_type
     });
