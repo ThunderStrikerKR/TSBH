@@ -245,6 +245,7 @@ struct ProbabilitySample{
     labels:Vec<String>,
     truth:usize,
     strong:bool,
+    baseline_confirmed:bool,
 }
 fn byte_span(raw:&str,geometry:&super::SourceGeometry<'_>,v:&Value)->Option<observations::Span>{
     let a=usize::try_from(v["startByte"].as_u64()?).ok()?;
@@ -319,7 +320,8 @@ fn common_sample(raw:&str,geometry:&super::SourceGeometry<'_>,units:&[u16],out:&
     let sum=base.iter().sum::<f64>();
     for x in &mut base{*x/=sum;}
     if !probability::valid_distribution(&base,labels.len()){return None;}
-    Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed"})
+    Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
+        baseline_confirmed:observations::replay_agreement(raw,out,o)})
 }
 // Trial support distribution. These are not occurrence probabilities:
 // the neutral pseudocount and relative weak credit are diagnostic
@@ -403,7 +405,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
 #[derive(Default)]
 struct ProbabilityMetrics{
     eligible:usize,baseline_correct:usize,paired:usize,
-    base_rank_correct:usize,blend_rank_correct:usize,
+    base_rank_correct:usize,blend_rank_correct:usize,paired_baseline_confirmed:usize,
     base_loss:f64,blend_loss:f64,orders:usize,base_macro:f64,blend_macro:f64,
 }
 fn correct_rank(p:&[f64],truth:usize)->bool{
@@ -420,6 +422,7 @@ impl ProbabilityMetrics{
             let Some(l)=learning_distribution(s,counts,fit.weak)else{continue;};
             let a=transformed(&s.base,fit.base);
             let b=probability::blend_distribution(&a,&transformed(&l,fit.learning),fit.blend);
+            self.paired_baseline_confirmed+=usize::from(s.baseline_confirmed);
             self.base_rank_correct+=usize::from(correct_rank(&a,s.truth));
             self.blend_rank_correct+=usize::from(correct_rank(&b,s.truth));
             a_loss+=probability::multiclass_brier(&a,s.truth);
@@ -434,6 +437,7 @@ impl ProbabilityMetrics{
         let mean=|sum:f64,n:usize|(n>0).then(||sum/n as f64);
         json!({"eligible":self.eligible,"baselineConfirmedAgreement":mean(self.baseline_correct as f64,self.eligible),
             "paired":self.paired,"uncovered":self.eligible-self.paired,"pairedOrders":self.orders,
+            "pairedBaselineConfirmedAgreement":mean(self.paired_baseline_confirmed as f64,self.paired),
             "baseRankAgreement":mean(self.base_rank_correct as f64,self.paired),
             "combinedRankAgreement":mean(self.blend_rank_correct as f64,self.paired),
             "baseBrier":mean(self.base_loss,self.paired),"combinedBrier":mean(self.blend_loss,self.paired),
@@ -599,7 +603,7 @@ mod tests{
         // membership are exercised separately through the replay path.
         let order=|truth|ProbabilityOrder{
             samples:vec![ProbabilitySample{base:vec![0.9,0.1],
-                labels:vec!["previous".into(),"next".into()],truth,strong:true}],
+                labels:vec!["previous".into(),"next".into()],truth,strong:true,baseline_confirmed:truth==0}],
             eligible:[0,1],baseline_correct:[0,usize::from(truth==0)],
         };
         let mut support=Supports::new();
@@ -617,11 +621,13 @@ mod tests{
         assert_eq!(metrics.base_rank_correct,1);
         assert_eq!(metrics.blend_rank_correct,0);
         assert_eq!(metrics.baseline_correct,1);
+        assert_eq!(metrics.wire()["pairedBaselineConfirmedAgreement"],1.0);
         let mut missing=ProbabilityMetrics::default();
         missing.add_order(&order(1),&support,None,true);
         assert_eq!(missing.eligible,1);
         assert_eq!(missing.paired,0);
         assert!(missing.wire()["combinedBrier"].is_null());
+        assert!(missing.wire()["pairedBaselineConfirmedAgreement"].is_null());
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
