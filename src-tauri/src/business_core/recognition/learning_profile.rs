@@ -783,8 +783,15 @@ impl<'a> StructuralTypeContext<'a>{
             let mut roles=BTreeSet::new();
             let mut extent:Option<&super::DocumentOccurrence<'_>>=None;
             let mut invalid=!nested_proven;
+            let mut blocking_end=slot.span.start;
             for occurrence in &occurrences[slot.candidates.clone()]{
-                let Some(role)=observations::source_type_kind(occurrence.kind)else{continue;};
+                let kind=observations::source_type_kind(occurrence.kind);
+                // A record envelope is not the extent of an unresolved
+                // role. Only actual structural candidates can block.
+                if kind.is_some()||super::features::learning_role(occurrence.kind)!=0{
+                    blocking_end=blocking_end.max(occurrence.span.end);
+                }
+                let Some(role)=kind else{continue;};
                 if nested_proven&&nested.iter().any(|&(span,bit,_)|
                     span==occurrence.span&&bit==core_bit(role)){continue;}
                 if occurrence.span.start>=occurrence.span.end||extent.is_some_and(|c|c.span!=occurrence.span){
@@ -813,7 +820,7 @@ impl<'a> StructuralTypeContext<'a>{
                 (fixed.is_some()&&!boundary);
             let span=extent.map_or(&slot.span,|o|&o.span);
             let start=span.start;
-            let end=if invalid{slot.span.end.max(span.end)}else{span.end};
+            let end=if invalid&&blocking_end>start{blocking_end}else{span.end};
             let overlaps=members.last().is_some_and(|m|m.span.end>start);
             if invalid||start<blocked_until||overlaps{
                 if task=="whole_order"{return None;}
@@ -1405,6 +1412,47 @@ mod tests{
             assert_eq!(ctx.label("repeat",(8,9),"name").map(|v|v.0.clone()),Some(json!([1,3,0]).to_string()));
             assert_eq!(ctx.label("repeat",(8,9),"product").map(|v|v.0.clone()),Some(json!([1,4,0]).to_string()));
         }).unwrap();
+        // Reuse the actual common feature normalization, not a new
+        // ancestry classifier. The nested lexical address is not a
+        // separately proven endpoint; an independent nested name is.
+        let raw="서울시 마포구\n보면대";
+        let geometry=super::super::SourceGeometry::new(raw);
+        let mut occurrences=Vec::new();
+        for (word,kind) in [("서울시 마포구","address"),("마포구","address"),
+            ("보면대","name"),("보면대","product_type")]{
+            let start=raw.find(word).unwrap();
+            occurrences.push(super::super::DocumentOccurrence{span:super::super::DocumentSpan{start,end:start+word.len()},
+                kind,product:None,alias:None});
+        }
+        occurrences.sort_unstable();
+        let mut document=super::super::DocumentCandidates{rows:vec![],partitions:vec![],
+            boundary_lines:Default::default(),occurrences,incomplete:false,source_relations:std::sync::OnceLock::new()};
+        let boundaries=BTreeSet::from([((0,"서울시 마포구".len()),"address")]);
+        let start=raw.find("보면대").unwrap();
+        let source=(geometry.utf16(start),geometry.utf16(raw.len()));
+        {
+            let features=super::super::features::DocumentFeatures::build(&geometry,&document).unwrap();
+            for (task,expected) in [("partial_order",json!(["address","product"])),
+                ("whole_order",json!(["address","product"]))]{
+                let context=StructuralTypeContext::from_slots(task,&geometry,features.learning_slots(),
+                    features.occurrences,&boundaries).unwrap();
+                let label=context.label(task,source,"product").unwrap();
+                assert_eq!(label.0,expected.to_string());
+                assert_eq!(label.1.as_ref(),&[((0,7),"address"),(source,"product")]);
+            }
+            let child=raw.find("마포구").unwrap();
+            let separate=BTreeSet::from([((0,"서울시 마포구".len()),"address"),
+                ((child,child+"마포구".len()),"address")]);
+            assert!(StructuralTypeContext::from_slots("whole_order",&geometry,features.learning_slots(),
+                features.occurrences,&separate).is_none());
+        }
+        let child=raw.find("마포구").unwrap();
+        document.occurrences.push(super::super::DocumentOccurrence{span:super::super::DocumentSpan{start:child,
+            end:child+"마포구".len()},kind:"name",product:None,alias:None});
+        document.occurrences.sort_unstable();
+        let features=super::super::features::DocumentFeatures::build(&geometry,&document).unwrap();
+        assert!(StructuralTypeContext::from_slots("whole_order",&geometry,features.learning_slots(),
+            features.occurrences,&boundaries).is_none());
         let mut counts=Supports::new();
         let labels=vec!["name".to_owned(),"product".to_owned()];
         counts.insert("name".into(),Support{weak:0,positive:3,negative:0});
@@ -1865,10 +1913,18 @@ mod tests{
             {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대",
              "origin":"FACTORY","active":true,"variants":[{"id":"v709-1","color":"Black"}]}
         ],"aliases":[],"clients":[]});
+        let mut repeated_catalog=catalog.clone();
+        repeated_catalog["products"].as_array_mut().unwrap().push(json!({
+            "id":"pgt","code":"GT-1","name":"GT-1","category":"기타","origin":"FACTORY",
+            "active":true,"variants":[{"id":"vgt","color":"Black"}]}));
         let cases=[
             ("010-1234-5678\n\n보면대",&empty),
             ("010-1234-5678\n\n보면대",&catalog),
             ("보면대\n010-1234-5678",&catalog),
+            // Real source roles with two product/quantity groups and
+            // explicit name boundaries. The repeat probe must disclose
+            // any real eligibility failure, not fabricate a fit.
+            ("수취인: 김가상\nGT-1 2개\n수취인: 박가상\n보면대\nGT-1 3개\n수취인: 이가상",&repeated_catalog),
         ];
         let tasks=["whole_order","partial_order","line_distance","character_distance","paragraph_distance","repeat"];
         for (case,(raw,state)) in cases.into_iter().enumerate(){
@@ -1880,7 +1936,9 @@ mod tests{
             let end=start+"보면대".encode_utf16().count();
             assert!(frozen["documentStructure"]["learningSourceEvidence"]["occurrences"].as_array().unwrap().iter()
                 .any(|o|o["start"]==start&&o["end"]==end&&o["kind"]=="product_type"));
-            assert_eq!(pattern,json!({"version":3,"roles":if case==2{vec![1,2]}else{vec![2,1]}}));
+            if case<3{
+                assert_eq!(pattern,json!({"version":3,"roles":if case==2{vec![1,2]}else{vec![2,1]}}));
+            }
             let units=raw.encode_utf16().collect::<Vec<_>>();
             let source=json!({"id":"structure-probe","learningActive":true,"confirmedAt":"2026-01-10T00:01:00Z",
                 "recognitionAuditEvents":[],"confirmationSnapshot":{"raw":raw,"at":"2026-01-10T00:01:00Z",
@@ -1889,6 +1947,9 @@ mod tests{
             let compared=verified_comparison(&source).unwrap_or_else(|reason|
                 panic!("structural-source-probe case={} comparison failed: {}",case+1,reason));
             let all=compared["observations"].as_array().expect("verified observation array").as_slice();
+            println!("structural-source-truth case={} observations={}",case+1,json!(all.iter()
+                .filter(|o|o["task"]=="type"&&o["source"]["start"]==start&&o["source"]["end"]==end)
+                .collect::<Vec<_>>()));
             let truth=all.iter().filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true&&
                 o["eligibleForCandidateLearning"]==true&&matches!(o["outcome"].as_str(),
                     Some("unchanged_observed"|"explicit_correction_observed"))).collect::<Vec<_>>();
@@ -1908,6 +1969,9 @@ mod tests{
                     assert_eq!(out["recipients"],frozen["recipients"]);
                     assert_eq!(out["documentStructure"]["pattern"],pattern);
                     captures+=out["competitionInputs"].as_array().map_or(0,Vec::len);
+                    if case>=3&&task=="repeat"{
+                        println!("structural-source-repeat-inputs {}",out["competitionInputs"]);
+                    }
                     for o in &truth{
                         if common_sample(&units,out,o,false,|kind,target|learning_context::structural_truth(
                             &frozen["documentStructure"],all.iter(),None,kind,target)).is_some(){samples+=1;}
@@ -1915,8 +1979,10 @@ mod tests{
                 }).unwrap_or_else(|reason|
                     panic!("structural-source-probe case={} task={} discovery failed: {}",case+1,task,reason));
                 assert_eq!(attempts,1);
-                if task!="repeat"{assert_eq!(captures,1,"case={} task={}",case+1,task);}
-                else{assert_eq!(captures,0);}
+                if case<3{
+                    if task!="repeat"{assert_eq!(captures,1,"case={} task={}",case+1,task);}
+                    else{assert_eq!(captures,0);}
+                }
                 let ledger_keys=verified["fieldContextStatistics"].as_array()
                     .map_or(0,|rows|rows.iter().filter(|row|
                         row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok())
