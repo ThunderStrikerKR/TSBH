@@ -34,18 +34,31 @@ pub(super) fn catalog_input_digest(state:&Value)->Result<String,String>{
 }
 #[derive(Clone,Default)]
 struct Tally{strong_ok:u64,strong_n:u64,weak_ok:u64,weak_n:u64,
+    strong_failed:u64,weak_failed:u64,strong_unconfirmed:u64,weak_unconfirmed:u64,
     strong_macro:f64,weak_macro:f64,strong_orders:u64,weak_orders:u64}
 impl Tally{
     fn add(&mut self,local:&Self){
         self.strong_ok+=local.strong_ok;self.strong_n+=local.strong_n;
         self.weak_ok+=local.weak_ok;self.weak_n+=local.weak_n;
+        self.strong_failed+=local.strong_failed;self.weak_failed+=local.weak_failed;
+        self.strong_unconfirmed+=local.strong_unconfirmed;self.weak_unconfirmed+=local.weak_unconfirmed;
         if local.strong_n>0{self.strong_orders+=1;self.strong_macro+=local.strong_ok as f64/local.strong_n as f64;}
         if local.weak_n>0{self.weak_orders+=1;self.weak_macro+=local.weak_ok as f64/local.weak_n as f64;}
     }
+    fn record(&mut self,strong:bool,result:Result<Option<bool>,()>){
+        let (n,ok,failed,unconfirmed)=if strong{
+            (&mut self.strong_n,&mut self.strong_ok,&mut self.strong_failed,&mut self.strong_unconfirmed)
+        }else{(&mut self.weak_n,&mut self.weak_ok,&mut self.weak_failed,&mut self.weak_unconfirmed)};
+        *n+=1;
+        match result{Ok(Some(true))=>*ok+=1,Ok(Some(false))=>{},
+            Ok(None)=>*unconfirmed+=1,Err(())=>*failed+=1}
+    }
     fn wire(&self)->Value{
         json!({"corrected":{"correct":self.strong_ok,"total":self.strong_n,"orders":self.strong_orders,
+            "analysisFailed":self.strong_failed,"unconfirmed":self.strong_unconfirmed,
             "orderMacro":(self.strong_orders>0).then(||self.strong_macro/self.strong_orders as f64)},
             "unchangedProxy":{"correct":self.weak_ok,"total":self.weak_n,"orders":self.weak_orders,
+            "analysisFailed":self.weak_failed,"unconfirmed":self.weak_unconfirmed,
             "orderMacro":(self.weak_orders>0).then(||self.weak_macro/self.weak_orders as f64)}})
     }
 }
@@ -186,22 +199,25 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
     }
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded})
 }
-fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Result<Vec<Tally>,String>{
-    let state=super::reception_state(order.state)?;
+fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
-    let mut scores=vec![Tally::default();profiles.len()];
-    let mut pattern_matches=true;
-    super::replay_common_profiles(order.raw,&state,order.client.as_ref(),profiles,|i,out|{
-        if out["documentStructure"]["pattern"]!=*pattern{pattern_matches=false;return;}
-        for o in &order.labels{
-            let agree=u64::from(observations::replay_resolution(&units,out,o)==Some(true));
-            if o["outcome"]=="explicit_correction_observed"{
-                scores[i].strong_n+=1;scores[i].strong_ok+=agree;
-            }else{scores[i].weak_n+=1;scores[i].weak_ok+=agree;}
-        }
-    })?;
-    if !pattern_matches{return Err("고정 패턴 재현 불가".into());}
-    Ok(scores)
+    // Every selected observation belongs to every trial, even when
+    // common discovery or a single profile cannot finish.
+    let mut failed=Tally::default();
+    for o in &order.labels{failed.record(o["outcome"]=="explicit_correction_observed",Err(()));}
+    let mut scores=vec![failed;profiles.len()];
+    if let Ok(state)=super::reception_state(order.state){
+        let _=super::replay_common_profiles_inner(order.raw,&state,order.client.as_ref(),profiles,
+            false,false,None,|i,trial|{
+                let Ok(out)=trial else{return;};
+                if out["documentStructure"]["pattern"]!=*pattern{return;}
+                let mut local=Tally::default();
+                for o in &order.labels{local.record(o["outcome"]=="explicit_correction_observed",
+                    Ok(observations::replay_resolution(&units,out,o)));}
+                scores[i]=local;
+            });
+    }
+    scores
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
     Ok(fit_feature(&prepare_orders(payload,false)?,true)?.0)
@@ -210,30 +226,16 @@ fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value
     let pattern=prepared.pattern;
     let profiles=weights::training_trials();
     let mut train=vec![Tally::default();profiles.len()];
-    let mut excluded=prepared.excluded;
+    let excluded=prepared.excluded;
     let reserved_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
-        match collect_order(order,pattern,&profiles){
-            Ok(local)=>for (t,l) in train.iter_mut().zip(&local){t.add(l);},
-            Err(_)=>excluded+=1,
-        }
+        for (t,l) in train.iter_mut().zip(collect_order(order,pattern,&profiles)){t.add(&l);}
     }
     let selected=choose(&train);
     let pair=[profiles[0],profiles[selected]];
     let mut validation=[Tally::default(),Tally::default()];
     for order in prepared.orders.iter().filter(|o|include_holdout&&o.part==Cohort::Validation){
-        // Legacy feature-only API retains its original summary shape.
-        match collect_order(order,pattern,&pair){
-            Ok(local)=>for (t,l) in validation.iter_mut().zip(&local){t.add(l);},
-            Err(_)=>{
-                let mut failed=Tally::default();
-                for o in &order.labels{
-                    if o["outcome"]=="explicit_correction_observed"{failed.strong_n+=1;}
-                    else{failed.weak_n+=1;}
-                }
-                for tally in &mut validation{tally.add(&failed);}
-            }
-        }
+        for (t,l) in validation.iter_mut().zip(collect_order(order,pattern,&pair)){t.add(&l);}
     }
     Ok((json!({"status":"diagnostic_only","pattern":pattern,
         "trialCount":profiles.len(),"search":"finite_single_and_joint_feature_trials_v1",
@@ -357,8 +359,7 @@ struct ProbabilitySample{
     feature_confirmed:Option<bool>,
 }
 // Consume the chosen evaluator's eligible competition directly, not trace.
-fn common_sample(_raw:&str,_geometry:&super::SourceGeometry<'_>,units:&[u16],out:&Value,o:&Value)
-    ->Option<ProbabilitySample>{
+fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Option<ProbabilitySample>{
     let source=observations::position(units,&o["source"])?;
     let target=observations::position(units,&o["finalAnchor"])?;
     let mut inputs=out["competitionInputs"].as_array()?.iter().filter(|input|
@@ -374,7 +375,7 @@ fn common_sample(_raw:&str,_geometry:&super::SourceGeometry<'_>,units:&[u16],out
     let base=base_distribution(&candidates.iter().map(|a|a["score"].as_i64())
         .collect::<Option<Vec<_>>>()?)?;
     Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
-        baseline_confirmed:observations::replay_resolution(units,out,o)==Some(true),blended_confirmed:None,feature_confirmed:None})
+        baseline_confirmed,blended_confirmed:None,feature_confirmed:None})
 }
 fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
     let max=*scores.iter().max()? as f64;
@@ -424,11 +425,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
-    let geometry=super::SourceGeometry::new(raw);
     let mut result=ProbabilityOrder::default();
     for o in &order.labels{result.eligible[usize::from(o["outcome"]=="explicit_correction_observed")]+=1;}
     let mut sample_indices=Vec::new();
-    let mut outcomes:[Option<Vec<Result<Option<bool>,()>>>;3]=Default::default();
+    let mut outcomes:[Option<Vec<Option<observations::Span>>>;3]=Default::default();
+    let truth=order.labels.iter().map(|o|observations::position(&units,&o["finalAnchor"])).collect::<Vec<_>>();
     let mut applied=vec![false;order.labels.len()];
     let mut profiles=vec![weights::BASELINE];
     let feature_index=feature.filter(|p|*p!=weights::BASELINE).map(|profile|{
@@ -443,11 +444,10 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             let mode=if i==0{0}else if Some(i)==feature_index{1}else{2};
             let Ok(out)=trial else{return;};
             if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
-            let values=order.labels.iter().map(|o|Ok(observations::replay_resolution(&units,out,o))).collect::<Vec<_>>();
+            let values=order.labels.iter().map(|o|observations::replay_relationship_target(&units,out,o)).collect::<Vec<_>>();
             if mode==0{
                 for (j,o) in order.labels.iter().enumerate(){
-                    if let Some(mut sample)=common_sample(raw,&geometry,&units,out,o){
-                        sample.baseline_confirmed=values[j]==Ok(Some(true));
+                    if let Some(sample)=common_sample(&units,out,o,values[j].is_some()&&values[j]==truth[j]){
                         sample_indices.push(j);result.samples.push(sample);
                     }
                 }
@@ -465,17 +465,19 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     if blend_index.is_none(){outcomes[2]=outcomes[0].clone();}
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
-        let baseline=outcomes[0].as_ref().map_or(Err(()),|v|v[j]);
+        let baseline=outcomes[0].as_ref().map(|v|v[j]);
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
-            let outcome=outcomes[mode].as_ref().map_or(Err(()),|v|v[j]);
-            let fallback=mode==2&&!applied[j]&&outcome.is_ok()&&outcome==baseline;
+            let target=outcomes[mode].as_ref().map(|v|v[j]);
+            let fallback=target.is_some()&&target==baseline&&
+                (mode==2&&!applied[j]||mode==1&&feature_index.is_none());
+            let outcome=target.ok_or(()).map(|v|v.map(|span|Some(span)==truth[j]));
             result.decisions[mode][label].record(outcome,fallback);
         }
     }
     for (sample,&j) in result.samples.iter_mut().zip(&sample_indices){
-        sample.feature_confirmed=outcomes[1].as_ref().and_then(|v|v[j].ok()).map(|v|v==Some(true));
-        sample.blended_confirmed=outcomes[2].as_ref().and_then(|v|v[j].ok()).map(|v|v==Some(true));
+        sample.feature_confirmed=outcomes[1].as_ref().map(|v|v[j].is_some()&&v[j]==truth[j]);
+        sample.blended_confirmed=outcomes[2].as_ref().map(|v|v[j].is_some()&&v[j]==truth[j]);
     }
     result
 }
@@ -674,7 +676,11 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         }
     }
     let mut calibration_orders=Vec::new();
-    for order in prepared.orders.iter().filter(|o|o.part==Cohort::Calibration){
+    // Quantity relations retain their verified learning/feature path.
+    // There is no probability consumer that can change quantity
+    // confirmation, so do not run a pointless calibration for it.
+    let probability_supported=task!="quantity_link";
+    for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None));
     }
     let fit=fit_calibration(&calibration_orders,&support);
@@ -691,6 +697,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "candidateBlendWeight":f.blend,"supportTrial":"neutral_unit_positive_over_negative_v1"}));
     Ok(json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
         "trainingOrders":trained,"calibrationOrders":calibration_orders.len(),"validationOrders":validated,
+        "probabilityCalibrationSupported":probability_supported,
         "excludedOrders":excluded,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
@@ -840,6 +847,16 @@ mod tests{
         assert_eq!(missing.paired,0);
         assert!(missing.wire()["combinedBrier"].is_null());
         assert!(missing.wire()["pairedBaselineConfirmedAgreement"].is_null());
+        let mut failed=order(1);
+        failed.decisions[1][1].record(Ok(Some(true)),false);
+        failed.decisions[2][1].record(Err(()),false);
+        let mut report=ProbabilityMetrics::default();
+        report.add_order(&failed,&support,None,true);
+        let all=&report.wire()["allDecisions"];
+        assert_eq!(all["baseline"]["total"],1);
+        assert_eq!(all["feature"]["correct"],1);
+        assert_eq!(all["combined"]["analysisFailed"],1);
+        assert_eq!(all["combined"]["agreement"],0.0);
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
@@ -860,7 +877,7 @@ mod tests{
         let o=json!({"task":"recipient_ownership","sourceKind":"address",
             "source":span("경기도 성남시 분당구 불정로 6"),"finalAnchor":span("박가상"),
             "finalCandidates":["next"],"outcome":"unchanged_observed"});
-        let sample=common_sample(raw,&geometry,&units,&out,&o).expect("competitive address relation");
+        let sample=common_sample(&units,&out,&o,true).expect("competitive address relation");
         assert_eq!(sample.labels.len(),2);
         assert_eq!(sample.labels[sample.truth],"next");
         assert!(correct_rank(&sample.base,sample.truth));
@@ -891,9 +908,9 @@ mod tests{
         }
         let mut without_trace=out.clone();
         without_trace.as_object_mut().unwrap().remove("decisionTrace");
-        assert!(common_sample(raw,&geometry,&units,&without_trace,&o).is_some());
+        assert!(common_sample(&units,&without_trace,&o,true).is_some());
         without_trace["competitionInputs"]=json!([]);
-        assert!(common_sample(raw,&geometry,&units,&without_trace,&o).is_none());
+        assert!(common_sample(&units,&without_trace,&o,true).is_none());
 
         // End-to-end diagnostic fixture: native recognition, frozen
         // confirmation, existing observation/contribution verification,
@@ -927,6 +944,20 @@ mod tests{
         let held=&report["holdout"]["unchangedProxy"];
         assert_eq!(held["combinedDecisionSamples"],held["paired"]);
         assert!(held["pairedCombinedConfirmedAgreement"].is_number());
+        let native=fit_native(&request,|orders,key|{
+            // Only training orders reach the trusted ledger reader.
+            assert_eq!(orders.len(),1);
+            assert_eq!(orders[0]["id"],"fixture-1");
+            assert_eq!(key["task"],"recipient_ownership");
+            Ok(BTreeMap::new()) // pending/stale/missing sealed contribution
+        }).unwrap();
+        assert_eq!(native["ledgerCoverage"]["excludedUnverifiedOrEmptyContext"],1);
+        assert_eq!(native["probability"]["trainingOrders"],0);
+        assert!(native["probability"]["proposal"].is_null());
+        let without_fit=&native["probability"]["holdout"]["unchangedProxy"];
+        assert!(without_fit["allDecisions"]["feature"]["total"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(without_fit["allDecisions"]["combined"]["baselineFallback"],
+            without_fit["allDecisions"]["baseline"]["total"]);
         let both=fit_both(&request).unwrap();
         let paired=&both["probability"]["holdout"]["unchangedProxy"];
         assert!(paired["paired"].as_u64().is_some_and(|n|n>0));

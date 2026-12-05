@@ -205,9 +205,9 @@ impl<'a> Projection<'a>{
         }
         if let Some(inputs)=result.get_mut("competitionInputs").and_then(Value::as_array_mut){
             for input in inputs{
-                self.span(&mut input["source"],&local,&original,false)?;
+                self.span(&mut input["source"],&local,&original,true)?;
                 if let Some(targets)=input["targets"].as_array_mut(){
-                    for target in targets{self.span(target,&local,&original,false)?;}
+                    for target in targets{self.span(target,&local,&original,true)?;}
                 }
             }
         }

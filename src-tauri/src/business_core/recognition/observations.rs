@@ -480,8 +480,9 @@ fn field_state(units:&[u16],rs:&Value,s:Span,task:&str)->Option<String>{
 pub(super) fn replay_agreement(raw:&str,result:&Value,o:&Value)->bool{
     replay_resolution(&raw.encode_utf16().collect::<Vec<_>>(),result,o)==Some(true)
 }
-// None means unconfirmed, not a confirmed but incorrect relationship.
-pub(super) fn replay_resolution(units:&[u16],result:&Value,o:&Value)->Option<bool>{
+// Compare the exact selected source relationship, not only correctness.
+// A different incorrect target must not masquerade as baseline fallback.
+pub(super) fn replay_relationship_target(units:&[u16],result:&Value,o:&Value)->Option<Span>{
     let s=position(units,&o["source"])?;
     let task=o["task"].as_str()?;
     let rs=&result["recipients"];
@@ -489,20 +490,23 @@ pub(super) fn replay_resolution(units:&[u16],result:&Value,o:&Value)->Option<boo
         "recipient_ownership"=>{
             let kind=o["sourceKind"].as_str()?;
             let original=String::from_utf16(&units[s.0..s.1]).ok()?;
-            let actual=OwnerIndex::new(units,rs).owner(s,kind,&original)?;
-            Some(Some(actual)==position(units,&o["finalAnchor"]))
+            OwnerIndex::new(units,rs).owner(s,kind,&original)
         }
-        "product_ownership"|"quantity_link"=>{
-            let actual=item_relationship(units,rs,s,task)?;
-            Some(Some(actual)==position(units,&o["finalAnchor"]))
-        }
-        "type"|"product"|"variant"|"quantity"=>{
-            let expected=o["finalCandidates"].as_array().filter(|a|a.len()==1)
-                .and_then(|a|a[0].as_str())?;
-            Some(field_state(units,rs,s,task)?.as_str()==expected)
-        }
+        "product_ownership"|"quantity_link"=>item_relationship(units,rs,s,task),
         _=>None,
     }
+}
+// None means unconfirmed, not a confirmed but incorrect relationship.
+pub(super) fn replay_resolution(units:&[u16],result:&Value,o:&Value)->Option<bool>{
+    let task=o["task"].as_str()?;
+    if matches!(task,"recipient_ownership"|"product_ownership"|"quantity_link"){
+        let target=replay_relationship_target(units,result,o)?;
+        return Some(Some(target)==position(units,&o["finalAnchor"]));
+    }
+    let s=position(units,&o["source"])?;
+    let expected=o["finalCandidates"].as_array().filter(|a|a.len()==1)
+        .and_then(|a|a[0].as_str())?;
+    Some(field_state(units,&result["recipients"],s,task)?.as_str()==expected)
 }
 
 // Relationships require a unique source owner and a verified target.

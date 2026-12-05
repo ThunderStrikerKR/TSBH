@@ -436,6 +436,31 @@ mod pattern_learning_ledger_tests{
         assert_eq!(pattern_totals(&conn,"db",&json!({"version":1,"roles":[1]})).unwrap()[0]["amount"],5);
     }
     #[test]
+    fn verified_candidate_orders_only_return_the_requested_context(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let key=json!({"pattern":{"version":1,"roles":[1]},"task":"recipient_ownership",
+            "feature":{"sourceKind":"address"},"client":null});
+        let mut other=key.clone();other["client"]=json!("other");
+        let mut order=prepared("a",1,2);
+        order.facts=vec![
+            ("fieldContextStatistics".into(),key.to_string(),"weakCandidateOrders".into(),"previous".into(),1),
+            ("fieldContextStatistics".into(),other.to_string(),"weakCandidateOrders".into(),"next".into(),1),
+        ];
+        order.facts.sort();
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&order).unwrap();tx.commit().unwrap();
+        let tx=conn.transaction().unwrap();
+        let facts=verified_facts(&tx,"db","a",&order.digest).unwrap().unwrap();
+        let counts=facts.candidate_orders(&key).unwrap().unwrap();
+        assert_eq!(counts["weakCandidateOrders"],json!({"previous":1}));
+        assert!(verified_facts(&tx,"other-db","a",&order.digest).unwrap().is_none());
+        assert!(verified_facts(&tx,"db","a","changed").unwrap().is_none());
+        mark_pending(&tx,"db","a").unwrap();
+        assert!(verified_facts(&tx,"db","a",&order.digest).unwrap().is_none());
+        tx.rollback().unwrap();
+    }
+    #[test]
     fn pending_delta_preserves_sealed_facts_and_rolls_back(){
         let mut conn=Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
