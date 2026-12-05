@@ -415,7 +415,7 @@ fn learning_distribution(labels:&[String],counts:&Supports,weak:f64)->Option<Vec
 struct Decisions{
     correct:usize,wrong:usize,unresolved:usize,failed:usize,fallback:usize,
     applied:usize,no_support:usize,no_fit:usize,zero_weight:usize,not_applied:usize,not_observed:usize,
-    applied_same:usize,applied_changed:usize,applied_baseline_failed:usize,
+    replay_same:usize,replay_changed:usize,replay_baseline_failed:usize,
     local_match:usize,local_different:usize,local_unknown:usize,
 }
 impl Decisions{
@@ -430,8 +430,8 @@ impl Decisions{
         self.applied+=other.applied;self.no_support+=other.no_support;
         self.no_fit+=other.no_fit;self.zero_weight+=other.zero_weight;
         self.not_applied+=other.not_applied;self.not_observed+=other.not_observed;
-        self.applied_same+=other.applied_same;self.applied_changed+=other.applied_changed;
-        self.applied_baseline_failed+=other.applied_baseline_failed;
+        self.replay_same+=other.replay_same;self.replay_changed+=other.replay_changed;
+        self.replay_baseline_failed+=other.replay_baseline_failed;
         self.local_match+=other.local_match;self.local_different+=other.local_different;
         self.local_unknown+=other.local_unknown;
     }
@@ -441,12 +441,7 @@ impl Decisions{
         baseline:Option<Option<observations::Span>>,target:Option<Option<observations::Span>>){
         if target.is_none(){return;} // failed analysis is counted separately
         match status{
-            "applied"=>{
-                self.applied+=1;
-                match baseline{None=>self.applied_baseline_failed+=1,
-                    Some(_) if baseline==target=>self.applied_same+=1,
-                    Some(_)=>self.applied_changed+=1}
-            },
+            "applied"=>self.applied+=1,
             "insufficient_support"=>self.no_support+=1,
             "no_fit"=>self.no_fit+=1,
             "zero_weight"=>self.zero_weight+=1,
@@ -454,6 +449,11 @@ impl Decisions{
             _=>self.not_observed+=1,
         }
         if compare_local{
+            // An independent combined replay may retain or change a
+            // relationship even without a selected local policy match.
+            match baseline{None=>self.replay_baseline_failed+=1,
+                Some(_) if baseline==target=>self.replay_same+=1,
+                Some(_)=>self.replay_changed+=1}
             match local{Some(true)=>self.local_match+=1,Some(false)=>self.local_different+=1,
                 None=>self.local_unknown+=1}
         }
@@ -462,8 +462,8 @@ impl Decisions{
         json!({"selectedLocalPolicyApplied":self.applied,"selectedLocalInsufficientSupport":self.no_support,
             "noFittedPolicy":self.no_fit,"zeroWeight":self.zero_weight,"selectedLocalPolicyNotApplied":self.not_applied,
             "selectedLocalCompetitionUnavailable":self.not_observed,
-            "appliedFinalTargetUnchanged":self.applied_same,"appliedFinalTargetChanged":self.applied_changed,
-            "appliedBaselineAnalysisFailed":self.applied_baseline_failed,
+            "replayedFinalTargetUnchanged":self.replay_same,"replayedFinalTargetChanged":self.replay_changed,
+            "replayBaselineAnalysisFailed":self.replay_baseline_failed,
             "analysisFailed":self.failed,
             "localCompetitionComparison":{"matched":self.local_match,"different":self.local_different,
                 "unverified":self.local_unknown,
@@ -846,8 +846,9 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "excludedOrders":excluded,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
-        "rankingOnly":fit.as_ref().and_then(|f|if f.blend<=0.0{Some(true)}
-            else if metrics.iter().any(|m|m.decisions[2].applied>0){Some(false)}else{None}),
+        "rankingOnly":fit.as_ref().and_then(|f|if f.blend<=0.0{
+                metrics.iter().any(|m|m.paired>0).then_some(true)
+            }else if metrics.iter().any(|m|m.decisions[2].applied>0){Some(false)}else{None}),
         "probabilityEvaluationStatus":if !probability_supported{"not_supported"}
             else if let Some(f)=&fit{
                 if f.blend<=0.0{"zero_weight"}
@@ -1137,6 +1138,7 @@ mod tests{
         assert_eq!(no_fit.decisions[2][0].fallback,no_fit.eligible[0]);
         assert_eq!(no_fit.decisions[2][0].application_wire()["localCompetitionComparison"]["notCompared"],no_fit.eligible[0]);
         assert_eq!(no_fit.decisions[2][0].local_unknown,0);
+        assert_eq!(no_fit.decisions[2][0].replay_same,0);
         let zero=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:0.0};
         let zero_spec=BlendSpec{pattern:prepared.pattern,task:ctx.task,kind:ctx.kind,counts:&support,fit:&zero};
         let zero_result=probability_order(validation,ctx,Some(zero_spec),None,false);
@@ -1150,6 +1152,7 @@ mod tests{
         assert_eq!(positive_result.decisions[2][0].fallback,0);
         let d=positive_result.decisions[2][0];
         assert_eq!(d.local_match+d.local_different+d.local_unknown+d.failed,positive_result.eligible[0]);
+        assert_eq!(d.replay_same+d.replay_changed+d.replay_baseline_failed+d.failed,positive_result.eligible[0]);
         // An independently run trial with unchanged target, but no local
         // support, is not baseline reuse and is not whole-engine evidence.
         let no_support=Supports::new();
@@ -1158,6 +1161,7 @@ mod tests{
         assert_eq!(unchanged.decisions[2][0].correct,unchanged.decisions[0][0].correct);
         assert_eq!(unchanged.decisions[2][0].fallback,0);
         assert_eq!(unchanged.decisions[2][0].applied,0);
+        assert_eq!(unchanged.decisions[2][0].replay_same,unchanged.eligible[0]);
         let native=fit_native(&request,|orders,key|{
             // Only training orders reach the trusted ledger reader.
             assert_eq!(orders.len(),1);
