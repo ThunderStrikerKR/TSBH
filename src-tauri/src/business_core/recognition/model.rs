@@ -1003,7 +1003,9 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let lower=text.to_lowercase();
     let branded=ps.iter().copied().filter(|p|
         brand_matches(text,&lower,&brand_words(state,p),&mut dependencies)).collect::<Vec<_>>();
-    let known_brand=known_brand(text,&lower,state,&mut dependencies);
+    // A matched product already proves that a registered brand occurs.
+    // Reuse its source witness; search unattached brands only when needed.
+    let known_brand=!branded.is_empty()||known_brand(text,&lower,state,&mut dependencies);
     let mut configuration_occurrences=HashMap::new();
     let mut seen=HashSet::new();
     for p in names.iter().chain(&family).chain(&color_codes).chain(&semantic).map(|e|e.p)
@@ -1236,7 +1238,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
         scoped.proof=qualifiers_observed(context,&scoped.model_spans,Some(deps));
         let lower=context.to_lowercase();
         scoped.branded.retain(|p|brand_matches(context,&lower,&brand_words(state,p),deps));
-        scoped.known_brand=known_brand(context,&lower,state,deps);
+        scoped.known_brand=!scoped.branded.is_empty()||known_brand(context,&lower,state,deps);
         scoped.semantic_allowed=!scoped.semantic.is_empty()&&
             !semantic_competing_code(context,deps);
     }
@@ -1869,7 +1871,8 @@ mod option_boundary_tests {
     }
     #[test]
     fn excluded_field_context_cannot_change_independent_product_configuration(){
-        let state=json!({"brands":[{"id":"brand","name":"가상브랜드"}],"products":[
+        let state=json!({"brands":[{"id":"brand","name":"가상브랜드"},
+            {"id":"unattached","name":"별도브랜드"}],"products":[
             {"id":"plain","name":"GT-1 / 가방 미포함","variants":[{"id":"v","color":"Black"}]},
             {"id":"bag","name":"GT-1 / 가방 포함","brandId":"brand",
              "variants":[{"id":"v2","color":"White"}]},
@@ -1878,11 +1881,15 @@ mod option_boundary_tests {
             {"id":"solid","name":"709-1 / 비타공 상판","category":"보면대",
              "variants":[{"id":"v4","color":"Black"}]}
         ],"aliases":[]});
+        let unattached=collect("별도브랜드",&state,"");
+        assert!(unattached.branded.is_empty()&&unattached.known_brand);
         for profile in super::super::weights::EXPERIMENTS{
             let raw="가상브랜드 가방 포함 화이트 GT-1 가방 미포함";
             let pool=collect(raw,&state,"");
+            assert!(pool.known_brand&&!pool.branded.is_empty());
             let at=raw.find("GT-1").unwrap();
             let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
+            assert!(!scope.known_brand&&scope.branded.is_empty());
             let d=evaluate_with_profile(raw,&scope,false,profile);
             assert_eq!(d.product_id.as_deref(),Some("plain"));
             assert_eq!(d.span,Some((at,at+4)));
