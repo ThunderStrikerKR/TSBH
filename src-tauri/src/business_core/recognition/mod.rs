@@ -1043,7 +1043,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     // Elimination is computed once from the full graph; do not promote
     // a new winner merely because an earlier candidate was discarded.
     let mut recommendations=BTreeMap::<(usize,usize),Option<&'static str>>::new();
-    if let Some((policy,geometry,inputs))=replay.filter(|(p,_,_)|learning_profile::type_trial(p.task)){
+    if let Some((policy,geometry,inputs))=replay.filter(|(p,_,_)|p.captures_types()){
         // The same immutable conflict graph owns eligibility. Restrict
         // the experiment to same-span, equal evidence-tier, isolated
         // nonstructural rivals. Never defeat an explicit boundary or
@@ -1051,7 +1051,8 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
         let base=line.as_ptr() as usize-geometry.raw.as_ptr() as usize;
         for group in candidates.chunk_by(|a,b|a.span==b.span){
             let first=group[0];
-            if group.len()<2||group.iter().any(|c|c.structural||c.priority!=first.priority)||
+            if group.len()<2||!policy.captures_type_source(geometry,(base+first.span.0,base+first.span.1))||
+                group.iter().any(|c|c.structural||c.priority!=first.priority)||
                 incomplete.iter().any(|c|FieldTypeCandidate::overlaps(c.span,first.span)||
                     group.iter().any(|g|c.competes(g)))||
                 candidates.iter().any(|c|c.span!=first.span&&group.iter().any(|g|c.competes(g)))||
@@ -6394,7 +6395,9 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let target_spans=capture.filter(|(task,_)|matches!(*task,"recipient_ownership"|"product_ownership"))
         .map(|_|features::learning_target_spans(&evidence,"name"));
     let structural=capture.filter(|(task,_)|*task!="type"&&learning_profile::type_trial(task))
-        .and_then(|_|learning_profile::StructuralTypeContext::from_common(&evidence));
+        .and_then(|(task,_)|learning_profile::StructuralTypeContext::from_common(task,&geometry,
+            shared.as_ref()?,document.evaluate_source_relations(&geometry,&search)));
+    let capture=capture.filter(|(task,_)|!learning_profile::type_trial(task)||*task=="type"||structural.is_some());
     let count=search.probes.len();
     let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();

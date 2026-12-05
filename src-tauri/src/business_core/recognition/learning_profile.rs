@@ -145,6 +145,9 @@ fn verified_comparison(source:&Value)->Result<Value,String>{
 struct PreparedOrder<'a>{
     entry:&'a Value,raw:&'a str,state:&'a Value,client:Option<Value>,
     labels:Vec<Value>,part:Cohort,
+    // Keep only the other type observations needed by the existing
+    // structural fact producer, without copying selected labels.
+    other_types:Vec<Value>,
 }
 struct PreparedOrders<'a>{
     pattern:&'a Value,ctx:Option<RelationContext<'a>>,orders:Vec<PreparedOrder<'a>>,
@@ -197,11 +200,20 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
             exclude("client_context_unverified");continue;
         }
         let labels=match compared["observations"].take(){Value::Array(rows)=>rows,_=>{exclude("observations_missing");continue;}};
-        let labels=labels.into_iter().filter(|o|o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
-            matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
-            ctx.as_ref().is_none_or(|c|c.matches(o))).collect::<Vec<_>>();
-        if labels.is_empty(){exclude("no_eligible_context_observations");continue;}
-        selected.push(PreparedOrder{entry,raw,state,client,labels,part});
+        let keep_types=part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
+        let mut selected_labels=Vec::new();
+        let mut other_types=Vec::new();
+        for o in labels{
+            if o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
+                matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
+                ctx.as_ref().is_none_or(|c|c.matches(&o)){
+                selected_labels.push(o);
+            }else if keep_types&&o["task"]=="type"&&o["sourceOnly"]!=true{
+                other_types.push(o);
+            }
+        }
+        if selected_labels.is_empty(){exclude("no_eligible_context_observations");continue;}
+        selected.push(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types});
     }
     let excluded=exclusion_reasons.values().sum();
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
@@ -390,6 +402,7 @@ struct ProbabilitySample{
     labels:Vec<String>,
     truth:usize,
     strong:bool,
+    structural_strong:Option<bool>,
     complete_support:bool,
     baseline_confirmed:bool,
     blended_confirmed:Option<bool>,
@@ -421,7 +434,8 @@ fn same_local_competition(a:&Value,b:&Value)->Option<bool>{
     Some(["task","sourceKind","source","targets","localConfirmationSupport"].iter()
         .all(|key|a[*key]==b[*key]))
 }
-fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Option<ProbabilitySample>{
+fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool,
+    verify_structure:impl FnOnce(&str,&Value)->Option<bool>)->Option<ProbabilitySample>{
     let input=matching_competition(units,&out["competitionInputs"],o)?;
     let candidates=input["targets"].as_array()?;
     let truth=if o["task"]=="type"{
@@ -436,10 +450,15 @@ fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Opti
         .collect::<Option<Vec<_>>>()?;
     let expected=candidates[truth]["candidateRole"].as_str().unwrap_or(&labels[truth]);
     if o["finalCandidates"]!=json!([expected]){return None;}
+    let structural_strong=if let Some(task)=input["task"].as_str().and_then(structural_task){
+        // This is read-only mathematical truth. It never reaches
+        // the candidate producer, ranking policy, or training counts.
+        Some(verify_structure(task,&candidates[truth])?)
+    }else{None};
     let base=base_distribution(&candidates.iter().map(|a|a["score"].as_i64())
         .collect::<Option<Vec<_>>>()?)?;
     Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
-        complete_support:o["task"]=="type",
+        structural_strong,complete_support:o["task"]=="type",
         baseline_confirmed,blended_confirmed:None,feature_confirmed:None})
 }
 fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
@@ -575,6 +594,12 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let mut local_match=if compare_local{vec![None;order.labels.len()]}else{Vec::new()};
     let mut baseline_inputs=Value::Null;
     let mut calibration_succeeded=false;
+    let verify_structure=|task:&str,target:&Value|{
+        let structure=&order.entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["documentStructure"];
+        learning_context::structural_truth(structure,order.labels.iter().chain(&order.other_types),
+            ctx.client,task,target)
+    };
     if let Ok(state)=super::reception_state(order.state){
         // Each failed trial is reported independently. An error before
         // common discovery completes leaves all mode outcomes failed.
@@ -586,7 +611,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 calibration_succeeded=true;
                 // Confirmation agreement is not a calibration input.
                 for o in &order.labels{
-                    if let Some(sample)=common_sample(&units,out,o,false){result.samples.push(sample);}
+                    if let Some(sample)=common_sample(&units,out,o,false,verify_structure){result.samples.push(sample);}
                 }
                 return;
             }
@@ -596,7 +621,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 .collect::<Vec<_>>();
             if mode==0&&capture.is_some(){
                 for (j,o) in order.labels.iter().enumerate(){
-                    if let Some(sample)=common_sample(&units,out,o,values[j].is_some()&&values[j]==truth[j]){
+                    if let Some(sample)=common_sample(&units,out,o,values[j].is_some()&&values[j]==truth[j],verify_structure){
                         sample_indices.push(j);result.samples.push(sample);
                     }
                 }
@@ -678,6 +703,7 @@ pub(super) struct CompetitionInput{
     task:&'static str,kind:&'static str,source:observations::Span,
     targets:Vec<(observations::Span,String,i64)>,
     type_roles:Vec<&'static str>,
+    structural_members:Vec<std::sync::Arc<[StructuralMember]>>,
     pub(super) local_support:Vec<[bool;5]>,
     status:&'static str,
 }
@@ -688,6 +714,10 @@ impl CompetitionInput{
             "targets":self.targets.into_iter().enumerate().map(|(i,(span,label,score))|{
                 let mut candidate=json!({"start":span.0,"end":span.1,"label":label,"score":score});
                 if let Some(role)=self.type_roles.get(i){candidate["candidateRole"]=json!(role);}
+                if let Some(members)=self.structural_members.get(i){
+                    candidate["structuralMembers"]=json!(members.iter().map(|&(span,role)|
+                        json!({"start":span.0,"end":span.1,"role":role})).collect::<Vec<_>>());
+                }
                 candidate
             }).collect::<Vec<_>>(),
             "policyStatus":self.status});
@@ -695,106 +725,114 @@ impl CompetitionInput{
         wire
     }
 }
-// Read-only context for one contested type slot. All other role
-// endpoints must already have independent written boundary evidence.
-// This is a restricted projection of the common features, not a new
-// source parser, verified observation producer, or owner proof.
-struct StructuralRoleSlot{
-    span:observations::Span,role:Option<&'static str>,line:i64,scalar:i64,paragraph:i64,
-}
+// Only the task-specific keys and their exact participating source
+// extents survive this preparation. They are derived from the common
+// typed slots/provenance and shared across independent trial rankings.
+// No second owned slot/coordinate/occurrence collection survives.
+type StructuralMember=(observations::Span,&'static str);
+type StructuralLabel=(String,std::sync::Arc<[StructuralMember]>);
 pub(super) struct StructuralTypeContext{
-    slots:Vec<StructuralRoleSlot>,contested:usize,roles:BTreeSet<&'static str>,
+    task:&'static str,source:observations::Span,labels:BTreeMap<&'static str,StructuralLabel>,
 }
 impl StructuralTypeContext{
-    pub(super) fn from_common(first:&Value)->Option<Self>{
-        let structure=&first["documentStructure"];
-        if structure["structuralSourceVersion"]!=1{return None;}
-        let evidence=&structure["learningSourceEvidence"];
-        if evidence["version"]!=super::features::LEARNING_SOURCE_EVIDENCE_VERSION{return None;}
-        let span=|v:&Value|Some((usize::try_from(v["start"].as_u64()?).ok()?,
-            usize::try_from(v["end"].as_u64()?).ok()?));
-        let mut occurrences=BTreeMap::<usize,(usize,BTreeSet<&'static str>)>::new();
-        for entry in evidence["occurrences"].as_array()?{
-            let Some(role)=entry["kind"].as_str().and_then(observations::source_type_kind)else{continue;};
-            // Notes are outside core repeat tokens, but can participate
-            // in whole-order facts. Do not silently omit them.
-            if role=="note"{return None;}
-            let (start,end)=span(entry)?;
-            if start>=end{return None;}
-            let found=occurrences.entry(start).or_insert_with(||(end,BTreeSet::new()));
-            if found.0!=end{return None;}
-            found.1.insert(role);
-        }
-        let boundaries=evidence["boundaries"].as_array()?.iter().filter_map(|entry|
-            Some((span(entry)?,entry["kind"].as_str().and_then(observations::source_type_kind)?)))
-            .collect::<BTreeSet<_>>();
-        let mut slots=Vec::<StructuralRoleSlot>::new();
+    pub(super) fn from_common(task:&str,geometry:&super::SourceGeometry<'_>,
+        features:&super::features::DocumentFeatures<'_,'_,'_>,common:&super::DocumentRelationEvaluation)->Option<Self>{
+        Self::from_slots(task,geometry,features.learning_slots(),features.occurrences,&common.boundaries)
+    }
+    fn from_slots<'a,'s>(task:&str,geometry:&super::SourceGeometry<'_>,
+        slots:impl Iterator<Item=(&'a super::features::FeatureSlot,u16,bool)>,
+        occurrences:&'a [super::DocumentOccurrence<'s>],
+        boundaries:&BTreeSet<((usize,usize),&'static str)>)->Option<Self> where 's:'a{
+        let task=structural_task(task)?;
+        // Borrow the already normalized slots and exact occurrences.
+        // The small temporary references are used only to derive keys.
+        let mut members=Vec::<(&super::features::FeatureSlot,&super::DocumentOccurrence<'_>,Option<&'static str>)>::new();
         let mut contested=None;
         let mut contested_roles=BTreeSet::new();
-        for slot in structure["slots"].as_array()?{
-            let mask=slot["roles"].as_u64()?;
-            if mask&32!=0{return None;}
-            if mask&31==0{continue;}
-            let start=usize::try_from(slot["start"].as_u64()?).ok()?;
-            let (end,roles)=occurrences.remove(&start)?;
-            let provenance=&slot["structuralSource"];
-            if provenance["independentRoles"].as_u64()!=Some(mask&31)||
-                !provenance["nested"].as_array().is_some_and(Vec::is_empty)||
-                roles.iter().fold(0u64,|bits,kind|
-                    bits|u64::from(super::features::learning_role(kind)))!=mask&31||
-                slots.last().is_some_and(|s|s.span.1>start){return None;}
+        for (slot,independent,nonnested) in slots{
+            if slot.roles&32!=0{return None;}
+            let mut roles=BTreeSet::new();
+            let mut extent:Option<&super::DocumentOccurrence<'_>>=None;
+            for occurrence in &occurrences[slot.candidates.clone()]{
+                let Some(role)=observations::source_type_kind(occurrence.kind)else{continue;};
+                if role=="note"||occurrence.span.start>=occurrence.span.end{return None;}
+                if extent.is_some_and(|c|c.span!=occurrence.span){return None;}
+                extent=Some(occurrence);roles.insert(role);
+            }
+            if slot.roles&31==0{
+                if extent.is_some(){return None;}continue;
+            }
+            let occurrence=extent?;
+            if independent!=slot.roles&31||!nonnested||
+                roles.iter().fold(0u16,|bits,kind|bits|super::features::learning_role(kind))!=slot.roles&31||
+                members.last().is_some_and(|(_,c,_)|c.span.end>occurrence.span.start){return None;}
             let role=if roles.len()==1{
                 let role=*roles.iter().next()?;
-                if !boundaries.contains(&((start,end),role)){return None;}
+                if !boundaries.contains(&((occurrence.span.start,occurrence.span.end),role)){return None;}
                 Some(role)
             }else{
-                // Exactly one contested slot, no other uncertain role
-                // may be supplied by a learned score or a final result.
-                if contested.replace(slots.len()).is_some(){return None;}
+                if contested.replace(members.len()).is_some(){return None;}
                 contested_roles=roles;
                 None
             };
-            slots.push(StructuralRoleSlot{span:(start,end),role,
-                line:slot["line"].as_i64()?,scalar:slot["scalar"].as_i64()?,
-                paragraph:slot["paragraph"].as_i64()?});
+            members.push((slot,occurrence,role));
         }
-        if !occurrences.is_empty()||slots.len()<2{return None;}
-        Some(Self{slots,contested:contested?,roles:contested_roles})
-    }
-    fn label(&self,task:&str,source:observations::Span,role:&'static str)->Option<String>{
-        let index=self.contested;
-        if self.slots[index].span!=source||!self.roles.contains(role){return None;}
-        let kind=|i:usize|self.slots[i].role.unwrap_or(role);
-        if task=="whole_order"{
-            return Some(json!((0..self.slots.len()).map(kind).collect::<Vec<_>>()).to_string());
-        }
-        if task=="repeat"{
-            // Same detector and normalization used for verified repeat
-            // facts. Only distinct, present shapes can be compared:
-            // the ledger does not encode a no-repeat negative class.
-            let tokens=self.slots.iter().enumerate().map(|(i,s)|Some((s.span.0,s.span.1,
-                usize::try_from(s.paragraph).ok()?,super::features::learning_role(kind(i)))))
-                .collect::<Option<Vec<_>>>()?;
-            let repeats=super::features::verified_learning_repeats(&tokens);
-            let mut covering=repeats.iter().filter(|r|r.span.start<=source.0&&source.1<=r.span.end);
-            let r=covering.next()?;
-            if covering.next().is_some(){return None;}
-            return Some(json!([r.period,r.cycles,r.remainder]).to_string());
-        }
-        // The immediately preceding fixed endpoint (or the following
-        // endpoint for the first slot) satisfies the producer's most
-        // recent same-role rule. No skipped ambiguous role or edge gap.
-        let (a,b)=if index>0{(index-1,index)}else{(0,1)};
-        let pair=json!([kind(a),kind(b)]);
-        let (a,b)=(&self.slots[a],&self.slots[b]);
-        let distance=match task{
-            "partial_order"=>return Some(pair.to_string()),
-            "line_distance"=>b.line-a.line,
-            "character_distance"=>b.scalar-a.scalar,
-            "paragraph_distance"=>b.paragraph-a.paragraph,
-            _=>return None,
+        if members.len()<2{return None;}
+        let index=contested?;
+        let extent=|i:usize|{
+            let span=members[i].1.span;
+            (geometry.utf16(span.start),geometry.utf16(span.end))
         };
-        (distance>=0).then(||json!([pair,distance]).to_string())
+        let source=extent(index);
+        let mut labels=BTreeMap::new();
+        for role in contested_roles{
+            let kind=|i:usize|members[i].2.unwrap_or(role);
+            let (label,range)=match task{
+                "whole_order"=>(json!((0..members.len()).map(kind).collect::<Vec<_>>()).to_string(),0..members.len()),
+                "repeat"=>{
+                    // Same existing normalization and detector; once per
+                    // independent role alternative in this request.
+                    let tokens=(0..members.len()).map(|i|{
+                        let span=extent(i);
+                        (span.0,span.1,members[i].0.paragraph,super::features::learning_role(kind(i)))
+                    }).collect::<Vec<_>>();
+                    let repeats=super::features::verified_learning_repeats(&tokens);
+                    let mut covering=repeats.iter().filter(|r|r.span.start<=source.0&&source.1<=r.span.end);
+                    let Some(r)=covering.next()else{continue;};
+                    if covering.next().is_some(){continue;}
+                    let lo=tokens.partition_point(|t|t.1<=r.span.start);
+                    let hi=tokens.partition_point(|t|t.0<r.span.end);
+                    (json!([r.period,r.cycles,r.remainder]).to_string(),lo..hi)
+                },
+                _=>{
+                    // Same immediately adjacent fixed endpoint as the
+                    // restricted existing trial. Truth later verifies
+                    // the producer's most-recent-verified-role rule.
+                    let a=index.saturating_sub(1);
+                    let b=a+1;
+                    let pair=json!([kind(a),kind(b)]);
+                    let from=super::features::position(geometry,members[a].1.span.start);
+                    let to=super::features::position(geometry,members[b].1.span.start);
+                    let label=match task{
+                        "partial_order"=>pair.to_string(),
+                        "line_distance"=>json!([pair,to.line.checked_sub(from.line)?]).to_string(),
+                        "character_distance"=>json!([pair,to.scalar.checked_sub(from.scalar)?]).to_string(),
+                        "paragraph_distance"=>json!([pair,to.paragraph.checked_sub(from.paragraph)?]).to_string(),
+                        _=>return None,
+                    };
+                    (label,a..b+1)
+                }
+            };
+            let scope=range.map(|i|(extent(i),kind(i))).collect::<Vec<_>>();
+            labels.insert(role,(label,scope.into()));
+        }
+        // Without two different labels no structural comparison is
+        // possible. Do not enter the common type competition scan.
+        if labels.values().map(|(key,_)|key).collect::<BTreeSet<_>>().len()<2{return None;}
+        Some(Self{task,source,labels})
+    }
+    fn label(&self,task:&str,source:observations::Span,role:&str)->Option<&StructuralLabel>{
+        (self.task==task&&self.source==source).then(||self.labels.get(role)).flatten()
     }
 }
 pub(super) struct ReplayPolicy<'a>{
@@ -807,6 +845,13 @@ pub(super) struct ReplayPolicy<'a>{
     pub(super) structural:Option<&'a StructuralTypeContext>,
 }
 impl ReplayPolicy<'_>{
+    pub(super) fn captures_types(&self)->bool{
+        self.task=="type"||self.structural.is_some()
+    }
+    pub(super) fn captures_type_source(&self,geometry:&super::SourceGeometry<'_>,source:(usize,usize))->bool{
+        self.task=="type"||self.structural.is_some_and(|s|
+            s.source==(geometry.utf16(source.0),geometry.utf16(source.1)))
+    }
     pub(super) fn competition(&self,task:&'static str,kind:&'static str,
         geometry:&super::SourceGeometry<'_>,source:(usize,usize),
         targets:impl Iterator<Item=((usize,usize),i64)>)->Option<CompetitionInput>{
@@ -821,7 +866,8 @@ impl ReplayPolicy<'_>{
             candidates.push((target,label,score));
         }
         if candidates.len()<2||candidates.len()>4097{return None;}
-        Some(CompetitionInput{task,kind,source,targets:candidates,type_roles:Vec::new(),local_support:Vec::new(),status:"not_applied"})
+        Some(CompetitionInput{task,kind,source,targets:candidates,type_roles:Vec::new(),
+            structural_members:Vec::new(),local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn type_competition(&self,geometry:&super::SourceGeometry<'_>,source:(usize,usize),
         candidates:impl Iterator<Item=(&'static str,i64)>)->Option<CompetitionInput>{
@@ -831,18 +877,20 @@ impl ReplayPolicy<'_>{
         let mut unique=BTreeSet::new();
         let mut targets=Vec::new();
         let mut type_roles=Vec::new();
+        let mut structural_members=Vec::new();
         for (kind,score) in candidates{
             if !weights::TYPE_ROLES.contains(&kind){return None;}
             let label=if task=="type"{kind.to_owned()}else{
-                let label=self.structural?.label(task,source,kind)?;
+                let (label,members)=self.structural?.label(task,source,kind)?;
                 type_roles.push(kind);
-                label
+                structural_members.push(members.clone());
+                label.clone()
             };
             if !unique.insert(label.clone()){return None;}
             targets.push((source,label,score));
         }
         (targets.len()>=2).then_some(CompetitionInput{task,kind:"",source,
-            targets,type_roles,local_support:Vec::new(),status:"not_applied"})
+            targets,type_roles,structural_members,local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn rank(&self,input:&mut CompetitionInput)->Option<Option<usize>>{
         let spec=self.blend?;
@@ -901,6 +949,7 @@ struct ProbabilityMetrics{
     base_rank_correct:usize,blend_rank_correct:usize,paired_baseline_confirmed:usize,
     blended_confirmed:usize,blended_decisions:usize,feature_confirmed:usize,feature_decisions:usize,
     base_loss:f64,blend_loss:f64,orders:usize,base_macro:f64,blend_macro:f64,
+    structural_weak:usize,structural_explicit:usize,
 }
 fn correct_rank(p:&[f64],truth:usize)->bool{
     p.iter().enumerate().all(|(i,&v)|i==truth||p[truth]>v)
@@ -917,6 +966,11 @@ impl ProbabilityMetrics{
             let Some(l)=learning_distribution(&s.labels,counts,fit.weak,s.complete_support)else{continue;};
             let a=transformed(&s.base,fit.base);
             let b=combined_distribution(&s.base,&l,fit);
+            match s.structural_strong{
+                Some(true)=>self.structural_explicit+=1,
+                Some(false)=>self.structural_weak+=1,
+                None=>{},
+            }
             self.paired_baseline_confirmed+=usize::from(s.baseline_confirmed);
             if let Some(correct)=s.blended_confirmed{
                 self.blended_decisions+=1;self.blended_confirmed+=usize::from(correct);
@@ -942,6 +996,7 @@ impl ProbabilityMetrics{
                 "feature":(feature_total>0).then(||self.decisions[1].wire(self.eligible)),
                 "combined":self.decisions[2].wire(self.eligible)},
             "paired":self.paired,"uncovered":self.eligible-self.paired,"pairedOrders":self.orders,
+            "pairedStructuralFactWeak":self.structural_weak,"pairedStructuralFactExplicit":self.structural_explicit,
             "pairedBaselineConfirmedAgreement":mean(self.paired_baseline_confirmed as f64,self.paired),
             "pairedCombinedConfirmedAgreement":mean(self.blended_confirmed as f64,self.paired),
             "pairedFeatureConfirmedAgreement":if feature_total>0{mean(self.feature_confirmed as f64,self.paired)}else{None},
@@ -1033,6 +1088,10 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "calibrationSelectedOrders":selected_calibration,"calibrationAttemptedOrders":calibration_orders.len(),
         "calibrationAnalysisFailedOrders":failed_calibration,"calibrationSamples":calibration_samples,
         "calibrationSupportedSamples":supported_calibration,
+        "calibrationStructuralFactWeak":calibration_orders.iter().flat_map(|o|&o.samples)
+            .filter(|s|s.structural_strong==Some(false)).count(),
+        "calibrationStructuralFactExplicit":calibration_orders.iter().flat_map(|o|&o.samples)
+            .filter(|s|s.structural_strong==Some(true)).count(),
         "probabilityCalibrationSupported":probability_supported,
         "excludedOrders":excluded,"selectionExclusions":prepared.exclusion_reasons,
         "excludedNoTrainingContribution":no_contribution,"proposal":proposal,
@@ -1121,55 +1180,69 @@ mod tests{
         assert!(fit_probabilities(&duplicate).unwrap_err().contains("중복 주문"));
     }
 
+    // Typed synthetic slots preserve the original local test cases.
+    // The production path uses DocumentFeatures::learning_slots.
+    fn test_structure_context(raw:&str,task:&str,specs:&[(&str,&[&'static str])],
+        omit_first_boundary:bool,nested_first:bool)->Option<StructuralTypeContext>{
+        let geometry=super::super::SourceGeometry::new(raw);
+        let mut slots=Vec::new();let mut occurrences=Vec::new();let mut boundaries=BTreeSet::new();
+        for (i,(token,roles)) in specs.iter().enumerate(){
+            let start=raw.find(token).unwrap();let end=start+token.len();
+            let span=super::super::DocumentSpan{start,end};
+            let pos=super::super::features::position(&geometry,start);
+            let begin=occurrences.len();
+            let mut mask=0;
+            for &role in *roles{
+                occurrences.push(super::super::DocumentOccurrence{span,kind:role,product:None,alias:None});
+                mask|=super::super::features::learning_role(
+                    observations::source_type_kind(role).unwrap());
+            }
+            slots.push(super::super::features::FeatureSlot{span,line:pos.line,paragraph:pos.paragraph,
+                roles:mask,candidates:begin..occurrences.len()});
+            if roles.len()==1&&!(i==0&&omit_first_boundary){
+                boundaries.insert(((start,end),observations::source_type_kind(roles[0]).unwrap()));
+            }
+        }
+        StructuralTypeContext::from_slots(task,&geometry,slots.iter().enumerate().map(|(i,s)|
+            (s,s.roles,!(i==0&&nested_first))),&occurrences,&boundaries)
+    }
     #[test]
     fn structural_type_labels_use_only_independent_common_slots_and_exact_ledger_keys(){
-        let structure=json!({"documentStructure":{"structuralSourceVersion":1,
-            "slots":[
-                {"start":0,"line":0,"scalar":0,"paragraph":0,"roles":2,
-                 "structuralSource":{"independentRoles":2,"nested":[]}},
-                {"start":15,"line":2,"scalar":14,"paragraph":1,"roles":9,
-                 "structuralSource":{"independentRoles":9,"nested":[]}}
-            ],
-            "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
-                "occurrences":[{"start":0,"end":13,"kind":"phone"},
-                    {"start":15,"end":18,"kind":"name"},{"start":15,"end":18,"kind":"semantic"}],
-                "boundaries":[{"start":0,"end":13,"kind":"phone"}]}}});
-        let ctx=StructuralTypeContext::from_common(&structure).unwrap();
-        assert_eq!(ctx.label("whole_order",(15,18),"name"),Some(json!(["phone","name"]).to_string()));
-        assert_eq!(ctx.label("partial_order",(15,18),"product"),Some(json!(["phone","product"]).to_string()));
-        assert_eq!(ctx.label("line_distance",(15,18),"product"),Some(json!([["phone","product"],2]).to_string()));
-        assert_eq!(ctx.label("character_distance",(15,18),"name"),Some(json!([["phone","name"],14]).to_string()));
-        assert_eq!(ctx.label("paragraph_distance",(15,18),"name"),Some(json!([["phone","name"],1]).to_string()));
-        assert!(ctx.label("repeat",(15,18),"name").is_none());
-        assert!(ctx.label("partial_order",(15,18),"quantity").is_none());
+        let raw="010-1234-5678\n\n보면대";
+        let specs:[(&str,&[&str]);2]=[("010-1234-5678",&["phone"]),("보면대",&["name","semantic"])];
+        let key=|task,role|{
+            test_structure_context(raw,task,&specs,false,false)
+                .and_then(|ctx|ctx.label(task,(15,18),role).map(|v|v.0.clone()))
+        };
+        assert_eq!(key("whole_order","name"),Some(json!(["phone","name"]).to_string()));
+        assert_eq!(key("partial_order","product"),Some(json!(["phone","product"]).to_string()));
+        assert_eq!(key("line_distance","product"),Some(json!([["phone","product"],2]).to_string()));
+        assert_eq!(key("character_distance","name"),Some(json!([["phone","name"],15]).to_string()));
+        assert_eq!(key("paragraph_distance","name"),Some(json!([["phone","name"],1]).to_string()));
+        assert!(key("repeat","name").is_none());
+        assert!(key("partial_order","quantity").is_none());
+        let ctx=test_structure_context(raw,"partial_order",&specs,false,false).unwrap();
         assert!(ctx.label("partial_order",(15,19),"name").is_none());
-        let mut uncertain=structure.clone();
-        uncertain["documentStructure"]["learningSourceEvidence"]["boundaries"]=json!([]);
-        assert!(StructuralTypeContext::from_common(&uncertain).is_none());
-        uncertain=structure.clone();
-        uncertain["documentStructure"]["slots"][0]["structuralSource"]["nested"]=json!([{}]);
-        assert!(StructuralTypeContext::from_common(&uncertain).is_none());
+        assert!(test_structure_context(raw,"partial_order",&specs,true,false).is_none());
+        assert!(test_structure_context(raw,"partial_order",&specs,false,true).is_none());
         let mut counts=Supports::new();
         let labels=vec!["name".to_owned(),"product".to_owned()];
         counts.insert("name".into(),Support{weak:0,positive:3,negative:0});
         assert!(learning_distribution(&labels,&counts,0.0,true).is_none());
         counts.insert("product".into(),Support{weak:0,positive:1,negative:0});
         assert!(learning_distribution(&labels,&counts,0.0,true).is_some());
-
-        // Same common repeat detector, not a new repetition formula.
-        let repeated=StructuralTypeContext{
-            slots:(0..6).map(|i|StructuralRoleSlot{span:(i*3,i*3+2),
-                role:if i==2{None}else if i<2{Some("name")}else{Some("product")},
-                line:i as i64,scalar:(i*3) as i64,paragraph:0}).collect(),
-            contested:2,roles:BTreeSet::from(["name","product"])};
-        assert_eq!(repeated.label("repeat",(6,8),"name"),Some(json!([1,3,0]).to_string()));
-        assert_eq!(repeated.label("repeat",(6,8),"product"),Some(json!([1,4,0]).to_string()));
+        let repeated:[(&str,&[&str]);6]=[("가",&["name"]),("나",&["name"]),("다",&["name","semantic"]),
+            ("라",&["semantic"]),("마",&["semantic"]),("바",&["semantic"])];
+        let context=test_structure_context("가 나 다 라 마 바","repeat",&repeated,false,false).unwrap();
+        assert_eq!(context.label("repeat",(4,5),"name").map(|v|v.0.clone()),Some(json!([1,3,0]).to_string()));
+        assert_eq!(context.label("repeat",(4,5),"product").map(|v|v.0.clone()),Some(json!([1,4,0]).to_string()));
+        // Shared results are already prepared and no repeat scan occurs
+        // when the same role is consumed again in another trial.
+        assert!(std::ptr::eq(context.label("repeat",(4,5),"product").unwrap(),
+            context.label("repeat",(4,5),"product").unwrap()));
     }
     #[test]
     fn common_type_consumer_uses_structural_support_without_overriding_explicit_boundary(){
-        // Synthetic shared source projection. Exercise the ordinary
-        // type evaluator, its existing candidate producer and dominance
-        // graph; this is not a native sealed-ledger end-to-end fixture.
         let raw="010-1234-5678\n\n보면대";
         let geometry=super::super::SourceGeometry::new(raw);
         let start=raw.find("보면대").unwrap();
@@ -1188,7 +1261,8 @@ mod tests{
                     {"start":span.0,"end":span.1,"kind":"name"},
                     {"start":span.0,"end":span.1,"kind":"semantic"}],
                 "boundaries":[{"start":0,"end":13,"kind":"mobile"}]}}});
-        let context=StructuralTypeContext::from_common(&first).unwrap();
+        let specs:[(&str,&[&str]);2]=[("010-1234-5678",&["mobile"]),("보면대",&["name","semantic"])];
+        let context=test_structure_context(raw,"partial_order",&specs,false,false).unwrap();
         let state=json!({"products":[],"aliases":[],"clients":[]});
         let mut search=super::super::ProductSearch::new(&state,"");
         search.prepare(line);
@@ -1218,7 +1292,26 @@ mod tests{
         let units=raw.encode_utf16().collect::<Vec<_>>();
         let observation=json!({"task":"type","source":{"start":span.0,"end":span.1},
             "finalCandidates":["name"],"outcome":"explicit_correction_observed"});
-        let sample=common_sample(&units,&json!({"competitionInputs":[combined]}),&observation,false).unwrap();
+        let first_role=json!({"task":"type","source":{"start":0,"end":13},
+            "initialCandidates":["mobile"],"finalCandidates":["mobile"],
+            "eligibleForCandidateLearning":true,"outcome":"unchanged_observed"});
+        let mut observed=observation.clone();
+        observed["initialCandidates"]=json!(["product"]);
+        observed["negativeCandidates"]=json!(["product"]);
+        observed["positiveCandidates"]=json!(["name"]);
+        observed["eligibleForCandidateLearning"]=json!(true);
+        let observations=[first_role,observed];
+        let report=json!({"competitionInputs":[combined]});
+        let verify=|task:&str,target:&Value|learning_context::structural_truth(
+            &first["documentStructure"],observations.iter(),None,task,target);
+        let sample=common_sample(&units,&report,&observation,false,verify).unwrap();
+        assert_eq!(sample.structural_strong,Some(true));
+        assert!(common_sample(&units,&report,&observation,false,|_,_|None).is_none());
+        let mut mismatch=observations.clone();
+        mismatch[0]["initialCandidates"]=json!(["phone"]);
+        mismatch[0]["finalCandidates"]=json!(["phone"]);
+        assert!(common_sample(&units,&report,&observation,false,|task,target|
+            learning_context::structural_truth(&first["documentStructure"],mismatch.iter(),None,task,target)).is_none());
         assert_eq!(sample.labels[sample.truth],json!(["mobile","name"]).to_string());
         assert!(sample.complete_support);
         // Structural name evidence keeps its original precedence and
@@ -1287,7 +1380,8 @@ mod tests{
         // membership are exercised separately through the replay path.
         let order=|truth|ProbabilityOrder{
             samples:vec![ProbabilitySample{base:vec![0.9,0.1],
-                labels:vec!["previous".into(),"next".into()],truth,strong:true,complete_support:false,baseline_confirmed:truth==0,
+                labels:vec!["previous".into(),"next".into()],truth,strong:true,structural_strong:None,
+                complete_support:false,baseline_confirmed:truth==0,
                 blended_confirmed:None,feature_confirmed:None}],
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],
@@ -1359,7 +1453,7 @@ mod tests{
         let o=json!({"task":"recipient_ownership","sourceKind":"address",
             "source":span("경기도 성남시 분당구 불정로 6"),"finalAnchor":span("박가상"),
             "finalCandidates":["next"],"outcome":"unchanged_observed"});
-        let sample=common_sample(&units,&out,&o,true).expect("competitive address relation");
+        let sample=common_sample(&units,&out,&o,true,|_,_|None).expect("competitive address relation");
         assert_eq!(sample.labels.len(),2);
         assert_eq!(sample.labels[sample.truth],"next");
         assert!(correct_rank(&sample.base,sample.truth));
@@ -1401,9 +1495,9 @@ mod tests{
         assert_eq!(same_local_competition(original,&changed),None);
         let mut without_trace=out.clone();
         without_trace.as_object_mut().unwrap().remove("decisionTrace");
-        assert!(common_sample(&units,&without_trace,&o,true).is_some());
+        assert!(common_sample(&units,&without_trace,&o,true,|_,_|None).is_some());
         without_trace["competitionInputs"]=json!([]);
-        assert!(common_sample(&units,&without_trace,&o,true).is_none());
+        assert!(common_sample(&units,&without_trace,&o,true,|_,_|None).is_none());
 
         // End-to-end diagnostic fixture: native recognition, frozen
         // confirmation, existing observation/contribution verification,

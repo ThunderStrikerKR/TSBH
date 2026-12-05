@@ -207,7 +207,12 @@ impl<'a> Projection<'a>{
             for input in inputs{
                 self.span(&mut input["source"],&local,&original,true)?;
                 if let Some(targets)=input["targets"].as_array_mut(){
-                    for target in targets{self.span(target,&local,&original,true)?;}
+                    for target in targets{
+                        self.span(target,&local,&original,true)?;
+                        if let Some(members)=target.get_mut("structuralMembers").and_then(Value::as_array_mut){
+                            for member in members{self.span(member,&local,&original,true)?;}
+                        }
+                    }
                 }
             }
         }
