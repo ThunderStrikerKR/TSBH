@@ -308,9 +308,18 @@ struct RelationContext<'a>{
     kind:&'a str,
     client:Option<&'a str>,
 }
+fn structural_task(task:&str)->Option<&'static str>{
+    Some(match task{
+        "whole_order"=>"whole_order","partial_order"=>"partial_order",
+        "line_distance"=>"line_distance","character_distance"=>"character_distance",
+        "paragraph_distance"=>"paragraph_distance","repeat"=>"repeat",
+        _=>return None,
+    })
+}
+pub(super) fn type_trial(task:&str)->bool{task=="type"||structural_task(task).is_some()}
 fn relation_context<'a>(payload:&'a Value,pattern:&'a Value)->Result<RelationContext<'a>,String>{
     let task=payload["task"].as_str().ok_or("학습 유형 누락")?;
-    let kind=if matches!(task,"type"|"product"|"variant"|"quantity"){
+    let kind=if type_trial(task)||matches!(task,"product"|"variant"|"quantity"){
         if !payload["sourceKind"].is_null(){return Err("값 학습 문맥에는 sourceKind를 지정하지 않습니다.".into());}
         ""
     }else{
@@ -332,10 +341,11 @@ impl RelationContext<'_>{
         json!({"pattern":self.pattern,"task":self.task,"feature":feature,"client":self.client})
     }
     fn probability_supported(&self)->bool{
-        matches!(self.task,"recipient_ownership"|"product_ownership"|"type")
+        type_trial(self.task)||matches!(self.task,"recipient_ownership"|"product_ownership")
     }
     fn matches(&self,o:&Value)->bool{
-        o["task"]==self.task&&(self.kind.is_empty()||o["sourceKind"]==self.kind)&&
+        o["task"]==(if type_trial(self.task){"type"}else{self.task})&&
+            (self.kind.is_empty()||o["sourceKind"]==self.kind)&&
             o["eligibleForCandidateLearning"]==true&&
             matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
             (self.client.is_none()||o["outcome"]!="explicit_correction_observed"||
@@ -378,6 +388,7 @@ struct ProbabilitySample{
     labels:Vec<String>,
     truth:usize,
     strong:bool,
+    complete_support:bool,
     baseline_confirmed:bool,
     blended_confirmed:Option<bool>,
     feature_confirmed:Option<bool>,
@@ -386,7 +397,9 @@ struct ProbabilitySample{
 fn matching_competition<'a>(units:&[u16],inputs:&'a Value,o:&Value)->Option<&'a Value>{
     let source=observations::position(units,&o["source"])?;
     let mut matches=inputs.as_array()?.iter().filter(|input|
-        input["task"]==o["task"]&&(input["task"]=="type"||input["sourceKind"]==o["sourceKind"])&&
+        (input["task"]==o["task"]||
+            o["task"]=="type"&&input["task"].as_str().is_some_and(type_trial))&&
+        (o["task"]=="type"||input["sourceKind"]==o["sourceKind"])&&
         observations::position(units,&input["source"])==Some(source));
     let input=matches.next()?;
     matches.next().is_none().then_some(input)
@@ -396,7 +409,7 @@ fn matching_competition<'a>(units:&[u16],inputs:&'a Value,o:&Value)->Option<&'a 
 fn same_local_competition(a:&Value,b:&Value)->Option<bool>{
     // A type input represents only the isolated same-span eligible
     // alternatives. Do not fabricate relationship support arrays.
-    if a["task"]=="type"&&b["task"]=="type"{
+    if [a,b].iter().all(|v|v["task"].as_str().is_some_and(type_trial)){
         if ![a,b].iter().all(|v|v["targets"].as_array().is_some_and(|t|t.len()>=2)){return None;}
         return Some(["task","sourceKind","source","targets"].iter().all(|key|a[*key]==b[*key]));
     }
@@ -411,17 +424,20 @@ fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Opti
     let candidates=input["targets"].as_array()?;
     let truth=if o["task"]=="type"{
         let expected=o["finalCandidates"].as_array().filter(|a|a.len()==1)?[0].as_str()?;
-        candidates.iter().position(|a|a["label"].as_str()==Some(expected))?
+        candidates.iter().position(|a|
+            a["candidateRole"].as_str().or_else(||a["label"].as_str())==Some(expected))?
     }else{
         let target=observations::position(units,&o["finalAnchor"])?;
         candidates.iter().position(|a|observations::position(units,a)==Some(target))?
     };
     let labels=candidates.iter().map(|a|a["label"].as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
-    if o["finalCandidates"]!=json!([labels[truth]]){return None;}
+    let expected=candidates[truth]["candidateRole"].as_str().unwrap_or(&labels[truth]);
+    if o["finalCandidates"]!=json!([expected]){return None;}
     let base=base_distribution(&candidates.iter().map(|a|a["score"].as_i64())
         .collect::<Option<Vec<_>>>()?)?;
     Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
+        complete_support:o["task"]=="type",
         baseline_confirmed,blended_confirmed:None,feature_confirmed:None})
 }
 fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
@@ -435,8 +451,12 @@ fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
 // Trial support distribution. These are not occurrence probabilities:
 // the neutral pseudocount and relative weak credit are diagnostic
 // hypotheses, fitted/checked only on disjoint calibration/validation.
-fn learning_distribution(labels:&[String],counts:&Supports,weak:f64)->Option<Vec<f64>>{
-    if !labels.iter().any(|k|counts.contains_key(k)){return None;}
+fn support_covered(labels:&[String],counts:&Supports,complete:bool)->bool{
+    if complete{labels.iter().all(|k|counts.contains_key(k))}
+    else{labels.iter().any(|k|counts.contains_key(k))}
+}
+fn learning_distribution(labels:&[String],counts:&Supports,weak:f64,complete:bool)->Option<Vec<f64>>{
+    if !support_covered(labels,counts,complete){return None;}
     let mut v=labels.iter().map(|k|counts.get(k).map_or(1.0,|c|
         (1.0+c.positive as f64+weak*c.weak as f64)/(1.0+c.negative as f64))).collect::<Vec<_>>();
     let sum=v.iter().sum::<f64>();
@@ -655,6 +675,7 @@ pub(super) struct BlendSpec<'a>{
 pub(super) struct CompetitionInput{
     task:&'static str,kind:&'static str,source:observations::Span,
     targets:Vec<(observations::Span,String,i64)>,
+    type_roles:Vec<&'static str>,
     pub(super) local_support:Vec<[bool;5]>,
     status:&'static str,
 }
@@ -662,11 +683,116 @@ impl CompetitionInput{
     pub(super) fn wire(self)->Value{
         let mut wire=json!({"task":self.task,"sourceKind":self.kind,
             "source":{"start":self.source.0,"end":self.source.1},
-            "targets":self.targets.into_iter().map(|(span,label,score)|
-                json!({"start":span.0,"end":span.1,"label":label,"score":score})).collect::<Vec<_>>(),
+            "targets":self.targets.into_iter().enumerate().map(|(i,(span,label,score))|{
+                let mut candidate=json!({"start":span.0,"end":span.1,"label":label,"score":score});
+                if let Some(role)=self.type_roles.get(i){candidate["candidateRole"]=json!(role);}
+                candidate
+            }).collect::<Vec<_>>(),
             "policyStatus":self.status});
         if !self.local_support.is_empty(){wire["localConfirmationSupport"]=json!(self.local_support);}
         wire
+    }
+}
+// Read-only context for one contested type slot. All other role
+// endpoints must already have independent written boundary evidence.
+// This is a restricted projection of the common features, not a new
+// source parser, verified observation producer, or owner proof.
+struct StructuralRoleSlot{
+    span:observations::Span,role:Option<&'static str>,line:i64,scalar:i64,paragraph:i64,
+}
+pub(super) struct StructuralTypeContext{
+    slots:Vec<StructuralRoleSlot>,contested:usize,roles:BTreeSet<&'static str>,
+}
+impl StructuralTypeContext{
+    pub(super) fn from_common(first:&Value)->Option<Self>{
+        let structure=&first["documentStructure"];
+        if structure["structuralSourceVersion"]!=1{return None;}
+        let evidence=&structure["learningSourceEvidence"];
+        if evidence["version"]!=super::features::LEARNING_SOURCE_EVIDENCE_VERSION{return None;}
+        let span=|v:&Value|Some((usize::try_from(v["start"].as_u64()?).ok()?,
+            usize::try_from(v["end"].as_u64()?).ok()?));
+        let mut occurrences=BTreeMap::<usize,(usize,BTreeSet<&'static str>)>::new();
+        for entry in evidence["occurrences"].as_array()?{
+            let Some(role)=entry["kind"].as_str().and_then(observations::source_type_kind)else{continue;};
+            // Notes are outside core repeat tokens, but can participate
+            // in whole-order facts. Do not silently omit them.
+            if role=="note"{return None;}
+            let (start,end)=span(entry)?;
+            if start>=end{return None;}
+            let found=occurrences.entry(start).or_insert_with(||(end,BTreeSet::new()));
+            if found.0!=end{return None;}
+            found.1.insert(role);
+        }
+        let boundaries=evidence["boundaries"].as_array()?.iter().filter_map(|entry|
+            Some((span(entry)?,entry["kind"].as_str().and_then(observations::source_type_kind)?)))
+            .collect::<BTreeSet<_>>();
+        let mut slots=Vec::<StructuralRoleSlot>::new();
+        let mut contested=None;
+        let mut contested_roles=BTreeSet::new();
+        for slot in structure["slots"].as_array()?{
+            let mask=slot["roles"].as_u64()?;
+            if mask&32!=0{return None;}
+            if mask&31==0{continue;}
+            let start=usize::try_from(slot["start"].as_u64()?).ok()?;
+            let (end,roles)=occurrences.remove(&start)?;
+            let provenance=&slot["structuralSource"];
+            if provenance["independentRoles"].as_u64()!=Some(mask&31)||
+                !provenance["nested"].as_array().is_some_and(Vec::is_empty)||
+                roles.iter().fold(0u64,|bits,kind|
+                    bits|u64::from(super::features::learning_role(kind)))!=mask&31||
+                slots.last().is_some_and(|s|s.span.1>start){return None;}
+            let role=if roles.len()==1{
+                let role=*roles.iter().next()?;
+                if !boundaries.contains(&((start,end),role)){return None;}
+                Some(role)
+            }else{
+                // Exactly one contested slot, no other uncertain role
+                // may be supplied by a learned score or a final result.
+                if contested.replace(slots.len()).is_some(){return None;}
+                contested_roles=roles;
+                None
+            };
+            slots.push(StructuralRoleSlot{span:(start,end),role,
+                line:slot["line"].as_i64()?,scalar:slot["scalar"].as_i64()?,
+                paragraph:slot["paragraph"].as_i64()?});
+        }
+        if !occurrences.is_empty()||slots.len()<2{return None;}
+        Some(Self{slots,contested:contested?,roles:contested_roles})
+    }
+    fn label(&self,task:&str,source:observations::Span,role:&str)->Option<String>{
+        let index=self.contested;
+        if self.slots[index].span!=source||!self.roles.contains(role){return None;}
+        let kind=|i:usize|self.slots[i].role.unwrap_or(role);
+        if task=="whole_order"{
+            return Some(json!((0..self.slots.len()).map(kind).collect::<Vec<_>>()).to_string());
+        }
+        if task=="repeat"{
+            // Same detector and normalization used for verified repeat
+            // facts. Only distinct, present shapes can be compared:
+            // the ledger does not encode a no-repeat negative class.
+            let tokens=self.slots.iter().enumerate().map(|(i,s)|Some((s.span.0,s.span.1,
+                usize::try_from(s.paragraph).ok()?,super::features::learning_role(kind(i)))))
+                .collect::<Option<Vec<_>>>()?;
+            let repeats=super::features::verified_learning_repeats(&tokens);
+            let mut covering=repeats.iter().filter(|r|r.span.start<=source.0&&source.1<=r.span.end);
+            let r=covering.next()?;
+            if covering.next().is_some(){return None;}
+            return Some(json!([r.period,r.cycles,r.remainder]).to_string());
+        }
+        // The immediately preceding fixed endpoint (or the following
+        // endpoint for the first slot) satisfies the producer's most
+        // recent same-role rule. No skipped ambiguous role or edge gap.
+        let (a,b)=if index>0{(index-1,index)}else{(0,1)};
+        let pair=json!([kind(a),kind(b)]);
+        let (a,b)=(&self.slots[a],&self.slots[b]);
+        let distance=match task{
+            "partial_order"=>return Some(pair.to_string()),
+            "line_distance"=>b.line-a.line,
+            "character_distance"=>b.scalar-a.scalar,
+            "paragraph_distance"=>b.paragraph-a.paragraph,
+            _=>return None,
+        };
+        (distance>=0).then(||json!([pair,distance]).to_string())
     }
 }
 pub(super) struct ReplayPolicy<'a>{
@@ -676,6 +802,7 @@ pub(super) struct ReplayPolicy<'a>{
     pub(super) targets:&'a [observations::Span],
     pub(super) blend:Option<BlendSpec<'a>>,
     pub(super) compare_local:bool,
+    pub(super) structural:Option<&'a StructuralTypeContext>,
 }
 impl ReplayPolicy<'_>{
     pub(super) fn competition(&self,task:&'static str,kind:&'static str,
@@ -692,20 +819,28 @@ impl ReplayPolicy<'_>{
             candidates.push((target,label,score));
         }
         if candidates.len()<2||candidates.len()>4097{return None;}
-        Some(CompetitionInput{task,kind,source,targets:candidates,local_support:Vec::new(),status:"not_applied"})
+        Some(CompetitionInput{task,kind,source,targets:candidates,type_roles:Vec::new(),local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn type_competition(&self,geometry:&super::SourceGeometry<'_>,source:(usize,usize),
         candidates:impl Iterator<Item=(&'static str,i64)>)->Option<CompetitionInput>{
-        if self.task!="type"||!self.kind.is_empty(){return None;}
+        if !self.kind.is_empty(){return None;}
+        let task=if self.task=="type"{"type"}else{structural_task(self.task)?};
         let source=(geometry.utf16(source.0),geometry.utf16(source.1));
         let mut unique=BTreeSet::new();
         let mut targets=Vec::new();
+        let mut type_roles=Vec::new();
         for (kind,score) in candidates{
-            if !unique.insert(kind)||!weights::TYPE_ROLES.contains(&kind){return None;}
-            targets.push((source,kind.to_owned(),score));
+            if !weights::TYPE_ROLES.contains(&kind){return None;}
+            let label=if task=="type"{kind.to_owned()}else{
+                let label=self.structural?.label(task,source,kind)?;
+                type_roles.push(kind);
+                label
+            };
+            if !unique.insert(label.clone()){return None;}
+            targets.push((source,label,score));
         }
-        (targets.len()>=2).then_some(CompetitionInput{task:"type",kind:"",source,
-            targets,local_support:Vec::new(),status:"not_applied"})
+        (targets.len()>=2).then_some(CompetitionInput{task,kind:"",source,
+            targets,type_roles,local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn rank(&self,input:&mut CompetitionInput)->Option<Option<usize>>{
         let spec=self.blend?;
@@ -714,7 +849,7 @@ impl ReplayPolicy<'_>{
         let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
         let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
         let base=base_distribution(&scores)?;
-        let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak)else{
+        let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak,self.kind.is_empty())else{
             input.status="insufficient_support";return None;
         };
         let combined=combined_distribution(&base,&learned,spec.fit);
@@ -738,7 +873,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
             distribution:s.base.clone(),actual:s.truth}).collect::<Vec<_>>());
         for (fit,&weak) in fits.iter_mut().zip(&weak_trials){
             fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
-                distribution:learning_distribution(&s.labels,counts,weak)?,actual:s.truth})).collect::<Vec<_>>());
+                distribution:learning_distribution(&s.labels,counts,weak,s.complete_support)?,actual:s.truth})).collect::<Vec<_>>());
         }
     }
     let base=base.parameters()?;
@@ -752,7 +887,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
     for order in orders{
         fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::BlendSample{
             legacy:transformed(&s.base,base),
-            shadow:transformed(&learning_distribution(&s.labels,counts,weak)?,learning),
+            shadow:transformed(&learning_distribution(&s.labels,counts,weak,s.complete_support)?,learning),
             actual:s.truth})).collect::<Vec<_>>());
     }
     Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?})
@@ -777,7 +912,7 @@ impl ProbabilityMetrics{
         let mut n=0;
         let mut a_loss=0.0;let mut b_loss=0.0;
         for s in order.samples.iter().filter(|s|s.strong==strong){
-            let Some(l)=learning_distribution(&s.labels,counts,fit.weak)else{continue;};
+            let Some(l)=learning_distribution(&s.labels,counts,fit.weak,s.complete_support)else{continue;};
             let a=transformed(&s.base,fit.base);
             let b=combined_distribution(&s.base,&l,fit);
             self.paired_baseline_confirmed+=usize::from(s.baseline_confirmed);
@@ -878,7 +1013,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let failed_calibration=calibration_orders.iter().filter(|o|
         o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
     let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
-        s.labels.iter().any(|k|support.contains_key(k))).count()).sum::<usize>();
+        support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
     let fit=fit_calibration(&calibration_orders,&support);
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
@@ -964,15 +1099,16 @@ mod tests{
         assert_eq!(feature["relationContext"]["task"],"recipient_ownership");
         assert_eq!(feature["reservedCalibrationOrders"],0);
         assert_eq!(feature["approved"],false);
-        for task in ["type","product","variant","quantity"]{
+        for task in ["type","product","variant","quantity","whole_order","partial_order","line_distance",
+            "character_distance","paragraph_distance","repeat"]{
             let mut query=payload.clone();
             query["task"]=json!(task);
             query.as_object_mut().unwrap().remove("sourceKind");
             let ctx=relation_context(&query,&query["pattern"]).unwrap();
             assert!(ctx.key()["feature"].is_null());
-            assert_eq!(ctx.probability_supported(),task=="type");
+            assert_eq!(ctx.probability_supported(),type_trial(task));
             let report=fit_probabilities(&query).unwrap();
-            assert_eq!(report["probabilityCalibrationSupported"],task=="type");
+            assert_eq!(report["probabilityCalibrationSupported"],type_trial(task));
             assert!(report["proposal"].is_null());
             assert!(report["selectionExclusions"].as_object().unwrap().is_empty());
         }
@@ -983,6 +1119,41 @@ mod tests{
         assert!(fit_probabilities(&duplicate).unwrap_err().contains("중복 주문"));
     }
 
+    #[test]
+    fn structural_type_labels_use_only_independent_common_slots_and_exact_ledger_keys(){
+        let structure=json!({"documentStructure":{"structuralSourceVersion":1,
+            "slots":[
+                {"start":0,"line":0,"scalar":0,"paragraph":0,"roles":2,
+                 "structuralSource":{"independentRoles":2,"nested":[]}},
+                {"start":15,"line":2,"scalar":14,"paragraph":1,"roles":9,
+                 "structuralSource":{"independentRoles":9,"nested":[]}}
+            ],
+            "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
+                "occurrences":[{"start":0,"end":13,"kind":"phone"},
+                    {"start":15,"end":18,"kind":"name"},{"start":15,"end":18,"kind":"semantic"}],
+                "boundaries":[{"start":0,"end":13,"kind":"phone"}]}}});
+        let ctx=StructuralTypeContext::from_common(&structure).unwrap();
+        assert_eq!(ctx.label("whole_order",(15,18),"name"),Some(json!(["phone","name"]).to_string()));
+        assert_eq!(ctx.label("partial_order",(15,18),"product"),Some(json!(["phone","product"]).to_string()));
+        assert_eq!(ctx.label("line_distance",(15,18),"product"),Some(json!([["phone","product"],2]).to_string()));
+        assert_eq!(ctx.label("character_distance",(15,18),"name"),Some(json!([["phone","name"],14]).to_string()));
+        assert_eq!(ctx.label("paragraph_distance",(15,18),"name"),Some(json!([["phone","name"],1]).to_string()));
+        assert!(ctx.label("repeat",(15,18),"name").is_none());
+        assert!(ctx.label("partial_order",(15,18),"quantity").is_none());
+        assert!(ctx.label("partial_order",(15,19),"name").is_none());
+        let mut uncertain=structure.clone();
+        uncertain["documentStructure"]["learningSourceEvidence"]["boundaries"]=json!([]);
+        assert!(StructuralTypeContext::from_common(&uncertain).is_none());
+        uncertain=structure.clone();
+        uncertain["documentStructure"]["slots"][0]["structuralSource"]["nested"]=json!([{}]);
+        assert!(StructuralTypeContext::from_common(&uncertain).is_none());
+        let mut counts=Supports::new();
+        let labels=vec!["name".to_owned(),"product".to_owned()];
+        counts.insert("name".into(),Support{weak:0,positive:3,negative:0});
+        assert!(learning_distribution(&labels,&counts,0.0,true).is_none());
+        counts.insert("product".into(),Support{weak:0,positive:1,negative:0});
+        assert!(learning_distribution(&labels,&counts,0.0,true).is_some());
+    }
     #[test]
     fn recorded_catalog_digest_rejects_changed_content_even_at_the_same_revision(){
         let pattern=json!({"version":3,"roles":[1,2]});
@@ -1040,7 +1211,7 @@ mod tests{
         // membership are exercised separately through the replay path.
         let order=|truth|ProbabilityOrder{
             samples:vec![ProbabilitySample{base:vec![0.9,0.1],
-                labels:vec!["previous".into(),"next".into()],truth,strong:true,baseline_confirmed:truth==0,
+                labels:vec!["previous".into(),"next".into()],truth,strong:true,complete_support:false,baseline_confirmed:truth==0,
                 blended_confirmed:None,feature_confirmed:None}],
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],

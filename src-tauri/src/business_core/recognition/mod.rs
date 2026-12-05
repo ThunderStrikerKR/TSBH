@@ -1043,7 +1043,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     // Elimination is computed once from the full graph; do not promote
     // a new winner merely because an earlier candidate was discarded.
     let mut recommendations=BTreeMap::<(usize,usize),Option<&'static str>>::new();
-    if let Some((policy,geometry,inputs))=replay.filter(|(p,_,_)|p.task=="type"){
+    if let Some((policy,geometry,inputs))=replay.filter(|(p,_,_)|learning_profile::type_trial(p.task)){
         // The same immutable conflict graph owns eligibility. Restrict
         // the experiment to same-span, equal evidence-tier, isolated
         // nonstructural rivals. Never defeat an explicit boundary or
@@ -6393,6 +6393,8 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let evidence=json!({"documentStructure":independent_document_structure(&geometry,&document,&shared,&search)});
     let target_spans=capture.filter(|(task,_)|matches!(*task,"recipient_ownership"|"product_ownership"))
         .map(|_|features::learning_target_spans(&evidence,"name"));
+    let structural=capture.filter(|(task,_)|*task!="type"&&learning_profile::type_trial(task))
+        .and_then(|_|learning_profile::StructuralTypeContext::from_common(&evidence));
     let count=search.probes.len();
     let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();
@@ -6406,7 +6408,8 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             let capture=if i==0||policy.is_some(){capture}else{None};
             let replay=capture.map(|(task,kind)|
                 learning_profile::ReplayPolicy{first:&evidence,task,kind,
-                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,compare_local:blend.is_some()});
+                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,compare_local:blend.is_some(),
+                    structural:structural.as_ref()});
             search.profile=profile;
             search.trace=include_trace;
             for probe in search.probes.values_mut(){probe.evaluated=None;}

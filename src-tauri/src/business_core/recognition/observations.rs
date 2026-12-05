@@ -71,18 +71,21 @@ fn source_facts(units:&[u16],first:&Value,final_rows:&Value)->(Candidates,Candid
 // Common discovery is a third input, never an invented before fact.
 // Include existing field families only; configuration and color
 // remain product attributes rather than new standalone tasks.
+pub(super) fn source_type_kind(kind:&str)->Option<&'static str>{
+    Some(match kind{
+        "name"=>"name","address"|"address_detail"=>"address",
+        "phone"=>"phone","mobile"=>"mobile",
+        "product"|"registered"|"alias"|"semantic"=>"product",
+        "quantity"=>"quantity","note"|"dispatch"=>"note",
+        _=>return None,
+    })
+}
 fn independent_source_facts(units:&[u16],first:&Value)->Candidates{
     let evidence=&first["documentStructure"]["learningSourceEvidence"];
     let mut out=Candidates::new();
     for c in rows(&evidence["occurrences"]).chain(rows(&evidence["boundaries"])){
         let Some(s)=position(units,c)else{continue;};
-        let kind=match c["kind"].as_str(){
-            Some("name")=>"name",Some("address"|"address_detail")=>"address",
-            Some("phone")=>"phone",Some("mobile")=>"mobile",
-            Some("product"|"registered"|"alias"|"semantic")=>"product",
-            Some("quantity")=>"quantity",Some("note"|"dispatch")=>"note",
-            _=>continue,
-        };
+        let Some(kind)=c["kind"].as_str().and_then(source_type_kind)else{continue;};
         add(&mut out,s,"type",kind);
     }
     out
