@@ -4370,22 +4370,22 @@ fn resolve_direct_quantity_graph<I:Copy+Ord,S:Copy>(
 // A dominance proposal is conditional: retain the actual supporting
 // relation rather than turning a locally plausible witness into a veto.
 fn direct_dominance_candidates<'r,I:Copy+Ord,S:Copy+Ord>(
-    edges:&[(I,S,QuantityRelationState)],
-    source_claims:impl Fn(S)->usize,
-    role:impl Fn(I,S)->Option<QuantityRoleRef<'r>>)->BTreeMap<(I,S),BTreeSet<(I,S)>>{
-    let mut declared=BTreeMap::<I,Vec<S>>::new();
-    for &(item,source,state) in edges{
-        if state==QuantityRelationState::Independent&&source_claims(source)==1&&
-            role(item,source).is_some_and(|r|r.2&&!QuantityRoleAlternatives::competes(r)){
-            declared.entry(item).or_default().push(source);
+    edges:&[(I,S,QuantityRelationState,Option<QuantityRoleRef<'r>>)],
+    source_claims:impl Fn(S)->usize)->BTreeMap<(I,S),BTreeSet<(I,S)>>{
+    let mut declared=BTreeMap::<I,Vec<(S,QuantityRoleRef<'r>)>>::new();
+    for &(item,source,state,role) in edges{
+        if state==QuantityRelationState::Independent&&source_claims(source)==1{
+            if let Some(role)=role.filter(|r|r.2&&!QuantityRoleAlternatives::competes(*r)){
+                declared.entry(item).or_default().push((source,role));
+            }
         }
     }
-    edges.iter().filter_map(|&(item,source,state)|{
+    edges.iter().filter_map(|&(item,source,state,role)|{
         if state!=QuantityRelationState::Competing{return None;}
-        let weak=role(item,source)?;
-        let witnesses=declared.get(&item)?.iter().copied().filter(|&strong|
-            strong!=source&&role(item,strong).is_some_and(|r|QuantityRoleAlternatives::dominates_roles(r,weak)))
-            .map(|strong|(item,strong)).collect::<BTreeSet<_>>();
+        let weak=role?;
+        let witnesses=declared.get(&item)?.iter().filter(|&&(strong,r)|
+            strong!=source&&QuantityRoleAlternatives::dominates_roles(r,weak))
+            .map(|&(strong,_)|(item,strong)).collect::<BTreeSet<_>>();
         (!witnesses.is_empty()).then_some(((item,source),witnesses))
     }).collect()
 }
@@ -5462,29 +5462,42 @@ fn evaluate_direct_contexts<'r,I:Copy+Ord,S:Copy+Ord,C,R>(
     count_claims:Option<&BTreeMap<S,BTreeSet<I>>>,
     original_claims:impl Fn(S)->usize,
     normalize:impl Fn(&BTreeSet<I>)->Vec<I>,
-    final_claims:impl Fn(S,usize)->usize,
     extends:impl Fn(usize,usize)->bool,
     has_role:impl Fn(usize,S)->bool,
     positions:impl Fn(I,S)->Option<(QuantitySourceExtent,QuantitySourceExtent)>,
     blocked:impl Fn(I,S)->bool)->DirectQuantityEvaluation<I,S>
 where C:IntoIterator<Item=(I,R)>,R:IntoIterator<Item=S>{
     let mut observations=BTreeMap::<(I,S),Vec<(usize,QuantityRelationState)>>::new();
-    let mut projected_claims=BTreeMap::<S,BTreeSet<I>>::new();
-    let local=contexts.into_iter().enumerate().map(|(i,(target,sources))|{
-        let edges=sources.into_iter().map(|source|{
-            let state=if role(i,source).is_some_and(QuantityRoleAlternatives::competes){
-                QuantityRelationState::Competing
-            }else{QuantityRelationState::Independent};
-            observations.entry((target,source)).or_default().push((i,state));
-            if count_claims.is_none(){projected_claims.entry(source).or_default().insert(target);}
-            (target,source,state)
-        }).collect::<Vec<_>>();
-        direct_dominance_candidates(&edges,&original_claims,|_,source|role(i,source))
-    }).collect::<Vec<_>>();
     let mut proposed=BTreeMap::<(I,S),BTreeSet<(I,S)>>::new();
     let mut direct_edges=Vec::new();
+    let mut local=Vec::new();
+    for (i,(target,sources)) in contexts.into_iter().enumerate(){
+        let edges=sources.into_iter().map(|source|{
+            let reference=role(i,source);
+            let state=if reference.is_some_and(QuantityRoleAlternatives::competes){
+                QuantityRelationState::Competing
+            }else{QuantityRelationState::Independent};
+            (target,source,state,reference)
+        }).collect::<Vec<_>>();
+        let witnesses=direct_dominance_candidates(&edges,&original_claims);
+        if count_claims.is_some(){
+            for &(target,source,state,_) in &edges{
+                observations.entry((target,source)).or_default().push((i,state));
+            }
+            local.push(witnesses);
+        }else{
+            // Each logical slot is one observation; the supplied
+            // global claim counts are authoritative. Neither the
+            // source-view normalization nor extension work applies.
+            direct_edges.extend(edges.into_iter().map(|(t,s,state,_)|(t,s,state)));
+            proposed.extend(witnesses);
+        }
+    }
+    let Some(count_claims)=count_claims else{
+        return evaluate_direct_quantity_graph(&direct_edges,original_claims,positions,blocked,&proposed);
+    };
     let mut normalized_claims=BTreeMap::<S,usize>::new();
-    for (&source,targets) in count_claims.unwrap_or(&projected_claims){
+    for (&source,targets) in count_claims{
         let distinct=normalize(targets);
         normalized_claims.insert(source,distinct.len());
         for target in distinct{
@@ -5517,7 +5530,7 @@ where C:IntoIterator<Item=(I,R)>,R:IntoIterator<Item=S>{
             direct_edges.push((target,source,state));
         }
     }
-    evaluate_direct_quantity_graph(&direct_edges,|s|final_claims(s,normalized_claims.get(&s).copied().unwrap_or(0)),
+    evaluate_direct_quantity_graph(&direct_edges,|s|normalized_claims.get(&s).copied().unwrap_or(0),
         positions,blocked,&proposed)
 }
 fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&str,
@@ -5545,7 +5558,7 @@ fn evaluate_contextual_direct_quantities(contexts:&[QuantitySourceContext],raw:&
     evaluate_direct_contexts(contexts.iter().map(|c|(c.target,c.roles.keys().copied())),
         |i,s|contexts[i].roles.get(&s).map(QuantityRoleAlternatives::role_ref),
         Some(count_claims),|s|count_claims.get(&s).map_or(0,BTreeSet::len),normalize,
-        |_,count|count,|j,i|contexts[j].extends(&contexts[i],raw,boundaries),
+        |j,i|contexts[j].extends(&contexts[i],raw,boundaries),
         |i,s|contexts[i].roles.contains_key(&s),
         |t,s|Some((t,s)),|t,s|disputed.contains(&s)||source_pair_blocked(boundaries,t,s))
 }
@@ -5721,7 +5734,7 @@ impl ScopedDirectCondition{
         evaluate_direct_contexts(self.items.iter().enumerate()
             .map(|(i,record)|(i,record.counts.iter().map(|(s,_)|*s))),
             role,None,|s|self.sources[s].1,|targets|targets.iter().copied().collect(),
-            |s,_|self.sources[s].1,|_,_|false,|_,_|false,|_,_|None,|_,_|false)
+            |_,_|false,|_,_|false,|_,_|None,|_,_|false)
     }
     fn project(result:&DirectQuantityEvaluation<usize,usize>,items:&[usize],sources:&[usize])
         ->DirectQuantityEvaluation<usize,usize>{
