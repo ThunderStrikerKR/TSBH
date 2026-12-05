@@ -208,7 +208,7 @@ fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Pro
     let mut scores=vec![failed;profiles.len()];
     if let Ok(state)=super::reception_state(order.state){
         let _=super::replay_common_profiles_inner(order.raw,&state,order.client.as_ref(),profiles,
-            false,false,None,|i,trial|{
+            false,None,None,|i,trial|{
                 let Ok(out)=trial else{return;};
                 if out["documentStructure"]["pattern"]!=*pattern{return;}
                 let mut local=Tally::default();
@@ -267,13 +267,16 @@ pub(super) fn fit_native(payload:&Value,
         .map(|o|&o.entry["sourceOrder"]).collect::<Vec<_>>();
     let requested=training.len();
     let ledger=read_facts(&training,&ctx.key())?;
+    let empty_context=training.iter().filter(|o|o["id"].as_str().and_then(|id|ledger.get(id))
+        .is_some_and(Value::is_null)).count();
     prepared.orders.retain(|o|o.part!=Cohort::Training||
-        o.entry["sourceOrder"]["id"].as_str().is_some_and(|id|ledger.contains_key(id)));
+        o.entry["sourceOrder"]["id"].as_str().and_then(|id|ledger.get(id)).is_some_and(Value::is_object));
     let accepted=prepared.orders.iter().filter(|o|o.part==Cohort::Training).count();
     prepared.excluded+=requested-accepted;
     let mut result=fit_selected_both(&prepared,Some(&ledger))?;
     result["ledgerCoverage"]=json!({"requestedTrainingOrders":requested,
-        "verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted});
+        "verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted,
+        "excludedUnverified":requested-accepted-empty_context,"excludedEmptyContext":empty_context});
     Ok(result)
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
@@ -440,7 +443,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     if let Ok(state)=super::reception_state(order.state){
         // Each failed trial is reported independently. An error before
         // common discovery completes leaves all mode outcomes failed.
-        let _=super::replay_common_profiles_inner(raw,&state,order.client.as_ref(),&profiles,false,true,blend,|i,trial|{
+        let _=super::replay_common_profiles_inner(raw,&state,order.client.as_ref(),&profiles,false,Some((ctx.task,ctx.kind)),blend,|i,trial|{
             let mode=if i==0{0}else if Some(i)==feature_index{1}else{2};
             let Ok(out)=trial else{return;};
             if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
@@ -512,12 +515,15 @@ impl CompetitionInput{
 }
 pub(super) struct ReplayPolicy<'a>{
     pub(super) first:&'a Value,
+    pub(super) task:&'a str,
+    pub(super) kind:&'a str,
     pub(super) blend:Option<BlendSpec<'a>>,
 }
 impl ReplayPolicy<'_>{
     pub(super) fn competition(&self,task:&'static str,kind:&'static str,
         geometry:&super::SourceGeometry<'_>,source:(usize,usize),
         targets:impl Iterator<Item=((usize,usize),i64)>)->Option<CompetitionInput>{
+        if task!=self.task||kind!=self.kind{return None;}
         let source=(geometry.utf16(source.0),geometry.utf16(source.1));
         let mut unique=BTreeSet::new();
         let mut candidates=Vec::new();
@@ -865,7 +871,7 @@ mod tests{
             "경기도 성남시 분당구 불정로 6\n수취인: 박가상");
         let state=json!({"products":[],"aliases":[],"clients":[]});
         let mut evaluated=None;
-        super::super::replay_common_profiles_inner(raw,&state,None,&[weights::BASELINE],true,true,None,
+        super::super::replay_common_profiles_inner(raw,&state,None,&[weights::BASELINE],true,Some(("recipient_ownership","address")),None,
             |_,out|evaluated=Some(out.unwrap().clone())).unwrap();
         let out=evaluated.unwrap();
         let geometry=super::super::SourceGeometry::new(raw);
@@ -893,7 +899,7 @@ mod tests{
         let spec=BlendSpec{pattern,task:"recipient_ownership",kind:"address",counts:&support,fit:&force_trial};
         let mut replays=Vec::new();
         super::super::replay_common_profiles_inner(raw,&state,None,
-            &[weights::BASELINE,weights::BASELINE],true,true,Some(spec),|_,v|replays.push(v.unwrap().clone())).unwrap();
+            &[weights::BASELINE,weights::BASELINE],true,Some(("recipient_ownership","address")),Some(spec),|_,v|replays.push(v.unwrap().clone())).unwrap();
         assert_eq!(replays.len(),2);
         assert_eq!(replays[0]["recipients"],out["recipients"]);
         assert_eq!(replays[0]["documentStructure"],replays[1]["documentStructure"]);

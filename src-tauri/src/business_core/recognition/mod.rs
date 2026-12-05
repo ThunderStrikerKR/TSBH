@@ -5380,7 +5380,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
     let mut result=evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
-        &shared_features,&person_label,&mut search,false,None)?;
+        &shared_features,&person_label,&mut search,None,None)?;
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
@@ -6285,7 +6285,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>,capture:bool,blend:Option<learning_profile::BlendSpec<'_>>)->Result<Value,String>{
+    search:&mut ProductSearch<'a,'s>,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>)->Result<Value,String>{
     let common=shared_features.as_ref().map(|_|document.evaluate_source_relations(geometry,search));
     let independent_structure=shared_features.as_ref().zip(common).map(|(features,relations)|{
         let mut structure=features.learning_projection();
@@ -6293,7 +6293,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
         structure
     });
     let mut evidence=json!({"documentStructure":independent_structure});
-    let policy=capture.then(||learning_profile::ReplayPolicy{first:&evidence,blend});
+    let policy=capture.map(|(task,kind)|learning_profile::ReplayPolicy{first:&evidence,task,kind,blend});
     let replay=policy.as_ref();
     let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
@@ -6314,14 +6314,14 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],observe:impl FnMut(usize,&Value))->Result<(),String>{
     let mut observe=observe;
     let mut error=None;
-    replay_common_profiles_inner(raw,state,client,profiles,false,false,None,|i,out|match out{
+    replay_common_profiles_inner(raw,state,client,profiles,false,None,None,|i,out|match out{
         Ok(out)=>observe(i,out),
         Err(reason)=>{if error.is_none(){error=Some(reason.to_owned());}}
     })?;
     match error{Some(e)=>Err(e),None=>Ok(())}
 }
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
-    profiles:&[weights::Profile],include_trace:bool,capture:bool,blend:Option<learning_profile::BlendSpec<'_>>,
+    profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
     mut observe:impl FnMut(usize,Result<&Value,&str>))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
@@ -6342,6 +6342,9 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             let sender=prepare_sender(raw,state,client,include_trace,profile);
             if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
             let policy=if i+1==profiles.len(){blend}else{None};
+            // Only the baseline calibration and the blended trial consume
+            // categorical inputs. Feature-only trials do not build them.
+            let capture=if i==0||policy.is_some(){capture}else{None};
             search.profile=profile;
             search.trace=include_trace;
             for probe in search.probes.values_mut(){probe.evaluated=None;}
@@ -10472,7 +10475,7 @@ mod tests {
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
         let shared=features::DocumentFeatures::build(&geometry,&document);
         let result=evaluate_prepared(raw,&catalog,None,false,weights::BASELINE,false,
-            &geometry,&document,&shared,&recipient_label(),&mut search,false,None).unwrap();
+            &geometry,&document,&shared,&recipient_label(),&mut search,None,None).unwrap();
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);

@@ -857,9 +857,9 @@ impl PreviewStore {
             let id=order["id"].as_str().ok_or("학습 주문 ID 누락")?;
             let digest=recognition_learning_store::fingerprint(order)?;
             let Some(facts)=recognition_learning_store::verified_facts(&tx,&scope,id,&digest)?else{continue;};
-            if let Some(counts)=facts.candidate_orders(key)?{
-                result.insert(id.to_owned(),counts);
-            }
+            // Missing/pending/stale proofs are absent; a verified
+            // contribution without this context is explicitly empty.
+            result.insert(id.to_owned(),facts.candidate_orders(key)?.unwrap_or(Value::Null));
         }
         tx.commit().map_err(|e|e.to_string())?;
         Ok(result)
