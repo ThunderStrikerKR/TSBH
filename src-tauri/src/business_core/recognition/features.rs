@@ -33,12 +33,11 @@ pub(super) fn learning_role(kind:&str)->u16{
     if kind=="product"{PRODUCT}else{role(kind)&CORE}
 }
 
-// Relative target identity inside a frozen document, not an absolute
-// offset or generated item ID. The nearest target retains the old label.
-pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:(usize,usize),
-    target_kind:&str)->Option<usize>{
+// Normalize the existing source projection once per document and role.
+// No selected owner, score or learning policy enters this ordering.
+pub(super) fn learning_target_spans(first:&serde_json::Value,target_kind:&str)->Vec<(usize,usize)>{
     let bit=learning_role(target_kind);
-    if bit==0||source==target.0{return None;}
+    if bit==0{return Vec::new();}
     let structure=&first["documentStructure"];
     let bounds=|v:&serde_json::Value|->Option<(usize,usize)>{
         let start=usize::try_from(v["start"].as_u64()?).ok()?;
@@ -80,6 +79,12 @@ pub(super) fn learning_target_rank(first:&serde_json::Value,source:usize,target:
         if distinct.last().is_some_and(|r|r.0<=range.0&&range.1<=r.1){continue;}
         distinct.push(range);
     }
+    distinct
+}
+// Relative target identity inside a frozen document, not an absolute
+// offset or generated item ID. The nearest target retains the old label.
+pub(super) fn learning_target_rank(distinct:&[(usize,usize)],source:usize,target:(usize,usize))->Option<usize>{
+    if source==target.0{return None;}
     let mut matching=distinct.iter().filter(|r|r.0<=target.0&&target.1<=r.1);
     let anchor=*matching.next()?;
     if matching.next().is_some()||distinct.iter().any(|r|*r!=anchor&&r.0<anchor.1&&anchor.0<r.1){

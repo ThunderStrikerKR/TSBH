@@ -201,13 +201,13 @@ impl<'a> OwnerIndex<'a>{
     }
 }
 fn owner_observations(units:&[u16],first:&Value,final_rows:&Value,
-    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>,names:&[Span])->Vec<Value>{
     let before=OwnerIndex::new(units,&first["recipients"]);
     let after=OwnerIndex::new(units,final_rows);
-    owner_observations_indexed(units,first,&before,&after,sources)
+    owner_observations_indexed(units,first,&before,&after,sources,names)
 }
 fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,after:&OwnerIndex<'_>,
-    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>,names:&[Span])->Vec<Value>{
     let trace=&first["recipientOwnerTrace"];
     let evidence=LearningSourceEvidence::new(units,first);
     let mut decisions=BTreeMap::<Span,Vec<&Value>>::new();
@@ -245,8 +245,8 @@ fn owner_observations_indexed(units:&[u16],first:&Value,before:&OwnerIndex<'_>,a
         let modern=matches!(first["documentStructure"]["learningSourceEvidence"]["version"].as_u64(),
             Some(1..=super::features::LEARNING_SOURCE_EVIDENCE_VERSION));
         let label=|anchor:Span|{
-            if modern{relationship_label(first,s,anchor,task)}
-            else{trace_label(anchor).or_else(||relationship_label(first,s,anchor,task))}
+            if modern{relationship_label(names,s,anchor)}
+            else{trace_label(anchor).or_else(||relationship_label(names,s,anchor))}
         };
         let initial_relation=initial.and_then(label);
         let final_relation=final_anchor.and_then(label);
@@ -532,27 +532,29 @@ fn item_relationship(units:&[u16],rs:&Value,s:Span,task:&str)->Option<Span>{
     }
     None
 }
-pub(super) fn relationship_label(first:&Value,s:Span,target:Span,task:&str)->Option<String>{
+pub(super) fn relationship_label(targets:&[Span],s:Span,target:Span)->Option<String>{
     let direction=if target.1<=s.0{"previous"}else if s.1<=target.0{"next"}else{return None;};
-    let kind=if task=="quantity_link"{"product"}else{"name"};
-    let rank=super::features::learning_target_rank(first,s.0,target,kind)?;
+    let rank=super::features::learning_target_rank(targets,s.0,target)?;
     Some(if rank==1{direction.to_owned()}else{format!("{direction}:{rank}")})
 }
 #[cfg(test)]
 fn item_relationship_observations(units:&[u16],first:&Value,final_rows:&Value)->Vec<Value>{
     let (before,after)=source_facts(units,first,final_rows);
-    item_relationships_from_sources(units,first,final_rows,&relationship_sources(&before,&after))
+    let names=super::features::learning_target_spans(first,"name");
+    let products=super::features::learning_target_spans(first,"product");
+    item_relationships_from_sources(units,first,final_rows,&relationship_sources(&before,&after),&names,&products)
 }
 fn item_relationships_from_sources(units:&[u16],first:&Value,final_rows:&Value,
-    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>)->Vec<Value>{
+    sources:&BTreeMap<(Span,&'static str),BTreeSet<String>>,names:&[Span],products:&[Span])->Vec<Value>{
     let mut result=Vec::new();
     for (&(s,task),kinds) in sources{
         if !matches!(task,"product_ownership"|"quantity_link"){continue;}
         let Some(kind)=kinds.iter().next().filter(|_|kinds.len()==1)else{continue;};
         let a=item_relationship(units,&first["recipients"],s,task);
         let b=item_relationship(units,final_rows,s,task);
-        let before=a.and_then(|p|relationship_label(first,s,p,task));
-        let after=b.and_then(|p|relationship_label(first,s,p,task));
+        let targets=if task=="quantity_link"{products}else{names};
+        let before=a.and_then(|p|relationship_label(targets,s,p));
+        let after=b.and_then(|p|relationship_label(targets,s,p));
         let outcome=match (&before,&after){
             (Some(_),Some(_)) if a==b=>"unchanged_observed",
             (Some(x),Some(y)) if a!=b&&x!=y=>"changed_requires_review",
@@ -1287,8 +1289,10 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
             "requiresReview":status!="unchanged_observed"
         }));
     }
-    observations.extend(owner_observations(&units,first,&snapshot["recipients"],&bound_relation_sources));
-    observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&bound_relation_sources));
+    let names=super::features::learning_target_spans(first,"name");
+    let products=super::features::learning_target_spans(first,"product");
+    observations.extend(owner_observations(&units,first,&snapshot["recipients"],&bound_relation_sources,&names));
+    observations.extend(item_relationships_from_sources(&units,first,&snapshot["recipients"],&bound_relation_sources,&names,&products));
     // The absent binding is a fact from the same source index, not a
     // failed attempt to reconstruct a recipient/item from raw text.
     for ((s,task),kinds) in relation_sources{

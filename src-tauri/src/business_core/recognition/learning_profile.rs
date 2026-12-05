@@ -502,7 +502,8 @@ pub(super) struct BlendSpec<'a>{
 pub(super) struct CompetitionInput{
     task:&'static str,kind:&'static str,source:observations::Span,
     targets:Vec<(observations::Span,String,i64)>,
-    pub(super) applied:bool,
+    pub(super) local_support:Vec<[bool;5]>,
+    status:&'static str,
 }
 impl CompetitionInput{
     pub(super) fn wire(self)->Value{
@@ -510,13 +511,15 @@ impl CompetitionInput{
             "source":{"start":self.source.0,"end":self.source.1},
             "targets":self.targets.into_iter().map(|(span,label,score)|
                 json!({"start":span.0,"end":span.1,"label":label,"score":score})).collect::<Vec<_>>(),
-            "applied":self.applied})
+            "localConfirmationSupport":self.local_support,
+            "applied":self.status=="applied","policyStatus":self.status})
     }
 }
 pub(super) struct ReplayPolicy<'a>{
     pub(super) first:&'a Value,
     pub(super) task:&'a str,
     pub(super) kind:&'a str,
+    pub(super) targets:&'a [observations::Span],
     pub(super) blend:Option<BlendSpec<'a>>,
 }
 impl ReplayPolicy<'_>{
@@ -529,23 +532,26 @@ impl ReplayPolicy<'_>{
         let mut candidates=Vec::new();
         for (span,score) in targets{
             let target=(geometry.utf16(span.0),geometry.utf16(span.1));
-            let label=observations::relationship_label(self.first,source,target,task)?;
+            let label=observations::relationship_label(self.targets,source,target)?;
             if !unique.insert(label.clone()){return None;}
             candidates.push((target,label,score));
         }
         if candidates.len()<2||candidates.len()>4097{return None;}
-        Some(CompetitionInput{task,kind,source,targets:candidates,applied:false})
+        Some(CompetitionInput{task,kind,source,targets:candidates,local_support:Vec::new(),status:"not_applied"})
     }
-    pub(super) fn rank(&self,input:&CompetitionInput)->Option<Option<usize>>{
+    pub(super) fn rank(&self,input:&mut CompetitionInput)->Option<Option<usize>>{
         let spec=self.blend?;
         if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
             spec.kind!=input.kind||spec.fit.blend<=0.0{return None;}
         let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
         let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
         let base=base_distribution(&scores)?;
-        let learned=learning_distribution(&labels,spec.counts,spec.fit.weak)?;
+        let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak)else{
+            input.status="insufficient_support";return None;
+        };
         let combined=combined_distribution(&base,&learned,spec.fit);
         let max=combined.iter().copied().reduce(f64::max)?;
+        input.status="applied";
         Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))))
     }
 }

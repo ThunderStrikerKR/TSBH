@@ -2804,8 +2804,12 @@ impl OwnerAssessment{
         if self.constrained{self.selected.or(self.recommended)==Some(owner)}
         else{owner<self.scores.len()}
     }
-    // Compare already evaluated edges, without a new score or margin.
-    fn prefers(&self,owner:usize,alternative:usize)->bool{
+    // This is the original source-score guard for a joint destination
+    // swap, NOT a second recommendation. A learned preference cannot
+    // establish the original mutual dominance needed to discharge a
+    // composition conflict. selected already passed the chosen ranking
+    // and the independent local confirmation policy.
+    fn preserves_source_dominance(&self,owner:usize,alternative:usize)->bool{
         self.selected==Some(owner)&&
             (if self.constrained{!self.eligible(alternative)}
              else{self.scores.get(owner).zip(self.scores.get(alternative))
@@ -2926,11 +2930,6 @@ fn assess_recipient_owner(
             (candidate.start,candidate.end),anchors.iter().zip(&scores)
                 .map(|(&a,&score)|((events[a].start,events[a].end),score))))
     }else{None};
-    let blended_recommendation=competition.as_mut().is_some_and(|input|{
-        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
-            recommended=ranked;input.applied=true;true
-        }else{false}
-    });
     // A recommendation must also be supported by a distinct source
     // relationship: a unique local block, a repeat, an observed order
     // bracket, or a direct core-field link. Scores alone cannot confirm.
@@ -2949,9 +2948,21 @@ fn assess_recipient_owner(
             })
         }).collect::<HashSet<_>>();
     let neighbor_owner=if neighboring.len()==1{neighboring.into_iter().next()}else{None};
+    let supports=|i:usize|[paragraph_owner,cycle_owner,pattern_owner,neighbor_owner].contains(&Some(i))
+        ||index.representatives[i].contains(&evidence_index);
+    let blended_recommendation=competition.as_mut().is_some_and(|input|{
+        // Record the existing local confirmation conditions, not a
+        // second proof. This is a local competition, not a full composition.
+        input.local_support=(0..anchors.len()).map(|i|[
+            paragraph_owner==Some(i),cycle_owner==Some(i),pattern_owner==Some(i),
+            neighbor_owner==Some(i),index.representatives[i].contains(&evidence_index)
+        ]).collect();
+        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
+            recommended=ranked;true
+        }else{false}
+    });
     let selected=if competing_records||!confirm_document{None}else{
-        recommended.filter(|&i|[paragraph_owner,cycle_owner,pattern_owner,neighbor_owner].contains(&Some(i))
-            ||index.representatives[i].contains(&evidence_index))
+        recommended.filter(|&i|supports(i))
     };
     if let Some(log)=trace.as_mut(){
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
@@ -3147,17 +3158,18 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
             (source.start,source.end),anchors.iter().zip(&candidates)
                 .map(|(&a,c)|((events[a].start,events[a].end),c.3))))
     }else{None};
-    if let Some(input)=competition.as_mut(){
-        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
-            recommended=ranked;input.applied=true;
-        }
-    }
     let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         c.1.then_some(i)));
     let boundary=anchors.partition_point(|&i|events[i].start<=offset);
     let patterned=leading.and_then(|l|if l{
         (boundary..anchors.len()).find(|&i|events[anchors[i]].kind=="name")
     }else{(0..boundary).rev().find(|&i|events[anchors[i]].kind=="name")});
+    if let Some(input)=competition.as_mut(){
+        input.local_support=(0..anchors.len()).map(|i|[
+            false,repeated==Some(i),patterned==Some(i),false,false
+        ]).collect();
+        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){recommended=ranked;}
+    }
     // Address/contact completeness is not an item-owner constraint.
     // local_product_owner has already checked unique local membership
     // and every actually present delivery field for conflicts. Preserve
@@ -3395,12 +3407,13 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
             // rival already has a distinct destination and both original
             // edges strictly prefer their own owners, moving this source
             // there either loses an established edge or makes both edges
-            // worse in a swap. The combined assignment distinguishes the
-            // records. Reuse the existing one-destination constraint.
+            // worse on the original source scores. Learned ranking alone
+            // cannot discharge this guard. Reuse the existing destination
+            // constraint and preserve independently supported links.
             rivals.retain(|&other|{
-                !decision.prefers(owner,other)||!linked[other].iter().any(|&j|
+                !decision.preserves_source_dominance(owner,other)||!linked[other].iter().any(|&j|
                     incompatible_destinations(&events[source],&events[j])&&
-                    delivery_assessments[j].prefers(other,owner))
+                    delivery_assessments[j].preserves_source_dominance(other,owner))
             });
             if !rivals.is_empty(){blocked.push((source,owner,rivals));}
         }
@@ -5379,8 +5392,9 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let geometry=SourceGeometry::new(source);
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
+    let structure=independent_document_structure(&geometry,&document,&shared_features,&search);
     let mut result=evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
-        &shared_features,&person_label,&mut search,None,None)?;
+        &shared_features,&person_label,&mut search,structure,None)?;
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
@@ -6281,20 +6295,21 @@ fn project_learning_sources(common:&DocumentRelationEvaluation,geometry:&SourceG
         json!({"task":task,"source":wire(source),"target":wire(target)})).collect::<Vec<_>>());
 }
 
+// Same immutable discovery graph and source-relation producer used by
+// ordinary analysis and all trials. The wire projection has no policy.
+fn independent_document_structure(geometry:&SourceGeometry<'_>,document:&DocumentCandidates<'_,'_>,
+    shared_features:&Option<features::DocumentFeatures<'_,'_,'_>>,search:&ProductSearch<'_,'_>)->Value{
+    shared_features.as_ref().map(|features|{
+        let mut structure=features.learning_projection();
+        project_learning_sources(document.evaluate_source_relations(geometry,search),geometry,&mut structure);
+        structure
+    }).unwrap_or(Value::Null)
+}
 fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>)->Result<Value,String>{
-    let common=shared_features.as_ref().map(|_|document.evaluate_source_relations(geometry,search));
-    let independent_structure=shared_features.as_ref().zip(common).map(|(features,relations)|{
-        let mut structure=features.learning_projection();
-        project_learning_sources(relations,geometry,&mut structure);
-        structure
-    });
-    let mut evidence=json!({"documentStructure":independent_structure});
-    let policy=capture.map(|(task,kind)|learning_profile::ReplayPolicy{first:&evidence,task,kind,blend});
-    let replay=policy.as_ref();
+    search:&mut ProductSearch<'a,'s>,structure:Value,replay:Option<&learning_profile::ReplayPolicy<'_>>)->Result<Value,String>{
     let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
         geometry,document,shared_features,person_label,search,rows.clone(),replay)?;
@@ -6303,7 +6318,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
             geometry,document,shared_features,person_label,search,&rows,replay)?
     };
     // The exact same source evidence accompanies every selected view.
-    result["documentStructure"]=evidence["documentStructure"].take();
+    result["documentStructure"]=structure;
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
@@ -6334,6 +6349,10 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let document=collect_document(&geometry,&phone,&label,&mut search);
     let shared=features::DocumentFeatures::build(&geometry,&document);
     if document.incomplete||shared.is_none(){return Err("공통 후보 추출 불완전".into());}
+    // Freeze the policy-independent source projection once. Each wire
+    // result still owns its copy for original-coordinate restoration.
+    let evidence=json!({"documentStructure":independent_document_structure(&geometry,&document,&shared,&search)});
+    let target_spans=capture.map(|_|features::learning_target_spans(&evidence,"name"));
     let count=search.probes.len();
     let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();
@@ -6345,11 +6364,13 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             // Only the baseline calibration and the blended trial consume
             // categorical inputs. Feature-only trials do not build them.
             let capture=if i==0||policy.is_some(){capture}else{None};
+            let replay=capture.zip(target_spans.as_deref()).map(|((task,kind),targets)|
+                learning_profile::ReplayPolicy{first:&evidence,task,kind,targets,blend:policy});
             search.profile=profile;
             search.trace=include_trace;
             for probe in search.probes.values_mut(){probe.evaluated=None;}
             let mut out=evaluate_prepared(source,state,client,include_trace,profile,false,&geometry,&document,
-                &shared,&label,&mut search,capture,policy)?;
+                &shared,&label,&mut search,evidence["documentStructure"].clone(),replay.as_ref())?;
             if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
                 ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
             projection.restore(&mut out)?;
@@ -10474,8 +10495,9 @@ mod tests {
         assert_eq!(first.roles.0.len(),1);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
         let shared=features::DocumentFeatures::build(&geometry,&document);
+        let structure=independent_document_structure(&geometry,&document,&shared,&search);
         let result=evaluate_prepared(raw,&catalog,None,false,weights::BASELINE,false,
-            &geometry,&document,&shared,&recipient_label(),&mut search,None,None).unwrap();
+            &geometry,&document,&shared,&recipient_label(),&mut search,structure,None).unwrap();
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
