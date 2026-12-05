@@ -804,6 +804,9 @@ impl PreviewStore {
 
     // Read the existing isolated audit DB without initializing or migrating it.
     pub(crate) fn read_reception_audit_page(query:&Value)->Result<Value,String>{
+        query_reception_audit_page(&Self::audit_read_connection()?,query)
+    }
+    fn audit_read_connection()->Result<Connection,String>{
         let path=Self::directory()?.join("egui-preview.sqlite3");
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|format!("정정 이력 읽기 실패: {e}"))?;
@@ -812,7 +815,31 @@ impl PreviewStore {
             "SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
             .map_err(|e|e.to_string())?;
         if signature!=SIGNATURE{return Err("egui 전용 DB 식별자가 다릅니다.".into());}
-        query_reception_audit_page(&conn,query)
+        Ok(conn)
+    }
+
+    // Read the original confirmation and audit manifest through the same
+    // source projection as the ledger. No new source or catalog storage.
+    pub(crate) fn read_learning_sources(state:&Value,pattern:&Value)->Result<Vec<Value>,String>{
+        let conn=Self::audit_read_connection()?;
+        conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED TRANSACTION;")
+            .map_err(|e|e.to_string())?;
+        let mut sources=Vec::new();
+        for order in state["orders"].as_array().into_iter().flatten(){
+            let first=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"];
+            if first["documentStructure"]["pattern"]!=*pattern{continue;}
+            let Some(id)=order["id"].as_str()else{continue;};
+            let mut input=learning_input(state,id);
+            if input["learningActive"]!=true{continue;}
+            let context=&first["recognitionContext"];
+            if context["catalogInputDigest"].as_str().is_some_and(|s|s.len()==64)&&
+                context["analysisAt"].as_str().is_some(){
+                input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
+            }
+            sources.push(input);
+        }
+        conn.execute_batch("COMMIT").map_err(|e|e.to_string())?;
+        Ok(sources)
     }
 
     fn learning_connection()->Result<(Connection,PathBuf,String),String>{
@@ -859,15 +886,7 @@ impl PreviewStore {
         for id in ids{
             let mut input=learning_input(state,id);
             if input["learningActive"]==true{
-                let mut events=Vec::new();let mut cursor=Value::Null;
-                loop{
-                    let page=query_reception_audit_page(&conn,&json!({"orderId":id,"limit":250,"cursor":cursor}))?;
-                    events.extend(page["events"].as_array().ok_or("정정 감사 조회 오류")?.iter().cloned());
-                    if events.len()>1000{return Err("정정 감사 조회 한도 초과".into());}
-                    cursor=page["nextCursor"].clone();
-                    if cursor.is_null(){break;}
-                }
-                input["recognitionAuditEvents"]=json!(events);
+                input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
             }
             let report=summarize(&input)?;
             prepared.push(recognition_learning_store::prepare_order(&input,&report)?);
@@ -1066,6 +1085,17 @@ mod pattern_learning_lifecycle_tests{
 
 // Stable keyset paging: no unbounded loading and no write on the audit path.
 // A missing historical context is preserved as NULL, not reconstructed.
+fn audit_events_for_order(conn:&Connection,id:&str)->Result<Vec<Value>,String>{
+    let mut events=Vec::new();let mut cursor=Value::Null;
+    loop{
+        let page=query_reception_audit_page(conn,&json!({"orderId":id,"limit":250,"cursor":cursor}))?;
+        events.extend(page["events"].as_array().ok_or("정정 감사 조회 오류")?.iter().cloned());
+        if events.len()>1000{return Err("정정 감사 조회 한도 초과".into());}
+        cursor=page["nextCursor"].clone();
+        if cursor.is_null(){break;}
+    }
+    Ok(events)
+}
 fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,String>{
     let limit=query.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1,250) as usize;
     let order_id=query.get("orderId").and_then(Value::as_str);

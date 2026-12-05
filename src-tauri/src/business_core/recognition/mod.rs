@@ -268,6 +268,15 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
     }
 }
 
+// Native database adapter shares the same digest and diagnostic engines.
+pub(crate) fn catalog_input_digest(state:&Value)->Result<String,String>{
+    learning_profile::catalog_input_digest(state)
+}
+pub(crate) fn fit_confirmed_profiles(payload:&Value)->Result<Value,String>{
+    Ok(json!({"feature":learning_profile::fit(payload)?,
+        "probability":learning_profile::fit_probabilities(payload)?}))
+}
+
 fn reception_state(state:&Value)->Result<Value,String>{
     let mut reception=state.clone();
     reception["products"].as_array_mut().ok_or("state products must be an array")?

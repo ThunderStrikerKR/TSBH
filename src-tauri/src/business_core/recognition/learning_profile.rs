@@ -64,7 +64,21 @@ fn choose(scores:&[Tally])->usize{
 fn date(v:&Value)->Option<chrono::DateTime<chrono::FixedOffset>>{
     chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok()
 }
-fn frozen_input<'a>(entry:&'a Value,pattern:&Value)->Result<(&'a str,&'a Value,Option<Value>),String>{
+// Shared catalog payloads are validated once per request, not copied or
+// rehashed for every order. Inline legacy diagnostics remain compatible.
+type FrozenCatalogs<'a>=BTreeMap<&'a str,&'a Value>;
+fn frozen_catalogs(payload:&Value)->Result<FrozenCatalogs<'_>,String>{
+    let mut catalogs=FrozenCatalogs::new();
+    if let Some(values)=payload.get("frozenCatalogs"){
+        for (digest,state) in values.as_object().ok_or("동결 입력 목록 오류")?{
+            if catalog_input_digest(state)?!=*digest{return Err("동결 입력 지문 불일치".into());}
+            catalogs.insert(digest.as_str(),state);
+        }
+    }
+    Ok(catalogs)
+}
+fn frozen_input<'a>(entry:&'a Value,pattern:&Value,catalogs:&FrozenCatalogs<'a>)
+    ->Result<(&'a str,&'a Value,Option<Value>),String>{
     let source=&entry["sourceOrder"];
     if source["learningActive"]!=true||source["deletedAt"].as_str().is_some_and(|v|!v.is_empty()){
         return Err("비활성 주문".into());
@@ -73,14 +87,21 @@ fn frozen_input<'a>(entry:&'a Value,pattern:&Value)->Result<(&'a str,&'a Value,O
     let first=&snapshot["recognitionBaseline"]["initialAnalysis"];
     if first["documentStructure"]["pattern"]!=*pattern{return Err("다른 패턴의 자료".into());}
     let raw=snapshot["raw"].as_str().filter(|s|!s.trim().is_empty()).ok_or("원문 누락")?;
-    let state=&entry["frozenState"];
     let context=&first["recognitionContext"];
+    let inline=entry.get("frozenState");
+    let state=match inline{
+        Some(state)=>state,
+        None=>*catalogs.get(context["catalogInputDigest"].as_str().ok_or("동결 입력 지문 누락")?)
+            .ok_or("동결 입력을 찾을 수 없습니다.")?,
+    };
     let revision=&context["catalogRevision"];
     if revision.is_null(){return Err("최초 카탈로그 개정 누락".into());}
     if let Some(expected)=context.get("catalogInputDigest"){
         let expected=expected.as_str().filter(|v|v.len()==64)
             .ok_or("최초 분석 입력 지문 오류")?;
-        if catalog_input_digest(state)?!=expected{return Err("최초 분석 입력 내용 불일치".into());}
+        if inline.is_some()&&catalog_input_digest(state)?!=expected{
+            return Err("최초 분석 입력 내용 불일치".into());
+        }
     }else if revision!=&state["revision"]{
         return Err("동일 카탈로그 개정 확인 불가".into());
     }
@@ -105,8 +126,9 @@ fn verified_comparison(source:&Value)->Result<Value,String>{
     }
     Ok(compared)
 }
-fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile],ctx:Option<&RelationContext<'_>>)->Result<Vec<Tally>,String>{
-    let (raw,state,client)=frozen_input(entry,pattern)?;
+fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile],ctx:Option<&RelationContext<'_>>,
+    catalogs:&FrozenCatalogs<'_>)->Result<Vec<Tally>,String>{
+    let (raw,state,client)=frozen_input(entry,pattern,catalogs)?;
     let state=super::reception_state(state)?;
     let compared=verified_comparison(&entry["sourceOrder"])?;
     if let Some(ctx)=ctx{
@@ -135,6 +157,7 @@ fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile],ctx:Op
     Ok(scores)
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
+    let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
@@ -170,7 +193,7 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
         let (Some(start),Some(end))=(date(&e["analysisAt"]),date(&o["confirmedAt"]))else{excluded+=1;continue;};
         if let Some(from)=calibration.as_ref(){
             let Some(part)=cohort(&start,&end,from,&cutoff,&as_of)else{excluded+=1;continue;};
-            if !probability_input_eligible(e,pattern,&start,&end){excluded+=1;continue;}
+            if !probability_input_eligible(e,pattern,&start,&end,&catalogs){excluded+=1;continue;}
             match part{
                 Cohort::Calibration=>{reserved_calibration+=1;continue;},
                 Cohort::Validation=>{test.push(e);continue;},
@@ -181,7 +204,7 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
             if start>=cutoff{test.push(e);continue;}
             if end>=cutoff{excluded+=1;continue;}
         }
-        match collect_order(e,pattern,&profiles,ctx.as_ref()){
+        match collect_order(e,pattern,&profiles,ctx.as_ref(),&catalogs){
             Ok(local)=>for (t,l) in train.iter_mut().zip(&local){t.add(l);},
             Err(_)=>excluded+=1,
         }
@@ -190,7 +213,7 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
     let pair=[profiles[0],profiles[selected]];
     let mut validation=[Tally::default(),Tally::default()];
     for e in test{
-        match collect_order(e,pattern,&pair,ctx.as_ref()){
+        match collect_order(e,pattern,&pair,ctx.as_ref(),&catalogs){
             Ok(local)=>for (t,l) in validation.iter_mut().zip(&local){t.add(l);},
             Err(_)=>excluded+=1,
         }
@@ -375,8 +398,8 @@ struct ProbabilityOrder{
     eligible:[usize;2],
     baseline_correct:[usize;2],
 }
-fn probability_order(entry:&Value,ctx:&RelationContext<'_>)->Result<ProbabilityOrder,String>{
-    let (raw,state,client)=frozen_input(entry,ctx.pattern)?;
+fn probability_order(entry:&Value,ctx:&RelationContext<'_>,catalogs:&FrozenCatalogs<'_>)->Result<ProbabilityOrder,String>{
+    let (raw,state,client)=frozen_input(entry,ctx.pattern,catalogs)?;
     let order=&entry["sourceOrder"];
     let compared=verified_comparison(order)?;
     if ctx.client.is_some()&&learning_context::client_context(order,&compared).as_deref()!=ctx.client{
@@ -482,10 +505,10 @@ impl ProbabilityMetrics{
 }
 // Eligibility for the new probability experiment. The old diagnostic
 // feature profile API retains its historical two-cohort behavior.
-fn probability_input_eligible(entry:&Value,pattern:&Value,start:&Date,end:&Date)->bool{
+fn probability_input_eligible(entry:&Value,pattern:&Value,start:&Date,end:&Date,catalogs:&FrozenCatalogs<'_>)->bool{
     let o=&entry["sourceOrder"];
     let first=&o["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"];
-    frozen_input(entry,pattern).is_ok()&&o["confirmationSnapshot"]["at"]==o["confirmedAt"]&&
+    frozen_input(entry,pattern,catalogs).is_ok()&&o["confirmationSnapshot"]["at"]==o["confirmedAt"]&&
         first["recognitionComplete"]!=false&&first["senderReview"]["released"]!=true&&
         first["documentStructure"]["learningSourceEvidence"]["version"].as_u64()==
             Some(super::features::LEARNING_SOURCE_EVIDENCE_VERSION)&&
@@ -493,6 +516,7 @@ fn probability_input_eligible(entry:&Value,pattern:&Value,start:&Date,end:&Date)
             date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
 }
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
+    let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
@@ -518,7 +542,7 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
         }
         let (Some(start),Some(end))=(date(&e["analysisAt"]),date(&o["confirmedAt"]))else{excluded+=1;continue;};
         let Some(part)=cohort(&start,&end,&calibration,&validation,&as_of)else{excluded+=1;continue;};
-        if !probability_input_eligible(e,pattern,&start,&end){excluded+=1;continue;}
+        if !probability_input_eligible(e,pattern,&start,&end,&catalogs){excluded+=1;continue;}
         match part{Cohort::Training=>training.push(e),Cohort::Calibration=>calibrating.push(e),
             Cohort::Validation=>testing.push(e)}
     }
@@ -532,13 +556,13 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
     }
     let mut calibration_orders=Vec::new();
     for e in calibrating{
-        match probability_order(e,&ctx){Ok(order)=>calibration_orders.push(order),Err(_)=>excluded+=1}
+        match probability_order(e,&ctx,&catalogs){Ok(order)=>calibration_orders.push(order),Err(_)=>excluded+=1}
     }
     let fit=fit_calibration(&calibration_orders,&support);
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
     for e in testing{
-        match probability_order(e,&ctx){
+        match probability_order(e,&ctx,&catalogs){
             Ok(order)=>{
                 validated+=1;
                 for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&order,&support,fit.as_ref(),i==1);}
@@ -626,19 +650,28 @@ mod tests{
                 "documentStructure":{"pattern":pattern},"recognitionContext":{
                     "catalogRevision":7,"catalogInputDigest":digest}
             }}}}});
-        assert!(frozen_input(&entry,&pattern).is_ok());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_ok());
+        let mut shared=entry.clone();
+        let state=shared.as_object_mut().unwrap().remove("frozenState").unwrap();
+        let mut payload=json!({"frozenCatalogs":{}});
+        payload["frozenCatalogs"][&digest]=state;
+        let catalogs=frozen_catalogs(&payload).unwrap();
+        assert!(frozen_input(&shared,&pattern,&catalogs).is_ok());
+        assert!(frozen_input(&shared,&pattern,&FrozenCatalogs::new()).is_err());
+        payload["frozenCatalogs"][&digest]["products"][0]["code"]=json!("709");
+        assert!(frozen_catalogs(&payload).is_err());
         catalog["revision"]=json!(8);
         catalog["confirmedTitleCounts"]=json!({"거래처":{"c":1}});
         entry["frozenState"]=catalog.clone();
-        assert!(frozen_input(&entry,&pattern).is_ok());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_ok());
         catalog["revision"]=json!(7);
         catalog["products"][0]["code"]=json!("709");
         entry["frozenState"]=catalog.clone();
-        assert!(frozen_input(&entry,&pattern).is_err());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_err());
         catalog["products"][0]["code"]=json!("GT-1");
         catalog["clients"][0]["name"]=json!("변경");
         entry["frozenState"]=catalog;
-        assert!(frozen_input(&entry,&pattern).is_err());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_err());
     }
     #[test]
     fn recorded_first_analysis_time_cannot_be_reassigned_to_another_cohort(){
@@ -649,12 +682,12 @@ mod tests{
                     "documentStructure":{"pattern":pattern},
                     "recognitionContext":{"catalogRevision":7,"analysisAt":"2026-01-01T09:00:00+09:00"}
                 }}}}});
-        assert!(frozen_input(&entry,&pattern).is_ok());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_ok());
         entry["analysisAt"]=json!("2026-01-11T00:00:00Z");
-        assert!(frozen_input(&entry,&pattern).is_err());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_err());
         entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
             ["recognitionContext"]["analysisAt"]=json!("invalid");
-        assert!(frozen_input(&entry,&pattern).is_err());
+        assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_err());
     }
 
     #[test]

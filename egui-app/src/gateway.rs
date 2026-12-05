@@ -134,6 +134,11 @@ pub trait BandoGateway: Send + Sync {
     /// This method does not persist or mutate anything.
     fn load_catalog(&self) -> Result<Value, String>;
     fn load_reception_catalog(&self)->Result<Value,String>{self.load_catalog()}
+    /// Read-only diagnostic fitting against the bound local database.
+    /// No caller-supplied orders or catalogs; no automatic adoption.
+    fn fit_confirmed_learning(&self,_query:&Value)->Result<Value,String>{
+        Err("이 연결은 확정 주문 학습 진단을 지원하지 않습니다.".into())
+    }
     /// Client management uses only the authoritative Tauri v2 business DB.
     /// Upsert/archive requires explicit write authorization; no egui shadow DB.
     fn load_client_master(&self) -> Result<Value, String> {
@@ -371,6 +376,85 @@ impl BandoGateway for LocalGateway {
             catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
             Ok(catalog)
         }else{self.load_catalog()}
+    }
+    fn fit_confirmed_learning(&self,query:&Value)->Result<Value,String>{
+        use serde_json::json;
+        use std::collections::BTreeSet;
+        let business=crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"업무 DB 식별 실패")?;
+        let state=crate::business_state::load()?;
+        let revision=state["revision"].as_u64().ok_or("학습 원본 개정 누락")?;
+        let sources=PreviewStore::read_learning_sources(&state,&query["pattern"])?;
+        let mut wanted=BTreeSet::new();
+        for order in &sources{
+            let context=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
+            if context["analysisAt"].as_str().is_some(){
+                if let Some(d)=context["catalogInputDigest"].as_str().filter(|s|s.len()==64){
+                    wanted.insert(d.to_owned());
+                }
+            }
+        }
+        let mut catalogs=serde_json::Map::new();
+        let mut offer=|catalog:Value|->Result<(),String>{
+            let digest=recognition::catalog_input_digest(&catalog)?;
+            if wanted.remove(&digest){catalogs.insert(digest,catalog);}
+            Ok(())
+        };
+        // Same management projection used at analysis time, even when the
+        // revision changed for an unrelated order. Content must match.
+        offer(management_catalog_projection(&state)?)?;
+        let base=business.parent().ok_or("기존 백업 경로 오류")?;
+        // Don't scan a backup for each order; inspect each at most once.
+        // Each accepted input is referenced by digest, not cloned per order.
+        let backup_paths=bando_data_access::backup_service::list_backups(base)?;
+        drop(offer);
+        let mut unreadable=0usize;
+        if !wanted.is_empty()&&!backup_paths.is_empty(){
+            let allowed=bando_data_access::backup_service::backup_dir(base).canonicalize()
+                .map_err(|_|"기존 백업 폴더 오류")?;
+            for name in backup_paths{
+                if wanted.is_empty(){break;}
+                let candidate=(||->Result<Value,String>{
+                    let path=std::path::PathBuf::from(name).canonicalize().map_err(|e|e.to_string())?;
+                    if path.parent()!=Some(allowed.as_path()){return Err("백업 경로 불일치".into());}
+                    let conn=bando_data_access::backup_service::read_backup(&path)?;
+                    let state=bando_data_access::read_v2_catalog_snapshot(&conn)?;
+                    management_catalog_projection(&state)
+                })();
+                let catalog=match candidate{Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
+                let digest=recognition::catalog_input_digest(&catalog)?;
+                if wanted.remove(&digest){catalogs.insert(digest,catalog);}
+            }
+        }
+        let mut orders=Vec::new();let mut unavailable=0usize;
+        for source in sources{
+            let context=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
+            let Some(at)=context["analysisAt"].as_str().map(str::to_owned)else{unavailable+=1;continue;};
+            if !context["catalogInputDigest"].as_str().is_some_and(|d|catalogs.contains_key(d)){
+                unavailable+=1;continue;
+            }
+            orders.push(json!({"analysisAt":at,"sourceOrder":source}));
+        }
+        let mut request=query.clone();
+        let obj=request.as_object_mut().ok_or("학습 진단 요청 형식 오류")?;
+        obj.insert("orders".into(),json!(orders));
+        obj.insert("frozenCatalogs".into(),Value::Object(catalogs));
+        let verify=||->Result<(),String>{
+            if crate::business_state::authorized_business_write_path()?.canonicalize()
+                .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("학습 원본 DB 변경".into());}
+            let conn=rusqlite::Connection::open_with_flags(&business,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e|e.to_string())?;
+            let current:u64=conn.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",[],|r|r.get(0))
+                .map_err(|e|e.to_string())?;
+            if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
+            Ok(())
+        };
+        verify()?;
+        let mut result=recognition::fit_confirmed_profiles(&request)?;
+        verify()?;
+        result["inputCoverage"]=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
+            "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});
+        Ok(result)
     }
     fn load_client_master(&self) -> Result<Value,String> {
         crate::client_master::load()
