@@ -64,13 +64,19 @@ fn verified_comparison(source:&Value)->Result<Value,String>{
     }
     Ok(compared)
 }
-fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Result<Vec<Tally>,String>{
+fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile],ctx:Option<&RelationContext<'_>>)->Result<Vec<Tally>,String>{
     let (raw,state,client)=frozen_input(entry,pattern)?;
     let state=super::reception_state(state)?;
     let compared=verified_comparison(&entry["sourceOrder"])?;
+    if let Some(ctx)=ctx{
+        if ctx.client.is_some()&&learning_context::client_context(&entry["sourceOrder"],&compared).as_deref()!=ctx.client{
+            return Err("검증된 거래처 문맥 불일치".into());
+        }
+    }
     let labels=compared["observations"].as_array().ok_or("검증 관측 누락")?.iter()
         .filter(|o|o["eligibleForCandidateLearning"]==true&&
-            matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed")))
+            matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
+            ctx.is_none_or(|ctx|ctx.matches(o)))
         .collect::<Vec<_>>();
     if labels.is_empty(){return Err("검증 관측 없음".into());}
     let mut scores=vec![Tally::default();profiles.len()];
@@ -97,12 +103,22 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
     let cutoff=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
     let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
     if cutoff>=as_of{return Err("학습·검증 시각 순서 오류".into());}
+    // The existing feature trial API can use the same three cohorts
+    // and exact relation context as probability fitting. The old
+    // two-cohort API remains compatible when calibrationFrom is absent.
+    let calibration=if payload.get("calibrationFrom").is_some(){
+        let from=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
+        if from>=cutoff{return Err("학습·보정·검증 시각 순서 오류".into());}
+        Some(from)
+    }else{None};
+    let ctx=if calibration.is_some(){Some(relation_context(payload,pattern)?)}else{None};
     let orders=payload["orders"].as_array().ok_or("확정 주문 목록 누락")?;
     let profiles=weights::training_trials();
     let mut ids=BTreeSet::new();
     let mut train=vec![Tally::default();profiles.len()];
     let mut test=Vec::new();
     let mut excluded=0usize;
+    let mut reserved_calibration=0usize;
     for e in orders{
         let o=&e["sourceOrder"];
         let id=o["id"].as_str().filter(|v|!v.is_empty()).ok_or("주문 ID 누락")?;
@@ -111,10 +127,20 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
             return Err("서로 다른 패턴을 함께 학습할 수 없습니다.".into());
         }
         let (Some(start),Some(end))=(date(&e["analysisAt"]),date(&o["confirmedAt"]))else{excluded+=1;continue;};
-        if start>=end||end>=as_of{excluded+=1;continue;}
-        if start>=cutoff{test.push(e);continue;}
-        if end>=cutoff{excluded+=1;continue;}
-        match collect_order(e,pattern,&profiles){
+        if let Some(from)=calibration.as_ref(){
+            let Some(part)=cohort(&start,&end,from,&cutoff,&as_of)else{excluded+=1;continue;};
+            if !probability_input_eligible(e,pattern,&start,&end){excluded+=1;continue;}
+            match part{
+                Cohort::Calibration=>{reserved_calibration+=1;continue;},
+                Cohort::Validation=>{test.push(e);continue;},
+                Cohort::Training=>{},
+            }
+        }else{
+            if start>=end||end>=as_of{excluded+=1;continue;}
+            if start>=cutoff{test.push(e);continue;}
+            if end>=cutoff{excluded+=1;continue;}
+        }
+        match collect_order(e,pattern,&profiles,ctx.as_ref()){
             Ok(local)=>for (t,l) in train.iter_mut().zip(&local){t.add(l);},
             Err(_)=>excluded+=1,
         }
@@ -123,7 +149,7 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
     let pair=[profiles[0],profiles[selected]];
     let mut validation=[Tally::default(),Tally::default()];
     for e in test{
-        match collect_order(e,pattern,&pair){
+        match collect_order(e,pattern,&pair,ctx.as_ref()){
             Ok(local)=>for (t,l) in validation.iter_mut().zip(&local){t.add(l);},
             Err(_)=>excluded+=1,
         }
@@ -134,7 +160,9 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
         "baselineParameters":weights::parameters(profiles[0]),
         "changedParameters":selected!=0,"training":{"baseline":train[0].wire(),"candidate":train[selected].wire()},
         "holdout":{"baseline":validation[0].wire(),"candidate":validation[1].wire()},
-        "excludedOrders":excluded,"historicalProvenanceVerified":false,
+        "excludedOrders":excluded,"reservedCalibrationOrders":reserved_calibration,
+        "relationContext":ctx.as_ref().map(|c|json!({"task":c.task,"sourceKind":c.kind,"clientId":c.client})),
+        "historicalProvenanceVerified":false,
         "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}))
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
@@ -154,6 +182,18 @@ struct RelationContext<'a>{
     task:&'a str,
     kind:&'a str,
     client:Option<&'a str>,
+}
+fn relation_context<'a>(payload:&'a Value,pattern:&'a Value)->Result<RelationContext<'a>,String>{
+    let task=payload["task"].as_str().ok_or("관계 학습 유형 누락")?;
+    let kind=payload["sourceKind"].as_str().ok_or("원문 유형 누락")?;
+    if !matches!((task,kind),("recipient_ownership","address"|"phone"|"mobile")|
+        ("product_ownership","product")|("quantity_link","quantity")){
+        return Err("현재 확률 검증이 지원하는 관계 문맥이 아닙니다.".into());
+    }
+    let client=if payload["clientId"].is_null(){None}else{
+        Some(payload["clientId"].as_str().filter(|s|!s.is_empty()).ok_or("거래처 문맥 오류")?)
+    };
+    Ok(RelationContext{pattern,task,kind,client})
 }
 impl RelationContext<'_>{
     fn matches(&self,o:&Value)->bool{
@@ -414,16 +454,8 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
             a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=31).contains(&x)))){
         return Err("단일 학습 패턴 필요".into());
     }
-    let task=payload["task"].as_str().ok_or("관계 학습 유형 누락")?;
-    let kind=payload["sourceKind"].as_str().ok_or("원문 유형 누락")?;
-    if !matches!((task,kind),("recipient_ownership","address"|"phone"|"mobile")|
-        ("product_ownership","product")|("quantity_link","quantity")){
-        return Err("현재 확률 검증이 지원하는 관계 문맥이 아닙니다.".into());
-    }
-    let client=if payload["clientId"].is_null(){None}else{
-        Some(payload["clientId"].as_str().filter(|s|!s.is_empty()).ok_or("거래처 문맥 오류")?)
-    };
-    let ctx=RelationContext{pattern,task,kind,client};
+    let ctx=relation_context(payload,pattern)?;
+    let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
     let calibration=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
     let validation=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
     let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
@@ -477,7 +509,8 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
         "excludedOrders":excluded,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
-        "rankingOnly":true,"approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
+        "rankingOnly":true,"featureComparisonOperation":"fit_common_weight_profile",
+        "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
         "eligibleForAutomaticDecision":false}))
 }
 
@@ -526,6 +559,10 @@ mod tests{
         assert!(out["proposal"].is_null());
         assert_eq!(out["activeBlendWeight"],0.0);
         assert_eq!(out["approved"],false);
+        let feature=fit(&payload).unwrap();
+        assert_eq!(feature["relationContext"]["task"],"recipient_ownership");
+        assert_eq!(feature["reservedCalibrationOrders"],0);
+        assert_eq!(feature["approved"],false);
         let mut duplicate=payload;
         let entry=json!({"sourceOrder":{"id":"o","confirmationSnapshot":{"recognitionBaseline":
             {"initialAnalysis":{"documentStructure":{"pattern":{"version":3,"roles":[1,2]}}}}}}});
