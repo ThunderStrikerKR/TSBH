@@ -1099,7 +1099,6 @@ mod pattern_learning_lifecycle_tests{
     #[test]
     fn requested_type_learning_uses_native_assignment_and_audit(){
         use crate::gateway::{LocalGateway,BandoGateway,ReadOperation,rules};
-        let raw="010-1234-5678\n\n보면대";
         let client=json!({"id":"c","name":"가상 거래처","tier":"wholesale","payment":"POSTPAID",
             "address":"서울특별시 강남구 테헤란로 1","phone":"02-1234-5678","active":true,
             "shippingFeeExcluded":false,"overrides":{}});
@@ -1109,105 +1108,190 @@ mod pattern_learning_lifecycle_tests{
             {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대","origin":"FACTORY",
              "active":true,"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
         ],"aliases":[],"clients":[client]});
-        let first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
-        let pattern=first["documentStructure"]["pattern"].clone();
-        let mut source=WorkingReception{
-            id:"egui-requested-type".into(),raw:raw.into(),order_type:"AGENCY".into(),
-            source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
-            analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
-            client_match:None,chat_handle:None,chat_title:None,client_id:Some("c".into()),
-            client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
-            working_synced:false,manual_model:None,edit_history:Vec::new()
-        };
-        let gateway=LocalGateway;
-        let order=crate::manual_workspace::native_order(&gateway,&source,source.analysis_evidence.as_ref().unwrap()).unwrap();
-        let at=raw[..raw.find("보면대").unwrap()].encode_utf16().count();
-        assert!(order["documentReview"]["materials"].as_array().unwrap().iter()
-            .any(|m|m["start"]==at&&m["end"]==at+3),
-            "the actual analysis must request review of the exact source");
-        let rule=|payload|gateway.execute(ReadOperation::ManualClassification,payload).unwrap();
-        let before=rule(json!({"action":"initial_manual","order":order,"assignmentOrder":[]}));
-        let rid=before["model"]["rows"].as_array().unwrap().iter().find(|r|
-            !r["mobile"].as_str().unwrap_or("").is_empty()||!r["phone"].as_str().unwrap_or("").is_empty())
-            .expect("native recipient with contact")["id"].as_str().unwrap().to_owned();
-        let id=before["model"]["blocks"].as_array().unwrap().iter().find(|b|
-            b["start"]==at&&b["end"]==at+3).unwrap()["id"].as_str().unwrap().to_owned();
-        assert!(before["model"]["assignments"].get(&id).is_none());
-        let mut draft=rule(json!({"action":"assign_manual_block","model":before["model"],
-            "assignmentOrder":before["assignmentOrder"],"id":id,
-            "cell":{"recipientId":rid,"field":"name"}}));
-        let edit=|draft:&mut Value,mut request:Value|{
-            request["model"]=draft["model"].clone();
-            request["assignmentOrder"]=draft["assignmentOrder"].clone();
-            request["order"]=order.clone();
-            let result=rule(request);
-            draft["model"]=result["model"].clone();
-            if result["assignmentOrder"].is_array(){draft["assignmentOrder"]=result["assignmentOrder"].clone();}
-        };
-        // Complete the other required business inputs through the existing
-        // manual reducers; they are not invented source-linked truth.
-        edit(&mut draft,json!({"action":"set_manual_recipient_field",
-            "cell":{"recipientId":rid,"field":"address"},"value":"서울특별시 마포구 월드컵로 20"}));
-        edit(&mut draft,json!({"action":"add_manual_item","recipientId":rid,"itemId":"egui-manual-i"}));
-        edit(&mut draft,json!({"action":"set_manual_product","cell":{"recipientId":rid,
-            "itemId":"egui-manual-i","field":"product"},"value":"709","state":catalog,"product":catalog["products"][0]}));
-        edit(&mut draft,json!({"action":"set_manual_quantity_draft","cell":{"recipientId":rid,
-            "itemId":"egui-manual-i","field":"quantity"},"value":"1"}));
-        edit(&mut draft,json!({"action":"confirm_manual_quantity","cell":{"recipientId":rid,
-            "itemId":"egui-manual-i","field":"quantity"}}));
-        let mut applied=rule(json!({"action":"apply_manual","order":order,"model":draft["model"],
-            "assignmentOrder":draft["assignmentOrder"]}))["order"].clone();
-        let keys=draft["assignmentOrder"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let mut event=reception_edit_event(&source,raw,&before,&draft["model"],&keys,&applied["recipients"]).unwrap();
-        // The audit reader adds the owning order ID; the event and its
-        // before/after classification are produced by the real reducer.
-        event["orderId"]=json!(source.id);
-        source.edit_history.push(event.clone());
-        crate::native_order_change::attach_recognition_baseline(&mut applied,&source);
-        let now=chrono::Utc::now().to_rfc3339();
-        let mut state=catalog.clone();
-        state["orders"]=json!([]);
-        state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
-        state["settings"]=json!({});
-        let prepared=rules::execute("reconcile_workflow",json!({"state":state,"draft":applied,"now":now,
-            "eventIds":(0..256).map(|i|format!("requested-reconcile-{i}")).collect::<Vec<_>>()})).unwrap();
-        let confirmed=rules::execute("apply_workflow_action",json!({"state":prepared["state"],"action":"advance_group",
-            "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-confirm",
-            "auditEventIds":(0..256).map(|i|format!("requested-confirm-{i}")).collect::<Vec<_>>()})).unwrap();
-        assert_eq!(confirmed["step"],1);
-        let mut input=learning_input(&confirmed["state"],&source.id);
-        input["recognitionAuditEvents"]=json!([event]);
-        assert_eq!(input["learningActive"],true);
-        let summarize=|input:&Value|crate::gateway::summarize_learning_for_test(input).unwrap();
-        let report=summarize(&input);
-        assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
-        let counts=|report:&Value,task:&str|report["fieldContextStatistics"].as_array().unwrap().iter()
-            .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==
-                json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
-            .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
-        let ty=counts(&report,"type");
-        assert_eq!(ty["explicitPositiveCandidateOrders"]["name"],1);
-        assert_eq!(ty["explicitNegativeCandidates"],json!({}));
+        let path=std::env::temp_dir().join(format!(
+            "bando-egui-requested-audit-{}.sqlite",uuid::Uuid::new_v4()));
+        let audit_db=Connection::open(&path).unwrap();
+        audit_db.execute_batch("CREATE TABLE working_source(
+            id INTEGER PRIMARY KEY,raw TEXT NOT NULL,order_type TEXT NOT NULL,
+            revision INTEGER NOT NULL,active_id TEXT NOT NULL,drafts_json TEXT NOT NULL,updated_at TEXT);
+            INSERT INTO working_source(id,raw,order_type,revision,active_id,drafts_json)
+                VALUES(1,'','AGENCY',0,'','[]');
+            CREATE TABLE reception_edit_audit(
+                id TEXT PRIMARY KEY,order_id TEXT NOT NULL,source_raw TEXT NOT NULL,
+                initial_analysis_json TEXT NOT NULL,before_rows_json TEXT NOT NULL,
+                after_rows_json TEXT NOT NULL,recorded_at TEXT NOT NULL,context_json TEXT);").unwrap();
+        drop(audit_db);
+        let store=PreviewStore{path:path.clone()};
+        let mut revision=0;
         let mut conn=Connection::open_in_memory().unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
-        let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
-        let tx=conn.transaction().unwrap();
-        recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
-        recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
-        let key=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
-        let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
-        assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"]["name"],1);
-        assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
-        tx.commit().unwrap();
-        // A choice not tied to a requested review is not a new strong vote.
-        let mut unrequested=input.clone();
-        unrequested["confirmationSnapshot"]["data"]["documentReview"]["materials"]=json!([]);
-        assert!(counts(&summarize(&unrequested),"type")["explicitPositiveCandidates"]["name"].is_null());
-        let mut no_audit=input.clone();
-        no_audit["recognitionAuditEvents"]=json!([]);
-        assert!(counts(&summarize(&no_audit),"type")["explicitPositiveCandidates"]["name"].is_null());
-        println!("requested-type-learning positive={} negative={} partial={}",
-            ty["explicitPositiveCandidates"],ty["explicitNegativeCandidates"],counts(&report,"partial_order"));
+        let mut entries=Vec::new();
+        // Distinct synthetic documents and choices; no cohort duplication.
+        for (raw,role) in [("010-1234-5678\n\n보면대","name"),("010-2345-6789\n\n보면대","product")]{
+            let analysis_at=chrono::Utc::now().to_rfc3339();
+            let mut first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
+            let digest=first["catalogInputDigest"].clone();
+            first["recognitionContext"]=json!({"catalogRevision":catalog["revision"],
+                "catalogInputDigest":digest,"analysisAt":analysis_at});
+            let pattern=first["documentStructure"]["pattern"].clone();
+            let mut initial_review=json!({});
+            rules::install_document_review(&mut initial_review,&first);
+            let at=raw[..raw.find("보면대").unwrap()].encode_utf16().count();
+            assert!(initial_review["documentReview"]["materials"].as_array().unwrap().iter()
+                .any(|m|m["start"]==at&&m["end"]==at+3));
+            let mut source=WorkingReception{
+                id:format!("egui-requested-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
+                source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
+                analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
+                client_match:Some(json!({})),chat_handle:None,chat_title:None,client_id:Some("c".into()),
+                client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
+                working_synced:false,manual_model:None,edit_history:Vec::new()
+            };
+            let gateway=LocalGateway;
+            let order=crate::manual_workspace::native_order(&gateway,&source,source.analysis_evidence.as_ref().unwrap()).unwrap();
+            assert!(order["documentReview"]["materials"].as_array().unwrap().iter()
+                .any(|m|m["start"]==at&&m["end"]==at+3),
+                "the actual analysis must request review of the exact source");
+            let rule=|payload|gateway.execute(ReadOperation::ManualClassification,payload).unwrap();
+            let before=rule(json!({"action":"initial_manual","order":order,"assignmentOrder":[]}));
+            let rid=before["model"]["rows"].as_array().unwrap().iter().find(|r|
+                !r["mobile"].as_str().unwrap_or("").is_empty()||!r["phone"].as_str().unwrap_or("").is_empty())
+                .expect("native recipient with contact")["id"].as_str().unwrap().to_owned();
+            let id=before["model"]["blocks"].as_array().unwrap().iter().find(|b|
+                b["start"]==at&&b["end"]==at+3).unwrap()["id"].as_str().unwrap().to_owned();
+            assert!(before["model"]["assignments"].get(&id).is_none());
+            let mut draft=if role=="name"{
+                rule(json!({"action":"assign_manual_block","model":before["model"],
+                    "assignmentOrder":before["assignmentOrder"],"id":id,
+                    "cell":{"recipientId":rid,"field":"name"}}))
+            }else{before.clone()};
+            let edit=|draft:&mut Value,mut request:Value|{
+                request["model"]=draft["model"].clone();
+                request["assignmentOrder"]=draft["assignmentOrder"].clone();
+                request["order"]=order.clone();
+                let result=rule(request);
+                draft["model"]=result["model"].clone();
+                if result["assignmentOrder"].is_array(){draft["assignmentOrder"]=result["assignmentOrder"].clone();}
+            };
+            // Complete the other required business inputs through the existing
+            // manual reducers; they are not invented source-linked truth.
+            edit(&mut draft,json!({"action":"set_manual_recipient_field",
+                "cell":{"recipientId":rid,"field":"address"},"value":"서울특별시 마포구 월드컵로 20"}));
+            edit(&mut draft,json!({"action":"add_manual_item","recipientId":rid,"itemId":"egui-manual-i"}));
+            if role=="name"{
+                edit(&mut draft,json!({"action":"set_manual_product","cell":{"recipientId":rid,
+                    "itemId":"egui-manual-i","field":"product"},"value":"709","state":catalog,"product":catalog["products"][0]}));
+            }else{
+                edit(&mut draft,json!({"action":"set_manual_recipient_field",
+                    "cell":{"recipientId":rid,"field":"name"},"value":"가상 수취인"}));
+                edit(&mut draft,json!({"action":"assign_manual_block","id":id,
+                    "cell":{"recipientId":rid,"itemId":"egui-manual-i","field":"product"},
+                    "state":catalog,"product":catalog["products"][0]}));
+            }
+            edit(&mut draft,json!({"action":"set_manual_quantity_draft","cell":{"recipientId":rid,
+                "itemId":"egui-manual-i","field":"quantity"},"value":"1"}));
+            edit(&mut draft,json!({"action":"confirm_manual_quantity","cell":{"recipientId":rid,
+                "itemId":"egui-manual-i","field":"quantity"}}));
+            let mut applied=rule(json!({"action":"apply_manual","order":order,"model":draft["model"],
+                "assignmentOrder":draft["assignmentOrder"]}))["order"].clone();
+            let keys=draft["assignmentOrder"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            let event=reception_edit_event(&source,raw,&before,&draft["model"],&keys,&applied["recipients"]).unwrap();
+            source.edit_history.push(event);
+            // Persist through the actual source CAS writer and audit reader.
+            revision=store.save_source(&WorkingSource{raw:raw.into(),order_type:"AGENCY".into(),
+                revision,active_id:Some(source.id.clone()),drafts:vec![source.clone()]}).unwrap();
+            let audit_db=store.open_connection().unwrap();
+            let events=audit_events_for_order(&audit_db,&source.id).unwrap();
+            assert_eq!(events.len(),1);
+            assert_eq!(events[0]["id"],source.edit_history[0]["id"]);
+            drop(audit_db);
+            crate::native_order_change::attach_recognition_baseline(&mut applied,&source);
+            let now=chrono::Utc::now().to_rfc3339();
+            let mut state=catalog.clone();
+            state["orders"]=json!([]);
+            state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
+            state["settings"]=json!({});
+            let prepared=rules::execute("reconcile_workflow",json!({"state":state,"draft":applied,"now":now,
+                "eventIds":(0..256).map(|i|format!("requested-reconcile-{i}")).collect::<Vec<_>>()})).unwrap();
+            let confirmed=rules::execute("apply_workflow_action",json!({"state":prepared["state"],"action":"advance_group",
+                "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-confirm",
+                "auditEventIds":(0..256).map(|i|format!("requested-confirm-{i}")).collect::<Vec<_>>()})).unwrap();
+            assert_eq!(confirmed["step"],1);
+            let mut input=learning_input(&confirmed["state"],&source.id);
+            input["recognitionAuditEvents"]=json!(events);
+            assert_eq!(input["learningActive"],true);
+            let summarize=|input:&Value|crate::gateway::summarize_learning_for_test(input).unwrap();
+            let report=summarize(&input);
+            assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
+            let counts=|report:&Value,task:&str|report["fieldContextStatistics"].as_array().unwrap().iter()
+                .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==
+                    json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
+                .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
+            let ty=counts(&report,"type");
+            assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
+            assert_eq!(ty["explicitNegativeCandidates"],json!({}));
+            let partial=counts(&report,"partial_order");
+            if role=="name"{
+                assert_eq!(partial["explicitPositiveCandidateOrders"]["[\"mobile\",\"name\"]"],1);
+                assert_eq!(partial["explicitNegativeCandidates"],json!({}));
+            }
+            let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            let tx=conn.transaction().unwrap();
+            recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
+            recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+            let key=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
+            let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+            assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
+            assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
+            if role=="name"{
+                let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
+                let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+                assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"]["[\"mobile\",\"name\"]"],1);
+                assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
+            }
+            tx.commit().unwrap();
+            // A choice not tied to a requested review is not a new strong vote.
+            let mut unrequested=input.clone();
+            unrequested["confirmationSnapshot"]["data"]["documentReview"]["materials"]=json!([]);
+            assert!(counts(&summarize(&unrequested),"type")["explicitPositiveCandidates"][role].is_null());
+            let mut no_audit=input.clone();
+            no_audit["recognitionAuditEvents"]=json!([]);
+            assert!(counts(&summarize(&no_audit),"type")["explicitPositiveCandidates"][role].is_null());
+            println!("requested-type-learning role={role} positive={} negative={} partial={}",
+                ty["explicitPositiveCandidates"],ty["explicitNegativeCandidates"],partial);
+            entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+        }
+        // Separate chronological cohorts, with no replicated orders and
+        // no forced fitting. Inspect all existing order/distance tasks.
+        let pattern=entries[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["documentStructure"]["pattern"].clone();
+        assert_eq!(entries[1]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["documentStructure"]["pattern"],pattern);
+        let validation=(chrono::Utc::now()+chrono::Duration::seconds(1)).to_rfc3339();
+        let as_of=(chrono::Utc::now()+chrono::Duration::seconds(2)).to_rfc3339();
+        for task in ["type","whole_order","partial_order","line_distance","character_distance","paragraph_distance"]{
+            let request=json!({"pattern":pattern,"task":task,"orders":entries,
+                "calibrationFrom":entries[1]["analysisAt"],"validationFrom":validation,"evaluationAsOf":as_of});
+            let fit=crate::gateway::fit_learning_for_test(&request,|orders,key|{
+                let tx=conn.transaction().map_err(|e|e.to_string())?;
+                let rows=verified_candidate_orders_in(&tx,"test",orders,key)?;
+                tx.commit().map_err(|e|e.to_string())?;
+                Ok(rows)
+            }).unwrap();
+            let p=&fit["probability"];
+            assert_eq!(p["activeBlendWeight"],0.0);
+            assert_eq!(p["approved"],false);
+            assert!(p["proposal"].is_null());
+            if task=="type"||task=="partial_order"{
+                assert_eq!(fit["ledgerCoverage"]["verifiedContextOrders"],1);
+            }
+            println!("requested-type-fit task={task} ledger={} calibrationSamples={} supported={} explicitStructure={} status={} exclusions={}",
+                fit["ledgerCoverage"]["verifiedContextOrders"],p["calibrationSamples"],
+                p["calibrationSupportedSamples"],p["calibrationStructuralFactExplicit"],
+                p["probabilityEvaluationStatus"],p["selectionExclusions"]);
+        }
+        drop(store);
+        let _=std::fs::remove_file(&path);
     }
     #[test]
     fn sealed_structural_learning_reaches_native_fit_without_mixing_cohorts(){
