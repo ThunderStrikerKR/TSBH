@@ -11,7 +11,6 @@ mod learning_context;
 mod learning_profile;
 mod sender_context;
 mod recipient_projection;
-#[cfg(test)]
 mod learning_evaluation;
 #[path = "../postcode.rs"]
 mod postcode;
@@ -260,6 +259,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "summarize_learning_confirmation" => learning_context::summarize_confirmation(&payload),
         "summarize_owner_statistics" => learning_context::statistics(&payload),
         "fit_common_weight_profile" => learning_profile::fit(&payload),
+        "fit_common_probability_profile" => learning_profile::fit_probabilities(&payload),
         _ => Err(format!("unknown recognition operation: {operation}")),
     }
 }
@@ -2933,6 +2933,9 @@ fn assess_recipient_owner(
         let mut entry=json!({"kind":"recipientOwner","startByte":candidate.start,
             "endByte":candidate.end,"selected":selected,"recommended":recommended,
             "candidateRecipients":(0..anchors.len()).collect::<Vec<_>>(),
+            "sourceKind":candidate.kind,
+            "candidateAnchors":anchors.iter().map(|&i|json!({"kind":events[i].kind,
+                "startByte":events[i].start,"endByte":events[i].end})).collect::<Vec<_>>(),
             "candidateScores":&scores,"candidateAddressSupport":address_votes,
             "initialNameFirstHypothesis":initial_order,"observedNameFirst":observed_order,
             "candidatePatternOrderSupport":pattern_support,
@@ -3136,7 +3139,10 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         let local_override=local_owner.filter(|&(owner,reason)|
             reason!="unambiguous_named_product_block"||patterned!=Some(owner));
         for (idx,(r,_,preferred,score)) in candidates.iter().enumerate(){
-            log.push(json!({"kind":"productOwner","startByte":offset,"candidateRecipient":idx,
+            log.push(json!({"kind":"productOwner","startByte":offset,"endByte":events[evidence_index].end,
+                "candidateRecipient":idx,"candidateAnchor":{"kind":events[anchors[idx]].kind,
+                    "startByte":events[anchors[idx]].start,"endByte":events[anchors[idx]].end},
+                "constrained":local_owner.is_some_and(|(_,reason)|reason=="explicit_selected_recipient_record"),
                 "selected":selected==Some(idx),"recommended":recommended==Some(idx),
                 "preferredDirection":preferred,"documentLeading":leading,
                 "directionEvidence":direction_evidence,"localEvidence":local_override.map(|(_,reason)|reason),
@@ -4743,6 +4749,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         if let Some(log)=trace.as_mut(){
             log.push(json!({"kind":if edge.direct{"quantityLink"}else{"detachedQuantityLink"},
                 "productStartByte":events[hit.evidence].start,
+                "candidateProduct":{"startByte":events[hit.evidence].start,"endByte":events[hit.evidence].end},
                 "startByte":events[edge.source].start,"endByte":events[edge.source].end,
                 "recipient":recipient,"candidateItem":edge.item,"normalizedScore":score,
                 "weightVersion":profile.version,"weightProfile":profile.id,
