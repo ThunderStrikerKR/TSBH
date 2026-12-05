@@ -330,29 +330,18 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
     let mut fits:[probability::ShadowFit;3]=Default::default();
     let weak_trials=[0.0,0.5,1.0];
     for order in orders{
-        let samples=order.samples.iter().filter(|s|learning_distribution(s,counts,1.0).is_some()).collect::<Vec<_>>();
-        base.add_order(&samples.iter().map(|s|probability::ShadowCalibrationSample{
+        // Basic calibration is independent of learned coverage.
+        base.add_order(&order.samples.iter().map(|s|probability::ShadowCalibrationSample{
             distribution:s.base.clone(),actual:s.truth}).collect::<Vec<_>>());
         for (fit,&weak) in fits.iter_mut().zip(&weak_trials){
-            fit.add_order(&samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
+            fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
                 distribution:learning_distribution(s,counts,weak)?,actual:s.truth})).collect::<Vec<_>>());
         }
     }
     let base=base.parameters()?;
     let mut best:Option<(f64,Calibration,f64)>=None;
     for (fit,&weak) in fits.iter().zip(&weak_trials){
-        let p=fit.parameters()?;
-        let mut loss=0.0;
-        for order in orders{
-            let mut n=0;
-            let mut total=0.0;
-            for s in &order.samples{
-                if let Some(l)=learning_distribution(s,counts,weak){
-                    total+=probability::multiclass_brier(&transformed(&l,p),s.truth);n+=1;
-                }
-            }
-            if n>0{loss+=total/n as f64;}
-        }
+        let (p,loss)=fit.parameters_with_loss()?;
         if best.as_ref().is_none_or(|(_,_,old)|loss+1e-10<*old){best=Some((weak,p,loss));}
     }
     let (weak,learning,_)=best?;
@@ -406,6 +395,18 @@ impl ProbabilityMetrics{
             "combinedOrderMacroBrier":mean(self.blend_macro,self.orders)})
     }
 }
+// Eligibility for the new probability experiment. The old diagnostic
+// feature profile API retains its historical two-cohort behavior.
+fn probability_input_eligible(entry:&Value,pattern:&Value,start:&Date,end:&Date)->bool{
+    let o=&entry["sourceOrder"];
+    let first=&o["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"];
+    frozen_input(entry,pattern).is_ok()&&o["confirmationSnapshot"]["at"]==o["confirmedAt"]&&
+        first["recognitionComplete"]!=false&&first["senderReview"]["released"]!=true&&
+        first["documentStructure"]["learningSourceEvidence"]["version"].as_u64()==
+            Some(super::features::LEARNING_SOURCE_EVIDENCE_VERSION)&&
+        o["recognitionAuditEvents"].as_array().is_some_and(|events|events.iter().all(|event|
+            date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
+}
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
@@ -440,10 +441,7 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
         }
         let (Some(start),Some(end))=(date(&e["analysisAt"]),date(&o["confirmedAt"]))else{excluded+=1;continue;};
         let Some(part)=cohort(&start,&end,&calibration,&validation,&as_of)else{excluded+=1;continue;};
-        if frozen_input(e,pattern).is_err()||o["confirmationSnapshot"]["at"]!=o["confirmedAt"]||
-            o["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["senderReview"]["released"]==true{
-            excluded+=1;continue;
-        }
+        if !probability_input_eligible(e,pattern,&start,&end){excluded+=1;continue;}
         match part{Cohort::Training=>training.push(e),Cohort::Calibration=>calibrating.push(e),
             Cohort::Validation=>testing.push(e)}
     }
@@ -509,6 +507,91 @@ mod tests{
         }).unwrap();
         assert_eq!(n,trials.len());
         assert!(n>4);
+    }
+    #[test]
+    fn probability_cohorts_are_disjoint_and_do_not_cross_boundaries(){
+        let d=|day:u32|date(&json!(format!("2026-01-{day:02}T00:00:00Z"))).unwrap();
+        let group=|a,b|cohort(&d(a),&d(b),&d(10),&d(20),&d(30));
+        assert_eq!(group(1,9),Some(Cohort::Training));
+        assert_eq!(group(10,19),Some(Cohort::Calibration));
+        assert_eq!(group(20,29),Some(Cohort::Validation));
+        for (a,b) in [(1,10),(9,11),(11,20),(19,21),(20,30),(1,1),(2,1)]{
+            assert_eq!(group(a,b),None);
+        }
+        let payload=json!({"pattern":{"version":3,"roles":[1,2]},
+            "task":"recipient_ownership","sourceKind":"address","orders":[],
+            "calibrationFrom":"2026-01-10T00:00:00Z",
+            "validationFrom":"2026-01-20T00:00:00Z","evaluationAsOf":"2026-01-30T00:00:00Z"});
+        let out=super::super::execute("fit_common_probability_profile",payload.clone()).unwrap();
+        assert!(out["proposal"].is_null());
+        assert_eq!(out["activeBlendWeight"],0.0);
+        assert_eq!(out["approved"],false);
+        let mut duplicate=payload;
+        let entry=json!({"sourceOrder":{"id":"o","confirmationSnapshot":{"recognitionBaseline":
+            {"initialAnalysis":{"documentStructure":{"pattern":{"version":3,"roles":[1,2]}}}}}}});
+        duplicate["orders"]=json!([entry,entry]);
+        assert!(fit_probabilities(&duplicate).unwrap_err().contains("중복 주문"));
+    }
+
+    #[test]
+    fn probability_fitting_uses_only_calibration_and_preserves_fallback(){
+        // Mathematical fixture only; independent order and source
+        // membership are exercised separately through the replay path.
+        let order=|truth|ProbabilityOrder{
+            samples:vec![ProbabilitySample{base:vec![0.9,0.1],
+                labels:vec!["previous".into(),"next".into()],truth,strong:true}],
+            eligible:[0,1],baseline_correct:[0,usize::from(truth==0)],
+        };
+        let mut support=Supports::new();
+        support.insert("previous".into(),Support{weak:0,positive:0,negative:20});
+        support.insert("next".into(),Support{weak:0,positive:20,negative:0});
+        let calibration=(0..10).map(|_|order(1)).collect::<Vec<_>>();
+        assert!(fit_calibration(&calibration,&Supports::new()).is_none());
+        assert!(fit_calibration(&calibration[..1],&support).is_none());
+        let fit=fit_calibration(&calibration,&support).unwrap();
+        assert!(fit.blend>0.0);
+        let mut metrics=ProbabilityMetrics::default();
+        metrics.add_order(&order(0),&support,Some(&fit),true);
+        assert_eq!(metrics.eligible,1);
+        assert_eq!(metrics.paired,1);
+        assert_eq!(metrics.base_rank_correct,1);
+        assert_eq!(metrics.blend_rank_correct,0);
+        assert_eq!(metrics.baseline_correct,1);
+        let mut missing=ProbabilityMetrics::default();
+        missing.add_order(&order(1),&support,None,true);
+        assert_eq!(missing.eligible,1);
+        assert_eq!(missing.paired,0);
+        assert!(missing.wire()["combinedBrier"].is_null());
+    }
+    #[test]
+    fn probability_samples_use_common_score_coordinates_not_selected_rows(){
+        let raw=concat!("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n",
+            "메모: 문 앞\n메모: 평일 배송\n메모: 경비실\n메모: 부재 시 연락\n",
+            "경기도 성남시 분당구 불정로 6\n수취인: 박가상");
+        let state=json!({"products":[],"aliases":[],"clients":[]});
+        let out=super::super::analyze_with_trace(raw,&state,None,true).unwrap();
+        let geometry=super::super::SourceGeometry::new(raw);
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let span=|token:&str|{
+            let a=raw.find(token).unwrap();
+            json!({"start":geometry.utf16(a),"end":geometry.utf16(a+token.len())})
+        };
+        let o=json!({"task":"recipient_ownership","sourceKind":"address",
+            "source":span("경기도 성남시 분당구 불정로 6"),"finalAnchor":span("박가상"),
+            "finalCandidates":["next"],"outcome":"unchanged_observed"});
+        let sample=common_sample(raw,&geometry,&units,&out,&o).expect("competitive address relation");
+        assert_eq!(sample.labels.len(),2);
+        assert_eq!(sample.labels[sample.truth],"next");
+        assert!(correct_rank(&sample.base,sample.truth));
+        // The math is not an alternative recognition dispatcher.
+        let plain=super::super::analyze(raw,&state,None).unwrap();
+        assert_eq!(out["recipients"],plain["recipients"]);
+        assert!(plain.get("decisionTrace").is_none());
+        let mut corrupted=out.clone();
+        for v in corrupted["decisionTrace"]["entries"].as_array_mut().unwrap(){
+            if v["kind"]=="recipientOwner"{v["candidateAnchors"]=json!([]);}
+        }
+        assert!(common_sample(raw,&geometry,&units,&corrupted,&o).is_none());
     }
     #[test]
     fn insufficient_data_does_not_authorize_profile(){
