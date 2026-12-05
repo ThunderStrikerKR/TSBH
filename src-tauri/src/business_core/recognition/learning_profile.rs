@@ -629,6 +629,38 @@ mod tests{
             if v["kind"]=="recipientOwner"{v["candidateAnchors"]=json!([]);}
         }
         assert!(common_sample(raw,&geometry,&units,&corrupted,&o).is_none());
+
+        // End-to-end diagnostic fixture: native recognition, frozen
+        // confirmation, existing observation/contribution verification,
+        // three disjoint cohorts, calibration and held-out ranking.
+        // Repeated synthetic orders exercise plumbing, not independent
+        // production accuracy or a minimum sample approval rule.
+        let mut frozen=plain;
+        frozen["recognitionContext"]=json!({"catalogRevision":1});
+        let pattern=frozen["documentStructure"]["pattern"].clone();
+        let mut catalog=state.clone();catalog["revision"]=json!(1);
+        let entry=|day:u32|{
+            let start=format!("2026-01-{day:02}T00:00:00Z");
+            let end=format!("2026-01-{day:02}T00:01:00Z");
+            json!({"analysisAt":start,"frozenState":catalog,
+                "sourceOrder":{"id":format!("fixture-{day}"),"confirmedAt":end,
+                    "learningActive":true,"recognitionAuditEvents":[],
+                    "confirmationSnapshot":{"raw":raw,"at":end,"recipients":frozen["recipients"],
+                        "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":frozen}}}})
+        };
+        let orders=std::iter::once(1).chain(10..=20).map(entry).collect::<Vec<_>>();
+        let request=json!({"pattern":pattern,"task":"recipient_ownership","sourceKind":"address",
+            "calibrationFrom":"2026-01-10T00:00:00Z",
+            "validationFrom":"2026-01-20T00:00:00Z",
+            "evaluationAsOf":"2026-01-30T00:00:00Z","orders":orders});
+        let report=super::super::execute("fit_common_probability_profile",request).unwrap();
+        assert_eq!(report["trainingOrders"],1);
+        assert_eq!(report["calibrationOrders"],10);
+        assert_eq!(report["validationOrders"],1);
+        assert!(!report["proposal"].is_null());
+        assert!(report["holdout"]["unchangedProxy"]["paired"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(report["activeBlendWeight"],0.0);
+        assert_eq!(report["approved"],false);
     }
     #[test]
     fn insufficient_data_does_not_authorize_profile(){
