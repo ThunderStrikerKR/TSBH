@@ -684,6 +684,31 @@ fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,eve
     }
 }
 
+// A known unbound source is different from an ambiguous or invalid
+// binding. Reuse the existing relation resolver for a present source;
+// never interpret its failed verification as an absent relation.
+fn audited_relation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<Option<Span>>{
+    if !rs.is_array(){return None;}
+    let mut linked=false;
+    for target in rows(rs).flat_map(|r|std::iter::once(r).chain(rows(&r["items"]))){
+        if target.get("sources").is_some_and(|v|!v.is_array()){return None;}
+        for source in rows(&target["sources"]){
+            let extent=position(units,source)?;
+            if extent.0<s.1&&s.0<extent.1{
+                // A malformed or overlapping binding is not proof of absence.
+                if extent!=s||span(units,source)!=Some(s)||linked{return None;}
+                linked=true;
+            }
+        }
+    }
+    if !linked{return Some(None);}
+    let anchor=if task=="recipient_ownership"{
+        let original=String::from_utf16(&units[s.0..s.1]).ok()?;
+        OwnerIndex::new(units,rs).owner(s,kind,&original)
+    }else{item_relationship(units,rs,s,task)};
+    anchor.map(Some)
+}
+
 fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:&mut [Value])->Result<(),String>{
     let Some(events)=payload.get("recognitionAuditEvents")else{return Ok(());};
     let events=events.as_array().ok_or("정정 감사 목록 형식 오류")?;
@@ -718,6 +743,57 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
     ordered.sort_by(|a,b|a.0.cmp(&b.0));
     let ordered=ordered.into_iter().map(|(_,event)|event).collect::<Vec<_>>();
     reconcile_field_audits(units,&first["recipients"],&snapshot["recipients"],&ordered,&candidates,observations);
+    // The same audited transition machinery handles the three relation
+    // tasks. Only a proven absence followed by an explicit binding can
+    // contribute a positive fact without a negative one.
+    if audit_coverage(payload)=="verified_manifest"{
+        for o in observations.iter_mut().filter(|v|matches!(v["task"].as_str(),
+            Some("recipient_ownership"|"product_ownership"|"quantity_link"))&&
+            v["initialAnchor"].is_null()&&v["initialCandidates"].is_null()&&
+            v["outcome"]=="unresolved_evidence"){
+            let Some(s)=position(units,&o["source"])else{continue;};
+            let Some(b)=position(units,&o["finalAnchor"])else{continue;};
+            let task=o["task"].as_str().unwrap_or("");
+            let kind=o["sourceKind"].as_str().unwrap_or("");
+            if singleton(&o["finalCandidates"]).is_none(){continue;}
+            let state=|rs:&Value|audited_relation_state(units,rs,s,task,kind);
+            if state(&first["recipients"])!=Some(None)||state(&snapshot["recipients"])!=Some(Some(b)){continue;}
+            let Some(chain)=verified_chain(&ordered,None,Some(b),state)else{continue;};
+            // All changes must be bound to the same original source and
+            // exact audited destination; a missing/ambiguous snapshot
+            // or a silent reassignment cannot supply a learning fact.
+            let valid=ordered.iter().all(|event|{
+                let before=state(&event["beforeRows"]);
+                let after=state(&event["afterRows"]);
+                if before==after{return true;}
+                if !matches!(after,Some(Some(_))){return false;}
+                candidates.get(&s).into_iter().flatten().filter(|(e,c)|{
+                    let cell=&c["target"];
+                    let field=cell["field"].as_str().unwrap_or("");
+                    let target_kind=match task{
+                        "recipient_ownership"=>cell["itemId"].is_null()&&
+                            (field==kind||contact(field)&&contact(kind)),
+                        "product_ownership"=>cell["itemId"].is_string()&&field=="product",
+                        "quantity_link"=>cell["itemId"].is_string()&&field=="quantity",
+                        _=>false,
+                    };
+                    std::ptr::eq(*e,*event)&&c["method"]=="explicit_binding"&&target_kind&&
+                        (before!=Some(None)||(c["kind"]=="unbound_assignment"&&c["previousTarget"].is_null()))&&
+                        audit_target(units,&event["afterRows"],cell,s).is_some()
+                }).count()==1
+            });
+            if !valid{continue;}
+            o["outcome"]=json!("explicit_correction_observed");
+            o["reason"]=json!("verified_initial_binding");
+            o["requiresReview"]=json!(false);
+            o["positiveCandidates"]=o["finalCandidates"].clone();
+            o["verifiedTransitionCount"]=json!(chain.changes);
+            if chain.same_client{
+                o["auditClientId"]=chain.last_change["context"]["clientId"].clone();
+                o["auditClientSelection"]=chain.last_change["context"]["clientSelection"].clone();
+            }
+        }
+    }
     for o in observations.iter_mut().filter(|v|matches!(v["task"].as_str(),Some("product_ownership"|"quantity_link"))){
         let Some(s)=position(units,&o["source"])else{continue;};
         let task=o["task"].as_str().unwrap_or("");
@@ -1365,7 +1441,7 @@ mod tests{
     }
     #[test]
     fn audited_unbound_relationships_contribute_only_verified_positive_facts(){
-        let raw="수취인: 김가상 010-2345-6789\nGT-1 수량: 2개";
+        let raw="수취인: 김가상 010-2345-6789 GT-1 수량: 2개";
         let state=json!({"products":[{"id":"pgt","code":"GT-1","name":"GT-1 / 기타 스탠드",
             "category":"기타","origin":"FACTORY","active":true,"variants":[{"id":"vgt","color":"Black"}]}],
             "aliases":[],"clients":[]});
@@ -1417,9 +1493,10 @@ mod tests{
                 .find(|o|o["task"]==task&&position(&units,&o["source"])==Some(extent)).unwrap().clone();
             let counts=|p:&Value|{
                 let report=super::super::learning_context::summarize_confirmation(p).unwrap();
-                rows(&report["fieldContextStatistics"]).find(|r|
+                let found=rows(&report["fieldContextStatistics"]).find(|r|
                     serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]==task)
-                    .map(|r|r["counts"].clone()).unwrap_or(Value::Null)
+                    .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
+                found
             };
             let o=observation(&order);
             assert_eq!(o["initialAnchor"],Value::Null);
