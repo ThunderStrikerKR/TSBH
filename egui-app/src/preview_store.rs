@@ -1097,6 +1097,119 @@ mod pattern_learning_lifecycle_tests{
         assert!(persist(&mut conn,&state).is_empty());
     }
     #[test]
+    fn requested_type_learning_uses_native_assignment_and_audit(){
+        use crate::gateway::{LocalGateway,BandoGateway,ReadOperation,rules};
+        let raw="010-1234-5678\n\n보면대";
+        let client=json!({"id":"c","name":"가상 거래처","tier":"wholesale","payment":"POSTPAID",
+            "address":"서울특별시 강남구 테헤란로 1","phone":"02-1234-5678","active":true,
+            "shippingFeeExcluded":false,"overrides":{}});
+        let catalog=json!({"revision":1,"products":[
+            {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대","origin":"FACTORY",
+             "active":true,"defaultColor":"Black","variants":[{"id":"v709","color":"Black","wholesale":30000}]},
+            {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대","origin":"FACTORY",
+             "active":true,"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
+        ],"aliases":[],"clients":[client]});
+        let first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
+        let pattern=first["documentStructure"]["pattern"].clone();
+        let mut source=WorkingReception{
+            id:"egui-requested-type".into(),raw:raw.into(),order_type:"AGENCY".into(),
+            source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
+            analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
+            client_match:None,chat_handle:None,chat_title:None,client_id:Some("c".into()),
+            client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
+            working_synced:false,manual_model:None,edit_history:Vec::new()
+        };
+        let gateway=LocalGateway;
+        let order=crate::manual_workspace::native_order(&gateway,&source,source.analysis_evidence.as_ref().unwrap()).unwrap();
+        let at=raw[..raw.find("보면대").unwrap()].encode_utf16().count();
+        assert!(order["documentReview"]["materials"].as_array().unwrap().iter()
+            .any(|m|m["start"]==at&&m["end"]==at+3),
+            "the actual analysis must request review of the exact source");
+        let rule=|payload|gateway.execute(ReadOperation::ManualClassification,payload).unwrap();
+        let before=rule(json!({"action":"initial_manual","order":order,"assignmentOrder":[]}));
+        let rid=before["model"]["rows"].as_array().unwrap().iter().find(|r|
+            !r["mobile"].as_str().unwrap_or("").is_empty()||!r["phone"].as_str().unwrap_or("").is_empty())
+            .expect("native recipient with contact")["id"].as_str().unwrap().to_owned();
+        let id=before["model"]["blocks"].as_array().unwrap().iter().find(|b|
+            b["start"]==at&&b["end"]==at+3).unwrap()["id"].as_str().unwrap().to_owned();
+        assert!(before["model"]["assignments"].get(&id).is_none());
+        let mut draft=rule(json!({"action":"assign_manual_block","model":before["model"],
+            "assignmentOrder":before["assignmentOrder"],"id":id,
+            "cell":{"recipientId":rid,"field":"name"}}));
+        let edit=|draft:&mut Value,mut request:Value|{
+            request["model"]=draft["model"].clone();
+            request["assignmentOrder"]=draft["assignmentOrder"].clone();
+            request["order"]=order.clone();
+            let result=rule(request);
+            draft["model"]=result["model"].clone();
+            if result["assignmentOrder"].is_array(){draft["assignmentOrder"]=result["assignmentOrder"].clone();}
+        };
+        // Complete the other required business inputs through the existing
+        // manual reducers; they are not invented source-linked truth.
+        edit(&mut draft,json!({"action":"set_manual_recipient_field",
+            "cell":{"recipientId":rid,"field":"address"},"value":"서울특별시 마포구 월드컵로 20"}));
+        edit(&mut draft,json!({"action":"add_manual_item","recipientId":rid,"itemId":"egui-manual-i"}));
+        edit(&mut draft,json!({"action":"set_manual_product","cell":{"recipientId":rid,
+            "itemId":"egui-manual-i","field":"product"},"value":"709","state":catalog,"product":catalog["products"][0]}));
+        edit(&mut draft,json!({"action":"set_manual_quantity_draft","cell":{"recipientId":rid,
+            "itemId":"egui-manual-i","field":"quantity"},"value":"1"}));
+        edit(&mut draft,json!({"action":"confirm_manual_quantity","cell":{"recipientId":rid,
+            "itemId":"egui-manual-i","field":"quantity"}}));
+        let mut applied=rule(json!({"action":"apply_manual","order":order,"model":draft["model"],
+            "assignmentOrder":draft["assignmentOrder"]}))["order"].clone();
+        let keys=draft["assignmentOrder"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let mut event=reception_edit_event(&source,raw,&before,&draft["model"],&keys,&applied["recipients"]).unwrap();
+        // The audit reader adds the owning order ID; the event and its
+        // before/after classification are produced by the real reducer.
+        event["orderId"]=json!(source.id);
+        source.edit_history.push(event.clone());
+        crate::native_order_change::attach_recognition_baseline(&mut applied,&source);
+        let now=chrono::Utc::now().to_rfc3339();
+        let mut state=catalog.clone();
+        state["orders"]=json!([]);
+        state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
+        state["settings"]=json!({});
+        let prepared=rules::execute("reconcile_workflow",json!({"state":state,"draft":applied,"now":now,
+            "eventIds":(0..256).map(|i|format!("requested-reconcile-{i}")).collect::<Vec<_>>()})).unwrap();
+        let confirmed=rules::execute("apply_workflow_action",json!({"state":prepared["state"],"action":"advance_group",
+            "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-confirm",
+            "auditEventIds":(0..256).map(|i|format!("requested-confirm-{i}")).collect::<Vec<_>>()})).unwrap();
+        assert_eq!(confirmed["step"],1);
+        let mut input=learning_input(&confirmed["state"],&source.id);
+        input["recognitionAuditEvents"]=json!([event]);
+        assert_eq!(input["learningActive"],true);
+        let summarize=|input:&Value|crate::gateway::summarize_learning_for_test(input).unwrap();
+        let report=summarize(&input);
+        assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
+        let counts=|report:&Value,task:&str|report["fieldContextStatistics"].as_array().unwrap().iter()
+            .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==
+                json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
+            .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
+        let ty=counts(&report,"type");
+        assert_eq!(ty["explicitPositiveCandidateOrders"]["name"],1);
+        assert_eq!(ty["explicitNegativeCandidates"],json!({}));
+        let mut conn=Connection::open_in_memory().unwrap();
+        recognition_learning_store::prepare(&conn).unwrap();
+        let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+        let tx=conn.transaction().unwrap();
+        recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
+        recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+        let key=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
+        let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+        assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"]["name"],1);
+        assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
+        tx.commit().unwrap();
+        // A choice not tied to a requested review is not a new strong vote.
+        let mut unrequested=input.clone();
+        unrequested["confirmationSnapshot"]["data"]["documentReview"]["materials"]=json!([]);
+        assert!(counts(&summarize(&unrequested),"type")["explicitPositiveCandidates"]["name"].is_null());
+        let mut no_audit=input.clone();
+        no_audit["recognitionAuditEvents"]=json!([]);
+        assert!(counts(&summarize(&no_audit),"type")["explicitPositiveCandidates"]["name"].is_null());
+        println!("requested-type-learning positive={} negative={} partial={}",
+            ty["explicitPositiveCandidates"],ty["explicitNegativeCandidates"],counts(&report,"partial_order"));
+    }
+    #[test]
     fn sealed_structural_learning_reaches_native_fit_without_mixing_cohorts(){
         let raw=concat!("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n",
             "메모: 문 앞\n메모: 평일 배송\n메모: 경비실\n메모: 부재 시 연락\n",
