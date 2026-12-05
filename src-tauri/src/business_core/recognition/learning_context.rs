@@ -952,9 +952,25 @@ mod tests{
         let counts=run(&compared);
         assert_eq!(counts["whole_order"].weak.get(r#"["name","address","phone","product"]"#),Some(&1));
         assert_eq!(counts["partial_order"].weak.get(r#"["address","product"]"#),Some(&1));
+        let member=|start,end,role|json!({"start":start,"end":end,"role":role});
+        let pair=json!({"label":json!(["address","product"]).to_string(),
+            "structuralMembers":[member(3,10,"address"),member(20,23,"product")]});
+        let whole=json!({"label":json!(["name","address","phone","product"]).to_string(),
+            "structuralMembers":[member(0,2,"name"),member(3,10,"address"),
+                member(12,18,"phone"),member(20,23,"product")]});
+        let truth=|compared:&Value,task:&str,target:&Value|
+            structural_truth(&structure,rows(&compared["observations"]),None,task,target);
+        assert_eq!(truth(&compared,"partial_order",&pair),Some(false));
+        assert_eq!(truth(&compared,"whole_order",&whole),Some(false));
+        let mut wrong_occurrence=pair.clone();
+        wrong_occurrence["structuralMembers"][0]=member(5,9,"address");
+        assert_eq!(truth(&compared,"partial_order",&wrong_occurrence),None);
         compared["observations"][3]=obs(12,18,"phone",false);
         let counts=run(&compared);
         assert!(!counts.contains_key("whole_order"));
+        assert_eq!(truth(&compared,"whole_order",&whole),None);
+        assert_eq!(truth(&compared,"partial_order",&pair),Some(false));
+        assert_eq!(truth(&compared,"partial_order",&wrong_occurrence),None);
         assert_eq!(counts["partial_order"].weak.get(r#"["address","product"]"#),Some(&1));
         assert_eq!(counts["character_distance"].weak.get(r#"[["address","product"],17]"#),Some(&1));
         assert!(!counts["partial_order"].weak.keys().any(|k|k.contains("phone")));

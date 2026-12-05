@@ -1645,6 +1645,47 @@ mod tests{
                 .map(|k|summary[*k].as_u64().unwrap()).sum::<u64>());
         }
         assert_eq!(both["feature"]["validationSharedWithProbability"],true);
+
+        // Reuse this native discovery/confirmation/cohort fixture for
+        // structural learning. The document contains literal notes and
+        // thus cannot satisfy the existing isolated structural context.
+        // The verified structural ledger is still valid. This checks
+        // the full no-fit route, NOT positive calibration/application.
+        let mut structural_request=request.clone();
+        structural_request["task"]=json!("partial_order");
+        structural_request.as_object_mut().unwrap().remove("sourceKind");
+        let structural=fit_native(&structural_request,|orders,key|{
+            assert_eq!(orders.len(),1);
+            assert_eq!(orders[0]["id"],"fixture-1");
+            assert_eq!(key["task"],"partial_order");
+            let report=learning_context::summarize_confirmation(orders[0])?;
+            let row=report["fieldContextStatistics"].as_array().unwrap().iter().find(|row|
+                row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).as_ref()==Some(key))
+                .ok_or("verified structural contribution missing")?;
+            assert!(row["counts"]["weakCandidateOrders"].as_object().is_some_and(|m|!m.is_empty()));
+            Ok(BTreeMap::from([(orders[0]["id"].as_str().unwrap().to_owned(),row["counts"].clone())]))
+        }).unwrap();
+        assert_eq!(structural["ledgerCoverage"]["verifiedContextOrders"],1);
+        let p=&structural["probability"];
+        assert_eq!(p["trainingOrders"],1);
+        assert_eq!(p["calibrationSelectedOrders"],10);
+        assert_eq!(p["calibrationAttemptedOrders"],10);
+        assert_eq!(p["calibrationAnalysisFailedOrders"],0);
+        assert_eq!(p["calibrationSamples"],0);
+        assert_eq!(p["validationOrders"],1);
+        assert!(p["proposal"].is_null());
+        assert_eq!(p["probabilityEvaluationStatus"],"no_fit");
+        assert_eq!(p["activeBlendWeight"],0.0);
+        assert_eq!(p["approved"],false);
+        let held=&p["holdout"]["unchangedProxy"];
+        assert!(held["eligible"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(held["paired"],0);
+        for mode in ["baseline","feature","combined"]{
+            assert_eq!(held["allDecisions"][mode]["total"],held["eligible"]);
+        }
+        assert_eq!(held["allDecisions"]["combined"]["baselineFallback"],held["eligible"]);
+        assert_eq!(held["combinedDecisionSamples"],0);
+        assert_eq!(held["combinedApplication"]["noFittedPolicy"],held["eligible"]);
         assert_eq!(report["activeBlendWeight"],0.0);
         assert_eq!(report["approved"],false);
     }
