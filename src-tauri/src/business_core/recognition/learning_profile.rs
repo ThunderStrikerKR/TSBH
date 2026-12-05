@@ -735,7 +735,7 @@ pub(super) struct StructuralTypeContext<'a>{
     task:&'static str,
     geometry:&'a super::SourceGeometry<'a>,
     members:Vec<(&'a super::features::FeatureSlot,&'a super::DocumentSpan,Option<&'static str>,usize)>,
-    labels:BTreeMap<observations::Span,(usize,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>,
+    labels:BTreeMap<observations::Span,(usize,Option<usize>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>,
 }
 impl<'a> StructuralTypeContext<'a>{
     pub(super) fn from_common(task:&str,geometry:&'a super::SourceGeometry<'a>,
@@ -752,7 +752,7 @@ impl<'a> StructuralTypeContext<'a>{
         // complete context unless an independent repeat range is proven.
         let relative=matches!(task,"partial_order"|"line_distance"|"character_distance"|"paragraph_distance");
         let mut members=Vec::<(&super::features::FeatureSlot,&super::DocumentSpan,Option<&'static str>,usize)>::new();
-        let mut labels=BTreeMap::<observations::Span,(usize,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>::new();
+        let mut labels=BTreeMap::<observations::Span,(usize,Option<usize>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>::new();
         let mut region=0;
         let mut blocked_until=0;
         for (slot,independent,nonnested) in slots{
@@ -790,11 +790,16 @@ impl<'a> StructuralTypeContext<'a>{
                 region+=1;
                 continue;
             }
-            if task=="repeat"&&note_only{continue;}
+            if task=="repeat"&&note_only{
+                // Omitting a non-token cannot remove its physical extent
+                // from overlap protection for the following occurrence.
+                blocked_until=blocked_until.max(end);
+                continue;
+            }
             let occurrence=extent?;
             if fixed.is_none(){
                 let source=(geometry.utf16(occurrence.span.start),geometry.utf16(occurrence.span.end));
-                labels.insert(source,(members.len(),roles.into_iter()
+                labels.insert(source,(members.len(),None,roles.into_iter()
                     .map(|role|(role,std::cell::OnceCell::new())).collect()));
             }
             members.push((slot,&occurrence.span,fixed,region));
@@ -804,17 +809,18 @@ impl<'a> StructuralTypeContext<'a>{
             // One exact pair per competition; no aggregate vote or
             // Cartesian product. Never use another contested role as
             // a fixed endpoint or cross a potentially relevant barrier.
-            labels.retain(|_,(index,_)|{
+            labels.retain(|_,(index,pair,_)|{
                 let index=*index;
                 let region=members[index].3;
-                index.checked_sub(1).is_some_and(|i|members[i].3==region&&members[i].2.is_some())||
-                    members.get(index+1).is_some_and(|m|m.3==region&&m.2.is_some())
+                *pair=index.checked_sub(1).filter(|&i|members[i].3==region&&members[i].2.is_some())
+                    .or_else(||members.get(index+1).filter(|m|m.3==region&&m.2.is_some()).map(|_|index));
+                pair.is_some()
             });
         }else if labels.len()!=1{return None;}
         if labels.is_empty(){return None;}
         Some(Self{task,geometry,members,labels})
     }
-    fn compute_label(&self,source:observations::Span,index:usize,role:&'static str)->Option<StructuralLabel>{
+    fn compute_label(&self,source:observations::Span,pair:Option<usize>,role:&'static str)->Option<StructuralLabel>{
         let task=self.task;
         let members=&self.members;
         let geometry=self.geometry;
@@ -839,12 +845,10 @@ impl<'a> StructuralTypeContext<'a>{
                 (json!([r.period,r.cycles,r.remainder]).to_string(),lo..hi)
             },
             _=>{
-                let region=members[index].3;
-                let a=if index.checked_sub(1).is_some_and(|i|members[i].3==region&&members[i].2.is_some()){
-                    index-1
-                }else if members.get(index+1).is_some_and(|m|m.3==region&&m.2.is_some()){
-                    index
-                }else{return None;};
+                // The independent fixed endpoint was selected once.
+                // Adjacent participants cannot hide a more recent
+                // occurrence of the same role. Truth verifies the pair.
+                let a=pair?;
                 let b=a+1;
                 let pair=json!([kind(a),kind(b)]);
                 let label=match task{
@@ -872,8 +876,8 @@ impl<'a> StructuralTypeContext<'a>{
     // the candidate score nor its eligibility is cached.
     fn label(&self,task:&str,source:observations::Span,role:&'static str)->Option<&StructuralLabel>{
         if self.task!=task{return None;}
-        let (index,labels)=self.labels.get(&source)?;
-        labels.get(role)?.get_or_init(||self.compute_label(source,*index,role)).as_ref()
+        let (_,pair,labels)=self.labels.get(&source)?;
+        labels.get(role)?.get_or_init(||self.compute_label(source,*pair,role)).as_ref()
     }
 }
 pub(super) struct ReplayPolicy<'a>{
@@ -1265,7 +1269,7 @@ mod tests{
         assert!(key("partial_order","quantity").is_none());
         test_structure_context(raw,"partial_order",&specs,false,false,|ctx|{
             assert!(ctx.label("partial_order",(15,19),"name").is_none());
-            assert!(ctx.labels.values().flat_map(|(_,cells)|cells.values()).all(|v|v.get().is_none()));
+            assert!(ctx.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_none()));
         }).unwrap();
         assert!(test_structure_context(raw,"partial_order",&specs,true,false,|_|()).is_none());
         assert!(test_structure_context(raw,"partial_order",&specs,false,true,|_|()).is_none());
@@ -1276,6 +1280,15 @@ mod tests{
                 Some(json!(["phone","product"]).to_string()));
         }).unwrap();
         assert!(test_structure_context("미확정 전화 상품","whole_order",&local,true,false,|_|()).is_none());
+        for (task,expected) in [
+            ("line_distance",json!([["phone","product"],2])),
+            ("character_distance",json!([["phone","product"],4])),
+            ("paragraph_distance",json!([["phone","product"],1])),
+        ]{
+            test_structure_context("미확정 전화\n\n상품",task,&local,true,false,|ctx|{
+                assert_eq!(ctx.label(task,(8,10),"product").map(|v|v.0.clone()),Some(expected.to_string()));
+            }).unwrap();
+        }
         let notes:[(&str,&[&str]);3]=[("전화",&["phone"]),("상품",&["name","semantic"]),("메모",&["note"])];
         test_structure_context("전화 상품 메모","whole_order",&notes,false,false,|ctx|{
             assert_eq!(ctx.label("whole_order",(3,5),"product").map(|v|v.0.clone()),
@@ -1289,6 +1302,8 @@ mod tests{
                 Some(json!(["address","product"]).to_string()));
         }).unwrap();
         assert!(test_structure_context("전화 가상 주소 상품","whole_order",&multiple,false,false,|_|()).is_none());
+        let dependent:[(&str,&[&str]);2]=[("가상",&["name","semantic"]),("상품",&["name","semantic"])];
+        assert!(test_structure_context("가상 상품","partial_order",&dependent,false,false,|_|()).is_none());
         let mut counts=Supports::new();
         let labels=vec!["name".to_owned(),"product".to_owned()];
         counts.insert("name".into(),Support{weak:0,positive:3,negative:0});
@@ -1298,9 +1313,9 @@ mod tests{
         let repeated:[(&str,&[&str]);6]=[("가",&["name"]),("나",&["name"]),("다",&["name","semantic"]),
             ("라",&["semantic"]),("마",&["semantic"]),("바",&["semantic"])];
         test_structure_context("가 나 다 라 마 바","repeat",&repeated,false,false,|context|{
-            assert!(context.labels.values().flat_map(|(_,cells)|cells.values()).all(|v|v.get().is_none()));
+            assert!(context.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_none()));
             assert_eq!(context.label("repeat",(4,5),"name").map(|v|v.0.clone()),Some(json!([1,3,0]).to_string()));
-            assert!(context.labels[&(4,5)].1["product"].get().is_none());
+            assert!(context.labels[&(4,5)].2["product"].get().is_none());
             assert_eq!(context.label("repeat",(4,5),"product").map(|v|v.0.clone()),Some(json!([1,4,0]).to_string()));
             // A repeat scan occurs once, when the role is first consumed.
             assert!(std::ptr::eq(context.label("repeat",(4,5),"product").unwrap(),
@@ -1349,13 +1364,13 @@ mod tests{
             &[],&[],None,Some((&policy,&geometry,&mut protected)));
         assert_eq!(result.name,Some((0,line.len())));
         assert!(protected.is_empty());
-        assert!(context.labels.values().flat_map(|(_,cells)|cells.values()).all(|v|v.get().is_none()));
+        assert!(context.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_none()));
         let mut baseline=Vec::new();
         let ordinary=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
             &[],&[],None,Some((&policy,&geometry,&mut baseline)));
         assert!(ordinary.name.is_none());
         assert_eq!(baseline.len(),1);
-        assert!(context.labels.values().flat_map(|(_,cells)|cells.values()).all(|v|v.get().is_some()));
+        assert!(context.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_some()));
         policy.blend=Some(spec);
         let mut inputs=Vec::new();
         let learned=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
@@ -1695,9 +1710,9 @@ mod tests{
         assert_eq!(both["feature"]["validationSharedWithProbability"],true);
 
         // Reuse this native discovery/confirmation/cohort fixture for
-        // structural learning. The document contains literal notes and
-        // thus cannot satisfy the existing isolated structural context.
-        // The verified structural ledger is still valid. This checks
+        // structural learning. This document has verified ledger
+        // facts; the fixture requires no eligible structural sample.
+        // This checks
         // the full no-fit route, NOT positive calibration/application.
         let mut structural_request=request.clone();
         structural_request["task"]=json!("partial_order");
