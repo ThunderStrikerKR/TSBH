@@ -106,7 +106,7 @@ fn evidence(old:Value,new:Value,explicit:bool)->Option<Value>{
     explicit.then(||json!({"outcome":"explicit_correction_observed","eligibleForCandidateLearning":true,
         "negativeCandidates":[a],"positiveCandidates":[b]}))
 }
-fn client_context(order:&Value,compared:&Value)->Option<String>{
+pub(super) fn client_context(order:&Value,compared:&Value)->Option<String>{
     let snapshot=&order["confirmationSnapshot"];
     let first=&compared["initialRecognition"];
     let id=first["clientId"].as_str().filter(|v|!v.is_empty())?;
