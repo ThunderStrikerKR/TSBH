@@ -1,30 +1,28 @@
-//! Retained calibration and validation mathematics only.
+//! Shared diagnostic calibration and blending mathematics.
 //! No candidate extraction, classification, source scoring or operational
-//! dispatch. The future learner must optimize the common weights::Profile
-//! from verified human corrections; no candidate frequency classifier.
-//! This module is compiled only for tests until that integration is built.
-//! Retired numerical approval policy is not an operational authorization.
+//! approval. The previous numerical approval policy remains test-only.
+#[cfg(test)]
 use serde_json::{json,Value};
 const MIN_CALIBRATION_ORDERS:usize=5;
 const MIN_BLEND_ORDERS:usize=10;
 const SHADOW_TEMPERATURES:[f64;5]=[1.0,0.5,0.75,1.5,2.0];
 const SHADOW_SMOOTHING:[f64;5]=[0.0,0.01,0.05,0.10,0.20];
 
-struct ShadowCalibrationSample{distribution:Vec<f64>,actual:usize}
-struct BlendSample{legacy:Vec<f64>,shadow:Vec<f64>,actual:usize}
-fn shadow_transform(raw:&[f64],temperature:f64,smoothing:f64)->Vec<f64>{
+pub(super) struct ShadowCalibrationSample{pub(super) distribution:Vec<f64>,pub(super) actual:usize}
+pub(super) struct BlendSample{pub(super) legacy:Vec<f64>,pub(super) shadow:Vec<f64>,pub(super) actual:usize}
+pub(super) fn shadow_transform(raw:&[f64],temperature:f64,smoothing:f64)->Vec<f64>{
     let power=raw.iter().map(|p|p.powf(1.0/temperature)).collect::<Vec<_>>();
     let sum=power.iter().sum::<f64>();
     let uniform=smoothing/raw.len() as f64;
     power.into_iter().map(|p|(1.0-smoothing)*p/sum+uniform).collect()
 }
-fn multiclass_brier(p:&[f64],actual:usize)->f64{
+pub(super) fn multiclass_brier(p:&[f64],actual:usize)->f64{
     p.iter().enumerate().map(|(i,x)|(x-if i==actual{1.0}else{0.0}).powi(2)).sum()
 }
 #[derive(Default)]
-struct ShadowFit{orders:usize,losses:[f64;25]}
+pub(super) struct ShadowFit{orders:usize,losses:[f64;25]}
 impl ShadowFit{
-    fn add_order(&mut self,samples:&[ShadowCalibrationSample]){
+    pub(super) fn add_order(&mut self,samples:&[ShadowCalibrationSample]){
         if samples.is_empty(){return;}
         self.orders+=1;
         let mut sums=[0.0;25];
@@ -41,7 +39,7 @@ impl ShadowFit{
         }
         for (loss,sum) in self.losses.iter_mut().zip(sums){*loss+=sum/samples.len() as f64;}
     }
-    fn parameters(&self)->Option<(f64,f64)>{
+    pub(super) fn parameters(&self)->Option<(f64,f64)>{
         if self.orders<MIN_CALIBRATION_ORDERS{return None;}
         // Prefer identity on exact ties. No tuning on evaluation orders.
         let mut best=0;
@@ -52,13 +50,13 @@ impl ShadowFit{
     }
 }
 
-fn blend_distribution(a:&[f64],b:&[f64],w:f64)->Vec<f64>{
+pub(super) fn blend_distribution(a:&[f64],b:&[f64],w:f64)->Vec<f64>{
     a.iter().zip(b).map(|(x,y)|(1.0-w)*x+w*y).collect()
 }
 #[derive(Default)]
-struct BlendFit{orders:usize,loss:[f64;11]}
+pub(super) struct BlendFit{orders:usize,loss:[f64;11]}
 impl BlendFit{
-    fn add_order(&mut self,samples:&[BlendSample]){
+    pub(super) fn add_order(&mut self,samples:&[BlendSample]){
         if samples.is_empty(){return;}
         self.orders+=1;
         for (i,loss) in self.loss.iter_mut().enumerate(){
@@ -68,7 +66,7 @@ impl BlendFit{
                 .sum::<f64>()/samples.len() as f64;
         }
     }
-    fn weight(&self)->Option<f64>{
+    pub(super) fn weight(&self)->Option<f64>{
         if self.orders<MIN_BLEND_ORDERS{return None;}
         let mut best=0;
         for i in 1..11{if self.loss[i]+1e-10<self.loss[best]{best=i;}}
@@ -76,11 +74,13 @@ impl BlendFit{
     }
 }
 
+#[cfg(test)]
 fn governance_alpha(look:u64)->f64{
     // Per-monitoring-episode alpha budget: sum 1/(k(k+1)) = 1.
     // Four simultaneous one-sided/two-sided summaries per look.
     0.05/(4.0*look.max(1) as f64*(look.max(1) as f64+1.0))
 }
+#[cfg(test)]
 fn governance_verdict(report:&Value,alpha:f64)->&'static str{
     if report["status"]!="paired_model_replay_diagnostic_only"||report["currentSourceDigestsVerified"]!=true||
         report["sameFrozenInputs"]!=true||report["missingOrInactiveOrders"]!=0||
@@ -126,10 +126,11 @@ fn governance_verdict(report:&Value,alpha:f64)->&'static str{
     "insufficient"
 }
 
-fn valid_distribution(v:&[f64],n:usize)->bool{
+pub(super) fn valid_distribution(v:&[f64],n:usize)->bool{
     n>=2&&n<=4097&&v.len()==n&&v.iter().all(|p|p.is_finite()&&(0.0..=1.0).contains(p))
         &&(v.iter().sum::<f64>()-1.0).abs()<1e-8
 }
+#[cfg(test)]
 #[derive(Default)]
 struct ModelPairCounts{
     eligible:u64,baseline_covered:u64,candidate_covered:u64,paired:u64,
@@ -140,6 +141,7 @@ struct ModelPairCounts{
 }
 // Each observation is a whole-order mean in [-1,1]. Hoeffding does
 // not assume normally distributed errors or independent lines in an order.
+#[cfg(test)]
 fn order_delta_interval(values:&[f64],alpha:f64)->Value{
     if values.is_empty()||!(0.0..1.0).contains(&alpha){
         return json!({"orders":values.len(),"mean":null,"lower":null,"upper":null});
@@ -153,6 +155,7 @@ fn order_delta_interval(values:&[f64],alpha:f64)->Value{
         "assumes_independent_orders":true})
 }
 // Exact binomial tail evaluated in log space, including n=250.
+#[cfg(test)]
 fn binomial_tail(n:usize,k:usize,p:f64,upper:bool)->f64{
     if p<=0.0{return if if upper{0>=k}else{0<=k}{1.0}else{0.0};}
     if p>=1.0{return if if upper{n>=k}else{n<=k}{1.0}else{0.0};}
@@ -168,6 +171,7 @@ fn binomial_tail(n:usize,k:usize,p:f64,upper:bool)->f64{
 }
 // One-sided exact upper confidence bound for the probability that an
 // entire order's mean agreement deteriorates, not a field-level error rate.
+#[cfg(test)]
 fn order_harm_upper(n:usize,harm:usize,alpha:f64)->Option<f64>{
     if n==0||harm>n||!(0.0..1.0).contains(&alpha){return None;}
     if harm==n{return Some(1.0);}
@@ -178,6 +182,7 @@ fn order_harm_upper(n:usize,harm:usize,alpha:f64)->Option<f64>{
     }
     Some(hi)
 }
+#[cfg(test)]
 fn order_inference(values:&[f64],alpha:f64)->Value{
     let wins=values.iter().filter(|v|**v>1e-10).count();
     let losses=values.iter().filter(|v|**v< -1e-10).count();
@@ -189,6 +194,7 @@ fn order_inference(values:&[f64],alpha:f64)->Value{
         "orderHarmUpper":order_harm_upper(values.len(),losses,alpha),
         "alpha":alpha,"representativeLabelsVerified":false})
 }
+#[cfg(test)]
 impl ModelPairCounts{
     fn observe(&mut self,old:&str,actual:&str,a:Option<&str>,b:Option<&str>){
         self.eligible+=1;
