@@ -840,6 +840,27 @@ mod tests{
         let plain=super::super::analyze(raw,&state,None).unwrap();
         assert_eq!(out["recipients"],plain["recipients"]);
         assert!(plain.get("decisionTrace").is_none());
+        let pattern=&out["documentStructure"]["pattern"];
+        let mut support=Supports::new();
+        support.insert("previous".into(),Support{weak:0,positive:100,negative:0});
+        support.insert("next".into(),Support{weak:0,positive:0,negative:100});
+        let force_trial=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0};
+        let spec=BlendSpec{pattern,task:"recipient_ownership",kind:"address",counts:&support,fit:&force_trial};
+        let mut replays=Vec::new();
+        super::super::replay_common_profiles_inner(raw,&state,None,
+            &[weights::BASELINE,weights::BASELINE],true,Some(spec),|_,v|replays.push(v.clone())).unwrap();
+        assert_eq!(replays.len(),2);
+        assert_eq!(replays[0]["recipients"],out["recipients"]);
+        assert_eq!(replays[0]["documentStructure"],replays[1]["documentStructure"]);
+        assert!(replays[1]["decisionTrace"]["entries"].as_array().unwrap().iter().any(|v|
+            v["kind"]=="recipientOwner"&&v["probabilityRecommendationApplied"]==true));
+        // Existing recipient composition conflict/confirmation policy is
+        // still the consumer; the probability recommendation is not a
+        // command to assign the field.
+        for v in replays[1]["decisionTrace"]["entries"].as_array().unwrap().iter().filter(|v|
+            v["kind"]=="recipientOwner"&&v["probabilityRecommendationApplied"]==true){
+            if !v["confirmationBlocker"].is_null(){assert!(v["selected"].is_null());}
+        }
         let mut corrupted=out.clone();
         for v in corrupted["decisionTrace"]["entries"].as_array_mut().unwrap(){
             if v["kind"]=="recipientOwner"{v["candidateAnchors"]=json!([]);}
@@ -869,12 +890,22 @@ mod tests{
             "calibrationFrom":"2026-01-10T00:00:00Z",
             "validationFrom":"2026-01-20T00:00:00Z",
             "evaluationAsOf":"2026-01-30T00:00:00Z","orders":orders});
-        let report=super::super::execute("fit_common_probability_profile",request).unwrap();
+        let report=super::super::execute("fit_common_probability_profile",request.clone()).unwrap();
         assert_eq!(report["trainingOrders"],1);
         assert_eq!(report["calibrationOrders"],10);
         assert_eq!(report["validationOrders"],1);
         assert!(!report["proposal"].is_null());
         assert!(report["holdout"]["unchangedProxy"]["paired"].as_u64().is_some_and(|n|n>0));
+        let held=&report["holdout"]["unchangedProxy"];
+        assert_eq!(held["combinedDecisionSamples"],held["paired"]);
+        assert!(held["pairedCombinedConfirmedAgreement"].is_number());
+        let both=fit_both(&request).unwrap();
+        let paired=&both["probability"]["holdout"]["unchangedProxy"];
+        assert!(paired["paired"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(paired["combinedDecisionSamples"],paired["paired"]);
+        assert_eq!(paired["featureDecisionSamples"],paired["paired"]);
+        assert!(paired["pairedFeatureConfirmedAgreement"].is_number());
+        assert_eq!(both["feature"]["validationSharedWithProbability"],true);
         assert_eq!(report["activeBlendWeight"],0.0);
         assert_eq!(report["approved"],false);
     }

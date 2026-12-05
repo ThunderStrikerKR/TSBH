@@ -2919,11 +2919,13 @@ fn assess_recipient_owner(
     // prevent confirmation. Do not invent a confidence threshold or
     // resolve an ambiguous contact by its numerical rank.
     let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
+    let mut blended_recommendation=false;
     if !competing_records&&confirm_document&&anchors.iter().all(|&a|events[a].kind=="name"){
         if let Some(ranked)=shared.and_then(|f|f.blend.as_ref()).and_then(|blend|
             blend.rank("recipient_ownership",candidate.kind,geometry,(candidate.start,candidate.end),
                 anchors.iter().zip(&scores).map(|(&a,&score)|((events[a].start,events[a].end),score)))){
             recommended=ranked;
+            blended_recommendation=true;
         }
     }
     // A recommendation must also be supported by a distinct source
@@ -2965,6 +2967,7 @@ fn assess_recipient_owner(
             "confirmationEvidence":{"paragraphOwner":paragraph_owner,"cycleOwner":cycle_owner,
                 "patternOwner":pattern_owner,"neighborOwner":neighbor_owner},
             "weightProfile":profile.id,"weightVersion":profile.version});
+        if blended_recommendation{entry["probabilityRecommendationApplied"]=json!(true);}
         if boundary>0&&boundary<anchors.len(){
             let p=boundary-1;let n=boundary;
             let a=relation(&events[anchors[p]],candidate);
@@ -6334,6 +6337,7 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
     let source=projection.text();
     let mut search=ProductSearch::new(state,client_id(client));
+    search.trace=include_trace;
     let geometry=SourceGeometry::new(source);
     let phone=phone_regex();
     let label=recipient_label();
