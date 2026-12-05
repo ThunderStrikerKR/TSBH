@@ -2785,6 +2785,7 @@ struct OwnerAssessment{
     scores:Vec<i64>,
     separating:Vec<usize>,
     constrained:bool,
+    competition:Option<learning_profile::CompetitionInput>,
 }
 impl OwnerAssessment{
     fn fixed(owner:usize)->Self{
@@ -2828,7 +2829,7 @@ fn assess_recipient_owner(
     anchors:&[usize],events:&[Evidence],evidence_index:usize,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,index:&DeliveryOwnerIndex,
     complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
-)->OwnerAssessment{
+,replay:Option<&learning_profile::ReplayPolicy<'_>>)->OwnerAssessment{
     let candidate=&events[evidence_index];
     if candidate.kind=="name"{
         // A written name is a source coordinate of its own hypothesis,
@@ -2919,15 +2920,16 @@ fn assess_recipient_owner(
     // prevent confirmation. Do not invent a confidence threshold or
     // resolve an ambiguous contact by its numerical rank.
     let competing_records=index.competing_contact_records(anchors,events,evidence_index,geometry,shared);
-    let mut blended_recommendation=false;
-    if !competing_records&&confirm_document&&anchors.iter().all(|&a|events[a].kind=="name"){
-        if let Some(ranked)=shared.and_then(|f|f.blend.as_ref()).and_then(|blend|
-            blend.rank("recipient_ownership",candidate.kind,geometry,(candidate.start,candidate.end),
-                anchors.iter().zip(&scores).map(|(&a,&score)|((events[a].start,events[a].end),score)))){
-            recommended=ranked;
-            blended_recommendation=true;
-        }
-    }
+    let mut competition=if !competing_records&&confirm_document&&anchors.iter().all(|&a|events[a].kind=="name"){
+        replay.and_then(|policy|policy.competition("recipient_ownership",candidate.kind,geometry,
+            (candidate.start,candidate.end),anchors.iter().zip(&scores)
+                .map(|(&a,&score)|((events[a].start,events[a].end),score))))
+    }else{None};
+    let blended_recommendation=competition.as_mut().is_some_and(|input|{
+        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
+            recommended=ranked;input.applied=true;true
+        }else{false}
+    });
     // A recommendation must also be supported by a distinct source
     // relationship: a unique local block, a repeat, an observed order
     // bracket, or a direct core-field link. Scores alone cannot confirm.
@@ -2997,7 +2999,7 @@ fn assess_recipient_owner(
         .collect::<Vec<_>>();
     separating.sort_unstable();
     separating.dedup();
-    OwnerAssessment{selected,recommended,scores,separating,constrained:false}
+    OwnerAssessment{selected,recommended,scores,separating,constrained:false,competition}
 }
 #[cfg(test)]
 fn evaluate_recipient_owner(
@@ -3006,7 +3008,7 @@ fn evaluate_recipient_owner(
     complete:bool,confirm_document:bool,trace:&mut Option<Vec<Value>>,profile:weights::Profile
 )->Option<usize>{
     assess_recipient_owner(anchors,events,evidence_index,geometry,shared,index,
-        complete,confirm_document,trace,profile).selected
+        complete,confirm_document,trace,profile,None).selected
 }
 #[cfg(test)]
 fn recipient_owner_index(
@@ -3087,7 +3089,7 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     local_owner:Option<(usize,&'static str)>,direction_evidence:&str,
     evidence_index:usize,delivery_index:&DeliveryOwnerIndex,
     geometry:&SourceGeometry<'_>,features:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->OwnerAssessment{
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile,replay:Option<&learning_profile::ReplayPolicy<'_>>)->OwnerAssessment{
     if let [anchor]=anchors{
         let relation=if local_owner.is_some_and(|(_,r)|r=="explicit_selected_recipient_record"){
             Some("explicit_selected_recipient_record")
@@ -3137,12 +3139,16 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     let mut recommended=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
         (Some(c.3)==best).then_some(i)));
     let source=&events[evidence_index];
-    if source.kind=="product"&&!local_owner.is_some_and(|(_,r)|r=="explicit_selected_recipient_record")&&
+    // Local independent ownership does not depend on numerical ranking.
+    let mut competition=if source.kind=="product"&&local_owner.is_none()&&
         anchors.iter().all(|&a|events[a].kind=="name"){
-        if let Some(ranked)=features.and_then(|f|f.blend.as_ref()).and_then(|blend|
-            blend.rank("product_ownership","product",geometry,(source.start,source.end),
-                anchors.iter().zip(&candidates).map(|(&a,c)|((events[a].start,events[a].end),c.3)))){
-            recommended=ranked;
+        replay.and_then(|policy|policy.competition("product_ownership","product",geometry,
+            (source.start,source.end),anchors.iter().zip(&candidates)
+                .map(|(&a,c)|((events[a].start,events[a].end),c.3))))
+    }else{None};
+    if let Some(input)=competition.as_mut(){
+        if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
+            recommended=ranked;input.applied=true;
         }
     }
     let repeated=unique_candidate(candidates.iter().enumerate().filter_map(|(i,c)|
@@ -3188,7 +3194,7 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     separating.sort_unstable();
     separating.dedup();
     OwnerAssessment{selected,recommended,scores:candidates.iter().map(|c|c.3).collect(),
-        separating,constrained:local_owner.is_some_and(|(_,reason)|reason=="explicit_selected_recipient_record")}
+        separating,constrained:local_owner.is_some_and(|(_,reason)|reason=="explicit_selected_recipient_record"),competition}
 }
 fn unique_candidate(mut candidates:impl Iterator<Item=usize>)->Option<usize>{
     let first=candidates.next()?;
@@ -3215,6 +3221,7 @@ struct CompositionEvaluation{
     supported_composition:Vec<bool>,
     candidate_to_recipient:Vec<Option<usize>>,
     manual_document:bool,
+    competitions:Vec<learning_profile::CompetitionInput>,
 }
 impl CompositionEvaluation{
     fn confirmed_links(&self)->HashMap<usize,usize>{
@@ -3227,7 +3234,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
     rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],provisional:&HashSet<usize>,
     geometry:&SourceGeometry<'_>,shared_features:Option<&features::DocumentFeatures<'_,'_,'_>>,
     cycles:Option<&features::DeliveryCycles>,trace:&mut Option<Vec<Value>>,
-    profile:weights::Profile)->CompositionEvaluation{
+    profile:weights::Profile,replay:Option<&learning_profile::ReplayPolicy<'_>>)->CompositionEvaluation{
     let delivery_index=DeliveryOwnerIndex::build(anchors,events,rows,geometry,shared_features,
         cycles,Some(representatives),profile);
     // Resolve against the shared delivery composition hypotheses before deciding which
@@ -3242,7 +3249,7 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
     let delivery_assessments=events.iter().enumerate().map(|(i,e)|{
         if matches!(e.kind,"product"|"quantity"){OwnerAssessment::default()}
         else{assess_recipient_owner(anchors,events,i,geometry,shared_features,
-            &delivery_index,shared_features.is_some(),true,trace,profile)}
+            &delivery_index,shared_features.is_some(),true,trace,profile,replay)}
     }).collect::<Vec<_>>();
     let mut owners=delivery_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
     let mut addresses=vec![Vec::<usize>::new();graph_size];
@@ -3317,13 +3324,13 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
         let local=local_delivery_owner(anchors,events,i,&delivery_index.cycles,shared_features)
             .map(|i|(i,"unambiguous_named_product_block"));
         assess_product_owner(anchors,events,e.start,quantity_leading,local,
-            "observed_quantity_direction",i,&delivery_index,geometry,shared_features,&mut None,profile)
+            "observed_quantity_direction",i,&delivery_index,geometry,shared_features,&mut None,profile,None)
     }).collect::<Vec<_>>();
     let product_assessments=product_hits.iter().zip(&local_owners).map(|(hit,local_owner)|{
         if !hit.scope.is_individual(){return OwnerAssessment::default();}
         assess_product_owner(anchors,events,events[hit.evidence].start,
             document_leading,*local_owner,direction_evidence,hit.evidence,&delivery_index,
-            geometry,shared_features,trace,profile)
+            geometry,shared_features,trace,profile,replay)
     }).collect::<Vec<_>>();
     let product_owners=product_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
     let detached_owners=detached_assessments.iter().map(|decision|decision.selected).collect::<Vec<_>>();
@@ -3444,10 +3451,12 @@ fn evaluate_composition(anchors:&[usize],representatives:&[Vec<usize>],events:&[
         Some(result)
     }).collect::<Vec<_>>();
 
+    let competitions=delivery_assessments.into_iter().chain(product_assessments)
+        .filter_map(|assessment|assessment.competition).collect();
     CompositionEvaluation{delivery_index,owners,conflict,addresses,contact_conflict_sources,
         product_owners,detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
-        candidate_to_recipient,manual_document}
+        candidate_to_recipient,manual_document,competitions}
 }
 // Compare a fused composition with each evidence-driven split using the
 // same evaluated links. A split is not confirmed merely by reducing a
@@ -3536,13 +3545,13 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
     events:&[Evidence],rows:&[SelectedRecord<'_,'_>],product_hits:&[ProductHit],
     provisional:&HashSet<usize>,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,cycles:Option<&features::DeliveryCycles>,
-    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->CompositionEvaluation{
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile,replay:Option<&learning_profile::ReplayPolicy<'_>>)->CompositionEvaluation{
     // Ordinary documents run the original graph exactly once. Alternative
     // graphs are evaluated only when the original field constraints expose
     // incompatible values. Reuse the collected source and feature view.
     let mut base_trace=trace.as_ref().map(|_|Vec::new());
     let base=evaluate_composition(anchors,representatives,events,rows,product_hits,
-        provisional,geometry,shared,cycles,&mut base_trace,profile);
+        provisional,geometry,shared,cycles,&mut base_trace,profile,replay);
     let mut comparisons=trace.as_ref().map(|_|Vec::new());
     let mut winning=None;
     let mut multiple=false;
@@ -3570,7 +3579,7 @@ fn compare_conflicting_compositions(anchors:&mut Vec<usize>,representatives:&mut
                 split_reps.insert(at,vec![source]);
                 let mut split_trace=trace.as_ref().map(|_|Vec::new());
                 let split=evaluate_composition(&split_anchors,&split_reps,events,rows,product_hits,
-                    provisional,geometry,shared,cycles,&mut split_trace,profile);
+                    provisional,geometry,shared,cycles,&mut split_trace,profile,replay);
                 let base_links=base_links.get_or_insert_with(||base.confirmed_links());
                 let structural_viable=split_preserves_relations(&base,base_links,anchors,&split,&split_anchors,&split_reps,
                     parent,source,&conflicting,events,rows,shared);
@@ -3845,7 +3854,7 @@ fn merge_recipient_role_compositions(base:&CompositionEvaluation,anchors:&[usize
     representatives:&[Vec<usize>],events:&[Evidence],hits:&[ProductHit],provisional:&HashSet<usize>,
     alternatives:&[RoleComposition],rows:&[SelectedRecord<'_,'_>],geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,trace:bool,
-    profile:weights::Profile,base_plan:Option<&ItemQuantityPlan>)->Option<RoleComposition>{
+    profile:weights::Profile,base_plan:Option<&ItemQuantityPlan>,replay:Option<&learning_profile::ReplayPolicy<'_>>)->Option<RoleComposition>{
     let reps=|a:&[usize],r:&[Vec<usize>]|a.iter().copied().zip(r.iter().cloned()).collect::<HashMap<_,_>>();
     let item_map=|h:&[ProductHit]|h.iter().cloned().map(|h|(h.evidence,h)).collect::<HashMap<_,_>>();
     let pending=|p:&HashSet<usize>|p.iter().copied().map(|i|(i,())).collect::<HashMap<_,_>>();
@@ -3915,7 +3924,7 @@ fn merge_recipient_role_compositions(base:&CompositionEvaluation,anchors:&[usize
     let cycles=shared.and_then(|f|f.delivery_cycles(&evaluation_events,&excluded));
     let mut next_trace=trace.then(Vec::new);
     let next=evaluate_composition(&next_anchors,&next_reps,&evaluation_events,rows,&next_hits,
-        &next_provisional,geometry,shared,cycles.as_ref(),&mut next_trace,profile);
+        &next_provisional,geometry,shared,cycles.as_ref(),&mut next_trace,profile,replay);
     // The combined graph must actually reproduce the compatible
     // relation changes, including quantity endpoints. Neither local
     // viability nor the sum of local ranks authorizes the combination.
@@ -3936,7 +3945,7 @@ fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
     roles:&[(usize,Evidence,ProductHit)],base_links:&HashMap<usize,usize>,
     base_pairs:&HashSet<(usize,usize)>,base_plan:&ItemQuantityPlan,
     geometry:&SourceGeometry<'_>,shared:Option<&features::DocumentFeatures<'_,'_,'_>>,
-    trace:bool,profile:weights::Profile)->(Option<RoleComposition>,bool,bool,bool,bool){
+    trace:bool,profile:weights::Profile,replay:Option<&learning_profile::ReplayPolicy<'_>>)->(Option<RoleComposition>,bool,bool,bool,bool){
     let changed=roles.iter().map(|(source,_,_)|*source).collect::<HashSet<_>>();
     if changed.len()!=roles.len(){return (None,false,false,false,false);}
     let mut next_events=events.to_vec();
@@ -3958,7 +3967,7 @@ fn evaluate_product_role_group(base:&CompositionEvaluation,anchors:&[usize],
     let (next_anchors,next_reps)=recipient_composition_anchors(&next_events,names,
         &next_provisional,rows,&next_hits,shared,next_cycles.as_ref(),&mut next_trace);
     let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
-        &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
+        &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile,replay);
     let mut next_scores=HashMap::new();
     let next_plan=composition_quantity_plan(&next,&next_hits,&next_events,
         geometry,shared,profile,&mut next_scores);
@@ -4052,10 +4061,10 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
     provisional:&mut HashSet<usize>,reconsidered:&HashSet<usize>,
     reverse_roles:Vec<(usize,Evidence,ProductHit)>,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,cycles:Option<&features::DeliveryCycles>,
-    trace:&mut Option<Vec<Value>>,profile:weights::Profile)->CompositionEvaluation{
+    trace:&mut Option<Vec<Value>>,profile:weights::Profile,replay:Option<&learning_profile::ReplayPolicy<'_>>)->CompositionEvaluation{
     let mut base_trace=trace.as_ref().map(|_|Vec::new());
     let base=compare_conflicting_compositions(anchors,representatives,events,rows,hits,
-        provisional,geometry,shared,cycles,&mut base_trace,profile);
+        provisional,geometry,shared,cycles,&mut base_trace,profile,replay);
     if shared.is_none()||(provisional.is_empty()&&reverse_roles.is_empty()){
         if let (Some(log),Some(entries))=(trace.as_mut(),base_trace){log.extend(entries);}
         return base;
@@ -4168,7 +4177,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let next_cycles=shared.and_then(|f|f.delivery_cycles(&next_events,&excluded));
         let mut next_trace=trace.as_ref().map(|_|Vec::new());
         let next=evaluate_composition(&next_anchors,&next_reps,&next_events,rows,&next_hits,
-            &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile);
+            &next_provisional,geometry,shared,next_cycles.as_ref(),&mut next_trace,profile,replay);
         let next_links=independent_composition_links(&next,&next_anchors,&next_events,shared);
         let conflicting_sources=conflicting.iter().map(|&i|hits[i].evidence).collect::<HashSet<_>>();
         let pattern_improves=recipient_name_pattern_improves(&base,anchors,&next,&next_anchors,
@@ -4258,7 +4267,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             let source=role.0;
             let (result,actual_pair,role_supported,preserves,quantity_preserved)=evaluate_product_role_group(
                 &base,anchors,events,rows,hits,provisional,reconsidered,std::slice::from_ref(role),
-                &base_links,base_pairs,base_plan,geometry,shared,trace.is_some(),profile);
+                &base_links,base_pairs,base_plan,geometry,shared,trace.is_some(),profile,replay);
             if let Some(log)=comparisons.as_mut(){
                 log.push(json!({"kind":"recipientRoleAlternative","sourceByte":events[source].start,
                     "sourceKind":"product","evaluated":true,"independentQuantity":actual_pair,
@@ -4286,7 +4295,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
         let (result,actual_pair,role_supported,preserves,quantity_preserved)=evaluate_product_role_group(
             &base,anchors,events,rows,hits,provisional,reconsidered,&group,&base_links,
             independent_pairs.as_ref().expect("base pairs"),base_quantity_plan.as_ref().expect("base plan"),
-            geometry,shared,trace.is_some(),profile);
+            geometry,shared,trace.is_some(),profile,replay);
         if let Some(log)=comparisons.as_mut(){
             log.push(json!({"kind":"dependentProductRoleComposition",
                 "sources":group.iter().map(|r|events[r.0].start).collect::<Vec<_>>(),
@@ -4317,7 +4326,7 @@ fn compare_recipient_alternatives(anchors:&mut Vec<usize>,representatives:&mut V
             0=>None,
             1=>viable_roles.pop(),
             _=>merge_recipient_role_compositions(&base,anchors,representatives,events,hits,
-                provisional,&viable_roles,rows,geometry,shared,trace.is_some(),profile,base_quantity_plan.as_ref()),
+                provisional,&viable_roles,rows,geometry,shared,trace.is_some(),profile,base_quantity_plan.as_ref(),replay),
         }
     }else{None};
     let ambiguous=!ambiguous_sources.is_empty()||count>1&&winning.is_none();
@@ -4751,34 +4760,6 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
         }else{
             update_quantity_best(&mut detached_best[edge.item],score,edge.source);
             update_quantity_best(source_best.entry(edge.source).or_default(),score,edge.item);
-        }
-    }
-    // The learned quantity distribution is conditional on a source
-    // count, so it can replace only the existing source-side detached
-    // recommendation. Never compare normalized probabilities across
-    // different counts or override the independent direct resolver.
-    if let Some(blend)=features.and_then(|f|f.blend.as_ref())
-        .filter(|b|b.applies("quantity_link","quantity")){
-        let mut by_source=BTreeMap::<usize,Vec<(usize,i64)>>::new();
-        let mut unsupported=HashSet::new();
-        for &(edge,score) in &scored{
-            let hit=&hits[planned[edge.item]];
-            if edge.direct||!edge.supported||edge.state==QuantityRelationState::Dominated||
-                hit.each||hit.scope.is_common(){
-                unsupported.insert(edge.source);
-            }else{by_source.entry(edge.source).or_default().push((edge.item,score));}
-        }
-        for (source,group) in by_source{
-            if unsupported.contains(&source){continue;}
-            let count=&events[source];
-            if let Some(ranked)=blend.rank("quantity_link","quantity",geometry,(count.start,count.end),
-                group.iter().map(|&(item,score)|{
-                    let e=&events[hits[planned[item]].evidence];((e.start,e.end),score)
-                })){
-                if let Some(Some((_,owner)))=source_best.get_mut(&source){
-                    *owner=ranked.map(|i|group[i].0);
-                }
-            }
         }
     }
     let mut selected=confirmed_direct;
@@ -5398,7 +5379,7 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
     let mut result=evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
-        &shared_features,&person_label,&mut search)?;
+        &shared_features,&person_label,&mut search,false,None)?;
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
@@ -6303,23 +6284,25 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>)->Result<Value,String>{
+    search:&mut ProductSearch<'a,'s>,capture:bool,blend:Option<learning_profile::BlendSpec<'_>>)->Result<Value,String>{
     let common=shared_features.as_ref().map(|_|document.evaluate_source_relations(geometry,search));
     let independent_structure=shared_features.as_ref().zip(common).map(|(features,relations)|{
-        let mut structure=features.blend.as_ref().map(|blend|blend.structure().clone())
-            .unwrap_or_else(||features.learning_projection());
+        let mut structure=features.learning_projection();
         project_learning_sources(relations,geometry,&mut structure);
         structure
     });
+    let mut evidence=json!({"documentStructure":independent_structure});
+    let policy=capture.then(||learning_profile::ReplayPolicy{first:&evidence,blend});
+    let replay=policy.as_ref();
     let rows=document.evaluate_rows(search,shared_features.as_ref());
     let base=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-        geometry,document,shared_features,person_label,search,rows.clone())?;
+        geometry,document,shared_features,person_label,search,rows.clone(),replay)?;
     let mut result=if document.incomplete||shared_features.is_none(){base.output}else{
         compare_record_compositions(base,raw,state,client,include_trace,profile,experiment,
-            geometry,document,shared_features,person_label,search,&rows)?
+            geometry,document,shared_features,person_label,search,&rows,replay)?
     };
     // The exact same source evidence accompanies every selected view.
-    result["documentStructure"]=independent_structure.unwrap_or(Value::Null);
+    result["documentStructure"]=evidence["documentStructure"].take();
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
     Ok(result)
@@ -6342,24 +6325,19 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let phone=phone_regex();
     let label=recipient_label();
     let document=collect_document(&geometry,&phone,&label,&mut search);
-    let mut shared=features::DocumentFeatures::build(&geometry,&document);
+    let shared=features::DocumentFeatures::build(&geometry,&document);
     if document.incomplete||shared.is_none(){return Err("공통 후보 추출 불완전".into());}
     let count=search.probes.len();
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
         let sender=prepare_sender(raw,state,client,include_trace,profile);
         if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
-        if i+1==profiles.len(){
-            if let Some(spec)=blend{
-                let f=shared.as_mut().ok_or("공통 특징 누락")?;
-                f.blend=learning_profile::BlendReplay::new(spec,f.learning_projection());
-            }
-        }
+        let policy=if i+1==profiles.len(){blend}else{None};
         search.profile=profile;
         search.trace=include_trace;
         for probe in search.probes.values_mut(){probe.evaluated=None;}
         let mut out=evaluate_prepared(source,state,client,include_trace,profile,false,&geometry,&document,
-            &shared,&label,&mut search)?;
+            &shared,&label,&mut search,include_trace,policy)?;
         if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
             ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
         projection.restore(&mut out)?;
@@ -6961,7 +6939,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,
     shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,person_label:&Regex,
-    search:&mut ProductSearch<'a,'s>,selected:&[SelectedRecord<'_,'a>])->Result<Value,String>{
+    search:&mut ProductSearch<'a,'s>,selected:&[SelectedRecord<'_,'a>],replay:Option<&learning_profile::ReplayPolicy<'_>>)->Result<Value,String>{
     // The baseline row sequence has already been evaluated. The
     // candidate pool and selected extents are immutable throughout
     // comparison; avoid rescanning the initial partition.
@@ -6988,7 +6966,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             let base_relations=base_relations.get_or_insert_with(||base.relationships());
             let rows=document.evaluate_row_partition_reusing(search,shared_features.as_ref(),&[(g,p)],Some(selected));
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                geometry,document,shared_features,person_label,search,rows)?;
+                geometry,document,shared_features,person_label,search,rows,replay)?;
             let relations=next.relationships();
             // Retain independent established relationships, not the
             // previous partition coordinates. A mere increase in row
@@ -7054,7 +7032,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice),selected)
                 else{excluded[i]=true;ambiguous=true;continue;};
             let candidate=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                geometry,document,shared_features,person_label,search,rows)?;
+                geometry,document,shared_features,person_label,search,rows,replay)?;
             let candidate_relations=candidate.relationships();
             let contested=contested_bytes.iter().map(|&(p,q)|
                 ((geometry.utf16(p.0) as u64,geometry.utf16(p.1) as u64),
@@ -7124,7 +7102,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
                 if let Some(choice)=common_configuration_boundary(document,g,&local,&maximal,geometry){
                     if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),std::slice::from_ref(&choice),selected){
                         let view=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                            geometry,document,shared_features,person_label,search,rows)?;
+                            geometry,document,shared_features,person_label,search,rows,replay)?;
                         let relations=view.relationships();
                         // Re-evaluation must establish precisely the
                         // common independent facts, not invent a new one.
@@ -7158,7 +7136,7 @@ fn compare_record_compositions<'a,'s>(mut base:RecordComposition,raw:&'a str,sta
             }).collect::<Vec<_>>();
             if let Some(rows)=boundary_choice_rows(document,search,shared_features.as_ref(),&choices,selected){
             let next=evaluate_record_composition(raw,state,client,include_trace,profile,experiment,
-                geometry,document,shared_features,person_label,search,rows)?;
+                geometry,document,shared_features,person_label,search,rows,replay)?;
             joint_evaluated=true;
             // Re-evaluate the combined partitions. Every independent
             // relationship from the winning single hypotheses must
@@ -7198,7 +7176,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     include_trace:bool,profile:weights::Profile,experiment:bool,geometry:&SourceGeometry<'a>,
     document:&DocumentCandidates<'a,'s>,shared_features:&Option<features::DocumentFeatures<'_,'a,'s>>,
     person_label:&Regex,mut search:&mut ProductSearch<'a,'s>,
-    rows:Vec<SelectedRecord<'_,'a>>)->Result<RecordComposition,String>{
+    rows:Vec<SelectedRecord<'_,'a>>,replay:Option<&learning_profile::ReplayPolicy<'_>>)->Result<RecordComposition,String>{
     let mut trace=include_trace.then(Vec::<Value>::new);
     // This is only the cache-completeness signal, not certification that
     // all competing record/zone/type hypotheses have been discovered.
@@ -7739,9 +7717,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let CompositionEvaluation{delivery_index,mut owners,conflict,addresses:_,contact_conflict_sources,
         mut product_owners,mut detached_owners,detached_assessments,independent,linked,explicit,
         type_confirmed,shared_destinations,composition_supported,supported_composition,
-        candidate_to_recipient,manual_document}=compare_recipient_alternatives(&mut anchors,&mut representatives,&mut events,
+        candidate_to_recipient,manual_document,competitions}=compare_recipient_alternatives(&mut anchors,&mut representatives,&mut events,
             &rows,&mut product_hits,&mut provisional,&reconsidered_names,reverse_roles,&geometry,
-            shared_features.as_ref(),cycles.as_ref(),&mut trace,profile);
+            shared_features.as_ref(),cycles.as_ref(),&mut trace,profile,replay);
     let graph_size=anchors.len().max(1);
     let candidate_anchors=anchors.clone();
     for source in contact_conflict_sources.into_iter().flatten(){
@@ -8220,6 +8198,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned,
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
         "documentStructure":null});
+    if replay.is_some(){
+        result["competitionInputs"]=Value::Array(competitions.into_iter().map(|input|input.wire()).collect());
+    }
     if document.incomplete{result["recognitionComplete"]=json!(false);}
     if let Some(mut log)=trace{
         // Every evaluated SKU probe is traceable back to its original
@@ -8665,7 +8646,7 @@ mod tests {
             assert_eq!(sole_delivery_relation(0,source,&events,&index,None),None);
             if source==3||source==4{
                 assert_eq!(assess_recipient_owner(&anchors,&events,source,&geometry,None,
-                    &index,true,true,&mut None,profile).selected,None);
+                    &index,true,true,&mut None,profile,None).selected,None);
             }
         }
         index.cycles=vec![Some(0),Some(0),Some(0),Some(1),Some(1),Some(1),Some(1)];
@@ -9547,10 +9528,10 @@ mod tests {
         let shared=features::DocumentFeatures::build(&geometry,&doc);
         let rows=doc.evaluate_rows(&search,shared.as_ref());
         let initial=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,rows.clone(),None).unwrap();
         let initial_relations=initial.relationships();
         let mut out=compare_record_compositions(initial,raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,&rows,None).unwrap();
         boundary_test_diagnostics(&out);
         let entries=out["decisionTrace"]["entries"].as_array().unwrap();
         let viable=entries.iter().filter(|e|e["kind"]=="recordCompositionAlternative"&&
@@ -9600,9 +9581,9 @@ mod tests {
         let occurrence_count=doc.occurrences.len();
         let rows=doc.evaluate_rows(&search,shared.as_ref());
         let base=evaluate_record_composition(raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search,rows.clone()).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,rows.clone(),None).unwrap();
         let result=compare_record_compositions(base,raw,&catalog,None,true,weights::BASELINE,false,
-            &geometry,&doc,&shared,&label,&mut search,&rows).unwrap();
+            &geometry,&doc,&shared,&label,&mut search,&rows,None).unwrap();
         assert_eq!(search.probes.len(),count);
         assert_eq!(doc.occurrences.len(),occurrence_count);
         let row=&result["recipients"][0];
@@ -10470,7 +10451,7 @@ mod tests {
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
         let shared=features::DocumentFeatures::build(&geometry,&document);
         let result=evaluate_prepared(raw,&catalog,None,false,weights::BASELINE,false,
-            &geometry,&document,&shared,&recipient_label(),&mut search).unwrap();
+            &geometry,&document,&shared,&recipient_label(),&mut search,false,None).unwrap();
         assert_eq!(result["recipients"][0]["items"][0]["quantity"],2);
         assert_eq!(result["recipients"][0]["items"][0]["quantityConfirmed"],true);
         assert_eq!(slice.source_roles.lock().unwrap().len(),1);
@@ -12195,13 +12176,13 @@ mod tests {
             let anchors=[anchor];
             let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,None,profile);
             assert_eq!(assess_recipient_owner(&anchors,&events,anchor,&geometry,None,&index,
-                true,true,&mut None,profile).selected,Some(0));
+                true,true,&mut None,profile,None).selected,Some(0));
             assert_eq!(assess_recipient_owner(&anchors,&events,1-anchor,&geometry,None,&index,
-                true,true,&mut None,profile).selected,None);
+                true,true,&mut None,profile,None).selected,None);
         }
         let index=DeliveryOwnerIndex::build(&[],&events,&[],&geometry,None,None,None,profile);
         assert_eq!(assess_recipient_owner(&[],&events,0,&geometry,None,&index,
-            true,true,&mut None,profile).selected,None);
+            true,true,&mut None,profile,None).selected,None);
     }
     #[test]
     fn unrelated_omitted_address_does_not_change_direct_address_scores(){
@@ -12490,12 +12471,12 @@ mod tests {
             let index=DeliveryOwnerIndex::build(&anchors,&events,&[],&geometry,None,None,Some(&reps),profile);
             assert_eq!(index.explicit[2],None);
             let mut trace=Some(Vec::new());
-            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,true,true,&mut trace,profile);
+            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,true,true,&mut trace,profile,None);
             assert!(!decision.constrained);
             assert!(decision.eligible(0)&&decision.eligible(1));
             assert_eq!(decision.scores.len(),2);
             assert!(!decision.independently_distinguishes(1));
-            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,false,true,&mut None,profile);
+            let decision=assess_recipient_owner(&anchors,&events,2,&geometry,None,&index,false,true,&mut None,profile,None);
             assert_eq!(decision.selected,None);
         }
     }

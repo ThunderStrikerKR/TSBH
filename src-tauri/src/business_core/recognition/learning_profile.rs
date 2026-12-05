@@ -315,74 +315,23 @@ struct ProbabilitySample{
     blended_confirmed:Option<bool>,
     feature_confirmed:Option<bool>,
 }
-fn byte_span(raw:&str,geometry:&super::SourceGeometry<'_>,v:&Value)->Option<observations::Span>{
-    let a=usize::try_from(v["startByte"].as_u64()?).ok()?;
-    let b=usize::try_from(v["endByte"].as_u64()?).ok()?;
-    if a>=b||b>raw.len()||!raw.is_char_boundary(a)||!raw.is_char_boundary(b){return None;}
-    Some((geometry.utf16(a),geometry.utf16(b)))
-}
-// Consume the chosen common composition's original competitive scores.
-// Never reconstruct target positions from selected recipient/item indices.
-// Fixed, shared, incomplete, or incompatible competitions have no
-// comparable categorical distribution and remain on the baseline route.
-fn common_sample(raw:&str,geometry:&super::SourceGeometry<'_>,units:&[u16],out:&Value,o:&Value)
+// Consume the chosen evaluator's eligible competition directly, not trace.
+fn common_sample(raw:&str,_geometry:&super::SourceGeometry<'_>,units:&[u16],out:&Value,o:&Value)
     ->Option<ProbabilitySample>{
-    if out["recognitionComplete"]==false||out["decisionTrace"]["complete"]!=true{return None;}
     let source=observations::position(units,&o["source"])?;
     let target=observations::position(units,&o["finalAnchor"])?;
-    let task=o["task"].as_str()?;
-    let entries=out["decisionTrace"]["entries"].as_array()?;
-    let matching=|v:&Value|byte_span(raw,geometry,v)==Some(source);
-    let mut candidates=Vec::new();
-    match task{
-        "recipient_ownership"=>{
-            let mut found=entries.iter().filter(|v|v["kind"]=="recipientOwner"&&matching(v));
-            let entry=found.next()?;
-            if found.next().is_some()||entry["sourceKind"]!=o["sourceKind"]||
-                !entry["constraint"].is_null()||entry["confirmationBlocker"]=="competing_contact_record_explanations"{
-                return None;
-            }
-            let scores=entry["candidateScores"].as_array()?;
-            let anchors=entry["candidateAnchors"].as_array()?;
-            if scores.len()!=anchors.len(){return None;}
-            for (a,score) in anchors.iter().zip(scores){
-                if a["kind"]!="name"{return None;}
-                candidates.push((byte_span(raw,geometry,a)?,score.as_i64()?));
-            }
-        }
-        "product_ownership"=>{
-            for entry in entries.iter().filter(|v|v["kind"]=="productOwner"&&matching(v)){
-                let a=&entry["candidateAnchor"];
-                if entry["constrained"]!=false||a["kind"]!="name"||entry["scoreRole"]!="competitive"{return None;}
-                candidates.push((byte_span(raw,geometry,a)?,entry["normalizedScore"].as_i64()?));
-            }
-        }
-        "quantity_link"=>{
-            let mut group=None;
-            for entry in entries.iter().filter(|v|matches!(v["kind"].as_str(),
-                Some("quantityLink"|"detachedQuantityLink"))&&matching(v)){
-                if entry["common"]!=false||entry["explicitEach"]!=false{return None;}
-                if entry["eligible"]!=true||entry["dominatedByDeclaredOrder"]==true{continue;}
-                let key=(entry["recipient"].as_u64()?,entry["kind"].as_str()?);
-                if group.is_some_and(|prior|prior!=key){return None;}
-                group=Some(key);
-                candidates.push((byte_span(raw,geometry,&entry["candidateProduct"])?,
-                    entry["normalizedScore"].as_i64()?));
-            }
-        }
-        _=>return None,
-    }
-    if candidates.len()<2||candidates.len()>4097{return None;}
-    let mut unique=BTreeSet::new();
-    let mut labels=Vec::new();
-    for &(a,_) in &candidates{
-        if !unique.insert(a){return None;}
-        labels.push(observations::relationship_label(out,source,a,task)?);
-    }
-    if labels.iter().collect::<BTreeSet<_>>().len()!=labels.len(){return None;}
-    let truth=candidates.iter().position(|&(a,_)|a==target)?;
+    let mut inputs=out["competitionInputs"].as_array()?.iter().filter(|input|
+        input["task"]==o["task"]&&input["sourceKind"]==o["sourceKind"]&&
+        observations::position(units,&input["source"])==Some(source));
+    let input=inputs.next()?;
+    if inputs.next().is_some(){return None;}
+    let candidates=input["targets"].as_array()?;
+    let truth=candidates.iter().position(|a|observations::position(units,a)==Some(target))?;
+    let labels=candidates.iter().map(|a|a["label"].as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
     if o["finalCandidates"]!=json!([labels[truth]]){return None;}
-    let base=base_distribution(&candidates.iter().map(|&(_,score)|score).collect::<Vec<_>>())?;
+    let base=base_distribution(&candidates.iter().map(|a|a["score"].as_i64())
+        .collect::<Option<Vec<_>>>()?)?;
     Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
         baseline_confirmed:observations::replay_agreement(raw,out,o),blended_confirmed:None,feature_confirmed:None})
 }
@@ -467,39 +416,52 @@ struct ProbabilityFit{
 pub(super) struct BlendSpec<'a>{
     pattern:&'a Value,task:&'a str,kind:&'a str,counts:&'a Supports,fit:&'a ProbabilityFit,
 }
-// One transient policy over the existing feature projection. It neither
-// discovers candidates nor invents a confirmation rule.
-pub(super) struct BlendReplay<'a>{
-    spec:BlendSpec<'a>,first:Value,
+// Borrow the independent feature projection at the evaluation boundary.
+// The producer creates one eligible input for fitting and recommendation.
+#[derive(Clone,Debug)]
+pub(super) struct CompetitionInput{
+    task:&'static str,kind:&'static str,source:observations::Span,
+    targets:Vec<(observations::Span,String,i64)>,
+    pub(super) applied:bool,
 }
-impl<'a> BlendReplay<'a>{
-    pub(super) fn new(spec:BlendSpec<'a>,structure:Value)->Option<Self>{
-        if structure["pattern"]!=*spec.pattern{return None;}
-        Some(Self{spec,first:json!({"documentStructure":structure})})
+impl CompetitionInput{
+    pub(super) fn wire(self)->Value{
+        json!({"task":self.task,"sourceKind":self.kind,
+            "source":{"start":self.source.0,"end":self.source.1},
+            "targets":self.targets.into_iter().map(|(span,label,score)|
+                json!({"start":span.0,"end":span.1,"label":label,"score":score})).collect::<Vec<_>>(),
+            "applied":self.applied})
     }
-    pub(super) fn structure(&self)->&Value{&self.first["documentStructure"]}
-    pub(super) fn applies(&self,task:&str,kind:&str)->bool{
-        self.spec.task==task&&self.spec.kind==kind&&self.spec.fit.blend>0.0
-    }
-    // None: keep native recommendation; Some(None): tied recommendation.
-    // Endpoints are exact existing byte spans, projected to UTF-16 by
-    // the same common geometry used for the frozen relationship labels.
-    pub(super) fn rank(&self,task:&str,kind:&str,geometry:&super::SourceGeometry<'_>,
-        source:(usize,usize),targets:impl Iterator<Item=((usize,usize),i64)>)->Option<Option<usize>>{
-        if !self.applies(task,kind){return None;}
+}
+pub(super) struct ReplayPolicy<'a>{
+    pub(super) first:&'a Value,
+    pub(super) blend:Option<BlendSpec<'a>>,
+}
+impl ReplayPolicy<'_>{
+    pub(super) fn competition(&self,task:&'static str,kind:&'static str,
+        geometry:&super::SourceGeometry<'_>,source:(usize,usize),
+        targets:impl Iterator<Item=((usize,usize),i64)>)->Option<CompetitionInput>{
         let source=(geometry.utf16(source.0),geometry.utf16(source.1));
-        let mut labels=Vec::new();let mut scores=Vec::new();
         let mut unique=BTreeSet::new();
+        let mut candidates=Vec::new();
         for (span,score) in targets{
             let target=(geometry.utf16(span.0),geometry.utf16(span.1));
-            let label=observations::relationship_label(&self.first,source,target,task)?;
+            let label=observations::relationship_label(self.first,source,target,task)?;
             if !unique.insert(label.clone()){return None;}
-            labels.push(label);scores.push(score);
+            candidates.push((target,label,score));
         }
-        if labels.len()<2||labels.len()>4097{return None;}
+        if candidates.len()<2||candidates.len()>4097{return None;}
+        Some(CompetitionInput{task,kind,source,targets:candidates,applied:false})
+    }
+    pub(super) fn rank(&self,input:&CompetitionInput)->Option<Option<usize>>{
+        let spec=self.blend?;
+        if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
+            spec.kind!=input.kind||spec.fit.blend<=0.0{return None;}
+        let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
+        let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
         let base=base_distribution(&scores)?;
-        let learned=learning_distribution(&labels,self.spec.counts,self.spec.fit.weak)?;
-        let combined=combined_distribution(&base,&learned,self.spec.fit);
+        let learned=learning_distribution(&labels,spec.counts,spec.fit.weak)?;
+        let combined=combined_distribution(&base,&learned,spec.fit);
         let max=combined.iter().copied().reduce(f64::max)?;
         Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))))
     }
@@ -822,7 +784,10 @@ mod tests{
             "메모: 문 앞\n메모: 평일 배송\n메모: 경비실\n메모: 부재 시 연락\n",
             "경기도 성남시 분당구 불정로 6\n수취인: 박가상");
         let state=json!({"products":[],"aliases":[],"clients":[]});
-        let out=super::super::analyze_with_trace(raw,&state,None,true).unwrap();
+        let mut evaluated=None;
+        super::super::replay_common_profiles_inner(raw,&state,None,&[weights::BASELINE],true,None,
+            |_,out|evaluated=Some(out.clone())).unwrap();
+        let out=evaluated.unwrap();
         let geometry=super::super::SourceGeometry::new(raw);
         let units=raw.encode_utf16().collect::<Vec<_>>();
         let span=|token:&str|{
@@ -861,11 +826,11 @@ mod tests{
             v["kind"]=="recipientOwner"&&v["probabilityRecommendationApplied"]==true){
             if !v["confirmationBlocker"].is_null(){assert!(v["selected"].is_null());}
         }
-        let mut corrupted=out.clone();
-        for v in corrupted["decisionTrace"]["entries"].as_array_mut().unwrap(){
-            if v["kind"]=="recipientOwner"{v["candidateAnchors"]=json!([]);}
-        }
-        assert!(common_sample(raw,&geometry,&units,&corrupted,&o).is_none());
+        let mut without_trace=out.clone();
+        without_trace.as_object_mut().unwrap().remove("decisionTrace");
+        assert!(common_sample(raw,&geometry,&units,&without_trace,&o).is_some());
+        without_trace["competitionInputs"]=json!([]);
+        assert!(common_sample(raw,&geometry,&units,&without_trace,&o).is_none());
 
         // End-to-end diagnostic fixture: native recognition, frozen
         // confirmation, existing observation/contribution verification,

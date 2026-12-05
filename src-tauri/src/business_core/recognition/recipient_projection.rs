@@ -203,6 +203,14 @@ impl<'a> Projection<'a>{
                 }
             }
         }
+        if let Some(inputs)=result.get_mut("competitionInputs").and_then(Value::as_array_mut){
+            for input in inputs{
+                self.span(&mut input["source"],&local,&original,false)?;
+                if let Some(targets)=input["targets"].as_array_mut(){
+                    for target in targets{self.span(target,&local,&original,false)?;}
+                }
+            }
+        }
         if let Some(trace)=result.get_mut("decisionTrace").and_then(|v|v.get_mut("entries"))
             .and_then(Value::as_array_mut){
             for entry in trace{self.trace(entry,&local,&original)?;}
