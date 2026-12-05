@@ -1689,6 +1689,62 @@ mod tests{
         assert_eq!(report["activeBlendWeight"],0.0);
         assert_eq!(report["approved"],false);
     }
+    // This is a bounded synthetic source-discovery diagnostic, not a
+    // new eligibility rule or a positive-fit assertion. It runs in the
+    // existing native and egui pattern-learning regression suites.
+    #[test]
+    fn pattern_learning_structural_source_probe_preserves_common_decisions(){
+        let empty=json!({"revision":1,"products":[],"aliases":[],"clients":[]});
+        let catalog=json!({"revision":1,"products":[
+            {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대",
+             "origin":"FACTORY","active":true,"variants":[{"id":"v709","color":"Black"}]},
+            {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대",
+             "origin":"FACTORY","active":true,"variants":[{"id":"v709-1","color":"Black"}]}
+        ],"aliases":[],"clients":[]});
+        let cases=[
+            ("010-1234-5678\n\n보면대",&empty),
+            ("010-1234-5678\n\n보면대",&catalog),
+            ("보면대\n010-1234-5678",&catalog),
+        ];
+        let tasks=["whole_order","partial_order","line_distance","character_distance","paragraph_distance","repeat"];
+        for (case,(raw,state)) in cases.into_iter().enumerate(){
+            let mut frozen=super::super::analyze(raw,state,None).unwrap();
+            frozen["recognitionContext"]=json!({"catalogRevision":1});
+            let pattern=frozen["documentStructure"]["pattern"].clone();
+            let units=raw.encode_utf16().collect::<Vec<_>>();
+            let source=json!({"id":"structure-probe","learningActive":true,"confirmedAt":"2026-01-10T00:01:00Z",
+                "recognitionAuditEvents":[],"confirmationSnapshot":{"raw":raw,"at":"2026-01-10T00:01:00Z",
+                    "recipients":frozen["recipients"],"recognitionBaseline":{"schemaVersion":1,
+                    "auditEventIds":[],"initialAnalysis":frozen}}});
+            let compared=verified_comparison(&source).ok();
+            let all=compared.as_ref().and_then(|v|v["observations"].as_array()).map(Vec::as_slice).unwrap_or(&[]);
+            let truth=all.iter().filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true&&
+                o["eligibleForCandidateLearning"]==true&&matches!(o["outcome"].as_str(),
+                    Some("unchanged_observed"|"explicit_correction_observed"))).collect::<Vec<_>>();
+            let verified=learning_context::summarize_confirmation(&source).ok();
+            for task in tasks{
+                let mut attempts=0;let mut captures=0;let mut samples=0;
+                let _=super::super::replay_common_profiles_inner(raw,state,None,&[weights::BASELINE],false,
+                    Some((task,"")),None,|_,trial|{
+                    let Ok(out)=trial else{return;};
+                    attempts+=1;
+                    assert_eq!(out["recipients"],frozen["recipients"]);
+                    assert_eq!(out["documentStructure"]["pattern"],pattern);
+                    captures+=out["competitionInputs"].as_array().map_or(0,Vec::len);
+                    for o in &truth{
+                        if common_sample(&units,out,o,false,|kind,target|learning_context::structural_truth(
+                            &frozen["documentStructure"],all.iter(),None,kind,target)).is_some(){samples+=1;}
+                    }
+                });
+                let ledger_keys=verified.as_ref().and_then(|v|v["fieldContextStatistics"].as_array())
+                    .map_or(0,|rows|rows.iter().filter(|row|
+                        row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok())
+                            .is_some_and(|key|key["task"]==task)).count());
+                println!("structural-source-probe case={} task={} replay={} competitions={} verifiedSamples={} ledgerContexts={} eligibleTypes={}",
+                    case+1,task,attempts,captures,samples,ledger_keys,truth.len());
+            }
+        }
+    }
     #[test]
     fn insufficient_data_does_not_authorize_profile(){
         let r=fit(&json!({"pattern":{"version":2,"roles":[1]},
