@@ -3,8 +3,8 @@
 //! All trials reuse the native common graph. Caller-supplied catalog and
 //! timestamps cannot certify historical provenance.
 use serde_json::{json,Value};
-use std::collections::BTreeSet;
-use super::{observations,weights};
+use std::collections::{BTreeMap,BTreeSet};
+use super::{observations,weights,learning_context,learning_evaluation as probability};
 #[derive(Clone,Default)]
 struct Tally{strong_ok:u64,strong_n:u64,weak_ok:u64,weak_n:u64,
     strong_macro:f64,weak_macro:f64,strong_orders:u64,weak_orders:u64}
@@ -37,7 +37,7 @@ fn choose(scores:&[Tally])->usize{
 fn date(v:&Value)->Option<chrono::DateTime<chrono::FixedOffset>>{
     chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok()
 }
-fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Result<Vec<Tally>,String>{
+fn frozen_input<'a>(entry:&'a Value,pattern:&Value)->Result<(&'a str,&'a Value,Option<Value>),String>{
     let source=&entry["sourceOrder"];
     if source["learningActive"]!=true||source["deletedAt"].as_str().is_some_and(|v|!v.is_empty()){
         return Err("비활성 주문".into());
@@ -49,17 +49,25 @@ fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Resu
     let state=&entry["frozenState"];
     let revision=&first["recognitionContext"]["catalogRevision"];
     if revision.is_null()||revision!=&state["revision"]{return Err("동일 카탈로그 개정 확인 불가".into());}
-    let state=super::reception_state(state)?;
     let client=first["recognitionContext"]["clientId"].as_str().map(|id|
         json!({"id":id,"orderType":first["recognitionContext"]["orderType"]}));
     // Historical edits lack a timestamped frozen reconstruction. Existing
     // learning ledger remains intact; do not use later knowledge for fit.
     if source["postConfirmationEdits"].as_array().is_some_and(|v|!v.is_empty())
         ||source.get("currentRecipients").is_some(){return Err("확정 후 정정 시점 재현 불가".into());}
+    Ok((raw,state,client))
+}
+fn verified_comparison(source:&Value)->Result<Value,String>{
     let compared=observations::compare(source)?;
     if compared["status"]!="compared"||compared["auditCoverage"]!="verified_manifest"{
         return Err("검증된 정정 이력 누락".into());
     }
+    Ok(compared)
+}
+fn collect_order(entry:&Value,pattern:&Value,profiles:&[weights::Profile])->Result<Vec<Tally>,String>{
+    let (raw,state,client)=frozen_input(entry,pattern)?;
+    let state=super::reception_state(state)?;
+    let compared=verified_comparison(&entry["sourceOrder"])?;
     let labels=compared["observations"].as_array().ok_or("검증 관측 누락")?.iter()
         .filter(|o|o["eligibleForCandidateLearning"]==true&&
             matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed")))
@@ -129,6 +137,352 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
         "excludedOrders":excluded,"historicalProvenanceVerified":false,
         "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}))
 }
+// F01: a single exact pattern and three disjoint chronological cohorts.
+// Both analysis and confirmation must belong to the same interval.
+type Date=chrono::DateTime<chrono::FixedOffset>;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Cohort{Training,Calibration,Validation}
+fn cohort(start:&Date,end:&Date,calibration:&Date,validation:&Date,as_of:&Date)->Option<Cohort>{
+    if start>=end||end>=as_of{return None;}
+    if end<calibration{return Some(Cohort::Training);}
+    if start>=calibration&&end<validation{return Some(Cohort::Calibration);}
+    if start>=validation{return Some(Cohort::Validation);}
+    None
+}
+struct RelationContext<'a>{
+    pattern:&'a Value,
+    task:&'a str,
+    kind:&'a str,
+    client:Option<&'a str>,
+}
+impl RelationContext<'_>{
+    fn matches(&self,o:&Value)->bool{
+        o["task"]==self.task&&o["sourceKind"]==self.kind&&
+            o["eligibleForCandidateLearning"]==true&&
+            matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
+            (self.client.is_none()||o["outcome"]!="explicit_correction_observed"||
+                o["auditClientId"].as_str()==self.client&&o["auditClientSelection"]=="MANUAL")
+    }
+}
+#[derive(Default)]
+struct Support{weak:u64,positive:u64,negative:u64}
+type Supports=BTreeMap<String,Support>;
+
+// Use the existing per-order contribution, not a new observation
+// classifier, and never pool different patterns or client contexts.
+fn add_training(order:&Value,ctx:&RelationContext<'_>,out:&mut Supports)->Result<bool,String>{
+    let report=learning_context::summarize_confirmation(order)?;
+    if report["auditCoverage"]["verifiedManifestOrders"]!=1{return Ok(false);}
+    let key=json!({"pattern":ctx.pattern,"task":ctx.task,
+        "feature":{"sourceKind":ctx.kind},"client":ctx.client});
+    let Some(row)=report["fieldContextStatistics"].as_array().into_iter().flatten().find(|row|
+        row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).as_ref()==Some(&key))
+        else{return Ok(false);};
+    let counts=&row["counts"];
+    let mut present=false;
+    for (metric,which) in [("weakCandidateOrders",0),("explicitPositiveCandidateOrders",1),
+        ("explicitNegativeCandidateOrders",2)]{
+        let map=counts[metric].as_object().ok_or("학습 후보별 주문 수 누락")?;
+        // Each input is one unique confirmed order.
+        if map.values().any(|v|v.as_u64()!=Some(1)){return Err("독립 주문 기여량 규격 오류".into());}
+        for name in map.keys(){
+            let fact=out.entry(name.clone()).or_default();
+            match which{0=>fact.weak+=1,1=>fact.positive+=1,_=>fact.negative+=1}
+            present=true;
+        }
+    }
+    Ok(present)
+}
+
+struct ProbabilitySample{
+    base:Vec<f64>,
+    labels:Vec<String>,
+    truth:usize,
+    strong:bool,
+}
+fn byte_span(raw:&str,geometry:&super::SourceGeometry<'_>,v:&Value)->Option<observations::Span>{
+    let a=usize::try_from(v["startByte"].as_u64()?).ok()?;
+    let b=usize::try_from(v["endByte"].as_u64()?).ok()?;
+    if a>=b||b>raw.len()||!raw.is_char_boundary(a)||!raw.is_char_boundary(b){return None;}
+    Some((geometry.utf16(a),geometry.utf16(b)))
+}
+// Consume the chosen common composition's original competitive scores.
+// Never reconstruct target positions from selected recipient/item indices.
+// Fixed, shared, incomplete, or incompatible competitions have no
+// comparable categorical distribution and remain on the baseline route.
+fn common_sample(raw:&str,geometry:&super::SourceGeometry<'_>,units:&[u16],out:&Value,o:&Value)
+    ->Option<ProbabilitySample>{
+    if out["recognitionComplete"]==false||out["decisionTrace"]["complete"]!=true{return None;}
+    let source=observations::position(units,&o["source"])?;
+    let target=observations::position(units,&o["finalAnchor"])?;
+    let task=o["task"].as_str()?;
+    let entries=out["decisionTrace"]["entries"].as_array()?;
+    let matching=|v:&Value|byte_span(raw,geometry,v)==Some(source);
+    let mut candidates=Vec::new();
+    match task{
+        "recipient_ownership"=>{
+            let mut found=entries.iter().filter(|v|v["kind"]=="recipientOwner"&&matching(v));
+            let entry=found.next()?;
+            if found.next().is_some()||entry["sourceKind"]!=o["sourceKind"]||
+                !entry["constraint"].is_null()||entry["confirmationBlocker"]=="competing_contact_record_explanations"{
+                return None;
+            }
+            let scores=entry["candidateScores"].as_array()?;
+            let anchors=entry["candidateAnchors"].as_array()?;
+            if scores.len()!=anchors.len(){return None;}
+            for (a,score) in anchors.iter().zip(scores){
+                if a["kind"]!="name"{return None;}
+                candidates.push((byte_span(raw,geometry,a)?,score.as_i64()?));
+            }
+        }
+        "product_ownership"=>{
+            for entry in entries.iter().filter(|v|v["kind"]=="productOwner"&&matching(v)){
+                let a=&entry["candidateAnchor"];
+                if entry["constrained"]!=false||a["kind"]!="name"||entry["scoreRole"]!="competitive"{return None;}
+                candidates.push((byte_span(raw,geometry,a)?,entry["normalizedScore"].as_i64()?));
+            }
+        }
+        "quantity_link"=>{
+            let mut group=None;
+            for entry in entries.iter().filter(|v|matches!(v["kind"].as_str(),
+                Some("quantityLink"|"detachedQuantityLink"))&&matching(v)){
+                if entry["common"]!=false||entry["explicitEach"]!=false{return None;}
+                if entry["eligible"]!=true||entry["dominatedByDeclaredOrder"]==true{continue;}
+                let key=(entry["recipient"].as_u64()?,entry["kind"].as_str()?);
+                if group.is_some_and(|prior|prior!=key){return None;}
+                group=Some(key);
+                candidates.push((byte_span(raw,geometry,&entry["candidateProduct"])?,
+                    entry["normalizedScore"].as_i64()?));
+            }
+        }
+        _=>return None,
+    }
+    if candidates.len()<2||candidates.len()>4097{return None;}
+    let mut unique=BTreeSet::new();
+    let mut labels=Vec::new();
+    for &(a,_) in &candidates{
+        if !unique.insert(a){return None;}
+        labels.push(observations::relationship_label(out,source,a,task)?);
+    }
+    if labels.iter().collect::<BTreeSet<_>>().len()!=labels.len(){return None;}
+    let truth=candidates.iter().position(|&(a,_)|a==target)?;
+    if o["finalCandidates"]!=json!([labels[truth]]){return None;}
+    let max=candidates.iter().map(|&(_,s)|s).max()? as f64;
+    let mut base=candidates.iter().map(|&(_,s)|
+        ((s as f64-max)/weights::SCALE as f64).exp()).collect::<Vec<_>>();
+    let sum=base.iter().sum::<f64>();
+    for x in &mut base{*x/=sum;}
+    if !probability::valid_distribution(&base,labels.len()){return None;}
+    Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed"})
+}
+// Trial support distribution. These are not occurrence probabilities:
+// the neutral pseudocount and relative weak credit are diagnostic
+// hypotheses, fitted/checked only on disjoint calibration/validation.
+fn learning_distribution(s:&ProbabilitySample,counts:&Supports,weak:f64)->Option<Vec<f64>>{
+    if !s.labels.iter().any(|k|counts.contains_key(k)){return None;}
+    let mut v=s.labels.iter().map(|k|counts.get(k).map_or(1.0,|c|
+        (1.0+c.positive as f64+weak*c.weak as f64)/(1.0+c.negative as f64))).collect::<Vec<_>>();
+    let sum=v.iter().sum::<f64>();
+    for p in &mut v{*p/=sum;}
+    probability::valid_distribution(&v,s.labels.len()).then_some(v)
+}
+#[derive(Default)]
+struct ProbabilityOrder{
+    samples:Vec<ProbabilitySample>,
+    eligible:[usize;2],
+    baseline_correct:[usize;2],
+}
+fn probability_order(entry:&Value,ctx:&RelationContext<'_>)->Result<ProbabilityOrder,String>{
+    let (raw,state,client)=frozen_input(entry,ctx.pattern)?;
+    let order=&entry["sourceOrder"];
+    let compared=verified_comparison(order)?;
+    if ctx.client.is_some()&&learning_context::client_context(order,&compared).as_deref()!=ctx.client{
+        return Err("검증된 거래처 문맥 불일치".into());
+    }
+    let state=super::reception_state(state)?;
+    // No historical provenance claim: this is the current common
+    // evaluator replayed against the caller's matching catalog revision.
+    let out=super::analyze_with_trace(raw,&state,client.as_ref(),true)?;
+    if out["documentStructure"]["pattern"]!=*ctx.pattern{return Err("고정 패턴 재현 불가".into());}
+    let units=raw.encode_utf16().collect::<Vec<_>>();
+    let geometry=super::SourceGeometry::new(raw);
+    let mut result=ProbabilityOrder::default();
+    for o in compared["observations"].as_array().into_iter().flatten().filter(|o|ctx.matches(o)){
+        let label=usize::from(o["outcome"]=="explicit_correction_observed");
+        result.eligible[label]+=1;
+        result.baseline_correct[label]+=usize::from(observations::replay_agreement(raw,&out,o));
+        if let Some(sample)=common_sample(raw,&geometry,&units,&out,o){result.samples.push(sample);}
+    }
+    Ok(result)
+}
+type Calibration=(f64,f64);
+fn transformed(p:&[f64],(t,s):Calibration)->Vec<f64>{probability::shadow_transform(p,t,s)}
+struct ProbabilityFit{
+    base:Calibration,
+    learning:Calibration,
+    weak:f64,
+    blend:f64,
+}
+fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<ProbabilityFit>{
+    // Reuse the retained temperature/smoothing search and blend grid.
+    // Count independent orders, not rows; no fitting on validation.
+    let mut base=probability::ShadowFit::default();
+    let mut fits:[probability::ShadowFit;3]=Default::default();
+    let weak_trials=[0.0,0.5,1.0];
+    for order in orders{
+        let samples=order.samples.iter().filter(|s|learning_distribution(s,counts,1.0).is_some()).collect::<Vec<_>>();
+        base.add_order(&samples.iter().map(|s|probability::ShadowCalibrationSample{
+            distribution:s.base.clone(),actual:s.truth}).collect::<Vec<_>>());
+        for (fit,&weak) in fits.iter_mut().zip(&weak_trials){
+            fit.add_order(&samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
+                distribution:learning_distribution(s,counts,weak)?,actual:s.truth})).collect::<Vec<_>>());
+        }
+    }
+    let base=base.parameters()?;
+    let mut best:Option<(f64,Calibration,f64)>=None;
+    for (fit,&weak) in fits.iter().zip(&weak_trials){
+        let p=fit.parameters()?;
+        let mut loss=0.0;
+        for order in orders{
+            let mut n=0;
+            let mut total=0.0;
+            for s in &order.samples{
+                if let Some(l)=learning_distribution(s,counts,weak){
+                    total+=probability::multiclass_brier(&transformed(&l,p),s.truth);n+=1;
+                }
+            }
+            if n>0{loss+=total/n as f64;}
+        }
+        if best.as_ref().is_none_or(|(_,_,old)|loss+1e-10<*old){best=Some((weak,p,loss));}
+    }
+    let (weak,learning,_)=best?;
+    let mut fit=probability::BlendFit::default();
+    for order in orders{
+        fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::BlendSample{
+            legacy:transformed(&s.base,base),
+            shadow:transformed(&learning_distribution(s,counts,weak)?,learning),
+            actual:s.truth})).collect::<Vec<_>>());
+    }
+    Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?})
+}
+#[derive(Default)]
+struct ProbabilityMetrics{
+    eligible:usize,baseline_correct:usize,paired:usize,
+    base_rank_correct:usize,blend_rank_correct:usize,
+    base_loss:f64,blend_loss:f64,orders:usize,base_macro:f64,blend_macro:f64,
+}
+fn correct_rank(p:&[f64],truth:usize)->bool{
+    p.iter().enumerate().all(|(i,&v)|i==truth||p[truth]>v)
+}
+impl ProbabilityMetrics{
+    fn add_order(&mut self,order:&ProbabilityOrder,counts:&Supports,fit:Option<&ProbabilityFit>,strong:bool){
+        let i=usize::from(strong);
+        self.eligible+=order.eligible[i];self.baseline_correct+=order.baseline_correct[i];
+        let Some(fit)=fit else{return;};
+        let mut n=0;
+        let mut a_loss=0.0;let mut b_loss=0.0;
+        for s in order.samples.iter().filter(|s|s.strong==strong){
+            let Some(l)=learning_distribution(s,counts,fit.weak)else{continue;};
+            let a=transformed(&s.base,fit.base);
+            let b=probability::blend_distribution(&a,&transformed(&l,fit.learning),fit.blend);
+            self.base_rank_correct+=usize::from(correct_rank(&a,s.truth));
+            self.blend_rank_correct+=usize::from(correct_rank(&b,s.truth));
+            a_loss+=probability::multiclass_brier(&a,s.truth);
+            b_loss+=probability::multiclass_brier(&b,s.truth);n+=1;
+        }
+        if n>0{
+            self.paired+=n;self.orders+=1;self.base_loss+=a_loss;self.blend_loss+=b_loss;
+            self.base_macro+=a_loss/n as f64;self.blend_macro+=b_loss/n as f64;
+        }
+    }
+    fn wire(&self)->Value{
+        let mean=|sum:f64,n:usize|(n>0).then(||sum/n as f64);
+        json!({"eligible":self.eligible,"baselineConfirmedAgreement":mean(self.baseline_correct as f64,self.eligible),
+            "paired":self.paired,"uncovered":self.eligible-self.paired,"pairedOrders":self.orders,
+            "baseRankAgreement":mean(self.base_rank_correct as f64,self.paired),
+            "combinedRankAgreement":mean(self.blend_rank_correct as f64,self.paired),
+            "baseBrier":mean(self.base_loss,self.paired),"combinedBrier":mean(self.blend_loss,self.paired),
+            "baseOrderMacroBrier":mean(self.base_macro,self.orders),
+            "combinedOrderMacroBrier":mean(self.blend_macro,self.orders)})
+    }
+}
+pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
+    let pattern=&payload["pattern"];
+    if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
+        !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
+            a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=31).contains(&x)))){
+        return Err("단일 학습 패턴 필요".into());
+    }
+    let task=payload["task"].as_str().ok_or("관계 학습 유형 누락")?;
+    let kind=payload["sourceKind"].as_str().ok_or("원문 유형 누락")?;
+    if !matches!((task,kind),("recipient_ownership","address"|"phone"|"mobile")|
+        ("product_ownership","product")|("quantity_link","quantity")){
+        return Err("현재 확률 검증이 지원하는 관계 문맥이 아닙니다.".into());
+    }
+    let client=if payload["clientId"].is_null(){None}else{
+        Some(payload["clientId"].as_str().filter(|s|!s.is_empty()).ok_or("거래처 문맥 오류")?)
+    };
+    let ctx=RelationContext{pattern,task,kind,client};
+    let calibration=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
+    let validation=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
+    let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
+    if calibration>=validation||validation>=as_of{return Err("학습·보정·검증 시각 순서 오류".into());}
+    let orders=payload["orders"].as_array().ok_or("확정 주문 목록 누락")?;
+    let mut ids=BTreeSet::new();
+    let mut training=Vec::new();let mut calibrating=Vec::new();let mut testing=Vec::new();
+    let mut excluded=0usize;
+    for e in orders{
+        let o=&e["sourceOrder"];
+        let id=o["id"].as_str().filter(|s|!s.is_empty()).ok_or("주문 ID 누락")?;
+        if !ids.insert(id){return Err("중복 주문".into());}
+        if o["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"]!=*pattern{
+            return Err("서로 다른 패턴을 함께 학습할 수 없습니다.".into());
+        }
+        let (Some(start),Some(end))=(date(&e["analysisAt"]),date(&o["confirmedAt"]))else{excluded+=1;continue;};
+        let Some(part)=cohort(&start,&end,&calibration,&validation,&as_of)else{excluded+=1;continue;};
+        if frozen_input(e,pattern).is_err()||o["confirmationSnapshot"]["at"]!=o["confirmedAt"]||
+            o["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["senderReview"]["released"]==true{
+            excluded+=1;continue;
+        }
+        match part{Cohort::Training=>training.push(e),Cohort::Calibration=>calibrating.push(e),
+            Cohort::Validation=>testing.push(e)}
+    }
+    let mut support=Supports::new();let mut trained=0usize;
+    for e in training{
+        match add_training(&e["sourceOrder"],&ctx,&mut support){
+            Ok(true)=>trained+=1,
+            Ok(false)=>excluded+=1,
+            Err(err)=>return Err(err),
+        }
+    }
+    let mut calibration_orders=Vec::new();
+    for e in calibrating{
+        match probability_order(e,&ctx){Ok(order)=>calibration_orders.push(order),Err(_)=>excluded+=1}
+    }
+    let fit=fit_calibration(&calibration_orders,&support);
+    let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
+    let mut validated=0usize;
+    for e in testing{
+        match probability_order(e,&ctx){
+            Ok(order)=>{
+                validated+=1;
+                for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&order,&support,fit.as_ref(),i==1);}
+            }
+            Err(_)=>excluded+=1,
+        }
+    }
+    let proposal=fit.as_ref().map(|f|json!({"base":{"temperature":f.base.0,"smoothing":f.base.1},
+        "learning":{"temperature":f.learning.0,"smoothing":f.learning.1,"weakWeight":f.weak},
+        "candidateBlendWeight":f.blend,"supportTrial":"neutral_unit_positive_over_negative_v1"}));
+    Ok(json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
+        "trainingOrders":trained,"calibrationOrders":calibration_orders.len(),"validationOrders":validated,
+        "excludedOrders":excluded,"proposal":proposal,
+        "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
+        "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
+        "rankingOnly":true,"approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
+        "eligibleForAutomaticDecision":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
