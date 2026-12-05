@@ -4607,7 +4607,7 @@ fn project_common_direct(view:&PartitionRelationEvaluation,requests:&[(usize,Vec
     // A different logical slot still requires its own competition.
     if requests.iter().map(|(_,sources)|sources.len()).sum::<usize>()!=view.direct.states.len(){return None;}
     let mut mapping=BTreeMap::new();
-    let counts=view.input.claims();
+    let counts=&view.claims;
     for (item,source) in requests.iter().flat_map(|(item,sources)|
         sources.iter().map(move |&source|(*item,source))){
         let hit=&hits[planned[item]];
@@ -5613,6 +5613,8 @@ impl PartitionRelationInput{
 struct PartitionRelationEvaluation{
     line:usize,
     input:PartitionRelationInput,
+    // Original source claims used by the common evaluator and its projection.
+    claims:BTreeMap<QuantitySourceExtent,BTreeSet<QuantitySourceExtent>>,
     direct:DirectQuantityEvaluation<QuantitySourceExtent,QuantitySourceExtent>,
 }
 // A distinct projected condition retains logical item slots (which
@@ -5847,7 +5849,7 @@ impl PartitionRelationEvaluation{
         let boundaries=input.competition_boundaries();
         let direct=evaluate_contextual_direct_quantities(&input.contexts,raw,&boundaries,
             &claims,&input.disputed);
-        Self{line,input,direct}
+        Self{line,input,claims,direct}
     }
     // A relation in another alternative is not a simultaneous rival.
     // It is evidence against an unconditional proof unless the
