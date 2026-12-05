@@ -1364,6 +1364,106 @@ mod tests{
         assert_eq!(cases[1]["eligibleForCandidateLearning"],false);
     }
     #[test]
+    fn audited_unbound_relationships_contribute_only_verified_positive_facts(){
+        let raw="수취인: 김가상 010-2345-6789\nGT-1 수량: 2개";
+        let state=json!({"products":[{"id":"pgt","code":"GT-1","name":"GT-1 / 기타 스탠드",
+            "category":"기타","origin":"FACTORY","active":true,"variants":[{"id":"vgt","color":"Black"}]}],
+            "aliases":[],"clients":[]});
+        let analysis=super::super::analyze(raw,&state,None).unwrap();
+        let source=|token:&str,field:&str|{
+            let start=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            json!({"start":start,"end":start+token.encode_utf16().count(),"text":token,"field":field})
+        };
+        let name=source("김가상","name");
+        let phone=source("010-2345-6789","mobile");
+        let product=source("GT-1","product");
+        let quantity=source("2개","quantity");
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let full=json!([{"id":"r","name":"김가상","mobile":"010-2345-6789","sources":[name,phone],
+            "items":[{"id":"i","name":"GT-1","productId":"pgt","quantity":2,"quantityConfirmed":true,
+                "sources":[product,quantity]}]}]);
+        for (task,src,target,field,value) in [
+            ("recipient_ownership",&phone,&name,"mobile","010-2345-6789"),
+            ("product_ownership",&product,&name,"product","GT-1"),
+            ("quantity_link",&quantity,&product,"quantity","2")]{
+            let extent=span(&units,src).unwrap();
+            let anchor=span(&units,target).unwrap();
+            assert!(LearningSourceEvidence::new(&units,&analysis).supports_relation(extent,task,anchor,field),
+                "common source proof for {task}");
+            let mut before=full.clone();
+            match task{
+                "recipient_ownership"=>{before[0]["sources"]=json!([name]);before[0]["mobile"]=json!("");},
+                "product_ownership"=>{before[0]["items"]=json!([]);},
+                _=>{before[0]["items"][0]["sources"]=json!([product]);
+                    before[0]["items"][0]["quantity"]=Value::Null;
+                    before[0]["items"][0]["quantityConfirmed"]=json!(false);}
+            }
+            let mut first=analysis.clone();
+            first["recipients"]=before.clone();
+            let mut block=src.clone();block["id"]=json!("b");
+            let cell=json!({"recipientId":"r","itemId":if task=="recipient_ownership"{Value::Null}else{json!("i")},
+                "field":field,"value":value});
+            let order=json!({"id":"o","learningActive":true,"confirmedAt":"2026-01-01T00:01:00Z",
+                "confirmationSnapshot":{"at":"2026-01-01T00:01:00Z","raw":raw,"recipients":full,
+                    "recognitionBaseline":{"schemaVersion":1,"auditEventIds":["audit"],"initialAnalysis":first}},
+                "recognitionAuditEvents":[{"id":"audit","orderId":"o","at":"2026-01-01T00:00:00Z",
+                    "sourceRaw":raw,"initialAnalysis":first,"beforeRows":before,"afterRows":full,
+                    "context":{"schemaVersion":1,"beforeClassification":{"blocks":[block],"assignments":{}},
+                    "afterClassification":{"blocks":[block],"assignments":{"b":cell}}}}]});
+            let extracted=super::super::corrections::extract(&order["recognitionAuditEvents"][0]).unwrap();
+            assert!(rows(&extracted["candidates"]).any(|c|c["kind"]=="unbound_assignment"&&
+                c["method"]=="explicit_binding"&&c["previousTarget"].is_null()),"{task}");
+            let observation=|p:&Value|rows(&compare(p).unwrap()["observations"])
+                .find(|o|o["task"]==task&&position(&units,&o["source"])==Some(extent)).unwrap().clone();
+            let counts=|p:&Value|{
+                let report=super::super::learning_context::summarize_confirmation(p).unwrap();
+                rows(&report["fieldContextStatistics"]).find(|r|
+                    serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()["task"]==task)
+                    .map(|r|r["counts"].clone()).unwrap_or(Value::Null)
+            };
+            let o=observation(&order);
+            assert_eq!(o["initialAnchor"],Value::Null);
+            assert_eq!(o["eligibleForCandidateLearning"],true,"{task}");
+            assert_eq!(o["positiveCandidates"],json!(["previous"]));
+            assert!(o.get("negativeCandidates").is_none());
+            let c=counts(&order);
+            assert_eq!(c["explicitPositiveCandidates"]["previous"],1);
+            assert_eq!(c["explicitPositiveCandidateOrders"]["previous"],1);
+            assert_eq!(c["explicitCorrectionCount"],1);
+            assert_eq!(c["explicitNegativeCandidates"],json!({}));
+            // No audit, no independent proof, or a stale prior assignment:
+            // none is a verified initial unbound-to-bound transition.
+            let mut missing=order.clone();missing["recognitionAuditEvents"]=json!([]);
+            assert_eq!(observation(&missing)["eligibleForCandidateLearning"],false);
+            let mut unsupported=order.clone();
+            unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["documentStructure"]["learningSourceEvidence"]["relations"]=json!([]);
+            unsupported["recognitionAuditEvents"][0]["initialAnalysis"]=
+                unsupported["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+            assert_eq!(observation(&unsupported)["eligibleForCandidateLearning"],false);
+            let mut stale=order.clone();
+            stale["recognitionAuditEvents"][0]["context"]["beforeClassification"]["assignments"]["b"]=cell.clone();
+            assert_eq!(observation(&stale)["eligibleForCandidateLearning"],false);
+            // A linked but invalid prior source is not a known absence.
+            let mut ambiguous=order.clone();
+            let mut invalid=src.clone();invalid["text"]=json!("invalid source");
+            ambiguous["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recipients"][0]["sources"]
+                .as_array_mut().unwrap().push(invalid.clone());
+            ambiguous["recognitionAuditEvents"][0]["beforeRows"][0]["sources"]
+                .as_array_mut().unwrap().push(invalid);
+            ambiguous["recognitionAuditEvents"][0]["initialAnalysis"]=
+                ambiguous["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"].clone();
+            assert_eq!(observation(&ambiguous)["eligibleForCandidateLearning"],false);
+            let mut edited=order.clone();
+            edited["currentRecipients"]=before.clone();
+            edited["postConfirmationEdits"]=json!([{"before":full,"after":before}]);
+            assert_eq!(observation(&edited)["eligibleForCandidateLearning"],false);
+            assert!(counts(&edited)["explicitPositiveCandidates"]["previous"].is_null());
+            let mut cancelled=order.clone();cancelled["learningActive"]=json!(false);
+            assert!(counts(&cancelled).is_null());
+        }
+    }
+    #[test]
     fn common_analysis_proves_written_relationships_not_arbitrary_transfers(){
         let raw="송하인: 가상상사\n02-123-4567\n수취인: 김가상 010-2345-6789\nGT-1 수량: 2개\n\n수취인: 이가상 010-3456-7890\n709 수량: 3개";
         let state=json!({"products":[
