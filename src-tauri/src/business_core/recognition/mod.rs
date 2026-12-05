@@ -2953,10 +2953,12 @@ fn assess_recipient_owner(
     let blended_recommendation=competition.as_mut().is_some_and(|input|{
         // Record the existing local confirmation conditions, not a
         // second proof. This is a local competition, not a full composition.
-        input.local_support=(0..anchors.len()).map(|i|[
-            paragraph_owner==Some(i),cycle_owner==Some(i),pattern_owner==Some(i),
-            neighbor_owner==Some(i),index.representatives[i].contains(&evidence_index)
-        ]).collect();
+        if replay.is_some_and(|policy|policy.compare_local){
+            input.local_support=(0..anchors.len()).map(|i|[
+                paragraph_owner==Some(i),cycle_owner==Some(i),pattern_owner==Some(i),
+                neighbor_owner==Some(i),index.representatives[i].contains(&evidence_index)
+            ]).collect();
+        }
         if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){
             recommended=ranked;true
         }else{false}
@@ -3165,9 +3167,11 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
         (boundary..anchors.len()).find(|&i|events[anchors[i]].kind=="name")
     }else{(0..boundary).rev().find(|&i|events[anchors[i]].kind=="name")});
     if let Some(input)=competition.as_mut(){
-        input.local_support=(0..anchors.len()).map(|i|[
-            false,repeated==Some(i),patterned==Some(i),false,false
-        ]).collect();
+        if replay.is_some_and(|policy|policy.compare_local){
+            input.local_support=(0..anchors.len()).map(|i|[
+                false,repeated==Some(i),patterned==Some(i),false,false
+            ]).collect();
+        }
         if let Some(ranked)=replay.and_then(|policy|policy.rank(input)){recommended=ranked;}
     }
     // Address/contact completeness is not an item-owner constraint.
@@ -6337,7 +6341,7 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
 }
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
-    mut observe:impl FnMut(usize,Result<&Value,&str>))->Result<(),String>{
+    mut observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
     let source=projection.text();
@@ -6357,7 +6361,7 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
-        let trial=(||->Result<Value,String>{
+        let mut trial=(||->Result<Value,String>{
             let sender=prepare_sender(raw,state,client,include_trace,profile);
             if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
             let policy=if i+1==profiles.len(){blend}else{None};
@@ -6365,7 +6369,7 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             // categorical inputs. Feature-only trials do not build them.
             let capture=if i==0||policy.is_some(){capture}else{None};
             let replay=capture.zip(target_spans.as_deref()).map(|((task,kind),targets)|
-                learning_profile::ReplayPolicy{first:&evidence,task,kind,targets,blend:policy});
+                learning_profile::ReplayPolicy{first:&evidence,task,kind,targets,blend:policy,compare_local:blend.is_some()});
             search.profile=profile;
             search.trace=include_trace;
             for probe in search.probes.values_mut(){probe.evaluated=None;}
@@ -6377,10 +6381,10 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             attach_sender_preparation(&mut out,raw,sender);
             Ok(out)
         })();
-        match &trial{
+        match &mut trial{
             Ok(out)=>observe(i,Ok(out)),
             Err(reason)=>{
-                observe(i,Err(reason));
+                observe(i,Err(reason.as_str()));
                 // Failed trials must not contaminate another trial's
                 // frozen discovery pool. Remove only newly added probes.
                 search.probes.retain(|key,_|original_probes.contains(key));
