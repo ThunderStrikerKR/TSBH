@@ -731,11 +731,28 @@ impl CompetitionInput{
 // No duplicate owned source features or separate eligibility evaluator.
 type StructuralMember=(observations::Span,&'static str);
 type StructuralLabel=(String,std::sync::Arc<[StructuralMember]>);
+// A borrowed participant replaces the former tuple. The gap carries
+// only the possible roles of rejected slots between exact participants;
+// it is not a second candidate graph or an inferred assignment.
+struct StructuralParticipant<'a>{
+    slot:&'a super::features::FeatureSlot,
+    span:&'a super::DocumentSpan,
+    fixed:Option<&'static str>,
+    region:usize,
+    possible:u16,
+    gap:u16,
+}
+fn type_bit(role:&str)->u16{
+    weights::TYPE_ROLES.iter().position(|&k|k==role).map_or(0,|i|1u16<<i)
+}
+fn core_bit(role:&str)->u16{
+    if role=="note"{32}else{super::features::learning_role(role)}
+}
 pub(super) struct StructuralTypeContext<'a>{
     task:&'static str,
     geometry:&'a super::SourceGeometry<'a>,
-    members:Vec<(&'a super::features::FeatureSlot,&'a super::DocumentSpan,Option<&'static str>,usize)>,
-    labels:BTreeMap<observations::Span,(usize,Option<usize>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>,
+    members:Vec<StructuralParticipant<'a>>,
+    labels:BTreeMap<observations::Span,(usize,std::cell::OnceCell<Option<(usize,usize)>>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>,
 }
 impl<'a> StructuralTypeContext<'a>{
     pub(super) fn from_common(task:&str,geometry:&'a super::SourceGeometry<'a>,
@@ -747,116 +764,174 @@ impl<'a> StructuralTypeContext<'a>{
         occurrences:&'a [super::DocumentOccurrence<'s>],
         boundaries:&BTreeSet<((usize,usize),&'static str)>)->Option<Self> where 's:'a{
         let task=structural_task(task)?;
-        // Borrow the common slots. Relative facts can use an independent
-        // pair outside an invalid region. Whole order and repeat retain
-        // complete context unless an independent repeat range is proven.
         let relative=matches!(task,"partial_order"|"line_distance"|"character_distance"|"paragraph_distance");
-        let mut members=Vec::<(&super::features::FeatureSlot,&super::DocumentSpan,Option<&'static str>,usize)>::new();
-        let mut labels=BTreeMap::<observations::Span,(usize,Option<usize>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>::new();
+        let mut members=Vec::<StructuralParticipant<'a>>::new();
+        let mut labels=BTreeMap::new();
         let mut region=0;
         let mut blocked_until=0;
+        let mut gap=0;
         for (slot,mask,independent,nested) in slots{
-            let nonnested=nested.is_empty();
+            // Consume the recorded ancestry only when the original parent
+            // is already a fixed, independent participant. No final
+            // assignment or hypothetical role is used as parent proof.
+            let nested_proven=nested.iter().all(|&(span,bit,parent)|
+                parent.start<span.start&&span.end<=parent.end&&
+                members.last().is_some_and(|m|*m.span==parent&&
+                    m.fixed.is_some_and(|kind|core_bit(kind)==bit))&&
+                !weights::TYPE_ROLES.iter().any(|&kind|
+                    boundaries.contains(&((span.start,span.end),kind))));
             let mut roles=BTreeSet::new();
             let mut extent:Option<&super::DocumentOccurrence<'_>>=None;
-            let mut invalid=false;
+            let mut invalid=!nested_proven;
             for occurrence in &occurrences[slot.candidates.clone()]{
                 let Some(role)=observations::source_type_kind(occurrence.kind)else{continue;};
+                if nested_proven&&nested.iter().any(|&(span,bit,_)|
+                    span==occurrence.span&&bit==core_bit(role)){continue;}
                 if occurrence.span.start>=occurrence.span.end||extent.is_some_and(|c|c.span!=occurrence.span){
                     invalid=true;
                 }
-                extent=Some(occurrence);roles.insert(role);
+                if extent.is_none_or(|c|occurrence.span.end>=c.span.end){extent=Some(occurrence);}
+                roles.insert(role);
             }
             let note_only=mask&31==0&&mask&32!=0;
+            if nested_proven&&independent==0&&mask&32==0&&!nested.is_empty()&&roles.is_empty(){continue;}
             if mask&63==0&&extent.is_none(){continue;}
             let fixed=if roles.len()==1{roles.iter().next().copied()}else{None};
             let boundary=fixed.is_some_and(|role|extent.is_some_and(|o|
                 boundaries.contains(&((o.span.start,o.span.end),role))));
-            invalid|=extent.is_none()||!nonnested||independent!=mask&31||
-                roles.iter().fold(0u16,|bits,kind|bits|super::features::learning_role(kind))!=mask&31||
+            let known_mask=roles.iter().fold(0u16,|bits,kind|bits|core_bit(kind));
+            let mut possible=roles.iter().fold(0u16,|bits,kind|bits|type_bit(kind));
+            // An untyped lexical contact may be phone or mobile. Keep
+            // all missing role families as uncertainty, not a fixed role.
+            let missing=(mask&63)&!known_mask;
+            for &kind in &weights::TYPE_ROLES{
+                if missing&core_bit(kind)!=0{possible|=type_bit(kind);}
+            }
+            invalid|=extent.is_none()||known_mask&31!=independent||
+                (!nested_proven||nested.is_empty())&&independent!=mask&31||
                 (mask&32!=0&&(!note_only||fixed!=Some("note")))||
                 (fixed.is_some()&&!boundary);
-            // A fixed literal note participates in order, never repeat.
-            let start=extent.map_or(slot.span.start,|o|o.span.start);
-            let end=if invalid{slot.span.end}else{extent.map_or(slot.span.end,|o|o.span.end)};
-            let overlaps=members.last().is_some_and(|(_,span,_,_)|span.end>start);
+            let span=extent.map_or(&slot.span,|o|&o.span);
+            let start=span.start;
+            let end=if invalid{slot.span.end.max(span.end)}else{span.end};
+            let overlaps=members.last().is_some_and(|m|m.span.end>start);
             if invalid||start<blocked_until||overlaps{
-                if !relative{return None;}
+                if task=="whole_order"{return None;}
                 blocked_until=blocked_until.max(end);
-                while members.last().is_some_and(|(_,span,_,_)|span.end>start){
-                    let (_,span,_,_)=members.pop()?;
-                    blocked_until=blocked_until.max(span.end);
-                    labels.remove(&(geometry.utf16(span.start),geometry.utf16(span.end)));
+                gap|=if possible==0{u16::MAX}else{possible};
+                while members.last().is_some_and(|m|m.span.end>start){
+                    let removed=members.pop()?;
+                    blocked_until=blocked_until.max(removed.span.end);
+                    gap|=removed.possible|removed.gap;
+                    labels.remove(&(geometry.utf16(removed.span.start),geometry.utf16(removed.span.end)));
                 }
                 region+=1;
                 continue;
             }
             if task=="repeat"&&note_only{
-                // Omitting a non-token cannot remove its physical extent
-                // from overlap protection for the following occurrence.
                 blocked_until=blocked_until.max(end);
                 continue;
             }
-            let occurrence=extent?;
             if fixed.is_none(){
-                let source=(geometry.utf16(occurrence.span.start),geometry.utf16(occurrence.span.end));
-                labels.insert(source,(members.len(),None,roles.into_iter()
+                let source=(geometry.utf16(span.start),geometry.utf16(span.end));
+                labels.insert(source,(members.len(),std::cell::OnceCell::new(),roles.into_iter()
                     .map(|role|(role,std::cell::OnceCell::new())).collect()));
             }
-            members.push((slot,&occurrence.span,fixed,region));
+            members.push(StructuralParticipant{slot,span,fixed,region,possible,gap});
+            gap=0;
         }
         if members.len()<2{return None;}
         if relative{
-            // One exact pair per competition; no aggregate vote or
-            // Cartesian product. Never use another contested role as
-            // a fixed endpoint or cross a potentially relevant barrier.
-            labels.retain(|_,(index,pair,_)|{
-                let index=*index;
-                let region=members[index].3;
-                *pair=index.checked_sub(1).filter(|&i|members[i].3==region&&members[i].2.is_some())
-                    .or_else(||members.get(index+1).filter(|m|m.3==region&&m.2.is_some()).map(|_|index));
-                pair.is_some()
-            });
+            if !members.iter().any(|m|m.fixed.is_some()){return None;}
+        }else if task=="repeat"{
+            // Only a region with one local competition and otherwise
+            // fixed participants can supply the existing repeat detector.
+            // No arbitrary subrange or combination of competing roles.
+            for run in members.chunk_by(|a,b|a.region==b.region){
+                if run.len()<2||run.iter().filter(|m|m.fixed.is_none()).count()!=1{
+                    for m in run.iter().filter(|m|m.fixed.is_none()){
+                        labels.remove(&(geometry.utf16(m.span.start),geometry.utf16(m.span.end)));
+                    }
+                }
+            }
         }else if labels.len()!=1{return None;}
         if labels.is_empty(){return None;}
         Some(Self{task,geometry,members,labels})
     }
-    fn compute_label(&self,source:observations::Span,pair:Option<usize>,role:&'static str)->Option<StructuralLabel>{
+    // Select at most one proven pair using the original single-relation
+    // policy. Keep the old valid adjacent pair when present. Otherwise
+    // only a unique compatible non-adjacent pair can be consumed.
+    // For a left endpoint the producer uses the latest occurrence of
+    // its role; for a right endpoint it uses the latest contested role.
+    fn relative_pair(&self,index:usize)->Option<(usize,usize)>{
+        let members=&self.members;
+        let target=&members[index];
+        if let Some(i)=index.checked_sub(1).filter(|&i|
+            members[i].region==target.region&&members[i].fixed.is_some()){
+            return Some((i,index));
+        }
+        if members.get(index+1).is_some_and(|m|m.region==target.region&&m.fixed.is_some()){
+            return Some((index,index+1));
+        }
+        let mut selected=None;
+        let mut blocked=0;
+        for i in (0..index).rev(){
+            blocked|=members[i+1].gap;
+            let m=&members[i];
+            if m.fixed.is_some_and(|role|blocked&type_bit(role)==0){
+                if selected.replace((i,index)).is_some(){return None;}
+            }
+            blocked|=m.possible;
+        }
+        blocked=0;
+        for (i,m) in members.iter().enumerate().skip(index+1){
+            blocked|=m.gap;
+            if blocked&target.possible!=0{break;}
+            if m.fixed.is_some(){
+                if selected.replace((index,i)).is_some(){return None;}
+            }
+            blocked|=m.possible;
+        }
+        selected
+    }
+    fn compute_label(&self,source:observations::Span,index:usize,
+        pair:&std::cell::OnceCell<Option<(usize,usize)>>,role:&'static str)->Option<StructuralLabel>{
         let task=self.task;
         let members=&self.members;
         let geometry=self.geometry;
         let extent=|i:usize|{
-            let span=members[i].1;
+            let span=members[i].span;
             (geometry.utf16(span.start),geometry.utf16(span.end))
         };
-        let kind=|i:usize|members[i].2.unwrap_or(role);
-        let (label,range)=match task{
-            "whole_order"=>(json!((0..members.len()).map(kind).collect::<Vec<_>>()).to_string(),0..members.len()),
+        let kind=|i:usize|members[i].fixed.unwrap_or(role);
+        let member=|i:usize|(extent(i),kind(i));
+        let (label,scope)=match task{
+            "whole_order"=>(json!((0..members.len()).map(kind).collect::<Vec<_>>()).to_string(),
+                (0..members.len()).map(member).collect::<Vec<_>>()),
             "repeat"=>{
-                let tokens=(0..members.len()).map(|i|{
+                let region=members[index].region;
+                let start=members.partition_point(|m|m.region<region);
+                let end=members.partition_point(|m|m.region<=region);
+                let tokens=(start..end).map(|i|{
                     let span=extent(i);
-                    (span.0,span.1,members[i].0.paragraph,super::features::learning_role(kind(i)))
+                    (span.0,span.1,members[i].slot.paragraph,super::features::learning_role(kind(i)))
                 }).collect::<Vec<_>>();
                 let repeats=super::features::verified_learning_repeats(&tokens);
                 let mut covering=repeats.iter().filter(|r|r.span.start<=source.0&&source.1<=r.span.end);
                 let r=covering.next()?;
                 if covering.next().is_some(){return None;}
-                let lo=tokens.partition_point(|t|t.1<=r.span.start);
-                let hi=tokens.partition_point(|t|t.0<r.span.end);
-                (json!([r.period,r.cycles,r.remainder]).to_string(),lo..hi)
+                let lo=tokens.partition_point(|t|t.1<=r.span.start)+start;
+                let hi=tokens.partition_point(|t|t.0<r.span.end)+start;
+                (json!([r.period,r.cycles,r.remainder]).to_string(),(lo..hi).map(member).collect::<Vec<_>>())
             },
             _=>{
-                // The independent fixed endpoint was selected once.
-                // Adjacent participants cannot hide a more recent
-                // occurrence of the same role. Truth verifies the pair.
-                let a=pair?;
-                let b=a+1;
+                let (a,b)=(*pair.get_or_init(||self.relative_pair(index)))?;
                 let pair=json!([kind(a),kind(b)]);
                 let label=match task{
                     "partial_order"=>pair.to_string(),
                     "line_distance"|"character_distance"|"paragraph_distance"=>{
-                        let from=super::features::position(geometry,members[a].1.start);
-                        let to=super::features::position(geometry,members[b].1.start);
+                        let from=super::features::position(geometry,members[a].span.start);
+                        let to=super::features::position(geometry,members[b].span.start);
                         let distance=match task{
                             "line_distance"=>to.line.checked_sub(from.line)?,
                             "character_distance"=>to.scalar.checked_sub(from.scalar)?,
@@ -866,10 +941,9 @@ impl<'a> StructuralTypeContext<'a>{
                     },
                     _=>return None,
                 };
-                (label,a..b+1)
+                (label,vec![member(a),member(b)])
             }
         };
-        let scope=range.map(|i|(extent(i),kind(i))).collect::<Vec<_>>();
         Some((label,scope.into()))
     }
     // Only called by the existing eligible type competition. The
@@ -877,8 +951,8 @@ impl<'a> StructuralTypeContext<'a>{
     // the candidate score nor its eligibility is cached.
     fn label(&self,task:&str,source:observations::Span,role:&'static str)->Option<&StructuralLabel>{
         if self.task!=task{return None;}
-        let (_,pair,labels)=self.labels.get(&source)?;
-        labels.get(role)?.get_or_init(||self.compute_label(source,*pair,role)).as_ref()
+        let (index,pair,labels)=self.labels.get(&source)?;
+        labels.get(role)?.get_or_init(||self.compute_label(source,*index,pair,role)).as_ref()
     }
 }
 pub(super) struct ReplayPolicy<'a>{
@@ -1229,7 +1303,7 @@ mod tests{
     // Typed synthetic slots preserve the original local test cases.
     // The production path uses DocumentFeatures::learning_slots.
     fn test_structure_context<T>(raw:&str,task:&str,specs:&[(&str,&[&'static str])],
-        omit_first_boundary:bool,nested_first:bool,run:impl FnOnce(&StructuralTypeContext<'_>)->T)->Option<T>{
+        omit_boundary:Option<usize>,nested_first:bool,run:impl FnOnce(&StructuralTypeContext<'_>)->T)->Option<T>{
         let geometry=super::super::SourceGeometry::new(raw);
         let mut slots=Vec::new();let mut occurrences=Vec::new();let mut boundaries=BTreeSet::new();
         for (i,(token,roles)) in specs.iter().enumerate(){
@@ -1245,7 +1319,7 @@ mod tests{
             }
             slots.push(super::super::features::FeatureSlot{span,line:pos.line,paragraph:pos.paragraph,
                 roles:mask,candidates:begin..occurrences.len()});
-            if roles.len()==1&&!(i==0&&omit_first_boundary){
+            if roles.len()==1&&omit_boundary!=Some(i){
                 boundaries.insert(((start,end),observations::source_type_kind(roles[0]).unwrap()));
             }
         }
@@ -1259,7 +1333,7 @@ mod tests{
         let raw="010-1234-5678\n\n보면대";
         let specs:[(&str,&[&str]);2]=[("010-1234-5678",&["phone"]),("보면대",&["name","semantic"])];
         let key=|task,role|{
-            test_structure_context(raw,task,&specs,false,false,|ctx|
+            test_structure_context(raw,task,&specs,None,false,|ctx|
                 ctx.label(task,(15,18),role).map(|v|v.0.clone())).flatten()
         };
         assert_eq!(key("whole_order","name"),Some(json!(["phone","name"]).to_string()));
@@ -1269,43 +1343,68 @@ mod tests{
         assert_eq!(key("paragraph_distance","name"),Some(json!([["phone","name"],1]).to_string()));
         assert!(key("repeat","name").is_none());
         assert!(key("partial_order","quantity").is_none());
-        test_structure_context(raw,"partial_order",&specs,false,false,|ctx|{
+        test_structure_context(raw,"partial_order",&specs,None,false,|ctx|{
             assert!(ctx.label("partial_order",(15,19),"name").is_none());
             assert!(ctx.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_none()));
         }).unwrap();
-        assert!(test_structure_context(raw,"partial_order",&specs,true,false,|_|()).is_none());
-        assert!(test_structure_context(raw,"partial_order",&specs,false,true,|_|()).is_none());
+        assert!(test_structure_context(raw,"partial_order",&specs,Some(0),false,|_|()).is_none());
+        assert!(test_structure_context(raw,"partial_order",&specs,None,true,|_|()).is_none());
         // A separate unresolved prefix cannot erase an exact later pair.
         let local:[(&str,&[&str]);3]=[("미확정",&["name"]),("전화",&["phone"]),("상품",&["name","semantic"])];
-        test_structure_context("미확정 전화 상품","partial_order",&local,true,false,|ctx|{
+        test_structure_context("미확정 전화 상품","partial_order",&local,Some(0),false,|ctx|{
             assert_eq!(ctx.label("partial_order",(7,9),"product").map(|v|v.0.clone()),
                 Some(json!(["phone","product"]).to_string()));
         }).unwrap();
-        assert!(test_structure_context("미확정 전화 상품","whole_order",&local,true,false,|_|()).is_none());
+        assert!(test_structure_context("미확정 전화 상품","whole_order",&local,Some(0),false,|_|()).is_none());
         for (task,expected) in [
             ("line_distance",json!([["phone","product"],2])),
             ("character_distance",json!([["phone","product"],4])),
             ("paragraph_distance",json!([["phone","product"],1])),
         ]{
-            test_structure_context("미확정 전화\n\n상품",task,&local,true,false,|ctx|{
+            test_structure_context("미확정 전화\n\n상품",task,&local,Some(0),false,|ctx|{
                 assert_eq!(ctx.label(task,(8,10),"product").map(|v|v.0.clone()),Some(expected.to_string()));
             }).unwrap();
         }
         let notes:[(&str,&[&str]);3]=[("전화",&["phone"]),("상품",&["name","semantic"]),("메모",&["note"])];
-        test_structure_context("전화 상품 메모","whole_order",&notes,false,false,|ctx|{
+        test_structure_context("전화 상품 메모","whole_order",&notes,None,false,|ctx|{
             assert_eq!(ctx.label("whole_order",(3,5),"product").map(|v|v.0.clone()),
                 Some(json!(["phone","product","note"]).to_string()));
         }).unwrap();
         let multiple:[(&str,&[&str]);4]=[("전화",&["phone"]),("가상",&["name","semantic"]),("주소",&["address"]),("상품",&["name","semantic"])];
-        test_structure_context("전화 가상 주소 상품","partial_order",&multiple,false,false,|ctx|{
+        test_structure_context("전화 가상 주소 상품","partial_order",&multiple,None,false,|ctx|{
             assert_eq!(ctx.label("partial_order",(3,5),"name").map(|v|v.0.clone()),
                 Some(json!(["phone","name"]).to_string()));
             assert_eq!(ctx.label("partial_order",(9,11),"product").map(|v|v.0.clone()),
                 Some(json!(["address","product"]).to_string()));
         }).unwrap();
-        assert!(test_structure_context("전화 가상 주소 상품","whole_order",&multiple,false,false,|_|()).is_none());
+        assert!(test_structure_context("전화 가상 주소 상품","whole_order",&multiple,None,false,|_|()).is_none());
         let dependent:[(&str,&[&str]);2]=[("가상",&["name","semantic"]),("상품",&["name","semantic"])];
-        assert!(test_structure_context("가상 상품","partial_order",&dependent,false,false,|_|()).is_none());
+        assert!(test_structure_context("가상 상품","partial_order",&dependent,None,false,|_|()).is_none());
+        // A missing unrelated role between exact endpoints does not
+        // erase the most recent fixed role. A possible same-role gap does.
+        let separated:[(&str,&[&str]);3]=[("주소",&["address"]),("미확정",&["phone"]),("상품",&["name","semantic"])];
+        for (task,expected) in [
+            ("partial_order",json!(["address","product"])),
+            ("line_distance",json!([["address","product"],2])),
+            ("character_distance",json!([["address","product"],7])),
+            ("paragraph_distance",json!([["address","product"],0])),
+        ]{
+            test_structure_context("주소\n미확정\n상품",task,&separated,Some(1),false,|ctx|{
+                let label=ctx.label(task,(7,9),"product").unwrap();
+                assert_eq!(label.0,expected.to_string());
+                assert_eq!(label.1.as_ref(),&[((0,2),"address"),((7,9),"product")]);
+            }).unwrap();
+        }
+        let related:[(&str,&[&str]);3]=[("주소",&["address"]),("미확정",&["address"]),("상품",&["name","semantic"])];
+        test_structure_context("주소\n미확정\n상품","partial_order",&related,Some(1),false,|ctx|{
+            assert!(ctx.label("partial_order",(7,9),"product").is_none());
+        }).unwrap();
+        let repeated_local:[(&str,&[&str]);7]=[("미확정",&["address"]),("가",&["name"]),("나",&["name"]),
+            ("다",&["name","semantic"]),("라",&["semantic"]),("마",&["semantic"]),("바",&["semantic"])];
+        test_structure_context("미확정 가 나 다 라 마 바","repeat",&repeated_local,Some(0),false,|ctx|{
+            assert_eq!(ctx.label("repeat",(8,9),"name").map(|v|v.0.clone()),Some(json!([1,3,0]).to_string()));
+            assert_eq!(ctx.label("repeat",(8,9),"product").map(|v|v.0.clone()),Some(json!([1,4,0]).to_string()));
+        }).unwrap();
         let mut counts=Supports::new();
         let labels=vec!["name".to_owned(),"product".to_owned()];
         counts.insert("name".into(),Support{weak:0,positive:3,negative:0});
@@ -1314,7 +1413,7 @@ mod tests{
         assert!(learning_distribution(&labels,&counts,0.0,true).is_some());
         let repeated:[(&str,&[&str]);6]=[("가",&["name"]),("나",&["name"]),("다",&["name","semantic"]),
             ("라",&["semantic"]),("마",&["semantic"]),("바",&["semantic"])];
-        test_structure_context("가 나 다 라 마 바","repeat",&repeated,false,false,|context|{
+        test_structure_context("가 나 다 라 마 바","repeat",&repeated,None,false,|context|{
             assert!(context.labels.values().flat_map(|(_,_,cells)|cells.values()).all(|v|v.get().is_none()));
             assert_eq!(context.label("repeat",(4,5),"name").map(|v|v.0.clone()),Some(json!([1,3,0]).to_string()));
             assert!(context.labels[&(4,5)].2["product"].get().is_none());
@@ -1345,7 +1444,7 @@ mod tests{
                     {"start":span.0,"end":span.1,"kind":"semantic"}],
                 "boundaries":[{"start":0,"end":13,"kind":"mobile"}]}}});
         let specs:[(&str,&[&str]);2]=[("010-1234-5678",&["mobile"]),("보면대",&["name","semantic"])];
-        test_structure_context(raw,"partial_order",&specs,false,false,|context|{
+        test_structure_context(raw,"partial_order",&specs,None,false,|context|{
         let state=json!({"products":[],"aliases":[],"clients":[]});
         let mut search=super::super::ProductSearch::new(&state,"");
         search.prepare(line);
