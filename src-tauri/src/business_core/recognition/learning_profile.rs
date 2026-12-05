@@ -1925,6 +1925,11 @@ mod tests{
             // explicit name boundaries. The repeat probe must disclose
             // any real eligibility failure, not fabricate a fit.
             ("수취인: 김가상\nGT-1 2개\n수취인: 박가상\n보면대\nGT-1 3개\n수취인: 이가상",&repeated_catalog),
+            // Check a real explicit boundary with lexical rivals, multiple
+            // fixed relative endpoints, and repeated competing spans.
+            ("수취인: 보면대\n010-1234-5678\n보면대",&catalog),
+            ("수취인: 김가상\n010-1234-5678\n보면대\n주소: 서울시 마포구",&catalog),
+            ("수취인: 김가상\nGT-1 2개\n수취인: 박가상\n보면대\nGT-1 3개\n수취인: 이가상\n\n수취인: 최가상\nGT-1 2개\n수취인: 정가상\n보면대\nGT-1 3개\n수취인: 한가상",&repeated_catalog),
         ];
         let tasks=["whole_order","partial_order","line_distance","character_distance","paragraph_distance","repeat"];
         for (case,(raw,state)) in cases.into_iter().enumerate(){
@@ -1934,8 +1939,10 @@ mod tests{
             let at=raw.find("보면대").unwrap();
             let start=raw[..at].encode_utf16().count();
             let end=start+"보면대".encode_utf16().count();
-            assert!(frozen["documentStructure"]["learningSourceEvidence"]["occurrences"].as_array().unwrap().iter()
-                .any(|o|o["start"]==start&&o["end"]==end&&o["kind"]=="product_type"));
+            if case<4{
+                assert!(frozen["documentStructure"]["learningSourceEvidence"]["occurrences"].as_array().unwrap().iter()
+                    .any(|o|o["start"]==start&&o["end"]==end&&o["kind"]=="product_type"));
+            }
             if case<3{
                 assert_eq!(pattern,json!({"version":3,"roles":if case==2{vec![1,2]}else{vec![2,1]}}));
             }
@@ -1948,7 +1955,8 @@ mod tests{
                 panic!("structural-source-probe case={} comparison failed: {}",case+1,reason));
             let all=compared["observations"].as_array().expect("verified observation array").as_slice();
             println!("structural-source-truth case={} observations={}",case+1,json!(all.iter()
-                .filter(|o|o["task"]=="type"&&o["source"]["start"]==start&&o["source"]["end"]==end)
+                .filter(|o|o["task"]=="type"&&(case>=4||
+                    (o["source"]["start"]==start&&o["source"]["end"]==end)))
                 .collect::<Vec<_>>()));
             let truth=all.iter().filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true&&
                 o["eligibleForCandidateLearning"]==true&&matches!(o["outcome"].as_str(),
@@ -1971,6 +1979,9 @@ mod tests{
                     captures+=out["competitionInputs"].as_array().map_or(0,Vec::len);
                     if case>=3&&task=="repeat"{
                         println!("structural-source-repeat-inputs {}",out["competitionInputs"]);
+                    }
+                    if case>=4{
+                        println!("structural-source-participants case={} task={} inputs={}",case+1,task,out["competitionInputs"]);
                     }
                     for o in &truth{
                         if common_sample(&units,out,o,false,|kind,target|learning_context::structural_truth(

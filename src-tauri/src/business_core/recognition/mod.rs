@@ -1805,13 +1805,15 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
         for row in &rows{
             for name in &row.names{
                 if !matches!(name.requirement,NameRequirement::NotProduct){continue;}
-                let text=&row.line.text[name.span.0..name.span.1];
-                let Some(probe)=search.probes.get(text)else{continue;};
-                if !probe.type_signal(text){continue;}
                 let span=DocumentSpan::in_record(&row.line,name.span);
                 let first=DocumentOccurrence{span,kind:"",product:None,alias:None};
                 if occurrences.range(first..).take_while(|c|c.span==span).any(|c|
                     observations::source_type_kind(c.kind)==Some("product")){continue;}
+                // A positioned product occurrence already supplies this
+                // role. Only a missing rival needs the shared signal.
+                let text=&row.line.text[name.span.0..name.span.1];
+                let Some(probe)=search.probes.get(text)else{continue;};
+                if !probe.type_signal(text){continue;}
                 occurrences.insert(DocumentOccurrence{span,kind:"product_type",product:None,alias:None});
             }
         }
