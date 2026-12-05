@@ -26,6 +26,23 @@ impl VerifiedFacts{
             n.saturating_add(f.capacity()).saturating_add(k.capacity()).saturating_add(m.capacity()).saturating_add(c.capacity()))
     }
     fn as_slice(&self)->&[Fact]{&self.0}
+    pub(super) fn candidate_orders(&self,key:&Value)->Result<Option<Value>,String>{
+        let mut counts=json!({"weakCandidateOrders":{},"explicitPositiveCandidateOrders":{},
+            "explicitNegativeCandidateOrders":{}});
+        let mut present=false;
+        for (family,context,metric,candidate,amount) in &self.0{
+            if family!="fieldContextStatistics"||!matches!(metric.as_str(),
+                "weakCandidateOrders"|"explicitPositiveCandidateOrders"|"explicitNegativeCandidateOrders"){
+                continue;
+            }
+            let stored:Value=serde_json::from_str(context).map_err(|_|"학습 문맥 키 오류")?;
+            if stored!=*key{continue;}
+            if *amount!=1||candidate.is_empty(){return Err("독립 주문 기여량 규격 오류".into());}
+            counts[metric.as_str()][candidate.as_str()]=json!(amount);
+            present=true;
+        }
+        Ok(present.then_some(counts))
+    }
 }
 
 pub(super) fn prepare(conn:&Connection)->Result<(),String>{
@@ -186,7 +203,7 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Stri
 // Hash the exact input to the contribution engine, including full audit
 // event bodies and lifecycle state. Streaming avoids a second JSON buffer.
 // Never persist the document or its personal values in this cache.
-fn fingerprint(order:&Value)->Result<String,String>{
+pub(super) fn fingerprint(order:&Value)->Result<String,String>{
     struct HashWriter(Sha256);
     impl std::io::Write for HashWriter{
         fn write(&mut self,buf:&[u8])->std::io::Result<usize>{

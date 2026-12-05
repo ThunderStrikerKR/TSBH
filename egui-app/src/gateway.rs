@@ -450,7 +450,8 @@ impl BandoGateway for LocalGateway {
             Ok(())
         };
         verify()?;
-        let mut result=recognition::fit_confirmed_profiles(&request)?;
+        let mut result=recognition::fit_confirmed_profiles(&request,|orders,key|
+            PreviewStore::read_verified_candidate_orders(&business,orders,key))?;
         verify()?;
         result["inputCoverage"]=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
             "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});

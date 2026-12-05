@@ -4,7 +4,7 @@
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, path::PathBuf, time::Duration};
+use std::{collections::{HashMap,HashSet,BTreeMap}, fs, path::{Path,PathBuf}, time::Duration};
 
 #[path="recognition_learning_store.rs"]
 mod recognition_learning_store;
@@ -824,16 +824,17 @@ impl PreviewStore {
         let conn=Self::audit_read_connection()?;
         conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED TRANSACTION;")
             .map_err(|e|e.to_string())?;
+        let ids=state["orders"].as_array().into_iter().flatten().filter(|order|
+            order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["documentStructure"]["pattern"]==*pattern)
+            .filter_map(|order|order["id"].as_str()).collect::<Vec<_>>();
         let mut sources=Vec::new();
-        for order in state["orders"].as_array().into_iter().flatten(){
-            let first=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"];
-            if first["documentStructure"]["pattern"]!=*pattern{continue;}
-            let Some(id)=order["id"].as_str()else{continue;};
-            let mut input=learning_input(state,id);
+        for mut input in learning_inputs(state,&ids){
             if input["learningActive"]!=true{continue;}
-            let context=&first["recognitionContext"];
+            let context=&input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
             if context["catalogInputDigest"].as_str().is_some_and(|s|s.len()==64)&&
                 context["analysisAt"].as_str().is_some(){
+                let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
                 input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
             }
             sources.push(input);
@@ -842,12 +843,32 @@ impl PreviewStore {
         Ok(sources)
     }
 
+    // Read only the selected training orders; do not use aggregate totals
+    // containing validation contributions or initialize/repair the ledger.
+    pub(crate) fn read_verified_candidate_orders(business:&Path,orders:&[&Value],key:&Value)
+        ->Result<BTreeMap<String,Value>,String>{
+        if orders.is_empty(){return Ok(BTreeMap::new());}
+        let mut conn=Self::audit_read_connection()?;
+        conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
+        let tx=conn.transaction().map_err(|e|e.to_string())?;
+        let scope=learning_scope(business);
+        let mut result=BTreeMap::new();
+        for order in orders{
+            let id=order["id"].as_str().ok_or("학습 주문 ID 누락")?;
+            let digest=recognition_learning_store::fingerprint(order)?;
+            let Some(facts)=recognition_learning_store::verified_facts(&tx,&scope,id,&digest)?else{continue;};
+            if let Some(counts)=facts.candidate_orders(key)?{
+                result.insert(id.to_owned(),counts);
+            }
+        }
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(result)
+    }
+
     fn learning_connection()->Result<(Connection,PathBuf,String),String>{
-        use sha2::{Digest,Sha256};
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
-        // Scope by the canonical bound DB, not a potentially shared order ID.
-        let scope=format!("{:x}",Sha256::digest(business.as_os_str().as_encoded_bytes()));
+        let scope=learning_scope(&business);
         let path=Self::directory()?.join("egui-preview.sqlite3");
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|_|"기존 정정 이력 DB 연결 실패")?;
@@ -883,9 +904,10 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("학습 원본 revision 누락")?;
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
-        for id in ids{
-            let mut input=learning_input(state,id);
+        let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
+        for mut input in learning_inputs(state,&order_ids){
             if input["learningActive"]==true{
+                let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
                 input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
             }
             let report=summarize(&input)?;
@@ -927,29 +949,56 @@ fn learning_rows(rows:&Value)->Value{
             "note":r["note"],"sources":sources(r),"items":items})
     }).collect())
 }
+fn learning_scope(business:&Path)->String{
+    use sha2::{Digest,Sha256};
+    // Same canonical bound DB scope used by existing delta writes.
+    format!("{:x}",Sha256::digest(business.as_os_str().as_encoded_bytes()))
+}
 pub(crate) fn learning_input(state:&Value,id:&str)->Value{
-    let order=state["orders"].as_array().into_iter().flatten()
-        .find(|o|o["id"].as_str()==Some(id)).unwrap_or(&Value::Null);
+    learning_inputs(state,&[id]).pop().expect("one requested order")
+}
+// Project only requested orders. Index the existing workflow references
+// once per batch rather than scanning all shipments/events per order.
+fn learning_inputs(state:&Value,ids:&[&str])->Vec<Value>{
+    let requested=ids.iter().copied().collect::<HashSet<_>>();
+    let mut orders=HashMap::new();
+    for order in state["orders"].as_array().into_iter().flatten(){
+        if let Some(id)=order["id"].as_str().filter(|id|requested.contains(id)){
+            orders.entry(id).or_insert(order);
+        }
+    }
+    let groups=state["workflow"]["groups"].as_array().into_iter().flatten()
+        .filter(|g|g["deletedAt"].as_str().is_none_or(|v|v.is_empty()))
+        .filter_map(|g|g["id"].as_str()).collect::<HashSet<_>>();
+    let mut shipments=HashMap::<&str,Vec<&Value>>::new();
+    let mut shipment_orders=HashMap::<&str,HashSet<&str>>::new();
+    for s in state["workflow"]["shipments"].as_array().into_iter().flatten(){
+        let Some(id)=s["orderId"].as_str().filter(|id|requested.contains(id))else{continue;};
+        shipments.entry(id).or_default().push(s);
+        if let Some(sid)=s["id"].as_str(){shipment_orders.entry(sid).or_default().insert(id);}
+    }
+    let mut edits=HashMap::<&str,Vec<&Value>>::new();
+    for e in state["workflow"]["events"].as_array().into_iter().flatten().filter(|e|
+        e["action"]=="확정 주문 수정"&&matches!(e["reason"].as_str(),
+            Some("name"|"address"|"phone"|"mobile"|"note"|"quantity"|"product"|"color"|"variant"|"addItem"|"removeItem"))){
+        let related=e["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+            .filter_map(|sid|shipment_orders.get(sid)).flatten().copied().collect::<HashSet<_>>();
+        for id in related{edits.entry(id).or_default().push(e);}
+    }
+    ids.iter().map(|&id|learning_input_from(orders.get(id).copied().unwrap_or(&Value::Null),id,
+        shipments.get(id).map(Vec::as_slice).unwrap_or(&[]),&groups,
+        edits.get(id).map(Vec::as_slice).unwrap_or(&[]))).collect()
+}
+fn learning_input_from(order:&Value,id:&str,shipments:&[&Value],groups:&HashSet<&str>,events:&[&Value])->Value{
     let snapshot=&order["confirmationSnapshot"];
-    let mut shipments=state["workflow"]["shipments"].as_array().into_iter().flatten()
-        .filter(|s|s["orderId"].as_str()==Some(id)&&s["legacyArchived"]!=true).peekable();
-    let active=shipments.peek().is_some()&&shipments.all(|s|{
+    let mut active_shipments=shipments.iter().filter(|s|s["legacyArchived"]!=true).peekable();
+    let active=active_shipments.peek().is_some()&&active_shipments.all(|s|
         s["step"].as_i64().is_some_and(|v|(1..=4).contains(&v))&&
-        state["workflow"]["groups"].as_array().into_iter().flatten().any(|g|
-            g["id"]==s["groupId"]&&g["deletedAt"].as_str().is_none_or(|v|v.is_empty()))
-    });
-    // A later explicit edit is not an untouched sample even if the user
-    // restores the same value. Reuse the existing workflow audit history.
-    let shipment_ids=state["workflow"]["shipments"].as_array().into_iter().flatten()
-        .filter(|s|s["orderId"].as_str()==Some(id))
-        .filter_map(|s|s["id"].as_str()).collect::<HashSet<_>>();
+            s["groupId"].as_str().is_some_and(|id|groups.contains(id)));
     let confirmed=order["confirmedAt"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok());
     let mut edits=Vec::new();
     let mut malformed_edit=false;
-    for e in state["workflow"]["events"].as_array().into_iter().flatten().filter(|e|
-        e["action"]=="확정 주문 수정"&&matches!(e["reason"].as_str(),
-            Some("name"|"address"|"phone"|"mobile"|"note"|"quantity"|"product"|"color"|"variant"|"addItem"|"removeItem"))
-        &&e["shipmentIds"].as_array().into_iter().flatten().any(|s|s.as_str().is_some_and(|id|shipment_ids.contains(id)))){
+    for e in events{
         let Some(at)=e["at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok())else{
             malformed_edit=true;continue;
         };

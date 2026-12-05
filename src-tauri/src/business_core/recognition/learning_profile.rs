@@ -247,10 +247,32 @@ fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value
         "historicalProvenanceVerified":false,
         "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}),profiles[selected]))
 }
-pub(super) fn fit_both(payload:&Value)->Result<Value,String>{
-    let prepared=prepare_orders(payload,true)?;
-    let (feature,chosen)=fit_feature(&prepared,false)?;
-    Ok(json!({"feature":feature,"probability":fit_probability_replay(&prepared,Some(chosen))?}))
+#[cfg(test)]
+fn fit_both(payload:&Value)->Result<Value,String>{
+    fit_selected_both(&prepare_orders(payload,true)?,None)
+}
+fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
+    let (feature,chosen)=fit_feature(prepared,false)?;
+    Ok(json!({"feature":feature,"probability":fit_probability_replay(prepared,Some(chosen),ledger)?}))
+}
+// The native adapter reads the sealed ledger only for the already
+// selected training orders. Caller-supplied JSON cannot impersonate it.
+pub(super) fn fit_native(payload:&Value,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
+    let mut prepared=prepare_orders(payload,true)?;
+    let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
+    let training=prepared.orders.iter().filter(|o|o.part==Cohort::Training)
+        .map(|o|&o.entry["sourceOrder"]).collect::<Vec<_>>();
+    let requested=training.len();
+    let ledger=read_facts(&training,&ctx.key())?;
+    prepared.orders.retain(|o|o.part!=Cohort::Training||
+        o.entry["sourceOrder"]["id"].as_str().is_some_and(|id|ledger.contains_key(id)));
+    let accepted=prepared.orders.iter().filter(|o|o.part==Cohort::Training).count();
+    prepared.excluded+=requested-accepted;
+    let mut result=fit_selected_both(&prepared,Some(&ledger))?;
+    result["ledgerCoverage"]=json!({"requestedTrainingOrders":requested,
+        "verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted});
+    Ok(result)
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
 // Both analysis and confirmation must belong to the same interval.
@@ -283,6 +305,9 @@ fn relation_context<'a>(payload:&'a Value,pattern:&'a Value)->Result<RelationCon
     Ok(RelationContext{pattern,task,kind,client})
 }
 impl RelationContext<'_>{
+    fn key(&self)->Value{
+        json!({"pattern":self.pattern,"task":self.task,"feature":{"sourceKind":self.kind},"client":self.client})
+    }
     fn matches(&self,o:&Value)->bool{
         o["task"]==self.task&&o["sourceKind"]==self.kind&&
             o["eligibleForCandidateLearning"]==true&&
@@ -300,12 +325,13 @@ type Supports=BTreeMap<String,Support>;
 fn add_training(order:&Value,ctx:&RelationContext<'_>,out:&mut Supports)->Result<bool,String>{
     let report=learning_context::summarize_confirmation(order)?;
     if report["auditCoverage"]["verifiedManifestOrders"]!=1{return Ok(false);}
-    let key=json!({"pattern":ctx.pattern,"task":ctx.task,
-        "feature":{"sourceKind":ctx.kind},"client":ctx.client});
+    let key=ctx.key();
     let Some(row)=report["fieldContextStatistics"].as_array().into_iter().flatten().find(|row|
         row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).as_ref()==Some(&key))
         else{return Ok(false);};
-    let counts=&row["counts"];
+    add_candidate_orders(&row["counts"],out)
+}
+fn add_candidate_orders(counts:&Value,out:&mut Supports)->Result<bool,String>{
     let mut present=false;
     for (metric,which) in [("weakCandidateOrders",0),("explicitPositiveCandidateOrders",1),
         ("explicitNegativeCandidateOrders",2)]{
@@ -621,16 +647,27 @@ fn probability_input_eligible(entry:&Value,start:&Date,end:&Date)->bool{
             date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
 }
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
-    fit_probability_replay(&prepare_orders(payload,true)?,None)
+    fit_probability_replay(&prepare_orders(payload,true)?,None,None)
 }
-fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::Profile>)->Result<Value,String>{
+fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::Profile>,
+    ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
     let mut excluded=prepared.excluded;
     let mut support=Supports::new();let mut trained=0usize;
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
-        match add_training(&order.entry["sourceOrder"],ctx,&mut support){
+        let source=&order.entry["sourceOrder"];
+        let contribution=if let Some(ledger)=ledger{
+            let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
+            let counts=ledger.get(id).ok_or("검증된 원장 기여량 누락")?;
+            add_candidate_orders(counts,&mut support)
+        }else{
+            // Standalone caller diagnostics retain their existing
+            // unverified-provenance fixture/reconstruction route.
+            add_training(source,ctx,&mut support)
+        };
+        match contribution{
             Ok(true)=>trained+=1,
             Ok(false)=>excluded+=1,
             Err(err)=>return Err(err),
