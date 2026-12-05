@@ -49,6 +49,12 @@ fn frozen_input<'a>(entry:&'a Value,pattern:&Value)->Result<(&'a str,&'a Value,O
     let state=&entry["frozenState"];
     let revision=&first["recognitionContext"]["catalogRevision"];
     if revision.is_null()||revision!=&state["revision"]{return Err("동일 카탈로그 개정 확인 불가".into());}
+    // A recorded first-analysis time is immutable evidence, not a caller choice.
+    // Legacy diagnostic fixtures without a timestamp remain unverified.
+    if let Some(recorded)=first["recognitionContext"].get("analysisAt"){
+        let at=date(recorded).ok_or("최초 분석 시각 오류")?;
+        if date(&entry["analysisAt"]).as_ref()!=Some(&at){return Err("최초 분석 시각 불일치".into());}
+    }
     let client=first["recognitionContext"]["clientId"].as_str().map(|id|
         json!({"id":id,"orderType":first["recognitionContext"]["orderType"]}));
     // Historical edits lack a timestamped frozen reconstruction. Existing
@@ -568,6 +574,23 @@ mod tests{
             {"initialAnalysis":{"documentStructure":{"pattern":{"version":3,"roles":[1,2]}}}}}}});
         duplicate["orders"]=json!([entry,entry]);
         assert!(fit_probabilities(&duplicate).unwrap_err().contains("중복 주문"));
+    }
+
+    #[test]
+    fn recorded_first_analysis_time_cannot_be_reassigned_to_another_cohort(){
+        let pattern=json!({"version":3,"roles":[1,2]});
+        let mut entry=json!({"analysisAt":"2026-01-01T00:00:00Z",
+            "frozenState":{"revision":7},"sourceOrder":{"learningActive":true,
+                "confirmationSnapshot":{"raw":"원문","recognitionBaseline":{"initialAnalysis":{
+                    "documentStructure":{"pattern":pattern},
+                    "recognitionContext":{"catalogRevision":7,"analysisAt":"2026-01-01T09:00:00+09:00"}
+                }}}}});
+        assert!(frozen_input(&entry,&pattern).is_ok());
+        entry["analysisAt"]=json!("2026-01-11T00:00:00Z");
+        assert!(frozen_input(&entry,&pattern).is_err());
+        entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["recognitionContext"]["analysisAt"]=json!("invalid");
+        assert!(frozen_input(&entry,&pattern).is_err());
     }
 
     #[test]
