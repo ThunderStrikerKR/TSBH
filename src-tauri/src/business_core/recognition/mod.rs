@@ -6311,11 +6311,17 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
 // extent is a different evidence set, not a comparable weight trial.
 fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],observe:impl FnMut(usize,&Value))->Result<(),String>{
-    replay_common_profiles_inner(raw,state,client,profiles,false,None,observe)
+    let mut observe=observe;
+    let mut error=None;
+    replay_common_profiles_inner(raw,state,client,profiles,false,false,None,|i,out|match out{
+        Ok(out)=>observe(i,out),
+        Err(reason)=>{if error.is_none(){error=Some(reason.to_owned());}}
+    })?;
+    match error{Some(e)=>Err(e),None=>Ok(())}
 }
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
-    profiles:&[weights::Profile],include_trace:bool,blend:Option<learning_profile::BlendSpec<'_>>,
-    mut observe:impl FnMut(usize,&Value))->Result<(),String>{
+    profiles:&[weights::Profile],include_trace:bool,capture:bool,blend:Option<learning_profile::BlendSpec<'_>>,
+    mut observe:impl FnMut(usize,Result<&Value,&str>))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
     let source=projection.text();
@@ -6328,21 +6334,35 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let shared=features::DocumentFeatures::build(&geometry,&document);
     if document.incomplete||shared.is_none(){return Err("공통 후보 추출 불완전".into());}
     let count=search.probes.len();
+    let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
-        let sender=prepare_sender(raw,state,client,include_trace,profile);
-        if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
-        let policy=if i+1==profiles.len(){blend}else{None};
-        search.profile=profile;
-        search.trace=include_trace;
-        for probe in search.probes.values_mut(){probe.evaluated=None;}
-        let mut out=evaluate_prepared(source,state,client,include_trace,profile,false,&geometry,&document,
-            &shared,&label,&mut search,include_trace,policy)?;
-        if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
-            ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
-        projection.restore(&mut out)?;
-        attach_sender_preparation(&mut out,raw,sender);
-        observe(i,&out);
+        let trial=(||->Result<Value,String>{
+            let sender=prepare_sender(raw,state,client,include_trace,profile);
+            if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
+            let policy=if i+1==profiles.len(){blend}else{None};
+            search.profile=profile;
+            search.trace=include_trace;
+            for probe in search.probes.values_mut(){probe.evaluated=None;}
+            let mut out=evaluate_prepared(source,state,client,include_trace,profile,false,&geometry,&document,
+                &shared,&label,&mut search,capture,policy)?;
+            if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
+                ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
+            projection.restore(&mut out)?;
+            attach_sender_preparation(&mut out,raw,sender);
+            Ok(out)
+        })();
+        match &trial{
+            Ok(out)=>observe(i,Ok(out)),
+            Err(reason)=>{
+                observe(i,Err(reason));
+                // Failed trials must not contaminate another trial's
+                // frozen discovery pool. Remove only newly added probes.
+                search.probes.retain(|key,_|original_probes.contains(key));
+                search.source_ranges.clone_from(&ranges);
+                search.truncated=false;
+            }
+        }
     }
     Ok(())
 }
