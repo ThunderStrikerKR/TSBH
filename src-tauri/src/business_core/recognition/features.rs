@@ -431,6 +431,12 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     // Persist only the common feature projection, not a second parser's
     // reconstruction from selected fields. Source positions are UTF-16
     // so the frozen observation/audit ledger can join them exactly.
+    // Borrow the original slot/provenance pairs for learning consumers;
+    // neither the source classification nor its normalization is rerun.
+    pub(super) fn learning_slots(&self)->impl Iterator<Item=(&FeatureSlot,u16,bool)>+'_{
+        self.slots.iter().zip(&self.structural_sources)
+            .map(|(slot,source)|(slot,source.independent_roles,source.nested.is_empty()))
+    }
     pub(super) fn learning_projection(&self)->serde_json::Value{
         use serde_json::json;
         let slots=self.slots.iter().zip(&self.structural_sources).filter(|(s,_)|s.roles!=0).map(|(s,source)|{

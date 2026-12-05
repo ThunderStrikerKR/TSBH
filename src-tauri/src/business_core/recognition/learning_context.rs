@@ -454,32 +454,49 @@ fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&St
     observations
 }
 
-fn add_repeat_observations(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
-    types:&[&Value],client:Option<&str>,verified:Option<&StructuralEvidence>){
-    // The only writer of repeat counters. Each source occurrence has
-    // one classified outcome; no late suppression of already cast votes.
-    for observation in repeat_observations_from(structure,types,verified){
-        let scoped=client.filter(|_|observation.client_verified);
-        for scoped in std::iter::once(None).chain(scoped.into_iter().map(Some)){
-            let key=json!({"pattern":p,"task":"repeat","feature":Value::Null,"client":scoped}).to_string();
-            let count=groups.entry(key).or_default();
-            count.observations+=1;
-            let shape=observation.fact.shape();
-            match observation.transition{
-                RepeatTransition::Unchanged=>*count.weak.entry(shape).or_default()+=1,
-                RepeatTransition::Created=>{
-                    *count.positive.entry(shape).or_default()+=1;count.explicit_corrections+=1;
-                },
-                RepeatTransition::Removed=>{
-                    *count.negative.entry(shape).or_default()+=1;count.explicit_corrections+=1;
-                },
-            }
+// The only repeat counter writer. The original transition classifier
+// remains the authority; the read-only evaluator consumes its facts too.
+fn record_repeat(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,observation:RepeatObservation,client:Option<&str>){
+    let scoped=client.filter(|_|observation.client_verified);
+    for scoped in std::iter::once(None).chain(scoped.into_iter().map(Some)){
+        let key=json!({"pattern":p,"task":"repeat","feature":Value::Null,"client":scoped}).to_string();
+        let count=groups.entry(key).or_default();
+        count.observations+=1;
+        let shape=observation.fact.shape();
+        match observation.transition{
+            RepeatTransition::Unchanged=>*count.weak.entry(shape).or_default()+=1,
+            RepeatTransition::Created=>{
+                *count.positive.entry(shape).or_default()+=1;count.explicit_corrections+=1;
+            },
+            RepeatTransition::Removed=>{
+                *count.negative.entry(shape).or_default()+=1;count.explicit_corrections+=1;
+            },
         }
     }
 }
+#[cfg(test)]
+fn add_repeat_observations(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
+    types:&[&Value],client:Option<&str>,verified:Option<&StructuralEvidence>){
+    for observation in repeat_observations_from(structure,types,verified){
+        record_repeat(groups,p,observation,client);
+    }
+}
 
+// Borrow the existing verified occurrence(s) at the point where the
+// original producer emits a fact. Nothing is added to the ledger wire.
+enum StructuralFact<'a>{
+    Order{task:&'static str,observation:&'a Value,client:Option<&'a str>,members:&'a [&'a Value]},
+    Repeat{observation:RepeatObservation,types:&'a [&'a Value],verified:Option<&'a StructuralEvidence>},
+}
 fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure:&Value,
     compared:&Value,client:Option<&str>){
+    structural_facts(structure,rows(&compared["observations"]),client,None,|fact|match fact{
+        StructuralFact::Order{task,observation,client,members:_}=>add(groups,p,task,&Value::Null,observation,client),
+        StructuralFact::Repeat{observation,..}=>record_repeat(groups,p,observation,client),
+    });
+}
+fn structural_facts<'a>(structure:&Value,observations:impl Iterator<Item=&'a Value>,client:Option<&str>,
+    wanted:Option<&str>,mut emit:impl FnMut(StructuralFact<'_>)){
     let mut slots=BTreeMap::new();
     for slot in rows(&structure["slots"]){
         if let (Some(start),Some(line),Some(scalar),Some(paragraph))=(slot["start"].as_u64(),
@@ -490,11 +507,16 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
     // The existing structural provenance already includes raw
     // occurrences. Discovery-only diagnostics are not selected type
     // observations and must not duplicate those source slots.
-    let mut types=rows(&compared["observations"]).filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true)
+    let mut types=observations.filter(|o|o["task"]=="type"&&o["sourceOnly"]!=true)
         .collect::<Vec<_>>();
     types.sort_by_key(|o|span_start(o).unwrap_or(u64::MAX));
     let verified=verified_structure(structure,&types,client);
-    add_repeat_observations(groups,p,structure,&types,client,verified.as_ref());
+    if wanted.is_none_or(|task|task=="repeat"){
+        for observation in repeat_observations_from(structure,&types,verified.as_ref()){
+            emit(StructuralFact::Repeat{observation,types:&types,verified:verified.as_ref()});
+        }
+    }
+    if wanted==Some("repeat"){return;}
     let independent=verified.as_ref().map(|v|v.regions.iter().flatten()
         .map(|slot|slot.start as u64).collect::<BTreeSet<_>>());
     // A malformed modern projection is not a legacy projection.
@@ -531,16 +553,18 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
         let Some(start)=span_start(o).filter(|s|slots.contains_key(s))else{return false;};
         independent.as_ref().is_none_or(|starts|starts.contains(&start)||notes.contains(&start))
     };
-    if !relevant.is_empty()&&verified.as_ref().is_none_or(|v|v.complete)&&relevant.iter().all(|o|valid(o)){
+    if wanted.is_none_or(|task|task=="whole_order")&&
+        !relevant.is_empty()&&verified.as_ref().is_none_or(|v|v.complete)&&relevant.iter().all(|o|valid(o)){
         let initial=relevant.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
         let final_order=relevant.iter().filter_map(|o|one(o,"finalCandidates")).collect::<Vec<_>>();
         if let Some(o)=evidence(json!(initial),json!(final_order),relevant.iter().any(|o|explicit(o))){
             let scoped=client.filter(|_|relevant.iter().all(|o|client_for(o).is_some()));
             // Preserve literal order separately from the shared canonical
             // pattern key. Quantity/line count never creates a new key here.
-            add(groups,p,"whole_order",&Value::Null,&o,scoped);
+            emit(StructuralFact::Order{task:"whole_order",observation:&o,client:scoped,members:&relevant});
         }
     }
+    if wanted==Some("whole_order"){return;}
     // Most recent VERIFIED occurrence of each role, not an adjacency
     // assertion. Missing/unresolved roles cast no vote and do not erase
     // other independent endpoints. Original coordinates are not compacted.
@@ -556,20 +580,76 @@ fn structural_groups(groups:&mut BTreeMap<String,FieldCounts>,p:&Value,structure
             let new=json!([one(prior,"finalCandidates"),role]);
             let corrected=explicit(prior)||explicit(o);
             let scoped=client.filter(|_|client_for(prior).is_some()&&client_for(o).is_some());
-            if let Some(pair)=evidence(old.clone(),new.clone(),corrected){
-                add(groups,p,"partial_order",&Value::Null,&pair,scoped);
+            if wanted.is_none_or(|task|task=="partial_order"){
+                if let Some(pair)=evidence(old.clone(),new.clone(),corrected){
+                    emit(StructuralFact::Order{task:"partial_order",observation:&pair,client:scoped,members:&[prior,o]});
+                }
             }
             for (metric,distance) in [("line_distance",target.0-origin.0),
                 ("character_distance",target.1-origin.1),("paragraph_distance",target.2-origin.2)]{
+                if wanted.is_some_and(|task|task!=metric){continue;}
                 let old_value=json!([old,distance]);
                 let new_value=json!([new,distance]);
                 if let Some(fact)=evidence(old_value,new_value,corrected){
-                    add(groups,p,metric,&Value::Null,&fact,scoped);
+                    emit(StructuralFact::Order{task:metric,observation:&fact,client:scoped,members:&[prior,o]});
                 }
             }
         }
         last.insert(role.to_owned(),o);
     }
+}
+// Validate only the mathematical sample, never a candidate or policy.
+// The key alone is insufficient: every participating original extent
+// and final role must be the same occurrence emitted by the producer.
+// The returned strength belongs to the structural fact, not the type.
+pub(super) fn structural_truth<'a>(structure:&Value,observations:impl Iterator<Item=&'a Value>,
+    client:Option<&str>,task:&str,target:&Value)->Option<bool>{
+    if structure["structuralSourceVersion"]!=1{return None;}
+    let label=target["label"].as_str()?;
+    let expected=target["structuralMembers"].as_array().filter(|v|!v.is_empty())?;
+    let matches=|o:&Value,m:&Value|{
+        o["source"]["start"]==m["start"]&&o["source"]["end"]==m["end"]&&
+            one(o,"finalCandidates")==m["role"].as_str()
+    };
+    let mut result=None;
+    let mut ambiguous=false;
+    let mut record=|strong:bool|{
+        if result.replace(strong).is_some(){ambiguous=true;}
+    };
+    structural_facts(structure,observations,client,Some(task),|fact|match fact{
+        StructuralFact::Order{task:kind,observation,client:scoped,members}
+            if kind==task&&(client.is_none()||scoped==client)=>{
+            let strong=observation["outcome"]=="explicit_correction_observed";
+            let key=if strong{"positiveCandidates"}else{"finalCandidates"};
+            if one(observation,key)==Some(label)&&members.len()==expected.len()&&
+                members.iter().zip(expected).all(|(o,m)|matches(o,m)){record(strong);}
+        },
+        StructuralFact::Repeat{observation,types,verified:Some(verified)} if task=="repeat"=>{
+            let fact=observation.fact;
+            if matches!(observation.transition,RepeatTransition::Removed)||
+                client.is_some()&&!observation.client_verified||fact.shape()!=label||
+                expected.first().and_then(|m|m["start"].as_u64())!=Some(fact.start as u64)||
+                expected.last().and_then(|m|m["end"].as_u64())!=Some(fact.end as u64){return;}
+            // Use the same verified region and exact repeat extent as
+            // the producer, including any folded quantity participants.
+            let mut regions=verified.regions.iter().filter(|r|
+                r.first().is_some_and(|s|s.start<=fact.start)&&r.last().is_some_and(|s|s.end>=fact.end));
+            let Some(region)=regions.next()else{return;};
+            if regions.next().is_some(){return;}
+            let lo=region.partition_point(|s|s.end<=fact.start);
+            let hi=region.partition_point(|s|s.start<fact.end);
+            let members=&region[lo..hi];
+            if members.len()!=expected.len()||!members.iter().zip(expected).all(|(s,m)|{
+                let at=types.partition_point(|o|span_start(o).unwrap_or(u64::MAX)<s.start as u64);
+                types.get(at).is_some_and(|o|span_start(o)==Some(s.start as u64)&&
+                    o["source"]["end"].as_u64()==Some(s.end as u64)&&matches(o,m))&&
+                    types.get(at+1).is_none_or(|o|span_start(o)!=Some(s.start as u64))
+            }){return;}
+            record(matches!(observation.transition,RepeatTransition::Created));
+        },
+        _=>{},
+    });
+    if ambiguous{None}else{result}
 }
 fn contribution(order:&Value)->Result<Option<(BTreeMap<String,FieldCounts>,String)>,String>{
     let confirmed=order["confirmedAt"].as_str().filter(|v|!v.trim().is_empty());
