@@ -4340,7 +4340,6 @@ struct QuantityCompetition{
     direct:DirectQuantityEvaluation<usize,usize>,
     edges:Vec<QuantityEdge>,
     ineligible:Vec<(usize,usize)>,
-    references:Vec<Vec<usize>>,
     confirmed_direct:Vec<Option<usize>>,
     repeated:HashMap<usize,usize>,
     direct_count:Vec<usize>,
@@ -4500,7 +4499,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
         let h=&hits[index];
         let e=&events[h.evidence];
         blocks.entry(e.paragraph).or_default().push((e.start,true,item));
-        quantities.extend(references[item].iter().copied());
+        quantities.extend(references[index].iter().copied());
     }
     for q in quantities{
         let e=&events[q];
@@ -4512,7 +4511,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
     let blocked_items=edges.iter().filter(|e|e.direct&&e.state==QuantityRelationState::Competing)
         .map(|e|e.item).collect::<HashSet<_>>();
     let blocked_counts=blocked_items.iter().flat_map(|&i|
-        references[i].iter().copied())
+        references[planned[i]].iter().copied())
         .collect::<HashSet<_>>();
     // Direct confirmation belongs to the common relationship evaluator.
     // Repetition consumes its result; it never re-evaluates direct slots.
@@ -4582,7 +4581,7 @@ fn repeated_item_quantity_relations(hits:&[ProductHit],planned:&[usize],events:&
                 let p=&events[hit.evidence];
                 let q=&events[source];
                 let supported_direct=confirmed_direct[item]==Some(source);
-                let supported_detached=references[item].is_empty()&&
+                let supported_detached=references[planned[item]].is_empty()&&
                     claims[source]==0&&standalone.contains(&source);
                 if hit.scope.is_common()||!q.value.parse::<i64>().is_ok_and(|v|v>0)||
                     FieldTypeCandidate::overlaps((p.start,p.end),(q.start,q.end))||
@@ -4686,7 +4685,7 @@ fn direct_order_eligible(hit:&ProductHit,quantity:&Evidence)->bool{
     (!hit.scope.is_common()||hit.each)&&quantity.value.parse::<i64>().is_ok_and(|v|v>0)
 }
 fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[Evidence],
-    claims:&[usize],standalone:&[usize],recipient:usize,
+    claims:&[usize],references:&[Vec<usize>],standalone:&[usize],recipient:usize,
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     features:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->Vec<Option<usize>>{
@@ -4695,9 +4694,9 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
     // detached and repeated competition. The business consumer
     // recommends and places items under the established weights.
     let common=features.and_then(|f|f.document.source_relations.get());
-    let QuantityCompetition{direct:evaluated,edges,ineligible,references,confirmed_direct,repeated:repeated_pairs,
+    let QuantityCompetition{direct:evaluated,edges,ineligible,confirmed_direct,repeated:repeated_pairs,
         direct_count,detached_count,source_count}=
-        DocumentRelationEvaluation::quantity_competition(common,hits,planned,events,claims,standalone,geometry,features);
+        DocumentRelationEvaluation::quantity_competition(common,hits,planned,events,claims,references,standalone,geometry,features);
     for (item,source) in ineligible{
         if let Some(log)=trace.as_mut(){
             let hit=&hits[planned[item]];
@@ -4743,7 +4742,7 @@ fn evaluate_quantity_relationships(hits:&[ProductHit],planned:&[usize],events:&[
             // its confirmation below requires direct_count == 0.
             selected[edge.item]==Some(edge.source)
         }else{
-            (references[edge.item].is_empty()||(hit.scope.is_common()&&!hit.each))&&
+            (references[planned[edge.item]].is_empty()||(hit.scope.is_common()&&!hit.each))&&
                 direct_count[edge.item]==0&&edge.supported&&
                 (repeated||
                     (!repeated_pairs.contains_key(&edge.item)&&
@@ -4779,7 +4778,7 @@ fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:us
     trace:&mut Option<Vec<Value>>,geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->ItemQuantityPlan{
-    let claims=DocumentRelationEvaluation::quantity_claims(hits,events);
+    let (references,claims)=DocumentRelationEvaluation::quantity_claims(hits,events);
     let mut item_hits=vec![Vec::<usize>::new();recipient_count];
     let mut attachments=vec![Vec::<(usize,usize)>::new();hits.len()];
     // Explicit common-order defaults use the final independent item
@@ -4809,7 +4808,7 @@ fn plan_item_quantities(hits:&[ProductHit],events:&[Evidence],recipient_count:us
         }
     }
     let quantity_links=item_hits.iter().enumerate().map(|(idx,items)|
-        evaluate_quantity_relationships(hits,items,events,&claims,
+        evaluate_quantity_relationships(hits,items,events,&claims,&references,
             &standalone[idx],idx,trace,geometry,shared,profile,scores)).collect();
     ItemQuantityPlan{attachments,quantity_links}
 }
@@ -4834,14 +4833,14 @@ fn composition_quantity_plan(composition:&CompositionEvaluation,hits:&[ProductHi
 fn independent_quantity_pairs(hits:&[ProductHit],events:&[Evidence],geometry:&SourceGeometry<'_>,
     shared:Option<&features::DocumentFeatures<'_,'_,'_>>,profile:weights::Profile,
     scores:&mut HashMap<(usize,usize),(i64,Option<bool>)>)->HashSet<(usize,usize)>{
-    let claims=DocumentRelationEvaluation::quantity_claims(hits,events);
+    let (references,claims)=DocumentRelationEvaluation::quantity_claims(hits,events);
     let product_lines=hits.iter().map(|hit|hit.line).collect::<HashSet<_>>();
     let planned=(0..hits.len()).filter(|&i|hits[i].scope.is_individual()).collect::<Vec<_>>();
     let standalone=events.iter().enumerate().filter_map(|(i,e)|
         (e.kind=="quantity"&&claims[i]==0&&e.item_id.is_none()&&
             !product_lines.contains(&e.line)&&e.value.parse::<i64>().is_ok_and(|v|v>0))
             .then_some(i)).collect::<Vec<_>>();
-    evaluate_quantity_relationships(hits,&planned,events,&claims,&standalone,0,
+    evaluate_quantity_relationships(hits,&planned,events,&claims,&references,&standalone,0,
         &mut None,geometry,shared,profile,scores).into_iter().enumerate()
         .filter_map(|(index,source)|{
             let source=source?;
@@ -5771,18 +5770,19 @@ impl DocumentRelationEvaluation{
             allowed.into_iter().filter(|&source|spans.contains(&(events[source].start,events[source].end))).collect()
         }else{allowed.into_iter().collect()}
     }
-    fn quantity_claims(hits:&[ProductHit],events:&[Evidence])->Vec<usize>{
+    fn quantity_claims(hits:&[ProductHit],events:&[Evidence])->(Vec<Vec<usize>>,Vec<usize>){
         let mut claims=vec![0;events.len()];
-        for hit in hits{
-            for source in Self::quantity_references(hit,events){claims[source]+=1;}
-        }
-        claims
+        let references=hits.iter().map(|hit|{
+            let references=Self::quantity_references(hit,events);
+            for &source in &references{claims[source]+=1;}
+            references
+        }).collect();
+        (references,claims)
     }
     fn quantity_competition(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],events:&[Evidence],
-        claims:&[usize],standalone:&[usize],geometry:&SourceGeometry<'_>,
+        claims:&[usize],references:&[Vec<usize>],standalone:&[usize],geometry:&SourceGeometry<'_>,
         features:Option<&features::DocumentFeatures<'_,'_,'_>>)->QuantityCompetition{
-        let references=planned.iter().map(|&i|Self::quantity_references(&hits[i],events)).collect::<Vec<_>>();
-        let direct=Self::direct_for_projection(common,hits,planned,events,claims,&references);
+        let direct=Self::direct_for_projection(common,hits,planned,events,claims,references);
         let mut edges=Vec::new();
         let mut ineligible=Vec::new();
         let mut direct_count=vec![0;planned.len()];
@@ -5790,7 +5790,7 @@ impl DocumentRelationEvaluation{
         let mut source_count=HashMap::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];let product=&events[hit.evidence];
-            for (source,is_direct) in references[item].iter().copied().map(|i|(i,true))
+            for (source,is_direct) in references[hit_index].iter().copied().map(|i|(i,true))
                 .chain(standalone.iter().copied().map(|i|(i,false))){
                 let quantity=&events[source];
                 if is_direct&&!direct_order_eligible(hit,quantity){
@@ -5814,8 +5814,8 @@ impl DocumentRelationEvaluation{
         }
         let mut confirmed_direct=vec![None;planned.len()];
         for (&item,&source) in &direct.confirmed{confirmed_direct[item]=Some(source);}
-        let repeated=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct,&references);
-        QuantityCompetition{direct,edges,ineligible,references,confirmed_direct,repeated,direct_count,detached_count,source_count}
+        let repeated=repeated_item_quantity_relations(hits,planned,events,standalone,claims,&edges,&confirmed_direct,references);
+        QuantityCompetition{direct,edges,ineligible,confirmed_direct,repeated,direct_count,detached_count,source_count}
     }
     fn direct_for_projection(common:Option<&Self>,hits:&[ProductHit],planned:&[usize],
         events:&[Evidence],claims:&[usize],references:&[Vec<usize>])->DirectQuantityEvaluation<usize,usize>{
@@ -5825,7 +5825,7 @@ impl DocumentRelationEvaluation{
         let mut by_condition=BTreeMap::<(usize,Option<SourceSliceCondition>),Vec<_>>::new();
         for (item,&hit_index) in planned.iter().enumerate(){
             let hit=&hits[hit_index];
-            let quantities=references[item].iter().copied().filter(|&source|
+            let quantities=references[hit_index].iter().copied().filter(|&source|
                 direct_order_eligible(hit,&events[source])).collect::<Vec<_>>();
             if !quantities.is_empty(){
                 by_condition.entry((hit.line,hit.source_condition)).or_default().push((item,quantities));
@@ -8816,7 +8816,7 @@ mod tests {
         let hit=ProductHit{source_condition:None,source_input:None,evidence:0,source_start:0,line:0,raw:"709".into(),
             decision:Value::Null,identity_candidates:Arc::default(),quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};
         for profile in weights::EXPERIMENTS{
-            assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&[1],0,
+            assert_eq!(evaluate_quantity_relationships(&[hit.clone()],&[0],&events,&[0,0],&DocumentRelationEvaluation::quantity_claims(&[hit.clone()],&events).0,&[1],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![None]);
         }
     }
@@ -10865,7 +10865,7 @@ mod tests {
         for hits in [vec![first.clone(),second.clone()],vec![second,first.clone()]]{
             let claims=direct_quantity_claims(&hits,events.len());
             assert_eq!(claims[2],2);
-            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[],0,
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[],0,
                 &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None,None]);
         }
         let mut shared=make_hit(0,true,true);
@@ -10873,11 +10873,11 @@ mod tests {
         let claims=direct_quantity_claims(&[shared.clone()],events.len());
         assert_eq!(claims[2],1);
         for recipient in 0..2{
-            assert_eq!(evaluate_quantity_relationships(&[shared.clone()],&[0],&events,&claims,&[],recipient,
+            assert_eq!(evaluate_quantity_relationships(&[shared.clone()],&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&[shared.clone()],&events).0,&[],recipient,
                 &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![Some(2)]);
         }
         shared.each=false;
-        assert_eq!(evaluate_quantity_relationships(&[shared],&[0],&events,&claims,&[],0,
+        assert_eq!(evaluate_quantity_relationships(&[shared],&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&[shared],&events).0,&[],0,
             &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
     }
     #[test]
@@ -10899,12 +10899,12 @@ mod tests {
         for profile in weights::EXPERIMENTS{
             let mut scores=HashMap::new();
             let mut trace=Some(Vec::new());
-            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[3],0,
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[3],0,
                 &mut trace,&geometry,None,profile,&mut scores),vec![Some(2),None]);
             assert!(trace.as_ref().unwrap().iter().any(|e|
                 e["kind"]=="detachedQuantityLink"&&e["candidateItem"]==0&&e["recommended"]==true&&e["selected"]==false));
             assert_eq!(scores.len(),3);
-            assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&[3],0,
+            assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[3],0,
                 &mut None,&geometry,None,profile,&mut scores),vec![None,Some(2)]);
             assert_eq!(scores.len(),3);
         }
@@ -10921,7 +10921,7 @@ mod tests {
         let events=vec![make("product","가"),make("product","나"),
             make("quantity","2"),make("quantity","3")];
         for profile in weights::EXPERIMENTS{
-            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[3],0,
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[3],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![Some(2),Some(3)]);
         }
     }
@@ -11223,18 +11223,18 @@ mod tests {
         for profile in weights::EXPERIMENTS{
             let claims=direct_quantity_claims(std::slice::from_ref(&hit),events.len());
             assert_eq!(claims[1],1);
-            assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+            assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(std::slice::from_ref(&hit),&events).0,
                 &[],0,&mut None,&geometry,None,profile,&mut HashMap::new()),vec![Some(2)]);
         }
         // Mere uniqueness or a larger count is not independent proof.
         hit.quantity_roles[1].declared_order=false;
         let claims=direct_quantity_claims(std::slice::from_ref(&hit),events.len());
-        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(std::slice::from_ref(&hit),&events).0,
             &[],0,&mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
         // Two independently declared order interpretations still compete.
         hit.quantity_roles[1].declared_order=true;
         hit.quantity_roles[0].declared_order=true;
-        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,
+        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&hit),&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(std::slice::from_ref(&hit),&events).0,
             &[],0,&mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
     }
     #[test]
@@ -11262,7 +11262,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
-            let links=evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&[],0,
+            let links=evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new());
             assert_eq!(links,vec![None,None,Some(5)]);
         }
@@ -11289,7 +11289,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
-            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&[3,5],0,
+            assert_eq!(evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[3,5],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new()),vec![None,Some(3),Some(5)]);
         }
     }
@@ -11326,7 +11326,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
-            let links=evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&[5],0,
+            let links=evaluate_quantity_relationships(&hits,&[0,1,2],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[5],0,
                 &mut None,&geometry,None,profile,&mut HashMap::new());
             assert_eq!(links,vec![None,None,Some(5)]);
         }
@@ -11446,7 +11446,7 @@ mod tests {
         let claims=direct_quantity_claims(&hits,events.len());
         for profile in weights::EXPERIMENTS{
             let mut trace=Some(Vec::new());
-            let links=evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[1],0,
+            let links=evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[1],0,
                 &mut trace,&geometry,None,profile,&mut HashMap::new());
             assert_eq!(links[1],Some(4),"D02 declared count: {raw}");
             assert_eq!(links[0],Some(1),"D02 independent detached relationship: {raw}");
@@ -11481,7 +11481,7 @@ mod tests {
             }).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
             for profile in weights::EXPERIMENTS{
-                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1,2,3,4],&events,&claims,
+                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1,2,3,4],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,
                     &[1,3,8,10],0,&mut None,&geometry,None,profile,&mut HashMap::new()),
                     vec![Some(1),Some(3),None,Some(8),Some(10)],"{raw}");
             }
@@ -12445,10 +12445,10 @@ mod tests {
                 quantities:vec![],scope:ItemScope::Individual,each:false}).collect::<Vec<_>>();
             let claims=direct_quantity_claims(&hits,events.len());
             for profile in weights::EXPERIMENTS{
-                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&[2,3],0,
+                assert_eq!(evaluate_quantity_relationships(&hits,&[0,1],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[2,3],0,
                     &mut None,&geometry,None,profile,&mut HashMap::new()),expected);
                 let reversed=expected.iter().copied().rev().collect::<Vec<_>>();
-                assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&[3,2],0,
+                assert_eq!(evaluate_quantity_relationships(&hits,&[1,0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&hits,&events).0,&[3,2],0,
                     &mut None,&geometry,None,profile,&mut HashMap::new()),reversed);
             }
         }
