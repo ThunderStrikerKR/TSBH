@@ -10,7 +10,7 @@ use std::collections::{BTreeMap,BTreeSet};
 const FEATURE_VERSION:i64=2;
 // Bump whenever the meaning of a contribution or its input changes,
 // even if the public context feature keys stay the same.
-const CONTRIBUTION_VERSION:i64=17;
+const CONTRIBUTION_VERSION:i64=18;
 const SCALARS:[&str;7]=["observationCount","independentOrders","weakIndependentOrders",
     "weakUnchangedCount","explicitCorrectionCount","explicitCorrectionOrders","pendingCorrectionCount"];
 const MAPS:[&str;6]=["weakCandidates","explicitPositiveCandidates","explicitNegativeCandidates",
@@ -468,5 +468,38 @@ mod pattern_learning_ledger_tests{
         let other=pattern_totals(&conn,"db",&json!({"version":1,"roles":[1]})).unwrap();
         assert_eq!(other[0]["amount"],5);
         assert!(pattern_totals(&conn,"another-db",&p).unwrap().is_empty());
+
+        // A verified positive-only report uses the same fact schema
+        // and exact delta/retraction path as all other contributions.
+        let pattern=json!({"version":1,"roles":[1,8]});
+        let key=json!({"pattern":pattern,"task":"product_ownership","feature":{"sourceKind":"product"},"client":null}).to_string();
+        let report=json!({"featureVersion":FEATURE_VERSION,"uniqueOrders":1,
+            "status":"diagnostic_only","eligibleForDurableLearning":false,
+            "auditCoverage":{"verifiedManifestOrders":1},"statistics":[],"fieldStatistics":[],
+            "fieldContextStatistics":[{"key":key,"counts":{
+                "observationCount":1,"independentOrders":1,"weakIndependentOrders":0,
+                "weakUnchangedCount":0,"explicitCorrectionCount":1,"explicitCorrectionOrders":1,
+                "pendingCorrectionCount":0,"unresolvedCount":0,"weakCandidates":{},
+                "explicitPositiveCandidates":{"previous":1},"explicitNegativeCandidates":{},
+                "weakCandidateOrders":{},"explicitPositiveCandidateOrders":{"previous":1},
+                "explicitNegativeCandidateOrders":{},"eligibleForAutomaticDecision":false}}]});
+        let positive=Prepared{id:"unbound".into(),digest:"1".repeat(64),facts:facts(&report).unwrap()};
+        let tx=conn.transaction().unwrap();apply(&tx,"db",&positive).unwrap();
+        apply(&tx,"db",&positive).unwrap();tx.commit().unwrap();
+        let totals=pattern_totals(&conn,"db",&pattern).unwrap();
+        assert!(totals.iter().any(|v|v["metric"]=="explicitPositiveCandidates"&&v["candidate"]=="previous"&&v["amount"]==1));
+        assert!(!totals.iter().any(|v|v["metric"]=="explicitNegativeCandidates"));
+        let mut changed_report=report.clone();
+        changed_report["fieldContextStatistics"][0]["counts"]["explicitPositiveCandidates"]=json!({"next":1});
+        changed_report["fieldContextStatistics"][0]["counts"]["explicitPositiveCandidateOrders"]=json!({"next":1});
+        let replacement=Prepared{id:positive.id.clone(),digest:"2".repeat(64),facts:facts(&changed_report).unwrap()};
+        let tx=conn.transaction().unwrap();apply(&tx,"db",&replacement).unwrap();tx.commit().unwrap();
+        let totals=pattern_totals(&conn,"db",&pattern).unwrap();
+        assert!(totals.iter().any(|v|v["metric"]=="explicitPositiveCandidates"&&v["candidate"]=="next"&&v["amount"]==1));
+        assert!(!totals.iter().any(|v|v["candidate"]=="previous"));
+        let tx=conn.transaction().unwrap();mark_pending(&tx,"db","unbound").unwrap();
+        revoke_pending(&tx,"db","unbound").unwrap();tx.commit().unwrap();
+        assert!(pattern_totals(&conn,"db",&pattern).unwrap().is_empty());
+        assert_eq!(pattern_totals(&conn,"db",&p).unwrap(),baseline);
     }
 }
