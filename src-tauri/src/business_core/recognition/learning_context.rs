@@ -38,6 +38,11 @@ impl FieldCounts{
                         *self.positive.entry(new.to_owned()).or_default()+=1;
                         self.explicit_corrections+=1;
                     }
+                    (None,Some(new)) if (requested_type(o)||
+                        o["reason"]=="verified_requested_structure")&&o.get("negativeCandidates").is_none()=>{
+                        *self.positive.entry(new.to_owned()).or_default()+=1;
+                        self.explicit_corrections+=1;
+                    }
                     (None,Some(new)) if o["reason"]=="verified_initial_binding"&&
                         o["auditEvidenceStatus"]=="verified_transition"&&
                         o["sourceEvidenceStatus"]=="supported"&&o["initialAnchor"].is_null()&&
@@ -96,8 +101,21 @@ fn eligible(o:&Value)->bool{
     o["eligibleForCandidateLearning"]==true&&
         matches!(o["outcome"].as_str(),Some("unchanged_observed"|"explicit_correction_observed"))
 }
-fn evidence(old:Value,new:Value,explicit:bool)->Option<Value>{
-    let a=old.to_string();let b=new.to_string();
+// This reads the existing verified observation, not a second source verifier.
+fn requested_type(o:&Value)->bool{
+    eligible(o)&&o["task"]=="type"&&o["reason"]=="verified_requested_type"&&
+        o["auditEvidenceStatus"]=="verified_transition"&&o["sourceEvidenceStatus"]=="user_confirmed"&&
+        o["initialFactVerified"]==false&&o["finalFactVerified"]==true&&
+        o.get("negativeCandidates").is_none()&&one(o,"positiveCandidates")==one(o,"finalCandidates")&&
+        one(o,"finalCandidates").is_some()
+}
+fn evidence(old:Option<Value>,new:Value,explicit:bool)->Option<Value>{
+    let b=new.to_string();
+    let Some(old)=old else{
+        return explicit.then(||json!({"outcome":"explicit_correction_observed",
+            "eligibleForCandidateLearning":true,"reason":"verified_requested_structure","positiveCandidates":[b]}));
+    };
+    let a=old.to_string();
     if a==b{
         if explicit{return None;}
         return Some(json!({"outcome":"unchanged_observed","eligibleForCandidateLearning":true,
@@ -161,7 +179,7 @@ impl RepeatFact{
 }
 #[derive(Clone,Copy)]
 struct VerifiedRoleSlot{
-    start:usize,end:usize,paragraph:usize,before:u16,after:u16,
+    start:usize,end:usize,paragraph:usize,before:Option<u16>,after:u16,
     corrected:bool,client_verified:bool,
 }
 #[derive(Clone,Copy)]
@@ -173,7 +191,7 @@ fn classify_repeat_region(region:&[VerifiedRoleSlot],legacy_frozen:Option<&BTree
     if region.is_empty(){return;}
     let detect=|slots:&[VerifiedRoleSlot],after:bool|{
         let input=slots.iter().map(|s|(s.start,s.end,s.paragraph,
-            if after{s.after}else{s.before})).collect::<Vec<_>>();
+            if after{s.after}else{s.before.expect("known repeat participant")})).collect::<Vec<_>>();
         super::features::verified_learning_repeats(&input).iter().map(RepeatFact::detected)
             .collect::<BTreeSet<_>>()
     };
@@ -334,9 +352,14 @@ fn verified_structure(structure:&Value,types:&[&Value],client:Option<&str>)->Opt
             let (paragraph,mask)=meta?;
             let [o]=os else{return None;};
             if !eligible(o){return None;}
-            let old=one(o,"initialCandidates")?;
+            let old=one(o,"initialCandidates").filter(|_|!requested_type(o));
             let new=one(o,"finalCandidates")?;
-            let before=super::features::learning_role(old);
+            // An approved requested choice has no before role. Check
+            // its final role against the frozen independent candidates,
+            // without synthesizing an old token or a negative vote.
+            let basis=old.or_else(||(provenance&&requested_type(o)).then_some(new))?;
+            let before=old.map(super::features::learning_role);
+            let bit=super::features::learning_role(basis);
             let after=super::features::learning_role(new);
             let corrected=o["outcome"]=="explicit_correction_observed";
             // A lexical mask lists alternatives, not selected facts.
@@ -345,16 +368,18 @@ fn verified_structure(structure:&Value,types:&[&Value],client:Option<&str>)->Opt
             // Require the observed old role to belong to the frozen
             // candidates, not every lexical alternative to equal it.
             // No final role is selected from an unresolved mask here.
-            if (before==0&&old!="note")||(after==0&&new!="note")||
-                (before!=0&&mask&before==0)||(before==0&&mask&32==0){return None;}
+            if (bit==0&&basis!="note")||(after==0&&new!="note")||
+                (bit!=0&&mask&bit==0)||(bit==0&&mask&32==0){return None;}
             // A new projection may not promote a dependent lexical
             // alternative into an independent old structural token.
-            if provenance&&before!=0&&independent.is_none_or(|bits|bits&u64::from(before)==0){
+            if provenance&&bit!=0&&independent.is_none_or(|bits|bits&u64::from(bit)==0){
                 return None;
             }
-            if corrected{
-                if old==new||one(o,"negativeCandidates")!=Some(old)||one(o,"positiveCandidates")!=Some(new){return None;}
-            }else if old!=new{return None;}
+            if requested_type(o){
+                // The exact positive-only transition was verified upstream.
+            }else if corrected{
+                if old==Some(new)||one(o,"negativeCandidates")!=old||one(o,"positiveCandidates")!=Some(new){return None;}
+            }else if old!=Some(new){return None;}
             let end=number(&o["source"],"end")?;
             if end<=start{return None;}
             Some(VerifiedRoleSlot{start,end,paragraph,before,after,corrected,
@@ -400,7 +425,13 @@ fn repeat_observations_from(structure:&Value,types:&[&Value],verified:Option<&St
         rows(&structure["repeats"]).filter_map(RepeatFact::frozen).collect::<BTreeSet<_>>());
     let mut observations=Vec::new();
     if let Some(verified)=verified{
-        for region in &verified.regions{classify_repeat_region(region,legacy_frozen.as_ref(),&mut observations);}
+        for region in &verified.regions{
+            // Keep existing independently verified repeat runs. A new
+            // positive-only type does not prove the old repeat layout.
+            for known in region.split(|s|s.before.is_none()){
+                classify_repeat_region(known,legacy_frozen.as_ref(),&mut observations);
+            }
+        }
         return observations;
     }
     // Missing modern provenance is not permission to fall back to legacy.
@@ -549,15 +580,17 @@ fn structural_facts<'a>(structure:&Value,observations:impl Iterator<Item=&'a Val
         }
     }
     let valid=|o:&Value|{
-        if !eligible(o)||one(o,"initialCandidates").is_none()||one(o,"finalCandidates").is_none(){return false;}
+        if !eligible(o)||(one(o,"initialCandidates").is_none()&&!requested_type(o))||
+            one(o,"finalCandidates").is_none(){return false;}
         let Some(start)=span_start(o).filter(|s|slots.contains_key(s))else{return false;};
         independent.as_ref().is_none_or(|starts|starts.contains(&start)||notes.contains(&start))
     };
     if wanted.is_none_or(|task|task=="whole_order")&&
         !relevant.is_empty()&&verified.as_ref().is_none_or(|v|v.complete)&&relevant.iter().all(|o|valid(o)){
-        let initial=relevant.iter().filter_map(|o|one(o,"initialCandidates")).collect::<Vec<_>>();
+        let initial=relevant.iter().map(|o|if requested_type(o){None}else{one(o,"initialCandidates")})
+            .collect::<Option<Vec<_>>>().map(|v|json!(v));
         let final_order=relevant.iter().filter_map(|o|one(o,"finalCandidates")).collect::<Vec<_>>();
-        if let Some(o)=evidence(json!(initial),json!(final_order),relevant.iter().any(|o|explicit(o))){
+        if let Some(o)=evidence(initial,json!(final_order),relevant.iter().any(|o|explicit(o))){
             let scoped=client.filter(|_|relevant.iter().all(|o|client_for(o).is_some()));
             // Preserve literal order separately from the shared canonical
             // pattern key. Quantity/line count never creates a new key here.
@@ -576,7 +609,9 @@ fn structural_facts<'a>(structure:&Value,observations:impl Iterator<Item=&'a Val
         let Some(&target)=slots.get(&start)else{continue;};
         for prior in last.values(){
             let Some(&origin)=span_start(prior).and_then(|s|slots.get(&s))else{continue;};
-            let old=json!([one(prior,"initialCandidates"),one(o,"initialCandidates")]);
+            let old=if requested_type(prior)||requested_type(o){None}else{
+                one(prior,"initialCandidates").zip(one(o,"initialCandidates")).map(|(a,b)|json!([a,b]))
+            };
             let new=json!([one(prior,"finalCandidates"),role]);
             let corrected=explicit(prior)||explicit(o);
             let scoped=client.filter(|_|client_for(prior).is_some()&&client_for(o).is_some());
@@ -588,7 +623,7 @@ fn structural_facts<'a>(structure:&Value,observations:impl Iterator<Item=&'a Val
             for (metric,distance) in [("line_distance",target.0-origin.0),
                 ("character_distance",target.1-origin.1),("paragraph_distance",target.2-origin.2)]{
                 if wanted.is_some_and(|task|task!=metric){continue;}
-                let old_value=json!([old,distance]);
+                let old_value=old.as_ref().map(|v|json!([v,distance]));
                 let new_value=json!([new,distance]);
                 if let Some(fact)=evidence(old_value,new_value,corrected){
                     emit(StructuralFact::Order{task:metric,observation:&fact,client:scoped,members:&[prior,o]});

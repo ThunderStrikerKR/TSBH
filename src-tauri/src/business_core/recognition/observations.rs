@@ -702,7 +702,7 @@ fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,eve
 // A known unbound source is different from an ambiguous or invalid
 // binding. Reuse the existing relation resolver for a present source;
 // never interpret its failed verification as an absent relation.
-fn audited_relation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<Option<Span>>{
+fn audited_source_bound(units:&[u16],rs:&Value,s:Span)->Option<bool>{
     if !rs.is_array(){return None;}
     let mut linked=false;
     for target in rows(rs).flat_map(|r|std::iter::once(r).chain(rows(&r["items"]))){
@@ -716,7 +716,10 @@ fn audited_relation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Op
             }
         }
     }
-    if !linked{return Some(None);}
+    Some(linked)
+}
+fn audited_relation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<Option<Span>>{
+    if !audited_source_bound(units,rs,s)?{return Some(None);}
     let anchor=if task=="recipient_ownership"{
         let original=String::from_utf16(&units[s.0..s.1]).ok()?;
         OwnerIndex::new(units,rs).owner(s,kind,&original)
@@ -762,6 +765,57 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
     // tasks. Only a proven absence followed by an explicit binding can
     // contribute a positive fact without a negative one.
     if audit_coverage(payload)=="verified_manifest"{
+        // Learn the easy, explicitly requested type choice first. The
+        // existing document-review material is retained in the confirmed
+        // order; the frozen residual and audited binding must match it.
+        let review=&snapshot["data"]["documentReview"];
+        let requested=if review["schemaVersion"]==1&&first["materialStates"].is_object(){
+            let residual=rows(&first["unassigned"]).filter_map(Value::as_str).collect::<BTreeSet<_>>();
+            let materials=rows(&review["materials"]).filter_map(|m|span(units,m)).collect::<BTreeSet<_>>();
+            rows(&first["candidates"]).filter(|c|c["recipientId"].is_null()&&
+                c["id"].as_str().is_some_and(|id|residual.contains(id))&&
+                matches!(c["kind"].as_str(),Some("name"|"product")))
+                .filter_map(|c|span(units,c)).filter(|s|materials.contains(s)).collect::<BTreeSet<_>>()
+        }else{BTreeSet::new()};
+        for o in observations.iter_mut().filter(|o|o["task"]=="type"&&
+            o["outcome"]=="unresolved_evidence"&&o["initialFactVerified"]==false&&
+            o["finalFactVerified"]==true&&o["sourceOnly"]!=true){
+            let Some(s)=position(units,&o["source"]).filter(|s|requested.contains(s))else{continue;};
+            let Some(role)=singleton(&o["finalCandidates"])else{continue;};
+            // Restrict the first implementation to the observed
+            // name/product rivalry, never to an arbitrary new value.
+            let roles=rows(&o["sourceHypotheses"]).filter_map(Value::as_str).collect::<BTreeSet<_>>();
+            if roles!=BTreeSet::from(["name","product"])||!roles.contains(role){continue;}
+            let state=|rs:&Value|{
+                if !audited_source_bound(units,rs,s)?{Some(None)}
+                else{field_state(units,rs,s,"type").map(Some)}
+            };
+            let final_role=Some(role.to_owned());
+            if state(&first["recipients"])!=Some(None)||state(&snapshot["recipients"])!=Some(final_role.clone()){continue;}
+            let Some(chain)=verified_chain(&ordered,None,final_role,state)else{continue;};
+            // A single explicit selection is enough. Do not try to
+            // reconstruct disputed, released, or repeatedly changed roles.
+            if chain.changes!=1{continue;}
+            let event=chain.last_change;
+            let mut choices=candidates.get(&s).into_iter().flatten().filter(|(e,c)|
+                std::ptr::eq(*e,event)&&c["method"]=="explicit_binding"&&c["previousTarget"].is_null()&&
+                matches!(c["kind"].as_str(),Some("type_change"|"unbound_assignment"))&&c["target"]["field"]==role);
+            let Some((_,choice))=choices.next()else{continue;};
+            if choices.next().is_some(){continue;}
+            let cell=&choice["target"];
+            let Some(selected)=audit_target(units,&event["afterRows"],cell,s)else{continue;};
+            let Some(final_target)=audit_target(units,&snapshot["recipients"],cell,s)else{continue;};
+            if role=="product"&&(selected["productId"].as_str().is_none_or(str::is_empty)||
+                selected["productId"]!=final_target["productId"]){continue;}
+            o["outcome"]=json!("explicit_correction_observed");
+            o["reason"]=json!("verified_requested_type");
+            o["positiveCandidates"]=o["finalCandidates"].clone();
+            o["verifiedTransitionCount"]=json!(chain.changes);
+            if chain.same_client{
+                o["auditClientId"]=event["context"]["clientId"].clone();
+                o["auditClientSelection"]=event["context"]["clientSelection"].clone();
+            }
+        }
         for o in observations.iter_mut().filter(|v|matches!(v["task"].as_str(),
             Some("recipient_ownership"|"product_ownership"|"quantity_link"))&&
             v["initialAnchor"].is_null()&&v["initialCandidates"].is_null()&&
@@ -1188,8 +1242,10 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
             else{evidence.supports_role(s,kind)};
         // Assess every observation. This is diagnostic for a missing
         // before fact or audit chain; it cannot create a negative vote.
+        let requested_choice=task=="type"&&corrected&&evidence.available&&
+            o["reason"]=="verified_requested_type";
         let source_status=if isolated{"isolated"}else if boundary_conflict||relation_conflict{"contradicted"}
-            else if support{"supported"}else{"unproven"};
+            else if requested_choice{"user_confirmed"}else if support{"supported"}else{"unproven"};
         let candidate=matches!(o["outcome"].as_str(),Some("unchanged_observed"|"explicit_correction_observed"))
             &&o["sourceOnly"]!=true;
         let value_proven=matches!(task,"product"|"variant"|"quantity");
@@ -1203,7 +1259,7 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
             if isolated{withhold(o,"isolated_sender_source");}
             else if boundary_conflict{withhold(o,"conflicting_source_boundary");}
             else if relation_conflict{withhold(o,"conflicting_source_relation");}
-            else if corrected&&!support&&!value_proven{
+            else if corrected&&!support&&!value_proven&&!requested_choice{
                 withhold(o,"independent_source_support_unavailable");
             }else{
                 o["eligibleForCandidateLearning"]=json!(true);
