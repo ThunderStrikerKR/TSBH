@@ -358,7 +358,7 @@ type Supports=BTreeMap<String,Support>;
 
 // Use the existing per-order contribution, not a new observation
 // classifier, and never pool different patterns or client contexts.
-fn add_training(order:&Value,ctx:&RelationContext<'_>,out:&mut Supports)->Result<bool,String>{
+fn add_training(order:&Value,ctx:&RelationContext<'_>,out:Option<&mut Supports>)->Result<bool,String>{
     let report=learning_context::summarize_confirmation(order)?;
     if report["auditCoverage"]["verifiedManifestOrders"]!=1{return Ok(false);}
     let key=ctx.key();
@@ -367,7 +367,7 @@ fn add_training(order:&Value,ctx:&RelationContext<'_>,out:&mut Supports)->Result
         else{return Ok(false);};
     add_candidate_orders(&row["counts"],out)
 }
-fn add_candidate_orders(counts:&Value,out:&mut Supports)->Result<bool,String>{
+fn add_candidate_orders(counts:&Value,mut out:Option<&mut Supports>)->Result<bool,String>{
     let mut present=false;
     for (metric,which) in [("weakCandidateOrders",0),("explicitPositiveCandidateOrders",1),
         ("explicitNegativeCandidateOrders",2)]{
@@ -375,8 +375,10 @@ fn add_candidate_orders(counts:&Value,out:&mut Supports)->Result<bool,String>{
         // Each input is one unique confirmed order.
         if map.values().any(|v|v.as_u64()!=Some(1)){return Err("독립 주문 기여량 규격 오류".into());}
         for name in map.keys(){
-            let fact=out.entry(name.clone()).or_default();
-            match which{0=>fact.weak+=1,1=>fact.positive+=1,_=>fact.negative+=1}
+            if let Some(out)=out.as_deref_mut(){
+                let fact=out.entry(name.clone()).or_default();
+                match which{0=>fact.weak+=1,1=>fact.positive+=1,_=>fact.negative+=1}
+            }
             present=true;
         }
     }
@@ -759,7 +761,7 @@ impl StructuralTypeContext{
         if !occurrences.is_empty()||slots.len()<2{return None;}
         Some(Self{slots,contested:contested?,roles:contested_roles})
     }
-    fn label(&self,task:&str,source:observations::Span,role:&str)->Option<String>{
+    fn label(&self,task:&str,source:observations::Span,role:&'static str)->Option<String>{
         let index=self.contested;
         if self.slots[index].span!=source||!self.roles.contains(role){return None;}
         let kind=|i:usize|self.slots[i].role.unwrap_or(role);
@@ -982,17 +984,18 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
     let mut excluded=prepared.excluded;
     let mut no_contribution=0usize;
+    let probability_supported=ctx.probability_supported();
     let mut support=Supports::new();let mut trained=0usize;
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
         let source=&order.entry["sourceOrder"];
         let contribution=if let Some(ledger)=ledger{
             let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
             let counts=ledger.get(id).ok_or("검증된 원장 기여량 누락")?;
-            add_candidate_orders(counts,&mut support)
+            add_candidate_orders(counts,probability_supported.then_some(&mut support))
         }else{
             // Standalone caller diagnostics retain their existing
             // unverified-provenance fixture/reconstruction route.
-            add_training(source,ctx,&mut support)
+            add_training(source,ctx,probability_supported.then_some(&mut support))
         };
         match contribution{
             Ok(true)=>trained+=1,
@@ -1003,7 +1006,6 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let mut calibration_orders=Vec::new();
     // Value/identity domains without an eligible ranking consumer
     // retain the verified feature comparison without probability capture.
-    let probability_supported=ctx.probability_supported();
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None,true));
     }
@@ -1014,7 +1016,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
     let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
         support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
-    let fit=fit_calibration(&calibration_orders,&support);
+    let fit=probability_supported.then(||fit_calibration(&calibration_orders,&support)).flatten();
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
@@ -1153,6 +1155,80 @@ mod tests{
         assert!(learning_distribution(&labels,&counts,0.0,true).is_none());
         counts.insert("product".into(),Support{weak:0,positive:1,negative:0});
         assert!(learning_distribution(&labels,&counts,0.0,true).is_some());
+
+        // Same common repeat detector, not a new repetition formula.
+        let repeated=StructuralTypeContext{
+            slots:(0..6).map(|i|StructuralRoleSlot{span:(i*3,i*3+2),
+                role:if i==2{None}else if i<2{Some("name")}else{Some("product")},
+                line:i as i64,scalar:(i*3) as i64,paragraph:0}).collect(),
+            contested:2,roles:BTreeSet::from(["name","product"])};
+        assert_eq!(repeated.label("repeat",(6,8),"name"),Some(json!([1,3,0]).to_string()));
+        assert_eq!(repeated.label("repeat",(6,8),"product"),Some(json!([1,4,0]).to_string()));
+    }
+    #[test]
+    fn common_type_consumer_uses_structural_support_without_overriding_explicit_boundary(){
+        // Synthetic shared source projection. Exercise the ordinary
+        // type evaluator, its existing candidate producer and dominance
+        // graph; this is not a native sealed-ledger end-to-end fixture.
+        let raw="010-1234-5678\n\n보면대";
+        let geometry=super::super::SourceGeometry::new(raw);
+        let start=raw.find("보면대").unwrap();
+        let line=&raw[start..];
+        let span=(geometry.utf16(start),geometry.utf16(raw.len()));
+        let pattern=json!({"version":3,"roles":[2,9]});
+        let first=json!({"documentStructure":{"pattern":pattern,"structuralSourceVersion":1,
+            "slots":[
+                {"start":0,"line":0,"scalar":0,"paragraph":0,"roles":2,
+                 "structuralSource":{"independentRoles":2,"nested":[]}},
+                {"start":span.0,"line":2,"scalar":span.0,"paragraph":1,"roles":9,
+                 "structuralSource":{"independentRoles":9,"nested":[]}}
+            ],
+            "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
+                "occurrences":[{"start":0,"end":13,"kind":"mobile"},
+                    {"start":span.0,"end":span.1,"kind":"name"},
+                    {"start":span.0,"end":span.1,"kind":"semantic"}],
+                "boundaries":[{"start":0,"end":13,"kind":"mobile"}]}}});
+        let context=StructuralTypeContext::from_common(&first).unwrap();
+        let state=json!({"products":[],"aliases":[],"clients":[]});
+        let mut search=super::super::ProductSearch::new(&state,"");
+        search.prepare(line);
+        let proposal=super::super::NameProposal{span:(0,line.len()),
+            requirement:super::super::NameRequirement::NotProduct};
+        let mut support=Supports::new();
+        support.insert(json!(["mobile","name"]).to_string(),Support{weak:0,positive:20,negative:0});
+        support.insert(json!(["mobile","product"]).to_string(),Support{weak:0,positive:0,negative:20});
+        let fit=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0};
+        let spec=BlendSpec{pattern:&pattern,task:"partial_order",kind:"",counts:&support,fit:&fit};
+        let mut policy=ReplayPolicy{first:&first,task:"partial_order",kind:"",targets:&[],
+            blend:None,compare_local:true,structural:Some(&context)};
+        let mut baseline=Vec::new();
+        let ordinary=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
+            &[],&[],None,Some((&policy,&geometry,&mut baseline)));
+        assert!(ordinary.name.is_none());
+        assert_eq!(baseline.len(),1);
+        policy.blend=Some(spec);
+        let mut inputs=Vec::new();
+        let learned=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
+            &[],&[],None,Some((&policy,&geometry,&mut inputs)));
+        assert_eq!(learned.name,Some((0,line.len())));
+        assert_eq!(inputs.len(),1);
+        let combined=inputs.pop().unwrap().wire();
+        assert_eq!(combined["policyStatus"],"applied");
+        assert_eq!(same_local_competition(&baseline.pop().unwrap().wire(),&combined),Some(true));
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let observation=json!({"task":"type","source":{"start":span.0,"end":span.1},
+            "finalCandidates":["name"],"outcome":"explicit_correction_observed"});
+        let sample=common_sample(&units,&json!({"competitionInputs":[combined]}),&observation,false).unwrap();
+        assert_eq!(sample.labels[sample.truth],json!(["mobile","name"]).to_string());
+        assert!(sample.complete_support);
+        // Structural name evidence keeps its original precedence and
+        // never becomes a learned type competition.
+        let explicit=super::super::NameProposal{requirement:super::super::NameRequirement::Structural,..proposal};
+        let mut protected=Vec::new();
+        let result=super::super::evaluate_field_types(line,&[explicit],&mut search,&mut None,
+            &[],&[],None,Some((&policy,&geometry,&mut protected)));
+        assert_eq!(result.name,Some((0,line.len())));
+        assert!(protected.is_empty());
     }
     #[test]
     fn recorded_catalog_digest_rejects_changed_content_even_at_the_same_revision(){

@@ -388,7 +388,7 @@ impl BandoGateway for LocalGateway {
         let mut wanted=BTreeSet::new();
         for order in &sources{
             let context=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
-            if context["analysisAt"].as_str().is_some(){
+            if context["analysisAt"].as_str().is_some_and(|s|chrono::DateTime::parse_from_rfc3339(s).is_ok()){
                 if let Some(d)=context["catalogInputDigest"].as_str().filter(|s|s.len()==64){
                     wanted.insert(d.to_owned());
                 }
@@ -406,8 +406,10 @@ impl BandoGateway for LocalGateway {
         let base=business.parent().ok_or("기존 백업 경로 오류")?;
         // Don't scan a backup for each order; inspect each at most once.
         // Each accepted input is referenced by digest, not cloned per order.
-        let backup_paths=bando_data_access::backup_service::list_backups(base)?;
         drop(offer);
+        let backup_paths=if wanted.is_empty(){Vec::new()}else{
+            bando_data_access::backup_service::list_backups(base)?
+        };
         let mut unreadable=0usize;
         if !wanted.is_empty()&&!backup_paths.is_empty(){
             let allowed=bando_data_access::backup_service::backup_dir(base).canonicalize()
