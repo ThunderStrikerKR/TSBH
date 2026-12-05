@@ -427,11 +427,15 @@ impl BandoGateway for LocalGateway {
             }
         }
         let mut orders=Vec::new();let mut unavailable=0usize;
+        let mut missing_time=0usize;let mut missing_digest=0usize;let mut missing_catalog=0usize;
         for source in sources{
             let context=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
-            let Some(at)=context["analysisAt"].as_str().map(str::to_owned)else{unavailable+=1;continue;};
-            if !context["catalogInputDigest"].as_str().is_some_and(|d|catalogs.contains_key(d)){
-                unavailable+=1;continue;
+            let Some(at)=context["analysisAt"].as_str().filter(|s|chrono::DateTime::parse_from_rfc3339(s).is_ok()).map(str::to_owned)
+                else{unavailable+=1;missing_time+=1;continue;};
+            let Some(digest)=context["catalogInputDigest"].as_str().filter(|s|s.len()==64)
+                else{unavailable+=1;missing_digest+=1;continue;};
+            if !catalogs.contains_key(digest){
+                unavailable+=1;missing_catalog+=1;continue;
             }
             orders.push(json!({"analysisAt":at,"sourceOrder":source}));
         }
@@ -454,6 +458,8 @@ impl BandoGateway for LocalGateway {
             PreviewStore::read_verified_candidate_orders(&business,orders,key))?;
         verify()?;
         result["inputCoverage"]=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
+            "missingOrInvalidAnalysisTimeOrders":missing_time,"missingInputDigestOrders":missing_digest,
+            "unavailableCatalogOrders":missing_catalog,
             "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});
         Ok(result)
     }

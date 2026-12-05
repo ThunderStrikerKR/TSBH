@@ -905,7 +905,10 @@ impl FieldTypeCandidate{
     // Use the immutable conflict graph, not a second score or a greedy
     // traversal of surviving candidates.
     fn dominates(&self,other:&Self,pool:&[Self])->bool{
-        if !self.competes(other)||self.rank()<=other.rank(){return false;}
+        self.dominates_ranked(other,pool,self.rank()>other.rank())
+    }
+    fn dominates_ranked(&self,other:&Self,pool:&[Self],stronger:bool)->bool{
+        if !self.competes(other)||!stronger{return false;}
         // Different independently delimited destinations are alternatives,
         // not a longer-address contest. Extent evidence can refine a
         // nested span, but cannot select a different destination.
@@ -943,7 +946,8 @@ type FieldBoundary=(&'static str,(usize,usize));
 fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     search:&mut ProductSearch<'a,'_>,trace:&mut Option<Vec<Value>>,
     boundaries:&[FieldBoundary],quantities:&[quantity::Quantity],
-    address_row:Option<&LineCandidates<'_>>)->FieldTypeSelection{
+    address_row:Option<&LineCandidates<'_>>,
+    replay:Option<(&learning_profile::ReplayPolicy<'_>,&SourceGeometry<'_>,&mut Vec<learning_profile::CompetitionInput>)>)->FieldTypeSelection{
     let mut candidates=Vec::<FieldTypeCandidate>::new();
     let mut incomplete=Vec::<FieldTypeCandidate>::new();
     let profile=search.profile;
@@ -1038,14 +1042,45 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
     // A strict replacement must preserve the other feasible relations.
     // Elimination is computed once from the full graph; do not promote
     // a new winner merely because an earlier candidate was discarded.
+    let mut recommendations=BTreeMap::<(usize,usize),Option<&'static str>>::new();
+    if let Some((policy,geometry,inputs))=replay.filter(|(p,_,_)|p.task=="type"){
+        // The same immutable conflict graph owns eligibility. Restrict
+        // the experiment to same-span, equal evidence-tier, isolated
+        // nonstructural rivals. Never defeat an explicit boundary or
+        // a competing extent with a historical frequency.
+        let base=line.as_ptr() as usize-geometry.raw.as_ptr() as usize;
+        for group in candidates.chunk_by(|a,b|a.span==b.span){
+            let first=group[0];
+            if group.len()<2||group.iter().any(|c|c.structural||c.priority!=first.priority)||
+                incomplete.iter().any(|c|FieldTypeCandidate::overlaps(c.span,first.span)||
+                    group.iter().any(|g|c.competes(g)))||
+                candidates.iter().any(|c|c.span!=first.span&&group.iter().any(|g|c.competes(g)))||
+                group.iter().any(|a|group.iter().any(|b|a!=b&&!a.competes(b))){continue;}
+            if let Some(mut input)=policy.type_competition(geometry,(base+first.span.0,base+first.span.1),
+                group.iter().map(|c|(c.kind,c.score))){
+                if let Some(winner)=policy.rank(&mut input){
+                    recommendations.insert(first.span,winner.map(|i|group[i].kind));
+                }
+                inputs.push(input);
+            }
+        }
+    }
+    let dominates=|a:&FieldTypeCandidate,b:&FieldTypeCandidate|{
+        if a.span==b.span{
+            if let Some(winner)=recommendations.get(&a.span){
+                return a.dominates_ranked(b,&candidates,*winner==Some(a.kind)&&a.kind!=b.kind);
+            }
+        }
+        a.dominates(b,&candidates)
+    };
     let dominated=candidates.iter().map(|candidate|candidates.iter().any(|other|
-        other.dominates(candidate,&candidates))).collect::<Vec<_>>();
+        dominates(other,candidate))).collect::<Vec<_>>();
     let mut result=FieldTypeSelection::default();
     result.rejected.extend(invalid_addresses.iter().copied());
     for (i,candidate) in candidates.iter().copied().enumerate(){
         if dominated[i]{
             if candidate.kind=="name"&&!candidates.iter().any(|other|
-                other.structural&&other.dominates(&candidate,&candidates)){
+                other.structural&&dominates(other,&candidate)){
                 result.recipient_alternatives.push(candidate);
             }
             result.rejected.push(candidate);
@@ -1086,7 +1121,7 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
                 "compositionAlternatives":candidates.iter().filter(|other|candidate.competes(other))
                     .map(|other|json!({"kind":other.kind,"startByte":base+other.span.0,
                         "endByte":base+other.span.1,"score":other.score,
-                        "dominates":other.dominates(candidate,&candidates)})).collect::<Vec<_>>(),
+                        "dominates":dominates(other,candidate)})).collect::<Vec<_>>(),
                 "unresolved":result.unresolved.iter().any(|c|c.kind==candidate.kind&&c.span==candidate.span)}));
         }
     }
@@ -6356,7 +6391,8 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     // Freeze the policy-independent source projection once. Each wire
     // result still owns its copy for original-coordinate restoration.
     let evidence=json!({"documentStructure":independent_document_structure(&geometry,&document,&shared,&search)});
-    let target_spans=capture.map(|_|features::learning_target_spans(&evidence,"name"));
+    let target_spans=capture.filter(|(task,_)|matches!(*task,"recipient_ownership"|"product_ownership"))
+        .map(|_|features::learning_target_spans(&evidence,"name"));
     let count=search.probes.len();
     let original_probes=search.probes.keys().copied().collect::<HashSet<_>>();
     let ranges=search.source_ranges.clone();
@@ -6368,8 +6404,9 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             // Only the baseline calibration and the blended trial consume
             // categorical inputs. Feature-only trials do not build them.
             let capture=if i==0||policy.is_some(){capture}else{None};
-            let replay=capture.zip(target_spans.as_deref()).map(|((task,kind),targets)|
-                learning_profile::ReplayPolicy{first:&evidence,task,kind,targets,blend:policy,compare_local:blend.is_some()});
+            let replay=capture.map(|(task,kind)|
+                learning_profile::ReplayPolicy{first:&evidence,task,kind,
+                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,compare_local:blend.is_some()});
             search.profile=profile;
             search.trace=include_trace;
             for probe in search.probes.values_mut(){probe.evaluated=None;}
@@ -7245,6 +7282,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     // A blank memo heading establishes a continuation boundary, not evidence.
     let mut note_continuation: Option<(usize,Option<usize>)>=None;
     let mut field_selections=Vec::<Option<FieldTypeSelection>>::with_capacity(rows.len());
+    let mut type_competitions=Vec::new();
     for selection in &rows{
         field_selections.push(None);
         let row=selection.row;
@@ -7289,7 +7327,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         if row.dispatch{
             let start=line.text.find(text).unwrap_or(0);
             *field_selections.last_mut().expect("selected record")=Some(
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities,None));
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",(start,start+text.len()))],&row.quantities,None,None));
             add_match(&mut events,line,start,start+text.len(),"note",
                 text.to_owned(),"발송 요청일 원문 구간");
             note_continuation=None;
@@ -7335,7 +7373,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             // The explicit note boundary is an independently established
             // type decision; do not reinterpret its payload as item fields.
             *field_selections.last_mut().expect("selected record")=Some(
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None));
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,&[("note",note.span)],&row.quantities,None,None));
             let i=add_match(&mut events,line,note.span.0,note.span.1,"note",
                 note.value.clone(),"배송 요청사항 표제어");
             note_continuation=Some((line.paragraph,Some(i)));
@@ -7378,14 +7416,16 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // same type competition before any of them is projected.
         let boundaries=&row.field_constraints.fixed;
         let field_selection=if row.explicit_zone==Some(SourceZone::Common)||selection.product_clause{
-                evaluate_field_types(line.text,&[],&mut search,&mut trace,boundaries,&row.quantities,Some(row))
+                evaluate_field_types(line.text,&[],&mut search,&mut trace,boundaries,&row.quantities,Some(row),
+                    replay.map(|p|(p,geometry,&mut type_competitions)))
             }else if document.incomplete&&explicit_name.is_some(){
                 // Protect the explicit name and independently collected
                 // delivery fields without evaluating unavailable probes.
                 let proposal=NameProposal{span:explicit_name.expect("explicit name"),
                     requirement:NameRequirement::Structural};
-                evaluate_field_types(line.text,&[proposal],&mut search,&mut trace,boundaries,&[],Some(row))
-            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,boundaries,&row.quantities,Some(row))};
+                evaluate_field_types(line.text,&[proposal],&mut search,&mut trace,boundaries,&[],Some(row),None)
+            }else{evaluate_field_types(line.text,&row.names,&mut search,&mut trace,boundaries,&row.quantities,Some(row),
+                replay.map(|p|(p,geometry,&mut type_competitions)))};
         *field_selections.last_mut().expect("selected record")=Some(field_selection);
         let field_selection=field_selections.last().and_then(Option::as_ref).expect("field decision");
         for selected in field_selection.selected.iter().filter(|c|c.kind=="address"){
@@ -8248,7 +8288,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
         "documentStructure":null});
     if replay.is_some(){
-        result["competitionInputs"]=Value::Array(competitions.into_iter().map(|input|input.wire()).collect());
+        result["competitionInputs"]=Value::Array(competitions.into_iter().chain(type_competitions).map(|input|input.wire()).collect());
     }
     if document.incomplete{result["recognitionComplete"]=json!(false);}
     if let Some(mut log)=trace{
@@ -9002,7 +9042,7 @@ mod tests {
         assert_eq!(document.selected_rows(&search)[3].zone,SourceZone::Sender);
         assert_eq!(rows[3].contacts[0].value,"010-3456-7890");
         assert!(rows.iter().all(|r|r.line.text==&raw[r.line.start..r.line.start+r.line.text.len()]));
-        let local=evaluate_field_types(rows[0].line.text,&rows[0].names,&mut search,&mut None,&[],&[],None);
+        let local=evaluate_field_types(rows[0].line.text,&rows[0].names,&mut search,&mut None,&[],&[],None,None);
         assert_eq!(local.name,None);
         assert!(local.recipient_alternatives.iter().any(|c|c.kind=="name"&&c.span==(0,4)));
         assert!(search.probes.get("GT-1").is_some_and(|p|p.evaluated.is_some()));
@@ -10631,13 +10671,13 @@ mod tests {
         };
         let before=evidence(&search);
         let row=&document.rows[document.partitions[0][0].rows[0]];
-        let original=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None);
+        let original=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None,None);
         assert!(original.name.is_none());
         let mut trial=weights::BASELINE;
         trial.type_adjustments[weights::TYPE_ROLES.iter().position(|r|*r=="name").unwrap()]=10_000;
         search.profile=trial;
         for probe in search.probes.values_mut(){probe.evaluated=None;}
-        let changed=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None);
+        let changed=evaluate_field_types(row.line.text,&row.names,&mut search,&mut None,&[],&[],None,None);
         assert_ne!(original.name,changed.name,"exercise a changed decision, not only two identical results");
         assert_eq!(before,evidence(&search));
         let mut all=Vec::new();

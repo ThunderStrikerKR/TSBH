@@ -496,6 +496,10 @@ pub(super) fn replay_relationship_target(units:&[u16],result:&Value,o:&Value)->O
         _=>None,
     }
 }
+pub(super) fn replay_field_value(units:&[u16],result:&Value,o:&Value)->Option<String>{
+    let s=position(units,&o["source"])?;
+    field_state(units,&result["recipients"],s,o["task"].as_str()?)
+}
 // None means unconfirmed, not a confirmed but incorrect relationship.
 pub(super) fn replay_resolution(units:&[u16],result:&Value,o:&Value)->Option<bool>{
     let task=o["task"].as_str()?;
@@ -503,10 +507,9 @@ pub(super) fn replay_resolution(units:&[u16],result:&Value,o:&Value)->Option<boo
         let target=replay_relationship_target(units,result,o)?;
         return Some(Some(target)==position(units,&o["finalAnchor"]));
     }
-    let s=position(units,&o["source"])?;
     let expected=o["finalCandidates"].as_array().filter(|a|a.len()==1)
         .and_then(|a|a[0].as_str())?;
-    Some(field_state(units,&result["recipients"],s,task)?.as_str()==expected)
+    Some(replay_field_value(units,result,o)?.as_str()==expected)
 }
 
 // Relationships require a unique source owner and a verified target.

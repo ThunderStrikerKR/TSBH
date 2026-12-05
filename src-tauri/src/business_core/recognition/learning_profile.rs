@@ -149,6 +149,7 @@ struct PreparedOrder<'a>{
 struct PreparedOrders<'a>{
     pattern:&'a Value,ctx:Option<RelationContext<'a>>,orders:Vec<PreparedOrder<'a>>,
     excluded:usize,
+    exclusion_reasons:BTreeMap<String,usize>,
 }
 fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrders<'_>,String>{
     let catalogs=frozen_catalogs(payload)?;
@@ -168,7 +169,9 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
     }else{None};
     let ctx=if calibration.is_some(){Some(relation_context(payload,pattern)?)}else{None};
     let mut ids=BTreeSet::new();
-    let mut selected=Vec::new();let mut excluded=0usize;
+    let mut selected=Vec::new();
+    let mut exclusion_reasons=BTreeMap::<String,usize>::new();
+    let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
     for entry in payload["orders"].as_array().ok_or("확정 주문 목록 누락")?{
         let source=&entry["sourceOrder"];
         let id=source["id"].as_str().filter(|v|!v.is_empty()).ok_or("주문 ID 누락")?;
@@ -176,28 +179,32 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
         if source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"]!=*pattern{
             return Err("서로 다른 패턴을 함께 학습할 수 없습니다.".into());
         }
-        let (Some(start),Some(end))=(date(&entry["analysisAt"]),date(&source["confirmedAt"]))else{excluded+=1;continue;};
+        let (Some(start),Some(end))=(date(&entry["analysisAt"]),date(&source["confirmedAt"]))else{exclude("invalid_analysis_or_confirmation_time");continue;};
         let part=if let Some(from)=&calibration{
             cohort(&start,&end,from,&validation,&as_of)
         }else if start>=end||end>=as_of{None}
         else if start>=validation{Some(Cohort::Validation)}
         else if end<validation{Some(Cohort::Training)}else{None};
-        let Some(part)=part else{excluded+=1;continue;};
-        if calibration.is_some()&&!probability_input_eligible(entry,&start,&end){excluded+=1;continue;}
-        let Ok((raw,state,client))=frozen_input(entry,pattern,&catalogs)else{excluded+=1;continue;};
-        let Ok(mut compared)=verified_comparison(source)else{excluded+=1;continue;};
+        let Some(part)=part else{exclude("outside_or_crossing_cohort");continue;};
+        if calibration.is_some()&&!probability_input_eligible(entry,&start,&end){exclude("ineligible_frozen_source_or_audit_time");continue;}
+        let (raw,state,client)=match frozen_input(entry,pattern,&catalogs){
+            Ok(input)=>input,
+            Err(reason)=>{exclude(&reason);continue;}
+        };
+        let Ok(mut compared)=verified_comparison(source)else{exclude("unverified_audit_manifest");continue;};
         if ctx.as_ref().is_some_and(|c|c.client.is_some()&&
             learning_context::client_context(source,&compared).as_deref()!=c.client){
-            excluded+=1;continue;
+            exclude("client_context_unverified");continue;
         }
-        let labels=match compared["observations"].take(){Value::Array(rows)=>rows,_=>{excluded+=1;continue;}};
-        let labels=labels.into_iter().filter(|o|o["eligibleForCandidateLearning"]==true&&
+        let labels=match compared["observations"].take(){Value::Array(rows)=>rows,_=>{exclude("observations_missing");continue;}};
+        let labels=labels.into_iter().filter(|o|o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
             matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
             ctx.as_ref().is_none_or(|c|c.matches(o))).collect::<Vec<_>>();
-        if labels.is_empty(){excluded+=1;continue;}
+        if labels.is_empty(){exclude("no_eligible_context_observations");continue;}
         selected.push(PreparedOrder{entry,raw,state,client,labels,part});
     }
-    Ok(PreparedOrders{pattern,ctx,orders:selected,excluded})
+    let excluded=exclusion_reasons.values().sum();
+    Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
 }
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
@@ -244,7 +251,7 @@ fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value
         "changedParameters":selected!=0,"training":{"baseline":train[0].wire(),"candidate":train[selected].wire()},
         "holdout":include_holdout.then(||json!({"baseline":validation[0].wire(),"candidate":validation[1].wire()})),
         "validationSharedWithProbability":!include_holdout,
-        "excludedOrders":excluded,"reservedCalibrationOrders":reserved_calibration,
+        "excludedOrders":excluded,"selectionExclusions":prepared.exclusion_reasons,"reservedCalibrationOrders":reserved_calibration,
         "relationContext":prepared.ctx.as_ref().map(|c|json!({"task":c.task,"sourceKind":c.kind,"clientId":c.client})),
         "historicalProvenanceVerified":false,
         "approved":false,"decisionChanged":false,"eligibleForAutomaticDecision":false}),profiles[selected]))
@@ -273,6 +280,10 @@ pub(super) fn fit_native(payload:&Value,
         o.entry["sourceOrder"]["id"].as_str().and_then(|id|ledger.get(id)).is_some_and(Value::is_object));
     let accepted=prepared.orders.iter().filter(|o|o.part==Cohort::Training).count();
     prepared.excluded+=requested-accepted;
+    if requested>accepted+empty_context{
+        prepared.exclusion_reasons.insert("unverified_ledger".into(),requested-accepted-empty_context);
+    }
+    if empty_context>0{prepared.exclusion_reasons.insert("empty_ledger_context".into(),empty_context);}
     let mut result=fit_selected_both(&prepared,Some(&ledger))?;
     result["ledgerCoverage"]=json!({"requestedTrainingOrders":requested,
         "verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted,
@@ -298,12 +309,18 @@ struct RelationContext<'a>{
     client:Option<&'a str>,
 }
 fn relation_context<'a>(payload:&'a Value,pattern:&'a Value)->Result<RelationContext<'a>,String>{
-    let task=payload["task"].as_str().ok_or("관계 학습 유형 누락")?;
-    let kind=payload["sourceKind"].as_str().ok_or("원문 유형 누락")?;
-    if !matches!((task,kind),("recipient_ownership","address"|"phone"|"mobile")|
-        ("product_ownership","product")|("quantity_link","quantity")){
-        return Err("현재 확률 검증이 지원하는 관계 문맥이 아닙니다.".into());
-    }
+    let task=payload["task"].as_str().ok_or("학습 유형 누락")?;
+    let kind=if matches!(task,"type"|"product"|"variant"|"quantity"){
+        if !payload["sourceKind"].is_null(){return Err("값 학습 문맥에는 sourceKind를 지정하지 않습니다.".into());}
+        ""
+    }else{
+        let kind=payload["sourceKind"].as_str().ok_or("원문 유형 누락")?;
+        if !matches!((task,kind),("recipient_ownership","address"|"phone"|"mobile")|
+            ("product_ownership","product")|("quantity_link","quantity")){
+            return Err("현재 검증이 지원하는 학습 문맥이 아닙니다.".into());
+        }
+        kind
+    };
     let client=if payload["clientId"].is_null(){None}else{
         Some(payload["clientId"].as_str().filter(|s|!s.is_empty()).ok_or("거래처 문맥 오류")?)
     };
@@ -311,10 +328,14 @@ fn relation_context<'a>(payload:&'a Value,pattern:&'a Value)->Result<RelationCon
 }
 impl RelationContext<'_>{
     fn key(&self)->Value{
-        json!({"pattern":self.pattern,"task":self.task,"feature":{"sourceKind":self.kind},"client":self.client})
+        let feature=if self.kind.is_empty(){Value::Null}else{json!({"sourceKind":self.kind})};
+        json!({"pattern":self.pattern,"task":self.task,"feature":feature,"client":self.client})
+    }
+    fn probability_supported(&self)->bool{
+        matches!(self.task,"recipient_ownership"|"product_ownership"|"type")
     }
     fn matches(&self,o:&Value)->bool{
-        o["task"]==self.task&&o["sourceKind"]==self.kind&&
+        o["task"]==self.task&&(self.kind.is_empty()||o["sourceKind"]==self.kind)&&
             o["eligibleForCandidateLearning"]==true&&
             matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
             (self.client.is_none()||o["outcome"]!="explicit_correction_observed"||
@@ -365,7 +386,7 @@ struct ProbabilitySample{
 fn matching_competition<'a>(units:&[u16],inputs:&'a Value,o:&Value)->Option<&'a Value>{
     let source=observations::position(units,&o["source"])?;
     let mut matches=inputs.as_array()?.iter().filter(|input|
-        input["task"]==o["task"]&&input["sourceKind"]==o["sourceKind"]&&
+        input["task"]==o["task"]&&(input["task"]=="type"||input["sourceKind"]==o["sourceKind"])&&
         observations::position(units,&input["source"])==Some(source));
     let input=matches.next()?;
     matches.next().is_none().then_some(input)
@@ -373,6 +394,12 @@ fn matching_competition<'a>(units:&[u16],inputs:&'a Value,o:&Value)->Option<&'a 
 // The wire carries the local conditions, not the full record-composition
 // hypotheses. Equality here is deliberately NOT full composition identity.
 fn same_local_competition(a:&Value,b:&Value)->Option<bool>{
+    // A type input represents only the isolated same-span eligible
+    // alternatives. Do not fabricate relationship support arrays.
+    if a["task"]=="type"&&b["task"]=="type"{
+        if ![a,b].iter().all(|v|v["targets"].as_array().is_some_and(|t|t.len()>=2)){return None;}
+        return Some(["task","sourceKind","source","targets"].iter().all(|key|a[*key]==b[*key]));
+    }
     if ![a,b].iter().all(|input|input["targets"].as_array().is_some_and(|targets|
         targets.len()>=2&&input["localConfirmationSupport"].as_array()
             .is_some_and(|support|support.len()==targets.len()))){return None;}
@@ -380,10 +407,15 @@ fn same_local_competition(a:&Value,b:&Value)->Option<bool>{
         .all(|key|a[*key]==b[*key]))
 }
 fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Option<ProbabilitySample>{
-    let target=observations::position(units,&o["finalAnchor"])?;
     let input=matching_competition(units,&out["competitionInputs"],o)?;
     let candidates=input["targets"].as_array()?;
-    let truth=candidates.iter().position(|a|observations::position(units,a)==Some(target))?;
+    let truth=if o["task"]=="type"{
+        let expected=o["finalCandidates"].as_array().filter(|a|a.len()==1)?[0].as_str()?;
+        candidates.iter().position(|a|a["label"].as_str()==Some(expected))?
+    }else{
+        let target=observations::position(units,&o["finalAnchor"])?;
+        candidates.iter().position(|a|observations::position(units,a)==Some(target))?
+    };
     let labels=candidates.iter().map(|a|a["label"].as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
     if o["finalCandidates"]!=json!([labels[truth]]){return None;}
@@ -437,8 +469,8 @@ impl Decisions{
     }
     // Application refers only to the chosen local competition. A policy
     // can participate in a discarded composition without appearing here.
-    fn record_application(&mut self,status:&str,compare_local:bool,local:Option<bool>,
-        baseline:Option<Option<observations::Span>>,target:Option<Option<observations::Span>>){
+    fn record_application<T:PartialEq>(&mut self,status:&str,compare_local:bool,local:Option<bool>,
+        baseline:Option<&Option<T>>,target:Option<&Option<T>>){
         if target.is_none(){return;} // failed analysis is counted separately
         match status{
             "applied"=>self.applied+=1,
@@ -484,6 +516,8 @@ struct ProbabilityOrder{
     // baseline, feature, combination, each with weak/strong observations
     decisions:[[Decisions;2];3],
 }
+#[derive(PartialEq,Eq)]
+enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool)->ProbabilityOrder{
     let raw=order.raw;
@@ -493,12 +527,16 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     // Calibration consumes baseline samples only. Validation without a fit
     // needs final decisions, not probability inputs. A fitted zero blend
     // still consumes the fixed baseline mathematical comparison.
-    let capture=(ctx.task!="quantity_link"&&(calibration||blend.is_some())).then_some((ctx.task,ctx.kind));
+    let capture=(ctx.probability_supported()&&(calibration||blend.is_some())).then_some((ctx.task,ctx.kind));
     let blend=blend.filter(|_|!calibration&&capture.is_some());
     let mut sample_indices=Vec::new();
-    let mut outcomes:[Option<Vec<Option<observations::Span>>>;3]=Default::default();
+    let mut outcomes:[Option<Vec<Option<ReplayTarget>>>;3]=Default::default();
     let truth=if calibration{Vec::new()}else{
-        order.labels.iter().map(|o|observations::position(&units,&o["finalAnchor"])).collect::<Vec<_>>()
+        order.labels.iter().map(|o|if ctx.kind.is_empty(){
+            o["finalCandidates"].as_array().filter(|a|a.len()==1)
+                .and_then(|a|a[0].as_str()).map(|v|ReplayTarget::Field(v.to_owned()))
+        }else{observations::position(&units,&o["finalAnchor"]).map(ReplayTarget::Relationship)})
+            .collect::<Vec<_>>()
     };
     let disabled_status=match blend{
         None=>"no_fit",Some(b) if b.fit.blend<=0.0=>"zero_weight",Some(_)=>"not_observed"
@@ -530,7 +568,10 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 }
                 return;
             }
-            let values=order.labels.iter().map(|o|observations::replay_relationship_target(&units,out,o)).collect::<Vec<_>>();
+            let values=order.labels.iter().map(|o|if ctx.kind.is_empty(){
+                observations::replay_field_value(&units,out,o).map(ReplayTarget::Field)
+            }else{observations::replay_relationship_target(&units,out,o).map(ReplayTarget::Relationship)})
+                .collect::<Vec<_>>();
             if mode==0&&capture.is_some(){
                 for (j,o) in order.labels.iter().enumerate(){
                     if let Some(sample)=common_sample(&units,out,o,values[j].is_some()&&values[j]==truth[j]){
@@ -576,11 +617,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let values=|mode:usize|outcomes[if reused(mode){0}else{mode}].as_ref();
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
-        let baseline=values(0).map(|v|v[j]);
+        let baseline=values(0).map(|v|&v[j]);
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
-            let target=values(mode).map(|v|v[j]);
-            let outcome=target.ok_or(()).map(|v|v.map(|span|Some(span)==truth[j]));
+            let target=values(mode).map(|v|&v[j]);
+            let outcome=target.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()));
             let decision=&mut result.decisions[mode][label];
             decision.record(outcome,reused(mode)&&target.is_some());
             if mode==2{
@@ -652,6 +693,19 @@ impl ReplayPolicy<'_>{
         }
         if candidates.len()<2||candidates.len()>4097{return None;}
         Some(CompetitionInput{task,kind,source,targets:candidates,local_support:Vec::new(),status:"not_applied"})
+    }
+    pub(super) fn type_competition(&self,geometry:&super::SourceGeometry<'_>,source:(usize,usize),
+        candidates:impl Iterator<Item=(&'static str,i64)>)->Option<CompetitionInput>{
+        if self.task!="type"||!self.kind.is_empty(){return None;}
+        let source=(geometry.utf16(source.0),geometry.utf16(source.1));
+        let mut unique=BTreeSet::new();
+        let mut targets=Vec::new();
+        for (kind,score) in candidates{
+            if !unique.insert(kind)||!weights::TYPE_ROLES.contains(&kind){return None;}
+            targets.push((source,kind.to_owned(),score));
+        }
+        (targets.len()>=2).then_some(CompetitionInput{task:"type",kind:"",source,
+            targets,local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn rank(&self,input:&mut CompetitionInput)->Option<Option<usize>>{
         let spec=self.blend?;
@@ -792,6 +846,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
     let mut excluded=prepared.excluded;
+    let mut no_contribution=0usize;
     let mut support=Supports::new();let mut trained=0usize;
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
         let source=&order.entry["sourceOrder"];
@@ -806,15 +861,14 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         };
         match contribution{
             Ok(true)=>trained+=1,
-            Ok(false)=>excluded+=1,
+            Ok(false)=>{excluded+=1;no_contribution+=1;},
             Err(err)=>return Err(err),
         }
     }
     let mut calibration_orders=Vec::new();
-    // Quantity relations retain their verified learning/feature path.
-    // There is no probability consumer that can change quantity
-    // confirmation, so do not run a pointless calibration for it.
-    let probability_supported=task!="quantity_link";
+    // Value/identity domains without an eligible ranking consumer
+    // retain the verified feature comparison without probability capture.
+    let probability_supported=ctx.probability_supported();
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None,true));
     }
@@ -843,7 +897,8 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "calibrationAnalysisFailedOrders":failed_calibration,"calibrationSamples":calibration_samples,
         "calibrationSupportedSamples":supported_calibration,
         "probabilityCalibrationSupported":probability_supported,
-        "excludedOrders":excluded,"proposal":proposal,
+        "excludedOrders":excluded,"selectionExclusions":prepared.exclusion_reasons,
+        "excludedNoTrainingContribution":no_contribution,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
         "rankingOnly":fit.as_ref().and_then(|f|if f.blend<=0.0{
@@ -909,6 +964,18 @@ mod tests{
         assert_eq!(feature["relationContext"]["task"],"recipient_ownership");
         assert_eq!(feature["reservedCalibrationOrders"],0);
         assert_eq!(feature["approved"],false);
+        for task in ["type","product","variant","quantity"]{
+            let mut query=payload.clone();
+            query["task"]=json!(task);
+            query.as_object_mut().unwrap().remove("sourceKind");
+            let ctx=relation_context(&query,&query["pattern"]).unwrap();
+            assert!(ctx.key()["feature"].is_null());
+            assert_eq!(ctx.probability_supported(),task=="type");
+            let report=fit_probabilities(&query).unwrap();
+            assert_eq!(report["probabilityCalibrationSupported"],task=="type");
+            assert!(report["proposal"].is_null());
+            assert!(report["selectionExclusions"].as_object().unwrap().is_empty());
+        }
         let mut duplicate=payload;
         let entry=json!({"sourceOrder":{"id":"o","confirmationSnapshot":{"recognitionBaseline":
             {"initialAnalysis":{"documentStructure":{"pattern":{"version":3,"roles":[1,2]}}}}}}});
