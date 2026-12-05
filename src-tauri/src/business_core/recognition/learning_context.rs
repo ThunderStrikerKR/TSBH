@@ -32,13 +32,22 @@ impl FieldCounts{
                 else{self.unresolved+=1;}
             }
             Some("explicit_correction_observed") if o["eligibleForCandidateLearning"]==true=>{
-                if let (Some(old),Some(new))=(one("negativeCandidates"),one("positiveCandidates")){
-                    if old!=new{
+                match (one("negativeCandidates"),one("positiveCandidates")){
+                    (Some(old),Some(new)) if old!=new=>{
                         *self.negative.entry(old.to_owned()).or_default()+=1;
                         *self.positive.entry(new.to_owned()).or_default()+=1;
                         self.explicit_corrections+=1;
-                    }else{self.unresolved+=1;}
-                }else{self.unresolved+=1;}
+                    }
+                    (None,Some(new)) if o["reason"]=="verified_initial_binding"&&
+                        o["auditEvidenceStatus"]=="verified_transition"&&
+                        o["sourceEvidenceStatus"]=="supported"&&o["initialAnchor"].is_null()&&
+                        o.get("negativeCandidates").is_none()&&
+                        matches!(o["task"].as_str(),Some("recipient_ownership"|"product_ownership"|"quantity_link"))=>{
+                        *self.positive.entry(new.to_owned()).or_default()+=1;
+                        self.explicit_corrections+=1;
+                    }
+                    _=>self.unresolved+=1,
+                }
             }
             Some("changed_requires_review")=>self.pending+=1,
             _=>self.unresolved+=1,
