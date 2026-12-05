@@ -851,16 +851,7 @@ impl PreviewStore {
         let mut conn=Self::audit_read_connection()?;
         conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
-        let scope=learning_scope(business);
-        let mut result=BTreeMap::new();
-        for order in orders{
-            let id=order["id"].as_str().ok_or("학습 주문 ID 누락")?;
-            let digest=recognition_learning_store::fingerprint(order)?;
-            let Some(facts)=recognition_learning_store::verified_facts(&tx,&scope,id,&digest)?else{continue;};
-            // Missing/pending/stale proofs are absent; a verified
-            // contribution without this context is explicitly empty.
-            result.insert(id.to_owned(),facts.candidate_orders(key)?.unwrap_or(Value::Null));
-        }
+        let result=verified_candidate_orders_in(&tx,&learning_scope(business),orders,key)?;
         tx.commit().map_err(|e|e.to_string())?;
         Ok(result)
     }
@@ -1027,6 +1018,20 @@ fn learning_input_from(order:&Value,id:&str,shipments:&[&Value],groups:&HashSet<
     }
     input
 }
+// Shared read-only projection; the production adapter owns the
+// authorized database and transaction. Tests use an isolated SQLite
+// transaction, not a replacement contribution reader.
+fn verified_candidate_orders_in(tx:&rusqlite::Transaction<'_>,scope:&str,
+    orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
+    let mut result=BTreeMap::new();
+    for order in orders{
+        let id=order["id"].as_str().ok_or("학습 주문 ID 누락")?;
+        let digest=recognition_learning_store::fingerprint(order)?;
+        let Some(facts)=recognition_learning_store::verified_facts(tx,scope,id,&digest)?else{continue;};
+        result.insert(id.to_owned(),facts.candidate_orders(key)?.unwrap_or(Value::Null));
+    }
+    Ok(result)
+}
 #[cfg(test)]
 mod pattern_learning_lifecycle_tests{
     use super::*;
@@ -1090,6 +1095,105 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(persist(&mut conn,&state),partial);
         state["workflow"]["shipments"][0]["step"]=json!(0);
         assert!(persist(&mut conn,&state).is_empty());
+    }
+    #[test]
+    fn sealed_structural_learning_reaches_native_fit_without_mixing_cohorts(){
+        let raw=concat!("수취인: 김가상\n서울특별시 마포구 월드컵로 20\n010-1234-5678\n",
+            "메모: 문 앞\n메모: 평일 배송\n메모: 경비실\n메모: 부재 시 연락\n",
+            "경기도 성남시 분당구 불정로 6\n수취인: 박가상");
+        let catalog=json!({"revision":1,"products":[],"aliases":[],"clients":[]});
+        let first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
+        let digest=first["catalogInputDigest"].as_str().unwrap().to_owned();
+        let pattern=first["documentStructure"]["pattern"].clone();
+        let entries=(std::iter::once(1).chain(10..=20)).map(|day|{
+            let start=format!("2026-01-{day:02}T00:00:00Z");
+            let end=format!("2026-01-{day:02}T00:01:00Z");
+            let mut frozen=first.clone();
+            frozen["recognitionContext"]=json!({"catalogRevision":1,"catalogInputDigest":digest,"analysisAt":start});
+            json!({"analysisAt":start,"sourceOrder":{"id":format!("sealed-{day}"),
+                "confirmedAt":end,"learningActive":true,"recognitionAuditEvents":[],
+                "confirmationSnapshot":{"raw":raw,"at":end,"recipients":frozen["recipients"],
+                    "recognitionBaseline":{"schemaVersion":1,"auditEventIds":[],"initialAnalysis":frozen}}}})
+        }).collect::<Vec<_>>();
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        recognition_learning_store::prepare(&conn).unwrap();
+        // Persist every cohort so the reader must not accidentally use
+        // aggregate counts that contain calibration or validation.
+        for entry in &entries{
+            let input=&entry["sourceOrder"];
+            let report=crate::gateway::summarize_learning_for_test(input).unwrap();
+            let prepared=recognition_learning_store::prepare_order(input,&report).unwrap();
+            let tx=conn.transaction().unwrap();
+            recognition_learning_store::mark_pending(&tx,"test",input["id"].as_str().unwrap()).unwrap();
+            recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+            // Replaying the same confirmation must not add a second vote.
+            recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+            tx.commit().unwrap();
+        }
+        let mut catalogs=serde_json::Map::new();
+        catalogs.insert(digest,catalog);
+        let mut request=json!({"pattern":pattern,"task":"partial_order",
+            "calibrationFrom":"2026-01-10T00:00:00Z","validationFrom":"2026-01-20T00:00:00Z",
+            "evaluationAsOf":"2026-01-30T00:00:00Z","frozenCatalogs":catalogs,"orders":entries});
+        let training=&request["orders"][0]["sourceOrder"];
+        let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
+        {
+            let tx=conn.transaction().unwrap();
+            let rows=verified_candidate_orders_in(&tx,"test",&[training],&key).unwrap();
+            let counts=&rows["sealed-1"]["weakCandidateOrders"];
+            assert!(counts.as_object().is_some_and(|m|!m.is_empty()&&m.values().all(|v|v==1)));
+            let mut other=key.clone();other["client"]=json!("not-this-client");
+            assert!(verified_candidate_orders_in(&tx,"test",&[training],&other).unwrap()["sealed-1"].is_null());
+            let mut other=key.clone();other["pattern"]=json!({"version":3,"roles":[16]});
+            assert!(verified_candidate_orders_in(&tx,"test",&[training],&other).unwrap()["sealed-1"].is_null());
+            assert!(verified_candidate_orders_in(&tx,"other-db",&[training],&key).unwrap().is_empty());
+            let mut changed=training.clone();changed["confirmedAt"]=json!("2026-01-01T00:02:00Z");
+            assert!(verified_candidate_orders_in(&tx,"test",&[&changed],&key).unwrap().is_empty());
+            recognition_learning_store::mark_pending(&tx,"test","sealed-1").unwrap();
+            assert!(verified_candidate_orders_in(&tx,"test",&[training],&key).unwrap().is_empty());
+            tx.rollback().unwrap();
+        }
+        conn.execute_batch("PRAGMA query_only=ON").unwrap();
+        let mut read=|orders:&[&Value],key:&Value|{
+            assert_eq!(orders.len(),1);
+            assert_eq!(orders[0]["id"],"sealed-1");
+            let tx=conn.transaction().map_err(|e|e.to_string())?;
+            let rows=verified_candidate_orders_in(&tx,"test",orders,key)?;
+            tx.commit().map_err(|e|e.to_string())?;
+            Ok(rows)
+        };
+        let result=crate::gateway::fit_learning_for_test(&request,&mut read).unwrap();
+        assert_eq!(result["ledgerCoverage"]["verifiedContextOrders"],1);
+        let p=&result["probability"];
+        assert_eq!(p["trainingOrders"],1);
+        assert_eq!(p["calibrationAttemptedOrders"],10);
+        assert_eq!(p["calibrationSamples"],0); // notes: existing structural exclusion
+        assert_eq!(p["validationOrders"],1);
+        assert!(p["proposal"].is_null());
+        assert_eq!(p["probabilityEvaluationStatus"],"no_fit");
+        let held=&p["holdout"]["unchangedProxy"];
+        assert!(held["eligible"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(held["allDecisions"]["combined"]["total"],held["eligible"]);
+        assert_eq!(held["allDecisions"]["combined"]["baselineFallback"],held["eligible"]);
+        // Same sealed orders, existing eligible address competition:
+        // the original calibration algorithm (not a forced fit) is used.
+        request["task"]=json!("recipient_ownership");
+        request["sourceKind"]=json!("address");
+        let result=crate::gateway::fit_learning_for_test(&request,&mut read).unwrap();
+        assert_eq!(result["ledgerCoverage"]["verifiedContextOrders"],1);
+        let p=&result["probability"];
+        assert_eq!(p["trainingOrders"],1);
+        assert_eq!(p["calibrationOrders"],10);
+        assert_eq!(p["validationOrders"],1);
+        assert!(!p["proposal"].is_null());
+        let held=&p["holdout"]["unchangedProxy"];
+        assert!(held["paired"].as_u64().is_some_and(|n|n>0));
+        assert_eq!(held["allDecisions"]["combined"]["total"],held["eligible"]);
+        assert_eq!(p["activeBlendWeight"],0.0);
+        assert_eq!(p["approved"],false);
+        println!("sealed-learning synthetic address calibrationSamples={} supported={} blend={} paired={}",
+            p["calibrationSamples"],p["calibrationSupportedSamples"],p["proposal"]["candidateBlendWeight"],held["paired"]);
     }
     #[test]
     fn later_confirmed_edit_history_is_retained_even_after_value_restoration(){
