@@ -362,14 +362,26 @@ struct ProbabilitySample{
     feature_confirmed:Option<bool>,
 }
 // Consume the chosen evaluator's eligible competition directly, not trace.
-fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Option<ProbabilitySample>{
+fn matching_competition<'a>(units:&[u16],inputs:&'a Value,o:&Value)->Option<&'a Value>{
     let source=observations::position(units,&o["source"])?;
-    let target=observations::position(units,&o["finalAnchor"])?;
-    let mut inputs=out["competitionInputs"].as_array()?.iter().filter(|input|
+    let mut matches=inputs.as_array()?.iter().filter(|input|
         input["task"]==o["task"]&&input["sourceKind"]==o["sourceKind"]&&
         observations::position(units,&input["source"])==Some(source));
-    let input=inputs.next()?;
-    if inputs.next().is_some(){return None;}
+    let input=matches.next()?;
+    matches.next().is_none().then_some(input)
+}
+// The wire carries the local conditions, not the full record-composition
+// hypotheses. Equality here is deliberately NOT full composition identity.
+fn same_local_competition(a:&Value,b:&Value)->Option<bool>{
+    if ![a,b].iter().all(|input|input["targets"].as_array().is_some_and(|targets|
+        targets.len()>=2&&input["localConfirmationSupport"].as_array()
+            .is_some_and(|support|support.len()==targets.len()))){return None;}
+    Some(["task","sourceKind","source","targets","localConfirmationSupport"].iter()
+        .all(|key|a[*key]==b[*key]))
+}
+fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool)->Option<ProbabilitySample>{
+    let target=observations::position(units,&o["finalAnchor"])?;
+    let input=matching_competition(units,&out["competitionInputs"],o)?;
     let candidates=input["targets"].as_array()?;
     let truth=candidates.iter().position(|a|observations::position(units,a)==Some(target))?;
     let labels=candidates.iter().map(|a|a["label"].as_str().map(str::to_owned))
@@ -400,7 +412,12 @@ fn learning_distribution(labels:&[String],counts:&Supports,weak:f64)->Option<Vec
     probability::valid_distribution(&v,labels.len()).then_some(v)
 }
 #[derive(Clone,Copy,Default)]
-struct Decisions{correct:usize,wrong:usize,unresolved:usize,failed:usize,fallback:usize}
+struct Decisions{
+    correct:usize,wrong:usize,unresolved:usize,failed:usize,fallback:usize,
+    applied:usize,no_support:usize,no_fit:usize,zero_weight:usize,not_applied:usize,
+    applied_same:usize,applied_changed:usize,applied_baseline_failed:usize,
+    local_match:usize,local_different:usize,local_unknown:usize,
+}
 impl Decisions{
     fn record(&mut self,value:Result<Option<bool>,()>,fallback:bool){
         match value{Ok(Some(true))=>self.correct+=1,Ok(Some(false))=>self.wrong+=1,
@@ -410,6 +427,42 @@ impl Decisions{
     fn add(&mut self,other:Self){
         self.correct+=other.correct;self.wrong+=other.wrong;self.unresolved+=other.unresolved;
         self.failed+=other.failed;self.fallback+=other.fallback;
+        self.applied+=other.applied;self.no_support+=other.no_support;
+        self.no_fit+=other.no_fit;self.zero_weight+=other.zero_weight;
+        self.not_applied+=other.not_applied;
+        self.applied_same+=other.applied_same;self.applied_changed+=other.applied_changed;
+        self.applied_baseline_failed+=other.applied_baseline_failed;
+        self.local_match+=other.local_match;self.local_different+=other.local_different;
+        self.local_unknown+=other.local_unknown;
+    }
+    // Application refers only to the chosen local competition. A policy
+    // can participate in a discarded composition without appearing here.
+    fn record_application(&mut self,status:&str,local:Option<bool>,
+        baseline:Option<Option<observations::Span>>,target:Option<Option<observations::Span>>){
+        if target.is_none(){return;} // failed analysis is counted separately
+        match status{
+            "applied"=>{
+                self.applied+=1;
+                match baseline{None=>self.applied_baseline_failed+=1,
+                    Some(_) if baseline==target=>self.applied_same+=1,
+                    Some(_)=>self.applied_changed+=1}
+            },
+            "insufficient_support"=>self.no_support+=1,
+            "no_fit"=>self.no_fit+=1,
+            "zero_weight"=>self.zero_weight+=1,
+            _=>self.not_applied+=1,
+        }
+        match local{Some(true)=>self.local_match+=1,Some(false)=>self.local_different+=1,
+            None=>self.local_unknown+=1}
+    }
+    fn application_wire(&self)->Value{
+        json!({"selectedLocalPolicyApplied":self.applied,"insufficientSupport":self.no_support,
+            "noFittedPolicy":self.no_fit,"zeroWeight":self.zero_weight,"notApplied":self.not_applied,
+            "appliedFinalTargetUnchanged":self.applied_same,"appliedFinalTargetChanged":self.applied_changed,
+            "appliedBaselineAnalysisFailed":self.applied_baseline_failed,
+            "analysisFailed":self.failed,
+            "localCompetitionComparison":{"matched":self.local_match,"different":self.local_different,
+                "unverified":self.local_unknown,"fullCompositionIdentityVerified":false}})
     }
     fn wire(&self,total:usize)->Value{
         json!({"total":total,"correct":self.correct,"incorrect":self.wrong,
@@ -433,11 +486,16 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let mut sample_indices=Vec::new();
     let mut outcomes:[Option<Vec<Option<observations::Span>>>;3]=Default::default();
     let truth=order.labels.iter().map(|o|observations::position(&units,&o["finalAnchor"])).collect::<Vec<_>>();
-    let mut applied=vec![false;order.labels.len()];
+    let mut application=vec!["not_applied";order.labels.len()];
+    let mut local_match=vec![None;order.labels.len()];
+    let mut baseline_inputs=Value::Null;
     let mut profiles=vec![weights::BASELINE];
     let feature_index=feature.filter(|p|*p!=weights::BASELINE).map(|profile|{
         let i=profiles.len();profiles.push(profile);i
     });
+    let disabled_status=match blend{
+        None=>"no_fit",Some(b) if b.fit.blend<=0.0=>"zero_weight",Some(_)=>"not_applied"
+    };
     let blend=blend.filter(|b|b.fit.blend>0.0);
     let blend_index=blend.map(|_|{let i=profiles.len();profiles.push(weights::BASELINE);i});
     if let Ok(state)=super::reception_state(order.state){
@@ -449,6 +507,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
             let values=order.labels.iter().map(|o|observations::replay_relationship_target(&units,out,o)).collect::<Vec<_>>();
             if mode==0{
+                if blend_index.is_some(){baseline_inputs=out["competitionInputs"].clone();}
                 for (j,o) in order.labels.iter().enumerate(){
                     if let Some(sample)=common_sample(&units,out,o,values[j].is_some()&&values[j]==truth[j]){
                         sample_indices.push(j);result.samples.push(sample);
@@ -456,16 +515,24 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 }
             }else if mode==2{
                 for (j,o) in order.labels.iter().enumerate(){
-                    applied[j]=out["competitionInputs"].as_array().into_iter().flatten().any(|input|
-                        input["task"]==o["task"]&&input["sourceKind"]==o["sourceKind"]&&
-                        observations::position(&units,&input["source"])==observations::position(&units,&o["source"])&&input["applied"]==true);
+                    if let Some(input)=matching_competition(&units,&out["competitionInputs"],o){
+                        application[j]=match input["policyStatus"].as_str(){
+                            Some("applied")=>"applied",Some("insufficient_support")=>"insufficient_support",
+                            _=>"not_applied"
+                        };
+                        local_match[j]=matching_competition(&units,&baseline_inputs,o)
+                            .and_then(|base|same_local_competition(base,input));
+                    }
                 }
             }
             outcomes[mode]=Some(values);
         });
     }
     if feature.is_some()&&feature_index.is_none(){outcomes[1]=outcomes[0].clone();}
-    if blend_index.is_none(){outcomes[2]=outcomes[0].clone();}
+    if blend_index.is_none(){
+        outcomes[2]=outcomes[0].clone();
+        application.fill(disabled_status);
+    }
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
         let baseline=outcomes[0].as_ref().map(|v|v[j]);
@@ -473,9 +540,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             if mode==1&&feature.is_none(){continue;}
             let target=outcomes[mode].as_ref().map(|v|v[j]);
             let fallback=target.is_some()&&target==baseline&&
-                (mode==2&&!applied[j]||mode==1&&feature_index.is_none());
+                (mode==2&&application[j]!="applied"||mode==1&&feature_index.is_none());
             let outcome=target.ok_or(()).map(|v|v.map(|span|Some(span)==truth[j]));
-            result.decisions[mode][label].record(outcome,fallback);
+            let decision=&mut result.decisions[mode][label];
+            decision.record(outcome,fallback);
+            if mode==2{decision.record_application(application[j],local_match[j],baseline,target);}
         }
     }
     for (sample,&j) in result.samples.iter_mut().zip(&sample_indices){
@@ -638,9 +707,17 @@ impl ProbabilityMetrics{
                 "combined":self.decisions[2].wire(self.eligible)},
             "paired":self.paired,"uncovered":self.eligible-self.paired,"pairedOrders":self.orders,
             "pairedBaselineConfirmedAgreement":mean(self.paired_baseline_confirmed as f64,self.paired),
-            "pairedCombinedConfirmedAgreement":mean(self.blended_confirmed as f64,self.blended_decisions),
-            "pairedFeatureConfirmedAgreement":mean(self.feature_confirmed as f64,self.feature_decisions),
-            "combinedDecisionSamples":self.blended_decisions,"featureDecisionSamples":self.feature_decisions,
+            "pairedCombinedConfirmedAgreement":mean(self.blended_confirmed as f64,self.paired),
+            "pairedFeatureConfirmedAgreement":if feature_total>0{mean(self.feature_confirmed as f64,self.paired)}else{None},
+            "pairedCombinedAnalysisFailures":self.paired-self.blended_decisions,
+            "pairedFeatureAnalysisFailures":(feature_total>0).then(||self.paired-self.feature_decisions),
+            "pairedCombinedSuccessful":self.blended_decisions,
+            "pairedFeatureSuccessful":(feature_total>0).then_some(self.feature_decisions),
+            "combinedDecisionSamples":self.decisions[2].applied,
+            "featureDecisionSamples":feature_total-self.decisions[1].failed-self.decisions[1].fallback,
+            "combinedApplication":self.decisions[2].application_wire(),
+            "probabilityMetricScope":"fixed_baseline_competition_counterfactual",
+            "finalDecisionMetricScope":"independent_replay_on_fixed_observations",
             "baseRankAgreement":mean(self.base_rank_correct as f64,self.paired),
             "combinedRankAgreement":mean(self.blend_rank_correct as f64,self.paired),
             "baseBrier":mean(self.base_loss,self.paired),"combinedBrier":mean(self.blend_loss,self.paired),
@@ -695,6 +772,13 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None));
     }
+    let selected_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
+    let calibration_samples=calibration_orders.iter().map(|o|o.samples.len()).sum::<usize>();
+    let valid_calibration=calibration_orders.iter().filter(|o|!o.samples.is_empty()).count();
+    let failed_calibration=calibration_orders.iter().filter(|o|
+        o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
+    let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
+        s.labels.iter().any(|k|support.contains_key(k))).count()).sum::<usize>();
     let fit=fit_calibration(&calibration_orders,&support);
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
@@ -708,12 +792,21 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "learning":{"temperature":f.learning.0,"smoothing":f.learning.1,"weakWeight":f.weak},
         "candidateBlendWeight":f.blend,"supportTrial":"neutral_unit_positive_over_negative_v1"}));
     Ok(json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
-        "trainingOrders":trained,"calibrationOrders":calibration_orders.len(),"validationOrders":validated,
+        "trainingOrders":trained,"calibrationOrders":valid_calibration,"validationOrders":validated,
+        "calibrationSelectedOrders":selected_calibration,"calibrationAttemptedOrders":calibration_orders.len(),
+        "calibrationAnalysisFailedOrders":failed_calibration,"calibrationSamples":calibration_samples,
+        "calibrationSupportedSamples":supported_calibration,
         "probabilityCalibrationSupported":probability_supported,
         "excludedOrders":excluded,"proposal":proposal,
         "holdout":{"unchangedProxy":metrics[0].wire(),"explicitCorrection":metrics[1].wire()},
         "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
-        "rankingOnly":metrics.iter().all(|m|m.blended_decisions==0),
+        "rankingOnly":fit.is_some()&&metrics.iter().all(|m|m.decisions[2].applied==0),
+        "probabilityEvaluationStatus":if !probability_supported{"not_supported"}
+            else if let Some(f)=&fit{
+                if f.blend<=0.0{"zero_weight"}
+                else if metrics.iter().any(|m|m.decisions[2].applied>0){"selected_local_policy_applied"}
+                else{"not_applied"}
+            }else{"no_fit"},
         "featureComparisonOperation":"fit_common_weight_profile","sharedFeatureDecisionReplay":feature.is_some(),
         "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
         "eligibleForAutomaticDecision":false}))
@@ -869,6 +962,21 @@ mod tests{
         assert_eq!(all["feature"]["correct"],1);
         assert_eq!(all["combined"]["analysisFailed"],1);
         assert_eq!(all["combined"]["agreement"],0.0);
+        // A paired comparison retains the same denominator even if one
+        // trial fails; a no-fit fallback is never an applied policy.
+        let mut fixed=order(0);
+        fixed.decisions[1][1].record(Ok(Some(true)),false);
+        fixed.decisions[2][1].record(Err(()),false);
+        fixed.samples[0].feature_confirmed=Some(true);
+        let mut paired=ProbabilityMetrics::default();
+        paired.add_order(&fixed,&support,Some(&fit),true);
+        let report=paired.wire();
+        assert_eq!(report["paired"],1);
+        assert_eq!(report["pairedBaselineConfirmedAgreement"],1.0);
+        assert_eq!(report["pairedCombinedConfirmedAgreement"],0.0);
+        assert_eq!(report["pairedCombinedAnalysisFailures"],1);
+        assert_eq!(report["pairedFeatureConfirmedAgreement"],1.0);
+        assert_eq!(report["combinedDecisionSamples"],0);
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
@@ -918,6 +1026,14 @@ mod tests{
             v["kind"]=="recipientOwner"&&v["probabilityRecommendationApplied"]==true){
             if !v["confirmationBlocker"].is_null(){assert!(v["selected"].is_null());}
         }
+        let original=matching_competition(&units,&out["competitionInputs"],&o).unwrap();
+        let mut changed=original.clone();
+        changed["applied"]=json!(true);
+        assert_eq!(same_local_competition(original,&changed),Some(true));
+        changed["localConfirmationSupport"][0][0]=json!(!original["localConfirmationSupport"][0][0].as_bool().unwrap());
+        assert_eq!(same_local_competition(original,&changed),Some(false));
+        changed.as_object_mut().unwrap().remove("localConfirmationSupport");
+        assert_eq!(same_local_competition(original,&changed),None);
         let mut without_trace=out.clone();
         without_trace.as_object_mut().unwrap().remove("decisionTrace");
         assert!(common_sample(&units,&without_trace,&o,true).is_some());
@@ -954,8 +1070,10 @@ mod tests{
         assert!(!report["proposal"].is_null());
         assert!(report["holdout"]["unchangedProxy"]["paired"].as_u64().is_some_and(|n|n>0));
         let held=&report["holdout"]["unchangedProxy"];
-        assert_eq!(held["combinedDecisionSamples"],held["paired"]);
+        assert_eq!(held["pairedCombinedSuccessful"],held["paired"]);
         assert!(held["pairedCombinedConfirmedAgreement"].is_number());
+        assert_eq!(held["probabilityMetricScope"],"fixed_baseline_competition_counterfactual");
+        assert_eq!(held["combinedDecisionSamples"],held["combinedApplication"]["selectedLocalPolicyApplied"]);
         let native=fit_native(&request,|orders,key|{
             // Only training orders reach the trusted ledger reader.
             assert_eq!(orders.len(),1);
@@ -970,11 +1088,27 @@ mod tests{
         assert!(without_fit["allDecisions"]["feature"]["total"].as_u64().is_some_and(|n|n>0));
         assert_eq!(without_fit["allDecisions"]["combined"]["baselineFallback"],
             without_fit["allDecisions"]["baseline"]["total"]);
+        assert_eq!(without_fit["combinedDecisionSamples"],0);
+        assert_eq!(without_fit["combinedApplication"]["noFittedPolicy"],without_fit["eligible"]);
+        // Positive native reader handoff: reuse the existing verified
+        // fixture contribution, never the holdout order's contribution.
+        let positive=fit_native(&request,|orders,key|{
+            assert_eq!(orders.len(),1);
+            let report=learning_context::summarize_confirmation(orders[0])?;
+            let row=report["fieldContextStatistics"].as_array().unwrap().iter().find(|row|
+                row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok()).as_ref()==Some(key))
+                .ok_or("fixture contribution missing")?;
+            Ok(BTreeMap::from([(orders[0]["id"].as_str().unwrap().to_owned(),row["counts"].clone())]))
+        }).unwrap();
+        assert_eq!(positive["ledgerCoverage"]["verifiedContextOrders"],1);
+        assert_eq!(positive["probability"]["trainingOrders"],1);
+        assert!(!positive["probability"]["proposal"].is_null());
         let both=fit_both(&request).unwrap();
         let paired=&both["probability"]["holdout"]["unchangedProxy"];
         assert!(paired["paired"].as_u64().is_some_and(|n|n>0));
-        assert_eq!(paired["combinedDecisionSamples"],paired["paired"]);
-        assert_eq!(paired["featureDecisionSamples"],paired["paired"]);
+        assert_eq!(paired["pairedCombinedSuccessful"],paired["paired"]);
+        assert_eq!(paired["pairedFeatureSuccessful"],paired["paired"]);
+        assert_eq!(paired["combinedDecisionSamples"],paired["combinedApplication"]["selectedLocalPolicyApplied"]);
         assert!(paired["pairedFeatureConfirmedAgreement"].is_number());
         for mode in ["baseline","feature","combined"]{
             let summary=&paired["allDecisions"][mode];
