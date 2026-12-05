@@ -276,7 +276,7 @@ pub fn analyze_raw_with_sender_review(
     let analysis_at=chrono::Utc::now().to_rfc3339();
     let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
         "raw": raw, "state": &state, "client": recognition_client,
-        "senderReview":sender_review
+        "senderReview":sender_review,"includeCatalogInputDigest":true
     }))?;
     // Record the inputs used by THIS analysis. A later pricing/catalog
     // revision cannot be substituted for a missing historical revision.
@@ -286,7 +286,8 @@ pub fn analyze_raw_with_sender_review(
     let client_basis=if manual_client_id.as_deref().is_some_and(|id|client_id==Some(id)){
         "MANUAL"
     }else if selected.is_some(){"AUTO"}else{"NONE"};
-    let context=json!({
+    let input_digest=analysis.as_object_mut().and_then(|o|o.remove("catalogInputDigest"));
+    let mut context=json!({
         "analyzerLabel":"rust.analyze_order",
         "appVersionAtAnalysis":env!("CARGO_PKG_VERSION"),
         "catalogRevision":catalog_revision,
@@ -294,6 +295,9 @@ pub fn analyze_raw_with_sender_review(
         "clientId":client_id,
         "clientBasis":client_basis,"orderType":order_type
     });
+    if let Some(digest)=input_digest.filter(|v|v.as_str().is_some_and(|s|s.len()==64)){
+        context["catalogInputDigest"]=digest;
+    }
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);
     let linked_spans=source_highlight::collect(raw,&analysis);

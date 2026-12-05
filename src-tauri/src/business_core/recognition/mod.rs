@@ -231,9 +231,13 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             // product containing synthetic variants. Do not rely on React
             // removing those candidates before crossing the native boundary.
             let reception=reception_state(state)?;
-            analyze_with_sender_review(raw,&reception,payload.get("client"),
+            let mut result=analyze_with_sender_review(raw,&reception,payload.get("client"),
                 payload.get("includeDecisionTrace").and_then(Value::as_bool)==Some(true),
-                weights::BASELINE,false,payload.get("senderReview"))
+                weights::BASELINE,false,payload.get("senderReview"))?;
+            if payload["includeCatalogInputDigest"]==true{
+                result["catalogInputDigest"]=json!(learning_profile::catalog_input_digest(state)?);
+            }
+            Ok(result)
         }
         "match_products" => {
             let state = required_state(&payload)?;

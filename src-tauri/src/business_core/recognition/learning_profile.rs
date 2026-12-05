@@ -5,6 +5,33 @@
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use super::{observations,weights,learning_context,learning_evaluation as probability};
+use sha2::{Digest,Sha256};
+
+// The revision and confirmed-title counts are bookkeeping/client-selection
+// inputs, not AnalyzeOrder inputs. All other supplied state fields are
+// included, even if the current evaluator ignores some. Match exact content
+// rather than treating a different catalog at the same revision as history.
+pub(super) fn catalog_input_digest(state:&Value)->Result<String,String>{
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter{
+        fn write(&mut self,b:&[u8])->std::io::Result<usize>{self.0.update(b);Ok(b.len())}
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let object=state.as_object().ok_or("분석 입력 객체 누락")?;
+    if !state["products"].is_array()||!state["aliases"].is_array(){
+        return Err("분석 상품 입력 누락".into());
+    }
+    let mut writer=HashWriter(Sha256::new());
+    writer.0.update(b"bando-recognition-catalog-input-v1\0");
+    let mut keys=object.keys().filter(|key|!matches!(key.as_str(),"revision"|"confirmedTitleCounts"))
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    for key in keys{
+        serde_json::to_writer(&mut writer,&(key,&object[key])).map_err(|_|"분석 입력 지문 생성 실패")?;
+        writer.0.update(b"\0");
+    }
+    Ok(format!("{:x}",writer.0.finalize()))
+}
 #[derive(Clone,Default)]
 struct Tally{strong_ok:u64,strong_n:u64,weak_ok:u64,weak_n:u64,
     strong_macro:f64,weak_macro:f64,strong_orders:u64,weak_orders:u64}
@@ -47,8 +74,16 @@ fn frozen_input<'a>(entry:&'a Value,pattern:&Value)->Result<(&'a str,&'a Value,O
     if first["documentStructure"]["pattern"]!=*pattern{return Err("다른 패턴의 자료".into());}
     let raw=snapshot["raw"].as_str().filter(|s|!s.trim().is_empty()).ok_or("원문 누락")?;
     let state=&entry["frozenState"];
-    let revision=&first["recognitionContext"]["catalogRevision"];
-    if revision.is_null()||revision!=&state["revision"]{return Err("동일 카탈로그 개정 확인 불가".into());}
+    let context=&first["recognitionContext"];
+    let revision=&context["catalogRevision"];
+    if revision.is_null(){return Err("최초 카탈로그 개정 누락".into());}
+    if let Some(expected)=context.get("catalogInputDigest"){
+        let expected=expected.as_str().filter(|v|v.len()==64)
+            .ok_or("최초 분석 입력 지문 오류")?;
+        if catalog_input_digest(state)?!=expected{return Err("최초 분석 입력 내용 불일치".into());}
+    }else if revision!=&state["revision"]{
+        return Err("동일 카탈로그 개정 확인 불가".into());
+    }
     // A recorded first-analysis time is immutable evidence, not a caller choice.
     // Legacy diagnostic fixtures without a timestamp remain unverified.
     if let Some(recorded)=first["recognitionContext"].get("analysisAt"){
@@ -580,6 +615,31 @@ mod tests{
         assert!(fit_probabilities(&duplicate).unwrap_err().contains("중복 주문"));
     }
 
+    #[test]
+    fn recorded_catalog_digest_rejects_changed_content_even_at_the_same_revision(){
+        let pattern=json!({"version":3,"roles":[1,2]});
+        let mut catalog=json!({"revision":7,"products":[{"id":"p","code":"GT-1"}],
+            "aliases":[],"clients":[{"id":"c","name":"가상"}]});
+        let digest=catalog_input_digest(&catalog).unwrap();
+        let mut entry=json!({"frozenState":catalog,"sourceOrder":{"learningActive":true,
+            "confirmationSnapshot":{"raw":"원문","recognitionBaseline":{"initialAnalysis":{
+                "documentStructure":{"pattern":pattern},"recognitionContext":{
+                    "catalogRevision":7,"catalogInputDigest":digest}
+            }}}}});
+        assert!(frozen_input(&entry,&pattern).is_ok());
+        catalog["revision"]=json!(8);
+        catalog["confirmedTitleCounts"]=json!({"거래처":{"c":1}});
+        entry["frozenState"]=catalog.clone();
+        assert!(frozen_input(&entry,&pattern).is_ok());
+        catalog["revision"]=json!(7);
+        catalog["products"][0]["code"]=json!("709");
+        entry["frozenState"]=catalog.clone();
+        assert!(frozen_input(&entry,&pattern).is_err());
+        catalog["products"][0]["code"]=json!("GT-1");
+        catalog["clients"][0]["name"]=json!("변경");
+        entry["frozenState"]=catalog;
+        assert!(frozen_input(&entry,&pattern).is_err());
+    }
     #[test]
     fn recorded_first_analysis_time_cannot_be_reassigned_to_another_cohort(){
         let pattern=json!({"version":3,"roles":[1,2]});
