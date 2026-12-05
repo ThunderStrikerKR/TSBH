@@ -39,14 +39,17 @@ impl ShadowFit{
         }
         for (loss,sum) in self.losses.iter_mut().zip(sums){*loss+=sum/samples.len() as f64;}
     }
-    pub(super) fn parameters(&self)->Option<(f64,f64)>{
+    pub(super) fn parameters_with_loss(&self)->Option<((f64,f64),f64)>{
         if self.orders<MIN_CALIBRATION_ORDERS{return None;}
         // Prefer identity on exact ties. No tuning on evaluation orders.
         let mut best=0;
         for i in 1..self.losses.len(){
             if self.losses[i]+1e-10<self.losses[best]{best=i;}
         }
-        Some((SHADOW_TEMPERATURES[best/5],SHADOW_SMOOTHING[best%5]))
+        Some(((SHADOW_TEMPERATURES[best/5],SHADOW_SMOOTHING[best%5]),self.losses[best]))
+    }
+    pub(super) fn parameters(&self)->Option<(f64,f64)>{
+        self.parameters_with_loss().map(|(p,_)|p)
     }
 }
 
