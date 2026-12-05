@@ -10877,7 +10877,7 @@ mod tests {
                 &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![Some(2)]);
         }
         shared.each=false;
-        assert_eq!(evaluate_quantity_relationships(&[shared],&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(&[shared],&events).0,&[],0,
+        assert_eq!(evaluate_quantity_relationships(std::slice::from_ref(&shared),&[0],&events,&claims,&DocumentRelationEvaluation::quantity_claims(std::slice::from_ref(&shared),&events).0,&[],0,
             &mut None,&geometry,None,weights::BASELINE,&mut HashMap::new()),vec![None]);
     }
     #[test]
