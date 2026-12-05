@@ -404,8 +404,7 @@ fn model_key(source: &str) -> String {
     source.to_uppercase().chars().filter(|c|!c.is_whitespace()).collect::<String>()
         .trim_start_matches("BD").to_owned()
 }
-fn brand_words<'a>(state: &'a Value, p: &Value) -> Vec<&'a str> {
-    let bid=str_field(p,"brandId");
+fn brand_words<'a>(state: &'a Value, bid: &str) -> Vec<&'a str> {
     if bid.is_empty(){return Vec::new();}
     state.get("brands").and_then(Value::as_array).into_iter().flatten()
         .filter(|b|str_field(b,"id")==bid)
@@ -451,14 +450,28 @@ fn filter_business_candidates<'a>(
     }
     entries
 }
-fn known_brand(text:&str,lower:&str,state:&Value,deps:&mut Vec<(usize,usize)>)->bool{
-    state.get("brands").and_then(Value::as_array).map_or(false,|brands|
-        brands.iter().any(|b|{
+fn registered_brand_evidence<'a>(text:&str,lower:&str,state:&Value,products:&[&'a Value],
+    deps:&mut Vec<(usize,usize)>)->(Vec<&'a Value>,bool){
+    // A brand is one registered lexical fact, not a different judgment
+    // for each product that references its ID. Keep the original
+    // product order and all source dependencies.
+    if !products.is_empty()&&text.contains('Σ'){deps.push((0,text.len()));}
+    let ids=products.iter().map(|p|str_field(p,"brandId"))
+        .filter(|id|!id.is_empty()).collect::<HashSet<_>>();
+    let matching=ids.iter().copied().filter(|id|
+        brand_matches(text,lower,&brand_words(state,id),deps)).collect::<HashSet<_>>();
+    let branded=products.iter().copied().filter(|p|
+        matching.contains(str_field(p,"brandId"))).collect::<Vec<_>>();
+    // Brands already tested above cannot supply a new witness. Only
+    // registrations without an evaluated product need the fallback.
+    let known=!branded.is_empty()||state.get("brands").and_then(Value::as_array).map_or(false,|brands|
+        brands.iter().filter(|b|!ids.contains(str_field(b,"id"))).any(|b|{
             let mut words=vec![str_field(b,"name"),str_field(b,"korean")];
             words.extend(b.get("aliases").and_then(Value::as_array)
                 .into_iter().flatten().filter_map(Value::as_str));
             brand_matches(text,lower,&words,deps)
-        }))
+        }));
+    (branded,known)
 }
 
 fn qualifiers(text: &str) -> HashSet<String> {
@@ -1001,11 +1014,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let registered_model=!model_spans.is_empty();
     let proof=qualifiers_observed(text,&model_spans,Some(&mut dependencies));
     let lower=text.to_lowercase();
-    let branded=ps.iter().copied().filter(|p|
-        brand_matches(text,&lower,&brand_words(state,p),&mut dependencies)).collect::<Vec<_>>();
-    // A matched product already proves that a registered brand occurs.
-    // Reuse its source witness; search unattached brands only when needed.
-    let known_brand=!branded.is_empty()||known_brand(text,&lower,state,&mut dependencies);
+    let (branded,known_brand)=registered_brand_evidence(text,&lower,state,ps,&mut dependencies);
     let mut configuration_occurrences=HashMap::new();
     let mut seen=HashSet::new();
     for p in names.iter().chain(&family).chain(&color_codes).chain(&semantic).map(|e|e.p)
@@ -1237,8 +1246,7 @@ pub(super) fn source_scope<'a>(text:&str,pool:&ProductHypotheses<'a>,state:&Valu
         let deps=&mut scoped.facts.dependencies;
         scoped.proof=qualifiers_observed(context,&scoped.model_spans,Some(deps));
         let lower=context.to_lowercase();
-        scoped.branded.retain(|p|brand_matches(context,&lower,&brand_words(state,p),deps));
-        scoped.known_brand=!scoped.branded.is_empty()||known_brand(context,&lower,state,deps);
+        (scoped.branded,scoped.known_brand)=registered_brand_evidence(context,&lower,state,&scoped.branded,deps);
         scoped.semantic_allowed=!scoped.semantic.is_empty()&&
             !semantic_competing_code(context,deps);
     }
@@ -1876,17 +1884,25 @@ mod option_boundary_tests {
             {"id":"plain","name":"GT-1 / 가방 미포함","variants":[{"id":"v","color":"Black"}]},
             {"id":"bag","name":"GT-1 / 가방 포함","brandId":"brand",
              "variants":[{"id":"v2","color":"White"}]},
+            {"id":"other","name":"GT-2","brandId":"brand","variants":[{"id":"vo","color":"Black"}]},
             {"id":"holes","name":"709 / 타공 상판","category":"보면대",
              "variants":[{"id":"v3","color":"Black"}]},
             {"id":"solid","name":"709-1 / 비타공 상판","category":"보면대",
              "variants":[{"id":"v4","color":"Black"}]}
         ],"aliases":[]});
+        let mut dependencies=Vec::new();
+        let products=state["products"].as_array().unwrap().iter().collect::<Vec<_>>();
+        let brand="가상브랜드";
+        let (branded,known)=registered_brand_evidence(brand,brand,&state,&products,&mut dependencies);
+        assert!(known);
+        assert_eq!(branded.iter().map(|p|str_field(p,"id")).collect::<Vec<_>>(),vec!["bag","other"]);
+        assert_eq!(dependencies,vec![(0,brand.len())]);
         let unattached=collect("별도브랜드",&state,"");
         assert!(unattached.branded.is_empty()&&unattached.known_brand);
         for profile in super::super::weights::EXPERIMENTS{
             let raw="가상브랜드 가방 포함 화이트 GT-1 가방 미포함";
             let pool=collect(raw,&state,"");
-            assert!(pool.known_brand&&!pool.branded.is_empty());
+            assert!(pool.known_brand&&pool.branded.len()==2);
             let at=raw.find("GT-1").unwrap();
             let scope=source_scope(raw,&pool,&state,|_,(a,_)|a>=at).unwrap().unwrap();
             assert!(!scope.known_brand&&scope.branded.is_empty());
