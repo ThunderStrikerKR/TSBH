@@ -861,11 +861,13 @@ mod tests{
             "candidates":[{"kind":"product","start":0,"end":5},
                 {"kind":"product","start":2,"end":5},{"kind":"product","start":8,"end":13},
                 {"kind":"product","start":8,"end":13}]});
-        assert_eq!(learning_target_rank(&first,15,(0,5),"product"),Some(2));
-        assert_eq!(learning_target_rank(&first,15,(8,13),"product"),Some(1));
+        let targets=learning_target_spans(&first,"product");
+        assert_eq!(learning_target_rank(&targets,15,(0,5)),Some(2));
+        assert_eq!(learning_target_rank(&targets,15,(8,13)),Some(1));
         first["documentStructure"]=json!({"slots":[{"start":0,"roles":8},{"start":2,"roles":8},{"start":8,"roles":8}]});
-        assert_eq!(learning_target_rank(&first,15,(0,5),"product"),Some(2));
-        assert_eq!(learning_target_rank(&first,15,(2,5),"product"),Some(2));
+        let targets=learning_target_spans(&first,"product");
+        assert_eq!(learning_target_rank(&targets,15,(0,5)),Some(2));
+        assert_eq!(learning_target_rank(&targets,15,(2,5)),Some(2));
     }
     #[test]
     fn common_nested_address_projection_preserves_verified_repeat_learning(){
