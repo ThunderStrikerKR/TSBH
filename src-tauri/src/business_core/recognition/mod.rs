@@ -733,12 +733,20 @@ fn recipient_proposals<'a>(line:&'a str,address:Option<usize>,contact:Option<usi
 struct ProductProbe<'s>{
     hypotheses:model::ProductHypotheses<'s>,
     evaluated:Option<EvaluatedProduct>,
+    has_quantity:bool,
+    type_signal:std::sync::OnceLock<bool>,
     // Restricted hypotheses are derivatives of this existing lexical
     // pool. Their identity is the pre-evaluation occurrence condition.
     scoped:std::sync::Mutex<BTreeMap<model::SourceScopeCondition,
         Option<Arc<model::ProductHypotheses<'s>>>>>,
 }
 impl<'s> ProductProbe<'s>{
+    fn type_signal(&self,text:&str)->bool{
+        *self.type_signal.get_or_init(||{
+            let (kind,category)=model::type_signal_facts(text,&self.hypotheses);
+            product_signal(text,kind,self.has_quantity,category)
+        })
+    }
     fn scoped_pool(&self,text:&str,state:&Value,key:&model::SourceScopeCondition)
         ->Option<Option<Arc<model::ProductHypotheses<'s>>>>{
         if *key==model::SourceScopeCondition::default(){return Some(None);}
@@ -806,11 +814,13 @@ impl<'a,'s> ProductSearch<'a,'s>{
         self.probes.get(text).is_some_and(|p|supports(&p.hypotheses))
     }
     fn signal(&mut self,text:&'a str,decision:&Value)->bool{
+        if let Some(probe)=self.probes.get(text){return probe.type_signal(text);}
         let has_quantity=!self.quantities(text.trim()).is_empty();
-        product_signal(text,decision,has_quantity)
+        let kind=decision.pointer("/match/kind").and_then(Value::as_str).unwrap_or("UNKNOWN");
+        product_signal(text,kind,has_quantity,model::category(text).is_some())
     }
     fn prepare(&mut self,text:&'a str){
-        self.quantities(text.trim());
+        let has_quantity=!self.quantities(text.trim()).is_empty();
         if let Some(raw)=self.source{
             // Every input here is a borrowed substring, not a normalized
             // allocation. Check provenance before translating its offset.
@@ -828,6 +838,7 @@ impl<'a,'s> ProductSearch<'a,'s>{
         }
         self.probes.insert(text,ProductProbe{
             hypotheses:model::collect_prepared(text,self.state,self.client,&self.catalog),evaluated:None,
+            has_quantity,type_signal:std::sync::OnceLock::new(),
             scoped:std::sync::Mutex::new(BTreeMap::new())});
     }
     fn ensure_evaluated(&mut self,text:&'a str){
@@ -1788,6 +1799,22 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                 });
             }
         }
+        // The ordinary same-span name/product competition consumes this
+        // same probe. Retain only missing type rivals, not another SKU
+        // or ownership anchor. Existing positioned identity suffices.
+        for row in &rows{
+            for name in &row.names{
+                if !matches!(name.requirement,NameRequirement::NotProduct){continue;}
+                let text=&row.line.text[name.span.0..name.span.1];
+                let Some(probe)=search.probes.get(text)else{continue;};
+                if !probe.type_signal(text){continue;}
+                let span=DocumentSpan::in_record(&row.line,name.span);
+                let first=DocumentOccurrence{span,kind:"",product:None,alias:None};
+                if occurrences.range(first..).take_while(|c|c.span==span).any(|c|
+                    observations::source_type_kind(c.kind)==Some("product")){continue;}
+                occurrences.insert(DocumentOccurrence{span,kind:"product_type",product:None,alias:None});
+            }
+        }
         let covered=occurrences.iter().filter(|c|!matches!(c.kind,
             "record_boundary"|"sender_zone"|"recipient_zone"|"common_zone"))
             .map(|c|c.span).collect::<Vec<_>>();
@@ -2338,7 +2365,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
     DocumentCandidates::new(geometry,rows,partitions,search)
 }
 fn is_money_or_header(text: &str) -> bool { ts_semantics::ignored_document_line(text) }
-fn product_signal(text: &str, decision: &Value, has_quantity:bool) -> bool {
+fn product_signal(text:&str,kind:&str,has_quantity:bool,category:bool)->bool{
     // From parser.ts:479-570: only registered identity, aliases, quantity,
     // a genuine unknown model, or a product category can form a product row.
     let t=text.trim();
@@ -2346,14 +2373,13 @@ fn product_signal(text: &str, decision: &Value, has_quantity:bool) -> bool {
     if t.contains("배송비") || t.contains("택배비") || t.contains("운임")
         || t.starts_with("번호") || t.starts_with("TEL")
         || t.starts_with("연락처") || t.starts_with("휴대") { return false; }
-    let kind=decision.pointer("/match/kind").and_then(Value::as_str).unwrap_or("UNKNOWN");
     if kind!="UNKNOWN" { return true; }
     // In the TS recognizer an unknown three-digit model is an item candidate,
     // but an unlabelled money or phone line is not.
     let model=Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
         .expect("unknown model");
     if model.is_match(t) { return true; }
-    if model::category(t).is_some() { return true; }
+    if category { return true; }
     let product_category=Regex::new(
         r"(?i)보면대|악보대|스탠드|뮤직트레이|스테레오바|홀더|카트|의자|가방|발판|거치대|SSB"
     ).expect("product category");

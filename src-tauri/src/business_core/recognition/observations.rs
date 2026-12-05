@@ -75,7 +75,7 @@ pub(super) fn source_type_kind(kind:&str)->Option<&'static str>{
     Some(match kind{
         "name"=>"name","address"|"address_detail"=>"address",
         "phone"=>"phone","mobile"=>"mobile",
-        "product"|"registered"|"alias"|"semantic"=>"product",
+        "product"|"registered"|"alias"|"semantic"|"product_type"=>"product",
         "quantity"=>"quantity","note"|"dispatch"=>"note",
         _=>return None,
     })
@@ -1045,7 +1045,8 @@ fn evidence_role(kind:&str)->Option<&'static str>{
         "name"=>Some("name"),
         "address"|"address_detail"=>Some("address"),
         "phone"|"mobile"|"contact_lexical"=>Some("contact"),
-        "product"|"registered"|"alias"|"semantic"=>Some("product"),
+        // Type rivals enter ambiguity checks but not identity anchors.
+        "product"|"registered"|"alias"|"semantic"|"product_type"=>Some("product"),
         "quantity"=>Some("quantity"),
         "note"|"dispatch"=>Some("note"),
         "configuration"|"color"|"postcode"|"excluded"=>Some("other"),

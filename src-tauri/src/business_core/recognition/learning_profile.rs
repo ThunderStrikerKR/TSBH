@@ -743,7 +743,7 @@ impl<'a> StructuralTypeContext<'a>{
         Self::from_slots(task,geometry,features.learning_slots(),features.occurrences,&common.boundaries)
     }
     fn from_slots<'s>(task:&str,geometry:&'a super::SourceGeometry<'a>,
-        slots:impl Iterator<Item=(&'a super::features::FeatureSlot,u16,bool)>,
+        slots:impl Iterator<Item=(&'a super::features::FeatureSlot,u16,u16,&'a [(super::DocumentSpan,u16,super::DocumentSpan)])>,
         occurrences:&'a [super::DocumentOccurrence<'s>],
         boundaries:&BTreeSet<((usize,usize),&'static str)>)->Option<Self> where 's:'a{
         let task=structural_task(task)?;
@@ -755,7 +755,8 @@ impl<'a> StructuralTypeContext<'a>{
         let mut labels=BTreeMap::<observations::Span,(usize,Option<usize>,BTreeMap<&'static str,std::cell::OnceCell<Option<StructuralLabel>>>)>::new();
         let mut region=0;
         let mut blocked_until=0;
-        for (slot,independent,nonnested) in slots{
+        for (slot,mask,independent,nested) in slots{
+            let nonnested=nested.is_empty();
             let mut roles=BTreeSet::new();
             let mut extent:Option<&super::DocumentOccurrence<'_>>=None;
             let mut invalid=false;
@@ -766,14 +767,14 @@ impl<'a> StructuralTypeContext<'a>{
                 }
                 extent=Some(occurrence);roles.insert(role);
             }
-            let note_only=slot.roles&31==0&&slot.roles&32!=0;
-            if slot.roles&63==0&&extent.is_none(){continue;}
+            let note_only=mask&31==0&&mask&32!=0;
+            if mask&63==0&&extent.is_none(){continue;}
             let fixed=if roles.len()==1{roles.iter().next().copied()}else{None};
             let boundary=fixed.is_some_and(|role|extent.is_some_and(|o|
                 boundaries.contains(&((o.span.start,o.span.end),role))));
-            invalid|=extent.is_none()||!nonnested||independent!=slot.roles&31||
-                roles.iter().fold(0u16,|bits,kind|bits|super::features::learning_role(kind))!=slot.roles&31||
-                (slot.roles&32!=0&&(!note_only||fixed!=Some("note")))||
+            invalid|=extent.is_none()||!nonnested||independent!=mask&31||
+                roles.iter().fold(0u16,|bits,kind|bits|super::features::learning_role(kind))!=mask&31||
+                (mask&32!=0&&(!note_only||fixed!=Some("note")))||
                 (fixed.is_some()&&!boundary);
             // A fixed literal note participates in order, never repeat.
             let start=extent.map_or(slot.span.start,|o|o.span.start);
@@ -1248,8 +1249,9 @@ mod tests{
                 boundaries.insert(((start,end),observations::source_type_kind(roles[0]).unwrap()));
             }
         }
+        let nested=vec![(slots[0].span,slots[0].roles&31,slots[0].span)];
         let context=StructuralTypeContext::from_slots(task,&geometry,slots.iter().enumerate().map(|(i,s)|
-            (s,s.roles&31,!(i==0&&nested_first))),&occurrences,&boundaries)?;
+            (s,s.roles,s.roles&31,if i==0&&nested_first{nested.as_slice()}else{&[]})),&occurrences,&boundaries)?;
         Some(run(&context))
     }
     #[test]
@@ -1774,6 +1776,12 @@ mod tests{
             let mut frozen=super::super::analyze(raw,state,None).unwrap();
             frozen["recognitionContext"]=json!({"catalogRevision":1});
             let pattern=frozen["documentStructure"]["pattern"].clone();
+            let at=raw.find("보면대").unwrap();
+            let start=raw[..at].encode_utf16().count();
+            let end=start+"보면대".encode_utf16().count();
+            assert!(frozen["documentStructure"]["learningSourceEvidence"]["occurrences"].as_array().unwrap().iter()
+                .any(|o|o["start"]==start&&o["end"]==end&&o["kind"]=="product_type"));
+            assert_eq!(pattern,json!({"version":3,"roles":if case==2{vec![1,2]}else{vec![2,1]}}));
             let units=raw.encode_utf16().collect::<Vec<_>>();
             let source=json!({"id":"structure-probe","learningActive":true,"confirmedAt":"2026-01-10T00:01:00Z",
                 "recognitionAuditEvents":[],"confirmationSnapshot":{"raw":raw,"at":"2026-01-10T00:01:00Z",
@@ -1808,6 +1816,8 @@ mod tests{
                 }).unwrap_or_else(|reason|
                     panic!("structural-source-probe case={} task={} discovery failed: {}",case+1,task,reason));
                 assert_eq!(attempts,1);
+                if task!="repeat"{assert_eq!(captures,1,"case={} task={}",case+1,task);}
+                else{assert_eq!(captures,0);}
                 let ledger_keys=verified["fieldContextStatistics"].as_array()
                     .map_or(0,|rows|rows.iter().filter(|row|
                         row["key"].as_str().and_then(|s|serde_json::from_str::<Value>(s).ok())

@@ -22,6 +22,9 @@ fn role(kind:&str)->u16{
         "phone"|"mobile"|"contact_lexical"=>CONTACT,
         "address"|"address_detail"=>ADDRESS,
         "registered"|"alias"|"color"|"semantic"=>PRODUCT,
+        // This type-only rival is not a product token in the frozen
+        // v3 key or operational delivery layout.
+        "product_type"=>0,
         "quantity"=>QUANTITY,
         "note"|"dispatch"=>NOTE,
         "sender_zone"|"recipient_zone"|"common_zone"|"record_boundary"=>ZONE,
@@ -433,9 +436,9 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     // so the frozen observation/audit ledger can join them exactly.
     // Borrow the original slot/provenance pairs for learning consumers;
     // neither the source classification nor its normalization is rerun.
-    pub(super) fn learning_slots(&self)->impl Iterator<Item=(&FeatureSlot,u16,bool)>+'_{
+    pub(super) fn learning_slots(&self)->impl Iterator<Item=(&FeatureSlot,u16,u16,&[(DocumentSpan,u16,DocumentSpan)])>+'_{
         self.slots.iter().zip(&self.structural_sources)
-            .map(|(slot,source)|(slot,source.independent_roles,source.nested.is_empty()))
+            .map(|(slot,source)|(slot,source.learning_roles(slot),source.independent_roles,source.nested.as_slice()))
     }
     pub(super) fn learning_projection(&self)->serde_json::Value{
         use serde_json::json;
@@ -446,7 +449,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
                 "parentStart":self.geometry.utf16(parent.start),"parentEnd":self.geometry.utf16(parent.end)
             })).collect::<Vec<_>>();
             json!({"start":p.utf16,"scalar":p.scalar,"line":p.line,
-                "paragraph":p.paragraph,"roles":s.roles,"structuralSource":{
+                "paragraph":p.paragraph,"roles":source.learning_roles(s),"structuralSource":{
                     "independentRoles":source.independent_roles,"foldedQuantity":source.folded_quantity,
                     "nested":nested}})
         }).collect::<Vec<_>>();
@@ -689,6 +692,11 @@ struct StructuralSourceSlot{
     folded_quantity:bool,
     nested:Vec<(DocumentSpan,u16,DocumentSpan)>,
 }
+impl StructuralSourceSlot{
+    fn learning_roles(&self,slot:&FeatureSlot)->u16{
+        self.nested.iter().fold(slot.roles|self.independent_roles,|mask,(_,role,_)|mask|*role)
+    }
+}
 fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
     ->(Vec<Token>,Vec<StructuralSourceSlot>){
     let mut tokens:Vec<Token>=Vec::new();
@@ -699,7 +707,16 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
         if last_line!=Some(slot.line){role_parent=[None;5];last_line=Some(slot.line);}
         let mut source=StructuralSourceSlot::default();
         let mut end=slot.span.start;
+        let mut type_only=0;
         for c in &occurrences[slot.candidates.clone()]{
+            if c.kind=="product_type"&&c.span.start<c.span.end{
+                // Preserve the old token/key projection, while the
+                // existing learning provenance carries the type rival.
+                if let Some(parent)=role_parent[PRODUCT.trailing_zeros() as usize]
+                    .filter(|p|c.span.start<p.end&&c.span.end<=p.end){
+                    source.nested.push((c.span,PRODUCT,parent));
+                }else{type_only|=PRODUCT;}
+            }
             let r=role(c.kind)&CORE;
             if r==0||c.span.end<=c.span.start{continue;}
             let bit=r.trailing_zeros() as usize;
@@ -727,6 +744,7 @@ fn structural_tokens(slots:&[FeatureSlot],occurrences:&[DocumentOccurrence<'_>])
             source.folded_quantity=append_structural_token(&mut tokens,Token{
                 roles:source.independent_roles,span:DocumentSpan{start:slot.span.start,end},paragraph:slot.paragraph});
         }
+        source.independent_roles|=type_only;
         sources.push(source);
     }
     (tokens,sources)

@@ -1594,6 +1594,10 @@ fn source_identity<'p,'a>(text:&str,pool:&'p ProductHypotheses<'a>)->&'p SourceI
         Arc::new(evaluate_identity_source(text,pool))
     }).as_ref()
 }
+// Share the already collected source facts, not a ranked SKU result.
+pub(super) fn type_signal_facts(text:&str,pool:&ProductHypotheses<'_>)->(&'static str,bool){
+    (source_identity(text,pool).kind,pool.facts.category.is_some())
+}
 pub(super) fn source_relation_candidates<'p>(text:&str,pool:&'p ProductHypotheses<'_>)
     ->&'p [ProductRelationCandidate]{
     &source_identity(text,pool).relation_candidates
