@@ -787,6 +787,8 @@ struct Decisions{
     replay_same:usize,replay_changed:usize,replay_baseline_failed:usize,
     local_match:usize,local_different:usize,local_unknown:usize,
     baseline_incorrect_to_correct:usize,baseline_correct_to_incorrect:usize,
+    wrong_to_correct:usize,unresolved_to_correct:usize,correct_to_wrong:usize,correct_to_unresolved:usize,
+    new_analysis_failure:usize,applied_improvement:usize,
 }
 impl Decisions{
     fn record(&mut self,value:Result<Option<bool>,()>,fallback:bool){
@@ -806,16 +808,42 @@ impl Decisions{
         self.local_unknown+=other.local_unknown;
         self.baseline_incorrect_to_correct+=other.baseline_incorrect_to_correct;
         self.baseline_correct_to_incorrect+=other.baseline_correct_to_incorrect;
+        self.wrong_to_correct+=other.wrong_to_correct;
+        self.unresolved_to_correct+=other.unresolved_to_correct;
+        self.correct_to_wrong+=other.correct_to_wrong;
+        self.correct_to_unresolved+=other.correct_to_unresolved;
+        self.new_analysis_failure+=other.new_analysis_failure;
+        self.applied_improvement+=other.applied_improvement;
     }
     // Correctness here includes unresolved and failed analyses as not
     // correct; the existing decision totals retain those distinctions.
-    fn record_correctness_change(&mut self,baseline:bool,candidate:bool){
-        self.baseline_incorrect_to_correct+=usize::from(!baseline&&candidate);
-        self.baseline_correct_to_incorrect+=usize::from(baseline&&!candidate);
+    fn record_correctness_change(&mut self,baseline:Result<Option<bool>,()>,
+        candidate:Result<Option<bool>,()>,applied:bool){
+        let improved=candidate==Ok(Some(true));
+        let was_correct=baseline==Ok(Some(true));
+        self.baseline_incorrect_to_correct+=usize::from(!was_correct&&improved);
+        self.baseline_correct_to_incorrect+=usize::from(was_correct&&!improved);
+        self.wrong_to_correct+=usize::from(baseline==Ok(Some(false))&&improved);
+        self.unresolved_to_correct+=usize::from(baseline==Ok(None)&&improved);
+        self.correct_to_wrong+=usize::from(was_correct&&candidate==Ok(Some(false)));
+        self.correct_to_unresolved+=usize::from(was_correct&&candidate==Ok(None));
+        self.new_analysis_failure+=usize::from(baseline.is_ok()&&candidate.is_err());
+        // Local application and improvement must belong to the same
+        // observation. A failed baseline is not a verified wrong decision.
+        self.applied_improvement+=usize::from(applied&&improved&&
+            matches!(baseline,Ok(Some(false)|None)));
     }
     fn correctness_change_wire(&self)->Value{
         json!({"baselineNotCorrectToCorrect":self.baseline_incorrect_to_correct,
-            "baselineCorrectToNotCorrect":self.baseline_correct_to_incorrect})
+            "baselineCorrectToNotCorrect":self.baseline_correct_to_incorrect,
+            "baselineWrongToCorrect":self.wrong_to_correct,
+            "baselineUnconfirmedToCorrect":self.unresolved_to_correct,
+            "baselineAnalysisFailedToCorrect":self.baseline_incorrect_to_correct-self.wrong_to_correct-self.unresolved_to_correct,
+            "baselineCorrectToWrong":self.correct_to_wrong,
+            "baselineCorrectToUnconfirmed":self.correct_to_unresolved,
+            "baselineCorrectToAnalysisFailed":self.baseline_correct_to_incorrect-self.correct_to_wrong-self.correct_to_unresolved,
+            "newAnalysisFailure":self.new_analysis_failure,
+            "selectedLocalAppliedImprovement":self.applied_improvement})
     }
     // Application refers only to the chosen local competition. A policy
     // can participate in a discarded composition without appearing here.
@@ -976,7 +1004,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
         let baseline=values(0).map(|v|&v[j]);
-        let baseline_correct=compare_correctness&&baseline.is_some_and(|v|v.is_some()&&v==&truth[j]);
+        let baseline_outcome=baseline.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()));
         let mut requested=requested_decisions.as_deref_mut().filter(|_|learning_context::requested_type(o));
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
@@ -986,9 +1014,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             decision.record(outcome,reused(mode)&&target.is_some());
             if let Some(requested)=requested.as_deref_mut(){requested[mode].record(outcome,reused(mode)&&target.is_some());}
             if compare_correctness&&mode!=0{
-                let correct=outcome==Ok(Some(true));
-                decision.record_correctness_change(baseline_correct,correct);
-                if let Some(requested)=requested.as_deref_mut(){requested[mode].record_correctness_change(baseline_correct,correct);}
+                let applied=mode==2&&compare_local&&application[j]=="applied";
+                decision.record_correctness_change(baseline_outcome,outcome,applied);
+                if let Some(requested)=requested.as_deref_mut(){
+                    requested[mode].record_correctness_change(baseline_outcome,outcome,applied);
+                }
             }
             if mode==2{
                 let status=if compare_local{application[j]}else{disabled_status};
@@ -1525,10 +1555,19 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
     let mut requested_decisions=[Decisions::default();3];
+    let (mut requested_orders,mut requested_improved_orders)=(0,0);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
+        let before=requested_decisions[0];
+        let improved_before=requested_decisions[2].applied_improvement;
         let evaluated=probability_order(order,ctx,blend,feature,false,
             approval_review.then_some(&mut requested_decisions));
+        if approval_review{
+            let after=requested_decisions[0];
+            requested_orders+=usize::from(after.correct+after.wrong+after.unresolved+after.failed>
+                before.correct+before.wrong+before.unresolved+before.failed);
+            requested_improved_orders+=usize::from(requested_decisions[2].applied_improvement>improved_before);
+        }
         validated+=1;
         for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&evaluated,&support,fit.as_ref(),i==1);}
     }
@@ -1562,9 +1601,10 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
         "eligibleForAutomaticDecision":false});
     if approval_review{
-        // No acceptance thresholds or operational authorization have
-        // been approved. Keep the diagnostic gate closed. Preserve only
-        // the exact policy inputs of a locally applied positive blend;
+        // Consume the already observed necessary rejection conditions.
+        // Sufficiency, representativeness and operating authorization
+        // remain unestablished; no diagnostic can activate a profile.
+        // Preserve only the exact inputs of a locally applied positive blend;
         // the separate feature trial was not combined with this policy.
         let applied=metrics.iter().any(|m|m.decisions[2].applied>0);
         let frozen=fit.as_ref().filter(|f|f.blend>0.0&&applied)
@@ -1572,14 +1612,15 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
         report["approvalReview"]=json!({"status":"not_authorized",
-            "reason":"approval_policy_unconfirmed",
+            "reason":approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2]),
             "comparisonReference":"baseline-v1",
             "sameCaseComparison":{
                 "unchangedProxy":{"feature":metrics[0].decisions[1].correctness_change_wire(),
                     "combined":metrics[0].decisions[2].correctness_change_wire()},
                 "explicitCorrection":{"feature":metrics[1].decisions[1].correctness_change_wire(),
                     "combined":metrics[1].decisions[2].correctness_change_wire()}},
-            "requestedTypeHoldout":{"eligible":n,"baseline":d.wire(n),
+            "requestedTypeHoldout":{"eligible":n,"independentOrders":requested_orders,
+                "selectedLocalAppliedImprovedOrders":requested_improved_orders,"baseline":d.wire(n),
                 "feature":requested_decisions[1].wire(n),"combined":requested_decisions[2].wire(n),
                 "combinedApplication":requested_decisions[2].application_wire(),
                 "featureComparison":requested_decisions[1].correctness_change_wire(),
@@ -1587,6 +1628,19 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
             "frozenCandidate":frozen});
     }
     Ok(report)
+}
+
+// These are necessary rejection conditions, not a sufficient approval
+// policy. A missing local capture cannot be treated as proof of safety.
+fn approval_block_reason(fit:Option<&ProbabilityFit>,metrics:&[ProbabilityMetrics;2],
+    requested:&Decisions)->&'static str{
+    let Some(fit)=fit else{return "no_fitted_policy";};
+    if fit.blend<=0.0{return "zero_weight";}
+    if !metrics.iter().any(|m|m.decisions[2].applied>0){return "selected_local_policy_not_observed";}
+    if metrics.iter().any(|m|m.decisions[2].baseline_correct_to_incorrect>0||
+        m.decisions[2].new_analysis_failure>0){return "baseline_protection_not_verified";}
+    if requested.applied_improvement==0{return "requested_type_applied_improvement_not_observed";}
+    "approval_policy_unconfirmed"
 }
 
 // The enclosing diagnostic owns the exact proposal and input digest.
@@ -2038,6 +2092,42 @@ mod tests{
         assert_eq!(report["pairedCombinedAnalysisFailures"],1);
         assert_eq!(report["pairedFeatureConfirmedAgreement"],1.0);
         assert_eq!(report["combinedDecisionSamples"],0);
+        // Necessary rejection gates and paired outcome arithmetic only.
+        // This mathematical fixture is not a type fit or authorization.
+        let mut d=Decisions::default();
+        for (base,candidate,applied) in [
+            (Ok(Some(false)),Ok(Some(true)),true),
+            (Ok(None),Ok(Some(true)),false),
+            (Err(()),Ok(Some(true)),true),
+            (Ok(Some(true)),Ok(Some(false)),true),
+            (Ok(Some(true)),Ok(None),true),
+            (Ok(Some(true)),Err(()),false),
+            (Ok(Some(false)),Err(()),false),
+        ]{d.record_correctness_change(base,candidate,applied);}
+        let mut merged=Decisions::default();merged.add(d);
+        let wire=merged.correctness_change_wire();
+        for key in ["baselineWrongToCorrect","baselineUnconfirmedToCorrect","baselineAnalysisFailedToCorrect",
+            "baselineCorrectToWrong","baselineCorrectToUnconfirmed","baselineCorrectToAnalysisFailed",
+            "selectedLocalAppliedImprovement"]{assert_eq!(wire[key],1,"{key}");}
+        assert_eq!(wire["baselineNotCorrectToCorrect"],3);
+        assert_eq!(wire["baselineCorrectToNotCorrect"],3);
+        assert_eq!(wire["newAnalysisFailure"],2);
+        let mut gates=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
+        assert_eq!(approval_block_reason(None,&gates,&d),"no_fitted_policy");
+        let mut zero=ProbabilityFit{blend:0.0,..fit};
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"zero_weight");
+        zero.blend=0.5; // necessary-condition arithmetic, not actual fitting
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"selected_local_policy_not_observed");
+        gates[0].decisions[2].applied=1;
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&Decisions::default()),
+            "requested_type_applied_improvement_not_observed");
+        gates[1].decisions[2].new_analysis_failure=1;
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"baseline_protection_not_verified");
+        gates[1].decisions[2].new_analysis_failure=0;
+        gates[1].decisions[2].baseline_correct_to_incorrect=1;
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"baseline_protection_not_verified");
+        gates[1].decisions[2].baseline_correct_to_incorrect=0;
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"approval_policy_unconfirmed");
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
