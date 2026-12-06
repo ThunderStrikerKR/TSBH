@@ -1186,6 +1186,20 @@ pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
             // Fail early if the isolated DB cannot be initialized or opened.
             // Never attempt to recover by opening a Tauri/production DB.
             PreviewStore::initialize()?;
+            // Startup-only reconciliation, separate from interactive input.
+            // Use the same authorized DB and serialized contribution writer.
+            // Failure cannot prevent the reception workspace from opening.
+            if crate::business_state::authorized_business_write_path().is_ok(){
+                if std::thread::Builder::new().name("recognition-learning-recovery".into())
+                    .spawn(||{
+                        let result=crate::business_state::load().and_then(|state|
+                            PreviewStore::recover_learning(&state,|order|
+                                recognition::execute("summarize_learning_confirmation",order.clone())));
+                        if result.is_err(){eprintln!("recognition learning startup recovery deferred");}
+                    }).is_err(){
+                    eprintln!("recognition learning startup recovery worker unavailable");
+                }
+            }
             Ok(Arc::new(LocalGateway))
         },
         "http" => Ok(Arc::new(crate::http_gateway::HttpGateway::from_environment()?)),
