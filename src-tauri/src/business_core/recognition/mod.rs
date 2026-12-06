@@ -272,6 +272,9 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
 pub(crate) fn catalog_input_digest(state:&Value)->Result<String,String>{
     learning_profile::catalog_input_digest(state)
 }
+pub(crate) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
+    learning_profile::initial_source_upper_bound(n)
+}
 pub(crate) fn fit_confirmed_profiles(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     learning_profile::fit_native(payload,read_facts)

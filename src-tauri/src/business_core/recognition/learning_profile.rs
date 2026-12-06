@@ -286,6 +286,28 @@ fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String
     Ok(json!({"feature":feature,"probability":fit_probability_replay(prepared,Some(chosen),ledger)?}))
 }
 const INITIAL_MIN_ORDERS:usize=10;
+fn initial_order_count_insufficient(n:usize)->bool{n<3*INITIAL_MIN_ORDERS}
+fn initial_review_now()->Result<Date,String>{
+    // The shared regression crate does not enable chrono's clock feature.
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|"현재 시각 오류")?;
+    let seconds=i64::try_from(now.as_secs()).map_err(|_|"현재 시각 범위 오류")?;
+    Ok(chrono::DateTime::<chrono::Utc>::from_timestamp(seconds,now.subsec_nanos())
+        .ok_or("현재 시각 변환 오류")?.fixed_offset())
+}
+// The native adapter supplies an upper bound, not verified labels.
+pub(super) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
+    if !initial_order_count_insufficient(n){return Ok(None);}
+    let mut review=initial_review_summary(None,&initial_review_now()?);
+    review["reason"]=json!("insufficient_source_order_upper_bound");
+    review["sourceUpperBoundOrders"]=json!(n);
+    Ok(Some(insufficient_initial_review(review,json!({
+        "scope":"all_initial_cohorts","status":"not_read","requestedOrders":0,
+        "preLedgerSelectedOrders":Value::Null,"verifiedContextOrders":Value::Null,
+        "excludedUnverifiedOrEmptyContext":Value::Null,
+        "excludedUnverified":Value::Null,"excludedEmptyContext":Value::Null
+    }))))
+}
 
 // Initial review verifies all retained cohorts; explicit-boundary diagnostics
 // verify only the selected training orders. Caller JSON cannot impersonate the ledger.
@@ -309,12 +331,7 @@ fn fit_native_inner(payload:&Value,
             return Err("초기 적합 검토에는 수동 시간 경계를 지정하지 않습니다.".into());
         }
         if payload["task"]!="type"{return Err("초기 적합 검토는 검증된 확인 요청 유형부터 지원합니다.".into());}
-        // The shared regression crate does not enable chrono's clock feature.
-        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_|"현재 시각 오류")?;
-        let seconds=i64::try_from(now.as_secs()).map_err(|_|"현재 시각 범위 오류")?;
-        Some(chrono::DateTime::<chrono::Utc>::from_timestamp(seconds,now.subsec_nanos())
-            .ok_or("현재 시각 변환 오류")?.fixed_offset())
+        Some(initial_review_now()?)
     }else{None};
     let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
     if let Some(as_of)=initial_as_of.as_ref(){
@@ -420,7 +437,7 @@ fn initial_review_summary(eligible_orders:Option<usize>,as_of:&Date)->Value{
 // necessary conditions only; leave the final split to initial_cohorts.
 fn initial_review_before_ledger(prepared:&PreparedOrders<'_>,as_of:&Date)->Option<Value>{
     let n=prepared.orders.len();
-    let reason=if n<3*INITIAL_MIN_ORDERS{
+    let reason=if initial_order_count_insufficient(n){
         "insufficient_independent_orders_for_split"
     }else if prepared.orders.iter().filter(|o|
         o.labels.iter().any(learning_context::requested_type))
@@ -447,7 +464,7 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
     // Three disjoint groups of ten require at least thirty orders.
     // The actual split counts below decide readiness; rounding may
     // allow both twenty-percent cohorts to reach ten before fifty.
-    if n<3*INITIAL_MIN_ORDERS{
+    if initial_order_count_insufficient(n){
         review["reason"]=json!("insufficient_independent_orders_for_split");
         return Ok(review);
     }
@@ -2218,6 +2235,13 @@ mod tests{
         let mut manual=request;
         manual["validationFrom"]=json!("2026-01-02T00:00:00Z");
         assert!(fit_native(&manual,|_,_|panic!("manual boundaries must not enter initial review")).is_err());
+        let early=initial_source_upper_bound(3*INITIAL_MIN_ORDERS-1).unwrap().unwrap();
+        assert_eq!(early["initialReview"]["reason"],"insufficient_source_order_upper_bound");
+        assert!(early["initialReview"]["eligibleOrders"].is_null());
+        assert!(early["ledgerCoverage"]["preLedgerSelectedOrders"].is_null());
+        assert_eq!(early["ledgerCoverage"]["status"],"not_read");
+        assert_eq!(early["probability"]["approved"],false);
+        assert!(initial_source_upper_bound(3*INITIAL_MIN_ORDERS).unwrap().is_none());
         // Only exercise cohort arithmetic on already-selected synthetic
         // records here. These labels are not source-validation or fit evidence.
         let base=date(&json!("2026-01-01T00:00:00Z")).unwrap();

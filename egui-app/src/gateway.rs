@@ -338,18 +338,24 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
 #[derive(Default)]
 pub struct LocalGateway;
 
-impl LocalGateway {
-    fn fit_learning_review(&self,query:&Value,automatic:Option<(&std::path::Path,&str,i64)>)->Result<Value,String>{
+// One pattern's prepared request is borrowed by its independent contexts.
+fn prepare_learning_review(query:&Value,business:&std::path::Path,state:&Value,
+    audit:Option<&rusqlite::Connection>)->Result<(Value,Value,Option<Value>),String>{
         use serde_json::json;
         use std::collections::BTreeSet;
-        let business=crate::business_state::authorized_business_write_path()?.canonicalize()
-            .map_err(|_|"업무 DB 식별 실패")?;
-        if automatic.is_some_and(|(expected,_,_)|expected!=business.as_path()){
-            return Err("적합 원본 DB 변경".into());
-        }
-        let state=crate::business_state::load()?;
         let revision=state["revision"].as_u64().ok_or("학습 원본 개정 누락")?;
-        let sources=PreviewStore::read_learning_sources(&state,&query["pattern"])?;
+        let mut sources=PreviewStore::learning_source_candidates(state,&query["pattern"]);
+        if audit.is_some(){
+            if let Some(early)=recognition::initial_source_upper_bound(sources.len())?{
+                let coverage=json!({"sourceUpperBoundOrders":sources.len(),"matchedOrders":Value::Null,
+                    "unavailableOrders":Value::Null,"missingOrInvalidAnalysisTimeOrders":Value::Null,
+                    "missingInputDigestOrders":Value::Null,"unavailableCatalogOrders":Value::Null,
+                    "unreadableBackups":Value::Null,"missingCatalogs":Value::Null,"businessRevision":revision});
+                return Ok((query.clone(),coverage,Some(early)));
+            }
+        }
+        if let Some(conn)=audit{PreviewStore::read_learning_sources(conn,&mut sources)?;}
+        else{PreviewStore::read_learning_sources(&PreviewStore::audit_read_connection()?,&mut sources)?;}
         let mut wanted=BTreeSet::new();
         for order in &sources{
             let context=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
@@ -367,7 +373,7 @@ impl LocalGateway {
         };
         // Same management projection used at analysis time, even when the
         // revision changed for an unrelated order. Content must match.
-        offer(management_catalog_projection(&state)?)?;
+        offer(management_catalog_projection(state)?)?;
         let base=business.parent().ok_or("기존 백업 경로 오류")?;
         // Don't scan a backup for each order; inspect each at most once.
         // Each accepted input is referenced by digest, not cloned per order.
@@ -410,32 +416,36 @@ impl LocalGateway {
         let obj=request.as_object_mut().ok_or("학습 진단 요청 형식 오류")?;
         obj.insert("orders".into(),json!(orders));
         obj.insert("frozenCatalogs".into(),Value::Object(catalogs));
-        let verify=||->Result<(),String>{
-            if crate::business_state::authorized_business_write_path()?.canonicalize()
-                .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("학습 원본 DB 변경".into());}
-            let conn=rusqlite::Connection::open_with_flags(&business,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(|e|e.to_string())?;
-            let current:u64=conn.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",[],|r|r.get(0))
-                .map_err(|e|e.to_string())?;
-            if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
-            Ok(())
-        };
-        verify()?;
-        let read=|orders:&[&Value],key:&Value|PreviewStore::read_verified_candidate_orders(&business,orders,key);
-        let mut result=if let Some((_,key,generation))=automatic{
-            recognition::fit_confirmed_profiles_review(&request,read,|input,holdout|{
-                verify()?;
-                PreviewStore::reserve_fit_review(&business,key,generation,input,holdout)
-            })?
-        }else{recognition::fit_confirmed_profiles(&request,read)?};
-        verify()?;
-        result["inputCoverage"]=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
+        let coverage=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
             "missingOrInvalidAnalysisTimeOrders":missing_time,"missingInputDigestOrders":missing_digest,
             "unavailableCatalogOrders":missing_catalog,
             "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});
+        Ok((request,coverage,None))
+}
+fn verify_learning_revision(business:&std::path::Path,revision:u64)->Result<(),String>{
+    if crate::business_state::authorized_business_write_path()?.canonicalize()
+        .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("학습 원본 DB 변경".into());}
+    let conn=rusqlite::Connection::open_with_flags(business,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e|e.to_string())?;
+    let current:u64=conn.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",[],|r|r.get(0))
+        .map_err(|e|e.to_string())?;
+    if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
+    Ok(())
+}
+impl LocalGateway {
+    fn fit_learning_review(&self,query:&Value)->Result<Value,String>{
+        let business=crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"업무 DB 식별 실패")?;
+        let state=crate::business_state::load()?;
+        let (request,coverage,_)=prepare_learning_review(query,&business,&state,None)?;
+        let revision=coverage["businessRevision"].as_u64().ok_or("학습 원본 개정 누락")?;
+        verify_learning_revision(&business,revision)?;
+        let mut result=recognition::fit_confirmed_profiles(&request,|orders,key|
+            PreviewStore::read_verified_candidate_orders(&business,orders,key))?;
+        verify_learning_revision(&business,revision)?;
+        result["inputCoverage"]=coverage;
         Ok(result)
     }
-
 }
 
 impl BandoGateway for LocalGateway {
@@ -487,7 +497,7 @@ impl BandoGateway for LocalGateway {
         }else{self.load_catalog()}
     }
     fn fit_confirmed_learning(&self,query:&Value)->Result<Value,String>{
-        self.fit_learning_review(query,None)
+        self.fit_learning_review(query)
     }
     fn load_client_master(&self) -> Result<Value,String> {
         crate::client_master::load()
@@ -1205,17 +1215,46 @@ fn request_learning_review(){
     if FIT_RUNNING.swap(true,SeqCst){return;}
     if std::thread::Builder::new().name("recognition-fit-review".into()).spawn(||loop{
         FIT_REQUESTED.store(false,SeqCst);
-        if let Ok((business,pending))=PreviewStore::pending_fit_reviews(){
+        if let Ok((mut conn,business,scope,_owner,pending))=PreviewStore::pending_fit_reviews(){
+            // Group only the shared source preparation, never the fits.
+            let mut groups=std::collections::BTreeMap::<String,Vec<(String,i64,Value)>>::new();
             for (key,generation) in pending{
-                let result=(||->Result<(),String>{
-                    let context:Value=serde_json::from_str(&key).map_err(|_|"적합 문맥 키 오류")?;
-                    if context["task"]!="type"||!context["feature"].is_null(){return Err("지원하지 않는 적합 문맥".into());}
-                    let query=serde_json::json!({"pattern":context["pattern"],"task":"type",
-                        "clientId":context["client"],"initialReview":true});
-                    let result=LocalGateway.fit_learning_review(&query,Some((&business,&key,generation)))?;
-                    PreviewStore::finish_fit_review(&business,&key,generation,&result)
+                let Ok(context)=serde_json::from_str::<Value>(&key)else{continue;};
+                if context["task"]!="type"||!context["feature"].is_null(){continue;}
+                groups.entry(context["pattern"].to_string()).or_default().push((key,generation,context));
+            }
+            for contexts in groups.into_values(){
+                let prepared=(||->Result<_,String>{
+                    let version=PreviewStore::fit_source_version(&conn)?;
+                    let state=crate::business_state::load()?;
+                    let query=serde_json::json!({"pattern":contexts[0].2["pattern"],"task":"type","initialReview":true});
+                    let (request,coverage,early)=prepare_learning_review(&query,&business,&state,Some(&conn))?;
+                    PreviewStore::verify_fit_source(&conn,version)?;
+                    Ok((request,coverage,early,version))
                 })();
-                if result.is_err(){eprintln!("recognition fit review deferred");}
+                let Ok((mut request,coverage,early,version))=prepared else{
+                    eprintln!("recognition fit review preparation deferred");continue;
+                };
+                let Some(revision)=coverage["businessRevision"].as_u64()else{continue;};
+                for (key,generation,context) in contexts{
+                    let result=(||->Result<(),String>{
+                        verify_learning_revision(&business,revision)?;
+                        PreviewStore::verify_fit_source(&conn,version)?;
+                        request["clientId"]=context["client"].clone();
+                        let mut result=if let Some(early)=&early{early.clone()}else{
+                            recognition::fit_confirmed_profiles_review(&request,
+                                |orders,key|PreviewStore::read_verified_candidate_orders(&business,orders,key),
+                                |input,holdout|{
+                                    verify_learning_revision(&business,revision)?;
+                                    PreviewStore::reserve_fit_review(&mut conn,&scope,&key,generation,version,input,holdout)
+                                })?
+                        };
+                        verify_learning_revision(&business,revision)?;
+                        result["inputCoverage"]=coverage.clone();
+                        PreviewStore::finish_fit_review(&mut conn,&business,&scope,&key,generation,version,&result)
+                    })();
+                    if result.is_err(){eprintln!("recognition fit review deferred");}
+                }
             }
         }
         FIT_RUNNING.store(false,SeqCst);

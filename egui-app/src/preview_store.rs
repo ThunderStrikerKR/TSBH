@@ -808,7 +808,7 @@ impl PreviewStore {
     pub(crate) fn read_reception_audit_page(query:&Value)->Result<Value,String>{
         query_reception_audit_page(&Self::audit_read_connection()?,query).map_err(String::from)
     }
-    fn audit_read_connection()->Result<Connection,String>{
+    pub(crate) fn audit_read_connection()->Result<Connection,String>{
         let path=Self::directory()?.join("egui-preview.sqlite3");
         let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|format!("정정 이력 읽기 실패: {e}"))?;
@@ -822,27 +822,23 @@ impl PreviewStore {
 
     // Read the original confirmation and audit manifest through the same
     // source projection as the ledger. No new source or catalog storage.
-    pub(crate) fn read_learning_sources(state:&Value,pattern:&Value)->Result<Vec<Value>,String>{
-        let conn=Self::audit_read_connection()?;
-        conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED TRANSACTION;")
-            .map_err(|e|e.to_string())?;
+    pub(crate) fn learning_source_candidates(state:&Value,pattern:&Value)->Vec<Value>{
         let ids=state["orders"].as_array().into_iter().flatten().filter(|order|
             order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
                 ["documentStructure"]["pattern"]==*pattern)
             .filter_map(|order|order["id"].as_str()).collect::<Vec<_>>();
-        let mut sources=Vec::new();
-        for mut input in learning_inputs(state,&ids){
-            if input["learningActive"]!=true{continue;}
+        learning_inputs(state,&ids).into_iter().filter(|input|input["learningActive"]==true).collect()
+    }
+    pub(crate) fn read_learning_sources(conn:&Connection,sources:&mut [Value])->Result<(),String>{
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        for input in sources{
             let context=&input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
             if context["catalogInputDigest"].as_str().is_some_and(|s|s.len()==64)&&
                 context["analysisAt"].as_str().is_some(){
-                let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
-                input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
+                attach_learning_audit(&tx,input)?;
             }
-            sources.push(input);
         }
-        conn.execute_batch("COMMIT").map_err(|e|e.to_string())?;
-        Ok(sources)
+        tx.commit().map_err(|e|e.to_string())
     }
 
     // Read only the selected training orders; do not use aggregate totals
@@ -858,30 +854,48 @@ impl PreviewStore {
         Ok(result)
     }
 
-    pub(crate) fn pending_fit_reviews()->Result<(PathBuf,Vec<(String,i64)>),String>{
+    // OS ownership ends when the handle closes, including process exit.
+    // Only the background consumer waits here; no SQLite transaction or
+    // foreground learning lock is held. Never unlink a live lock file.
+    fn fit_review_lock(path:&Path)->Result<fs::File,String>{
+        let file=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+            .open(path).map_err(|e|e.to_string())?;
+        file.lock().map_err(|e|e.to_string())?;
+        Ok(file)
+    }
+    pub(crate) fn pending_fit_reviews()->Result<(Connection,PathBuf,String,fs::File,Vec<(String,i64)>),String>{
         let (conn,business,scope)=Self::learning_connection()?;
+        let lock=Self::fit_review_lock(&Self::directory()?.join(format!("recognition-fit-{scope}.lock")))?;
         recognition_learning_store::prepare(&conn)?;
         let pending=recognition_learning_store::pending_fit_reviews(&conn,&scope)?;
-        Ok((business,pending))
+        Ok((conn,business,scope,lock,pending))
     }
-    pub(crate) fn reserve_fit_review(business:&Path,key:&str,generation:i64,
-        input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
-        let (mut conn,current,scope)=Self::learning_connection()?;
-        if current!=business{return Err("적합 원본 DB 변경".into());}
+    pub(crate) fn fit_source_version(conn:&Connection)->Result<i64,String>{
+        conn.query_row("PRAGMA data_version",[],|r|r.get(0)).map_err(|e|e.to_string())
+    }
+    pub(crate) fn verify_fit_source(conn:&Connection,version:i64)->Result<(),String>{
+        if Self::fit_source_version(conn)?!=version{return Err("적합 감사/원장 입력 변경: 검토 보류".into());}
+        Ok(())
+    }
+    pub(crate) fn reserve_fit_review(conn:&mut Connection,scope:&str,key:&str,generation:i64,
+        version:i64,input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        let allowed=recognition_learning_store::reserve_fit_review(&tx,&scope,key,generation,input,holdout)?;
+        Self::verify_fit_source(&tx,version)?;
+        let allowed=recognition_learning_store::reserve_fit_review(&tx,scope,key,generation,input,holdout)?;
         tx.commit().map_err(|e|e.to_string())?;
         Ok(allowed)
     }
-    pub(crate) fn finish_fit_review(business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
-        let (mut conn,current,scope)=Self::learning_connection()?;
-        if current!=business{return Err("적합 원본 DB 변경".into());}
+    pub(crate) fn finish_fit_review(conn:&mut Connection,business:&Path,scope:&str,key:&str,generation:i64,
+        version:i64,result:&Value)->Result<(),String>{
+        if crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("적합 원본 DB 변경".into());}
         let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
         if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        recognition_learning_store::finish_fit_review(&tx,&scope,key,generation,result)?;
+        Self::verify_fit_source(&tx,version)?;
+        recognition_learning_store::finish_fit_review(&tx,scope,key,generation,result)?;
         tx.commit().map_err(|e|e.to_string())
     }
 
@@ -1215,6 +1229,26 @@ mod pattern_learning_lifecycle_tests{
             id TEXT PRIMARY KEY,order_id TEXT NOT NULL,source_raw TEXT NOT NULL,
             initial_analysis_json TEXT NOT NULL,before_rows_json TEXT NOT NULL,
             after_rows_json TEXT NOT NULL,recorded_at TEXT NOT NULL,context_json TEXT);").unwrap();
+        // Independent handles must not both own the automatic fit consumer.
+        let lock_path=path.with_extension("fit-lock");
+        let owner=PreviewStore::fit_review_lock(&lock_path).unwrap();
+        let contender=fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+        assert!(contender.try_lock().is_err());
+        drop(owner);
+        contender.try_lock().unwrap();
+        drop(contender);
+        fs::remove_file(&lock_path).unwrap();
+        // Same-connection writes preserve the shared snapshot token; a
+        // committed external write invalidates it before another consumer.
+        let version=PreviewStore::fit_source_version(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE fit_version_test(x INTEGER)").unwrap();
+        PreviewStore::verify_fit_source(&conn,version).unwrap();
+        let external=Connection::open(&path).unwrap();
+        external.execute("INSERT INTO fit_version_test VALUES(1)",[]).unwrap();
+        assert!(PreviewStore::verify_fit_source(&conn,version).is_err());
+        drop(external);
+        conn.execute_batch("DROP TABLE fit_version_test").unwrap();
+        assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
         let summaries=std::cell::Cell::new(0usize);
         let summarize=|input:&Value|{
             summaries.set(summaries.get()+1);
