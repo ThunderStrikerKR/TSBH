@@ -483,7 +483,7 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     // A changed policy must not retry an old reserved holdout as identical input.
-    digest.update(b"bando-initial-fit-review-v2\0");
+    digest.update(b"bando-initial-fit-review-v3\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
@@ -699,6 +699,8 @@ struct ProbabilitySample{
     labels:Vec<String>,
     truth:usize,
     strong:bool,
+    // Only automatic calibration selection consumes this flag.
+    requested_type:bool,
     structural_strong:Option<bool>,
     complete_support:bool,
     baseline_confirmed:bool,
@@ -755,7 +757,7 @@ fn common_sample(units:&[u16],out:&Value,o:&Value,baseline_confirmed:bool,
     let base=base_distribution(&candidates.iter().map(|a|a["score"].as_i64())
         .collect::<Option<Vec<_>>>()?)?;
     Some(ProbabilitySample{base,labels,truth,strong:o["outcome"]=="explicit_correction_observed",
-        structural_strong,complete_support:o["task"]=="type",
+        requested_type:false,structural_strong,complete_support:o["task"]=="type",
         baseline_confirmed,blended_confirmed:None,feature_confirmed:None})
 }
 fn base_distribution(scores:&[i64])->Option<Vec<f64>>{
@@ -953,7 +955,10 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 calibration_succeeded=true;
                 // Confirmation agreement is not a calibration input.
                 for o in &order.labels{
-                    if let Some(sample)=common_sample(&units,out,o,false,verify_structure){result.samples.push(sample);}
+                    if let Some(mut sample)=common_sample(&units,out,o,false,verify_structure){
+                        sample.requested_type=ctx.task=="type"&&learning_context::requested_type(o);
+                        result.samples.push(sample);
+                    }
                 }
                 return;
             }
@@ -1423,18 +1428,40 @@ impl ReplayPolicy<'_>{
 fn combined_distribution(base:&[f64],learning:&[f64],fit:&ProbabilityFit)->Vec<f64>{
     probability::blend_distribution(&transformed(base,fit.base),&transformed(learning,fit.learning),fit.blend)
 }
-fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<ProbabilityFit>{
+// Use the existing strong-only (weak=0) distribution to identify
+// clear improvement opportunities before fitting or reading holdout outcomes.
+// Count orders once per role set; a tie provides no unique priority.
+fn select_type_scope(orders:&[ProbabilityOrder],counts:&Supports)->Option<u16>{
+    let mut opportunities=BTreeMap::<u16,usize>::new();
+    for order in orders{
+        let mut scopes=BTreeSet::new();
+        for s in order.samples.iter().filter(|s|s.requested_type&&!correct_rank(&s.base,s.truth)){
+            if learning_distribution(&s.labels,counts,0.0,s.complete_support)
+                .is_some_and(|p|correct_rank(&p,s.truth)){
+                if let Some(scope)=type_competition_scope(s.labels.iter().map(String::as_str)){scopes.insert(scope);}
+            }
+        }
+        for scope in scopes{*opportunities.entry(scope).or_default()+=1;}
+    }
+    let best=opportunities.values().copied().max()?;
+    let mut winners=opportunities.into_iter().filter(|(_,n)|*n==best).map(|(scope,_)|scope);
+    let first=winners.next()?;
+    winners.next().is_none().then_some(first)
+}
+fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports,scope:Option<u16>)->Option<ProbabilityFit>{
     // Reuse the retained temperature/smoothing search and blend grid.
     // Count independent orders, not rows; no fitting on validation.
+    let in_scope=|s:&&ProbabilitySample|scope.is_none_or(|scope|
+        type_competition_scope(s.labels.iter().map(String::as_str))==Some(scope));
     let mut base=probability::ShadowFit::default();
     let mut fits:[probability::ShadowFit;3]=Default::default();
     let weak_trials=[0.0,0.5,1.0];
     for order in orders{
         // Basic calibration is independent of learned coverage.
-        base.add_order(&order.samples.iter().map(|s|probability::ShadowCalibrationSample{
+        base.add_order(&order.samples.iter().filter(in_scope).map(|s|probability::ShadowCalibrationSample{
             distribution:s.base.clone(),actual:s.truth}).collect::<Vec<_>>());
         for (fit,&weak) in fits.iter_mut().zip(&weak_trials){
-            fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::ShadowCalibrationSample{
+            fit.add_order(&order.samples.iter().filter(in_scope).filter_map(|s|Some(probability::ShadowCalibrationSample{
                 distribution:learning_distribution(&s.labels,counts,weak,s.complete_support)?,actual:s.truth})).collect::<Vec<_>>());
         }
     }
@@ -1447,12 +1474,23 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
     let (weak,learning,_)=best?;
     let mut fit=probability::BlendFit::default();
     for order in orders{
-        fit.add_order(&order.samples.iter().filter_map(|s|Some(probability::BlendSample{
+        fit.add_order(&order.samples.iter().filter(in_scope).filter_map(|s|Some(probability::BlendSample{
             legacy:transformed(&s.base,base),
             shadow:transformed(&learning_distribution(&s.labels,counts,weak,s.complete_support)?,learning),
             actual:s.truth})).collect::<Vec<_>>());
     }
-    Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?,type_scopes:None})
+    Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?,type_scopes:scope.map(|s|BTreeSet::from([s]))})
+}
+fn fit_selected_type_scope(orders:&[ProbabilityOrder],counts:&Supports,scope:u16)->Option<ProbabilityFit>{
+    let fit=fit_calibration(orders,counts,Some(scope))?;
+    // A strong-only opportunity is only a preselection hint. The
+    // actually fitted policy must still have positive weight and
+    // improve at least one verified request in its own calibration set.
+    (fit.blend>0.0&&orders.iter().flat_map(|o|&o.samples).any(|s|
+        s.requested_type&&fit.covers(&s.labels)&&!correct_rank(&s.base,s.truth)&&
+        learning_distribution(&s.labels,counts,fit.weak,s.complete_support)
+            .is_some_and(|p|correct_rank(&combined_distribution(&s.base,&p,&fit),s.truth))))
+        .then_some(fit)
 }
 #[derive(Default)]
 struct ProbabilityMetrics{
@@ -1585,14 +1623,14 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
     let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
         support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
-    let mut fit=probability_supported.then(||fit_calibration(&calibration_orders,&support)).flatten();
-    // Freeze the candidate's exact eligible role sets BEFORE holdout
-    // replay. Do not pick successful subsets from the held-out outcomes.
-    if let Some(f)=fit.as_mut().filter(|f|approval_review&&f.blend>0.0){
-        f.type_scopes=Some(calibration_orders.iter().flat_map(|o|&o.samples)
-            .filter(|s|support_covered(&s.labels,&support,s.complete_support))
-            .filter_map(|s|type_competition_scope(s.labels.iter().map(String::as_str))).collect());
-    }
+    // Select and fit one clear improvement scope on calibration
+    // samples only. No full-scope fit followed by a narrowed replay.
+    let scope=if approval_review{select_type_scope(&calibration_orders,&support)}else{None};
+    let fit=if approval_review{
+        scope.and_then(|s|fit_selected_type_scope(&calibration_orders,&support,s))
+    }else{
+        probability_supported.then(||fit_calibration(&calibration_orders,&support,None)).flatten()
+    };
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
     let mut requested_decisions=[Decisions::default();3];
@@ -1655,7 +1693,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         let frozen=fit.as_ref().filter(|f|f.blend>0.0&&applied)
             .map(|f|{
                 let mut candidate=freeze_type_support(ctx,&support);
-                candidate["configuration"]=json!("baseline_type_probability_blend_scoped_v2");
+                candidate["configuration"]=json!("baseline_type_probability_blend_scoped_v3");
                 candidate["typeCompetitionScopes"]=json!(f.type_scopes.iter().flatten().map(|mask|
                     weights::TYPE_ROLES.iter().copied().filter(|role|type_bit(role)&*mask!=0)
                         .collect::<Vec<_>>()).collect::<Vec<_>>());
@@ -1664,7 +1702,8 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
         report["approvalReview"]=json!({"status":"not_authorized",
-            "reason":approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders),
+            "reason":if scope.is_none(){"no_unambiguous_improvement_scope"}else{
+                approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders)},
             "comparisonReference":"baseline-v1",
             "sameCaseComparison":{
                 "unchangedProxy":{"feature":metrics[0].decisions[1].correctness_change_wire(),
@@ -2099,7 +2138,7 @@ mod tests{
         // membership are exercised separately through the replay path.
         let order=|truth|ProbabilityOrder{
             samples:vec![ProbabilitySample{base:vec![0.9,0.1],
-                labels:vec!["previous".into(),"next".into()],truth,strong:true,structural_strong:None,
+                labels:vec!["previous".into(),"next".into()],truth,strong:true,requested_type:false,structural_strong:None,
                 complete_support:false,baseline_confirmed:truth==0,
                 blended_confirmed:None,feature_confirmed:None}],
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
@@ -2110,9 +2149,9 @@ mod tests{
         support.insert("previous".into(),Support{weak:0,positive:0,negative:20});
         support.insert("next".into(),Support{weak:0,positive:20,negative:0});
         let calibration=(0..10).map(|_|order(1)).collect::<Vec<_>>();
-        assert!(fit_calibration(&calibration,&Supports::new()).is_none());
-        assert!(fit_calibration(&calibration[..1],&support).is_none());
-        let fit=fit_calibration(&calibration,&support).unwrap();
+        assert!(fit_calibration(&calibration,&Supports::new(),None).is_none());
+        assert!(fit_calibration(&calibration[..1],&support,None).is_none());
+        let fit=fit_calibration(&calibration,&support,None).unwrap();
         assert!(fit.blend>0.0);
         let mut metrics=ProbabilityMetrics::default();
         metrics.add_order(&order(0),&support,Some(&fit),true);
@@ -2205,6 +2244,42 @@ mod tests{
             "proposed_type_scope_not_independently_verified");
         repeated.insert(second,2);
         assert_eq!(approval_block_reason(Some(&scoped),&gates,&d,&repeated),
+            "full_validation_and_operational_authorization_pending");
+        // Mathematical selection/fit fixture, not real audited orders.
+        let type_order=|other:&str,truth:usize,requested:bool|{
+            let mut o=order(truth);
+            o.samples[0].labels=vec!["name".into(),other.into()];
+            o.samples[0].complete_support=true;
+            o.samples[0].requested_type=requested;
+            o
+        };
+        let counts=Supports::from([
+            ("name".into(),Support{weak:0,positive:0,negative:20}),
+            ("product".into(),Support{weak:0,positive:20,negative:0}),
+            ("address".into(),Support{weak:0,positive:20,negative:0})]);
+        let mut mixed=(0..10).map(|_|type_order("product",1,true)).collect::<Vec<_>>();
+        mixed.extend((0..10).map(|_|type_order("address",0,true)));
+        assert_eq!(select_type_scope(&mixed,&counts),Some(first));
+        let selected=fit_selected_type_scope(&mixed,&counts,first).unwrap();
+        let only=fit_calibration(&mixed[..10],&counts,Some(first)).unwrap();
+        assert_eq!((selected.base,selected.learning,selected.weak,selected.blend),
+            (only.base,only.learning,only.weak,only.blend));
+        assert!(selected.covers(&["name".into(),"product".into()]));
+        assert!(!selected.covers(&["name".into(),"address".into()]));
+        assert!(fit_selected_type_scope(&mixed[..1],&counts,first).is_none());
+        assert_eq!(select_type_scope(&mixed[10..],&counts),None);
+        assert_eq!(select_type_scope(&[type_order("product",1,false)],&counts),None);
+        assert_eq!(select_type_scope(&mixed,&Supports::new()),None);
+        mixed.reverse();
+        assert_eq!(select_type_scope(&mixed,&counts),Some(first));
+        // Equal independent opportunities, even with duplicate rows,
+        // do not produce a priority based on iteration order.
+        let mut duplicate=type_order("product",1,true);
+        duplicate.samples.push(type_order("product",1,true).samples.pop().unwrap());
+        assert_eq!(select_type_scope(&[duplicate,type_order("address",1,true)],&counts),None);
+        let single=ProbabilityFit{type_scopes:Some(BTreeSet::from([first])),..selected};
+        repeated.remove(&second);
+        assert_eq!(approval_block_reason(Some(&single),&gates,&d,&repeated),
             "full_validation_and_operational_authorization_pending");
     }
     #[test]
