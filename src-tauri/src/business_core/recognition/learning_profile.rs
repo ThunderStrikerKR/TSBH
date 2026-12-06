@@ -2505,8 +2505,10 @@ mod tests{
         assert_eq!(shared_result["initialReview"]["preLedgerSelectedOrders"],1);
         let single_result=fit_native_review(&initial,None,&initial,true,|_,_|panic!("insufficient"),|_,_,_|panic!("insufficient")).unwrap();
         assert_eq!(single_result["initialReview"]["preLedgerSelectedOrders"],1);
-        // Reuse the existing fixture to exercise each invocation purpose.
-        let prepared=prepare_orders(&request,true,None).unwrap();
+        // Reuse the existing relationship fixture and its other verified
+        // facts to exercise the protection comparison in the same replay.
+        // This is not an automatic type fit or an authorization test.
+        let prepared=prepare_orders_for(&request,&request,true,None,true).unwrap();
         let ctx=prepared.ctx.as_ref().unwrap();
         let calibration=prepared.orders.iter().find(|o|o.part==Cohort::Calibration).unwrap();
         let validation=prepared.orders.iter().find(|o|o.part==Cohort::Validation).unwrap();
@@ -2532,6 +2534,14 @@ mod tests{
         // it does not authorize a type model or production approval.
         let mut requested=[Decisions::default();3];
         let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false,false,Some(&mut requested));
+        let protected=validation.protected_observations.iter().filter(|o|
+            observations::replay_resolution(&units,&replays[0],o)==Some(true)).collect::<Vec<_>>();
+        assert!(!protected.is_empty());
+        assert_eq!(positive_result.protected_baseline_correct,protected.len());
+        assert_eq!(positive_result.protected_regressions,protected.iter().filter(|o|
+            observations::replay_resolution(&units,&replays[1],o)!=Some(true)).count());
+        assert_eq!(no_fit.protected_baseline_correct,0);
+        assert_eq!(zero_result.protected_baseline_correct,0);
         for label in 0..2{
             let base=positive_result.decisions[0][label];
             let candidate=positive_result.decisions[2][label];
