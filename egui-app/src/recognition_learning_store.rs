@@ -443,7 +443,7 @@ pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(Stri
 // identical input; a different candidate cannot consume reserved holdout
 // orders. Only hashes of order IDs and the input digest are persisted.
 pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
-    input:&str,holdout:&BTreeSet<String>)->Result<bool,String>{
+    input:&str,holdout:&BTreeSet<String>,consume:bool)->Result<bool,String>{
     let row:Option<(i64,i64,Option<String>,Option<String>,String)>=tx.query_row(
         "SELECT generation,completed,last_input,reserved_input,used_holdout
         FROM recognition_learning_fit_review WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
@@ -454,6 +454,9 @@ pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generat
     if last.as_deref()==Some(input){return Ok(false);}
     let mut used:BTreeSet<String>=serde_json::from_str(&used).map_err(|_|"검증 소비 기록 손상")?;
     if reserved.as_deref()!=Some(input)&&holdout.iter().any(|id|used.contains(id)){return Ok(false);}
+    // Preflight shares the exact existing rejection rules but cannot
+    // consume independent data. Recheck in the actual reservation tx.
+    if !consume{return Ok(true);}
     used.extend(holdout.iter().cloned());
     let encoded=serde_json::to_string(&used).map_err(|e|e.to_string())?;
     tx.execute("UPDATE recognition_learning_fit_review SET reserved_input=?4,used_holdout=?5
@@ -618,11 +621,16 @@ mod pattern_learning_ledger_tests{
         assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context.clone(),1)]);
         let holdout=BTreeSet::from(["held".to_owned()]);
         let tx=conn.transaction().unwrap();
-        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout).unwrap());
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout,false).unwrap());
+        let preflight:(Option<String>,String)=tx.query_row("SELECT reserved_input,used_holdout FROM recognition_learning_fit_review
+            WHERE scope='db' AND context_key=?1",params![&context],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert!(preflight.0.is_none());
+        assert_eq!(preflight.1,"[]");
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout,true).unwrap());
         tx.commit().unwrap();
         let tx=conn.transaction().unwrap();
-        assert!(!reserve_fit_review(&tx,"db",&context,1,"different",&holdout).unwrap());
-        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"different",&holdout,true).unwrap());
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout,true).unwrap());
         let result=json!({"automaticReviewInput":"first","probability":{"approved":false,
             "activeBlendWeight":0.0,"eligibleForAutomaticDecision":false}});
         finish_fit_review(&tx,"db",&context,1,&result).unwrap();
@@ -633,8 +641,10 @@ mod pattern_learning_ledger_tests{
         apply(&tx,"db",&type_order).unwrap();tx.commit().unwrap();
         assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context.clone(),2)]);
         let tx=conn.transaction().unwrap();
-        assert!(!reserve_fit_review(&tx,"db",&context,2,"first",&holdout).unwrap());
-        assert!(!reserve_fit_review(&tx,"db",&context,2,"different",&holdout).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"first",&holdout,false).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"different",&holdout,false).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"first",&holdout,true).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"different",&holdout,true).unwrap());
         let blocked=json!({"probability":{"approved":false,"activeBlendWeight":0.0,
             "eligibleForAutomaticDecision":false}});
         finish_fit_review(&tx,"db",&context,2,&blocked).unwrap();

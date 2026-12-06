@@ -288,7 +288,7 @@ pub(crate) fn fit_snapshot_client_id(order:&Value)->Option<&str>{
 pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
     review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>)->Result<bool,String>)->Result<Value,String> where 'src:'q{
+    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
     learning_profile::fit_native_review(payload,review,query,consume,read_facts,reserve)
 }
 

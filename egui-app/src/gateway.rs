@@ -1347,10 +1347,10 @@ fn request_learning_review(){
                                 let (conn,source)=&mut *inputs.borrow_mut();
                                 source.read(conn,orders,key)
                             },
-                            |input,holdout|{
+                            |input,holdout,consume|{
                                 verify_learning_revision(&business,revision)?;
                                 let (conn,source)=&mut *inputs.borrow_mut();
-                                source.reserve(conn,&key,generation,input,holdout)
+                                source.reserve(conn,&key,generation,input,holdout,consume)
                             })?;
                         verify_learning_revision(&business,revision)?;
                         result["inputCoverage"]=coverage.clone();

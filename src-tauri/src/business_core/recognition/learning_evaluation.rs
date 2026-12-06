@@ -3,8 +3,8 @@
 //! approval. The previous numerical approval policy remains test-only.
 #[cfg(test)]
 use serde_json::{json,Value};
-const MIN_CALIBRATION_ORDERS:usize=5;
-const MIN_BLEND_ORDERS:usize=10;
+pub(super) const MIN_CALIBRATION_ORDERS:usize=5;
+pub(super) const MIN_BLEND_ORDERS:usize=10;
 const SHADOW_TEMPERATURES:[f64;5]=[1.0,0.5,0.75,1.5,2.0];
 const SHADOW_SMOOTHING:[f64;5]=[0.0,0.01,0.05,0.10,0.20];
 

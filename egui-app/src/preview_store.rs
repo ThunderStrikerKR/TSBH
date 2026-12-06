@@ -1299,11 +1299,11 @@ impl<'a> FitReviewInputs<'a>{
         Ok(result)
     }
     pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
-        input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
+        input:&str,holdout:&std::collections::BTreeSet<String>,consume:bool)->Result<bool,String>{
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
-        let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout)?;
+        let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout,consume)?;
         tx.commit().map_err(|e|e.to_string())?;
         Ok(allowed)
     }
@@ -1961,7 +1961,7 @@ mod pattern_learning_lifecycle_tests{
         let query=json!({"task":"type","clientId":null});
         let result=crate::gateway::fit_confirmed_profiles_review(&request,None,&query,true,
             |_,_|panic!("two independent orders cannot require initial ledger read"),
-            |_,_|panic!("insufficient initial orders cannot reserve a holdout")).unwrap();
+            |_,_,_|panic!("insufficient initial orders cannot check or reserve a holdout")).unwrap();
         assert_eq!(result["initialReview"]["reason"],"insufficient_independent_orders_for_split");
         assert_eq!(result["initialReview"]["preLedgerSelectedOrders"],2);
         assert_eq!(result["ledgerCoverage"]["status"],"not_read");
