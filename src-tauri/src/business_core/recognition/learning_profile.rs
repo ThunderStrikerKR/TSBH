@@ -154,7 +154,7 @@ struct PreparedOrders<'a>{
     excluded:usize,
     exclusion_reasons:BTreeMap<String,usize>,
 }
-fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrders<'_>,String>{
+fn prepare_orders(payload:&Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'_>,String>{
     let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
@@ -162,15 +162,22 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
             a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=31).contains(&x)))){
         return Err("단일 학습 패턴 필요".into());
     }
-    let validation=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
-    let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
-    if validation>=as_of{return Err("학습·검증 시각 순서 오류".into());}
-    let calibration=if require_calibration||payload.get("calibrationFrom").is_some(){
-        let from=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
-        if from>=validation{return Err("학습·보정·검증 시각 순서 오류".into());}
-        Some(from)
-    }else{None};
-    let ctx=if calibration.is_some(){Some(relation_context(payload,pattern)?)}else{None};
+    // Initial review uses the same eligibility pass, before selecting
+    // chronological boundaries from the verified exact-context orders.
+    let (calibration,validation,as_of)=if let Some(as_of)=initial_as_of{
+        (None,None,as_of.clone())
+    }else{
+        let validation=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
+        let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
+        if validation>=as_of{return Err("학습·검증 시각 순서 오류".into());}
+        let calibration=if require_calibration||payload.get("calibrationFrom").is_some(){
+            let from=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
+            if from>=validation{return Err("학습·보정·검증 시각 순서 오류".into());}
+            Some(from)
+        }else{None};
+        (calibration,Some(validation),as_of)
+    };
+    let ctx=if calibration.is_some()||initial_as_of.is_some(){Some(relation_context(payload,pattern)?)}else{None};
     let mut ids=BTreeSet::new();
     let mut selected=Vec::new();
     let mut exclusion_reasons=BTreeMap::<String,usize>::new();
@@ -183,13 +190,15 @@ fn prepare_orders(payload:&Value,require_calibration:bool)->Result<PreparedOrder
             return Err("서로 다른 패턴을 함께 학습할 수 없습니다.".into());
         }
         let (Some(start),Some(end))=(date(&entry["analysisAt"]),date(&source["confirmedAt"]))else{exclude("invalid_analysis_or_confirmation_time");continue;};
-        let part=if let Some(from)=&calibration{
-            cohort(&start,&end,from,&validation,&as_of)
+        let part=if initial_as_of.is_some(){
+            (start<end&&end<as_of).then_some(Cohort::Training)
+        }else if let (Some(from),Some(validation))=(&calibration,&validation){
+            cohort(&start,&end,from,validation,&as_of)
         }else if start>=end||end>=as_of{None}
-        else if start>=validation{Some(Cohort::Validation)}
-        else if end<validation{Some(Cohort::Training)}else{None};
+        else if validation.as_ref().is_some_and(|v|&start>=v){Some(Cohort::Validation)}
+        else if validation.as_ref().is_some_and(|v|&end<v){Some(Cohort::Training)}else{None};
         let Some(part)=part else{exclude("outside_or_crossing_cohort");continue;};
-        if calibration.is_some()&&!probability_input_eligible(entry,&start,&end){exclude("ineligible_frozen_source_or_audit_time");continue;}
+        if (calibration.is_some()||initial_as_of.is_some())&&!probability_input_eligible(entry,&start,&end){exclude("ineligible_frozen_source_or_audit_time");continue;}
         let (raw,state,client)=match frozen_input(entry,pattern,&catalogs){
             Ok(input)=>input,
             Err(reason)=>{exclude(&reason);continue;}
@@ -239,7 +248,7 @@ fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Pro
     scores
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
-    Ok(fit_feature(&prepare_orders(payload,false)?,true)?.0)
+    Ok(fit_feature(&prepare_orders(payload,false,None)?,true)?.0)
 }
 fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value,weights::Profile),String>{
     let pattern=prepared.pattern;
@@ -270,7 +279,7 @@ fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value
 }
 #[cfg(test)]
 fn fit_both(payload:&Value)->Result<Value,String>{
-    fit_selected_both(&prepare_orders(payload,true)?,None)
+    fit_selected_both(&prepare_orders(payload,true,None)?,None)
 }
 fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
     let (feature,chosen)=fit_feature(prepared,false)?;
@@ -280,7 +289,16 @@ fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String
 // selected training orders. Caller-supplied JSON cannot impersonate it.
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
-    let mut prepared=prepare_orders(payload,true)?;
+    // Only the native sealed-ledger diagnostic accepts initial review.
+    // It cannot approve a policy or treat caller timestamps as history.
+    let initial_as_of=if payload["initialReview"]==true{
+        if ["calibrationFrom","validationFrom","evaluationAsOf"].iter().any(|key|payload.get(*key).is_some()){
+            return Err("초기 적합 검토에는 수동 시간 경계를 지정하지 않습니다.".into());
+        }
+        if payload["task"]!="type"{return Err("초기 적합 검토는 검증된 확인 요청 유형부터 지원합니다.".into());}
+        Some(chrono::Utc::now().fixed_offset())
+    }else{None};
+    let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let training=prepared.orders.iter().filter(|o|o.part==Cohort::Training)
         .map(|o|&o.entry["sourceOrder"]).collect::<Vec<_>>();
@@ -296,11 +314,75 @@ pub(super) fn fit_native(payload:&Value,
         prepared.exclusion_reasons.insert("unverified_ledger".into(),requested-accepted-empty_context);
     }
     if empty_context>0{prepared.exclusion_reasons.insert("empty_ledger_context".into(),empty_context);}
-    let mut result=fit_selected_both(&prepared,Some(&ledger))?;
-    result["ledgerCoverage"]=json!({"requestedTrainingOrders":requested,
-        "verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted,
+    let mut coverage=json!({"verifiedContextOrders":accepted,"excludedUnverifiedOrEmptyContext":requested-accepted,
         "excludedUnverified":requested-accepted-empty_context,"excludedEmptyContext":empty_context});
+    if let Some(as_of)=initial_as_of{
+        coverage["requestedOrders"]=json!(requested);
+        coverage["scope"]=json!("all_initial_cohorts");
+        let review=initial_cohorts(&mut prepared,&as_of)?;
+        if review["ready"]!=true{
+            return Ok(json!({"status":"insufficient_initial_review_data","feature":Value::Null,
+                "probability":{"status":"diagnostic_only","proposal":Value::Null,
+                    "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
+                    "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
+                    "eligibleForAutomaticDecision":false},
+                "initialReview":review,"ledgerCoverage":coverage}));
+        }
+        let mut result=fit_selected_both(&prepared,Some(&ledger))?;
+        result["initialReview"]=review;
+        result["ledgerCoverage"]=coverage;
+        return Ok(result);
+    }
+    coverage["requestedTrainingOrders"]=json!(requested);
+    let mut result=fit_selected_both(&prepared,Some(&ledger))?;
+    result["ledgerCoverage"]=coverage;
     Ok(result)
+}
+
+// Approved initial review only: 60/20/20 by eligible independent
+// orders, with no movement of an order across a time boundary.
+// The original cohort function remains the authority for membership.
+fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,String>{
+    let n=prepared.orders.len();
+    let mut review=json!({"ready":false,"eligibleOrders":n,"evaluationAsOf":as_of.to_rfc3339(),
+        "minimumRequestedTrainingOrders":10,"minimumCalibrationOrders":10,"minimumValidationOrders":10,
+        "adoptionAuthorized":false});
+    if n<50{
+        review["reason"]=json!("insufficient_independent_orders_for_split");
+        return Ok(review);
+    }
+    prepared.orders.sort_by_key(|o|date(&o.entry["analysisAt"]));
+    let calibration=date(&prepared.orders[n*3/5].entry["analysisAt"]).ok_or("보정 시작 시각 누락")?;
+    let validation=date(&prepared.orders[n*4/5].entry["analysisAt"]).ok_or("검증 시작 시각 누락")?;
+    if calibration>=validation{
+        review["reason"]=json!("cohort_boundaries_not_distinct");
+        return Ok(review);
+    }
+    review["calibrationFrom"]=json!(calibration.to_rfc3339());
+    review["validationFrom"]=json!(validation.to_rfc3339());
+    prepared.orders.retain_mut(|o|{
+        let (Some(start),Some(end))=(date(&o.entry["analysisAt"]),date(&o.entry["sourceOrder"]["confirmedAt"]))else{return false;};
+        let Some(part)=cohort(&start,&end,&calibration,&validation,as_of)else{return false;};
+        o.part=part;
+        true
+    });
+    let crossed=n-prepared.orders.len();
+    prepared.excluded+=crossed;
+    if crossed>0{*prepared.exclusion_reasons.entry("outside_or_crossing_cohort".into()).or_default()+=crossed;}
+    let count=|part|prepared.orders.iter().filter(|o|o.part==part).count();
+    let requested=prepared.orders.iter().filter(|o|o.part==Cohort::Training&&
+        o.labels.iter().any(|label|label["reason"]=="verified_requested_type"&&
+            label["outcome"]=="explicit_correction_observed"&&label["sourceEvidenceStatus"]=="user_confirmed")).count();
+    let (training,calibration_count,validation_count)=(count(Cohort::Training),count(Cohort::Calibration),count(Cohort::Validation));
+    let ready=requested>=10&&calibration_count>=10&&validation_count>=10;
+    review["trainingOrders"]=json!(training);
+    review["requestedTrainingOrders"]=json!(requested);
+    review["calibrationOrders"]=json!(calibration_count);
+    review["validationOrders"]=json!(validation_count);
+    review["excludedCrossingOrders"]=json!(crossed);
+    review["ready"]=json!(ready);
+    if !ready{review["reason"]=json!("insufficient_eligible_cohort_orders");}
+    Ok(review)
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
 // Both analysis and confirmation must belong to the same interval.
@@ -1157,7 +1239,7 @@ fn probability_input_eligible(entry:&Value,start:&Date,end:&Date)->bool{
             date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
 }
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
-    fit_probability_replay(&prepare_orders(payload,true)?,None,None)
+    fit_probability_replay(&prepare_orders(payload,true,None)?,None,None)
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::Profile>,
     ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
@@ -1775,7 +1857,7 @@ mod tests{
         assert_eq!(held["probabilityMetricScope"],"fixed_baseline_competition_counterfactual");
         assert_eq!(held["combinedDecisionSamples"],held["combinedApplication"]["selectedLocalPolicyApplied"]);
         // Reuse the existing fixture to exercise each invocation purpose.
-        let prepared=prepare_orders(&request,true).unwrap();
+        let prepared=prepare_orders(&request,true,None).unwrap();
         let ctx=prepared.ctx.as_ref().unwrap();
         let calibration=prepared.orders.iter().find(|o|o.part==Cohort::Calibration).unwrap();
         let validation=prepared.orders.iter().find(|o|o.part==Cohort::Validation).unwrap();
@@ -2010,5 +2092,21 @@ mod tests{
         assert_eq!(r["chosenParameters"],r["baselineParameters"]);
         assert_eq!(r["approved"],false);
         assert_eq!(r["decisionChanged"],false);
+        // Initial policy enters the existing native diagnostic, never
+        // evaluates a candidate on an insufficient cohort.
+        let request=json!({"pattern":{"version":2,"roles":[1]},"task":"type","initialReview":true,"orders":[]});
+        let reviewed=fit_native(&request,|orders,key|{
+            assert!(orders.is_empty());
+            assert_eq!(key["task"],"type");
+            Ok(BTreeMap::new())
+        }).unwrap();
+        assert_eq!(reviewed["initialReview"]["ready"],false);
+        assert_eq!(reviewed["initialReview"]["eligibleOrders"],0);
+        assert!(reviewed["feature"].is_null());
+        assert_eq!(reviewed["probability"]["approved"],false);
+        assert_eq!(reviewed["probability"]["activeBlendWeight"],0.0);
+        let mut manual=request;
+        manual["validationFrom"]=json!("2026-01-02T00:00:00Z");
+        assert!(fit_native(&manual,|_,_|panic!("manual boundaries must not enter initial review")).is_err());
     }
 }
