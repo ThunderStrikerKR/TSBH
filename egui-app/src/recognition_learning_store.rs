@@ -124,7 +124,13 @@ pub(super) fn prepare(conn:&Connection)->Result<(),String>{
         scope TEXT NOT NULL,feature_version INTEGER NOT NULL,order_id TEXT NOT NULL,
         PRIMARY KEY(scope,feature_version,order_id));
         CREATE INDEX IF NOT EXISTS recognition_learning_facts_context
-        ON recognition_learning_facts(scope,feature_version,family,context_key,order_id);")
+        ON recognition_learning_facts(scope,feature_version,family,context_key,order_id);
+        CREATE TABLE IF NOT EXISTS recognition_learning_fit_review(
+        scope TEXT NOT NULL,feature_version INTEGER NOT NULL,context_key TEXT NOT NULL,
+        generation INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,
+        last_input TEXT,reserved_input TEXT,used_holdout TEXT NOT NULL DEFAULT '[]',
+        diagnostic TEXT,
+        PRIMARY KEY(scope,feature_version,context_key));")
         .map_err(|e|e.to_string())?;
     let version:i64=conn.query_row("SELECT value FROM recognition_learning_meta WHERE key='schema'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if version!=1{return Err("지원하지 않는 학습 저장소 스키마입니다.".into());}
@@ -197,7 +203,7 @@ fn verify_affected_totals(tx:&Transaction<'_>,scope:&str,old:&[Fact],new:&[Fact]
     }
     Ok(())
 }
-fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,LearningError>{
+fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact],source_changed:bool)->Result<bool,LearningError>{
     let old=existing(tx,scope,id)?;
     // A previously sealed contribution must be verified even on a source
     // cache miss or inactive order. Never subtract corrupted derived facts.
@@ -208,6 +214,23 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Lear
         if fact_proof(&old)?!=proof{return Err("기존 학습 기여 내용 손상".into());}
     }
     verify_affected_totals(tx,scope,&old,new)?;
+    if source_changed||old!=new{
+        // Only contexts with actual candidate-order contributions can
+        // enter the native initial type review. Include removed keys and
+        // same-fact source changes: labels and frozen inputs can change.
+        let mut affected=BTreeSet::new();
+        for (family,key,metric,_,_) in old.iter().chain(new){
+            if family!="fieldContextStatistics"||!matches!(metric.as_str(),
+                "weakCandidateOrders"|"explicitPositiveCandidateOrders"|"explicitNegativeCandidateOrders"){continue;}
+            let context:Value=serde_json::from_str(key).map_err(|_|"학습 문맥 키 오류")?;
+            if context["task"]=="type"&&context["feature"].is_null(){affected.insert(key);}
+        }
+        for key in affected{
+            tx.execute("INSERT INTO recognition_learning_fit_review(scope,feature_version,context_key,generation)
+                VALUES(?1,?2,?3,1) ON CONFLICT(scope,feature_version,context_key)
+                DO UPDATE SET generation=generation+1",params![scope,FEATURE_VERSION,key])?;
+        }
+    }
     if old==new{return Ok(false);}
     // Keep unchanged facts and totals intact; only apply the sorted diff.
     let key=|f:&Fact|(f.0.clone(),f.1.clone(),f.2.clone(),f.3.clone());
@@ -361,7 +384,7 @@ pub(super) fn revoke_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),
             return Err("손상된 기여량은 안전하게 차감할 수 없습니다.".into());
         }
     }
-    replace(tx,scope,id,&[])?;
+    replace(tx,scope,id,&[],true)?;
     tx.execute("DELETE FROM recognition_learning_fingerprints WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
         params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
     Ok(())
@@ -388,10 +411,74 @@ pub(super) fn prepare_order(order:&Value,report:&Value)->Result<Prepared,String>
     Ok(Prepared{id:id.to_owned(),digest:fingerprint(order)?,facts})
 }
 pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),LearningError>{
-    replace(tx,scope,&prepared.id,&prepared.facts)?;
+    apply_inner(tx,scope,prepared,false)
+}
+pub(super) fn apply_recovered(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),LearningError>{
+    apply_inner(tx,scope,prepared,true)
+}
+fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)->Result<(),LearningError>{
+    let prior:Option<(String,i64)>=tx.query_row("SELECT fingerprint,contribution_version
+        FROM recognition_learning_fingerprints WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
+        params![scope,FEATURE_VERSION,&prepared.id],|r|Ok((r.get(0)?,r.get(1)?)))
+        .optional().map_err(LearningError::order_row)?;
+    // An unchanged, verified contribution is not a new review request.
+    // Recovery can also restore eligibility with the same fingerprint:
+    // use the existing proof and pending marker before clearing it.
+    let source_changed=prior.as_ref().is_none_or(|(digest,version)|digest!=&prepared.digest||*version!=CONTRIBUTION_VERSION);
+    replace(tx,scope,&prepared.id,&prepared.facts,source_changed||recovered)?;
     save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
     clear_pending(tx,scope,&prepared.id)
 }
+// A generation is a durable notification, not the identity of fit input.
+pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(String,i64)>,String>{
+    let mut stmt=conn.prepare("SELECT context_key,generation FROM recognition_learning_fit_review
+        WHERE scope=?1 AND feature_version=?2 AND generation<>completed ORDER BY context_key")
+        .map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![scope,FEATURE_VERSION],|r|Ok((r.get(0)?,r.get(1)?)))
+        .map_err(|e|e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
+// Reserve before any candidate/holdout replay. A crash may retry the
+// identical input; a different candidate cannot consume reserved holdout
+// orders. Only hashes of order IDs and the input digest are persisted.
+pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
+    input:&str,holdout:&BTreeSet<String>)->Result<bool,String>{
+    let row:Option<(i64,i64,Option<String>,Option<String>,String)>=tx.query_row(
+        "SELECT generation,completed,last_input,reserved_input,used_holdout
+        FROM recognition_learning_fit_review WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
+        params![scope,FEATURE_VERSION,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
+        .optional().map_err(|e|e.to_string())?;
+    let Some((current,completed,last,reserved,used))=row else{return Err("적합 문맥 누락".into());};
+    if current!=generation||completed==generation{return Err("적합 입력 변경 또는 처리 완료".into());}
+    if last.as_deref()==Some(input){return Ok(false);}
+    let mut used:BTreeSet<String>=serde_json::from_str(&used).map_err(|_|"검증 소비 기록 손상")?;
+    if reserved.as_deref()!=Some(input)&&holdout.iter().any(|id|used.contains(id)){return Ok(false);}
+    used.extend(holdout.iter().cloned());
+    let encoded=serde_json::to_string(&used).map_err(|e|e.to_string())?;
+    tx.execute("UPDATE recognition_learning_fit_review SET reserved_input=?4,used_holdout=?5
+        WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
+        params![scope,FEATURE_VERSION,key,input,encoded]).map_err(|e|e.to_string())?;
+    Ok(true)
+}
+pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
+    result:&Value)->Result<(),String>{
+    let completed_input=result["automaticReviewInput"].as_str();
+    // Diagnostic-only, never an approved profile or active weight.
+    if result["probability"]["approved"]!=false||result["probability"]["activeBlendWeight"]!=0.0
+        ||result["probability"]["eligibleForAutomaticDecision"]!=false{
+        return Err("미승인 진단 결과 규격 오류".into());
+    }
+    let diagnostic=serde_json::to_string(result).map_err(|e|e.to_string())?;
+    let changed=tx.execute("UPDATE recognition_learning_fit_review
+        SET completed=?4, last_input=CASE WHEN ?5 IS NULL THEN last_input ELSE ?5 END,
+            diagnostic=?6
+        WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND generation=?4 AND completed<>?4
+            AND (?5 IS NULL OR reserved_input=?5)",
+        params![scope,FEATURE_VERSION,key,generation,completed_input,diagnostic]).map_err(|e|e.to_string())?;
+    if changed!=1{return Err("적합 결과 최신성 검증 실패".into());}
+    Ok(())
+}
+
 pub(super) fn pattern_totals(conn:&Connection,scope:&str,pattern:&Value)->Result<Vec<Value>,String>{
     // A single statement observes pending, contribution versions,
     // facts and the cached aggregate in one SQLite read snapshot.
@@ -518,6 +605,39 @@ mod pattern_learning_ledger_tests{
         mark_pending(&tx,"db","a").unwrap();
         assert!(verified_facts(&tx,"db","a",&order.digest).unwrap().is_none());
         tx.rollback().unwrap();
+        // Exercise the existing writer and durable review transaction.
+        let mut type_order=prepared("type-a",1,1);
+        type_order.facts[0].2="weakCandidateOrders".into();
+        let context=type_order.facts[0].1.clone();
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&type_order).unwrap();tx.commit().unwrap();
+        assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context.clone(),1)]);
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&type_order).unwrap();tx.commit().unwrap();
+        assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context.clone(),1)]);
+        let holdout=BTreeSet::from(["held".to_owned()]);
+        let tx=conn.transaction().unwrap();
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout).unwrap());
+        tx.commit().unwrap();
+        let tx=conn.transaction().unwrap();
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"different",&holdout).unwrap());
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout).unwrap());
+        let result=json!({"automaticReviewInput":"first","probability":{"approved":false,
+            "activeBlendWeight":0.0,"eligibleForAutomaticDecision":false}});
+        finish_fit_review(&tx,"db",&context,1,&result).unwrap();
+        tx.commit().unwrap();
+        assert!(pending_fit_reviews(&conn,"db").unwrap().is_empty());
+        let tx=conn.transaction().unwrap();
+        type_order.digest="a".repeat(64);
+        apply(&tx,"db",&type_order).unwrap();tx.commit().unwrap();
+        assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context.clone(),2)]);
+        let tx=conn.transaction().unwrap();
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"first",&holdout).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,2,"different",&holdout).unwrap());
+        revoke_pending(&tx,"db","type-a").unwrap();
+        tx.rollback().unwrap();
+        assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context,2)]);
+        assert!(pending_fit_reviews(&conn,"other-db").unwrap().is_empty());
     }
     #[test]
     fn pending_delta_preserves_sealed_facts_and_rolls_back(){

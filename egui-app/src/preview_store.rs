@@ -858,6 +858,33 @@ impl PreviewStore {
         Ok(result)
     }
 
+    pub(crate) fn pending_fit_reviews()->Result<(PathBuf,Vec<(String,i64)>),String>{
+        let (conn,business,scope)=Self::learning_connection()?;
+        recognition_learning_store::prepare(&conn)?;
+        let pending=recognition_learning_store::pending_fit_reviews(&conn,&scope)?;
+        Ok((business,pending))
+    }
+    pub(crate) fn reserve_fit_review(business:&Path,key:&str,generation:i64,
+        input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
+        let (mut conn,current,scope)=Self::learning_connection()?;
+        if current!=business{return Err("적합 원본 DB 변경".into());}
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        let allowed=recognition_learning_store::reserve_fit_review(&tx,&scope,key,generation,input,holdout)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(allowed)
+    }
+    pub(crate) fn finish_fit_review(business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
+        let (mut conn,current,scope)=Self::learning_connection()?;
+        if current!=business{return Err("적합 원본 DB 변경".into());}
+        let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+            [],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        recognition_learning_store::finish_fit_review(&tx,&scope,key,generation,result)?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+
     fn learning_connection()->Result<(Connection,PathBuf,String),String>{
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
@@ -1112,7 +1139,7 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
         let result=match (selected,current,prepared){
             (Ok((before,None)),Ok((now,None)),Ok(item)) if before==now=>{
                 tx.execute_batch("SAVEPOINT recovery_delta").map_err(|e|e.to_string())?;
-                let result=recognition_learning_store::apply(&tx,scope,&item);
+                let result=recognition_learning_store::apply_recovered(&tx,scope,&item);
                 if result.is_err(){
                     tx.execute_batch("ROLLBACK TO recovery_delta").map_err(|e|e.to_string())?;
                 }

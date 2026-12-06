@@ -338,59 +338,15 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
 #[derive(Default)]
 pub struct LocalGateway;
 
-impl BandoGateway for LocalGateway {
-
-    fn reception_metadata(&self,known:Option<u64>)
-        ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
-        if !std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
-            let inbox=crate::settings_store::load().map(|v|inbox_path(&v["settings"]));
-            let clients=crate::client_directory::attach(serde_json::json!({}))
-                .and_then(|v|v.get("clients").and_then(Value::as_array).cloned()
-                    .ok_or("거래처 목록 형식 오류".into()));
-            return Ok((None,Some(ReceptionMetadata{inbox,clients})));
-        }
-        if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
-            return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
-        }
-        let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").ok_or("업무 DB 연결 없음")?;
-        let mut conn=rusqlite::Connection::open_with_flags(std::path::PathBuf::from(path),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
-        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
-        conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
-        let tx=conn.transaction().map_err(|e|e.to_string())?;
-        let result=read_reception_metadata(&tx,known)?;
-        tx.commit().map_err(|e|e.to_string())?;
-        Ok(result)
-    }
-
-    fn load_catalog(&self) -> Result<Value, String> {
-        // When a live master DB is explicitly selected, recognition must use
-        // the same product IDs, variants and aliases as the native price
-        // engine. Never parse against a possibly stale embedded seed and
-        // calculate prices against a different production catalog.
-        if std::env::var_os("BANDO_EGUI_BUSINESS_DB")
-            .is_some_and(|value| !value.is_empty())
-        {
-            let full = crate::business_state::load_catalog()?;
-            return management_catalog_projection(&full);
-        }
-        let catalog=PreviewStore::initialize()?.load_catalog()?;
-        // No shadow customer master; an exported index is read-only.
-        crate::client_directory::attach(catalog)
-    }
-    fn load_reception_catalog(&self)->Result<Value,String>{
-        if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
-            let full=crate::business_state::load_reception_catalog()?;
-            let mut catalog=management_catalog_projection(&full)?;
-            catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
-            Ok(catalog)
-        }else{self.load_catalog()}
-    }
-    fn fit_confirmed_learning(&self,query:&Value)->Result<Value,String>{
+impl LocalGateway {
+    fn fit_learning_review(&self,query:&Value,automatic:Option<(&std::path::Path,&str,i64)>)->Result<Value,String>{
         use serde_json::json;
         use std::collections::BTreeSet;
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
+        if automatic.is_some_and(|(expected,_,_)|expected!=business.as_path()){
+            return Err("적합 원본 DB 변경".into());
+        }
         let state=crate::business_state::load()?;
         let revision=state["revision"].as_u64().ok_or("학습 원본 개정 누락")?;
         let sources=PreviewStore::read_learning_sources(&state,&query["pattern"])?;
@@ -465,14 +421,73 @@ impl BandoGateway for LocalGateway {
             Ok(())
         };
         verify()?;
-        let mut result=recognition::fit_confirmed_profiles(&request,|orders,key|
-            PreviewStore::read_verified_candidate_orders(&business,orders,key))?;
+        let read=|orders:&[&Value],key:&Value|PreviewStore::read_verified_candidate_orders(&business,orders,key);
+        let mut result=if let Some((_,key,generation))=automatic{
+            recognition::fit_confirmed_profiles_review(&request,read,|input,holdout|{
+                verify()?;
+                PreviewStore::reserve_fit_review(&business,key,generation,input,holdout)
+            })?
+        }else{recognition::fit_confirmed_profiles(&request,read)?};
         verify()?;
         result["inputCoverage"]=json!({"matchedOrders":orders.len(),"unavailableOrders":unavailable,
             "missingOrInvalidAnalysisTimeOrders":missing_time,"missingInputDigestOrders":missing_digest,
             "unavailableCatalogOrders":missing_catalog,
             "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});
         Ok(result)
+    }
+
+}
+
+impl BandoGateway for LocalGateway {
+
+    fn reception_metadata(&self,known:Option<u64>)
+        ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
+        if !std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
+            let inbox=crate::settings_store::load().map(|v|inbox_path(&v["settings"]));
+            let clients=crate::client_directory::attach(serde_json::json!({}))
+                .and_then(|v|v.get("clients").and_then(Value::as_array).cloned()
+                    .ok_or("거래처 목록 형식 오류".into()));
+            return Ok((None,Some(ReceptionMetadata{inbox,clients})));
+        }
+        if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
+            return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());
+        }
+        let path=std::env::var_os("BANDO_EGUI_BUSINESS_DB").ok_or("업무 DB 연결 없음")?;
+        let mut conn=rusqlite::Connection::open_with_flags(std::path::PathBuf::from(path),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        conn.busy_timeout(std::time::Duration::from_secs(2)).map_err(|e|e.to_string())?;
+        conn.execute_batch("PRAGMA query_only=ON").map_err(|e|e.to_string())?;
+        let tx=conn.transaction().map_err(|e|e.to_string())?;
+        let result=read_reception_metadata(&tx,known)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(result)
+    }
+
+    fn load_catalog(&self) -> Result<Value, String> {
+        // When a live master DB is explicitly selected, recognition must use
+        // the same product IDs, variants and aliases as the native price
+        // engine. Never parse against a possibly stale embedded seed and
+        // calculate prices against a different production catalog.
+        if std::env::var_os("BANDO_EGUI_BUSINESS_DB")
+            .is_some_and(|value| !value.is_empty())
+        {
+            let full = crate::business_state::load_catalog()?;
+            return management_catalog_projection(&full);
+        }
+        let catalog=PreviewStore::initialize()?.load_catalog()?;
+        // No shadow customer master; an exported index is read-only.
+        crate::client_directory::attach(catalog)
+    }
+    fn load_reception_catalog(&self)->Result<Value,String>{
+        if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
+            let full=crate::business_state::load_reception_catalog()?;
+            let mut catalog=management_catalog_projection(&full)?;
+            catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
+            Ok(catalog)
+        }else{self.load_catalog()}
+    }
+    fn fit_confirmed_learning(&self,query:&Value)->Result<Value,String>{
+        self.fit_learning_review(query,None)
     }
     fn load_client_master(&self) -> Result<Value,String> {
         crate::client_master::load()
@@ -1042,6 +1057,8 @@ impl BandoGateway for LocalGateway {
                 // ledger remains pending; do not report the order failed.
                 verified["_recognitionLearningPending"]=Value::Bool(true);
                 eprintln!("recognition learning contribution pending");
+            }else if !changed.is_empty(){
+                request_learning_review();
             }
         }
         Ok(verified)
@@ -1178,6 +1195,37 @@ pub(crate) fn read_recognition_correction_page(query:&Value)->Result<Value,Strin
         "candidates":candidates,"nextCursor":page["nextCursor"]}))
 }
 
+// One event-driven consumer of the durable context notifications, not a
+// general scheduler. No fit holds the contribution write lock or blocks UI.
+static FIT_RUNNING:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+static FIT_REQUESTED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+fn request_learning_review(){
+    use std::sync::atomic::Ordering::SeqCst;
+    FIT_REQUESTED.store(true,SeqCst);
+    if FIT_RUNNING.swap(true,SeqCst){return;}
+    if std::thread::Builder::new().name("recognition-fit-review".into()).spawn(||loop{
+        FIT_REQUESTED.store(false,SeqCst);
+        if let Ok((business,pending))=PreviewStore::pending_fit_reviews(){
+            for (key,generation) in pending{
+                let result=(||->Result<(),String>{
+                    let context:Value=serde_json::from_str(&key).map_err(|_|"적합 문맥 키 오류")?;
+                    if context["task"]!="type"||!context["feature"].is_null(){return Err("지원하지 않는 적합 문맥".into());}
+                    let query=serde_json::json!({"pattern":context["pattern"],"task":"type",
+                        "clientId":context["client"],"initialReview":true});
+                    let result=LocalGateway.fit_learning_review(&query,Some((&business,&key,generation)))?;
+                    PreviewStore::finish_fit_review(&business,&key,generation,&result)
+                })();
+                if result.is_err(){eprintln!("recognition fit review deferred");}
+            }
+        }
+        FIT_RUNNING.store(false,SeqCst);
+        if !FIT_REQUESTED.load(SeqCst)||FIT_RUNNING.swap(true,SeqCst){break;}
+    }).is_err(){
+        FIT_RUNNING.store(false,SeqCst);
+        eprintln!("recognition fit review worker unavailable");
+    }
+}
+
 pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
     let mode = std::env::var("BANDO_HUB_GATEWAY")
         .unwrap_or_else(|_| "local".to_owned());
@@ -1196,6 +1244,9 @@ pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
                             PreviewStore::recover_learning(&state,|order|
                                 recognition::execute("summarize_learning_confirmation",order.clone())));
                         if result.is_err(){eprintln!("recognition learning startup recovery deferred");}
+                        // Even a later independent recovery error cannot
+                        // hide previously committed review notifications.
+                        request_learning_review();
                     }).is_err(){
                     eprintln!("recognition learning startup recovery worker unavailable");
                 }

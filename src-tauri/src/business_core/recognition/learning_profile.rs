@@ -291,6 +291,17 @@ const INITIAL_MIN_ORDERS:usize=10;
 // verify only the selected training orders. Caller JSON cannot impersonate the ledger.
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
+    fit_native_inner(payload,read_facts,None)
+}
+pub(super) fn fit_native_review(payload:&Value,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
+    if payload["initialReview"]!=true{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
+    fit_native_inner(payload,read_facts,Some(&mut reserve))
+}
+fn fit_native_inner(payload:&Value,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>)->Result<bool,String>>)->Result<Value,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
     // It cannot approve a policy or treat caller timestamps as history.
     let initial_as_of=if payload["initialReview"]==true{
@@ -335,7 +346,20 @@ pub(super) fn fit_native(payload:&Value,
         if review["ready"]!=true{
             return Ok(insufficient_initial_review(review,coverage));
         }
+        let input=if let Some(reserve)=reserve{
+            // Digest the actually selected cohorts, exact labels and
+            // frozen replay inputs, not a global business revision or now.
+            let (input,holdout)=automatic_review_identity(&prepared,&ledger)?;
+            if !reserve(&input,&holdout)?{
+                let mut blocked=review;
+                blocked["ready"]=json!(false);
+                blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
+                return Ok(insufficient_initial_review(blocked,coverage));
+            }
+            Some(input)
+        }else{None};
         let mut result=fit_selected_both(&prepared,Some(&ledger))?;
+        if let Some(input)=input{result["automaticReviewInput"]=json!(input);}
         result["initialReview"]=review;
         result["ledgerCoverage"]=coverage;
         return Ok(result);
@@ -344,6 +368,35 @@ pub(super) fn fit_native(payload:&Value,
     let mut result=fit_selected_both(&prepared,Some(&ledger))?;
     result["ledgerCoverage"]=coverage;
     Ok(result)
+}
+
+// The trusted native adapter supplies frozen catalogs by digest. The
+// selected labels and replay inputs are the actual consumption boundary.
+fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<String,Value>)
+    ->Result<(String,BTreeSet<String>),String>{
+    let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
+    let mut digest=Sha256::new();
+    digest.update(b"bando-initial-fit-review-v1\0");
+    digest.update(ctx.key().to_string().as_bytes());
+    let mut orders=prepared.orders.iter().collect::<Vec<_>>();
+    orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
+    let mut holdout=BTreeSet::new();
+    for order in orders{
+        let source=&order.entry["sourceOrder"];
+        let id=source["id"].as_str().ok_or("적합 주문 ID 누락")?;
+        let part=match order.part{Cohort::Training=>"training",Cohort::Calibration=>"calibration",Cohort::Validation=>"validation"};
+        let catalog=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["catalogInputDigest"];
+        if catalog.as_str().is_none_or(|v|v.len()!=64){return Err("자동 적합 동결 카탈로그 지문 누락".into());}
+        let counts=if order.part==Cohort::Training{ledger.get(id)}else{None};
+        let entry=serde_json::to_vec(&(id,part,&order.entry["analysisAt"],&source["confirmedAt"],
+            catalog,order.raw,&order.client,&order.labels,counts)).map_err(|e|e.to_string())?;
+        digest.update((entry.len() as u64).to_le_bytes());
+        digest.update(entry);
+        if order.part==Cohort::Validation{
+            holdout.insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+        }
+    }
+    Ok((format!("{:x}",digest.finalize()),holdout))
 }
 
 fn insufficient_initial_review(review:Value,coverage:Value)->Value{

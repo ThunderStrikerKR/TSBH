@@ -276,6 +276,11 @@ pub(crate) fn fit_confirmed_profiles(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     learning_profile::fit_native(payload,read_facts)
 }
+pub(crate) fn fit_confirmed_profiles_review(payload:&Value,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
+    learning_profile::fit_native_review(payload,read_facts,reserve)
+}
 
 fn reception_state(state:&Value)->Result<Value,String>{
     let mut reception=state.clone();
