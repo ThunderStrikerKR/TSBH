@@ -1310,6 +1310,9 @@ impl<'a> FitReviewInputs<'a>{
     pub(crate) fn finish(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
         if crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"적합 원본 DB 식별 실패")?!=business{return Err("적합 원본 DB 변경".into());}
+        self.finish_bound_business(conn,business,key,generation,result)
+    }
+    fn finish_bound_business(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
         let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -1457,8 +1460,8 @@ mod pattern_learning_lifecycle_tests{
         assert!(PreviewStore::learning_source_candidates(&state,&pattern,Some(&other_scope)).is_empty());
         let common_scope=[None,Some("client-b".to_owned())].into_iter().collect();
         assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern,Some(&common_scope)).len(),1);
-        // Directly exercise the automatic adapter. This connection has
-        // no audit table and the catalog has no valid backup location.
+        // The upper-bound phase has no audit connection or backup path.
+        // All insufficient contexts return an empty heavy preparation input.
         let empty_audit=Connection::open_in_memory().unwrap();
         let mut early_state=state.clone();
         early_state["revision"]=json!(1);
@@ -1467,20 +1470,18 @@ mod pattern_learning_lifecycle_tests{
             "catalogInputDigest":"0".repeat(64)});
         let query=json!({"pattern":pattern,"task":"type","initialReview":true});
         let scope=[None,Some("c".to_owned()),Some("client-b".to_owned())].into_iter().collect();
-        let (request,_,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
-            &early_state,Some((&empty_audit,&scope))).unwrap();
-        assert!(request.get("orders").is_none());
-        assert!(request.get("frozenCatalogs").is_none());
+        let (sources,early)=crate::gateway::prepare_learning_sources(&query,&early_state,&scope).unwrap();
+        assert!(sources.is_empty());
         for (client,upper) in [(None,1),(Some("c".to_owned()),1),(Some("client-b".to_owned()),0)]{
             let result=&early[&client];
             assert_eq!(result["inputCoverage"]["sourceUpperBoundOrders"],upper);
             assert!(result["inputCoverage"]["matchedOrders"].is_null());
             assert_eq!(result["initialReview"]["reason"],"insufficient_source_order_upper_bound");
         }
-        let (_,_,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
-            &early_state,Some((&empty_audit,&other_scope))).unwrap();
-        assert_eq!(early[&Some("client-b".to_owned())]["inputCoverage"]["sourceUpperBoundOrders"],0);
-        assert_eq!(early.len(),1);
+        let (sources,other_early)=crate::gateway::prepare_learning_sources(&query,&early_state,&other_scope).unwrap();
+        assert!(sources.is_empty());
+        assert_eq!(other_early[&Some("client-b".to_owned())]["inputCoverage"]["sourceUpperBoundOrders"],0);
+        assert_eq!(other_early.len(),1);
         let summaries=std::cell::Cell::new(0usize);
         let summarize=|input:&Value|{
             summaries.set(summaries.get()+1);
@@ -1530,6 +1531,45 @@ mod pattern_learning_lifecycle_tests{
         assert!(!pending.is_empty());
         let mut reopened=Connection::open(&path).unwrap();
         assert_eq!(recognition_learning_store::pending_fit_reviews(&reopened,"test").unwrap(),pending);
+        // Reuse a real pending context from the existing recovery fixture.
+        // The isolated writer uses the same revision/version/CAS transaction
+        // body as production without rebinding the process's business DB.
+        {
+            let (key,generation)=&pending[0];
+            let context:Value=serde_json::from_str(key).unwrap();
+            let client=context["client"].as_str();
+            let result=&early[&client.map(str::to_owned)];
+            let feature:i64=conn.query_row("SELECT feature_version FROM recognition_learning_fit_review
+                WHERE scope='test' AND context_key=?1",[key],|r|r.get(0)).unwrap();
+            let mut isolated=Connection::open_in_memory().unwrap();
+            recognition_learning_store::prepare(&isolated).unwrap();
+            isolated.execute("INSERT INTO recognition_learning_fit_review(scope,feature_version,context_key,generation)
+                VALUES('test',?1,?2,?3)",rusqlite::params![feature,key,generation]).unwrap();
+            let business=path.with_extension("business.sqlite3");
+            let db=Connection::open(&business).unwrap();
+            db.execute_batch("CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+                INSERT INTO app_state VALUES(1,'{\"revision\":1}');").unwrap();
+            let empty=Value::Null;
+            let mut inputs=FitReviewInputs::new(&empty,"test",PreviewStore::fit_source_version(&isolated).unwrap(),
+                [client.map(str::to_owned)].into_iter().collect(),Default::default());
+            inputs.begin(&isolated,client).unwrap();
+            assert!(inputs.finish_bound_business(&mut isolated,&business,key,generation+1,result).is_err());
+            db.execute("UPDATE app_state SET payload='{\"revision\":2}'",[]).unwrap();
+            assert!(inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).is_err());
+            db.execute("UPDATE app_state SET payload='{\"revision\":1}'",[]).unwrap();
+            assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
+            inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
+            assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());
+            // Exercise the later preparation phase with the existing source
+            // and an invalid backup location; no artificial training cohort.
+            let sources=PreviewStore::learning_source_candidates(&early_state,&pattern,None);
+            assert!(crate::gateway::prepare_learning_review(&query,Path::new(""),&early_state,sources,Some(&empty_audit)).is_err());
+            let stored:String=isolated.query_row("SELECT diagnostic FROM recognition_learning_fit_review
+                WHERE scope='test' AND context_key=?1",[key],|r|r.get(0)).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(),*result);
+            drop(db);
+            fs::remove_file(&business).unwrap();
+        }
         // Real sealed input, two exact context reads, one lazily retained
         // proof. Unrelated writes may be revalidated without changing it.
         let mut input=learning_input(&state,"a");
