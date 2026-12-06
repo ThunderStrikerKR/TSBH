@@ -102,7 +102,7 @@ fn eligible(o:&Value)->bool{
         matches!(o["outcome"].as_str(),Some("unchanged_observed"|"explicit_correction_observed"))
 }
 // This reads the existing verified observation, not a second source verifier.
-fn requested_type(o:&Value)->bool{
+pub(super) fn requested_type(o:&Value)->bool{
     eligible(o)&&o["task"]=="type"&&o["reason"]=="verified_requested_type"&&
         o["auditEvidenceStatus"]=="verified_transition"&&o["sourceEvidenceStatus"]=="user_confirmed"&&
         o["initialFactVerified"]==false&&o["finalFactVerified"]==true&&
