@@ -829,16 +829,27 @@ impl PreviewStore {
             .filter_map(|order|order["id"].as_str()).collect::<Vec<_>>();
         learning_inputs(state,&ids).into_iter().filter(|input|input["learningActive"]==true).collect()
     }
-    pub(crate) fn read_learning_sources(conn:&Connection,sources:&mut [Value])->Result<(),String>{
+    pub(crate) fn read_learning_sources(conn:&Connection,sources:&mut [Value],isolate:bool)
+        ->Result<std::collections::BTreeSet<Option<String>>,String>{
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        let mut failed=std::collections::BTreeSet::new();
         for input in sources{
             let context=&input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
             if context["catalogInputDigest"].as_str().is_some_and(|s|s.len()==64)&&
                 context["analysisAt"].as_str().is_some(){
-                attach_learning_audit(&tx,input)?;
+                match attach_learning_audit(&tx,input){
+                    Ok(())=>{},
+                    Err(LearningError::Evidence(_)) if isolate=>{
+                        failed.insert(crate::gateway::fit_snapshot_client_id(input).map(str::to_owned));
+                        // An unavailable audit is not a verified empty history.
+                        input["recognitionAuditEvents"]=Value::Null;
+                    },
+                    Err(error)=>return Err(error.into()),
+                }
             }
         }
-        tx.commit().map_err(|e|e.to_string())
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(failed)
     }
 
     // Read only the selected training orders; do not use aggregate totals
@@ -1161,15 +1172,22 @@ pub(crate) struct FitReviewInputs<'a>{
     // A checked database version can contain changed inputs. Keep that
     // observation separate from the version accepted by a consumer.
     audit_version:i64,changed_audits:std::collections::BTreeSet<Option<String>>,
+    preparation_failed:std::collections::BTreeSet<Option<String>>,
+    remaining:std::collections::BTreeSet<Option<String>>,
     client:Option<String>,
     facts:BTreeMap<String,(String,Option<recognition_learning_store::VerifiedFacts>)>,
     consumed:std::collections::BTreeSet<String>,
 }
 impl<'a> FitReviewInputs<'a>{
-    pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64)->Self{
+    pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64,
+        remaining:std::collections::BTreeSet<Option<String>>,
+        preparation_failed:std::collections::BTreeSet<Option<String>>)->Self{
         Self{request,scope,version,audit_version:version,changed_audits:Default::default(),
-            client:None,facts:BTreeMap::new(),consumed:Default::default()}
+            remaining,preparation_failed,client:None,facts:BTreeMap::new(),consumed:Default::default()}
     }
+    // The request can only lose scheduled consumers. An already checked
+    // version therefore never gains a previously unchecked dependency.
+    pub(crate) fn end(&mut self){self.remaining.remove(&self.client);}
     fn refresh(&mut self,tx:&rusqlite::Transaction<'_>)->Result<(),String>{
         let version=PreviewStore::fit_source_version(tx)?;
         if version!=self.audit_version{
@@ -1180,13 +1198,16 @@ impl<'a> FitReviewInputs<'a>{
             let mut changed=std::collections::BTreeSet::new();
             for entry in self.request["orders"].as_array().into_iter().flatten(){
                 let source=&entry["sourceOrder"];
+                let client=crate::gateway::fit_snapshot_client_id(source);
+                if !self.remaining.contains(&None)&&
+                    !self.remaining.iter().any(|c|c.as_deref()==client){continue;}
                 let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
                 let differs=match audit_events_for_order(tx,id){
                     Ok(events)=>Value::Array(events)!=source["recognitionAuditEvents"],
                     Err(LearningError::Evidence(_))=>true,
                     Err(error)=>return Err(error.into()),
                 };
-                if differs{changed.insert(crate::gateway::fit_snapshot_client_id(source).map(str::to_owned));}
+                if differs{changed.insert(client.map(str::to_owned));}
             }
             self.changed_audits=changed;
             self.audit_version=version;
@@ -1209,6 +1230,10 @@ impl<'a> FitReviewInputs<'a>{
         // Exact client selection requires this same immutable snapshot ID.
         // A general context can consume any order, including one whose new
         // audit makes it eligible for the first time.
+        if if self.client.is_none(){!self.preparation_failed.is_empty()}
+            else{self.preparation_failed.contains(&self.client)}{
+            return Err("적합 준비 감사 증거 오류: 검토 보류".into());
+        }
         if if self.client.is_none(){!self.changed_audits.is_empty()}
             else{self.changed_audits.contains(&self.client)}{
             return Err("적합 감사 입력 변경: 검토 보류".into());
@@ -1231,6 +1256,7 @@ impl<'a> FitReviewInputs<'a>{
     pub(crate) fn begin(&mut self,conn:&Connection,client:Option<&str>)->Result<(),String>{
         self.consumed.clear();
         self.client=client.map(str::to_owned);
+        if !self.remaining.contains(&self.client){return Err("적합 문맥 범위 오류".into());}
         self.refresh_before_write(conn)
     }
     pub(crate) fn read(&mut self,conn:&Connection,orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
@@ -1348,7 +1374,8 @@ mod pattern_learning_lifecycle_tests{
         attach_learning_audit(&conn,&mut input).unwrap();
         let request=json!({"orders":[{"sourceOrder":input}]});
         let version=PreviewStore::fit_source_version(&conn).unwrap();
-        let mut review=FitReviewInputs::new(&request,"test",version);
+        let planned=[None,Some("c".to_owned()),Some("client-b".to_owned())].into_iter().collect();
+        let mut review=FitReviewInputs::new(&request,"test",version,planned,Default::default());
         conn.execute_batch("CREATE TABLE fit_version_test(x INTEGER)").unwrap();
         review.begin(&conn,None).unwrap();
         let external=Connection::open(&path).unwrap();
@@ -1375,6 +1402,33 @@ mod pattern_learning_lifecycle_tests{
         assert!(review.begin(&conn,None).is_err());
         external.execute("UPDATE reception_edit_audit SET source_raw='가' WHERE id='baseline'",[]).unwrap();
         review.begin(&conn,None).unwrap();
+        // Once the common and c consumers end, B has no audit dependency
+        // on this order. An actual changed row must not be re-read for B.
+        review.end();
+        review.begin(&conn,Some("c")).unwrap();
+        review.end();
+        external.execute("UPDATE reception_edit_audit SET source_raw='different' WHERE id='baseline'",[]).unwrap();
+        review.begin(&conn,Some("client-b")).unwrap();
+        assert!(review.changed_audits.is_empty());
+        assert!(review.begin(&conn,Some("c")).is_err());
+        // Initial preparation must keep invalid evidence distinct from
+        // an empty audit and must not convert missing tables into row errors.
+        let mut input=learning_input(&state,"a");
+        input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]=
+            json!({"catalogInputDigest":"0".repeat(64),"analysisAt":"2025-12-31T00:00:00Z"});
+        external.execute("UPDATE reception_edit_audit SET initial_analysis_json='not-json' WHERE id='baseline'",[]).unwrap();
+        let mut sources=vec![input];
+        let failed=PreviewStore::read_learning_sources(&conn,&mut sources,true).unwrap();
+        assert_eq!(failed,[Some("c".to_owned())].into_iter().collect());
+        assert!(sources[0]["recognitionAuditEvents"].is_null());
+        assert!(PreviewStore::read_learning_sources(&conn,&mut sources,false).is_err());
+        let failed_request=json!({"orders":[{"sourceOrder":sources[0]}]});
+        let planned=[None,Some("c".to_owned()),Some("client-b".to_owned())].into_iter().collect();
+        let mut blocked=FitReviewInputs::new(&failed_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),planned,failed);
+        assert!(blocked.begin(&conn,None).is_err());
+        assert!(blocked.begin(&conn,Some("c")).is_err());
+        blocked.begin(&conn,Some("client-b")).unwrap();
+        assert!(PreviewStore::read_learning_sources(&Connection::open_in_memory().unwrap(),&mut sources,true).is_err());
         // Remove the isolated audit fixture before the lifecycle checks.
         external.execute("DELETE FROM reception_edit_audit WHERE id='baseline'",[]).unwrap();
         drop(external);
@@ -1389,7 +1443,7 @@ mod pattern_learning_lifecycle_tests{
         source["recognitionContext"]=json!({"analysisAt":"2025-12-31T00:00:00Z",
             "catalogInputDigest":"0".repeat(64)});
         let query=json!({"pattern":pattern,"task":"type","initialReview":true});
-        let (request,coverage,early)=crate::gateway::prepare_learning_review(&query,Path::new(""),
+        let (request,coverage,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
             &early_state,Some(&empty_audit)).unwrap();
         assert!(request.get("orders").is_none());
         assert!(request.get("frozenCatalogs").is_none());
@@ -1452,7 +1506,8 @@ mod pattern_learning_lifecycle_tests{
         let request=json!({"orders":[{"sourceOrder":input}]});
         let source=&request["orders"][0]["sourceOrder"];
         let key:Value=serde_json::from_str(&pending[0].0).unwrap();
-        let mut shared=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap());
+        let mut shared=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
         assert!(shared.facts.is_empty());
         shared.begin(&conn,None).unwrap();
         let first=shared.read(&conn,&[source],&key).unwrap();

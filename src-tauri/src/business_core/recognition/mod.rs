@@ -285,10 +285,11 @@ pub(crate) fn prepare_initial_fit_review(payload:&Value)->Result<learning_profil
 pub(crate) fn fit_snapshot_client_id(order:&Value)->Option<&str>{
     learning_context::snapshot_client_id(order)
 }
-pub(crate) fn fit_confirmed_profiles_review<'a>(review:&mut learning_profile::InitialFitReview<'a>,query:&'a Value,consume:bool,
+pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
+    review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
-    learning_profile::fit_native_review(review,query,consume,read_facts,reserve)
+    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>)->Result<bool,String>)->Result<Value,String> where 'src:'q{
+    learning_profile::fit_native_review(payload,review,query,consume,read_facts,reserve)
 }
 
 fn reception_state(state:&Value)->Result<Value,String>{

@@ -163,16 +163,31 @@ struct VerifiedOrder<'a>{
     entry:&'a Value,raw:&'a str,state:&'a Value,client:Option<Value>,part:Cohort,compared:Value,
 }
 struct VerifiedOrders<'a>{
-    pattern:&'a Value,contextual:bool,orders:Vec<VerifiedOrder<'a>>,
+    pattern:&'a Value,orders:Vec<VerifiedOrder<'a>>,
     exclusion_reasons:BTreeMap<String,usize>,
 }
 fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
+    prepare_orders_for(payload,payload,require_calibration,initial_as_of)
+}
+fn prepare_orders_for<'a>(payload:&'a Value,query:&'a Value,require_calibration:bool,
+    initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let catalogs=frozen_catalogs(payload)?;
-    let mut common=verify_orders(payload,&catalogs,require_calibration,initial_as_of)?;
-    select_orders(&mut common,payload,true)
+    let pattern=&payload["pattern"];
+    let mut selected=Vec::new();
+    // Each successful comparison is consumed before the next order.
+    let (ctx,exclusion_reasons)=verify_orders(payload,&catalogs,require_calibration,initial_as_of,Some(query),
+        |mut order,ctx|{
+            selected.push(select_order(&mut order,ctx,true)?);
+            Ok(())
+        })?;
+    let excluded=exclusion_reasons.values().sum();
+    Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
 }
 fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
-    require_calibration:bool,initial_as_of:Option<&Date>)->Result<VerifiedOrders<'a>,String>{
+    require_calibration:bool,initial_as_of:Option<&Date>,
+    query:Option<&'a Value>,
+    mut accept:impl FnMut(VerifiedOrder<'a>,Option<&RelationContext<'a>>)->Result<(),&'static str>)
+    ->Result<(Option<RelationContext<'a>>,BTreeMap<String,usize>),String>{
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
@@ -194,9 +209,10 @@ fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
         }else{None};
         (calibration,Some(validation),as_of)
     };
-    let contextual=calibration.is_some()||initial_as_of.is_some();
+    let ctx=if calibration.is_some()||initial_as_of.is_some(){
+        query.map(|query|relation_context(query,pattern)).transpose()?
+    }else{None};
     let mut ids=BTreeSet::new();
-    let mut selected=Vec::new();
     let mut exclusion_reasons=BTreeMap::<String,usize>::new();
     let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
     for entry in payload["orders"].as_array().ok_or("확정 주문 목록 누락")?{
@@ -221,17 +237,28 @@ fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
             Err(reason)=>{exclude(&reason);continue;}
         };
         let Ok(compared)=verified_comparison(source)else{exclude("unverified_audit_manifest");continue;};
-        selected.push(VerifiedOrder{entry,raw,state,client,part,compared});
+        if let Err(reason)=accept(VerifiedOrder{entry,raw,state,client,part,compared},ctx.as_ref()){exclude(reason);}
     }
-    Ok(VerifiedOrders{pattern,contextual,orders:selected,exclusion_reasons})
+    Ok((ctx,exclusion_reasons))
 }
-fn select_orders<'a>(common:&mut VerifiedOrders<'a>,query:&'a Value,consume:bool)->Result<PreparedOrders<'a>,String>{
+fn select_orders<'src,'q>(common:&mut VerifiedOrders<'src>,query:&'q Value,consume:bool)
+    ->Result<PreparedOrders<'q>,String> where 'src:'q{
     let pattern=common.pattern;
-    let ctx=if common.contextual{Some(relation_context(query,pattern)?)}else{None};
+    let ctx=Some(relation_context(query,pattern)?);
     let mut selected=Vec::new();
     let mut exclusion_reasons=if consume{std::mem::take(&mut common.exclusion_reasons)}else{common.exclusion_reasons.clone()};
     let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
     for order in &mut common.orders{
+        match select_order(order,ctx.as_ref(),consume){
+            Ok(order)=>selected.push(order),
+            Err(reason)=>exclude(reason),
+        }
+    }
+    let excluded=exclusion_reasons.values().sum();
+    Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
+}
+fn select_order<'src,'q>(order:&mut VerifiedOrder<'src>,ctx:Option<&RelationContext<'q>>,consume:bool)
+    ->Result<PreparedOrder<'q>,&'static str> where 'src:'q{
         // The final consumer moves observations out of the same verified
         // comparison. Earlier consumers retain the common comparison.
         let mut owned;
@@ -240,9 +267,9 @@ fn select_orders<'a>(common:&mut VerifiedOrders<'a>,query:&'a Value,consume:bool
         let source=&entry["sourceOrder"];
         if ctx.as_ref().is_some_and(|c|c.client.is_some()&&
             learning_context::client_context(source,compared).as_deref()!=c.client){
-            exclude("client_context_unverified");continue;
+            return Err("client_context_unverified");
         }
-        let Some(labels)=compared["observations"].as_array_mut()else{exclude("observations_missing");continue;};
+        let labels=compared["observations"].as_array_mut().ok_or("observations_missing")?;
         let keep_types=part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
         let mut selected_labels=Vec::new();
         let mut other_types=Vec::new();
@@ -255,12 +282,9 @@ fn select_orders<'a>(common:&mut VerifiedOrders<'a>,query:&'a Value,consume:bool
                 other_types.push(if consume{o.take()}else{o.clone()});
             }
         }
-        if selected_labels.is_empty(){exclude("no_eligible_context_observations");continue;}
+        if selected_labels.is_empty(){return Err("no_eligible_context_observations");}
         let client=if consume{order.client.take()}else{order.client.clone()};
-        selected.push(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types});
-    }
-    let excluded=exclusion_reasons.values().sum();
-    Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
+        Ok(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types})
 }
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
@@ -369,15 +393,24 @@ pub(crate) struct InitialFitReview<'a>{
 pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitReview<'_>,String>{
     let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
     let catalogs=frozen_catalogs(payload)?;
-    let common=verify_orders(payload,&catalogs,true,Some(&as_of))?;
+    let mut orders=Vec::new();
+    let (_,exclusion_reasons)=verify_orders(payload,&catalogs,true,Some(&as_of),None,
+        |order,_|{orders.push(order);Ok(())})?;
+    let common=VerifiedOrders{pattern:&payload["pattern"],orders,exclusion_reasons};
     Ok(InitialFitReview{common,as_of})
 }
-pub(super) fn fit_native_review<'a>(review:&mut InitialFitReview<'a>,query:&'a Value,consume:bool,
+pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
+    query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
+    mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String> where 'src:'q{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
-    let prepared=select_orders(&mut review.common,query,consume)?;
-    fit_native_prepared(prepared,Some(review.as_of.clone()),read_facts,Some(&mut reserve))
+    let (prepared,as_of)=if let Some(review)=review{
+        (select_orders(&mut review.common,query,consume)?,review.as_of.clone())
+    }else{
+        let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
+        (prepare_orders_for(payload,query,true,Some(&as_of))?,as_of)
+    };
+    fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve))
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
@@ -2045,8 +2078,13 @@ mod tests{
         assert_eq!(owned.orders[0].client,plain.orders[0].client);
         assert!(shared.common.orders[0].compared.is_null());
         let mut shared=prepare_initial_fit_review(&initial).unwrap();
-        let shared_result=fit_native_review(&mut shared,&initial,true,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
+        let single=prepare_orders_for(&initial,&initial,true,Some(&shared.as_of)).unwrap();
+        assert_eq!(single.orders[0].labels,plain.orders[0].labels);
+        assert_eq!(single.exclusion_reasons,plain.exclusion_reasons);
+        let shared_result=fit_native_review(&initial,Some(&mut shared),&initial,true,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
         assert_eq!(shared_result["initialReview"]["preLedgerSelectedOrders"],1);
+        let single_result=fit_native_review(&initial,None,&initial,true,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
+        assert_eq!(single_result["initialReview"]["preLedgerSelectedOrders"],1);
         // Reuse the existing fixture to exercise each invocation purpose.
         let prepared=prepare_orders(&request,true,None).unwrap();
         let ctx=prepared.ctx.as_ref().unwrap();
