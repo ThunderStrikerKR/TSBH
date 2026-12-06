@@ -8,6 +8,7 @@ use std::{collections::{HashMap,HashSet,BTreeMap}, fs, path::{Path,PathBuf}, tim
 
 #[path="recognition_learning_store.rs"]
 mod recognition_learning_store;
+use recognition_learning_store::LearningError;
 const SIGNATURE: &str = "bando-hub-egui-preview-v1";
 const SOURCE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 static LEARNING_SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
@@ -805,7 +806,7 @@ impl PreviewStore {
 
     // Read the existing isolated audit DB without initializing or migrating it.
     pub(crate) fn read_reception_audit_page(query:&Value)->Result<Value,String>{
-        query_reception_audit_page(&Self::audit_read_connection()?,query)
+        query_reception_audit_page(&Self::audit_read_connection()?,query).map_err(String::from)
     }
     fn audit_read_connection()->Result<Connection,String>{
         let path=Self::directory()?.join("egui-preview.sqlite3");
@@ -1037,7 +1038,7 @@ fn learning_input_from(order:&Value,id:&str,shipments:&[&Value],groups:&HashSet<
     }
     input
 }
-fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),String>{
+fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),LearningError>{
     if input["learningActive"]==true{
         let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
         input["recognitionAuditEvents"]=json!(audit_events_for_order(conn,id)?);
@@ -1049,7 +1050,7 @@ fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),String>{
 // commit. The latter read runs inside the SQLite write transaction because
 // reception audit writes do not share the business revision or learning lock.
 fn recovery_input_status(tx:&rusqlite::Transaction<'_>,scope:&str,id:&str,input:&mut Value)
-    ->Result<(String,Option<i64>),String>{
+    ->Result<(String,Option<i64>),LearningError>{
     attach_learning_audit(tx,input)?;
     let digest=recognition_learning_store::fingerprint(input)?;
     let cached=recognition_learning_store::cached_count(tx,scope,id,&digest)?;
@@ -1083,6 +1084,9 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
             tx.commit().map_err(|e|e.to_string())?;
             selected
         };
+        if selected.as_ref().err().is_some_and(LearningError::storage_failure){
+            return Err(selected.unwrap_err().into());
+        }
         if matches!(&selected,Ok((_,Some(_)))){continue;}
         // No foreground lock or SQLite write transaction during summarization.
         let prepared=match &selected{
@@ -1095,6 +1099,9 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e|e.to_string())?;
         let current=recovery_input_status(&tx,scope,&id,&mut input);
+        if current.as_ref().err().is_some_and(LearningError::storage_failure){
+            return Err(current.unwrap_err().into());
+        }
         if matches!(&current,Ok((_,Some(_)))){
             tx.commit().map_err(|e|e.to_string())?;
             continue;
@@ -1114,6 +1121,9 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
             },
             _=>Err("학습 복구 입력 변경 또는 검증 실패".into()),
         };
+        if result.as_ref().err().is_some_and(LearningError::storage_failure){
+            return Err(result.unwrap_err().into());
+        }
         verify()?;
         tx.commit().map_err(|e|e.to_string())?;
         if let Err(error)=verify(){
@@ -1214,6 +1224,13 @@ mod pattern_learning_lifecycle_tests{
                 .filter_map(|f|f["amount"].as_i64()).sum()
         };
         let initial=persist(&mut conn,&state);
+        // A storage/schema failure is not a damaged order: stop without
+        // marking the otherwise valid orders pending.
+        conn.execute_batch("ALTER TABLE reception_edit_audit RENAME TO unavailable_audit").unwrap();
+        assert!(recover_learning_in(&mut conn,"test",&state,&summarize,||Ok(())).is_err());
+        assert_eq!(conn.query_row("SELECT count(*) FROM recognition_learning_pending
+            WHERE scope='test'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        conn.execute_batch("ALTER TABLE unavailable_audit RENAME TO reception_edit_audit").unwrap();
         let unchanged=summaries.get();
         assert_eq!(persist(&mut conn,&state),initial);
         assert_eq!(summaries.get(),unchanged);
@@ -1274,6 +1291,24 @@ mod pattern_learning_lifecycle_tests{
         state["orders"][0]["recipients"][0]=changed.clone();
         state["workflow"]["events"]=json!([{"action":"확정 주문 수정","reason":"quantity",
             "at":"2026-01-02T00:00:00Z","shipmentIds":["s"],"before":row,"after":changed}]);
+        // Fail after the delta has modified facts but before its fingerprint
+        // seals. Pending must survive while the old contribution rolls back.
+        let previous_fingerprint:String=conn.query_row("SELECT fingerprint FROM recognition_learning_fingerprints
+            WHERE scope='test' AND order_id='a'",[],|r|r.get(0)).unwrap();
+        let previous_quantity_facts:i64=conn.query_row("SELECT count(*) FROM recognition_learning_facts
+            WHERE scope='test' AND order_id='a' AND metric='weakCandidates' AND candidate='2'",
+            [],|r|r.get(0)).unwrap();
+        assert!(previous_quantity_facts>0);
+        conn.execute_batch("CREATE TRIGGER fail_recovery_delta BEFORE UPDATE ON recognition_learning_fingerprints
+            WHEN OLD.order_id='a' BEGIN SELECT RAISE(ABORT,'isolated write failure'); END;").unwrap();
+        assert!(recover_learning_in(&mut conn,"test",&state,&summarize,||Ok(())).is_err());
+        assert_eq!(conn.query_row("SELECT fingerprint FROM recognition_learning_fingerprints
+            WHERE scope='test' AND order_id='a'",[],|r|r.get::<_,String>(0)).unwrap(),previous_fingerprint);
+        assert_eq!(conn.query_row("SELECT count(*) FROM recognition_learning_facts
+            WHERE scope='test' AND order_id='a' AND metric='weakCandidates' AND candidate='2'",
+            [],|r|r.get::<_,i64>(0)).unwrap(),previous_quantity_facts);
+        assert!(recognition_learning_store::pattern_totals(&conn,"test",&pattern).is_err());
+        conn.execute_batch("DROP TRIGGER fail_recovery_delta").unwrap();
         let partial=persist(&mut conn,&state);
         assert_eq!(amount(&partial,"type","weakCandidates","name"),1);
         assert_eq!(amount(&partial,"product","weakCandidates","p"),1);
@@ -1638,7 +1673,7 @@ mod pattern_learning_lifecycle_tests{
 
 // Stable keyset paging: no unbounded loading and no write on the audit path.
 // A missing historical context is preserved as NULL, not reconstructed.
-fn audit_events_for_order(conn:&Connection,id:&str)->Result<Vec<Value>,String>{
+fn audit_events_for_order(conn:&Connection,id:&str)->Result<Vec<Value>,LearningError>{
     let mut events=Vec::new();let mut cursor=Value::Null;
     loop{
         let page=query_reception_audit_page(conn,&json!({"orderId":id,"limit":250,"cursor":cursor}))?;
@@ -1649,7 +1684,7 @@ fn audit_events_for_order(conn:&Connection,id:&str)->Result<Vec<Value>,String>{
     }
     Ok(events)
 }
-fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,String>{
+fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,LearningError>{
     let limit=query.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1,250) as usize;
     let order_id=query.get("orderId").and_then(Value::as_str);
     let client_id=query.get("clientId").and_then(Value::as_str);
@@ -1661,7 +1696,7 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Strin
     }else{(None,None)};
     let has_context:i64=conn.query_row(
         "SELECT count(*) FROM pragma_table_info('reception_edit_audit') WHERE name='context_json'",
-        [],|r|r.get(0)).map_err(|e|e.to_string())?;
+        [],|r|r.get(0))?;
     let context=if has_context==1{"context_json"}else{"NULL"};
     let sql=format!("SELECT id,order_id,source_raw,initial_analysis_json,
         before_rows_json,after_rows_json,recorded_at,{context}
@@ -1671,16 +1706,16 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Strin
           AND (?3 IS NULL OR recorded_at>=?3)
           AND (?4 IS NULL OR (recorded_at,id)>(?4,?5))
         ORDER BY recorded_at,id LIMIT ?6");
-    let mut stmt=conn.prepare(&sql).map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare(&sql)?;
     let records=stmt.query_map(params![order_id,client_id,since,at,id,(limit+1) as i64],|r|Ok((
         r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
         r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,
         r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?
-    ))).map_err(|e|e.to_string())?;
+    )))?;
     let mut events=Vec::new();
     let mut has_more=false;
     for record in records{
-        let (id,order,raw,initial,before,after,at,context)=record.map_err(|e|e.to_string())?;
+        let (id,order,raw,initial,before,after,at,context)=record?;
         if events.len()==limit{has_more=true;break;}
         let parse=|s:&str|serde_json::from_str::<Value>(s)
             .map_err(|e|format!("저장된 정정 이력 JSON 오류: {e}"));
