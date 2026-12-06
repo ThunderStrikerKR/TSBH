@@ -482,7 +482,8 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     ->Result<(String,BTreeSet<String>),String>{
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
-    digest.update(b"bando-initial-fit-review-v1\0");
+    // A changed policy must not retry an old reserved holdout as identical input.
+    digest.update(b"bando-initial-fit-review-v2\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
@@ -818,7 +819,7 @@ impl Decisions{
     // Correctness here includes unresolved and failed analyses as not
     // correct; the existing decision totals retain those distinctions.
     fn record_correctness_change(&mut self,baseline:Result<Option<bool>,()>,
-        candidate:Result<Option<bool>,()>,applied:bool){
+        candidate:Result<Option<bool>,()>,applied:bool)->bool{
         let improved=candidate==Ok(Some(true));
         let was_correct=baseline==Ok(Some(true));
         self.baseline_incorrect_to_correct+=usize::from(!was_correct&&improved);
@@ -830,8 +831,9 @@ impl Decisions{
         self.new_analysis_failure+=usize::from(baseline.is_ok()&&candidate.is_err());
         // Local application and improvement must belong to the same
         // observation. A failed baseline is not a verified wrong decision.
-        self.applied_improvement+=usize::from(applied&&improved&&
-            matches!(baseline,Ok(Some(false)|None)));
+        let applied_improvement=applied&&improved&&matches!(baseline,Ok(Some(false)|None));
+        self.applied_improvement+=usize::from(applied_improvement);
+        applied_improvement
     }
     fn correctness_change_wire(&self)->Value{
         json!({"baselineNotCorrectToCorrect":self.baseline_incorrect_to_correct,
@@ -893,6 +895,8 @@ struct ProbabilityOrder{
     eligible:[usize;2],
     // baseline, feature, combination, each with weak/strong observations
     decisions:[[Decisions;2];3],
+    // One occurrence per exact role competition per independent order.
+    requested_improved_scopes:BTreeSet<u16>,
 }
 #[derive(PartialEq,Eq)]
 enum ReplayTarget{Relationship(observations::Span),Field(String)}
@@ -1019,7 +1023,15 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 let applied=mode==2&&compare_local&&application[j]=="applied";
                 decision.record_correctness_change(baseline_outcome,outcome,applied);
                 if let Some(requested)=requested.as_deref_mut(){
-                    requested[mode].record_correctness_change(baseline_outcome,outcome,applied);
+                    let improved=requested[mode].record_correctness_change(baseline_outcome,outcome,applied);
+                    // Same observation, actual application, verified request
+                    // and matched local competition. Not whole composition proof.
+                    if improved&&local_match[j]==Some(true){
+                        if let Some(scope)=sample_indices.binary_search(&j).ok().and_then(|i|
+                            type_competition_scope(result.samples[i].labels.iter().map(String::as_str))){
+                            result.requested_improved_scopes.insert(scope);
+                        }
+                    }
                 }
             }
             if mode==2{
@@ -1040,11 +1052,14 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
 }
 type Calibration=(f64,f64);
 fn transformed(p:&[f64],(t,s):Calibration)->Vec<f64>{probability::shadow_transform(p,t,s)}
+#[derive(Clone)]
 struct ProbabilityFit{
     base:Calibration,
     learning:Calibration,
     weak:f64,
     blend:f64,
+    // None preserves the existing unrestricted diagnostic trials.
+    type_scopes:Option<BTreeSet<u16>>,
 }
 #[derive(Clone,Copy)]
 pub(super) struct BlendSpec<'a>{
@@ -1098,6 +1113,21 @@ struct StructuralParticipant<'a>{
 }
 fn type_bit(role:&str)->u16{
     weights::TYPE_ROLES.iter().position(|&k|k==role).map_or(0,|i|1u16<<i)
+}
+fn type_competition_scope<'a>(roles:impl Iterator<Item=&'a str>)->Option<u16>{
+    let mut scope=0u16;
+    for role in roles{
+        let bit=type_bit(role);
+        if bit==0||scope&bit!=0{return None;}
+        scope|=bit;
+    }
+    (scope.count_ones()>=2).then_some(scope)
+}
+impl ProbabilityFit{
+    fn covers(&self,labels:&[String])->bool{
+        self.type_scopes.as_ref().is_none_or(|scopes|
+            type_competition_scope(labels.iter().map(String::as_str)).is_some_and(|scope|scopes.contains(&scope)))
+    }
 }
 fn core_bit(role:&str)->u16{
     if role=="note"{32}else{super::features::learning_role(role)}
@@ -1378,6 +1408,7 @@ impl ReplayPolicy<'_>{
         if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
             spec.kind!=input.kind||spec.fit.blend<=0.0{return None;}
         let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
+        if !spec.fit.covers(&labels){return None;}
         let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
         let base=base_distribution(&scores)?;
         let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak,self.kind.is_empty())else{
@@ -1421,7 +1452,7 @@ fn fit_calibration(orders:&[ProbabilityOrder],counts:&Supports)->Option<Probabil
             shadow:transformed(&learning_distribution(&s.labels,counts,weak,s.complete_support)?,learning),
             actual:s.truth})).collect::<Vec<_>>());
     }
-    Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?})
+    Some(ProbabilityFit{base,learning,weak,blend:fit.weight()?,type_scopes:None})
 }
 #[derive(Default)]
 struct ProbabilityMetrics{
@@ -1444,6 +1475,7 @@ impl ProbabilityMetrics{
         let mut n=0;
         let mut a_loss=0.0;let mut b_loss=0.0;
         for s in order.samples.iter().filter(|s|s.strong==strong){
+            if !fit.covers(&s.labels){continue;}
             let Some(l)=learning_distribution(&s.labels,counts,fit.weak,s.complete_support)else{continue;};
             let a=transformed(&s.base,fit.base);
             let b=combined_distribution(&s.base,&l,fit);
@@ -1553,11 +1585,19 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
     let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
         support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
-    let fit=probability_supported.then(||fit_calibration(&calibration_orders,&support)).flatten();
+    let mut fit=probability_supported.then(||fit_calibration(&calibration_orders,&support)).flatten();
+    // Freeze the candidate's exact eligible role sets BEFORE holdout
+    // replay. Do not pick successful subsets from the held-out outcomes.
+    if let Some(f)=fit.as_mut().filter(|f|approval_review&&f.blend>0.0){
+        f.type_scopes=Some(calibration_orders.iter().flat_map(|o|&o.samples)
+            .filter(|s|support_covered(&s.labels,&support,s.complete_support))
+            .filter_map(|s|type_competition_scope(s.labels.iter().map(String::as_str))).collect());
+    }
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
     let mut requested_decisions=[Decisions::default();3];
     let (mut requested_orders,mut requested_improved_orders)=(0,0);
+    let mut scope_improved_orders=BTreeMap::<u16,usize>::new();
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
         let before=requested_decisions[0];
@@ -1569,6 +1609,9 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
             requested_orders+=usize::from(after.correct+after.wrong+after.unresolved+after.failed>
                 before.correct+before.wrong+before.unresolved+before.failed);
             requested_improved_orders+=usize::from(requested_decisions[2].applied_improvement>improved_before);
+            for scope in &evaluated.requested_improved_scopes{
+                *scope_improved_orders.entry(*scope).or_default()+=1;
+            }
         }
         validated+=1;
         for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&evaluated,&support,fit.as_ref(),i==1);}
@@ -1604,17 +1647,24 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         "eligibleForAutomaticDecision":false});
     if approval_review{
         // Consume the already observed necessary rejection conditions.
-        // Sufficiency, representativeness and operating authorization
-        // remain unestablished; no diagnostic can activate a profile.
+        // Consume the approved repeat/scope rule, but the full evidence
+        // and operating authorization remain unestablished.
         // Preserve only the exact inputs of a locally applied positive blend;
         // the separate feature trial was not combined with this policy.
         let applied=metrics.iter().any(|m|m.decisions[2].applied>0);
         let frozen=fit.as_ref().filter(|f|f.blend>0.0&&applied)
-            .map(|_|freeze_type_support(ctx,&support));
+            .map(|f|{
+                let mut candidate=freeze_type_support(ctx,&support);
+                candidate["configuration"]=json!("baseline_type_probability_blend_scoped_v2");
+                candidate["typeCompetitionScopes"]=json!(f.type_scopes.iter().flatten().map(|mask|
+                    weights::TYPE_ROLES.iter().copied().filter(|role|type_bit(role)&*mask!=0)
+                        .collect::<Vec<_>>()).collect::<Vec<_>>());
+                candidate
+            });
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
         report["approvalReview"]=json!({"status":"not_authorized",
-            "reason":approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2]),
+            "reason":approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders),
             "comparisonReference":"baseline-v1",
             "sameCaseComparison":{
                 "unchangedProxy":{"feature":metrics[0].decisions[1].correctness_change_wire(),
@@ -1632,17 +1682,25 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     Ok(report)
 }
 
-// These are necessary rejection conditions, not a sufficient approval
-// policy. A missing local capture cannot be treated as proof of safety.
+// The user-approved repeat rule is a necessary condition for each
+// predeclared scope; neither local matches nor two orders prove full
+// composition safety, historical provenance or operational authority.
 fn approval_block_reason(fit:Option<&ProbabilityFit>,metrics:&[ProbabilityMetrics;2],
-    requested:&Decisions)->&'static str{
+    requested:&Decisions,improved_orders:&BTreeMap<u16,usize>)->&'static str{
     let Some(fit)=fit else{return "no_fitted_policy";};
     if fit.blend<=0.0{return "zero_weight";}
     if !metrics.iter().any(|m|m.decisions[2].applied>0){return "selected_local_policy_not_observed";}
     if metrics.iter().any(|m|m.decisions[2].baseline_correct_to_incorrect>0||
         m.decisions[2].new_analysis_failure>0){return "baseline_protection_not_verified";}
     if requested.applied_improvement==0{return "requested_type_applied_improvement_not_observed";}
-    "approval_policy_unconfirmed"
+    let Some(scopes)=fit.type_scopes.as_ref().filter(|s|!s.is_empty())else{return "type_scope_not_verified";};
+    if !scopes.iter().any(|s|improved_orders.get(s).copied().unwrap_or(0)>=2){
+        return "independent_requested_type_improvement_not_repeated";
+    }
+    if !scopes.iter().all(|s|improved_orders.get(s).copied().unwrap_or(0)>=2){
+        return "proposed_type_scope_not_independently_verified";
+    }
+    "full_validation_and_operational_authorization_pending"
 }
 
 // The enclosing diagnostic owns the exact proposal and input digest.
@@ -1921,7 +1979,7 @@ mod tests{
         let mut support=Supports::new();
         support.insert(json!(["mobile","name"]).to_string(),Support{weak:0,positive:20,negative:0});
         support.insert(json!(["mobile","product"]).to_string(),Support{weak:0,positive:0,negative:20});
-        let fit=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0};
+        let fit=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0,type_scopes:None};
         let spec=BlendSpec{pattern:&pattern,task:"partial_order",kind:"",counts:&support,fit:&fit};
         let mut policy=ReplayPolicy{first:&first,task:"partial_order",kind:"",targets:&[],
             blend:None,compare_local:true,structural:Some(context)};
@@ -2046,6 +2104,7 @@ mod tests{
                 blended_confirmed:None,feature_confirmed:None}],
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],
+            requested_improved_scopes:BTreeSet::new(),
         };
         let mut support=Supports::new();
         support.insert("previous".into(),Support{weak:0,positive:0,negative:20});
@@ -2115,21 +2174,38 @@ mod tests{
         assert_eq!(wire["baselineCorrectToNotCorrect"],3);
         assert_eq!(wire["newAnalysisFailure"],2);
         let mut gates=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
-        assert_eq!(approval_block_reason(None,&gates,&d),"no_fitted_policy");
-        let zero=ProbabilityFit{blend:0.0,..fit};
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"zero_weight");
+        let mut repeated=BTreeMap::new();
+        assert_eq!(approval_block_reason(None,&gates,&d,&repeated),"no_fitted_policy");
+        let zero=ProbabilityFit{blend:0.0,..fit.clone()};
+        assert_eq!(approval_block_reason(Some(&zero),&gates,&d,&repeated),"zero_weight");
         // Reuse the positive mathematical fit already produced above.
-        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"selected_local_policy_not_observed");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d,&repeated),"selected_local_policy_not_observed");
         gates[0].decisions[2].applied=1;
-        assert_eq!(approval_block_reason(Some(&fit),&gates,&Decisions::default()),
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&Decisions::default(),&repeated),
             "requested_type_applied_improvement_not_observed");
         gates[1].decisions[2].new_analysis_failure=1;
-        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"baseline_protection_not_verified");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d,&repeated),"baseline_protection_not_verified");
         gates[1].decisions[2].new_analysis_failure=0;
         gates[1].decisions[2].baseline_correct_to_incorrect=1;
-        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"baseline_protection_not_verified");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d,&repeated),"baseline_protection_not_verified");
         gates[1].decisions[2].baseline_correct_to_incorrect=0;
-        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"approval_policy_unconfirmed");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d,&repeated),"type_scope_not_verified");
+        let first=type_competition_scope(["name","product"].into_iter()).unwrap();
+        let second=type_competition_scope(["name","address"].into_iter()).unwrap();
+        assert_eq!(type_competition_scope(["product","name"].into_iter()),Some(first));
+        assert!(type_competition_scope(["name","name"].into_iter()).is_none());
+        let scoped=ProbabilityFit{type_scopes:Some(BTreeSet::from([first,second])),..fit};
+        assert!(scoped.covers(&["product".into(),"name".into()]));
+        assert!(!scoped.covers(&["product".into(),"quantity".into()]));
+        repeated.insert(first,1);repeated.insert(second,1);
+        assert_eq!(approval_block_reason(Some(&scoped),&gates,&d,&repeated),
+            "independent_requested_type_improvement_not_repeated");
+        repeated.insert(first,2);
+        assert_eq!(approval_block_reason(Some(&scoped),&gates,&d,&repeated),
+            "proposed_type_scope_not_independently_verified");
+        repeated.insert(second,2);
+        assert_eq!(approval_block_reason(Some(&scoped),&gates,&d,&repeated),
+            "full_validation_and_operational_authorization_pending");
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
@@ -2162,7 +2238,7 @@ mod tests{
         let mut support=Supports::new();
         support.insert("previous".into(),Support{weak:0,positive:100,negative:0});
         support.insert("next".into(),Support{weak:0,positive:0,negative:100});
-        let force_trial=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0};
+        let force_trial=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0,type_scopes:None};
         let spec=BlendSpec{pattern,task:"recipient_ownership",kind:"address",counts:&support,fit:&force_trial};
         let mut replays=Vec::new();
         super::super::replay_common_profiles_inner(raw,&state,None,
@@ -2276,7 +2352,7 @@ mod tests{
         assert_eq!(no_fit.decisions[2][0].application_wire()["localCompetitionComparison"]["notCompared"],no_fit.eligible[0]);
         assert_eq!(no_fit.decisions[2][0].local_unknown,0);
         assert_eq!(no_fit.decisions[2][0].replay_same,0);
-        let zero=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:0.0};
+        let zero=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:0.0,type_scopes:None};
         let zero_spec=BlendSpec{pattern:prepared.pattern,task:ctx.task,kind:ctx.kind,counts:&support,fit:&zero};
         let zero_result=probability_order(validation,ctx,Some(zero_spec),None,false,None);
         assert!(!zero_result.samples.is_empty());
