@@ -1190,11 +1190,22 @@ impl<'a> FitReviewInputs<'a>{
         self.version=version;
         Ok(())
     }
-    pub(crate) fn begin(&mut self,conn:&Connection)->Result<(),String>{
-        self.consumed.clear();
+    fn refresh_before_write(&mut self,conn:&Connection)->Result<(),String>{
+        if PreviewStore::fit_source_version(conn)?==self.version{return Ok(());}
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
         self.refresh(&tx)?;
-        tx.commit().map_err(|e|e.to_string())
+        tx.commit().map_err(|e|e.to_string())?;
+        self.check_version(conn)
+    }
+    fn check_version(&self,conn:&Connection)->Result<(),String>{
+        if PreviewStore::fit_source_version(conn)?!=self.version{
+            return Err("적합 입력 재확인 중 변경: 검토 보류".into());
+        }
+        Ok(())
+    }
+    pub(crate) fn begin(&mut self,conn:&Connection)->Result<(),String>{
+        self.consumed.clear();
+        self.refresh_before_write(conn)
     }
     pub(crate) fn read(&mut self,conn:&Connection,orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
         if orders.is_empty(){return Ok(BTreeMap::new());}
@@ -1213,12 +1224,14 @@ impl<'a> FitReviewInputs<'a>{
                 .map(|v|v.map(|counts|counts.unwrap_or(Value::Null)))
         })?;
         tx.commit().map_err(|e|e.to_string())?;
+        self.check_version(conn)?;
         Ok(result)
     }
     pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
         input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
+        self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        self.refresh(&tx)?;
+        self.check_version(&tx)?;
         let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout)?;
         tx.commit().map_err(|e|e.to_string())?;
         Ok(allowed)
@@ -1230,8 +1243,9 @@ impl<'a> FitReviewInputs<'a>{
         let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
         if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
+        self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        self.refresh(&tx)?;
+        self.check_version(&tx)?;
         recognition_learning_store::finish_fit_review(&tx,self.scope,key,generation,result)?;
         tx.commit().map_err(|e|e.to_string())
     }
@@ -1382,8 +1396,39 @@ mod pattern_learning_lifecycle_tests{
         // review notification even when other orders were deferred.
         let pending=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap();
         assert!(!pending.is_empty());
-        let reopened=Connection::open(&path).unwrap();
+        let mut reopened=Connection::open(&path).unwrap();
         assert_eq!(recognition_learning_store::pending_fit_reviews(&reopened,"test").unwrap(),pending);
+        // Real sealed input, two exact context reads, one lazily retained
+        // proof. Unrelated writes may be revalidated without changing it.
+        let mut input=learning_input(&state,"a");
+        attach_learning_audit(&conn,&mut input).unwrap();
+        let request=json!({"orders":[{"sourceOrder":input}]});
+        let source=&request["orders"][0]["sourceOrder"];
+        let key:Value=serde_json::from_str(&pending[0].0).unwrap();
+        let mut shared=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap());
+        assert!(shared.facts.is_empty());
+        shared.begin(&conn).unwrap();
+        let first=shared.read(&conn,&[source],&key).unwrap();
+        assert!(first["a"].is_object());
+        assert_eq!(shared.facts.len(),1);
+        shared.begin(&conn).unwrap();
+        let mut other=key.clone();other["client"]=json!("not-this-client");
+        assert!(shared.read(&conn,&[source],&other).unwrap()["a"].is_null());
+        assert_eq!(shared.facts.len(),1);
+        shared.begin(&conn).unwrap();
+        assert_eq!(shared.read(&conn,&[source],&key).unwrap(),first);
+        reopened.execute_batch("CREATE TABLE fit_unrelated_write(x INTEGER)").unwrap();
+        shared.refresh_before_write(&conn).unwrap();
+        assert_eq!(shared.read(&conn,&[source],&key).unwrap(),first);
+        {
+            let tx=reopened.transaction().unwrap();
+            recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(shared.refresh_before_write(&conn).is_err());
+        reopened.execute("DELETE FROM recognition_learning_pending WHERE scope='test' AND order_id='a'",[]).unwrap();
+        shared.refresh_before_write(&conn).unwrap();
+        reopened.execute_batch("DROP TABLE fit_unrelated_write").unwrap();
         drop(reopened);
         state["orders"].as_array_mut().unwrap().retain(|o|o["id"]=="a");
         state["workflow"]["shipments"].as_array_mut().unwrap().retain(|s|s["orderId"]=="a");
