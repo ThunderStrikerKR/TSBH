@@ -1158,26 +1158,41 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
 // its contexts. The token is a fast path, not proof that inputs changed.
 pub(crate) struct FitReviewInputs<'a>{
     request:&'a Value,scope:&'a str,version:i64,
+    // A checked database version can contain changed inputs. Keep that
+    // observation separate from the version accepted by a consumer.
+    audit_version:i64,changed_audits:std::collections::BTreeSet<Option<String>>,
+    client:Option<String>,
     facts:BTreeMap<String,(String,Option<recognition_learning_store::VerifiedFacts>)>,
     consumed:std::collections::BTreeSet<String>,
 }
 impl<'a> FitReviewInputs<'a>{
     pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64)->Self{
-        Self{request,scope,version,facts:BTreeMap::new(),consumed:Default::default()}
+        Self{request,scope,version,audit_version:version,changed_audits:Default::default(),
+            client:None,facts:BTreeMap::new(),consumed:Default::default()}
     }
     fn refresh(&mut self,tx:&rusqlite::Transaction<'_>)->Result<(),String>{
         let version=PreviewStore::fit_source_version(tx)?;
-        if version==self.version{return Ok(());}
-        // Immutable source entries include every audit-dependent order
-        // that could enter selection. Missing catalog/time inputs cannot
-        // become eligible from an audit-only change.
-        for entry in self.request["orders"].as_array().into_iter().flatten(){
-            let source=&entry["sourceOrder"];
-            let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
-            if Value::Array(audit_events_for_order(tx,id)?)!=source["recognitionAuditEvents"]{
-                return Err("적합 감사 입력 변경: 검토 보류".into());
+        if version!=self.audit_version{
+            // The full audit content is still needed: an unchanged ID or
+            // manifest cannot detect a same-ID edit or damaged stored row.
+            // Compare once per changed version, including formerly excluded
+            // orders, and retain only which immutable client can be affected.
+            let mut changed=std::collections::BTreeSet::new();
+            for entry in self.request["orders"].as_array().into_iter().flatten(){
+                let source=&entry["sourceOrder"];
+                let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
+                let differs=match audit_events_for_order(tx,id){
+                    Ok(events)=>Value::Array(events)!=source["recognitionAuditEvents"],
+                    Err(LearningError::Evidence(_))=>true,
+                    Err(error)=>return Err(error.into()),
+                };
+                if differs{changed.insert(crate::gateway::fit_snapshot_client_id(source).map(str::to_owned));}
             }
+            self.changed_audits=changed;
+            self.audit_version=version;
         }
+        self.check_audit_context()?;
+        if version==self.version{return Ok(());}
         // Only the current context's consumed facts must still match.
         // Other cached facts are discarded, not eagerly reverified.
         for id in &self.consumed{
@@ -1190,8 +1205,18 @@ impl<'a> FitReviewInputs<'a>{
         self.version=version;
         Ok(())
     }
+    fn check_audit_context(&self)->Result<(),String>{
+        // Exact client selection requires this same immutable snapshot ID.
+        // A general context can consume any order, including one whose new
+        // audit makes it eligible for the first time.
+        if if self.client.is_none(){!self.changed_audits.is_empty()}
+            else{self.changed_audits.contains(&self.client)}{
+            return Err("적합 감사 입력 변경: 검토 보류".into());
+        }
+        Ok(())
+    }
     fn refresh_before_write(&mut self,conn:&Connection)->Result<(),String>{
-        if PreviewStore::fit_source_version(conn)?==self.version{return Ok(());}
+        if PreviewStore::fit_source_version(conn)?==self.version{return self.check_audit_context();}
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
         self.refresh(&tx)?;
         tx.commit().map_err(|e|e.to_string())?;
@@ -1203,8 +1228,9 @@ impl<'a> FitReviewInputs<'a>{
         }
         Ok(())
     }
-    pub(crate) fn begin(&mut self,conn:&Connection)->Result<(),String>{
+    pub(crate) fn begin(&mut self,conn:&Connection,client:Option<&str>)->Result<(),String>{
         self.consumed.clear();
+        self.client=client.map(str::to_owned);
         self.refresh_before_write(conn)
     }
     pub(crate) fn read(&mut self,conn:&Connection,orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
@@ -1319,17 +1345,32 @@ mod pattern_learning_lifecycle_tests{
         // writes do not invalidate it, while a changed audit does.
         let mut input=learning_input(&state,"a");
         attach_learning_audit(&conn,&mut input).unwrap();
+        input["confirmationSnapshot"]["data"]["clientId"]=json!("client-a");
         let request=json!({"orders":[{"sourceOrder":input}]});
         let version=PreviewStore::fit_source_version(&conn).unwrap();
         let mut review=FitReviewInputs::new(&request,"test",version);
         conn.execute_batch("CREATE TABLE fit_version_test(x INTEGER)").unwrap();
-        review.begin(&conn).unwrap();
+        review.begin(&conn,None).unwrap();
         let external=Connection::open(&path).unwrap();
         external.execute("INSERT INTO fit_version_test VALUES(1)",[]).unwrap();
-        review.begin(&conn).unwrap();
+        review.begin(&conn,None).unwrap();
         external.execute("INSERT INTO reception_edit_audit VALUES('changed','a','가','{}','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
-        assert!(review.begin(&conn).is_err());
+        assert!(review.begin(&conn,None).is_err());
+        let checked=review.audit_version;
+        assert_ne!(review.version,checked);
+        assert!(review.begin(&conn,Some("client-a")).is_err());
+        assert_eq!(review.audit_version,checked);
+        review.begin(&conn,Some("client-b")).unwrap();
+        assert_eq!(review.version,checked);
+        assert!(review.begin(&conn,Some("client-a")).is_err());
+        // Even after an independent consumer accepts the version, the
+        // changed input remains blocked for every potentially affected one.
+        assert!(review.begin(&conn,None).is_err());
+        external.execute("UPDATE reception_edit_audit SET source_raw='different' WHERE id='changed'",[]).unwrap();
+        assert!(review.begin(&conn,Some("client-a")).is_err());
+        review.begin(&conn,Some("client-b")).unwrap();
         external.execute("DELETE FROM reception_edit_audit WHERE id='changed'",[]).unwrap();
+        review.begin(&conn,None).unwrap();
         drop(external);
         conn.execute_batch("DROP TABLE fit_version_test").unwrap();
         assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
@@ -1407,15 +1448,15 @@ mod pattern_learning_lifecycle_tests{
         let key:Value=serde_json::from_str(&pending[0].0).unwrap();
         let mut shared=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap());
         assert!(shared.facts.is_empty());
-        shared.begin(&conn).unwrap();
+        shared.begin(&conn,None).unwrap();
         let first=shared.read(&conn,&[source],&key).unwrap();
         assert!(first["a"].is_object());
         assert_eq!(shared.facts.len(),1);
-        shared.begin(&conn).unwrap();
+        shared.begin(&conn,None).unwrap();
         let mut other=key.clone();other["client"]=json!("not-this-client");
         assert!(shared.read(&conn,&[source],&other).unwrap()["a"].is_null());
         assert_eq!(shared.facts.len(),1);
-        shared.begin(&conn).unwrap();
+        shared.begin(&conn,None).unwrap();
         assert_eq!(shared.read(&conn,&[source],&key).unwrap(),first);
         reopened.execute_batch("CREATE TABLE fit_unrelated_write(x INTEGER)").unwrap();
         shared.refresh_before_write(&conn).unwrap();

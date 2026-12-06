@@ -124,12 +124,15 @@ fn evidence(old:Option<Value>,new:Value,explicit:bool)->Option<Value>{
     explicit.then(||json!({"outcome":"explicit_correction_observed","eligibleForCandidateLearning":true,
         "negativeCandidates":[a],"positiveCandidates":[b]}))
 }
+pub(super) fn snapshot_client_id(order:&Value)->Option<&str>{
+    order["confirmationSnapshot"]["data"]["clientId"].as_str().filter(|id|!id.is_empty())
+}
 pub(super) fn client_context(order:&Value,compared:&Value)->Option<String>{
     let snapshot=&order["confirmationSnapshot"];
     let first=&compared["initialRecognition"];
     let id=first["clientId"].as_str().filter(|v|!v.is_empty())?;
     if first["clientBasis"]!="MANUAL"||compared["finalClientSelection"]!="MANUAL"
-        ||compared["finalClientId"].as_str()!=Some(id)||snapshot["data"]["clientId"].as_str()!=Some(id){
+        ||compared["finalClientId"].as_str()!=Some(id)||snapshot_client_id(order)!=Some(id){
         return None;
     }
     if !rows(&order["recognitionAuditEvents"]).filter(|e|e["sourceRaw"]==snapshot["raw"]&&

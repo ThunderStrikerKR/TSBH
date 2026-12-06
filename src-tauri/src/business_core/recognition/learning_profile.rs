@@ -168,8 +168,8 @@ struct VerifiedOrders<'a>{
 }
 fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let catalogs=frozen_catalogs(payload)?;
-    let common=verify_orders(payload,&catalogs,require_calibration,initial_as_of)?;
-    select_orders(&common,payload)
+    let mut common=verify_orders(payload,&catalogs,require_calibration,initial_as_of)?;
+    select_orders(&mut common,payload,true)
 }
 fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
     require_calibration:bool,initial_as_of:Option<&Date>)->Result<VerifiedOrders<'a>,String>{
@@ -225,34 +225,39 @@ fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
     }
     Ok(VerifiedOrders{pattern,contextual,orders:selected,exclusion_reasons})
 }
-fn select_orders<'a>(common:&VerifiedOrders<'a>,query:&'a Value)->Result<PreparedOrders<'a>,String>{
+fn select_orders<'a>(common:&mut VerifiedOrders<'a>,query:&'a Value,consume:bool)->Result<PreparedOrders<'a>,String>{
     let pattern=common.pattern;
     let ctx=if common.contextual{Some(relation_context(query,pattern)?)}else{None};
     let mut selected=Vec::new();
-    let mut exclusion_reasons=common.exclusion_reasons.clone();
+    let mut exclusion_reasons=if consume{std::mem::take(&mut common.exclusion_reasons)}else{common.exclusion_reasons.clone()};
     let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
-    for order in &common.orders{
-        let (entry,raw,state,client,part,compared)=(order.entry,order.raw,order.state,&order.client,&order.part,&order.compared);
+    for order in &mut common.orders{
+        // The final consumer moves observations out of the same verified
+        // comparison. Earlier consumers retain the common comparison.
+        let mut owned;
+        let compared=if consume{owned=order.compared.take();&mut owned}else{&mut order.compared};
+        let (entry,raw,state,part)=(order.entry,order.raw,order.state,order.part);
         let source=&entry["sourceOrder"];
         if ctx.as_ref().is_some_and(|c|c.client.is_some()&&
             learning_context::client_context(source,compared).as_deref()!=c.client){
             exclude("client_context_unverified");continue;
         }
-        let Some(labels)=compared["observations"].as_array()else{exclude("observations_missing");continue;};
-        let keep_types=*part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
+        let Some(labels)=compared["observations"].as_array_mut()else{exclude("observations_missing");continue;};
+        let keep_types=part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
         let mut selected_labels=Vec::new();
         let mut other_types=Vec::new();
         for o in labels{
             if o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
                 matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
-                ctx.as_ref().is_none_or(|c|c.matches(&o)){
-                selected_labels.push(o.clone());
+                ctx.as_ref().is_none_or(|c|c.matches(o)){
+                selected_labels.push(if consume{o.take()}else{o.clone()});
             }else if keep_types&&o["task"]=="type"&&o["sourceOnly"]!=true{
-                other_types.push(o.clone());
+                other_types.push(if consume{o.take()}else{o.clone()});
             }
         }
         if selected_labels.is_empty(){exclude("no_eligible_context_observations");continue;}
-        selected.push(PreparedOrder{entry,raw,state,client:client.clone(),labels:selected_labels,part:*part,other_types});
+        let client=if consume{order.client.take()}else{order.client.clone()};
+        selected.push(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types});
     }
     let excluded=exclusion_reasons.values().sum();
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
@@ -367,11 +372,11 @@ pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitRevie
     let common=verify_orders(payload,&catalogs,true,Some(&as_of))?;
     Ok(InitialFitReview{common,as_of})
 }
-pub(super) fn fit_native_review<'a>(review:&InitialFitReview<'a>,query:&'a Value,
+pub(super) fn fit_native_review<'a>(review:&mut InitialFitReview<'a>,query:&'a Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
-    let prepared=select_orders(&review.common,query)?;
+    let prepared=select_orders(&mut review.common,query,consume)?;
     fit_native_prepared(prepared,Some(review.as_of.clone()),read_facts,Some(&mut reserve))
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
@@ -2027,15 +2032,20 @@ mod tests{
         assert!(review["ledgerCoverage"]["verifiedContextOrders"].is_null());
         assert!(review["feature"].is_null());
         // Both real context selections consume the same verified order.
-        let shared=prepare_initial_fit_review(&initial).unwrap();
+        let mut shared=prepare_initial_fit_review(&initial).unwrap();
         assert_eq!(shared.common.orders.len(),1);
-        let plain=select_orders(&shared.common,&initial).unwrap();
+        let plain=select_orders(&mut shared.common,&initial,false).unwrap();
         assert_eq!(plain.orders.len(),1);
         let other=json!({"task":"type","clientId":"not-the-verified-client"});
-        let scoped=select_orders(&shared.common,&other).unwrap();
+        let scoped=select_orders(&mut shared.common,&other,false).unwrap();
         assert!(scoped.orders.is_empty());
         assert_eq!(scoped.exclusion_reasons.get("client_context_unverified"),Some(&1));
-        let shared_result=fit_native_review(&shared,&initial,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
+        let owned=select_orders(&mut shared.common,&initial,true).unwrap();
+        assert_eq!(owned.orders[0].labels,plain.orders[0].labels);
+        assert_eq!(owned.orders[0].client,plain.orders[0].client);
+        assert!(shared.common.orders[0].compared.is_null());
+        let mut shared=prepare_initial_fit_review(&initial).unwrap();
+        let shared_result=fit_native_review(&mut shared,&initial,true,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
         assert_eq!(shared_result["initialReview"]["preLedgerSelectedOrders"],1);
         // Reuse the existing fixture to exercise each invocation purpose.
         let prepared=prepare_orders(&request,true,None).unwrap();

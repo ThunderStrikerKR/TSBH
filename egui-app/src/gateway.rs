@@ -15,6 +15,7 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
+pub(crate) use recognition::fit_snapshot_client_id;
 #[cfg(test)]
 pub(crate) fn summarize_learning_for_test(order:&Value)->Result<Value,String>{
     recognition::execute("summarize_learning_confirmation",order.clone())
@@ -1237,24 +1238,24 @@ fn request_learning_review(){
                 let Some(revision)=coverage["businessRevision"].as_u64()else{continue;};
                 // Common verification is evaluated at one native time
                 // for this immutable pattern request, not per context.
-                let mut inputs=crate::preview_store::FitReviewInputs::new(&request,&scope,version);
-                if inputs.begin(&conn).is_err(){continue;}
-                let shared=if early.is_none(){
+                let inputs=crate::preview_store::FitReviewInputs::new(&request,&scope,version);
+                let mut shared=if early.is_none(){
                     match recognition::prepare_initial_fit_review(&request){
                         Ok(value)=>Some(value),Err(_)=>{eprintln!("recognition fit review verification deferred");continue;}
                     }
                 }else{None};
                 let inputs=std::cell::RefCell::new((&mut conn,inputs));
-                for (key,generation,context) in contexts{
+                let count=contexts.len();
+                for (index,(key,generation,context)) in contexts.into_iter().enumerate(){
                     let result=(||->Result<(),String>{
                         verify_learning_revision(&business,revision)?;
                         {
                             let (conn,source)=&mut *inputs.borrow_mut();
-                            source.begin(conn)?;
+                            source.begin(conn,context["client"].as_str())?;
                         }
                         let query=serde_json::json!({"task":"type","clientId":context["client"]});
                         let mut result=if let Some(early)=&early{early.clone()}else{
-                            recognition::fit_confirmed_profiles_review(shared.as_ref().ok_or("공통 적합 입력 누락")?,&query,
+                            recognition::fit_confirmed_profiles_review(shared.as_mut().ok_or("공통 적합 입력 누락")?,&query,index+1==count,
                                 |orders,key|{
                                     let (conn,source)=&mut *inputs.borrow_mut();
                                     source.read(conn,orders,key)
