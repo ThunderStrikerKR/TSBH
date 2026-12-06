@@ -1273,7 +1273,7 @@ fn request_learning_review(){
                         let (conn,source)=&mut *inputs.borrow_mut();
                         source.finish(conn,&business,&key,generation,&result)
                     })();
-                    inputs.borrow_mut().1.end();
+                    inputs.borrow_mut().1.end(context["client"].as_str());
                     if let Err(error)=result{
                         if error=="적합 준비 감사 증거 오류: 검토 보류"{
                             eprintln!("recognition fit review deferred: related invalid audit evidence");

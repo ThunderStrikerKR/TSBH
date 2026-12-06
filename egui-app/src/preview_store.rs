@@ -1187,7 +1187,7 @@ impl<'a> FitReviewInputs<'a>{
     }
     // The request can only lose scheduled consumers. An already checked
     // version therefore never gains a previously unchecked dependency.
-    pub(crate) fn end(&mut self){self.remaining.remove(&self.client);}
+    pub(crate) fn end(&mut self,client:Option<&str>){self.remaining.retain(|c|c.as_deref()!=client);}
     fn refresh(&mut self,tx:&rusqlite::Transaction<'_>)->Result<(),String>{
         let version=PreviewStore::fit_source_version(tx)?;
         if version!=self.audit_version{
@@ -1404,9 +1404,9 @@ mod pattern_learning_lifecycle_tests{
         review.begin(&conn,None).unwrap();
         // Once the common and c consumers end, B has no audit dependency
         // on this order. An actual changed row must not be re-read for B.
-        review.end();
+        review.end(None);
         review.begin(&conn,Some("c")).unwrap();
-        review.end();
+        review.end(Some("c"));
         external.execute("UPDATE reception_edit_audit SET source_raw='different' WHERE id='baseline'",[]).unwrap();
         review.begin(&conn,Some("client-b")).unwrap();
         assert!(review.changed_audits.is_empty());
