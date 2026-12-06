@@ -1643,13 +1643,6 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<S
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None,true,approval_review,None));
     }
-    let selected_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
-    let calibration_samples=calibration_orders.iter().map(|o|o.samples.len()).sum::<usize>();
-    let valid_calibration=calibration_orders.iter().filter(|o|!o.samples.is_empty()).count();
-    let failed_calibration=calibration_orders.iter().filter(|o|
-        o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
-    let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
-        support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
     // Select and fit one clear improvement scope on calibration
     // samples only. No full-scope fit followed by a narrowed replay.
     let scope=if approval_review{select_type_scope(&calibration_orders,&support)}else{None};
@@ -1696,6 +1689,13 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<S
     let proposal=fit.as_ref().map(|f|json!({"base":{"temperature":f.base.0,"smoothing":f.base.1},
         "learning":{"temperature":f.learning.0,"smoothing":f.learning.1,"weakWeight":f.weak},
         "candidateBlendWeight":f.blend,"supportTrial":"neutral_unit_positive_over_negative_v1"}));
+    let selected_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
+    let calibration_samples=calibration_orders.iter().map(|o|o.samples.len()).sum::<usize>();
+    let valid_calibration=calibration_orders.iter().filter(|o|!o.samples.is_empty()).count();
+    let failed_calibration=calibration_orders.iter().filter(|o|
+        o.decisions[0].iter().map(|d|d.failed).sum::<usize>()==o.eligible.iter().sum::<usize>()).count();
+    let supported_calibration=calibration_orders.iter().map(|o|o.samples.iter().filter(|s|
+        support_covered(&s.labels,&support,s.complete_support)).count()).sum::<usize>();
     let mut report=json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
         "trainingOrders":trained,"calibrationOrders":valid_calibration,"validationOrders":validated,
         "calibrationSelectedOrders":selected_calibration,"calibrationAttemptedOrders":calibration_orders.len(),

@@ -1301,7 +1301,8 @@ impl<'a> FitReviewInputs<'a>{
     pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
         input:&str,holdout:&std::collections::BTreeSet<String>,consume:bool)->Result<bool,String>{
         self.refresh_before_write(conn)?;
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        let behavior=if consume{rusqlite::TransactionBehavior::Immediate}else{rusqlite::TransactionBehavior::Deferred};
+        let tx=conn.transaction_with_behavior(behavior).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
         let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout,consume)?;
         tx.commit().map_err(|e|e.to_string())?;
@@ -1539,6 +1540,24 @@ mod pattern_learning_lifecycle_tests{
             let context:Value=serde_json::from_str(key).unwrap();
             let client=context["client"].as_str();
             let result=&early[&client.map(str::to_owned)];
+            // An existing writer's reserved lock must not prevent the
+            // read-only preflight, but must prevent actual reservation.
+            // Reuse the two handles to this isolated pending-context DB.
+            let empty=Value::Null;
+            let mut lock_check=FitReviewInputs::new(&empty,"test",PreviewStore::fit_source_version(&reopened).unwrap(),
+                [client.map(str::to_owned)].into_iter().collect(),Default::default());
+            lock_check.begin(&reopened,client).unwrap();
+            let timeout:u64=reopened.query_row("PRAGMA busy_timeout",[],|r|r.get(0)).unwrap();
+            reopened.busy_timeout(Duration::ZERO).unwrap();
+            let holdout=std::collections::BTreeSet::from(["test-held".to_owned()]);
+            let writer=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            assert!(lock_check.reserve(&mut reopened,key,*generation,"test-input",&holdout,false).unwrap());
+            let error=lock_check.reserve(&mut reopened,key,*generation,"test-input",&holdout,true).unwrap_err();
+            assert!(error.contains("database is locked"),"{error}");
+            writer.rollback().unwrap();
+            reopened.busy_timeout(Duration::from_millis(timeout)).unwrap();
+            assert!(lock_check.reserve(&mut reopened,key,generation+1,"test-input",&holdout,false).is_err());
+            assert_eq!(recognition_learning_store::pending_fit_reviews(&reopened,"test").unwrap(),pending);
             let feature:i64=conn.query_row("SELECT feature_version FROM recognition_learning_fit_review
                 WHERE scope='test' AND context_key=?1",[key],|r|r.get(0)).unwrap();
             let mut isolated=Connection::open_in_memory().unwrap();
