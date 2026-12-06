@@ -1199,8 +1199,8 @@ mod pattern_learning_lifecycle_tests{
         };
         // First fail on malformed JSON and on a stored row's wrong type.
         // A fresh ledger processes untracked orders in state-array order.
-        for (id,shipment) in [("0-broken","broken-shipment"),("1-bad-type","bad-type-shipment")]{
-            let mut broken=state["orders"].last().unwrap().clone();
+        for (id,shipment) in [("1-bad-type","bad-type-shipment"),("0-broken","broken-shipment")]{
+            let mut broken=state["orders"].as_array().unwrap().last().unwrap().clone();
             broken["id"]=json!(id);
             state["orders"].as_array_mut().unwrap().insert(0,broken);
             state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
