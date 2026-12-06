@@ -1231,10 +1231,9 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
             assert_eq!(ty["explicitNegativeCandidates"],json!({}));
             let partial=counts(&report,"partial_order");
-            if role=="name"{
-                assert_eq!(partial["explicitPositiveCandidateOrders"]["[\"mobile\",\"name\"]"],1);
-                assert_eq!(partial["explicitNegativeCandidates"],json!({}));
-            }
+            let relation=json!(["mobile",role]).to_string();
+            assert_eq!(partial["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
+            assert_eq!(partial["explicitNegativeCandidates"],json!({}),"{role}");
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
             let tx=conn.transaction().unwrap();
             recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
@@ -1243,12 +1242,10 @@ mod pattern_learning_lifecycle_tests{
             let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
-            if role=="name"{
-                let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
-                let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
-                assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"]["[\"mobile\",\"name\"]"],1);
-                assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
-            }
+            let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
+            let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+            assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
+            assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}),"{role}");
             tx.commit().unwrap();
             // A choice not tied to a requested review is not a new strong vote.
             let mut unrequested=input.clone();
@@ -1282,9 +1279,16 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(p["activeBlendWeight"],0.0);
             assert_eq!(p["approved"],false);
             assert!(p["proposal"].is_null());
-            if task=="type"||task=="partial_order"{
-                assert_eq!(fit["ledgerCoverage"]["verifiedContextOrders"],1);
-            }
+            // This fixture has one training order and a different calibration
+            // order. Verified truth must survive even when support is incomplete.
+            assert_eq!(fit["ledgerCoverage"]["verifiedContextOrders"],1,"{task}");
+            assert_eq!(p["trainingOrders"],1,"{task}");
+            assert_eq!(p["calibrationAttemptedOrders"],1,"{task}");
+            assert_eq!(p["calibrationSamples"],1,"{task}");
+            assert_eq!(p["calibrationSupportedSamples"],0,"{task}");
+            assert_eq!(p["calibrationStructuralFactExplicit"],if task=="type"{0}else{1},"{task}");
+            assert_eq!(p["selectionExclusions"],json!({}),"{task}");
+            assert_eq!(p["probabilityEvaluationStatus"],"no_fit","{task}");
             println!("requested-type-fit task={task} ledger={} calibrationSamples={} supported={} explicitStructure={} status={} exclusions={}",
                 fit["ledgerCoverage"]["verifiedContextOrders"],p["calibrationSamples"],
                 p["calibrationSupportedSamples"],p["calibrationStructuralFactExplicit"],
