@@ -1009,7 +1009,9 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
             let target=values(mode).map(|v|&v[j]);
-            let outcome=target.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()));
+            let outcome=if mode==0{baseline_outcome}else{
+                target.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()))
+            };
             let decision=&mut result.decisions[mode][label];
             decision.record(outcome,reused(mode)&&target.is_some());
             if let Some(requested)=requested.as_deref_mut(){requested[mode].record(outcome,reused(mode)&&target.is_some());}
@@ -2114,20 +2116,20 @@ mod tests{
         assert_eq!(wire["newAnalysisFailure"],2);
         let mut gates=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
         assert_eq!(approval_block_reason(None,&gates,&d),"no_fitted_policy");
-        let mut zero=ProbabilityFit{blend:0.0,..fit};
+        let zero=ProbabilityFit{blend:0.0,..fit};
         assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"zero_weight");
-        zero.blend=0.5; // necessary-condition arithmetic, not actual fitting
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"selected_local_policy_not_observed");
+        // Reuse the positive mathematical fit already produced above.
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"selected_local_policy_not_observed");
         gates[0].decisions[2].applied=1;
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&Decisions::default()),
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&Decisions::default()),
             "requested_type_applied_improvement_not_observed");
         gates[1].decisions[2].new_analysis_failure=1;
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"baseline_protection_not_verified");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"baseline_protection_not_verified");
         gates[1].decisions[2].new_analysis_failure=0;
         gates[1].decisions[2].baseline_correct_to_incorrect=1;
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"baseline_protection_not_verified");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"baseline_protection_not_verified");
         gates[1].decisions[2].baseline_correct_to_incorrect=0;
-        assert_eq!(approval_block_reason(Some(&zero),&gates,&d),"approval_policy_unconfirmed");
+        assert_eq!(approval_block_reason(Some(&fit),&gates,&d),"approval_policy_unconfirmed");
     }
     #[test]
     fn probability_samples_use_common_score_coordinates_not_selected_rows(){
