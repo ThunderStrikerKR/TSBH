@@ -1954,6 +1954,28 @@ mod pattern_learning_lifecycle_tests{
                 p["calibrationSupportedSamples"],p["calibrationStructuralFactExplicit"],
                 p["probabilityEvaluationStatus"],p["selectionExclusions"]);
         }
+        // Reuse the two actual audited, confirmed independent inputs at
+        // the automatic native entry. This is a shortage-path test, not
+        // positive fitting or a full background-worker/storage test.
+        let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
+        let query=json!({"task":"type","clientId":null});
+        let result=crate::gateway::fit_confirmed_profiles_review(&request,None,&query,true,
+            |_,_|panic!("two independent orders cannot require initial ledger read"),
+            |_,_|panic!("insufficient initial orders cannot reserve a holdout")).unwrap();
+        assert_eq!(result["initialReview"]["reason"],"insufficient_independent_orders_for_split");
+        assert_eq!(result["initialReview"]["preLedgerSelectedOrders"],2);
+        assert_eq!(result["ledgerCoverage"]["status"],"not_read");
+        assert!(result.get("automaticReviewInput").is_none());
+        let p=&result["probability"];
+        assert!(p["proposal"].is_null());
+        assert!(p.get("approvalReview").is_none());
+        assert_eq!(p["approved"],false);
+        assert_eq!(p["activeBlendWeight"],0.0);
+        assert_eq!(p["eligibleForAutomaticDecision"],false);
+        assert_eq!(p["historicalProvenanceVerified"],false);
+        assert_eq!(p["representativeLabelsVerified"],false);
+        println!("requested-type-automatic-shortage selected={} reason={}",
+            result["initialReview"]["preLedgerSelectedOrders"],result["initialReview"]["reason"]);
         drop(store);
         let _=std::fs::remove_file(&path);
     }
