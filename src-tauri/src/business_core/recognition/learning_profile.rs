@@ -79,13 +79,16 @@ fn date(v:&Value)->Option<chrono::DateTime<chrono::FixedOffset>>{
 }
 // Shared catalog payloads are validated once per request, not copied or
 // rehashed for every order. Inline legacy diagnostics remain compatible.
-type FrozenCatalogs<'a>=BTreeMap<&'a str,&'a Value>;
-fn frozen_catalogs(payload:&Value)->Result<FrozenCatalogs<'_>,String>{
+pub(crate) struct FrozenCatalogs<'a>(BTreeMap<&'a str,&'a Value>);
+impl<'a> FrozenCatalogs<'a>{
+    fn new()->Self{Self(BTreeMap::new())}
+}
+pub(super) fn frozen_catalogs(payload:&Value)->Result<FrozenCatalogs<'_>,String>{
     let mut catalogs=FrozenCatalogs::new();
     if let Some(values)=payload.get("frozenCatalogs"){
         for (digest,state) in values.as_object().ok_or("동결 입력 목록 오류")?{
             if catalog_input_digest(state)?!=*digest{return Err("동결 입력 지문 불일치".into());}
-            catalogs.insert(digest.as_str(),state);
+            catalogs.0.insert(digest.as_str(),state);
         }
     }
     Ok(catalogs)
@@ -104,7 +107,7 @@ fn frozen_input<'a>(entry:&'a Value,pattern:&Value,catalogs:&FrozenCatalogs<'a>)
     let inline=entry.get("frozenState");
     let state=match inline{
         Some(state)=>state,
-        None=>*catalogs.get(context["catalogInputDigest"].as_str().ok_or("동결 입력 지문 누락")?)
+        None=>*catalogs.0.get(context["catalogInputDigest"].as_str().ok_or("동결 입력 지문 누락")?)
             .ok_or("동결 입력을 찾을 수 없습니다.")?,
     };
     let revision=&context["catalogRevision"];
@@ -156,6 +159,10 @@ struct PreparedOrders<'a>{
 }
 fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let catalogs=frozen_catalogs(payload)?;
+    prepare_orders_with_catalogs(payload,payload,&catalogs,require_calibration,initial_as_of)
+}
+fn prepare_orders_with_catalogs<'a>(payload:&'a Value,query:&'a Value,catalogs:&FrozenCatalogs<'a>,
+    require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
@@ -177,7 +184,7 @@ fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:O
         }else{None};
         (calibration,Some(validation),as_of)
     };
-    let ctx=if calibration.is_some()||initial_as_of.is_some(){Some(relation_context(payload,pattern)?)}else{None};
+    let ctx=if calibration.is_some()||initial_as_of.is_some(){Some(relation_context(query,pattern)?)}else{None};
     let mut ids=BTreeSet::new();
     let mut selected=Vec::new();
     let mut exclusion_reasons=BTreeMap::<String,usize>::new();
@@ -199,7 +206,7 @@ fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:O
         else if validation.as_ref().is_some_and(|v|&end<v){Some(Cohort::Training)}else{None};
         let Some(part)=part else{exclude("outside_or_crossing_cohort");continue;};
         if (calibration.is_some()||initial_as_of.is_some())&&!probability_input_eligible(entry,&start,&end){exclude("ineligible_frozen_source_or_audit_time");continue;}
-        let (raw,state,client)=match frozen_input(entry,pattern,&catalogs){
+        let (raw,state,client)=match frozen_input(entry,pattern,catalogs){
             Ok(input)=>input,
             Err(reason)=>{exclude(&reason);continue;}
         };
@@ -313,17 +320,20 @@ pub(super) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
 // verify only the selected training orders. Caller JSON cannot impersonate the ledger.
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
-    fit_native_inner(payload,read_facts,None)
+    fit_native_inner(payload,read_facts,None,None)
 }
-pub(super) fn fit_native_review(payload:&Value,
+pub(super) fn fit_native_review<'a>(payload:&'a Value,query:&'a Value,catalogs:&FrozenCatalogs<'a>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
-    if payload["initialReview"]!=true{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
-    fit_native_inner(payload,read_facts,Some(&mut reserve))
+    if payload["initialReview"]!=true||query["task"]!=payload["task"]{
+        return Err("자동 적합은 초기 검토만 지원합니다.".into());
+    }
+    fit_native_inner(payload,read_facts,Some(&mut reserve),Some((query,catalogs)))
 }
-fn fit_native_inner(payload:&Value,
+fn fit_native_inner<'a>(payload:&'a Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>)->Result<bool,String>>)->Result<Value,String>{
+    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>)->Result<bool,String>>,
+    shared:Option<(&'a Value,&FrozenCatalogs<'a>)>)->Result<Value,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
     // It cannot approve a policy or treat caller timestamps as history.
     let initial_as_of=if payload["initialReview"]==true{
@@ -333,7 +343,9 @@ fn fit_native_inner(payload:&Value,
         if payload["task"]!="type"{return Err("초기 적합 검토는 검증된 확인 요청 유형부터 지원합니다.".into());}
         Some(initial_review_now()?)
     }else{None};
-    let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
+    let mut prepared=if let Some((query,catalogs))=shared{
+        prepare_orders_with_catalogs(payload,query,catalogs,true,initial_as_of.as_ref())?
+    }else{prepare_orders(payload,true,initial_as_of.as_ref())?};
     if let Some(as_of)=initial_as_of.as_ref(){
         if let Some(review)=initial_review_before_ledger(&prepared,as_of){
             return Ok(review);

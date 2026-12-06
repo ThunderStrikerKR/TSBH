@@ -1249,6 +1249,22 @@ mod pattern_learning_lifecycle_tests{
         drop(external);
         conn.execute_batch("DROP TABLE fit_version_test").unwrap();
         assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
+        // Directly exercise the automatic adapter. This connection has
+        // no audit table and the catalog has no valid backup location.
+        let empty_audit=Connection::open_in_memory().unwrap();
+        let mut early_state=state.clone();
+        early_state["revision"]=json!(1);
+        let source=&mut early_state["orders"][0]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"];
+        source["recognitionContext"]=json!({"analysisAt":"2025-12-31T00:00:00Z",
+            "catalogInputDigest":"0".repeat(64)});
+        let query=json!({"pattern":pattern,"task":"type","initialReview":true});
+        let (request,coverage,early)=crate::gateway::prepare_learning_review(&query,Path::new(""),
+            &early_state,Some(&empty_audit)).unwrap();
+        assert!(request.get("orders").is_none());
+        assert!(request.get("frozenCatalogs").is_none());
+        assert_eq!(coverage["sourceUpperBoundOrders"],1);
+        assert!(coverage["matchedOrders"].is_null());
+        assert_eq!(early.unwrap()["initialReview"]["reason"],"insufficient_source_order_upper_bound");
         let summaries=std::cell::Cell::new(0usize);
         let summarize=|input:&Value|{
             summaries.set(summaries.get()+1);

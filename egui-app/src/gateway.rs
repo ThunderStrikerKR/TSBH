@@ -339,7 +339,7 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
 pub struct LocalGateway;
 
 // One pattern's prepared request is borrowed by its independent contexts.
-fn prepare_learning_review(query:&Value,business:&std::path::Path,state:&Value,
+pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,state:&Value,
     audit:Option<&rusqlite::Connection>)->Result<(Value,Value,Option<Value>),String>{
         use serde_json::json;
         use std::collections::BTreeSet;
@@ -1232,17 +1232,22 @@ fn request_learning_review(){
                     PreviewStore::verify_fit_source(&conn,version)?;
                     Ok((request,coverage,early,version))
                 })();
-                let Ok((mut request,coverage,early,version))=prepared else{
+                let Ok((request,coverage,early,version))=prepared else{
                     eprintln!("recognition fit review preparation deferred");continue;
                 };
                 let Some(revision)=coverage["businessRevision"].as_u64()else{continue;};
+                // The native digest check is also shared; the borrowed
+                // request cannot be mutated while its catalog map is live.
+                let Ok(catalogs)=recognition::validated_fit_catalogs(&request)else{
+                    eprintln!("recognition fit review catalog verification deferred");continue;
+                };
                 for (key,generation,context) in contexts{
                     let result=(||->Result<(),String>{
                         verify_learning_revision(&business,revision)?;
                         PreviewStore::verify_fit_source(&conn,version)?;
-                        request["clientId"]=context["client"].clone();
+                        let query=serde_json::json!({"task":"type","clientId":context["client"]});
                         let mut result=if let Some(early)=&early{early.clone()}else{
-                            recognition::fit_confirmed_profiles_review(&request,
+                            recognition::fit_confirmed_profiles_review(&request,&query,&catalogs,
                                 |orders,key|PreviewStore::read_verified_candidate_orders(&business,orders,key),
                                 |input,holdout|{
                                     verify_learning_revision(&business,revision)?;
