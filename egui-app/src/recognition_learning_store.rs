@@ -277,6 +277,21 @@ fn save_fingerprint(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,facts:&[F
     Ok(())
 }
 
+// Recovery must also discover a committed order whose pending marker was
+// never written, and a removed order whose old contribution still exists.
+// Scope and feature version remain the same as the delta writer.
+pub(super) fn tracked_order_ids(tx:&Transaction<'_>,scope:&str)->Result<BTreeSet<String>,String>{
+    let mut stmt=tx.prepare("SELECT order_id FROM recognition_learning_fingerprints
+        WHERE scope=?1 AND feature_version=?2
+        UNION SELECT order_id FROM recognition_learning_pending
+        WHERE scope=?1 AND feature_version=?2
+        UNION SELECT order_id FROM recognition_learning_orders
+        WHERE scope=?1 AND feature_version=?2").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![scope,FEATURE_VERSION],|r|r.get::<_,String>(0))
+        .map_err(|e|e.to_string())?;
+    rows.collect::<Result<BTreeSet<_>,_>>().map_err(|e|e.to_string())
+}
+
 fn clear_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),String>{
     tx.execute("DELETE FROM recognition_learning_pending WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
         params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
