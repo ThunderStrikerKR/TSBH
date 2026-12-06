@@ -154,7 +154,7 @@ struct PreparedOrders<'a>{
     excluded:usize,
     exclusion_reasons:BTreeMap<String,usize>,
 }
-fn prepare_orders(payload:&Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'_>,String>{
+fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let catalogs=frozen_catalogs(payload)?;
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
@@ -296,7 +296,12 @@ pub(super) fn fit_native(payload:&Value,
             return Err("초기 적합 검토에는 수동 시간 경계를 지정하지 않습니다.".into());
         }
         if payload["task"]!="type"{return Err("초기 적합 검토는 검증된 확인 요청 유형부터 지원합니다.".into());}
-        Some(chrono::Utc::now().fixed_offset())
+        // The shared regression crate does not enable chrono's clock feature.
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_|"현재 시각 오류")?;
+        let seconds=i64::try_from(now.as_secs()).map_err(|_|"현재 시각 범위 오류")?;
+        Some(chrono::DateTime::<chrono::Utc>::from_timestamp(seconds,now.subsec_nanos())
+            .ok_or("현재 시각 변환 오류")?.fixed_offset())
     }else{None};
     let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
