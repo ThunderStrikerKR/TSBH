@@ -25,6 +25,17 @@ pub(super) enum LearningError{
     Evidence(String),
 }
 impl LearningError{
+    // Use only at a read of stored values belonging to one order.
+    // Statement/schema/connection failures and shared aggregates keep
+    // the ordinary Database conversion.
+    pub(super) fn order_row(error:rusqlite::Error)->Self{
+        match error{
+            e @ (rusqlite::Error::InvalidColumnType(..) |
+                rusqlite::Error::FromSqlConversionFailure(..) |
+                rusqlite::Error::IntegralValueOutOfRange(..))=>Self::Evidence(e.to_string()),
+            e=>Self::Database(e),
+        }
+    }
     pub(super) fn storage_failure(&self)->bool{
         match self{
             Self::Database(rusqlite::Error::SqliteFailure(code,_))=>
@@ -164,7 +175,7 @@ fn existing(tx:&Transaction<'_>,scope:&str,id:&str)->Result<Vec<Fact>,LearningEr
         ?;
     let rows=stmt.query_map(params![scope,FEATURE_VERSION,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
         ?;
-    Ok(rows.collect::<Result<Vec<_>,_>>()?)
+    Ok(rows.collect::<Result<Vec<_>,_>>().map_err(LearningError::order_row)?)
 }
 
 // Validate the affected aggregate keys against the authoritative facts
@@ -192,7 +203,7 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Lear
     // cache miss or inactive order. Never subtract corrupted derived facts.
     let proof:Option<String>=tx.query_row("SELECT digest FROM recognition_learning_fact_proofs
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional()?;
+        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional().map_err(LearningError::order_row)?;
     if let Some(proof)=proof{
         if fact_proof(&old)?!=proof{return Err("기존 학습 기여 내용 손상".into());}
     }
@@ -277,7 +288,7 @@ pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)
         AND NOT EXISTS(SELECT 1 FROM recognition_learning_pending
             WHERE scope=?1 AND feature_version=?2 AND order_id=?3)",
         params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest],|r|r.get(0))
-        .optional()?;
+        .optional().map_err(LearningError::order_row)?;
     let Some(expected)=count else{return Ok(None);};
     // A missing ledger/facts row must not be hidden by a cached digest.
     let has_order:i64=tx.query_row("SELECT count(*) FROM recognition_learning_orders
@@ -289,7 +300,7 @@ pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)
     }
     let proof:Option<String>=tx.query_row("SELECT digest FROM recognition_learning_fact_proofs
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional()?;
+        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional().map_err(LearningError::order_row)?;
     // Earlier builds have no proof. Re-project from the authoritative
     // source rather than blessing the existing derived facts.
     let Some(proof)=proof else{return Ok(None);};
