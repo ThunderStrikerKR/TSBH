@@ -338,11 +338,11 @@ fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value
 }
 #[cfg(test)]
 fn fit_both(payload:&Value)->Result<Value,String>{
-    fit_selected_both(&prepare_orders(payload,true,None)?,None)
+    fit_selected_both(&prepare_orders(payload,true,None)?,None,false)
 }
-fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
+fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,automatic_review:bool)->Result<Value,String>{
     let (feature,chosen)=fit_feature(prepared,false)?;
-    Ok(json!({"feature":feature,"probability":fit_probability_replay(prepared,Some(chosen),ledger)?}))
+    Ok(json!({"feature":feature,"probability":fit_probability_replay(prepared,Some(chosen),ledger,automatic_review)?}))
 }
 const INITIAL_MIN_ORDERS:usize=10;
 fn initial_order_count_insufficient(n:usize)->bool{n<3*INITIAL_MIN_ORDERS}
@@ -447,23 +447,31 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
         let input=if let Some(reserve)=reserve{
             // Digest the actually selected cohorts, exact labels and
             // frozen replay inputs, not a global business revision or now.
-            let (input,holdout)=automatic_review_identity(&prepared,&ledger)?;
-            if !reserve(&input,&holdout)?{
+            let (input,cohorts)=automatic_review_identity(&prepared,&ledger)?;
+            if !reserve(&input,&cohorts[2])?{
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
-            Some(input)
+            Some((input,cohorts))
         }else{None};
-        let mut result=fit_selected_both(&prepared,Some(&ledger))?;
-        if let Some(input)=input{result["automaticReviewInput"]=json!(input);}
+        let mut result=fit_selected_both(&prepared,Some(&ledger),input.is_some())?;
+        if let Some((input,cohorts))=input{
+            result["automaticReviewInput"]=json!(input);
+            // Only retain cohort membership for an actually applicable
+            // frozen candidate. It is evidence for a future independent
+            // review, not permission to approve or consume this fit.
+            if let Some(candidate)=result["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
+                candidate.insert("cohortOrderHashes".into(),json!({"training":cohorts[0],"calibration":cohorts[1],"validation":cohorts[2]}));
+            }
+        }
         result["initialReview"]=review;
         result["ledgerCoverage"]=coverage;
         return Ok(result);
     }
     coverage["requestedTrainingOrders"]=json!(requested);
-    let mut result=fit_selected_both(&prepared,Some(&ledger))?;
+    let mut result=fit_selected_both(&prepared,Some(&ledger),false)?;
     result["ledgerCoverage"]=coverage;
     Ok(result)
 }
@@ -471,14 +479,14 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
 // The trusted native adapter supplies frozen catalogs by digest. The
 // selected labels and replay inputs are the actual consumption boundary.
 fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<String,Value>)
-    ->Result<(String,BTreeSet<String>),String>{
+    ->Result<(String,[BTreeSet<String>;3]),String>{
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     digest.update(b"bando-initial-fit-review-v1\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
-    let mut holdout=BTreeSet::new();
+    let mut cohorts:[BTreeSet<String>;3]=Default::default();
     for order in orders{
         let source=&order.entry["sourceOrder"];
         let id=source["id"].as_str().ok_or("적합 주문 ID 누락")?;
@@ -490,11 +498,10 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
             catalog,order.raw,&order.client,&order.labels,counts)).map_err(|e|e.to_string())?;
         digest.update((entry.len() as u64).to_le_bytes());
         digest.update(entry);
-        if order.part==Cohort::Validation{
-            holdout.insert(format!("{:x}",Sha256::digest(id.as_bytes())));
-        }
+        let index=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>2};
+        cohorts[index].insert(format!("{:x}",Sha256::digest(id.as_bytes())));
     }
-    Ok((format!("{:x}",digest.finalize()),holdout))
+    Ok((format!("{:x}",digest.finalize()),cohorts))
 }
 
 fn insufficient_initial_review(review:Value,coverage:Value)->Value{
@@ -839,7 +846,8 @@ struct ProbabilityOrder{
 #[derive(PartialEq,Eq)]
 enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
-    blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool)->ProbabilityOrder{
+    blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,
+    mut requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
@@ -944,16 +952,21 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
         let baseline=values(0).map(|v|&v[j]);
+        let mut requested=requested_decisions.as_deref_mut().filter(|_|learning_context::requested_type(o));
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
             let target=values(mode).map(|v|&v[j]);
             let outcome=target.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()));
             let decision=&mut result.decisions[mode][label];
             decision.record(outcome,reused(mode)&&target.is_some());
+            if let Some(requested)=requested.as_deref_mut(){requested[mode].record(outcome,reused(mode)&&target.is_some());}
             if mode==2{
                 let status=if compare_local{application[j]}else{disabled_status};
                 let local=if compare_local{local_match[j]}else{None};
                 decision.record_application(status,compare_local,local,baseline,target);
+                if let Some(requested)=requested.as_deref_mut(){
+                    requested[mode].record_application(status,compare_local,local,baseline,target);
+                }
             }
         }
     }
@@ -1436,13 +1449,14 @@ fn probability_input_eligible(entry:&Value,start:&Date,end:&Date)->bool{
             date(&event["at"]).is_some_and(|at|*start<=at&&at<=*end)))
 }
 pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
-    fit_probability_replay(&prepare_orders(payload,true,None)?,None,None)
+    fit_probability_replay(&prepare_orders(payload,true,None)?,None,None,false)
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::Profile>,
-    ledger:Option<&BTreeMap<String,Value>>)->Result<Value,String>{
+    ledger:Option<&BTreeMap<String,Value>>,automatic_review:bool)->Result<Value,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
+    let approval_review=automatic_review&&task=="type"&&kind.is_empty();
     let mut excluded=prepared.excluded;
     let mut no_contribution=0usize;
     let probability_supported=ctx.probability_supported();
@@ -1468,7 +1482,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     // Value/identity domains without an eligible ranking consumer
     // retain the verified feature comparison without probability capture.
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
-        calibration_orders.push(probability_order(order,ctx,None,None,true));
+        calibration_orders.push(probability_order(order,ctx,None,None,true,None));
     }
     let selected_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
     let calibration_samples=calibration_orders.iter().map(|o|o.samples.len()).sum::<usize>();
@@ -1480,16 +1494,18 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
     let fit=probability_supported.then(||fit_calibration(&calibration_orders,&support)).flatten();
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
+    let mut requested_decisions=[Decisions::default();3];
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
-        let evaluated=probability_order(order,ctx,blend,feature,false);
+        let evaluated=probability_order(order,ctx,blend,feature,false,
+            approval_review.then_some(&mut requested_decisions));
         validated+=1;
         for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&evaluated,&support,fit.as_ref(),i==1);}
     }
     let proposal=fit.as_ref().map(|f|json!({"base":{"temperature":f.base.0,"smoothing":f.base.1},
         "learning":{"temperature":f.learning.0,"smoothing":f.learning.1,"weakWeight":f.weak},
         "candidateBlendWeight":f.blend,"supportTrial":"neutral_unit_positive_over_negative_v1"}));
-    Ok(json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
+    let mut report=json!({"status":"diagnostic_only","pattern":pattern,"task":task,"sourceKind":kind,"clientId":client,
         "trainingOrders":trained,"calibrationOrders":valid_calibration,"validationOrders":validated,
         "calibrationSelectedOrders":selected_calibration,"calibrationAttemptedOrders":calibration_orders.len(),
         "calibrationAnalysisFailedOrders":failed_calibration,"calibrationSamples":calibration_samples,
@@ -1514,7 +1530,39 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
             }else{"no_fit"},
         "featureComparisonOperation":"fit_common_weight_profile","sharedFeatureDecisionReplay":feature.is_some(),
         "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
-        "eligibleForAutomaticDecision":false}))
+        "eligibleForAutomaticDecision":false});
+    if approval_review{
+        // No acceptance thresholds or operational authorization have
+        // been approved. Keep the diagnostic gate closed. Preserve only
+        // the exact policy inputs of a locally applied positive blend;
+        // the separate feature trial was not combined with this policy.
+        let applied=metrics.iter().any(|m|m.decisions[2].applied>0);
+        let frozen=fit.as_ref().filter(|f|f.blend>0.0&&applied)
+            .map(|_|freeze_type_support(ctx,&support));
+        let d=&requested_decisions[0];
+        let n=d.correct+d.wrong+d.unresolved+d.failed;
+        report["approvalReview"]=json!({"status":"not_authorized",
+            "reason":"approval_policy_unconfirmed",
+            "comparisonReference":"baseline-v1",
+            "requestedTypeHoldout":{"eligible":n,"baseline":d.wire(n),
+                "feature":requested_decisions[1].wire(n),"combined":requested_decisions[2].wire(n),
+                "combinedApplication":requested_decisions[2].application_wire()},
+            "frozenCandidate":frozen});
+    }
+    Ok(report)
+}
+
+// The enclosing diagnostic owns the exact proposal and input digest.
+// Keep only the immutable counts used by learning_distribution, not
+// current aggregate ledger totals or the raw source orders.
+fn freeze_type_support(ctx:&RelationContext<'_>,support:&Supports)->Value{
+    let counts=support.iter().map(|(label,c)|(label.clone(),
+        json!({"weak":c.weak,"positive":c.positive,"negative":c.negative})))
+        .collect::<serde_json::Map<String,Value>>();
+    json!({"configuration":"baseline_type_probability_blend_v1",
+        "baselineProfile":weights::BASELINE.id,"baselineVersion":weights::BASELINE.version,
+        "sourceEvidenceVersion":super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
+        "context":ctx.key(),"support":counts})
 }
 
 #[cfg(test)]
@@ -2090,10 +2138,10 @@ mod tests{
         let ctx=prepared.ctx.as_ref().unwrap();
         let calibration=prepared.orders.iter().find(|o|o.part==Cohort::Calibration).unwrap();
         let validation=prepared.orders.iter().find(|o|o.part==Cohort::Validation).unwrap();
-        let calibrated=probability_order(calibration,ctx,None,None,true);
+        let calibrated=probability_order(calibration,ctx,None,None,true,None);
         assert!(!calibrated.samples.is_empty());
         assert_eq!(calibrated.decisions[2].iter().map(|d|d.fallback+d.correct+d.failed).sum::<usize>(),0);
-        let no_fit=probability_order(validation,ctx,None,None,false);
+        let no_fit=probability_order(validation,ctx,None,None,false,None);
         assert!(no_fit.samples.is_empty());
         assert_eq!(no_fit.decisions[2][0].fallback,no_fit.eligible[0]);
         assert_eq!(no_fit.decisions[2][0].application_wire()["localCompetitionComparison"]["notCompared"],no_fit.eligible[0]);
@@ -2101,13 +2149,13 @@ mod tests{
         assert_eq!(no_fit.decisions[2][0].replay_same,0);
         let zero=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:0.0};
         let zero_spec=BlendSpec{pattern:prepared.pattern,task:ctx.task,kind:ctx.kind,counts:&support,fit:&zero};
-        let zero_result=probability_order(validation,ctx,Some(zero_spec),None,false);
+        let zero_result=probability_order(validation,ctx,Some(zero_spec),None,false,None);
         assert!(!zero_result.samples.is_empty());
         assert_eq!(zero_result.decisions[2][0].fallback,zero_result.eligible[0]);
         assert_eq!(zero_result.decisions[2][0].zero_weight,zero_result.eligible[0]);
         assert_eq!(zero_result.decisions[2][0].local_unknown,0);
         let positive_spec=BlendSpec{fit:&force_trial,..zero_spec};
-        let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false);
+        let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false,None);
         assert!(!positive_result.samples.is_empty());
         assert_eq!(positive_result.decisions[2][0].fallback,0);
         let d=positive_result.decisions[2][0];
@@ -2117,7 +2165,7 @@ mod tests{
         // support, is not baseline reuse and is not whole-engine evidence.
         let no_support=Supports::new();
         let no_support_spec=BlendSpec{counts:&no_support,..positive_spec};
-        let unchanged=probability_order(validation,ctx,Some(no_support_spec),None,false);
+        let unchanged=probability_order(validation,ctx,Some(no_support_spec),None,false,None);
         assert_eq!(unchanged.decisions[2][0].correct,unchanged.decisions[0][0].correct);
         assert_eq!(unchanged.decisions[2][0].fallback,0);
         assert_eq!(unchanged.decisions[2][0].applied,0);
@@ -2153,6 +2201,7 @@ mod tests{
         assert_eq!(positive["ledgerCoverage"]["verifiedContextOrders"],1);
         assert_eq!(positive["probability"]["trainingOrders"],1);
         assert!(!positive["probability"]["proposal"].is_null());
+        assert!(positive["probability"].get("approvalReview").is_none());
         let both=fit_both(&request).unwrap();
         let paired=&both["probability"]["holdout"]["unchangedProxy"];
         assert!(paired["paired"].as_u64().is_some_and(|n|n>0));
@@ -2334,6 +2383,7 @@ mod tests{
         assert!(reviewed["feature"].is_null());
         assert_eq!(reviewed["probability"]["approved"],false);
         assert_eq!(reviewed["probability"]["activeBlendWeight"],0.0);
+        assert!(reviewed["probability"].get("approvalReview").is_none());
         let mut manual=request;
         manual["validationFrom"]=json!("2026-01-02T00:00:00Z");
         assert!(fit_native(&manual,|_,_|panic!("manual boundaries must not enter initial review")).is_err());
@@ -2411,14 +2461,25 @@ mod tests{
         }).collect::<Vec<_>>();
         for (order,entry) in prepared.orders.iter_mut().zip(&identity_entries){order.entry=entry;}
         let ledger=BTreeMap::new();
-        let (first,holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
-        assert_eq!(holdout.len(),10);
+        let (first,cohorts)=automatic_review_identity(&prepared,&ledger).unwrap();
+        assert_eq!(cohorts.each_ref().map(BTreeSet::len),[27,10,10]);
+        assert!(cohorts[0].is_disjoint(&cohorts[1])&&cohorts[0].is_disjoint(&cohorts[2])&&cohorts[1].is_disjoint(&cohorts[2]));
         prepared.orders.reverse();
-        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),holdout.clone()));
+        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),cohorts.clone()));
         let changed=prepared.orders.iter_mut().find(|o|o.part==Cohort::Training&&!o.labels.is_empty()).unwrap();
         changed.labels[0]["finalCandidates"]=json!(["address"]);
-        let (next,same_holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        let (next,same_cohorts)=automatic_review_identity(&prepared,&ledger).unwrap();
         assert_ne!(next,first);
-        assert_eq!(same_holdout,holdout);
+        assert_eq!(same_cohorts,cohorts);
+        // Frozen support is the exact input to the verified blend, not a
+        // reference to the mutable ledger. This is a wire-format check,
+        // not an approval or a positive fit on the arithmetic fixture.
+        let ctx=prepared.ctx.as_ref().unwrap();
+        let mut support=Supports::from([("name".into(),Support{weak:2,positive:10,negative:1})]);
+        let frozen=freeze_type_support(ctx,&support);
+        support.get_mut("name").unwrap().positive=11;
+        assert_eq!(frozen["support"]["name"],json!({"weak":2,"positive":10,"negative":1}));
+        assert_eq!(frozen["context"],ctx.key());
+        assert_eq!(frozen["configuration"],"baseline_type_probability_blend_v1");
     }
 }
