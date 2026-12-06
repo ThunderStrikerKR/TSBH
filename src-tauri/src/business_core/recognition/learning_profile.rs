@@ -307,19 +307,8 @@ pub(super) fn fit_native(payload:&Value,
     }else{None};
     let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
     if let Some(as_of)=initial_as_of.as_ref(){
-        let n=prepared.orders.len();
-        // Excluding unverified orders cannot increase the selected count.
-        // No ledger read when even the necessary total is impossible.
-        if n<3*INITIAL_MIN_ORDERS{
-            let mut review=initial_cohorts(&mut prepared,as_of)?;
-            review["preLedgerSelectedOrders"]=json!(n);
-            review["eligibleOrders"]=Value::Null;
-            return Ok(insufficient_initial_review(review,json!({
-                "scope":"all_initial_cohorts","status":"not_read","requestedOrders":0,
-                "preLedgerSelectedOrders":n,"verifiedContextOrders":Value::Null,
-                "excludedUnverifiedOrEmptyContext":Value::Null,
-                "excludedUnverified":Value::Null,"excludedEmptyContext":Value::Null
-            })));
+        if let Some(review)=initial_review_before_ledger(&prepared,as_of){
+            return Ok(review);
         }
     }
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
@@ -366,15 +355,42 @@ fn insufficient_initial_review(review:Value,coverage:Value)->Value{
         "initialReview":review,"ledgerCoverage":coverage})
 }
 
+fn initial_review_summary(eligible_orders:Option<usize>,as_of:&Date)->Value{
+    json!({"ready":false,"eligibleOrders":eligible_orders,"evaluationAsOf":as_of.to_rfc3339(),
+        "minimumRequestedTrainingOrders":INITIAL_MIN_ORDERS,"minimumCalibrationOrders":INITIAL_MIN_ORDERS,
+        "minimumValidationOrders":INITIAL_MIN_ORDERS,
+        "adoptionAuthorized":false})
+}
+
+// Excluding orders cannot increase either the total or the number of
+// independent orders with a verified requested-type choice. These are
+// necessary conditions only; leave the final split to initial_cohorts.
+fn initial_review_before_ledger(prepared:&PreparedOrders<'_>,as_of:&Date)->Option<Value>{
+    let n=prepared.orders.len();
+    let reason=if n<3*INITIAL_MIN_ORDERS{
+        "insufficient_independent_orders_for_split"
+    }else if prepared.orders.iter().filter(|o|
+        o.labels.iter().any(learning_context::requested_type))
+        .take(INITIAL_MIN_ORDERS).count()<INITIAL_MIN_ORDERS{
+        "insufficient_requested_type_orders_before_ledger"
+    }else{return None;};
+    let mut review=initial_review_summary(None,as_of);
+    review["reason"]=json!(reason);
+    review["preLedgerSelectedOrders"]=json!(n);
+    Some(insufficient_initial_review(review,json!({
+        "scope":"all_initial_cohorts","status":"not_read","requestedOrders":0,
+        "preLedgerSelectedOrders":n,"verifiedContextOrders":Value::Null,
+        "excludedUnverifiedOrEmptyContext":Value::Null,
+        "excludedUnverified":Value::Null,"excludedEmptyContext":Value::Null
+    })))
+}
+
 // Approved initial review only: 60/20/20 by eligible independent
 // orders, with no movement of an order across a time boundary.
 // The original cohort function remains the authority for membership.
 fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,String>{
     let n=prepared.orders.len();
-    let mut review=json!({"ready":false,"eligibleOrders":n,"evaluationAsOf":as_of.to_rfc3339(),
-        "minimumRequestedTrainingOrders":INITIAL_MIN_ORDERS,"minimumCalibrationOrders":INITIAL_MIN_ORDERS,
-        "minimumValidationOrders":INITIAL_MIN_ORDERS,
-        "adoptionAuthorized":false});
+    let mut review=initial_review_summary(Some(n),as_of);
     // Three disjoint groups of ten require at least thirty orders.
     // The actual split counts below decide readiness; rounding may
     // allow both twenty-percent cohorts to reach ten before fifty.
@@ -2173,6 +2189,25 @@ mod tests{
                         if i==10{label["finalFactVerified"]=json!(false);}
                         if i==0{vec![label.clone(),label]}else{vec![label]}
                     }else{Vec::new()},other_types:Vec::new()}).collect()};
+        // Reuse the selected-order arithmetic fixture. The production
+        // pre-ledger check must reject nine strong orders even with
+        // duplicate observations and the invalid tenth-looking label.
+        let removed=std::mem::take(&mut prepared.orders[9].labels);
+        let before=initial_review_before_ledger(&prepared,&as_of).unwrap();
+        assert_eq!(before["initialReview"]["reason"],"insufficient_requested_type_orders_before_ledger");
+        assert_eq!(before["initialReview"]["preLedgerSelectedOrders"],48);
+        assert!(before["initialReview"]["eligibleOrders"].is_null());
+        assert!(before["initialReview"]["requestedTrainingOrders"].is_null());
+        assert_eq!(before["ledgerCoverage"]["status"],"not_read");
+        assert_eq!(before["ledgerCoverage"]["requestedOrders"],0);
+        assert!(before["ledgerCoverage"]["verifiedContextOrders"].is_null());
+        assert!(before["feature"].is_null());
+        assert_eq!(before["probability"]["approved"],false);
+        assert_eq!(before["probability"]["activeBlendWeight"],0.0);
+        prepared.orders[9].labels=removed;
+        // Ten strong orders must pass this necessary condition, not
+        // become an approved fit before ledger and final cohort checks.
+        assert!(initial_review_before_ledger(&prepared,&as_of).is_none());
         let review=initial_cohorts(&mut prepared,&as_of).unwrap();
         assert_eq!(review["trainingOrders"],27);
         assert_eq!(review["calibrationOrders"],10);
