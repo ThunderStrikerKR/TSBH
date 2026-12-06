@@ -1343,9 +1343,9 @@ mod pattern_learning_lifecycle_tests{
         fs::remove_file(&lock_path).unwrap();
         // Reuse the actual source projection and verify that unrelated
         // writes do not invalidate it, while a changed audit does.
+        conn.execute("INSERT INTO reception_edit_audit VALUES('baseline','a','가','{}','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
         let mut input=learning_input(&state,"a");
         attach_learning_audit(&conn,&mut input).unwrap();
-        input["confirmationSnapshot"]["data"]["clientId"]=json!("client-a");
         let request=json!({"orders":[{"sourceOrder":input}]});
         let version=PreviewStore::fit_source_version(&conn).unwrap();
         let mut review=FitReviewInputs::new(&request,"test",version);
@@ -1358,19 +1358,25 @@ mod pattern_learning_lifecycle_tests{
         assert!(review.begin(&conn,None).is_err());
         let checked=review.audit_version;
         assert_ne!(review.version,checked);
-        assert!(review.begin(&conn,Some("client-a")).is_err());
+        assert!(review.begin(&conn,Some("c")).is_err());
         assert_eq!(review.audit_version,checked);
         review.begin(&conn,Some("client-b")).unwrap();
         assert_eq!(review.version,checked);
-        assert!(review.begin(&conn,Some("client-a")).is_err());
+        assert!(review.begin(&conn,Some("c")).is_err());
         // Even after an independent consumer accepts the version, the
         // changed input remains blocked for every potentially affected one.
         assert!(review.begin(&conn,None).is_err());
-        external.execute("UPDATE reception_edit_audit SET source_raw='different' WHERE id='changed'",[]).unwrap();
-        assert!(review.begin(&conn,Some("client-a")).is_err());
-        review.begin(&conn,Some("client-b")).unwrap();
         external.execute("DELETE FROM reception_edit_audit WHERE id='changed'",[]).unwrap();
         review.begin(&conn,None).unwrap();
+        // Same ID and count as the original snapshot, but different data.
+        external.execute("UPDATE reception_edit_audit SET source_raw='different' WHERE id='baseline'",[]).unwrap();
+        assert!(review.begin(&conn,Some("c")).is_err());
+        review.begin(&conn,Some("client-b")).unwrap();
+        assert!(review.begin(&conn,None).is_err());
+        external.execute("UPDATE reception_edit_audit SET source_raw='가' WHERE id='baseline'",[]).unwrap();
+        review.begin(&conn,None).unwrap();
+        // Remove the isolated audit fixture before the lifecycle checks.
+        external.execute("DELETE FROM reception_edit_audit WHERE id='baseline'",[]).unwrap();
         drop(external);
         conn.execute_batch("DROP TABLE fit_version_test").unwrap();
         assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
