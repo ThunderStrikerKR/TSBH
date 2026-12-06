@@ -254,7 +254,6 @@ fn select_orders<'a>(common:&VerifiedOrders<'a>,query:&'a Value)->Result<Prepare
         if selected_labels.is_empty(){exclude("no_eligible_context_observations");continue;}
         selected.push(PreparedOrder{entry,raw,state,client:client.clone(),labels:selected_labels,part:*part,other_types});
     }
-    }
     let excluded=exclusion_reasons.values().sum();
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
 }
