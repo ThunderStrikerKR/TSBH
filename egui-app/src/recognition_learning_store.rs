@@ -16,6 +16,39 @@ const SCALARS:[&str;7]=["observationCount","independentOrders","weakIndependentO
 const MAPS:[&str;6]=["weakCandidates","explicitPositiveCandidates","explicitNegativeCandidates",
     "weakCandidateOrders","explicitPositiveCandidateOrders","explicitNegativeCandidateOrders"];
 pub(super) type Fact=(String,String,String,String,i64);
+
+// Keep storage failures distinct from an invalid order's evidence until
+// recovery decides whether independent orders may safely continue.
+#[derive(Debug)]
+pub(super) enum LearningError{
+    Database(rusqlite::Error),
+    Evidence(String),
+}
+impl LearningError{
+    pub(super) fn storage_failure(&self)->bool{
+        match self{
+            Self::Database(rusqlite::Error::SqliteFailure(code,_))=>
+                code.code!=rusqlite::ErrorCode::ConstraintViolation,
+            Self::Database(_)=>true,
+            Self::Evidence(_)=>false,
+        }
+    }
+}
+impl From<rusqlite::Error> for LearningError{
+    fn from(value:rusqlite::Error)->Self{Self::Database(value)}
+}
+impl From<String> for LearningError{
+    fn from(value:String)->Self{Self::Evidence(value)}
+}
+impl From<&str> for LearningError{
+    fn from(value:&str)->Self{Self::Evidence(value.to_owned())}
+}
+impl From<LearningError> for String{
+    fn from(value:LearningError)->Self{
+        match value{LearningError::Database(e)=>e.to_string(),LearningError::Evidence(e)=>e}
+    }
+}
+
 // Only constructed by verification of the source fingerprint and fact proof.
 // The foreground caller retains it for a single audit read transaction.
 pub(super) struct VerifiedFacts(Vec<Fact>);
@@ -125,41 +158,41 @@ fn facts(report:&Value)->Result<Vec<Fact>,String>{
     Ok(out.into_iter().map(|((family,key,metric,candidate),n)|(family,key,metric,candidate,n)).collect())
 }
 
-fn existing(tx:&Transaction<'_>,scope:&str,id:&str)->Result<Vec<Fact>,String>{
+fn existing(tx:&Transaction<'_>,scope:&str,id:&str)->Result<Vec<Fact>,LearningError>{
     let mut stmt=tx.prepare("SELECT family,context_key,metric,candidate,amount FROM recognition_learning_facts
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3 ORDER BY family,context_key,metric,candidate")
-        .map_err(|e|e.to_string())?;
+        ?;
     let rows=stmt.query_map(params![scope,FEATURE_VERSION,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
-        .map_err(|e|e.to_string())?;
-    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+        ?;
+    Ok(rows.collect::<Result<Vec<_>,_>>()?)
 }
 
 // Validate the affected aggregate keys against the authoritative facts
 // in the same transaction as the delta. This is a read-only check of
 // touched keys, not a rebuild or a second contribution calculation.
-fn verify_affected_totals(tx:&Transaction<'_>,scope:&str,old:&[Fact],new:&[Fact])->Result<(),String>{
+fn verify_affected_totals(tx:&Transaction<'_>,scope:&str,old:&[Fact],new:&[Fact])->Result<(),LearningError>{
     let keys=old.iter().chain(new).map(|f|(&f.0,&f.1,&f.2,&f.3)).collect::<BTreeSet<_>>();
     let mut stmt=tx.prepare_cached("SELECT
         (SELECT SUM(amount) FROM recognition_learning_facts
          WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6),
         (SELECT amount FROM recognition_learning_totals
          WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6)")
-        .map_err(|e|e.to_string())?;
+        ?;
     for (family,key,metric,candidate) in keys{
         let (expected,stored):(Option<i64>,Option<i64>)=stmt.query_row(
             params![scope,FEATURE_VERSION,family,key,metric,candidate],|r|Ok((r.get(0)?,r.get(1)?)))
-            .map_err(|e|e.to_string())?;
+            ?;
         if expected!=stored{return Err("기존 학습 합계 불일치: 갱신을 중단했습니다.".into());}
     }
     Ok(())
 }
-fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,String>{
+fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,LearningError>{
     let old=existing(tx,scope,id)?;
     // A previously sealed contribution must be verified even on a source
     // cache miss or inactive order. Never subtract corrupted derived facts.
     let proof:Option<String>=tx.query_row("SELECT digest FROM recognition_learning_fact_proofs
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional()?;
     if let Some(proof)=proof{
         if fact_proof(&old)?!=proof{return Err("기존 학습 기여 내용 손상".into());}
     }
@@ -170,32 +203,32 @@ fn replace(tx:&Transaction<'_>,scope:&str,id:&str,new:&[Fact])->Result<bool,Stri
     let previous=old.iter().map(|f|(key(f),f.4)).collect::<BTreeMap<_,_>>();
     let next=new.iter().map(|f|(key(f),f.4)).collect::<BTreeMap<_,_>>();
     if !new.is_empty()&&old.is_empty(){
-        tx.execute("INSERT INTO recognition_learning_orders VALUES(?1,?2,?3)",params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
+        tx.execute("INSERT INTO recognition_learning_orders VALUES(?1,?2,?3)",params![scope,FEATURE_VERSION,id])?;
     }
     for ((family,k,metric,candidate),n) in &previous{
         if next.get(&(family.clone(),k.clone(),metric.clone(),candidate.clone()))==Some(n){continue;}
         let changed=tx.execute("UPDATE recognition_learning_totals SET amount=amount-?7
             WHERE scope=?1 AND feature_version=?2 AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6 AND amount>=?7",
-            params![scope,FEATURE_VERSION,family,k,metric,candidate,n]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,family,k,metric,candidate,n])?;
         if changed!=1{return Err("기존 학습 합계 불일치: 갱신을 중단했습니다.".into());}
         tx.execute("DELETE FROM recognition_learning_facts WHERE scope=?1 AND feature_version=?2 AND order_id=?3
             AND family=?4 AND context_key=?5 AND metric=?6 AND candidate=?7",
-            params![scope,FEATURE_VERSION,id,family,k,metric,candidate]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,id,family,k,metric,candidate])?;
         tx.execute("DELETE FROM recognition_learning_totals WHERE scope=?1 AND feature_version=?2
             AND family=?3 AND context_key=?4 AND metric=?5 AND candidate=?6 AND amount=0",
-            params![scope,FEATURE_VERSION,family,k,metric,candidate]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,family,k,metric,candidate])?;
     }
     for ((family,k,metric,candidate),n) in &next{
         if previous.get(&(family.clone(),k.clone(),metric.clone(),candidate.clone()))==Some(n){continue;}
         tx.execute("INSERT INTO recognition_learning_facts VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![scope,FEATURE_VERSION,id,family,k,metric,candidate,n]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,id,family,k,metric,candidate,n])?;
         tx.execute("INSERT INTO recognition_learning_totals VALUES(?1,?2,?3,?4,?5,?6,?7)
             ON CONFLICT(scope,feature_version,family,context_key,metric,candidate) DO UPDATE SET amount=amount+excluded.amount",
-            params![scope,FEATURE_VERSION,family,k,metric,candidate,n]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,family,k,metric,candidate,n])?;
     }
     if new.is_empty(){
         tx.execute("DELETE FROM recognition_learning_orders WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-            params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
+            params![scope,FEATURE_VERSION,id])?;
     }
     Ok(true)
 }
@@ -235,28 +268,28 @@ fn fact_proof(facts:&[Fact])->Result<String,String>{
     Ok(format!("{:x}",writer.0.finalize()))
 }
 
-pub(super) fn cached_count(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->Result<Option<i64>,String>{
+pub(super) fn cached_count(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->Result<Option<i64>,LearningError>{
     Ok(verified_facts(tx,scope,id,digest)?.map(|f|f.len() as i64))
 }
-pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->Result<Option<VerifiedFacts>,String>{
+pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)->Result<Option<VerifiedFacts>,LearningError>{
     let count:Option<i64>=tx.query_row("SELECT fact_count FROM recognition_learning_fingerprints
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3 AND contribution_version=?4 AND fingerprint=?5
         AND NOT EXISTS(SELECT 1 FROM recognition_learning_pending
             WHERE scope=?1 AND feature_version=?2 AND order_id=?3)",
         params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest],|r|r.get(0))
-        .optional().map_err(|e|e.to_string())?;
+        .optional()?;
     let Some(expected)=count else{return Ok(None);};
     // A missing ledger/facts row must not be hidden by a cached digest.
     let has_order:i64=tx.query_row("SELECT count(*) FROM recognition_learning_orders
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id],|r|r.get(0))?;
     let facts=existing(tx,scope,id)?;
     if expected!=facts.len() as i64 || has_order!=i64::from(expected>0){
         return Err("학습 지문과 기여 원장이 불일치합니다.".into());
     }
     let proof:Option<String>=tx.query_row("SELECT digest FROM recognition_learning_fact_proofs
         WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id],|r|r.get(0)).optional()?;
     // Earlier builds have no proof. Re-project from the authoritative
     // source rather than blessing the existing derived facts.
     let Some(proof)=proof else{return Ok(None);};
@@ -266,14 +299,14 @@ pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)
     Ok(Some(VerifiedFacts(facts)))
 }
 
-fn save_fingerprint(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,facts:&[Fact])->Result<(),String>{
+fn save_fingerprint(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,facts:&[Fact])->Result<(),LearningError>{
     tx.execute("INSERT INTO recognition_learning_fingerprints VALUES(?1,?2,?3,?4,?5,?6)
         ON CONFLICT(scope,feature_version,order_id) DO UPDATE SET
         contribution_version=excluded.contribution_version,fingerprint=excluded.fingerprint,fact_count=excluded.fact_count",
-        params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest,facts.len() as i64]).map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest,facts.len() as i64])?;
     tx.execute("INSERT INTO recognition_learning_fact_proofs VALUES(?1,?2,?3,?4)
         ON CONFLICT(scope,feature_version,order_id) DO UPDATE SET digest=excluded.digest",
-        params![scope,FEATURE_VERSION,id,fact_proof(facts)?]).map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id,fact_proof(facts)?])?;
     Ok(())
 }
 
@@ -292,9 +325,9 @@ pub(super) fn tracked_order_ids(tx:&Transaction<'_>,scope:&str)->Result<BTreeSet
     rows.collect::<Result<BTreeSet<_>,_>>().map_err(|e|e.to_string())
 }
 
-fn clear_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),String>{
+fn clear_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),LearningError>{
     tx.execute("DELETE FROM recognition_learning_pending WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
-        params![scope,FEATURE_VERSION,id]).map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,id])?;
     Ok(())
 }
 
@@ -343,7 +376,7 @@ pub(super) fn prepare_order(order:&Value,report:&Value)->Result<Prepared,String>
     }
     Ok(Prepared{id:id.to_owned(),digest:fingerprint(order)?,facts})
 }
-pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),String>{
+pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),LearningError>{
     replace(tx,scope,&prepared.id,&prepared.facts)?;
     save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
     clear_pending(tx,scope,&prepared.id)
