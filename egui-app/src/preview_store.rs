@@ -878,10 +878,33 @@ impl PreviewStore {
     pub(crate) fn synchronize_learning(state:&Value,ids:&[String],
         summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
         if ids.is_empty(){return Ok(());}
+        Self::synchronize_learning_inner(state,Some(ids),summarize)
+    }
+
+    // Reconcile at startup, including the gap between the business commit
+    // and the first pending write. Do not regenerate unchanged contributions.
+    pub(crate) fn recover_learning(state:&Value,
+        summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
+        Self::synchronize_learning_inner(state,None,summarize)
+    }
+
+    fn synchronize_learning_inner(state:&Value,requested:Option<&[String]>,
+        summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
         static SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
         let _guard=SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
         let (mut conn,business,scope)=Self::learning_connection()?;
         recognition_learning_store::prepare(&conn)?;
+        let recovery=if requested.is_none(){
+            let tx=conn.transaction().map_err(|e|e.to_string())?;
+            let inputs=recoverable_learning_inputs(&tx,&scope,state)?;
+            tx.commit().map_err(|e|e.to_string())?;
+            Some(inputs)
+        }else{None};
+        let recovered_ids=recovery.as_ref().into_iter().flatten()
+            .map(|input|input["id"].as_str().ok_or("학습 주문 ID 누락").map(str::to_owned))
+            .collect::<Result<Vec<_>,_>>()?;
+        let ids=requested.unwrap_or(&recovered_ids);
+        if ids.is_empty(){return Ok(());}
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
         tx.commit().map_err(|e|e.to_string())?;
@@ -895,12 +918,13 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("학습 원본 revision 누락")?;
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
-        let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
-        for mut input in learning_inputs(state,&order_ids){
-            if input["learningActive"]==true{
-                let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
-                input["recognitionAuditEvents"]=json!(audit_events_for_order(&conn,id)?);
-            }
+        let inputs=if let Some(inputs)=recovery{inputs}else{
+            let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut inputs=learning_inputs(state,&order_ids);
+            for input in &mut inputs{attach_learning_audit(&conn,input)?;}
+            inputs
+        };
+        for input in inputs{
             let report=summarize(&input)?;
             prepared.push(recognition_learning_store::prepare_order(&input,&report)?);
         }
@@ -1018,6 +1042,37 @@ fn learning_input_from(order:&Value,id:&str,shipments:&[&Value],groups:&HashSet<
     }
     input
 }
+fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),String>{
+    if input["learningActive"]==true{
+        let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?;
+        input["recognitionAuditEvents"]=json!(audit_events_for_order(conn,id)?);
+    }
+    Ok(())
+}
+
+// One startup reconciliation, not a new analysis pass. Compare the same
+// authoritative projection and fingerprint consumed by the existing writer.
+fn recoverable_learning_inputs(tx:&rusqlite::Transaction<'_>,scope:&str,state:&Value)
+    ->Result<Vec<Value>,String>{
+    let tracked=recognition_learning_store::tracked_order_ids(tx,scope)?;
+    let mut ids=tracked.clone();
+    ids.extend(state["orders"].as_array().into_iter().flatten()
+        .filter(|order|order["confirmationSnapshot"]["recognitionBaseline"]["schemaVersion"]==1)
+        .filter_map(|order|order["id"].as_str().map(str::to_owned)));
+    let refs=ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut changed=Vec::new();
+    for mut input in learning_inputs(state,&refs){
+        let id=input["id"].as_str().ok_or("학습 주문 ID 누락")?.to_owned();
+        if input["learningActive"]!=true&&!tracked.contains(&id){continue;}
+        attach_learning_audit(tx,&mut input)?;
+        let digest=recognition_learning_store::fingerprint(&input)?;
+        if recognition_learning_store::cached_count(tx,scope,&id,&digest)?.is_none(){
+            changed.push(input);
+        }
+    }
+    Ok(changed)
+}
+
 // Shared read-only projection; the production adapter owns the
 // authorized database and transaction. Tests use an isolated SQLite
 // transaction, not a replacement contribution reader.
@@ -1061,6 +1116,18 @@ mod pattern_learning_lifecycle_tests{
         let mut conn=Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
+        conn.execute_batch("CREATE TABLE reception_edit_audit(
+            id TEXT PRIMARY KEY,order_id TEXT NOT NULL,source_raw TEXT NOT NULL,
+            initial_analysis_json TEXT NOT NULL,before_rows_json TEXT NOT NULL,
+            after_rows_json TEXT NOT NULL,recorded_at TEXT NOT NULL,context_json TEXT);").unwrap();
+        let recovery_ids=|conn:&mut Connection,state:&Value|{
+            let tx=conn.transaction().unwrap();
+            let ids=recoverable_learning_inputs(&tx,"test",state).unwrap().iter()
+                .map(|v|v["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            tx.commit().unwrap();
+            ids
+        };
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
         let persist=|conn:&mut Connection,state:&Value|{
             let input=learning_input(state,"a");
             let report=crate::gateway::summarize_learning_for_test(&input).unwrap();
@@ -1077,6 +1144,16 @@ mod pattern_learning_lifecycle_tests{
                 .filter_map(|f|f["amount"].as_i64()).sum()
         };
         let initial=persist(&mut conn,&state);
+        assert!(recovery_ids(&mut conn,&state).is_empty());
+        {
+            let tx=conn.transaction().unwrap();
+            recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
+            recognition_learning_store::mark_pending(&tx,"other-scope","unrelated").unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
+        assert_eq!(persist(&mut conn,&state),initial);
+        assert!(recovery_ids(&mut conn,&state).is_empty());
         assert_eq!(amount(&initial,"type","weakCandidates","name"),1);
         assert_eq!(amount(&initial,"product","weakCandidates","p"),1);
         assert_eq!(amount(&initial,"quantity","weakCandidates","2"),1);
@@ -1085,7 +1162,9 @@ mod pattern_learning_lifecycle_tests{
         state["orders"][0]["recipients"][0]=changed.clone();
         state["workflow"]["events"]=json!([{"action":"확정 주문 수정","reason":"quantity",
             "at":"2026-01-02T00:00:00Z","shipmentIds":["s"],"before":row,"after":changed}]);
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
         let partial=persist(&mut conn,&state);
+        assert!(recovery_ids(&mut conn,&state).is_empty());
         assert_eq!(amount(&partial,"type","weakCandidates","name"),1);
         assert_eq!(amount(&partial,"product","weakCandidates","p"),1);
         assert_eq!(amount(&partial,"quantity","weakCandidates","2"),0);
@@ -1094,7 +1173,13 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(amount(&partial,"quantity","pendingCorrectionCount",""),1);
         assert_eq!(persist(&mut conn,&state),partial);
         state["workflow"]["shipments"][0]["step"]=json!(0);
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
         assert!(persist(&mut conn,&state).is_empty());
+        assert!(recovery_ids(&mut conn,&state).is_empty());
+        state["orders"]=json!([]);
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
+        assert!(persist(&mut conn,&state).is_empty());
+        assert!(recovery_ids(&mut conn,&state).is_empty());
     }
     #[test]
     fn requested_type_learning_uses_native_assignment_and_audit(){
