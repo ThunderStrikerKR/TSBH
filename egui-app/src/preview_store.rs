@@ -1560,10 +1560,13 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
             inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
             assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());
-            // Exercise the later preparation phase with the existing source
-            // and an invalid backup location; no artificial training cohort.
+            // The fixture has no clients array: catalog projection fails
+            // before backup lookup. Verify that exact downstream error.
             let sources=PreviewStore::learning_source_candidates(&early_state,&pattern,None);
-            assert!(crate::gateway::prepare_learning_review(&query,Path::new(""),&early_state,sources,Some(&empty_audit)).is_err());
+            let error=crate::gateway::prepare_learning_review(&query,Path::new(""),&early_state,sources,Some(&empty_audit))
+                .expect_err("catalog projection must fail before backup lookup");
+            assert_eq!(error,"거래처 인덱스에는 clients 배열이 필요합니다.");
+            assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());
             let stored:String=isolated.query_row("SELECT diagnostic FROM recognition_learning_fit_review
                 WHERE scope='test' AND context_key=?1",[key],|r|r.get(0)).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(),*result);
