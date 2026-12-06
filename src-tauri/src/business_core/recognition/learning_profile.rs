@@ -285,8 +285,10 @@ fn fit_selected_both(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String
     let (feature,chosen)=fit_feature(prepared,false)?;
     Ok(json!({"feature":feature,"probability":fit_probability_replay(prepared,Some(chosen),ledger)?}))
 }
-// The native adapter reads the sealed ledger only for the already
-// selected training orders. Caller-supplied JSON cannot impersonate it.
+const INITIAL_MIN_ORDERS:usize=10;
+
+// Initial review verifies all retained cohorts; explicit-boundary diagnostics
+// verify only the selected training orders. Caller JSON cannot impersonate the ledger.
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
@@ -304,6 +306,22 @@ pub(super) fn fit_native(payload:&Value,
             .ok_or("현재 시각 변환 오류")?.fixed_offset())
     }else{None};
     let mut prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
+    if let Some(as_of)=initial_as_of.as_ref(){
+        let n=prepared.orders.len();
+        // Excluding unverified orders cannot increase the selected count.
+        // No ledger read when even the necessary total is impossible.
+        if n<3*INITIAL_MIN_ORDERS{
+            let mut review=initial_cohorts(&mut prepared,as_of)?;
+            review["preLedgerSelectedOrders"]=json!(n);
+            review["eligibleOrders"]=Value::Null;
+            return Ok(insufficient_initial_review(review,json!({
+                "scope":"all_initial_cohorts","status":"not_read","requestedOrders":0,
+                "preLedgerSelectedOrders":n,"verifiedContextOrders":Value::Null,
+                "excludedUnverifiedOrEmptyContext":Value::Null,
+                "excludedUnverified":Value::Null,"excludedEmptyContext":Value::Null
+            })));
+        }
+    }
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let training=prepared.orders.iter().filter(|o|o.part==Cohort::Training)
         .map(|o|&o.entry["sourceOrder"]).collect::<Vec<_>>();
@@ -326,12 +344,7 @@ pub(super) fn fit_native(payload:&Value,
         coverage["scope"]=json!("all_initial_cohorts");
         let review=initial_cohorts(&mut prepared,&as_of)?;
         if review["ready"]!=true{
-            return Ok(json!({"status":"insufficient_initial_review_data","feature":Value::Null,
-                "probability":{"status":"diagnostic_only","proposal":Value::Null,
-                    "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
-                    "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
-                    "eligibleForAutomaticDecision":false},
-                "initialReview":review,"ledgerCoverage":coverage}));
+            return Ok(insufficient_initial_review(review,coverage));
         }
         let mut result=fit_selected_both(&prepared,Some(&ledger))?;
         result["initialReview"]=review;
@@ -344,18 +357,28 @@ pub(super) fn fit_native(payload:&Value,
     Ok(result)
 }
 
+fn insufficient_initial_review(review:Value,coverage:Value)->Value{
+    json!({"status":"insufficient_initial_review_data","feature":Value::Null,
+        "probability":{"status":"diagnostic_only","proposal":Value::Null,
+            "historicalProvenanceVerified":false,"representativeLabelsVerified":false,
+            "approved":false,"decisionChanged":false,"activeBlendWeight":0.0,
+            "eligibleForAutomaticDecision":false},
+        "initialReview":review,"ledgerCoverage":coverage})
+}
+
 // Approved initial review only: 60/20/20 by eligible independent
 // orders, with no movement of an order across a time boundary.
 // The original cohort function remains the authority for membership.
 fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,String>{
     let n=prepared.orders.len();
     let mut review=json!({"ready":false,"eligibleOrders":n,"evaluationAsOf":as_of.to_rfc3339(),
-        "minimumRequestedTrainingOrders":10,"minimumCalibrationOrders":10,"minimumValidationOrders":10,
+        "minimumRequestedTrainingOrders":INITIAL_MIN_ORDERS,"minimumCalibrationOrders":INITIAL_MIN_ORDERS,
+        "minimumValidationOrders":INITIAL_MIN_ORDERS,
         "adoptionAuthorized":false});
     // Three disjoint groups of ten require at least thirty orders.
     // The actual split counts below decide readiness; rounding may
     // allow both twenty-percent cohorts to reach ten before fifty.
-    if n<30{
+    if n<3*INITIAL_MIN_ORDERS{
         review["reason"]=json!("insufficient_independent_orders_for_split");
         return Ok(review);
     }
@@ -379,10 +402,9 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
     if crossed>0{*prepared.exclusion_reasons.entry("outside_or_crossing_cohort".into()).or_default()+=crossed;}
     let count=|part|prepared.orders.iter().filter(|o|o.part==part).count();
     let requested=prepared.orders.iter().filter(|o|o.part==Cohort::Training&&
-        o.labels.iter().any(|label|label["reason"]=="verified_requested_type"&&
-            label["outcome"]=="explicit_correction_observed"&&label["sourceEvidenceStatus"]=="user_confirmed")).count();
+        o.labels.iter().any(learning_context::requested_type)).count();
     let (training,calibration_count,validation_count)=(count(Cohort::Training),count(Cohort::Calibration),count(Cohort::Validation));
-    let ready=requested>=10&&calibration_count>=10&&validation_count>=10;
+    let ready=requested>=INITIAL_MIN_ORDERS&&calibration_count>=INITIAL_MIN_ORDERS&&validation_count>=INITIAL_MIN_ORDERS;
     review["trainingOrders"]=json!(training);
     review["requestedTrainingOrders"]=json!(requested);
     review["calibrationOrders"]=json!(calibration_count);
@@ -1864,6 +1886,17 @@ mod tests{
         assert!(held["pairedCombinedConfirmedAgreement"].is_number());
         assert_eq!(held["probabilityMetricScope"],"fixed_baseline_competition_counterfactual");
         assert_eq!(held["combinedDecisionSamples"],held["combinedApplication"]["selectedLocalPolicyApplied"]);
+        // The existing verified recognition/confirmation fixture provides
+        // a nonempty initial type selection, still below the minimum.
+        // No new order copies or synthetic truth are needed.
+        let initial=json!({"pattern":pattern,"task":"type","initialReview":true,
+            "orders":[entry(1)]});
+        let review=fit_native(&initial,|_,_|panic!("one selected order cannot fill three cohorts")).unwrap();
+        assert_eq!(review["initialReview"]["preLedgerSelectedOrders"],1);
+        assert_eq!(review["initialReview"]["ready"],false);
+        assert_eq!(review["ledgerCoverage"]["status"],"not_read");
+        assert!(review["ledgerCoverage"]["verifiedContextOrders"].is_null());
+        assert!(review["feature"].is_null());
         // Reuse the existing fixture to exercise each invocation purpose.
         let prepared=prepare_orders(&request,true,None).unwrap();
         let ctx=prepared.ctx.as_ref().unwrap();
@@ -2103,13 +2136,13 @@ mod tests{
         // Initial policy enters the existing native diagnostic, never
         // evaluates a candidate on an insufficient cohort.
         let request=json!({"pattern":{"version":2,"roles":[1]},"task":"type","initialReview":true,"orders":[]});
-        let reviewed=fit_native(&request,|orders,key|{
-            assert!(orders.is_empty());
-            assert_eq!(key["task"],"type");
-            Ok(BTreeMap::new())
-        }).unwrap();
+        let reviewed=fit_native(&request,|_,_|panic!("insufficient orders must not read the ledger")).unwrap();
         assert_eq!(reviewed["initialReview"]["ready"],false);
-        assert_eq!(reviewed["initialReview"]["eligibleOrders"],0);
+        assert_eq!(reviewed["initialReview"]["preLedgerSelectedOrders"],0);
+        assert!(reviewed["initialReview"]["eligibleOrders"].is_null());
+        assert_eq!(reviewed["ledgerCoverage"]["status"],"not_read");
+        assert_eq!(reviewed["ledgerCoverage"]["requestedOrders"],0);
+        assert!(reviewed["ledgerCoverage"]["verifiedContextOrders"].is_null());
         assert!(reviewed["feature"].is_null());
         assert_eq!(reviewed["probability"]["approved"],false);
         assert_eq!(reviewed["probability"]["activeBlendWeight"],0.0);
@@ -2130,9 +2163,16 @@ mod tests{
         let mut prepared=PreparedOrders{pattern:&pattern,ctx:None,excluded:0,
             exclusion_reasons:BTreeMap::new(),orders:entries.iter().enumerate().map(|(i,entry)|
                 PreparedOrder{entry,raw:"",state:&state,client:None,part:Cohort::Training,
-                    labels:if i<10{vec![json!({"reason":"verified_requested_type",
-                        "outcome":"explicit_correction_observed","sourceEvidenceStatus":"user_confirmed"})]}
-                    else{Vec::new()},other_types:Vec::new()}).collect()};
+                    labels:if i<11{
+                        let mut label=json!({"task":"type","eligibleForCandidateLearning":true,
+                            "reason":"verified_requested_type","outcome":"explicit_correction_observed",
+                            "sourceEvidenceStatus":"user_confirmed","auditEvidenceStatus":"verified_transition",
+                            "initialFactVerified":false,"finalFactVerified":true,
+                            "positiveCandidates":["name"],"finalCandidates":["name"]});
+                        // The old partial predicate incorrectly counted this label.
+                        if i==10{label["finalFactVerified"]=json!(false);}
+                        if i==0{vec![label.clone(),label]}else{vec![label]}
+                    }else{Vec::new()},other_types:Vec::new()}).collect()};
         let review=initial_cohorts(&mut prepared,&as_of).unwrap();
         assert_eq!(review["trainingOrders"],27);
         assert_eq!(review["calibrationOrders"],10);
