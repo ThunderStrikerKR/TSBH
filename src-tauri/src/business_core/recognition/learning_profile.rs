@@ -347,7 +347,10 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
     let mut review=json!({"ready":false,"eligibleOrders":n,"evaluationAsOf":as_of.to_rfc3339(),
         "minimumRequestedTrainingOrders":10,"minimumCalibrationOrders":10,"minimumValidationOrders":10,
         "adoptionAuthorized":false});
-    if n<50{
+    // Three disjoint groups of ten require at least thirty orders.
+    // The actual split counts below decide readiness; rounding may
+    // allow both twenty-percent cohorts to reach ten before fifty.
+    if n<30{
         review["reason"]=json!("insufficient_independent_orders_for_split");
         return Ok(review);
     }
@@ -2108,5 +2111,30 @@ mod tests{
         let mut manual=request;
         manual["validationFrom"]=json!("2026-01-02T00:00:00Z");
         assert!(fit_native(&manual,|_,_|panic!("manual boundaries must not enter initial review")).is_err());
+        // Only exercise cohort arithmetic on already-selected synthetic
+        // records here. These labels are not source-validation or fit evidence.
+        let base=date(&json!("2026-01-01T00:00:00Z")).unwrap();
+        let as_of=base.clone()+chrono::Duration::days(1);
+        let entries=(0..48).map(|i|{
+            let start=base.clone()+chrono::Duration::minutes(i*2);
+            let end=start.clone()+chrono::Duration::minutes(if i==27{3}else{1});
+            json!({"analysisAt":start.to_rfc3339(),"sourceOrder":{"confirmedAt":end.to_rfc3339()}})
+        }).collect::<Vec<_>>();
+        let pattern=json!({"version":2,"roles":[1]});
+        let state=json!({});
+        let mut prepared=PreparedOrders{pattern:&pattern,ctx:None,excluded:0,
+            exclusion_reasons:BTreeMap::new(),orders:entries.iter().enumerate().map(|(i,entry)|
+                PreparedOrder{entry,raw:"",state:&state,client:None,part:Cohort::Training,
+                    labels:if i<10{vec![json!({"reason":"verified_requested_type",
+                        "outcome":"explicit_correction_observed","sourceEvidenceStatus":"user_confirmed"})]}
+                    else{Vec::new()},other_types:Vec::new()}).collect()};
+        let review=initial_cohorts(&mut prepared,&as_of).unwrap();
+        assert_eq!(review["trainingOrders"],27);
+        assert_eq!(review["calibrationOrders"],10);
+        assert_eq!(review["validationOrders"],10);
+        assert_eq!(review["requestedTrainingOrders"],10);
+        assert_eq!(review["excludedCrossingOrders"],1);
+        assert_eq!(review["ready"],true);
+        assert_eq!(review["adoptionAuthorized"],false);
     }
 }
