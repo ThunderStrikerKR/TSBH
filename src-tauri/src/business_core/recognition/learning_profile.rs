@@ -447,23 +447,23 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
         let input=if let Some(reserve)=reserve{
             // Digest the actually selected cohorts, exact labels and
             // frozen replay inputs, not a global business revision or now.
-            let (input,cohorts)=automatic_review_identity(&prepared,&ledger)?;
-            if !reserve(&input,&cohorts[2])?{
+            let (input,holdout)=automatic_review_identity(&prepared,&ledger)?;
+            if !reserve(&input,&holdout)?{
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
-            Some((input,cohorts))
+            Some((input,holdout))
         }else{None};
         let mut result=fit_selected_both(&prepared,Some(&ledger),input.is_some())?;
-        if let Some((input,cohorts))=input{
+        if let Some((input,holdout))=input{
             result["automaticReviewInput"]=json!(input);
             // Only retain cohort membership for an actually applicable
             // frozen candidate. It is evidence for a future independent
             // review, not permission to approve or consume this fit.
             if let Some(candidate)=result["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
-                candidate.insert("cohortOrderHashes".into(),json!({"training":cohorts[0],"calibration":cohorts[1],"validation":cohorts[2]}));
+                candidate.insert("cohortOrderHashes".into(),candidate_cohort_hashes(&prepared,holdout)?);
             }
         }
         result["initialReview"]=review;
@@ -479,14 +479,14 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
 // The trusted native adapter supplies frozen catalogs by digest. The
 // selected labels and replay inputs are the actual consumption boundary.
 fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<String,Value>)
-    ->Result<(String,[BTreeSet<String>;3]),String>{
+    ->Result<(String,BTreeSet<String>),String>{
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     digest.update(b"bando-initial-fit-review-v1\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
-    let mut cohorts:[BTreeSet<String>;3]=Default::default();
+    let mut holdout=BTreeSet::new();
     for order in orders{
         let source=&order.entry["sourceOrder"];
         let id=source["id"].as_str().ok_or("적합 주문 ID 누락")?;
@@ -498,10 +498,20 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
             catalog,order.raw,&order.client,&order.labels,counts)).map_err(|e|e.to_string())?;
         digest.update((entry.len() as u64).to_le_bytes());
         digest.update(entry);
-        let index=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>2};
-        cohorts[index].insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+        if order.part==Cohort::Validation{
+            holdout.insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+        }
     }
-    Ok((format!("{:x}",digest.finalize()),cohorts))
+    Ok((format!("{:x}",digest.finalize()),holdout))
+}
+fn candidate_cohort_hashes(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<Value,String>{
+    let mut used:[BTreeSet<String>;2]=Default::default();
+    for order in &prepared.orders{
+        let i=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>continue};
+        let id=order.entry["sourceOrder"]["id"].as_str().ok_or("적합 주문 ID 누락")?;
+        used[i].insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+    }
+    Ok(json!({"training":used[0],"calibration":used[1],"validation":holdout}))
 }
 
 fn insufficient_initial_review(review:Value,coverage:Value)->Value{
@@ -776,6 +786,7 @@ struct Decisions{
     applied:usize,no_support:usize,no_fit:usize,zero_weight:usize,not_applied:usize,not_observed:usize,
     replay_same:usize,replay_changed:usize,replay_baseline_failed:usize,
     local_match:usize,local_different:usize,local_unknown:usize,
+    baseline_incorrect_to_correct:usize,baseline_correct_to_incorrect:usize,
 }
 impl Decisions{
     fn record(&mut self,value:Result<Option<bool>,()>,fallback:bool){
@@ -793,6 +804,18 @@ impl Decisions{
         self.replay_baseline_failed+=other.replay_baseline_failed;
         self.local_match+=other.local_match;self.local_different+=other.local_different;
         self.local_unknown+=other.local_unknown;
+        self.baseline_incorrect_to_correct+=other.baseline_incorrect_to_correct;
+        self.baseline_correct_to_incorrect+=other.baseline_correct_to_incorrect;
+    }
+    // Correctness here includes unresolved and failed analyses as not
+    // correct; the existing decision totals retain those distinctions.
+    fn record_correctness_change(&mut self,baseline:bool,candidate:bool){
+        self.baseline_incorrect_to_correct+=usize::from(!baseline&&candidate);
+        self.baseline_correct_to_incorrect+=usize::from(baseline&&!candidate);
+    }
+    fn correctness_change_wire(&self)->Value{
+        json!({"baselineNotCorrectToCorrect":self.baseline_incorrect_to_correct,
+            "baselineCorrectToNotCorrect":self.baseline_correct_to_incorrect})
     }
     // Application refers only to the chosen local competition. A policy
     // can participate in a discarded composition without appearing here.
@@ -949,9 +972,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     // independently evaluated trial may return the same relationship.
     let reused=|mode|mode==1&&feature_index.is_none()||mode==2&&blend_index.is_none();
     let values=|mode:usize|outcomes[if reused(mode){0}else{mode}].as_ref();
+    let compare_correctness=requested_decisions.is_some();
     for (j,o) in order.labels.iter().enumerate(){
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
         let baseline=values(0).map(|v|&v[j]);
+        let baseline_correct=compare_correctness&&baseline.is_some_and(|v|v.is_some()&&v==&truth[j]);
         let mut requested=requested_decisions.as_deref_mut().filter(|_|learning_context::requested_type(o));
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
@@ -960,6 +985,11 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             let decision=&mut result.decisions[mode][label];
             decision.record(outcome,reused(mode)&&target.is_some());
             if let Some(requested)=requested.as_deref_mut(){requested[mode].record(outcome,reused(mode)&&target.is_some());}
+            if compare_correctness&&mode!=0{
+                let correct=outcome==Ok(Some(true));
+                decision.record_correctness_change(baseline_correct,correct);
+                if let Some(requested)=requested.as_deref_mut(){requested[mode].record_correctness_change(baseline_correct,correct);}
+            }
             if mode==2{
                 let status=if compare_local{application[j]}else{disabled_status};
                 let local=if compare_local{local_match[j]}else{None};
@@ -1544,9 +1574,16 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,feature:Option<weights::P
         report["approvalReview"]=json!({"status":"not_authorized",
             "reason":"approval_policy_unconfirmed",
             "comparisonReference":"baseline-v1",
+            "sameCaseComparison":{
+                "unchangedProxy":{"feature":metrics[0].decisions[1].correctness_change_wire(),
+                    "combined":metrics[0].decisions[2].correctness_change_wire()},
+                "explicitCorrection":{"feature":metrics[1].decisions[1].correctness_change_wire(),
+                    "combined":metrics[1].decisions[2].correctness_change_wire()}},
             "requestedTypeHoldout":{"eligible":n,"baseline":d.wire(n),
                 "feature":requested_decisions[1].wire(n),"combined":requested_decisions[2].wire(n),
-                "combinedApplication":requested_decisions[2].application_wire()},
+                "combinedApplication":requested_decisions[2].application_wire(),
+                "featureComparison":requested_decisions[1].correctness_change_wire(),
+                "combinedComparison":requested_decisions[2].correctness_change_wire()},
             "frozenCandidate":frozen});
     }
     Ok(report)
@@ -2155,7 +2192,18 @@ mod tests{
         assert_eq!(zero_result.decisions[2][0].zero_weight,zero_result.eligible[0]);
         assert_eq!(zero_result.decisions[2][0].local_unknown,0);
         let positive_spec=BlendSpec{fit:&force_trial,..zero_spec};
-        let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false,None);
+        // Same-case transitions use the already produced decisions. This
+        // existing relationship fixture exercises the arithmetic only;
+        // it does not authorize a type model or production approval.
+        let mut requested=[Decisions::default();3];
+        let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false,Some(&mut requested));
+        for label in 0..2{
+            let base=positive_result.decisions[0][label];
+            let candidate=positive_result.decisions[2][label];
+            assert_eq!(base.correct+candidate.baseline_incorrect_to_correct,
+                candidate.correct+candidate.baseline_correct_to_incorrect);
+        }
+        assert!(requested.iter().all(|d|d.correct+d.wrong+d.unresolved+d.failed==0));
         assert!(!positive_result.samples.is_empty());
         assert_eq!(positive_result.decisions[2][0].fallback,0);
         let d=positive_result.decisions[2][0];
@@ -2461,16 +2509,21 @@ mod tests{
         }).collect::<Vec<_>>();
         for (order,entry) in prepared.orders.iter_mut().zip(&identity_entries){order.entry=entry;}
         let ledger=BTreeMap::new();
-        let (first,cohorts)=automatic_review_identity(&prepared,&ledger).unwrap();
-        assert_eq!(cohorts.each_ref().map(BTreeSet::len),[27,10,10]);
-        assert!(cohorts[0].is_disjoint(&cohorts[1])&&cohorts[0].is_disjoint(&cohorts[2])&&cohorts[1].is_disjoint(&cohorts[2]));
+        let (first,holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        assert_eq!(holdout.len(),10);
+        let cohorts=candidate_cohort_hashes(&prepared,holdout.clone()).unwrap();
+        let hashes=|part:&str|cohorts[part].as_array().unwrap().iter().map(|v|v.as_str().unwrap()).collect::<BTreeSet<_>>();
+        let training=hashes("training");let calibration=hashes("calibration");let validation=hashes("validation");
+        assert_eq!([training.len(),calibration.len(),validation.len()],[27,10,10]);
+        assert!(training.is_disjoint(&calibration)&&training.is_disjoint(&validation)&&calibration.is_disjoint(&validation));
         prepared.orders.reverse();
-        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),cohorts.clone()));
+        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),holdout.clone()));
         let changed=prepared.orders.iter_mut().find(|o|o.part==Cohort::Training&&!o.labels.is_empty()).unwrap();
         changed.labels[0]["finalCandidates"]=json!(["address"]);
-        let (next,same_cohorts)=automatic_review_identity(&prepared,&ledger).unwrap();
+        let (next,same_holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
         assert_ne!(next,first);
-        assert_eq!(same_cohorts,cohorts);
+        assert_eq!(same_holdout,holdout);
+        assert_eq!(candidate_cohort_hashes(&prepared,same_holdout).unwrap(),cohorts);
         // Frozen support is the exact input to the verified blend, not a
         // reference to the mutable ledger. This is a wire-format check,
         // not an approval or a positive fit on the arithmetic fixture.
