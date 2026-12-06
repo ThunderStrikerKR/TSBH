@@ -1229,34 +1229,46 @@ fn request_learning_review(){
                     let state=crate::business_state::load()?;
                     let query=serde_json::json!({"pattern":contexts[0].2["pattern"],"task":"type","initialReview":true});
                     let (request,coverage,early)=prepare_learning_review(&query,&business,&state,Some(&conn))?;
-                    PreviewStore::verify_fit_source(&conn,version)?;
                     Ok((request,coverage,early,version))
                 })();
                 let Ok((request,coverage,early,version))=prepared else{
                     eprintln!("recognition fit review preparation deferred");continue;
                 };
                 let Some(revision)=coverage["businessRevision"].as_u64()else{continue;};
-                // The native digest check is also shared; the borrowed
-                // request cannot be mutated while its catalog map is live.
-                let Ok(catalogs)=recognition::validated_fit_catalogs(&request)else{
-                    eprintln!("recognition fit review catalog verification deferred");continue;
-                };
+                // Common verification is evaluated at one native time
+                // for this immutable pattern request, not per context.
+                let mut inputs=crate::preview_store::FitReviewInputs::new(&request,&scope,version);
+                if inputs.begin(&conn).is_err(){continue;}
+                let shared=if early.is_none(){
+                    match recognition::prepare_initial_fit_review(&request){
+                        Ok(value)=>Some(value),Err(_)=>{eprintln!("recognition fit review verification deferred");continue;}
+                    }
+                }else{None};
+                let inputs=std::cell::RefCell::new((&mut conn,inputs));
                 for (key,generation,context) in contexts{
                     let result=(||->Result<(),String>{
                         verify_learning_revision(&business,revision)?;
-                        PreviewStore::verify_fit_source(&conn,version)?;
+                        {
+                            let (conn,source)=&mut *inputs.borrow_mut();
+                            source.begin(conn)?;
+                        }
                         let query=serde_json::json!({"task":"type","clientId":context["client"]});
                         let mut result=if let Some(early)=&early{early.clone()}else{
-                            recognition::fit_confirmed_profiles_review(&request,&query,&catalogs,
-                                |orders,key|PreviewStore::read_verified_candidate_orders(&business,orders,key),
+                            recognition::fit_confirmed_profiles_review(shared.as_ref().ok_or("공통 적합 입력 누락")?,&query,
+                                |orders,key|{
+                                    let (conn,source)=&mut *inputs.borrow_mut();
+                                    source.read(conn,orders,key)
+                                },
                                 |input,holdout|{
                                     verify_learning_revision(&business,revision)?;
-                                    PreviewStore::reserve_fit_review(&mut conn,&scope,&key,generation,version,input,holdout)
+                                    let (conn,source)=&mut *inputs.borrow_mut();
+                                    source.reserve(conn,&key,generation,input,holdout)
                                 })?
                         };
                         verify_learning_revision(&business,revision)?;
                         result["inputCoverage"]=coverage.clone();
-                        PreviewStore::finish_fit_review(&mut conn,&business,&scope,&key,generation,version,&result)
+                        let (conn,source)=&mut *inputs.borrow_mut();
+                        source.finish(conn,&business,&key,generation,&result)
                     })();
                     if result.is_err(){eprintln!("recognition fit review deferred");}
                 }

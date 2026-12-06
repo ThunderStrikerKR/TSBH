@@ -279,14 +279,13 @@ pub(crate) fn fit_confirmed_profiles(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     learning_profile::fit_native(payload,read_facts)
 }
-pub(crate) fn validated_fit_catalogs(payload:&Value)->Result<learning_profile::FrozenCatalogs<'_>,String>{
-    learning_profile::frozen_catalogs(payload)
+pub(crate) fn prepare_initial_fit_review(payload:&Value)->Result<learning_profile::InitialFitReview<'_>,String>{
+    learning_profile::prepare_initial_fit_review(payload)
 }
-pub(crate) fn fit_confirmed_profiles_review<'a>(payload:&'a Value,query:&'a Value,
-    catalogs:&learning_profile::FrozenCatalogs<'a>,
+pub(crate) fn fit_confirmed_profiles_review<'a>(review:&learning_profile::InitialFitReview<'a>,query:&'a Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&std::collections::BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
-    learning_profile::fit_native_review(payload,query,catalogs,read_facts,reserve)
+    learning_profile::fit_native_review(review,query,read_facts,reserve)
 }
 
 fn reception_state(state:&Value)->Result<Value,String>{

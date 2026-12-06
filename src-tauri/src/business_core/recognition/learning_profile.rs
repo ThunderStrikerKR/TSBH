@@ -157,12 +157,22 @@ struct PreparedOrders<'a>{
     excluded:usize,
     exclusion_reasons:BTreeMap<String,usize>,
 }
+// Common eligibility is tied to the immutable request and one evaluation
+// time. Only actual context selection and fitting are repeated.
+struct VerifiedOrder<'a>{
+    entry:&'a Value,raw:&'a str,state:&'a Value,client:Option<Value>,part:Cohort,compared:Value,
+}
+struct VerifiedOrders<'a>{
+    pattern:&'a Value,contextual:bool,orders:Vec<VerifiedOrder<'a>>,
+    exclusion_reasons:BTreeMap<String,usize>,
+}
 fn prepare_orders<'a>(payload:&'a Value,require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
     let catalogs=frozen_catalogs(payload)?;
-    prepare_orders_with_catalogs(payload,payload,&catalogs,require_calibration,initial_as_of)
+    let common=verify_orders(payload,&catalogs,require_calibration,initial_as_of)?;
+    select_orders(&common,payload)
 }
-fn prepare_orders_with_catalogs<'a>(payload:&'a Value,query:&'a Value,catalogs:&FrozenCatalogs<'a>,
-    require_calibration:bool,initial_as_of:Option<&Date>)->Result<PreparedOrders<'a>,String>{
+fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
+    require_calibration:bool,initial_as_of:Option<&Date>)->Result<VerifiedOrders<'a>,String>{
     let pattern=&payload["pattern"];
     if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
         !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
@@ -184,7 +194,7 @@ fn prepare_orders_with_catalogs<'a>(payload:&'a Value,query:&'a Value,catalogs:&
         }else{None};
         (calibration,Some(validation),as_of)
     };
-    let ctx=if calibration.is_some()||initial_as_of.is_some(){Some(relation_context(query,pattern)?)}else{None};
+    let contextual=calibration.is_some()||initial_as_of.is_some();
     let mut ids=BTreeSet::new();
     let mut selected=Vec::new();
     let mut exclusion_reasons=BTreeMap::<String,usize>::new();
@@ -210,26 +220,40 @@ fn prepare_orders_with_catalogs<'a>(payload:&'a Value,query:&'a Value,catalogs:&
             Ok(input)=>input,
             Err(reason)=>{exclude(&reason);continue;}
         };
-        let Ok(mut compared)=verified_comparison(source)else{exclude("unverified_audit_manifest");continue;};
+        let Ok(compared)=verified_comparison(source)else{exclude("unverified_audit_manifest");continue;};
+        selected.push(VerifiedOrder{entry,raw,state,client,part,compared});
+    }
+    Ok(VerifiedOrders{pattern,contextual,orders:selected,exclusion_reasons})
+}
+fn select_orders<'a>(common:&VerifiedOrders<'a>,query:&'a Value)->Result<PreparedOrders<'a>,String>{
+    let pattern=common.pattern;
+    let ctx=if common.contextual{Some(relation_context(query,pattern)?)}else{None};
+    let mut selected=Vec::new();
+    let mut exclusion_reasons=common.exclusion_reasons.clone();
+    let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
+    for order in &common.orders{
+        let (entry,raw,state,client,part,compared)=(order.entry,order.raw,order.state,&order.client,&order.part,&order.compared);
+        let source=&entry["sourceOrder"];
         if ctx.as_ref().is_some_and(|c|c.client.is_some()&&
-            learning_context::client_context(source,&compared).as_deref()!=c.client){
+            learning_context::client_context(source,compared).as_deref()!=c.client){
             exclude("client_context_unverified");continue;
         }
-        let labels=match compared["observations"].take(){Value::Array(rows)=>rows,_=>{exclude("observations_missing");continue;}};
-        let keep_types=part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
+        let Some(labels)=compared["observations"].as_array()else{exclude("observations_missing");continue;};
+        let keep_types=*part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
         let mut selected_labels=Vec::new();
         let mut other_types=Vec::new();
         for o in labels{
             if o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
                 matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))&&
                 ctx.as_ref().is_none_or(|c|c.matches(&o)){
-                selected_labels.push(o);
+                selected_labels.push(o.clone());
             }else if keep_types&&o["task"]=="type"&&o["sourceOnly"]!=true{
-                other_types.push(o);
+                other_types.push(o.clone());
             }
         }
         if selected_labels.is_empty(){exclude("no_eligible_context_observations");continue;}
-        selected.push(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types});
+        selected.push(PreparedOrder{entry,raw,state,client:client.clone(),labels:selected_labels,part:*part,other_types});
+    }
     }
     let excluded=exclusion_reasons.values().sum();
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
@@ -320,32 +344,40 @@ pub(super) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
 // verify only the selected training orders. Caller JSON cannot impersonate the ledger.
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
-    fit_native_inner(payload,read_facts,None,None)
+    let initial_as_of=native_initial_time(payload)?;
+    let prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
+    fit_native_prepared(prepared,initial_as_of,read_facts,None)
 }
-pub(super) fn fit_native_review<'a>(payload:&'a Value,query:&'a Value,catalogs:&FrozenCatalogs<'a>,
-    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
-    if payload["initialReview"]!=true||query["task"]!=payload["task"]{
-        return Err("자동 적합은 초기 검토만 지원합니다.".into());
-    }
-    fit_native_inner(payload,read_facts,Some(&mut reserve),Some((query,catalogs)))
-}
-fn fit_native_inner<'a>(payload:&'a Value,
-    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>)->Result<bool,String>>,
-    shared:Option<(&'a Value,&FrozenCatalogs<'a>)>)->Result<Value,String>{
+fn native_initial_time(payload:&Value)->Result<Option<Date>,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
     // It cannot approve a policy or treat caller timestamps as history.
-    let initial_as_of=if payload["initialReview"]==true{
+    Ok(if payload["initialReview"]==true{
         if ["calibrationFrom","validationFrom","evaluationAsOf"].iter().any(|key|payload.get(*key).is_some()){
             return Err("초기 적합 검토에는 수동 시간 경계를 지정하지 않습니다.".into());
         }
         if payload["task"]!="type"{return Err("초기 적합 검토는 검증된 확인 요청 유형부터 지원합니다.".into());}
         Some(initial_review_now()?)
-    }else{None};
-    let mut prepared=if let Some((query,catalogs))=shared{
-        prepare_orders_with_catalogs(payload,query,catalogs,true,initial_as_of.as_ref())?
-    }else{prepare_orders(payload,true,initial_as_of.as_ref())?};
+    }else{None})
+}
+pub(crate) struct InitialFitReview<'a>{
+    common:VerifiedOrders<'a>,as_of:Date,
+}
+pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitReview<'_>,String>{
+    let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
+    let catalogs=frozen_catalogs(payload)?;
+    let common=verify_orders(payload,&catalogs,true,Some(&as_of))?;
+    Ok(InitialFitReview{common,as_of})
+}
+pub(super) fn fit_native_review<'a>(review:&InitialFitReview<'a>,query:&'a Value,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    mut reserve:impl FnMut(&str,&BTreeSet<String>)->Result<bool,String>)->Result<Value,String>{
+    if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
+    let prepared=select_orders(&review.common,query)?;
+    fit_native_prepared(prepared,Some(review.as_of.clone()),read_facts,Some(&mut reserve))
+}
+fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>)->Result<bool,String>>)->Result<Value,String>{
     if let Some(as_of)=initial_as_of.as_ref(){
         if let Some(review)=initial_review_before_ledger(&prepared,as_of){
             return Ok(review);
@@ -1995,6 +2027,17 @@ mod tests{
         assert_eq!(review["ledgerCoverage"]["status"],"not_read");
         assert!(review["ledgerCoverage"]["verifiedContextOrders"].is_null());
         assert!(review["feature"].is_null());
+        // Both real context selections consume the same verified order.
+        let shared=prepare_initial_fit_review(&initial).unwrap();
+        assert_eq!(shared.common.orders.len(),1);
+        let plain=select_orders(&shared.common,&initial).unwrap();
+        assert_eq!(plain.orders.len(),1);
+        let other=json!({"task":"type","clientId":"not-the-verified-client"});
+        let scoped=select_orders(&shared.common,&other).unwrap();
+        assert!(scoped.orders.is_empty());
+        assert_eq!(scoped.exclusion_reasons.get("client_context_unverified"),Some(&1));
+        let shared_result=fit_native_review(&shared,&initial,|_,_|panic!("insufficient"),|_,_|panic!("insufficient")).unwrap();
+        assert_eq!(shared_result["initialReview"]["preLedgerSelectedOrders"],1);
         // Reuse the existing fixture to exercise each invocation purpose.
         let prepared=prepare_orders(&request,true,None).unwrap();
         let ctx=prepared.ctx.as_ref().unwrap();

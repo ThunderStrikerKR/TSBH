@@ -62,6 +62,7 @@ impl From<LearningError> for String{
 
 // Only constructed by verification of the source fingerprint and fact proof.
 // The foreground caller retains it for a single audit read transaction.
+#[derive(PartialEq,Eq)]
 pub(super) struct VerifiedFacts(Vec<Fact>);
 impl VerifiedFacts{
     pub(super) fn len(&self)->usize{self.0.len()}

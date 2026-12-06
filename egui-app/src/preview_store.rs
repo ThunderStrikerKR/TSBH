@@ -873,32 +873,6 @@ impl PreviewStore {
     pub(crate) fn fit_source_version(conn:&Connection)->Result<i64,String>{
         conn.query_row("PRAGMA data_version",[],|r|r.get(0)).map_err(|e|e.to_string())
     }
-    pub(crate) fn verify_fit_source(conn:&Connection,version:i64)->Result<(),String>{
-        if Self::fit_source_version(conn)?!=version{return Err("적합 감사/원장 입력 변경: 검토 보류".into());}
-        Ok(())
-    }
-    pub(crate) fn reserve_fit_review(conn:&mut Connection,scope:&str,key:&str,generation:i64,
-        version:i64,input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        Self::verify_fit_source(&tx,version)?;
-        let allowed=recognition_learning_store::reserve_fit_review(&tx,scope,key,generation,input,holdout)?;
-        tx.commit().map_err(|e|e.to_string())?;
-        Ok(allowed)
-    }
-    pub(crate) fn finish_fit_review(conn:&mut Connection,business:&Path,scope:&str,key:&str,generation:i64,
-        version:i64,result:&Value)->Result<(),String>{
-        if crate::business_state::authorized_business_write_path()?.canonicalize()
-            .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("적합 원본 DB 변경".into());}
-        let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
-        let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
-            [],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        Self::verify_fit_source(&tx,version)?;
-        recognition_learning_store::finish_fit_review(&tx,scope,key,generation,result)?;
-        tx.commit().map_err(|e|e.to_string())
-    }
-
     fn learning_connection()->Result<(Connection,PathBuf,String),String>{
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
@@ -1180,17 +1154,106 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
     Ok(())
 }
 
+// One automatic pattern request owns only the facts actually read by
+// its contexts. The token is a fast path, not proof that inputs changed.
+pub(crate) struct FitReviewInputs<'a>{
+    request:&'a Value,scope:&'a str,version:i64,
+    facts:BTreeMap<String,(String,Option<recognition_learning_store::VerifiedFacts>)>,
+    consumed:std::collections::BTreeSet<String>,
+}
+impl<'a> FitReviewInputs<'a>{
+    pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64)->Self{
+        Self{request,scope,version,facts:BTreeMap::new(),consumed:Default::default()}
+    }
+    fn refresh(&mut self,tx:&rusqlite::Transaction<'_>)->Result<(),String>{
+        let version=PreviewStore::fit_source_version(tx)?;
+        if version==self.version{return Ok(());}
+        // Immutable source entries include every audit-dependent order
+        // that could enter selection. Missing catalog/time inputs cannot
+        // become eligible from an audit-only change.
+        for entry in self.request["orders"].as_array().into_iter().flatten(){
+            let source=&entry["sourceOrder"];
+            let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
+            if Value::Array(audit_events_for_order(tx,id)?)!=source["recognitionAuditEvents"]{
+                return Err("적합 감사 입력 변경: 검토 보류".into());
+            }
+        }
+        // Only the current context's consumed facts must still match.
+        // Other cached facts are discarded, not eagerly reverified.
+        for id in &self.consumed{
+            let (digest,previous)=self.facts.get(id).ok_or("적합 원장 입력 누락")?;
+            if &recognition_learning_store::verified_facts(tx,self.scope,id,digest)?!=previous{
+                return Err("적합 원장 입력 변경: 검토 보류".into());
+            }
+        }
+        self.facts.retain(|id,_|self.consumed.contains(id));
+        self.version=version;
+        Ok(())
+    }
+    pub(crate) fn begin(&mut self,conn:&Connection)->Result<(),String>{
+        self.consumed.clear();
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        self.refresh(&tx)?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+    pub(crate) fn read(&mut self,conn:&Connection,orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
+        if orders.is_empty(){return Ok(BTreeMap::new());}
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        self.refresh(&tx)?;
+        let result=verified_candidate_orders_with(orders,|order,id|{
+            // All orders come from this same immutable, duplicate-checked
+            // native request; no caller-supplied replacements are accepted.
+            if !self.facts.contains_key(id){
+                let digest=recognition_learning_store::fingerprint(order)?;
+                let facts=recognition_learning_store::verified_facts(&tx,self.scope,id,&digest)?;
+                self.facts.insert(id.to_owned(),(digest,facts));
+            }
+            self.consumed.insert(id.to_owned());
+            self.facts[id].1.as_ref().map(|facts|facts.candidate_orders(key)).transpose()
+                .map(|v|v.map(|counts|counts.unwrap_or(Value::Null)))
+        })?;
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(result)
+    }
+    pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
+        input:&str,holdout:&std::collections::BTreeSet<String>)->Result<bool,String>{
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        self.refresh(&tx)?;
+        let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout)?;
+        tx.commit().map_err(|e|e.to_string())?;
+        Ok(allowed)
+    }
+    pub(crate) fn finish(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
+        if crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"적합 원본 DB 식별 실패")?!=business{return Err("적합 원본 DB 변경".into());}
+        let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+            [],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        self.refresh(&tx)?;
+        recognition_learning_store::finish_fit_review(&tx,self.scope,key,generation,result)?;
+        tx.commit().map_err(|e|e.to_string())
+    }
+}
+
 // Shared read-only projection; the production adapter owns the
 // authorized database and transaction. Tests use an isolated SQLite
 // transaction, not a replacement contribution reader.
 fn verified_candidate_orders_in(tx:&rusqlite::Transaction<'_>,scope:&str,
     orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
+    verified_candidate_orders_with(orders,|order,id|{
+        let digest=recognition_learning_store::fingerprint(order)?;
+        let Some(facts)=recognition_learning_store::verified_facts(tx,scope,id,&digest)?else{return Ok(None);};
+        Ok(Some(facts.candidate_orders(key)?.unwrap_or(Value::Null)))
+    })
+}
+fn verified_candidate_orders_with(orders:&[&Value],
+    mut counts:impl FnMut(&Value,&str)->Result<Option<Value>,String>)->Result<BTreeMap<String,Value>,String>{
     let mut result=BTreeMap::new();
     for order in orders{
         let id=order["id"].as_str().ok_or("학습 주문 ID 누락")?;
-        let digest=recognition_learning_store::fingerprint(order)?;
-        let Some(facts)=recognition_learning_store::verified_facts(tx,scope,id,&digest)?else{continue;};
-        result.insert(id.to_owned(),facts.candidate_orders(key)?.unwrap_or(Value::Null));
+        if let Some(value)=counts(order,id)?{result.insert(id.to_owned(),value);}
     }
     Ok(result)
 }
@@ -1238,14 +1301,21 @@ mod pattern_learning_lifecycle_tests{
         contender.try_lock().unwrap();
         drop(contender);
         fs::remove_file(&lock_path).unwrap();
-        // Same-connection writes preserve the shared snapshot token; a
-        // committed external write invalidates it before another consumer.
+        // Reuse the actual source projection and verify that unrelated
+        // writes do not invalidate it, while a changed audit does.
+        let mut input=learning_input(&state,"a");
+        attach_learning_audit(&conn,&mut input).unwrap();
+        let request=json!({"orders":[{"sourceOrder":input}]});
         let version=PreviewStore::fit_source_version(&conn).unwrap();
+        let mut review=FitReviewInputs::new(&request,"test",version);
         conn.execute_batch("CREATE TABLE fit_version_test(x INTEGER)").unwrap();
-        PreviewStore::verify_fit_source(&conn,version).unwrap();
+        review.begin(&conn).unwrap();
         let external=Connection::open(&path).unwrap();
         external.execute("INSERT INTO fit_version_test VALUES(1)",[]).unwrap();
-        assert!(PreviewStore::verify_fit_source(&conn,version).is_err());
+        review.begin(&conn).unwrap();
+        external.execute("INSERT INTO reception_edit_audit VALUES('changed','a','가','{}','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
+        assert!(review.begin(&conn).is_err());
+        external.execute("DELETE FROM reception_edit_audit WHERE id='changed'",[]).unwrap();
         drop(external);
         conn.execute_batch("DROP TABLE fit_version_test").unwrap();
         assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
