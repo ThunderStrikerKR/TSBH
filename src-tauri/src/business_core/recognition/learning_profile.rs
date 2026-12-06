@@ -2269,5 +2269,30 @@ mod tests{
         assert_eq!(review["excludedCrossingOrders"],1);
         assert_eq!(review["ready"],true);
         assert_eq!(review["adoptionAuthorized"],false);
+        // The identity helper consumes the selected cohort, labels and
+        // verified frozen catalog digest, not wall clock or row ordering.
+        // Use the existing arithmetic fixture only; no independent
+        // production labels or automatic approval are inferred.
+        let ctx=RelationContext{pattern:&pattern,task:"type",kind:"",client:None};
+        prepared.ctx=Some(ctx);
+        let catalog_digest=catalog_input_digest(&json!({"products":[],"aliases":[],"clients":[]})).unwrap();
+        let identity_entries=prepared.orders.iter().enumerate().map(|(i,o)|{
+            let mut entry=o.entry.clone();
+            entry["sourceOrder"]["id"]=json!(format!("fixture-{i}"));
+            entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["recognitionContext"]["catalogInputDigest"]=json!(catalog_digest);
+            entry
+        }).collect::<Vec<_>>();
+        for (order,entry) in prepared.orders.iter_mut().zip(&identity_entries){order.entry=entry;}
+        let ledger=BTreeMap::new();
+        let (first,holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        assert_eq!(holdout.len(),10);
+        prepared.orders.reverse();
+        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),holdout.clone()));
+        let changed=prepared.orders.iter_mut().find(|o|o.part==Cohort::Training&&!o.labels.is_empty()).unwrap();
+        changed.labels[0]["finalCandidates"]=json!(["address"]);
+        let (next,same_holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        assert_ne!(next,first);
+        assert_eq!(same_holdout,holdout);
     }
 }

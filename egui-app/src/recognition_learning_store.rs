@@ -471,7 +471,7 @@ pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generati
     let diagnostic=serde_json::to_string(result).map_err(|e|e.to_string())?;
     let changed=tx.execute("UPDATE recognition_learning_fit_review
         SET completed=?4, last_input=CASE WHEN ?5 IS NULL THEN last_input ELSE ?5 END,
-            diagnostic=?6
+            diagnostic=CASE WHEN ?5 IS NULL AND last_input IS NOT NULL THEN diagnostic ELSE ?6 END
         WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND generation=?4 AND completed<>?4
             AND (?5 IS NULL OR reserved_input=?5)",
         params![scope,FEATURE_VERSION,key,generation,completed_input,diagnostic]).map_err(|e|e.to_string())?;
@@ -634,6 +634,12 @@ mod pattern_learning_ledger_tests{
         let tx=conn.transaction().unwrap();
         assert!(!reserve_fit_review(&tx,"db",&context,2,"first",&holdout).unwrap());
         assert!(!reserve_fit_review(&tx,"db",&context,2,"different",&holdout).unwrap());
+        let blocked=json!({"probability":{"approved":false,"activeBlendWeight":0.0,
+            "eligibleForAutomaticDecision":false}});
+        finish_fit_review(&tx,"db",&context,2,&blocked).unwrap();
+        let kept:String=tx.query_row("SELECT diagnostic FROM recognition_learning_fit_review
+            WHERE scope='db' AND context_key=?1",params![&context],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(),result);
         revoke_pending(&tx,"db","type-a").unwrap();
         tx.rollback().unwrap();
         assert_eq!(pending_fit_reviews(&conn,"db").unwrap(),vec![(context,2)]);

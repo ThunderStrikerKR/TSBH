@@ -1258,6 +1258,13 @@ mod pattern_learning_lifecycle_tests{
         let tx=conn.transaction().unwrap();
         assert!(recognition_learning_store::cached_count(&tx,"test","a",&digest).unwrap().is_some_and(|n|n>0));
         tx.commit().unwrap();
+        // The same committed recovery delta must publish a durable
+        // review notification even when other orders were deferred.
+        let pending=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap();
+        assert!(!pending.is_empty());
+        let reopened=Connection::open(&path).unwrap();
+        assert_eq!(recognition_learning_store::pending_fit_reviews(&reopened,"test").unwrap(),pending);
+        drop(reopened);
         state["orders"].as_array_mut().unwrap().retain(|o|o["id"]=="a");
         state["workflow"]["shipments"].as_array_mut().unwrap().retain(|s|s["orderId"]=="a");
         let amount=|facts:&Vec<Value>,task:&str,metric:&str,candidate:&str|->i64{
@@ -1352,6 +1359,7 @@ mod pattern_learning_lifecycle_tests{
         state["orders"].as_array_mut().unwrap().push(next);
         state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
             "id":"next-shipment","orderId":"z-after-write-failure","groupId":"g","step":1}));
+        let pending_before=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap();
         let visited=std::cell::RefCell::new(Vec::new());
         assert!(recover_learning_in(&mut conn,"test",&state,|input|{
             let id=input["id"].as_str().unwrap();
@@ -1366,6 +1374,9 @@ mod pattern_learning_lifecycle_tests{
             summarize(input)
         },||Ok(())).is_err());
         assert_eq!(*visited.borrow(),vec!["a".to_owned(),"z-after-write-failure".to_owned()]);
+        let pending_after=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap();
+        assert!(!pending_before.is_empty());
+        assert_eq!(pending_after,pending_before.into_iter().map(|(key,generation)|(key,generation+1)).collect::<Vec<_>>());
         let next_input=learning_input(&state,"z-after-write-failure");
         let next_digest=recognition_learning_store::fingerprint(&next_input).unwrap();
         let tx=conn.transaction().unwrap();
