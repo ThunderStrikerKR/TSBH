@@ -1197,27 +1197,42 @@ mod pattern_learning_lifecycle_tests{
             recover_learning_in(conn,"test",state,&summarize,||Ok(())).unwrap();
             recognition_learning_store::pattern_totals(conn,"test",&pattern).unwrap()
         };
-        // A malformed audit belongs to one independent order, not to all
-        // recovery orders. It must remain pending while the good order seals.
-        let mut broken=state["orders"][0].clone();
-        broken["id"]=json!("0-broken");
-        state["orders"].as_array_mut().unwrap().push(broken);
-        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
-            "id":"broken-shipment","orderId":"0-broken","groupId":"g","step":1}));
+        // First fail on malformed JSON and on a stored row's wrong type.
+        // A fresh ledger processes untracked orders in state-array order.
+        for (id,shipment) in [("0-broken","broken-shipment"),("1-bad-type","bad-type-shipment")]{
+            let mut broken=state["orders"].last().unwrap().clone();
+            broken["id"]=json!(id);
+            state["orders"].as_array_mut().unwrap().insert(0,broken);
+            state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+                "id":shipment,"orderId":id,"groupId":"g","step":1}));
+        }
         conn.execute("INSERT INTO reception_edit_audit VALUES(
             'broken','0-broken','invalid','not-json','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
-        assert!(recover_learning_in(&mut conn,"test",&state,&summarize,||Ok(())).is_err());
-        let pending:i64=conn.query_row("SELECT count(*) FROM recognition_learning_pending
-            WHERE scope='test' AND order_id='0-broken'",[],|r|r.get(0)).unwrap();
-        assert_eq!(pending,1);
+        // SQLite TEXT affinity permits a BLOB; inject it only into the test
+        // audit row, not the shared schema or a real business database.
+        conn.execute("INSERT INTO reception_edit_audit VALUES(
+            'bad-type','1-bad-type',X'80','{}','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
+        assert!(recover_learning_in(&mut conn,"test",&state,|input|{
+            assert_eq!(input["id"],"a");
+            let other=Connection::open(&path).unwrap();
+            // Both failures have already committed pending, and a has not
+            // yet been sealed. An early return cannot satisfy this assertion.
+            assert_eq!(other.query_row("SELECT count(*) FROM recognition_learning_pending
+                WHERE scope='test' AND order_id IN ('0-broken','1-bad-type')",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+            assert_eq!(other.query_row("SELECT count(*) FROM recognition_learning_fingerprints
+                WHERE scope='test' AND order_id='a'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+            summarize(input)
+        },||Ok(())).is_err());
+        assert_eq!(conn.query_row("SELECT count(*) FROM recognition_learning_pending
+            WHERE scope='test' AND order_id IN ('0-broken','1-bad-type')",[],|r|r.get::<_,i64>(0)).unwrap(),2);
         assert_eq!(summaries.get(),1);
         let input=learning_input(&state,"a");
         let digest=recognition_learning_store::fingerprint(&input).unwrap();
         let tx=conn.transaction().unwrap();
-        assert!(recognition_learning_store::cached_count(&tx,"test","a",&digest).unwrap().is_some());
+        assert!(recognition_learning_store::cached_count(&tx,"test","a",&digest).unwrap().is_some_and(|n|n>0));
         tx.commit().unwrap();
-        state["orders"].as_array_mut().unwrap().pop();
-        state["workflow"]["shipments"].as_array_mut().unwrap().pop();
+        state["orders"].as_array_mut().unwrap().retain(|o|o["id"]=="a");
+        state["workflow"]["shipments"].as_array_mut().unwrap().retain(|s|s["orderId"]=="a");
         let amount=|facts:&Vec<Value>,task:&str,metric:&str,candidate:&str|->i64{
             facts.iter().filter(|f|f["metric"]==metric&&f["candidate"]==candidate
                 &&serde_json::from_str::<Value>(f["key"].as_str().unwrap()).unwrap()["task"]==task)
@@ -1295,20 +1310,52 @@ mod pattern_learning_lifecycle_tests{
         // seals. Pending must survive while the old contribution rolls back.
         let previous_fingerprint:String=conn.query_row("SELECT fingerprint FROM recognition_learning_fingerprints
             WHERE scope='test' AND order_id='a'",[],|r|r.get(0)).unwrap();
+        let previous_proof:String=conn.query_row("SELECT digest FROM recognition_learning_fact_proofs
+            WHERE scope='test' AND order_id='a'",[],|r|r.get(0)).unwrap();
         let previous_quantity_facts:i64=conn.query_row("SELECT count(*) FROM recognition_learning_facts
             WHERE scope='test' AND order_id='a' AND metric='weakCandidates' AND candidate='2'",
             [],|r|r.get(0)).unwrap();
         assert!(previous_quantity_facts>0);
         conn.execute_batch("CREATE TRIGGER fail_recovery_delta BEFORE UPDATE ON recognition_learning_fingerprints
             WHEN OLD.order_id='a' BEGIN SELECT RAISE(ABORT,'isolated write failure'); END;").unwrap();
-        assert!(recover_learning_in(&mut conn,"test",&state,&summarize,||Ok(())).is_err());
+        // a is already tracked; the new independent order follows it.
+        let mut next=state["orders"][0].clone();
+        next["id"]=json!("z-after-write-failure");
+        next["recipients"]=next["confirmationSnapshot"]["recipients"].clone();
+        state["orders"].as_array_mut().unwrap().push(next);
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+            "id":"next-shipment","orderId":"z-after-write-failure","groupId":"g","step":1}));
+        let visited=std::cell::RefCell::new(Vec::new());
+        assert!(recover_learning_in(&mut conn,"test",&state,|input|{
+            let id=input["id"].as_str().unwrap();
+            visited.borrow_mut().push(id.to_owned());
+            if id=="z-after-write-failure"{
+                let other=Connection::open(&path).unwrap();
+                assert_eq!(other.query_row("SELECT count(*) FROM recognition_learning_pending
+                    WHERE scope='test' AND order_id='a'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+                assert_eq!(other.query_row("SELECT count(*) FROM recognition_learning_fingerprints
+                    WHERE scope='test' AND order_id='z-after-write-failure'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+            }
+            summarize(input)
+        },||Ok(())).is_err());
+        assert_eq!(*visited.borrow(),vec!["a".to_owned(),"z-after-write-failure".to_owned()]);
+        let next_input=learning_input(&state,"z-after-write-failure");
+        let next_digest=recognition_learning_store::fingerprint(&next_input).unwrap();
+        let tx=conn.transaction().unwrap();
+        assert!(recognition_learning_store::cached_count(&tx,"test","z-after-write-failure",&next_digest)
+            .unwrap().is_some_and(|n|n>0));
+        tx.commit().unwrap();
         assert_eq!(conn.query_row("SELECT fingerprint FROM recognition_learning_fingerprints
             WHERE scope='test' AND order_id='a'",[],|r|r.get::<_,String>(0)).unwrap(),previous_fingerprint);
+        assert_eq!(conn.query_row("SELECT digest FROM recognition_learning_fact_proofs
+            WHERE scope='test' AND order_id='a'",[],|r|r.get::<_,String>(0)).unwrap(),previous_proof);
         assert_eq!(conn.query_row("SELECT count(*) FROM recognition_learning_facts
             WHERE scope='test' AND order_id='a' AND metric='weakCandidates' AND candidate='2'",
             [],|r|r.get::<_,i64>(0)).unwrap(),previous_quantity_facts);
         assert!(recognition_learning_store::pattern_totals(&conn,"test",&pattern).is_err());
         conn.execute_batch("DROP TRIGGER fail_recovery_delta").unwrap();
+        state["orders"].as_array_mut().unwrap().pop();
+        state["workflow"]["shipments"].as_array_mut().unwrap().pop();
         let partial=persist(&mut conn,&state);
         assert_eq!(amount(&partial,"type","weakCandidates","name"),1);
         assert_eq!(amount(&partial,"product","weakCandidates","p"),1);
@@ -1715,7 +1762,10 @@ fn query_reception_audit_page(conn:&Connection,query:&Value)->Result<Value,Learn
     let mut events=Vec::new();
     let mut has_more=false;
     for record in records{
-        let (id,order,raw,initial,before,after,at,context)=record?;
+        // Only a row selected for one order can be quarantined as its
+        // evidence. A broad audit read or SQL execution failure stays global.
+        let (id,order,raw,initial,before,after,at,context)=record.map_err(|e|
+            if order_id.is_some(){LearningError::order_row(e)}else{e.into()})?;
         if events.len()==limit{has_more=true;break;}
         let parse=|s:&str|serde_json::from_str::<Value>(s)
             .map_err(|e|format!("저장된 정정 이력 JSON 오류: {e}"));
