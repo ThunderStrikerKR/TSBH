@@ -891,7 +891,11 @@ impl PreviewStore {
     fn synchronize_learning_inner(state:&Value,requested:Option<&[String]>,
         summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
         static SERIAL:std::sync::Mutex<()>=std::sync::Mutex::new(());
-        let _guard=SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
+        // The startup read pass must not hold the foreground writer lock.
+        // The same lock still protects the pending/delta write phase.
+        let _foreground_guard=if requested.is_some(){
+            Some(SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?)
+        }else{None};
         let (mut conn,business,scope)=Self::learning_connection()?;
         recognition_learning_store::prepare(&conn)?;
         let recovery=if requested.is_none(){
@@ -905,9 +909,17 @@ impl PreviewStore {
             .collect::<Result<Vec<_>,_>>()?;
         let ids=requested.unwrap_or(&recovered_ids);
         if ids.is_empty(){return Ok(());}
-        let tx=conn.transaction().map_err(|e|e.to_string())?;
-        for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
-        tx.commit().map_err(|e|e.to_string())?;
+        let _recovery_guard=if requested.is_none(){
+            Some(SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?)
+        }else{None};
+        let mark=|conn:&mut Connection|->Result<(),String>{
+            let tx=conn.transaction().map_err(|e|e.to_string())?;
+            for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
+            tx.commit().map_err(|e|e.to_string())
+        };
+        // Preserve the foreground failure contract. Recovery, unlike a new
+        // commit, must reject an old read snapshot before touching pending.
+        if requested.is_some(){mark(&mut conn)?;}
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
         business_conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -917,14 +929,19 @@ impl PreviewStore {
         };
         let revision=state["revision"].as_u64().ok_or("학습 원본 revision 누락")?;
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
+        if requested.is_none(){
+            if crate::business_state::authorized_business_write_path()?.canonicalize()
+                .map_err(|_|"업무 DB 식별 실패")?!=business{return Err("학습 원본 DB 변경".into());}
+            mark(&mut conn)?;
+        }
         let mut prepared=Vec::new();
+        let from_recovery=recovery.is_some();
         let inputs=if let Some(inputs)=recovery{inputs}else{
             let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
-            let mut inputs=learning_inputs(state,&order_ids);
-            for input in &mut inputs{attach_learning_audit(&conn,input)?;}
-            inputs
+            learning_inputs(state,&order_ids)
         };
-        for input in inputs{
+        for mut input in inputs{
+            if !from_recovery{attach_learning_audit(&conn,&mut input)?;}
             let report=summarize(&input)?;
             prepared.push(recognition_learning_store::prepare_order(&input,&report)?);
         }
@@ -1151,6 +1168,11 @@ mod pattern_learning_lifecycle_tests{
             recognition_learning_store::mark_pending(&tx,"other-scope","unrelated").unwrap();
             tx.commit().unwrap();
         }
+        assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
+        assert_eq!(persist(&mut conn,&state),initial);
+        assert!(recovery_ids(&mut conn,&state).is_empty());
+        conn.execute("UPDATE recognition_learning_fingerprints SET contribution_version=0
+            WHERE scope='test' AND order_id='a'",[]).unwrap();
         assert_eq!(recovery_ids(&mut conn,&state),vec!["a".to_owned()]);
         assert_eq!(persist(&mut conn,&state),initial);
         assert!(recovery_ids(&mut conn,&state).is_empty());
