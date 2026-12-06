@@ -822,11 +822,24 @@ impl PreviewStore {
 
     // Read the original confirmation and audit manifest through the same
     // source projection as the ledger. No new source or catalog storage.
-    pub(crate) fn learning_source_candidates(state:&Value,pattern:&Value)->Vec<Value>{
-        let ids=state["orders"].as_array().into_iter().flatten().filter(|order|
+    pub(crate) fn learning_source_candidates(state:&Value,pattern:&Value,
+        scope:Option<&std::collections::BTreeSet<Option<String>>>)->Vec<Value>{
+        let scoped=scope.filter(|scope|!scope.contains(&None));
+        let mut ids=Vec::new();
+        let mut included=HashSet::new();
+        for order in state["orders"].as_array().into_iter().flatten().filter(|order|
             order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
-                ["documentStructure"]["pattern"]==*pattern)
-            .filter_map(|order|order["id"].as_str()).collect::<Vec<_>>();
+                ["documentStructure"]["pattern"]==*pattern){
+            if let Some(id)=order["id"].as_str(){
+                ids.push(id);
+                if scoped.is_some_and(|scope|fit_scope_contains(scope,crate::gateway::fit_snapshot_client_id(order))){
+                    included.insert(id);
+                }
+            }
+        }
+        // Retain all occurrences of a selected ID; do not hide duplicate
+        // sources from the existing native verification.
+        if scoped.is_some(){ids.retain(|id|included.contains(id));}
         learning_inputs(state,&ids).into_iter().filter(|input|input["learningActive"]==true).collect()
     }
     pub(crate) fn read_learning_sources(conn:&Connection,sources:&mut [Value],isolate:bool)
@@ -1165,6 +1178,15 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
     Ok(())
 }
 
+// The immutable client requirement is shared by source preparation and
+// change revalidation. A common context can consume every source.
+pub(crate) fn fit_scope_contains(scope:&std::collections::BTreeSet<Option<String>>,client:Option<&str>)->bool{
+    scope.contains(&None)||scope.iter().any(|c|c.as_deref()==client)
+}
+pub(crate) fn fit_audit_affects(changed:&std::collections::BTreeSet<Option<String>>,client:Option<&str>)->bool{
+    if client.is_none(){!changed.is_empty()}else{changed.iter().any(|c|c.as_deref()==client)}
+}
+
 // One automatic pattern request owns only the facts actually read by
 // its contexts. The token is a fast path, not proof that inputs changed.
 pub(crate) struct FitReviewInputs<'a>{
@@ -1199,8 +1221,7 @@ impl<'a> FitReviewInputs<'a>{
             for entry in self.request["orders"].as_array().into_iter().flatten(){
                 let source=&entry["sourceOrder"];
                 let client=crate::gateway::fit_snapshot_client_id(source);
-                if !self.remaining.contains(&None)&&
-                    !self.remaining.iter().any(|c|c.as_deref()==client){continue;}
+                if !fit_scope_contains(&self.remaining,client){continue;}
                 let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
                 let differs=match audit_events_for_order(tx,id){
                     Ok(events)=>Value::Array(events)!=source["recognitionAuditEvents"],
@@ -1230,12 +1251,10 @@ impl<'a> FitReviewInputs<'a>{
         // Exact client selection requires this same immutable snapshot ID.
         // A general context can consume any order, including one whose new
         // audit makes it eligible for the first time.
-        if if self.client.is_none(){!self.preparation_failed.is_empty()}
-            else{self.preparation_failed.contains(&self.client)}{
+        if fit_audit_affects(&self.preparation_failed,self.client.as_deref()){
             return Err("적합 준비 감사 증거 오류: 검토 보류".into());
         }
-        if if self.client.is_none(){!self.changed_audits.is_empty()}
-            else{self.changed_audits.contains(&self.client)}{
+        if fit_audit_affects(&self.changed_audits,self.client.as_deref()){
             return Err("적합 감사 입력 변경: 검토 보류".into());
         }
         Ok(())
@@ -1433,7 +1452,11 @@ mod pattern_learning_lifecycle_tests{
         external.execute("DELETE FROM reception_edit_audit WHERE id='baseline'",[]).unwrap();
         drop(external);
         conn.execute_batch("DROP TABLE fit_version_test").unwrap();
-        assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern).len(),1);
+        assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern,None).len(),1);
+        let other_scope=[Some("client-b".to_owned())].into_iter().collect();
+        assert!(PreviewStore::learning_source_candidates(&state,&pattern,Some(&other_scope)).is_empty());
+        let common_scope=[None,Some("client-b".to_owned())].into_iter().collect();
+        assert_eq!(PreviewStore::learning_source_candidates(&state,&pattern,Some(&common_scope)).len(),1);
         // Directly exercise the automatic adapter. This connection has
         // no audit table and the catalog has no valid backup location.
         let empty_audit=Connection::open_in_memory().unwrap();
@@ -1443,13 +1466,21 @@ mod pattern_learning_lifecycle_tests{
         source["recognitionContext"]=json!({"analysisAt":"2025-12-31T00:00:00Z",
             "catalogInputDigest":"0".repeat(64)});
         let query=json!({"pattern":pattern,"task":"type","initialReview":true});
-        let (request,coverage,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
-            &early_state,Some(&empty_audit)).unwrap();
+        let scope=[None,Some("c".to_owned()),Some("client-b".to_owned())].into_iter().collect();
+        let (request,_,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
+            &early_state,Some((&empty_audit,&scope))).unwrap();
         assert!(request.get("orders").is_none());
         assert!(request.get("frozenCatalogs").is_none());
-        assert_eq!(coverage["sourceUpperBoundOrders"],1);
-        assert!(coverage["matchedOrders"].is_null());
-        assert_eq!(early.unwrap()["initialReview"]["reason"],"insufficient_source_order_upper_bound");
+        for (client,upper) in [(None,1),(Some("c".to_owned()),1),(Some("client-b".to_owned()),0)]{
+            let result=&early[&client];
+            assert_eq!(result["inputCoverage"]["sourceUpperBoundOrders"],upper);
+            assert!(result["inputCoverage"]["matchedOrders"].is_null());
+            assert_eq!(result["initialReview"]["reason"],"insufficient_source_order_upper_bound");
+        }
+        let (_,_,early,_)=crate::gateway::prepare_learning_review(&query,Path::new(""),
+            &early_state,Some((&empty_audit,&other_scope))).unwrap();
+        assert_eq!(early[&Some("client-b".to_owned())]["inputCoverage"]["sourceUpperBoundOrders"],0);
+        assert_eq!(early.len(),1);
         let summaries=std::cell::Cell::new(0usize);
         let summarize=|input:&Value|{
             summaries.set(summaries.get()+1);

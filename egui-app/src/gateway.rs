@@ -341,22 +341,38 @@ pub struct LocalGateway;
 
 // One pattern's prepared request is borrowed by its independent contexts.
 pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,state:&Value,
-    audit:Option<&rusqlite::Connection>)->Result<(Value,Value,Option<Value>,std::collections::BTreeSet<Option<String>>),String>{
+    automatic:Option<(&rusqlite::Connection,&std::collections::BTreeSet<Option<String>>)>)
+    ->Result<(Value,Value,std::collections::BTreeMap<Option<String>,Value>,std::collections::BTreeSet<Option<String>>),String>{
         use serde_json::json;
-        use std::collections::BTreeSet;
+        use std::collections::{BTreeMap,BTreeSet};
+        use crate::preview_store::fit_scope_contains;
         let revision=state["revision"].as_u64().ok_or("학습 원본 개정 누락")?;
-        let mut sources=PreviewStore::learning_source_candidates(state,&query["pattern"]);
-        if audit.is_some(){
-            if let Some(early)=recognition::initial_source_upper_bound(sources.len())?{
-                let coverage=json!({"sourceUpperBoundOrders":sources.len(),"matchedOrders":Value::Null,
-                    "unavailableOrders":Value::Null,"missingOrInvalidAnalysisTimeOrders":Value::Null,
-                    "missingInputDigestOrders":Value::Null,"unavailableCatalogOrders":Value::Null,
-                    "unreadableBackups":Value::Null,"missingCatalogs":Value::Null,"businessRevision":revision});
-                return Ok((query.clone(),coverage,Some(early),BTreeSet::new()));
+        let mut sources=PreviewStore::learning_source_candidates(state,&query["pattern"],automatic.map(|(_,scope)|scope));
+        let mut early=BTreeMap::new();
+        if let Some((_,scope))=automatic{
+            // Count each immutable client once; a common context uses the
+            // union, but distinct client contexts never share a denominator.
+            let mut counts=BTreeMap::<&str,usize>::new();
+            for source in &sources{
+                if let Some(client)=fit_snapshot_client_id(source){*counts.entry(client).or_default()+=1;}
             }
+            for client in scope{
+                let upper=client.as_deref().map_or(sources.len(),|id|counts.get(id).copied().unwrap_or(0));
+                if let Some(mut result)=recognition::initial_source_upper_bound(upper)?{
+                    result["inputCoverage"]=json!({"sourceUpperBoundOrders":upper,"matchedOrders":Value::Null,
+                        "unavailableOrders":Value::Null,"missingOrInvalidAnalysisTimeOrders":Value::Null,
+                        "missingInputDigestOrders":Value::Null,"unavailableCatalogOrders":Value::Null,
+                        "unreadableBackups":Value::Null,"missingCatalogs":Value::Null,"businessRevision":revision});
+                    early.insert(client.clone(),result);
+                }
+            }
+            let remaining=scope.iter().filter(|client|!early.contains_key(*client)).cloned().collect::<BTreeSet<_>>();
+            if remaining.is_empty(){return Ok((query.clone(),json!({"businessRevision":revision}),early,BTreeSet::new()));}
+            sources.retain(|source|fit_scope_contains(&remaining,fit_snapshot_client_id(source)));
+        }else{
+            // Preserve the manual diagnostic's original error ordering.
+            PreviewStore::read_learning_sources(&PreviewStore::audit_read_connection()?,&mut sources,false)?;
         }
-        let failed_audits=if let Some(conn)=audit{PreviewStore::read_learning_sources(conn,&mut sources,true)?}
-        else{PreviewStore::read_learning_sources(&PreviewStore::audit_read_connection()?,&mut sources,false)?};
         let mut wanted=BTreeSet::new();
         for order in &sources{
             let context=&order["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
@@ -374,17 +390,17 @@ pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,sta
         };
         // Same management projection used at analysis time, even when the
         // revision changed for an unrelated order. Content must match.
-        offer(management_catalog_projection(state)?)?;
-        let base=business.parent().ok_or("기존 백업 경로 오류")?;
+        if automatic.is_none()||!wanted.is_empty(){offer(management_catalog_projection(state)?)?;}
         // Don't scan a backup for each order; inspect each at most once.
         // Each accepted input is referenced by digest, not cloned per order.
         drop(offer);
+        let base=if automatic.is_none()||!wanted.is_empty(){Some(business.parent().ok_or("기존 백업 경로 오류")?)}else{None};
         let backup_paths=if wanted.is_empty(){Vec::new()}else{
-            bando_data_access::backup_service::list_backups(base)?
+            bando_data_access::backup_service::list_backups(base.ok_or("기존 백업 경로 오류")?)?
         };
         let mut unreadable=0usize;
         if !wanted.is_empty()&&!backup_paths.is_empty(){
-            let allowed=bando_data_access::backup_service::backup_dir(base).canonicalize()
+            let allowed=bando_data_access::backup_service::backup_dir(base.ok_or("기존 백업 경로 오류")?).canonicalize()
                 .map_err(|_|"기존 백업 폴더 오류")?;
             for name in backup_paths{
                 if wanted.is_empty(){break;}
@@ -400,19 +416,30 @@ pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,sta
                 if wanted.remove(&digest){catalogs.insert(digest,catalog);}
             }
         }
-        let mut orders=Vec::new();let mut unavailable=0usize;
+        let mut unavailable=0usize;
         let mut missing_time=0usize;let mut missing_digest=0usize;let mut missing_catalog=0usize;
-        for source in sources{
+        sources.retain(|source|{
             let context=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
-            let Some(at)=context["analysisAt"].as_str().filter(|s|chrono::DateTime::parse_from_rfc3339(s).is_ok()).map(str::to_owned)
-                else{unavailable+=1;missing_time+=1;continue;};
-            let Some(digest)=context["catalogInputDigest"].as_str().filter(|s|s.len()==64)
-                else{unavailable+=1;missing_digest+=1;continue;};
-            if !catalogs.contains_key(digest){
-                unavailable+=1;missing_catalog+=1;continue;
+            if !context["analysisAt"].as_str().is_some_and(|s|chrono::DateTime::parse_from_rfc3339(s).is_ok()){
+                unavailable+=1;missing_time+=1;return false;
             }
-            orders.push(json!({"analysisAt":at,"sourceOrder":source}));
-        }
+            let Some(digest)=context["catalogInputDigest"].as_str().filter(|s|s.len()==64)
+                else{unavailable+=1;missing_digest+=1;return false;};
+            if !catalogs.contains_key(digest){
+                unavailable+=1;missing_catalog+=1;return false;
+            }
+            true
+        });
+        // Only sources that can still enter this frozen request can make
+        // audit evidence fail. Unavailable time/catalog cannot be repaired
+        // by an audit-only change in this request.
+        let failed_audits=if let Some((conn,_))=automatic{
+            if sources.is_empty(){BTreeSet::new()}else{PreviewStore::read_learning_sources(conn,&mut sources,true)?}
+        }else{BTreeSet::new()};
+        let orders=sources.into_iter().map(|source|{
+            let at=source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["analysisAt"].clone();
+            json!({"analysisAt":at,"sourceOrder":source})
+        }).collect::<Vec<_>>();
         let mut request=query.clone();
         let obj=request.as_object_mut().ok_or("학습 진단 요청 형식 오류")?;
         obj.insert("orders".into(),json!(orders));
@@ -421,7 +448,7 @@ pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,sta
             "missingOrInvalidAnalysisTimeOrders":missing_time,"missingInputDigestOrders":missing_digest,
             "unavailableCatalogOrders":missing_catalog,
             "unreadableBackups":unreadable,"missingCatalogs":wanted.len(),"businessRevision":revision});
-        Ok((request,coverage,None,failed_audits))
+        Ok((request,coverage,early,failed_audits))
 }
 fn verify_learning_revision(business:&std::path::Path,revision:u64)->Result<(),String>{
     if crate::business_state::authorized_business_write_path()?.canonicalize()
@@ -1224,56 +1251,100 @@ fn request_learning_review(){
                 if context["task"]!="type"||!context["feature"].is_null(){continue;}
                 groups.entry(context["pattern"].to_string()).or_default().push((key,generation,context));
             }
-            for contexts in groups.into_values(){
+            for mut contexts in groups.into_values(){
+                use crate::preview_store::{fit_scope_contains,fit_audit_affects};
+                let planned=contexts.iter().map(|(_,_,context)|context["client"].as_str().map(str::to_owned))
+                    .collect::<std::collections::BTreeSet<_>>();
                 let prepared=(||->Result<_,String>{
                     let version=PreviewStore::fit_source_version(&conn)?;
                     let state=crate::business_state::load()?;
                     let query=serde_json::json!({"pattern":contexts[0].2["pattern"],"task":"type","initialReview":true});
-                    let (request,coverage,early,failed_audits)=prepare_learning_review(&query,&business,&state,Some(&conn))?;
+                    let (request,coverage,early,failed_audits)=prepare_learning_review(&query,&business,&state,Some((&conn,&planned)))?;
                     Ok((request,coverage,early,version,failed_audits))
                 })();
-                let Ok((request,coverage,early,version,failed_audits))=prepared else{
+                let Ok((mut request,mut coverage,mut early,version,failed_audits))=prepared else{
                     eprintln!("recognition fit review preparation deferred");continue;
                 };
                 let Some(revision)=coverage["businessRevision"].as_u64()else{continue;};
                 // Common verification is evaluated at one native time
                 // for this immutable pattern request, not per context.
-                let count=contexts.len();
-                let remaining=contexts.iter().map(|(_,_,context)|context["client"].as_str().map(str::to_owned)).collect();
-                if !failed_audits.is_empty(){eprintln!("recognition fit review preparation: invalid order audit evidence");}
+                // A known insufficient source bound needs no audit or fit.
+                // A known audit failure keeps its pending generation, not
+                // a slot in the actual common comparison consumers.
+                contexts.retain(|(_,_,context)|{
+                    let client=context["client"].as_str();
+                    if early.keys().any(|key|key.as_deref()==client){return true;}
+                    if fit_audit_affects(&failed_audits,client){
+                        eprintln!("recognition fit review deferred: related invalid audit evidence");
+                        return false;
+                    }
+                    true
+                });
+                if contexts.is_empty(){continue;}
+                let remaining=contexts.iter().map(|(_,_,context)|context["client"].as_str().map(str::to_owned))
+                    .filter(|client|!early.contains_key(client)).collect::<std::collections::BTreeSet<_>>();
+                let mut count=remaining.len();
+                // Do not produce comparisons for a source whose only
+                // potential consumers have already been deferred.
+                if let Some(orders)=request.get_mut("orders").and_then(Value::as_array_mut){
+                    let before=orders.len();
+                    orders.retain(|entry|fit_scope_contains(&remaining,fit_snapshot_client_id(&entry["sourceOrder"])));
+                    if orders.len()!=before{
+                        coverage["retainedOrders"]=serde_json::json!(orders.len());
+                        let used=orders.iter().filter_map(|entry|entry["sourceOrder"]["confirmationSnapshot"]
+                            ["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["catalogInputDigest"]
+                            .as_str().map(str::to_owned)).collect::<std::collections::BTreeSet<_>>();
+                        if let Some(catalogs)=request.get_mut("frozenCatalogs").and_then(Value::as_object_mut){
+                            catalogs.retain(|digest,_|used.contains(digest));
+                        }
+                    }
+                }
                 let inputs=crate::preview_store::FitReviewInputs::new(&request,&scope,version,remaining,failed_audits);
-                let mut shared=if early.is_none()&&count>1{
+                // Early results rely only on the unchanged business source
+                // bound, not on any audit that was deliberately not read.
+                let empty_request=Value::Null;
+                let early_inputs=crate::preview_store::FitReviewInputs::new(&empty_request,&scope,version,
+                    early.keys().cloned().collect(),Default::default());
+                let mut shared=if count>1{
                     match recognition::prepare_initial_fit_review(&request){
                         Ok(value)=>Some(value),Err(_)=>{eprintln!("recognition fit review verification deferred");continue;}
                     }
                 }else{None};
-                let inputs=std::cell::RefCell::new((&mut conn,inputs));
-                for (index,(key,generation,context)) in contexts.into_iter().enumerate(){
+                let inputs=std::cell::RefCell::new((&mut conn,inputs,early_inputs));
+                for (key,generation,context) in contexts{
+                    let client=context["client"].as_str();
+                    let early_result=early.remove(&client.map(str::to_owned));
+                    let is_early=early_result.is_some();
+                    let consume=count==1;
+                    if !is_early{count-=1;}
                     let result=(||->Result<(),String>{
                         verify_learning_revision(&business,revision)?;
                         {
-                            let (conn,source)=&mut *inputs.borrow_mut();
-                            source.begin(conn,context["client"].as_str())?;
+                            let (conn,source,early_source)=&mut *inputs.borrow_mut();
+                            if is_early{early_source}else{source}.begin(conn,client)?;
                         }
-                        let query=serde_json::json!({"task":"type","clientId":context["client"]});
-                        let mut result=if let Some(early)=&early{early.clone()}else{
-                            recognition::fit_confirmed_profiles_review(&request,shared.as_mut(),&query,index+1==count,
+                        let mut result=if let Some(early)=early_result{early}else{
+                            let query=serde_json::json!({"task":"type","clientId":context["client"]});
+                            recognition::fit_confirmed_profiles_review(&request,shared.as_mut(),&query,consume,
                                 |orders,key|{
-                                    let (conn,source)=&mut *inputs.borrow_mut();
+                                    let (conn,source,_)=&mut *inputs.borrow_mut();
                                     source.read(conn,orders,key)
                                 },
                                 |input,holdout|{
                                     verify_learning_revision(&business,revision)?;
-                                    let (conn,source)=&mut *inputs.borrow_mut();
+                                    let (conn,source,_)=&mut *inputs.borrow_mut();
                                     source.reserve(conn,&key,generation,input,holdout)
                                 })?
                         };
                         verify_learning_revision(&business,revision)?;
-                        result["inputCoverage"]=coverage.clone();
-                        let (conn,source)=&mut *inputs.borrow_mut();
-                        source.finish(conn,&business,&key,generation,&result)
+                        if !is_early{result["inputCoverage"]=coverage.clone();}
+                        let (conn,source,early_source)=&mut *inputs.borrow_mut();
+                        if is_early{early_source}else{source}.finish(conn,&business,&key,generation,&result)
                     })();
-                    inputs.borrow_mut().1.end(context["client"].as_str());
+                    {
+                        let (_,source,early_source)=&mut *inputs.borrow_mut();
+                        if is_early{early_source}else{source}.end(client);
+                    }
                     if let Err(error)=result{
                         if error=="적합 준비 감사 증거 오류: 검토 보류"{
                             eprintln!("recognition fit review deferred: related invalid audit evidence");
