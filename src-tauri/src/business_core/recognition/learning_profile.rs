@@ -369,10 +369,43 @@ fn evidence_source(source:&Value)->Result<String,String>{
         snapshot["data"]["clientId"],first["recognitionContext"],
         first["documentStructure"]["pattern"],first["documentStructure"]["learningSourceEvidence"]["version"]]))
 }
+// The identity is a UTF-16 occurrence, not a copy of the source value.
 fn evidence_key(o:&Value)->Value{
-    json!([o["source"],o["task"],o["sourceKind"]])
+    json!([{"start":o["source"]["start"],"end":o["source"]["end"]},o["task"],o["sourceKind"]])
 }
-fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>)->Result<String,String>{
+fn evidence_identity<'a>(source:&Value,task:&'a Value,kind:&'a Value)
+    ->Option<(u64,u64,&'a str,Option<&'a str>)>{
+    let start=source["start"].as_u64()?;
+    let end=source["end"].as_u64()?;
+    if start>=end{return None;}
+    let task=task.as_str().filter(|v|!v.is_empty())?;
+    let kind=if kind.is_null(){None}else{Some(kind.as_str()?)};
+    Some((start,end,task,kind))
+}
+fn proof_identity(proof:&Value)->Option<(u64,u64,&str,Option<&str>)>{
+    let key=proof["key"].as_array().filter(|v|v.len()==3)?;
+    evidence_identity(&key[0],&key[1],&key[2])
+}
+fn valid_digest(v:&Value)->bool{
+    v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))
+}
+// The original proof format remains readable. Its full digest is not a
+// reason for permanent revocation. New records never copy source text.
+pub(crate) fn valid_used_order_evidence(used:&Value)->bool{
+    let version=used["version"].as_u64();
+    if !matches!(version,Some(1|2))||!valid_digest(&used["source"]){return false;}
+    let Some(proofs)=used["observations"].as_array()else{return false;};
+    if proofs.is_empty(){
+        let eligibility=&used["cohortEligibility"];
+        return version==Some(2)&&eligibility["calibrationSamples"]==0&&
+            eligibility.get("client").is_some_and(|v|v.is_null()||v.as_str().is_some_and(|s|!s.is_empty()))&&
+            used["trainingCounts"].is_null();
+    }
+    used["cohortEligibility"].is_null()&&proofs.iter().all(|p|
+        proof_identity(p).is_some()&&valid_digest(&p["digest"])&&p["protection"].is_boolean()&&
+        (version==Some(1)||p["key"][0].as_object().is_some_and(|v|v.len()==2)))
+}
+fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>,version:u64)->Result<String,String>{
     if protection{
         // Same five facts and exact business value already consumed by
         // the existing protection replay; also bind the verified chain.
@@ -382,57 +415,87 @@ fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>)->Result<S
         let audit=serde_json::to_vec(&o["auditTransitionProof"]).map_err(|e|e.to_string())?;
         bytes.extend_from_slice(&audit);
         Ok(format!("{:x}",Sha256::digest(bytes)))
-    }else{
-        // Selected labels are the actual existing fit/replay input.
+    }else if version==1{
         evidence_digest(o)
+    }else{
+        // Automatic approval currently consumes only type labels.
+        // Bind candidate contribution, truth, strength, eligibility and
+        // verified audit scope, not display/diagnostic descriptions.
+        evidence_digest(&json!([evidence_key(o),o["outcome"],o["sourceOnly"],
+            o["eligibleForCandidateLearning"],o["initialFactVerified"],o["finalFactVerified"],
+            o["initialCandidates"],o["finalCandidates"],o["positiveCandidates"],o["negativeCandidates"],
+            o["finalAnchor"],o["auditClientId"],o["auditClientSelection"],
+            o["auditEvidenceStatus"],o["sourceEvidenceStatus"],o["auditTransitionProof"],
+            learning_context::requested_type(o)]))
     }
 }
 fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'a Value>,
     protect:bool,counts:Option<&Value>)->Result<Value,String>{
     let mut observations=Vec::new();
     for o in labels{
-        observations.push(json!({"key":evidence_key(o),"digest":evidence_observation(o,false,None)?,"protection":false}));
+        observations.push(json!({"key":evidence_key(o),"digest":evidence_observation(o,false,None,2)?,"protection":false}));
     }
     if protect{
         for p in &order.protected_observations{
-            observations.push(json!({"key":evidence_key(&p.fact),"digest":evidence_observation(&p.fact,true,p.exact.as_ref())?,"protection":true}));
+            observations.push(json!({"key":evidence_key(&p.fact),"digest":evidence_observation(&p.fact,true,p.exact.as_ref(),2)?,"protection":true}));
         }
     }
-    Ok(json!({"version":1,"source":evidence_source(&order.entry["sourceOrder"])?,
+    Ok(json!({"version":2,"source":evidence_source(&order.entry["sourceOrder"])?,
         "observations":observations,"trainingCounts":counts}))
 }
 // Some(true): same used facts; Some(false): a verified used fact changed;
 // None: the source/audit/identity is incomplete, not an invalidation proof.
 // Recompare confirmed facts only. Never run the recognition engine again.
 pub(crate) fn verify_used_order_evidence(source:&Value,used:&Value)->Result<Option<bool>,String>{
-    if used["version"]!=1||source["learningActive"]!=true||
+    if !valid_used_order_evidence(used)||source["learningActive"]!=true||
         used["source"].as_str()!=Some(evidence_source(source)?.as_str()){return Ok(None);}
-    let Some(expected)=used["observations"].as_array().filter(|a|!a.is_empty())else{return Ok(None);};
     let compared=verified_comparison(source)?;
+    verify_used_order_evidence_from_comparison(source,used,&compared)
+}
+fn verify_used_order_evidence_from_comparison(source:&Value,used:&Value,compared:&Value)->Result<Option<bool>,String>{
     let Some(actual)=compared["observations"].as_array()else{return Ok(None);};
+    let Some(expected)=used["observations"].as_array()else{return Ok(None);};
+    if expected.is_empty(){
+        // No invented sample: only the actual original cohort admission.
+        let client=used["cohortEligibility"]["client"].as_str();
+        let pattern=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"];
+        let ctx=RelationContext{pattern,task:"type",kind:"",client};
+        if client.is_some()&&learning_context::client_context(source,compared).as_deref()!=client{return Ok(None);}
+        return Ok(actual.iter().any(|o|selected_observation(o,Some(&ctx))).then_some(true));
+    }
+    let version=used["version"].as_u64().ok_or("승인 근거 규격 누락")?;
+    // Index verified occurrences once for this comparison, including
+    // ambiguous keys. Never resolve duplicate candidates by iteration order.
+    let mut indexed=BTreeMap::new();
+    for o in actual{
+        if let Some(key)=evidence_identity(&o["source"],&o["task"],&o["sourceKind"]){
+            indexed.entry(key).and_modify(|slot|*slot=None).or_insert(Some(o));
+        }
+    }
     let snapshot=&source["confirmationSnapshot"];
     let raw=snapshot["raw"].as_str().ok_or("승인 근거 원문 누락")?;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut owners=None;
     let mut changed=false;
+    let mut held=false;
     for proof in expected{
-        let mut matching=actual.iter().filter(|o|evidence_key(o)==proof["key"]);
-        let Some(o)=matching.next()else{return Ok(None);};
-        if matching.next().is_some(){return Ok(None);}
+        let Some(o)=proof_identity(proof).and_then(|key|indexed.get(&key)).copied().flatten()
+            else{held=true;continue;};
         if !eligible_observation(o){
-            // The existing verifier checks all later edit transitions,
-            // including a change followed by restoration of the value.
-            if o["reason"]=="post_confirmation_edit_requires_review"{changed=true;continue;}
-            return Ok(None);
+            // Only the producer's proven committed transition is
+            // irreversible. Ambiguous relation or missing proof is held.
+            if o["confirmedUsedFactChange"]==true{changed=true;}else{held=true;}
+            continue;
         }
         let protection=proof["protection"]==true;
-        if protection&&o["finalFactVerified"]!=true{return Ok(None);}
+        if protection&&o["finalFactVerified"]!=true{held=true;continue;}
         let exact=if protection{observations::protected_business_value_indexed(&units,&snapshot["recipients"],o,&mut owners)}else{None};
-        if proof["digest"].as_str()!=Some(evidence_observation(o,protection,exact.as_ref())?.as_str()){
-            changed=true;
+        if proof["digest"].as_str()!=Some(evidence_observation(o,protection,exact.as_ref(),version)?.as_str()){
+            // A digest mismatch alone cannot establish a committed edit.
+            held=true;
         }
     }
-    Ok(Some(!changed))
+    Ok(if changed{Some(false)}else if held{None}else{Some(true)})
 }
 // Exercise the production proof producer with the existing real native
 // assignment/audit fixture, without manufacturing a fit or authorization.
@@ -2144,14 +2207,16 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             });
         if frozen.is_some(){
             let id=|o:&PreparedOrder<'_>|o.entry["sourceOrder"]["id"].as_str().map(str::to_owned).ok_or("적합 주문 ID 누락");
-            // Actual calibration samples influence scope selection and fit.
-            // An empty replay still counts toward the initial cohort's
-            // eligibility: retain one eligible witness, not every label.
+            // An empty calibration replay still belongs to the selected
+            // cohort, but did not consume any calibration observation.
             let calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration)
                 .zip(&calibration_orders).map(|(o,evaluated)|{
-                    let labels=if evaluated.calibration_observations.is_empty(){vec![&o.labels[0]]}
-                        else{evaluated.calibration_observations.iter().map(|&i|&o.labels[i]).collect()};
-                    Ok((id(o)?,used_order_evidence(o,labels.into_iter(),false,None)?))
+                    let labels=evaluated.calibration_observations.iter().map(|&i|&o.labels[i]);
+                    let mut used=used_order_evidence(o,labels,false,None)?;
+                    if evaluated.calibration_observations.is_empty(){
+                        used["cohortEligibility"]=json!({"client":client,"calibrationSamples":0});
+                    }
+                    Ok((id(o)?,used))
                 }).collect::<Result<BTreeMap<_,_>,String>>()?;
             // All attempted validation labels and protected observations
             // influence the approval comparison, including failed trials.
@@ -2232,6 +2297,18 @@ fn freeze_type_support(ctx:&RelationContext<'_>,support:&Supports)->Value{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn approval_proof_identity_does_not_store_source_text_or_accept_empty_witness(){
+        let observation=json!({"source":{"start":0,"end":3,"text":"private source"},"task":"type"});
+        let key=evidence_key(&observation);
+        assert_eq!(key,json!([{"start":0,"end":3},"type",null]));
+        let mut used=json!({"version":2,"source":"a".repeat(64),"observations":[]});
+        assert!(!valid_used_order_evidence(&used));
+        used["cohortEligibility"]=json!({"client":null,"calibrationSamples":0});
+        assert!(valid_used_order_evidence(&used));
+        used["cohortEligibility"]["calibrationSamples"]=json!(1);
+        assert!(!valid_used_order_evidence(&used));
+    }
     #[test]
     fn choose_uses_human_corrections_and_does_not_trade_weak_regression(){
         let t=|strong,weak|{let mut x=Tally::default();x.add(&Tally{
