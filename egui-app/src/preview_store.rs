@@ -2517,8 +2517,19 @@ mod pattern_learning_lifecycle_tests{
         let mut conn=Connection::open_in_memory().unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
         let mut entries=Vec::new();
-        // Distinct synthetic documents and choices; no cohort duplication.
-        for (raw,role) in [("010-1234-5678\n\n보면대","name"),("010-2345-6789\n\n보면대","product")]{
+        // Each document is separately analyzed, assigned, audited and
+        // confirmed. Keep the original two-order checks and exercise the
+        // automatic chronological split on 50 independent inputs.
+        let mut documents=vec![("010-1234-5678\n\n보면대".to_owned(),"name"),
+            ("010-2345-6789\n\n보면대".to_owned(),"product")];
+        documents.extend((0..48).map(|i|(
+            format!("010-9876-{:04}\n\n보면대",1000+i),
+            if i%5==0{"product"}else{"name"})));
+        for (index,(raw,role)) in documents.iter().enumerate(){
+            let raw=raw.as_str();
+            let role=*role;
+            // Ensure a strict boundary even on a coarse system clock.
+            std::thread::sleep(std::time::Duration::from_millis(2));
             let analysis_at=chrono::Utc::now().to_rfc3339();
             let mut first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
             let digest=first["catalogInputDigest"].clone();
@@ -2531,7 +2542,7 @@ mod pattern_learning_lifecycle_tests{
             assert!(initial_review["documentReview"]["materials"].as_array().unwrap().iter()
                 .any(|m|m["start"]==at&&m["end"]==at+3));
             let mut source=WorkingReception{
-                id:format!("egui-requested-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
+                id:format!("egui-requested-{index}-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
                 source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
                 analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
                 client_match:Some(json!({})),chat_handle:None,chat_title:None,client_id:Some("c".into()),
@@ -2597,6 +2608,7 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(events[0]["id"],source.edit_history[0]["id"]);
             drop(audit_db);
             crate::native_order_change::attach_recognition_baseline(&mut applied,&source);
+            std::thread::sleep(std::time::Duration::from_millis(2));
             let now=chrono::Utc::now().to_rfc3339();
             let mut state=catalog.clone();
             state["orders"]=json!([]);
@@ -2611,6 +2623,7 @@ mod pattern_learning_lifecycle_tests{
             let boundary=approval_workflow_boundary(&confirmed["state"],&source.id).unwrap();
             use recognition_learning_store::ApprovalEvidence;
             assert!(workflow_approval_state(&confirmed["state"],&source.id,&boundary)==ApprovalEvidence::Valid);
+            if index<2{
             let mut undone=rules::execute("apply_workflow_action",json!({"state":confirmed["state"],"action":"undo_group",
                 "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-undo",
                 "auditEventIds":(0..256).map(|i|format!("requested-undo-{i}")).collect::<Vec<_>>()})).unwrap();
@@ -2624,6 +2637,7 @@ mod pattern_learning_lifecycle_tests{
             assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&boundary)==ApprovalEvidence::Invalid);
             let new_boundary=approval_workflow_boundary(&reconfirmed["state"],&source.id).unwrap();
             assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&new_boundary)==ApprovalEvidence::Valid);
+            }
             let mut input=learning_input(&confirmed["state"],&source.id);
             input["recognitionAuditEvents"]=json!(events);
             assert_eq!(input["learningActive"],true);
@@ -2654,6 +2668,10 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}),"{role}");
             tx.commit().unwrap();
+            if index>=2{
+                entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                continue;
+            }
             // A choice not tied to a requested review is not a new strong vote.
             let mut unrequested=input.clone();
             unrequested["confirmationSnapshot"]["data"]["documentReview"]["materials"]=json!([]);
@@ -2746,7 +2764,7 @@ mod pattern_learning_lifecycle_tests{
         let validation=(chrono::Utc::now()+chrono::Duration::seconds(1)).to_rfc3339();
         let as_of=(chrono::Utc::now()+chrono::Duration::seconds(2)).to_rfc3339();
         for task in ["type","whole_order","partial_order","line_distance","character_distance","paragraph_distance"]{
-            let request=json!({"pattern":pattern,"task":task,"orders":entries,
+            let request=json!({"pattern":pattern,"task":task,"orders":&entries[..2],
                 "calibrationFrom":entries[1]["analysisAt"],"validationFrom":validation,"evaluationAsOf":as_of});
             let fit=crate::gateway::fit_learning_for_test(&request,|orders,key|{
                 let tx=conn.transaction().map_err(|e|e.to_string())?;
@@ -2776,7 +2794,7 @@ mod pattern_learning_lifecycle_tests{
         // Reuse the two actual audited, confirmed independent inputs at
         // the automatic native entry. This is a shortage-path test, not
         // positive fitting or a full background-worker/storage test.
-        let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
+        let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":&entries[..2]});
         let query=json!({"task":"type","clientId":null});
         let result=crate::gateway::fit_confirmed_profiles_review(&request,None,&query,true,
             |_,_|panic!("two independent orders cannot require initial ledger read"),
@@ -2795,6 +2813,68 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(p["representativeLabelsVerified"],false);
         println!("requested-type-automatic-shortage selected={} reason={}",
             result["initialReview"]["preLedgerSelectedOrders"],result["initialReview"]["reason"]);
+        // The larger fixture must reach the real bound adapter; never
+        // inject a candidate, support, pattern, audit or authorization.
+        assert_eq!(entries.len(),50);
+        assert!(entries.iter().all(|entry|entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["documentStructure"]["pattern"]==pattern));
+        let context=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
+        let key=context.to_string();
+        let generation=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap().into_iter()
+            .find(|(k,_)|k==&key).expect("native ledger must schedule type review").1;
+        let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
+        let mut binding=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
+        binding.begin(&conn,None).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut binding));
+        let mut review=crate::gateway::fit_confirmed_profiles_bound(&request,None,&query,true,
+            |orders,key|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                let rows=binding.read(conn,orders,key)?;
+                let requested=rows.values().filter(|v|v["explicitPositiveCandidateOrders"].as_object()
+                    .is_some_and(|m|!m.is_empty())).count();
+                println!("native-bound training requested={} sealed={} positive_orders={}",
+                    orders.len(),rows.len(),requested);
+                Ok(rows)
+            },
+            |input,holdout,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                let allowed=binding.reserve(conn,&key,generation,input,holdout,consume)?;
+                println!("native-bound reservation consume={consume} orders={} allowed={allowed}",holdout.len());
+                Ok(allowed)
+            },
+            |_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        println!("native-bound result initial={} ledger={} status={} proposal={} review={}",
+            review.report["initialReview"],review.report["ledgerCoverage"],
+            review.report["probability"]["probabilityEvaluationStatus"],
+            review.report["probability"]["proposal"],
+            review.report["probability"]["approvalReview"]);
+        // These are actual native counts, not a manufactured success.
+        // Failures in earlier eligibility/ledger stages must be visible.
+        assert_eq!(review.report["initialReview"]["trainingOrders"],30);
+        assert_eq!(review.report["initialReview"]["calibrationOrders"],10);
+        assert_eq!(review.report["initialReview"]["validationOrders"],10);
+        let business=path.with_extension("business.sqlite3");
+        let db=Connection::open(&business).unwrap();
+        db.execute_batch("CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            INSERT INTO app_state VALUES(1,'{\"revision\":1}');").unwrap();
+        drop(db);
+        review.report["inputCoverage"]=json!({"businessRevision":1});
+        binding.finish_bound_business_inner(&mut conn,&business,&key,generation,&review.report,Some(&review)).unwrap();
+        let saved:String=conn.query_row("SELECT diagnostic FROM recognition_learning_fit_review
+            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+        let saved:Value=serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["probability"]["approved"],false);
+        assert_eq!(saved["probability"]["activeBlendWeight"],0.0);
+        assert_eq!(saved["probability"]["eligibleForAutomaticDecision"],false);
+        assert!(operational_approval_authority().is_none());
+        let tx=conn.transaction().unwrap();
+        assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
+        println!("native-bound diagnostic committed proposal={} reason={}",
+            saved["probability"]["proposal"],saved["initialReview"]["reason"]);
+        let _=std::fs::remove_file(&business);
         drop(store);
         let _=std::fs::remove_file(&path);
     }
