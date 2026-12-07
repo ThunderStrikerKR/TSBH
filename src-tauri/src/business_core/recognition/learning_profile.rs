@@ -2793,6 +2793,7 @@ mod tests{
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],
             requested_improved_scopes:BTreeSet::new(),protected_baseline_correct:0,protected_regressions:0,
             current_regressions:0,current_comparison_failed:false,calibration_observations:Vec::new(),replacement_improved:0,
+            replacement_impact:None,independence_failed:false,
         };
         let mut support=Supports::new();
         support.insert("previous".into(),Support{weak:0,positive:0,negative:20});
