@@ -687,8 +687,8 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     // A changed policy must not retry an old reserved holdout as identical input.
-    // v7 identifies the changed address evidence semantics, not a new
-    // serialization format. The old holdout consumption remains binding.
+    // v8 binds the actual verified transition proof in selected labels.
+    // Existing holdout consumption remains binding.
     digest.update(b"bando-initial-fit-review-v8\0");
     digest.update(ctx.key().to_string().as_bytes());
     if !current.is_empty(){
@@ -1129,6 +1129,7 @@ struct ProbabilityOrder{
     decisions:[[Decisions;2];3],
     // One occurrence per exact role competition per independent order.
     requested_improved_scopes:BTreeSet<u16>,
+    replacement_improved:usize,
     protected_baseline_correct:usize,
     protected_regressions:usize,
     current_regressions:usize,
@@ -1327,10 +1328,16 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 let applied=mode==2&&compare_local&&application[j]=="applied";
                 decision.record_correctness_change(baseline_outcome,outcome,applied);
                 if let Some(requested)=requested.as_deref_mut(){
-                    let improved=requested[mode].record_correctness_change(baseline_outcome,outcome,applied);
-                    // Same observation, actual application, verified request
-                    // and matched local competition. Not whole composition proof.
+                    requested[mode].record_correctness_change(baseline_outcome,outcome,applied);
+                    // A replacement must improve the actual current policy,
+                    // not earn credit for an already correct approved result.
+                    let reference=if current_trial.is_some(){
+                        outcomes[3].as_ref().ok_or(()).map(|v|v[j].as_ref()
+                            .map(|value|Some(value)==truth[j].as_ref()))
+                    }else{baseline_outcome};
+                    let improved=applied&&outcome==Ok(Some(true))&&matches!(reference,Ok(Some(false)|None));
                     if improved&&local_match[j]==Some(true){
+                        result.replacement_improved+=1;
                         if let Some(scope)=sample_indices.binary_search(&j).ok().and_then(|i|
                             type_competition_scope(result.samples[i].labels.iter().map(String::as_str))){
                             result.requested_improved_scopes.insert(scope);
@@ -1984,7 +1991,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let mut no_contribution=0usize;
     let probability_supported=ctx.probability_supported();
     let mut support=Supports::new();let mut trained=0usize;
-    let mut training_members=BTreeMap::new();
+    let mut training_members=Vec::new();
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
         let source=&order.entry["sourceOrder"];
         let contribution=if let Some(ledger)=ledger{
@@ -1999,12 +2006,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         match contribution{
             Ok(true)=>{
                 trained+=1;
-                if approval_review{
-                    let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
-                    // These are the already-selected type observations whose
-                    // per-order candidate counts were consumed by the fit.
-                    training_members.insert(id.to_owned(),used_order_evidence(order,order.labels.iter(),false,ledger.and_then(|l|l.get(id)))?);
-                }
+                if approval_review{training_members.push(order);}
             },
             Ok(false)=>{excluded+=1;no_contribution+=1;},
             Err(err)=>return Err(err),
@@ -2053,7 +2055,6 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
         let before=requested_decisions[0];
-        let improved_before=requested_decisions[2].applied_improvement;
         let actual_client=client.or_else(||{
             let id=super::client_id(order.client.as_ref());
             (!id.is_empty()).then_some(id)
@@ -2071,7 +2072,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             let after=requested_decisions[0];
             requested_orders+=usize::from(after.correct+after.wrong+after.unresolved+after.failed>
                 before.correct+before.wrong+before.unresolved+before.failed);
-            requested_improved_orders+=usize::from(requested_decisions[2].applied_improvement>improved_before);
+            requested_improved_orders+=usize::from(evaluated.replacement_improved>0);
             for scope in &evaluated.requested_improved_scopes{
                 *scope_improved_orders.entry(*scope).or_default()+=1;
             }
@@ -2147,7 +2148,12 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             let validation=prepared.orders.iter().filter(|o|o.part==Cohort::Validation)
                 .map(|o|Ok((id(o)?,used_order_evidence(o,o.labels.iter(),true,None)?)))
                 .collect::<Result<BTreeMap<_,_>,String>>()?;
-            *members=Some([training_members,calibration,validation]);
+            let training=training_members.into_iter().map(|o|{
+                let id=id(o)?;
+                let used=used_order_evidence(o,o.labels.iter(),false,ledger.and_then(|l|l.get(&id)))?;
+                Ok((id,used))
+            }).collect::<Result<BTreeMap<_,_>,String>>()?;
+            *members=Some([training,calibration,validation]);
         }
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
@@ -2624,7 +2630,7 @@ mod tests{
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],
             requested_improved_scopes:BTreeSet::new(),protected_baseline_correct:0,protected_regressions:0,
-            current_regressions:0,current_comparison_failed:false,
+            current_regressions:0,current_comparison_failed:false,calibration_observations:Vec::new(),replacement_improved:0,
         };
         let mut support=Supports::new();
         support.insert("previous".into(),Support{weak:0,positive:0,negative:20});
