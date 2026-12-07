@@ -1202,14 +1202,18 @@ fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value],
             // Bind the actual original observation, not just its occurrence
             // or a boolean produced by a later edit.
             if !confirmed_changes.is_empty(){
-                let digest=super::learning_profile::evidence_observation(o,false,None,2)?;
-                let legacy=super::learning_profile::evidence_observation(o,false,None,1)?;
-                let protected=if o["finalFactVerified"]==true{
-                    let exact=protected_business_value_indexed(units,frozen,o,&mut owners);
-                    Some(super::learning_profile::evidence_observation(o,true,exact.as_ref(),2)?)
-                }else{None};
-                o["confirmedUsedFactChange"]=json!({"events":confirmed_changes,"digest":digest,
-                    "legacyDigest":legacy,"protectedDigest":protected});
+                let proof=(||->Result<Value,String>{
+                    let digest=super::learning_profile::evidence_observation(o,false,None,2)?;
+                    let legacy=super::learning_profile::evidence_observation(o,false,None,1)?;
+                    let protected=if o["finalFactVerified"]==true{
+                        let exact=protected_business_value_indexed(units,frozen,o,&mut owners);
+                        Some(super::learning_profile::evidence_observation(o,true,exact.as_ref(),2)?)
+                    }else{None};
+                    Ok(json!({"events":confirmed_changes,"digest":digest,"legacyDigest":legacy,"protectedDigest":protected}))
+                })();
+                // Failure to produce extra approval evidence cannot discard
+                // the independently verified ordinary correction result.
+                if let Ok(proof)=proof{o["confirmedUsedFactChange"]=proof;}
             }
             o["outcome"]=json!("changed_requires_review");
             o["eligibleForCandidateLearning"]=json!(false);
