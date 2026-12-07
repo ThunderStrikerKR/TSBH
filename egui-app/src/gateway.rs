@@ -19,7 +19,7 @@ pub(crate) use recognition::{compare_approval_observations,fit_snapshot_client_i
 #[cfg(test)]
 pub(crate) use recognition::requested_observation_proof_for_test;
 #[cfg(test)]
-pub(crate) use recognition::fit_confirmed_profiles_review;
+pub(crate) use recognition::{fit_confirmed_profiles_review,fit_confirmed_profiles_bound};
 #[cfg(test)]
 pub(crate) fn summarize_learning_for_test(order:&Value)->Result<Value,String>{
     recognition::execute("summarize_learning_confirmation",order.clone())
