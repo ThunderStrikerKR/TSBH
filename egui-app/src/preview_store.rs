@@ -967,9 +967,9 @@ impl PreviewStore {
     // A confirmed order never depends on derived learning storage success.
     // Mark pending before computing; preserve the prior sealed contribution.
     // Its replacement is one delta transaction; pending facts are not eligible.
-    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],
+    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],approval_ids:&[String],
         summarize:impl Fn(&Value,bool)->Result<(Value,Option<Value>),String>)->Result<(),String>{
-        if ids.is_empty(){return Ok(());}
+        if ids.is_empty()&&approval_ids.is_empty(){return Ok(());}
         let _guard=LEARNING_SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
         let (mut conn,business,scope)=Self::learning_connection()?;
         recognition_learning_store::prepare(&conn)?;
@@ -981,7 +981,7 @@ impl PreviewStore {
         // The pending marker is durable before optional approval work.
         let related={
             let tx=conn.transaction().map_err(|e|e.to_string())?;
-            let result=recognition_learning_store::approval_referenced_orders(&tx,&scope,ids);
+            let result=recognition_learning_store::approval_referenced_orders(&tx,&scope,approval_ids);
             tx.commit().map_err(|e|e.to_string())?;
             match result{
                 Ok(related)=>related,
@@ -999,16 +999,24 @@ impl PreviewStore {
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
         let mut revocations=Vec::new();
-        let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let ordinary=ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let order_ids=ordinary.iter().copied().chain(related.iter().map(String::as_str))
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
             let Some(id)=input["id"].as_str().map(str::to_owned)else{deferred+=1;continue;};
             let referenced=related.contains(&id);
-            let result=match attach_learning_audit(&conn,&mut input){
-                Ok(())=>summarize(&input,referenced).map_err(LearningError::from),
-                Err(error)=>Err(error),
+            let result=if ordinary.contains(id.as_str()){
+                match attach_learning_audit(&conn,&mut input){
+                    Ok(())=>summarize(&input,referenced).map(|(report,compared)|(Some(report),compared)).map_err(LearningError::from),
+                    Err(error)=>Err(error),
+                }
+            }else{
+                // Lifecycle-only changes need no contribution computation.
+                // The workflow proof below can establish revocation alone.
+                Ok((None,None))
             };
             let (report,compared)=match result{
-                Ok((report,compared))=>(Some(report),compared),
+                Ok((report,compared))=>(report,compared),
                 Err(error) if !error.storage_failure()=>{eprintln!("주문 학습 준비 보류: {error:?}");deferred+=1;(None,None)},
                 Err(error)=>return Err(error.into()),
             };
@@ -1033,6 +1041,7 @@ impl PreviewStore {
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
+        if !prepared.is_empty(){
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         let audit_changed=Self::fit_source_version(&tx)?!=audit_version;
         for (id,input,item) in &prepared{
@@ -1059,6 +1068,7 @@ impl PreviewStore {
             }
         }
         tx.commit().map_err(|e|e.to_string())?;
+        }
         // A separate, short irreversible commit. Acquire the audit writer
         // first, then try the business writer without waiting. Do not hold
         // the business lock during general contribution updates.
