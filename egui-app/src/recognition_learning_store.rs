@@ -830,6 +830,38 @@ mod pattern_learning_ledger_tests{
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
     }
     #[test]
+    fn approval_reference_errors_do_not_block_independent_workflow_retraction(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let tx=conn.transaction().unwrap();
+        let empty=approval_references(&tx,"db",None).unwrap();
+        let (updates,held)=prepare_approval_revocations(&tx,&json!({}),&empty,&BTreeMap::new()).unwrap();
+        assert!(updates.is_empty()&&held==0);
+        // Isolated storage/retraction fixture only; no native approval or
+        // operational authority is created by these synthetic rows.
+        prepare_approval(&tx).unwrap();
+        let record=json!({"businessRevision":1,"contributionVersion":CONTRIBUTION_VERSION,
+            "evidence":{"a":{"workflowBoundary":{}}}}).to_string();
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
+            VALUES(?1,?2,'mixed','{broken',?3)",params!["db",FEATURE_VERSION,record]).unwrap();
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current)
+            VALUES(?1,?2,'unknown','{}')",params!["db",FEATURE_VERSION]).unwrap();
+        let selected=approval_references(&tx,"db",Some(&["a".to_owned()])).unwrap();
+        assert_eq!(selected.held,2);
+        assert_eq!(selected.orders,BTreeSet::from(["a".to_owned()]));
+        assert!(prepare_approval_revocations(&tx,&json!({}),&selected,&BTreeMap::new()).is_err());
+        let state=json!({"revision":2,"orders":[{"id":"a","deletedAt":"2026-01-01T00:00:00Z"}],
+            "workflow":{"shipments":[],"groups":[],"events":[]}});
+        let (mut updates,held)=prepare_approval_revocations(&tx,&state,&selected,&BTreeMap::new()).unwrap();
+        assert_eq!(held,2);
+        assert_eq!(updates.len(),1);
+        assert_eq!(verify_revocation_audits(&tx,&mut updates).unwrap(),0);
+        assert_eq!(apply_approval_revocations(&tx,"db",&updates).unwrap(),0);
+        assert_eq!(approved_slots(&tx,"db","mixed").unwrap(),Some([Some("{broken".into()),None]));
+        assert_eq!(approved_slots(&tx,"db","unknown").unwrap(),Some([Some("{}".into()),None]));
+        tx.rollback().unwrap();
+    }
+    #[test]
     fn unchanged_or_replacement_rejects_corrupt_affected_aggregate(){
         let mut conn=Connection::open_in_memory().unwrap();
         prepare(&conn).unwrap();
