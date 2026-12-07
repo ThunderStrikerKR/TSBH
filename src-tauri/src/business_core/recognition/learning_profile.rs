@@ -451,7 +451,7 @@ pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     let initial_as_of=native_initial_time(payload)?;
     let prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
-    fit_native_prepared(prepared,initial_as_of,read_facts,None,&mut None,None)
+    fit_native_prepared(prepared,initial_as_of,read_facts,None,&mut None,None,&mut Vec::new())
 }
 fn native_initial_time(payload:&Value)->Result<Option<Date>,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
@@ -487,6 +487,9 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
 pub(crate) struct BoundFitReview{
     pub(crate) report:Value,
     pub(crate) members:Option<[Vec<String>;3]>,
+    // Actual current policies used as the comparison reference; the
+    // native writer checks these exact references before any replacement.
+    pub(crate) current_inputs:Vec<(Option<String>,String)>,
 }
 pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
     query:&'q Value,consume:bool,
@@ -505,14 +508,16 @@ pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option
         (prepare_orders_for(payload,query,true,Some(&as_of),true)?,as_of)
     };
     let mut members=None;
-    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members,Some(&mut load_current))?;
-    Ok(BoundFitReview{report,members})
+    let mut current_inputs=Vec::new();
+    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members,Some(&mut load_current),&mut current_inputs)?;
+    Ok(BoundFitReview{report,members,current_inputs})
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>>,
     members:&mut Option<[Vec<String>;3]>,
-    load_current:Option<&mut dyn FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>>)->Result<Value,String>{
+    load_current:Option<&mut dyn FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>>,
+    current_inputs:&mut Vec<(Option<String>,String)>)->Result<Value,String>{
     if let Some(as_of)=initial_as_of.as_ref(){
         if let Some(review)=initial_review_before_ledger(&prepared,as_of){
             return Ok(review);
@@ -545,18 +550,18 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
         let mut result=if let Some(reserve)=reserve{
             // The same input identity and eligibility check protect both
             // preflight (no write) and reservation (before holdout replay).
-            let (input,holdout)=automatic_review_identity(&prepared,&ledger)?;
+            // The comparison reference is part of the actual input, not
+            // an after-reservation choice. No lookup for insufficient
+            // cohorts; an unavailable current reference is not first approval.
+            let client=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?.client;
+            let current=if let Some(load)=load_current{load(prepared.pattern,client)?}else{Vec::new()};
+            let (input,holdout)=automatic_review_identity(&prepared,&ledger,&current)?;
             if !reserve(&input,&holdout,false)?{
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
-            // No current policy lookup for an insufficient cohort or
-            // rejected input preflight. An unavailable current policy is
-            // not equivalent to a verified first approval.
-            let client=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?.client;
-            let current=if let Some(load)=load_current{load(prepared.pattern,client)?}else{Vec::new()};
             if current.iter().any(|policy|!policy.used_orders.is_disjoint(&holdout)){
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
@@ -582,6 +587,7 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
                 let (hashes,selected)=candidate_cohorts(&prepared,holdout)?;
                 candidate.insert("cohortOrderHashes".into(),hashes);
                 *members=Some(selected);
+                current_inputs.extend(current.iter().map(|p|(p.client.clone(),p.input_digest.clone())));
             }
             evaluated
         }else{fit_selected_both(&prepared,Some(&ledger))?};
@@ -597,7 +603,7 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
 
 // The trusted native adapter supplies frozen catalogs by digest. The
 // selected labels and replay inputs are the actual consumption boundary.
-fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<String,Value>)
+fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<String,Value>,current:&[StoredTypePolicy])
     ->Result<(String,BTreeSet<String>),String>{
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
@@ -606,6 +612,16 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     // serialization format. The old holdout consumption remains binding.
     digest.update(b"bando-initial-fit-review-v7\0");
     digest.update(ctx.key().to_string().as_bytes());
+    if !current.is_empty(){
+        digest.update(b"\0current-approval-reference\0");
+        // Native loader returns exact-client then general; stable sort
+        // also prevents an equivalent reference order changing identity.
+        let mut references=current.iter().map(|p|(p.client.as_deref(),p.input_digest.as_str())).collect::<Vec<_>>();
+        references.sort_unstable();
+        let encoded=serde_json::to_vec(&references).map_err(|e|e.to_string())?;
+        digest.update((encoded.len() as u64).to_le_bytes());
+        digest.update(encoded);
+    }
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
     let mut holdout=BTreeSet::new();
@@ -1268,9 +1284,11 @@ struct ProbabilityFit{
 pub(crate) struct StoredTypePolicy{
     pattern:Value,client:Option<String>,counts:Supports,fit:ProbabilityFit,
     used_orders:BTreeSet<String>,
+    input_digest:String,
 }
 impl StoredTypePolicy{
-    pub(crate) fn decode(candidate:&Value,proposal:&Value)->Option<Self>{
+    pub(crate) fn decode(candidate:&Value,proposal:&Value,input:&str)->Option<Self>{
+        if input.len()!=64||!input.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
         if candidate["configuration"]!="baseline_type_probability_blend_scoped_v4"||
             candidate["baselineProfile"]!=weights::BASELINE.id||
             candidate["baselineVersion"]!=weights::BASELINE.version||
@@ -1314,7 +1332,7 @@ impl StoredTypePolicy{
                 if !used_orders.insert(hash.to_owned()){return None;}
             }
         }
-        Some(Self{pattern,client,counts,fit,used_orders})
+        Some(Self{pattern,client,counts,fit,used_orders,input_digest:input.to_owned()})
     }
     pub(super) fn matches(&self,pattern:&Value,client:Option<&str>)->bool{
         self.pattern==*pattern&&self.client.as_deref()==client
@@ -3133,7 +3151,7 @@ mod tests{
         }).collect::<Vec<_>>();
         for (order,entry) in prepared.orders.iter_mut().zip(&identity_entries){order.entry=entry;}
         let ledger=BTreeMap::new();
-        let (first,holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        let (first,holdout)=automatic_review_identity(&prepared,&ledger,&[]).unwrap();
         assert_eq!(holdout.len(),10);
         let cohorts=candidate_cohort_hashes(&prepared,holdout.clone()).unwrap();
         let hashes=|part:&str|cohorts[part].as_array().unwrap().iter().map(|v|v.as_str().unwrap()).collect::<BTreeSet<_>>();
@@ -3141,10 +3159,10 @@ mod tests{
         assert_eq!([training.len(),calibration.len(),validation.len()],[27,10,10]);
         assert!(training.is_disjoint(&calibration)&&training.is_disjoint(&validation)&&calibration.is_disjoint(&validation));
         prepared.orders.reverse();
-        assert_eq!(automatic_review_identity(&prepared,&ledger).unwrap(),(first.clone(),holdout.clone()));
+        assert_eq!(automatic_review_identity(&prepared,&ledger,&[]).unwrap(),(first.clone(),holdout.clone()));
         let changed=prepared.orders.iter_mut().find(|o|o.part==Cohort::Training&&!o.labels.is_empty()).unwrap();
         changed.labels[0]["finalCandidates"]=json!(["address"]);
-        let (next,same_holdout)=automatic_review_identity(&prepared,&ledger).unwrap();
+        let (next,same_holdout)=automatic_review_identity(&prepared,&ledger,&[]).unwrap();
         assert_ne!(next,first);
         assert_eq!(same_holdout,holdout);
         assert_eq!(candidate_cohort_hashes(&prepared,same_holdout).unwrap(),cohorts);

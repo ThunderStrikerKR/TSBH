@@ -925,7 +925,8 @@ impl PreviewStore {
                 if review{return Err("현재 승인 근거 확인 보류".into());}
                 continue;
             }
-            let Some(policy)=crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"])else{
+            let Some(policy)=record["input"].as_str().and_then(|input|
+                crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{
                 if review{return Err("현재 승인 규격 확인 보류".into());}
                 continue;
             };
@@ -1381,7 +1382,7 @@ impl<'a> FitReviewInputs<'a>{
     // established historical, representative, full-business evidence and
     // the separate E03/E04 authority. None has a trusted producer yet.
     // No request flag, stored diagnostic or synthetic fixture can mint it.
-    fn authorized_fit(&self,key:&str,review:&crate::gateway::BoundFitReview)
+    fn authorized_fit(&self,tx:&rusqlite::Transaction<'_>,key:&str,review:&crate::gateway::BoundFitReview)
         ->Result<Option<AuthorizedFit>,String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(None);}
@@ -1410,7 +1411,24 @@ impl<'a> FitReviewInputs<'a>{
         // Both independently verified evidence and the separate authority
         // are required. Neither positive proof producer exists today.
         let proposal=&review.report["probability"]["proposal"];
-        if crate::gateway::StoredTypePolicy::decode(candidate,proposal).is_none(){return Ok(None);}
+        let input=review.report["automaticReviewInput"].as_str().ok_or("승인 입력 식별 누락")?;
+        if crate::gateway::StoredTypePolicy::decode(candidate,proposal,input).is_none(){return Ok(None);}
+        // The current reference may have changed while the independent
+        // replay ran. Do not replace a different or newly appeared record.
+        let context=&candidate["context"];
+        for client in context["client"].as_str().into_iter().map(Some).chain(std::iter::once(None)){
+            let key=json!({"pattern":context["pattern"],"task":"type","feature":null,"client":client}).to_string();
+            let expected=review.current_inputs.iter().find(|(c,_)|c.as_deref()==client).map(|(_,input)|input.as_str());
+            let current=recognition_learning_store::approved_current(tx,self.scope,&key)?;
+            if current.as_ref().and_then(|r|r["input"].as_str())!=expected{
+                return Err("현재 승인 비교 기준 변경: 승인 보류".into());
+            }
+            if let Some(record)=current{
+                if !recognition_learning_store::approval_ledger_valid(tx,self.scope,&record)?{
+                    return Err("현재 승인 비교 근거 변경: 승인 보류".into());
+                }
+            }
+        }
         let mut evidence=serde_json::Map::new();
         for id in members.iter().flatten(){
             let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
@@ -1444,7 +1462,7 @@ impl<'a> FitReviewInputs<'a>{
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
-        let approval=if let Some(review)=review{self.authorized_fit(key,review)?}
+        let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review)?}
         else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
                 return Err("실제 네이티브 후보 근거 누락".into());
