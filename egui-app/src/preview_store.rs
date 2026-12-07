@@ -2058,6 +2058,7 @@ fn verified_candidate_orders_with(orders:&[&Value],
 #[cfg(test)]
 mod pattern_learning_lifecycle_tests{
     use super::*;
+    use std::collections::BTreeSet;
     #[test]
     fn partial_recorrection_preserves_unrelated_persisted_learning_facts(){
         let raw="가 GT-1 2개";
@@ -3251,6 +3252,39 @@ mod pattern_learning_lifecycle_tests{
         let order_hash=|entry:&Value|hash(entry["sourceOrder"]["id"].as_str().unwrap());
         let previous_unaffected=order_hash(&unaffected_entries[0]);
         let fresh_unaffected=order_hash(&unaffected_entries[1]);
+        // Independent worker expectations from the already confirmed
+        // fixture, before the final two entries move into mixed_request.
+        // Verify the actual frozen times and the original chronological order.
+        assert_eq!(full_orders.len(),60);
+        let worker_entries=full_orders.iter().chain(unaffected_entries.iter());
+        let analysis_time=|entry:&Value|chrono::DateTime::parse_from_rfc3339(
+            entry["analysisAt"].as_str().unwrap()).unwrap();
+        let confirmation_time=|entry:&Value|chrono::DateTime::parse_from_rfc3339(
+            entry["sourceOrder"]["confirmedAt"].as_str().unwrap()).unwrap();
+        for entry in worker_entries.clone(){
+            assert_eq!(entry["analysisAt"],entry["sourceOrder"]["confirmationSnapshot"]
+                ["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["analysisAt"]);
+            assert!(analysis_time(entry)<confirmation_time(entry));
+        }
+        for (entry,next) in worker_entries.clone().zip(worker_entries.clone().skip(1)){
+            assert!(confirmation_time(entry)<analysis_time(next));
+        }
+        assert_eq!(worker_entries.map(|entry|order_hash(entry)).collect::<BTreeSet<_>>().len(),62);
+        // Fixed 62-order fixture: the final 13 start at index 49.
+        // The last two have explicit recipient boundaries, unlike the
+        // preceding eleven requested name/product competition orders.
+        let worker_validation_start=analysis_time(&full_orders[49]);
+        let worker_expected_validation=full_orders[49..].iter().chain(unaffected_entries.iter())
+            .map(|entry|order_hash(entry)).collect::<BTreeSet<_>>();
+        let worker_expected_selected=full_orders[49..].iter()
+            .map(|entry|order_hash(entry)).collect::<BTreeSet<_>>();
+        let worker_expected_unaffected=BTreeSet::from([previous_unaffected.clone(),fresh_unaffected.clone()]);
+        assert_eq!(worker_expected_validation.len(),13);
+        assert_eq!(worker_expected_selected.len(),11);
+        assert_eq!(worker_expected_unaffected.len(),2);
+        assert!(worker_expected_selected.is_disjoint(&worker_expected_unaffected));
+        assert_eq!(worker_expected_validation,
+            worker_expected_selected.union(&worker_expected_unaffected).cloned().collect());
         let generation=recognition_learning_store::pending_fit_reviews(&conn,mixed_scope).unwrap()
             .into_iter().find(|(k,_)|k==&key).unwrap().1;
         let mut shortage_orders=request["orders"].as_array().unwrap()[..40].to_vec();
@@ -3416,6 +3450,7 @@ mod pattern_learning_lifecycle_tests{
         let before=review_row(&conn);
         assert!(before.0>before.1);
         let prior:BTreeSet<String>=serde_json::from_str(&before.4).unwrap();
+        assert_eq!(prior.len(),20);
         assert_eq!(prior,holdout.union(&later_holdout).cloned().collect());
         let client_key=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"}).to_string();
         let pending=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap();
@@ -3451,12 +3486,17 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(diagnostic["ledgerCoverage"]["verifiedContextOrders"],62);
         assert_eq!(diagnostic["initialReview"]["eligibleOrders"],62);
         assert_eq!(diagnostic["initialReview"]["validationOrders"],13);
+        assert_eq!(chrono::DateTime::parse_from_rfc3339(
+            diagnostic["initialReview"]["validationFrom"].as_str().unwrap()).unwrap(),worker_validation_start);
         let candidate=&diagnostic["probability"]["approvalReview"]["frozenCandidate"];
-        let selected=candidate["cohortOrderHashes"]["validation"].as_array().unwrap().iter()
+        let selected_hashes=candidate["cohortOrderHashes"]["validation"].as_array().unwrap();
+        assert_eq!(selected_hashes.len(),11);
+        let selected=selected_hashes.iter()
             .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
-        assert_eq!(selected.len(),11);
-        assert_eq!(client_used,selected);
-        assert!(!client_used.contains(&fresh_unaffected));
+        assert_eq!(selected,worker_expected_selected);
+        assert_eq!(client_used,worker_expected_selected);
+        assert!(selected.is_disjoint(&worker_expected_unaffected));
+        assert!(client_used.is_disjoint(&worker_expected_unaffected));
         assert_eq!(diagnostic["probability"]["approved"],false);
         assert_eq!(diagnostic["probability"]["activeBlendWeight"],0.0);
         assert_eq!(diagnostic["probability"]["eligibleForAutomaticDecision"],false);
