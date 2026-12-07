@@ -1212,8 +1212,12 @@ pub(super) fn learning_orders<'a>(state:&'a Value,ids:&[&'a str],approval:bool)-
             continue;
         }
         if !correction_event(e)&&!(approval&&cancellation_event(e)){continue;}
-        let related=e["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        let mut related=e["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
             .filter_map(|sid|shipment_orders.get(sid)).flatten().copied().collect::<HashSet<_>>();
+        if approval&&cancellation_event(e){
+            related.extend(e["committedWholeCancellationOrders"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).filter(|id|requested.contains(id)));
+        }
         for id in related{events.entry(id).or_default().push(e);}
     }
     let complete=state["orders"].is_array()&&["groups","shipments","events"].iter()
@@ -1281,6 +1285,50 @@ fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),LearningE
     Ok(())
 }
 
+// Called only on a native transaction's complete before/after workflow.
+// Attach the actual committed transition to an existing appended event,
+// so a later restore cannot erase the whole-cancellation observation.
+// Do not reconstruct this witness for old history or a scoped snapshot.
+pub(crate) fn record_committed_whole_cancellations(before:&Value,after:&mut Value)->Result<(),String>{
+    let Some(old)=before["workflow"]["events"].as_array()else{return Ok(());};
+    let Some(new)=after["workflow"]["events"].as_array()else{return Ok(());};
+    if !new.starts_with(old){return Err("기존 업무 사건 변경".into());}
+    let appended=new[old.len()..].iter().enumerate().filter(|(_,e)|cancellation_event(e))
+        .collect::<Vec<_>>();
+    if appended.is_empty(){return Ok(());}
+    let mut targets=BTreeMap::<&str,usize>::new();
+    for (index,event) in appended{
+        for id in event["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str){
+            targets.entry(id).or_insert(old.len()+index);
+        }
+    }
+    let groups=before["workflow"]["groups"].as_array().into_iter().flatten()
+        .filter(|g|g["deletedAt"].as_str().is_none_or(str::is_empty))
+        .filter_map(|g|g["id"].as_str()).collect::<HashSet<_>>();
+    let mut candidates=BTreeMap::<&str,usize>::new();
+    for ship in before["workflow"]["shipments"].as_array().into_iter().flatten(){
+        if ship["legacyArchived"]==true||!ship["step"].as_i64().is_some_and(|v|(1..=4).contains(&v))||
+            !ship["groupId"].as_str().is_some_and(|id|groups.contains(id)){continue;}
+        if let Some((id,index))=ship["orderId"].as_str().zip(ship["id"].as_str().and_then(|id|targets.get(id))){
+            candidates.entry(id).or_insert(*index);
+        }
+    }
+    let ids=candidates.keys().copied().collect::<Vec<_>>();
+    let previous=learning_orders(before,&ids,true);
+    let current=learning_orders(after,&ids,true);
+    let mut witnesses=BTreeMap::<usize,Vec<String>>::new();
+    for (old,new) in previous.iter().zip(&current){
+        if old.workflow_complete&&new.workflow_complete&&!old.whole_cancelled&&new.whole_cancelled&&
+            !old.order.is_null()&&!new.order.is_null(){
+            witnesses.entry(candidates[old.id]).or_default().push(old.id.to_owned());
+        }
+    }
+    for (index,ids) in witnesses{
+        after["workflow"]["events"][index]["committedWholeCancellationOrders"]=json!(ids);
+    }
+    Ok(())
+}
+
 impl<'a> LearningOrder<'a>{
     fn shipment_ids(&self,active_only:bool)->Option<std::collections::BTreeSet<&'a str>>{
         let mut ids=std::collections::BTreeSet::new();
@@ -1319,9 +1367,15 @@ impl<'a> LearningOrder<'a>{
         let Some(old)=boundary["events"].as_array().and_then(|v|v.iter().map(Value::as_str)
             .collect::<Option<std::collections::BTreeSet<_>>>())else{return Held;};
         if frozen.is_empty()||frozen.len()!=boundary["shipments"].as_array().map_or(0,Vec::len)||
-            old.len()!=boundary["events"].as_array().map_or(0,Vec::len)||!frozen.is_subset(&known){return Held;}
+            old.len()!=boundary["events"].as_array().map_or(0,Vec::len){return Held;}
         let Some(events)=self.event_ids()else{return Held;};
         if old.iter().any(|e|!events.contains_key(e)){return Held;}
+        if events.iter().any(|(id,event)|!old.contains(id)&&cancellation_event(event)&&
+            event["committedWholeCancellationOrders"].as_array().is_some_and(|ids|
+                ids.iter().filter(|v|v.as_str()==Some(self.id)).count()==1)){
+            return Invalid;
+        }
+        if !frozen.is_subset(&known){return Held;}
         if self.whole_cancelled{return Invalid;}
         let membership_proven=frozen==current&&known.difference(&current).all(|shipment|
             events.iter().any(|(id,e)|old.contains(id)&&e["action"]=="배송 건 제외"&&
