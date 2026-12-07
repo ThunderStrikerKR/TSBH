@@ -1154,7 +1154,7 @@ impl BandoGateway for LocalGateway {
         match operation {
             ReadOperation::AnalyzeOrder => {
                 recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
-                    PreviewStore::stored_type_profiles(pattern,client).unwrap_or_default())
+                    PreviewStore::stored_type_profiles(pattern,client,false).unwrap_or_default())
             }
             ReadOperation::ResolveRetailUnitPrice
             | ReadOperation::ResolveRemoteDeliveryArea
@@ -1352,7 +1352,7 @@ fn request_learning_review(){
                                 verify_learning_revision(&business,revision)?;
                                 let (conn,source)=&mut *inputs.borrow_mut();
                                 source.reserve(conn,&key,generation,input,holdout,consume)
-                            })?;
+                            },|pattern,client|PreviewStore::stored_type_profiles(pattern,client,true))?;
                         verify_learning_revision(&business,revision)?;
                         review.report["inputCoverage"]=coverage.clone();
                         let (conn,source)=&mut *inputs.borrow_mut();

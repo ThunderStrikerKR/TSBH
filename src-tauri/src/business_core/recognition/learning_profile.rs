@@ -451,7 +451,7 @@ pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     let initial_as_of=native_initial_time(payload)?;
     let prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
-    fit_native_prepared(prepared,initial_as_of,read_facts,None,&mut None)
+    fit_native_prepared(prepared,initial_as_of,read_facts,None,&mut None,None)
 }
 fn native_initial_time(payload:&Value)->Result<Option<Date>,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
@@ -480,7 +480,7 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
     query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
-    Ok(fit_native_review_bound(payload,review,query,consume,read_facts,reserve)?.report)
+    Ok(fit_native_review_bound(payload,review,query,consume,read_facts,reserve,|_,_|Ok(Vec::new()))?.report)
 }
 // Internal result, not a caller-supplied candidate JSON. The membership is
 // from the actual final split; the native writer can consume it directly.
@@ -491,7 +491,9 @@ pub(crate) struct BoundFitReview{
 pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
     query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<BoundFitReview,String> where 'src:'q{
+    mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>,
+    mut load_current:impl FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>)
+    ->Result<BoundFitReview,String> where 'src:'q{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
     let (prepared,as_of)=if let Some(review)=review{
         {
@@ -503,13 +505,14 @@ pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option
         (prepare_orders_for(payload,query,true,Some(&as_of),true)?,as_of)
     };
     let mut members=None;
-    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members)?;
+    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members,Some(&mut load_current))?;
     Ok(BoundFitReview{report,members})
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>>,
-    members:&mut Option<[Vec<String>;3]>)->Result<Value,String>{
+    members:&mut Option<[Vec<String>;3]>,
+    load_current:Option<&mut dyn FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>>)->Result<Value,String>{
     if let Some(as_of)=initial_as_of.as_ref(){
         if let Some(review)=initial_review_before_ledger(&prepared,as_of){
             return Ok(review);
@@ -549,9 +552,19 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
+            // No current policy lookup for an insufficient cohort or
+            // rejected input preflight. An unavailable current policy is
+            // not equivalent to a verified first approval.
+            let current=if let Some(load)=load_current{load(prepared.pattern,ctx.client)?}else{Vec::new()};
+            if current.iter().any(|policy|!policy.used_orders.is_disjoint(&holdout)){
+                let mut blocked=review;
+                blocked["ready"]=json!(false);
+                blocked["reason"]=json!("current_approval_independence_not_verified");
+                return Ok(insufficient_initial_review(blocked,coverage));
+            }
             let replay={
                 let mut reserve_candidate=||reserve(&input,&holdout,true);
-                fit_probability_replay(&prepared,Some(&ledger),true,Some(&mut reserve_candidate))?
+                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current)?
             };
             let mut evaluated=match replay{
                 FitReplay::Evaluated(value)=>value,
@@ -1028,12 +1041,20 @@ struct ProbabilityOrder{
     requested_improved_scopes:BTreeSet<u16>,
     protected_baseline_correct:usize,
     protected_regressions:usize,
+    current_regressions:usize,
+    current_comparison_failed:bool,
 }
 #[derive(PartialEq,Eq)]
 enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
-    mut requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
+    requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
+    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None)
+}
+fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
+    blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
+    mut requested_decisions:Option<&mut [Decisions;3]>,
+    current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
@@ -1044,7 +1065,7 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let capture=(ctx.probability_supported()&&(calibration||blend.is_some())).then_some((ctx.task,ctx.kind));
     let blend=blend.filter(|_|!calibration&&capture.is_some());
     let mut sample_indices=Vec::new();
-    let mut outcomes:[Option<Vec<Option<ReplayTarget>>>;3]=Default::default();
+    let mut outcomes:[Option<Vec<Option<ReplayTarget>>>;4]=Default::default();
     let truth=if calibration{Vec::new()}else{
         order.labels.iter().map(|o|if ctx.kind.is_empty(){
             o["finalCandidates"].as_array().filter(|a|a.len()==1)
@@ -1061,12 +1082,17 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let feature_index=feature.filter(|p|*p!=weights::BASELINE).map(|profile|{
         let i=profiles.len();profiles.push(profile);i
     });
+    let current=current.filter(|_|blend.is_some()&&!calibration);
+    let current_trial=current.map(|(primary,fallback)|{
+        let i=profiles.len();profiles.push(weights::BASELINE);(i,primary,fallback)
+    });
     let blend_index=blend.map(|_|{let i=profiles.len();profiles.push(weights::BASELINE);i});
     let compare_local=blend_index.is_some();
     let mut application=if compare_local{vec!["not_observed";order.labels.len()]}else{Vec::new()};
     let mut local_match=if compare_local{vec![None;order.labels.len()]}else{Vec::new()};
     let mut baseline_inputs=Value::Null;
     let mut protected_correct=Vec::new();
+    let mut current_protected=Vec::new();
     let mut calibration_succeeded=false;
     let verify_structure=|task:&str,target:&Value|{
         let structure=&order.entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
@@ -1077,8 +1103,9 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     if let Ok(state)=super::reception_state(order.state){
         // Each failed trial is reported independently. An error before
         // common discovery completes leaves all mode outcomes failed.
-        let _=super::replay_common_profiles_inner(raw,&state,order.client.as_ref(),&profiles,false,capture,blend,|i,trial|{
-            let mode=if i==0{0}else if Some(i)==feature_index{1}else{2};
+        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,blend,current_trial,|i,trial|{
+            let mode=if i==0{0}else if Some(i)==feature_index{1}
+                else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
             let Ok(out)=trial else{return;};
             if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
             if calibration{
@@ -1096,18 +1123,28 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             // Only baseline-correct facts need a candidate comparison.
             if requested_decisions.is_some()&&compare_local{
                 let mut owners=None;
-                if mode==0{
-                    protected_correct.extend(order.protected_observations.iter().filter_map(|p|{
+                if mode==0||mode==3{
+                    let target=if mode==0{&mut protected_correct}else{&mut current_protected};
+                    target.extend(order.protected_observations.iter().enumerate().filter_map(|(i,p)|{
                         let (correct,exact)=observations::protected_replay(&units,out,&p.fact,p.exact.as_ref(),&mut owners);
-                        correct.then_some((p,exact))
+                        correct.then_some((i,exact))
                     }));
                     result.protected_baseline_correct=protected_correct.len();
                 }else if mode==2{
-                    result.protected_regressions=protected_correct.iter().filter(|(p,exact)|{
+                    // Merge the two ordered lists of protected facts.
+                    // A fact correct in both references is checked once.
+                    let mut base=protected_correct.iter().copied().peekable();
+                    let mut current=current_protected.iter().copied().peekable();
+                    while let Some(i)=base.peek().map(|p|p.0).into_iter()
+                        .chain(current.peek().map(|p|p.0)).min(){
+                        let b=if base.peek().is_some_and(|p|p.0==i){base.next().map(|p|p.1)}else{None};
+                        let c=if current.peek().is_some_and(|p|p.0==i){current.next().map(|p|p.1)}else{None};
+                        let p=&order.protected_observations[i];
                         let (correct,value_correct)=observations::protected_replay(&units,out,&p.fact,
-                            if *exact{p.exact.as_ref()}else{None},&mut owners);
-                        !correct||(*exact&&!value_correct)
-                    }).count();
+                            if b==Some(true)||c==Some(true){p.exact.as_ref()}else{None},&mut owners);
+                        if b.is_some()&&(!correct||b==Some(true)&&!value_correct){result.protected_regressions+=1;}
+                        if c.is_some()&&(!correct||c==Some(true)&&!value_correct){result.current_regressions+=1;}
+                    }
                 }
             }
             let values=order.labels.iter().map(|o|if ctx.kind.is_empty(){
@@ -1154,6 +1191,16 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         return result;
     }
     if compare_local&&outcomes[2].is_none(){result.protected_regressions=result.protected_baseline_correct;}
+    if current_trial.is_some(){
+        match (&outcomes[3],&outcomes[2]){
+            (Some(old),Some(new))=>{
+                for (j,value) in old.iter().enumerate(){
+                    if value.is_some()&&value==&truth[j]&&new[j]!=truth[j]{result.current_regressions+=1;}
+                }
+            },
+            _=>result.current_comparison_failed=true,
+        }
+    }
     // Reuse by reference only for a policy that was not run. An
     // independently evaluated trial may return the same relationship.
     let reused=|mode|mode==1&&feature_index.is_none()||mode==2&&blend_index.is_none();
@@ -1219,6 +1266,7 @@ struct ProbabilityFit{
 // Never deserialize a request payload or a diagnostic as an approved policy.
 pub(crate) struct StoredTypePolicy{
     pattern:Value,client:Option<String>,counts:Supports,fit:ProbabilityFit,
+    used_orders:BTreeSet<String>,
 }
 impl StoredTypePolicy{
     pub(crate) fn decode(candidate:&Value,proposal:&Value)->Option<Self>{
@@ -1256,7 +1304,16 @@ impl StoredTypePolicy{
         if scopes.len()!=1{return None;}
         let fit=ProbabilityFit{base:calibration(&proposal["base"])?,learning:calibration(&proposal["learning"])?,
             weak,blend,type_scopes:Some(scopes)};
-        Some(Self{pattern,client,counts,fit})
+        let mut used_orders=BTreeSet::new();
+        for part in ["training","calibration","validation"]{
+            let hashes=candidate["cohortOrderHashes"][part].as_array()?;
+            if hashes.is_empty(){return None;}
+            for hash in hashes{
+                let hash=hash.as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))?;
+                if !used_orders.insert(hash.to_owned()){return None;}
+            }
+        }
+        Some(Self{pattern,client,counts,fit,used_orders})
     }
     pub(super) fn matches(&self,pattern:&Value,client:Option<&str>)->bool{
         self.pattern==*pattern&&self.client.as_deref()==client
@@ -1264,6 +1321,14 @@ impl StoredTypePolicy{
     pub(super) fn spec(&self)->BlendSpec<'_>{
         BlendSpec{pattern:&self.pattern,task:"type",kind:"",counts:&self.counts,fit:&self.fit}
     }
+}
+// Share exactly the operational context precedence with the current
+// approval trial. One local competition consumes at most one policy.
+pub(super) fn stored_blends<'a>(policies:&'a [StoredTypePolicy],pattern:&Value,client:Option<&str>)
+    ->Option<(BlendSpec<'a>,Option<BlendSpec<'a>>)>{
+    let primary=client.and_then(|id|policies.iter().find(|p|p.matches(pattern,Some(id))));
+    let general=policies.iter().find(|p|p.matches(pattern,None));
+    Some((primary.or(general)?.spec(),if primary.is_some(){general.map(StoredTypePolicy::spec)}else{None}))
 }
 #[derive(Clone,Copy)]
 pub(super) struct BlendSpec<'a>{
@@ -1800,6 +1865,11 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>)->Result<FitReplay,String>{
+    fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[])
+}
+fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
+    include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>,
+    current:&[StoredTypePolicy])->Result<FitReplay,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
@@ -1858,15 +1928,19 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<S
     let (mut requested_orders,mut requested_improved_orders)=(0,0);
     let mut scope_improved_orders=BTreeMap::<u16,usize>::new();
     let (mut protected_baseline_correct,mut protected_regressions)=(0,0);
+    let (mut current_regressions,mut current_failed_orders)=(0,0);
+    let current=stored_blends(current,pattern,client);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
         let before=requested_decisions[0];
         let improved_before=requested_decisions[2].applied_improvement;
-        let evaluated=probability_order(order,ctx,blend,feature,false,false,
-            approval_review.then_some(&mut requested_decisions));
+        let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
+            approval_review.then_some(&mut requested_decisions),current);
         if approval_review{
             protected_baseline_correct+=evaluated.protected_baseline_correct;
             protected_regressions+=evaluated.protected_regressions;
+            current_regressions+=evaluated.current_regressions;
+            current_failed_orders+=usize::from(evaluated.current_comparison_failed);
             let after=requested_decisions[0];
             requested_orders+=usize::from(after.correct+after.wrong+after.unresolved+after.failed>
                 before.correct+before.wrong+before.unresolved+before.failed);
@@ -1933,7 +2007,11 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<S
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
         report["approvalReview"]=json!({"status":"not_authorized",
-            "reason":approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders,protected_regressions),
+            "reason":if current_failed_orders>0{"current_approval_comparison_failed"}
+                else if current_regressions>0{"current_approval_regression"}
+                else{approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders,protected_regressions)},
+            "currentApprovalComparison":current.map(|_|json!({"regressions":current_regressions,
+                "failedOrders":current_failed_orders})) ,
             "otherVerifiedObservationProtection":{"baselineCorrect":protected_baseline_correct,
                 "regressions":protected_regressions,"fullBusinessRulesVerified":false},
             "comparisonReference":"baseline-v1",

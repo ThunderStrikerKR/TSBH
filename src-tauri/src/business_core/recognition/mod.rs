@@ -295,8 +295,10 @@ pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
 pub(crate) fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
     review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>)->Result<BoundFitReview,String> where 'src:'q{
-    learning_profile::fit_native_review_bound(payload,review,query,consume,read_facts,reserve)
+    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>,
+    load_current:impl FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>)
+    ->Result<BoundFitReview,String> where 'src:'q{
+    learning_profile::fit_native_review_bound(payload,review,query,consume,read_facts,reserve,load_current)
 }
 // Native-only stored profile loader. The public execute operation never
 // reads a learned policy from its JSON request.
@@ -5506,14 +5508,10 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     let policies=if !document.incomplete&&shared_features.is_some()&&!released{
         load(&structure["pattern"],verified_client)
     }else{Vec::new()};
-    let primary=verified_client.and_then(|id|policies.iter().find(|p|p.matches(&structure["pattern"],Some(id))));
-    let general=policies.iter().find(|p|p.matches(&structure["pattern"],None));
-    let mut result=if primary.is_some()||general.is_some(){
+    let mut result=if let Some((primary,fallback))=learning_profile::stored_blends(&policies,&structure["pattern"],verified_client){
         let evidence=json!({"documentStructure":structure});
         let replay=learning_profile::ReplayPolicy{first:&evidence,task:"type",kind:"",targets:&[],
-            blend:primary.map(|p|p.spec()).or_else(||general.map(|p|p.spec())),
-            fallback:if primary.is_some(){general.map(|p|p.spec())}else{None},
-            compare_local:false,structural:None};
+            blend:Some(primary),fallback,compare_local:false,structural:None};
         evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
             &shared_features,&person_label,&mut search,evidence["documentStructure"].clone(),Some(&replay))?
     }else{
@@ -6462,6 +6460,12 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
 }
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
+    observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
+    replay_common_profiles_with_current(raw,state,client,profiles,include_trace,capture,blend,None,observe)
+}
+fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Value>,
+    profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
+    current:Option<(usize,learning_profile::BlendSpec<'_>,Option<learning_profile::BlendSpec<'_>>)>,
     mut observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
@@ -6488,15 +6492,21 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     let ranges=search.source_ranges.clone();
     for (i,&profile) in profiles.iter().enumerate(){
         let mut trial=(||->Result<Value,String>{
-            let sender=prepare_sender(raw,state,client,include_trace,profile);
-            if sender.spans!=prepared.spans{return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());}
-            let policy=if i+1==profiles.len(){blend}else{None};
+            let prior=current.filter(|(index,_,_)|*index==i);
+            // The stored approval is a baseline-weight type policy. It
+            // consumes the same frozen sender projection, not new source analysis.
+            let sender=if prior.is_some(){None}else{Some(prepare_sender(raw,state,client,include_trace,profile))};
+            if sender.as_ref().is_some_and(|s|s.spans!=prepared.spans){
+                return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());
+            }
+            let policy=prior.map(|(_,spec,_)|spec).or_else(||if i+1==profiles.len(){blend}else{None});
             // Only the baseline calibration and the blended trial consume
             // categorical inputs. Feature-only trials do not build them.
             let capture=if i==0||policy.is_some(){capture}else{None};
             let replay=capture.map(|(task,kind)|
                 learning_profile::ReplayPolicy{first:&evidence,task,kind,
-                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,fallback:None,compare_local:blend.is_some(),
+                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,
+                    fallback:prior.and_then(|(_,_,fallback)|fallback),compare_local:blend.is_some()&&prior.is_none(),
                     structural:structural.as_ref()});
             search.profile=profile;
             search.trace=include_trace;
@@ -6506,7 +6516,13 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             if search.truncated||search.probes.len()!=count||search.source_ranges!=ranges
                 ||out["recognitionComplete"]==false{return Err("공통 후보 범위 변경 또는 미완료".into());}
             projection.restore(&mut out)?;
-            attach_sender_preparation(&mut out,raw,sender);
+            if let Some(sender)=sender{attach_sender_preparation(&mut out,raw,sender);}
+            else{
+                if let Some(context)=&prepared.context{out["senderContext"]=context.clone();}
+                if !prepared.spans.is_empty(){
+                    out["senderIsolationSpans"]=sender_spans_json(&SourceGeometry::new(raw),&prepared.spans);
+                }
+            }
             Ok(out)
         })();
         match &mut trial{

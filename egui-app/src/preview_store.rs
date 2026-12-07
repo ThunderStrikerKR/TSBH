@@ -896,7 +896,7 @@ impl PreviewStore {
     }
     // Read the current approved record of each applicable context, not the
     // diagnostic. No record means no extra source/audit projection.
-    pub(crate) fn stored_type_profiles(pattern:&Value,client:Option<&str>)
+    pub(crate) fn stored_type_profiles(pattern:&Value,client:Option<&str>,review:bool)
         ->Result<Vec<crate::gateway::StoredTypePolicy>,String>{
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
@@ -917,8 +917,14 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
         let mut profiles=Vec::new();
         for record in records{
-            if !recognition_learning_store::approval_ledger_valid(&tx,&scope,&record)?{continue;}
-            let Some(policy)=crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"])else{continue;};
+            if !recognition_learning_store::approval_ledger_valid(&tx,&scope,&record)?{
+                if review{return Err("현재 승인 근거 확인 보류".into());}
+                continue;
+            }
+            let Some(policy)=crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"])else{
+                if review{return Err("현재 승인 규격 확인 보류".into());}
+                continue;
+            };
             let evidence=record["evidence"].as_object().ok_or("승인 근거 누락")?;
             let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
             let mut valid=true;
@@ -931,6 +937,7 @@ impl PreviewStore {
                 }
             }
             if valid{profiles.push(policy);}
+            else if review{return Err("현재 승인 원본 확인 보류".into());}
         }
         tx.commit().map_err(|e|e.to_string())?;
         if crate::business_state::authorized_business_write_path()?.canonicalize()
@@ -938,7 +945,10 @@ impl PreviewStore {
         let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         let current:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if revision!=current{return Ok(Vec::new());}
+        if revision!=current{
+            if review{return Err("현재 승인 원본 변경".into());}
+            return Ok(Vec::new());
+        }
         Ok(profiles)
     }
     pub(crate) fn fit_source_version(conn:&Connection)->Result<i64,String>{

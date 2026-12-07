@@ -340,15 +340,16 @@ pub(super) fn verified_facts(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str)
     Ok(Some(VerifiedFacts(facts)))
 }
 
-fn save_fingerprint(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,facts:&[Fact])->Result<(),LearningError>{
+fn save_fingerprint(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,facts:&[Fact])->Result<String,LearningError>{
+    let proof=fact_proof(facts)?;
     tx.execute("INSERT INTO recognition_learning_fingerprints VALUES(?1,?2,?3,?4,?5,?6)
         ON CONFLICT(scope,feature_version,order_id) DO UPDATE SET
         contribution_version=excluded.contribution_version,fingerprint=excluded.fingerprint,fact_count=excluded.fact_count",
         params![scope,FEATURE_VERSION,id,CONTRIBUTION_VERSION,digest,facts.len() as i64])?;
     tx.execute("INSERT INTO recognition_learning_fact_proofs VALUES(?1,?2,?3,?4)
         ON CONFLICT(scope,feature_version,order_id) DO UPDATE SET digest=excluded.digest",
-        params![scope,FEATURE_VERSION,id,fact_proof(facts)?])?;
-    Ok(())
+        params![scope,FEATURE_VERSION,id,&proof])?;
+    Ok(proof)
 }
 
 // Recovery must also discover a committed order whose pending marker was
@@ -433,9 +434,9 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)
     // use the existing proof and pending marker before clearing it.
     let source_changed=prior.as_ref().is_none_or(|(digest,version)|digest!=&prepared.digest||*version!=CONTRIBUTION_VERSION);
     replace(tx,scope,&prepared.id,&prepared.facts,source_changed||recovered)?;
-    save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
+    let proof=save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
     clear_pending(tx,scope,&prepared.id)?;
-    reconcile_approved_order(tx,scope,&prepared.id,&prepared.digest,&fact_proof(&prepared.facts)?)
+    reconcile_approved_order(tx,scope,&prepared.id,&prepared.digest,&proof)
         .map_err(LearningError::from)
 }
 // A generation is a durable notification, not the identity of fit input.
