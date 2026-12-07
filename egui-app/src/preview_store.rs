@@ -974,14 +974,16 @@ impl PreviewStore {
     // Mark pending before computing; preserve the prior sealed contribution.
     // Its replacement is one delta transaction; pending facts are not eligible.
     pub(crate) fn synchronize_learning(state:&Value,ids:&[String],before:&BTreeMap<String,Value>,
-        summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
+        summarize:impl Fn(&Value)->Result<(Value,Option<Value>),String>)->Result<(),String>{
         if ids.is_empty(){return Ok(());}
         let _guard=LEARNING_SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
         let (mut conn,business,scope)=Self::learning_connection()?;
         recognition_learning_store::prepare(&conn)?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
+        let has_approval=recognition_learning_store::approval_storage_exists(&tx)?;
         tx.commit().map_err(|e|e.to_string())?;
+        let audit_version=Self::fit_source_version(&conn)?;
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
         business_conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -995,14 +997,20 @@ impl PreviewStore {
         let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
             attach_learning_audit(&conn,&mut input)?;
-            let report=summarize(&input)?;
-            prepared.push(recognition_learning_store::prepare_order(&input,&report)?);
+            let (report,compared)=summarize(&input)?;
+            let item=recognition_learning_store::prepare_order(&input,&report)?;
+            prepared.push((item,has_approval.then_some((input,compared))));
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
-        let tx=conn.transaction().map_err(|e|e.to_string())?;
-        for (item,id) in prepared.iter().zip(ids){
-            recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id))?;
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        if Self::fit_source_version(&tx)?!=audit_version{return Err("학습 감사 원본 변경: 갱신 보류".into());}
+        for ((item,source),id) in prepared.iter().zip(ids){
+            if let Some((input,compared))=source{
+                recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id),input,compared.as_ref())?;
+            }else{
+                recognition_learning_store::apply(&tx,&scope,item)?;
+            }
         }
         tx.commit().map_err(|e|e.to_string())?;
         // Another process may have committed between the revision read and
