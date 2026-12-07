@@ -498,7 +498,7 @@ pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generati
     finish_bound_fit_review(tx,scope,key,generation,result,None,None)
 }
 pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
-    result:&Value,approval:Option<&super::AuthorizedFit>,source:Option<&Value>)->Result<(),String>{
+    result:&Value,approval:Option<&super::AuthorizedFit>,_source:Option<&Value>)->Result<(),String>{
     let completed_input=result["automaticReviewInput"].as_str();
     // Diagnostic-only, never an approved profile or active weight.
     if result["probability"]["approved"]!=false||result["probability"]["activeBlendWeight"]!=0.0
@@ -520,23 +520,9 @@ pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,ge
             record["input"].as_str()!=completed_input{return Err("승인 결과 경계 불일치".into());}
         prepare_approval(tx)?;
         let encoded=serde_json::to_string(record).map_err(|e|e.to_string())?;
-        let existing:Option<(Option<String>,Option<String>)>=tx.query_row(
-            "SELECT current,previous FROM recognition_learning_approval
-            WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
-            params![scope,FEATURE_VERSION,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
-        let previous=if let Some((current,previous))=existing{
-            let mut valid=None;
-            for text in [current,previous].into_iter().flatten(){
-                let old:Value=serde_json::from_str(&text).map_err(|_|"승인 저장 규격 오류")?;
-                if old["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION){continue;}
-                let state=source.ok_or("이전 승인 원본 확인 누락")?;
-                if super::live_approval_policy(tx,scope,key,&old,state,false)?.is_none(){
-                    return Err("이전 승인 근거 확인 보류: 교체 중단".into());
-                }
-                valid=Some(text);break;
-            }
-            valid
-        }else{None};
+        // The selected effective record was already verified by authorized_fit
+        // within this same immediate transaction, including the reference CAS.
+        let previous=approval.previous();
         tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope,feature_version,context_key)
             DO UPDATE SET current=excluded.current,previous=excluded.previous",
@@ -588,18 +574,14 @@ fn approval_input_state_with_facts(proof:&Value,input:&Value,context:&Value,dige
     }
     Ok(ApprovalEvidence::Valid)
 }
-pub(super) fn approved_current(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<Value>,String>{
-    Ok(approved_effective(tx,scope,key)?.map(|(record,_)|record))
-}
-pub(super) fn approved_effective(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<(Value,bool)>,String>{
+pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<[Option<String>;2]>,String>{
     if !approval_storage_exists(tx)?{return Ok(None);}
-    let row:Option<(Option<String>,bool)>=tx.query_row("SELECT COALESCE(current,previous),current IS NULL FROM recognition_learning_approval
+    let row:Option<(Option<String>,Option<String>)>=tx.query_row("SELECT current,previous FROM recognition_learning_approval
         WHERE scope=?1 AND feature_version=?2 AND context_key=?3",params![scope,FEATURE_VERSION,key],
         |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
-    match row{
-        Some((Some(encoded),previous))=>Ok(Some((serde_json::from_str(&encoded).map_err(|_|"승인 저장 규격 오류")?,previous))),
-        _=>Ok(None),
-    }
+    Ok(row.and_then(|(current,previous)|{
+        if current.is_none()&&previous.is_none(){None}else{Some([current,previous])}
+    }))
 }
 // A confirmed whole-order deletion/cancellation or incompatible
 // contribution version permanently removes the affected record. Other

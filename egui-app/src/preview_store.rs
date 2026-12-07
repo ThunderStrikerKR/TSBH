@@ -913,12 +913,8 @@ impl PreviewStore {
         let mut records=Vec::new();
         for c in clients.iter().map(|id|Some(id.as_str())).chain(std::iter::once(None)){
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":c}).to_string();
-            match recognition_learning_store::approved_effective(&tx,&scope,&key){
-                Ok(Some((record,previous)))=>{
-                    if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
-                        records.push((key,record,previous));
-                    }else if review{return Err("현재 승인 문맥 확인 보류".into());}
-                },
+            match recognition_learning_store::approved_slots(&tx,&scope,&key){
+                Ok(Some(slots))=>records.push((key,slots)),
                 Ok(None)=>{},
                 Err(e)=>{if review{return Err(e);}}
             }
@@ -927,12 +923,10 @@ impl PreviewStore {
         let state=crate::business_state::load()?;
         let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
         let mut profiles=Vec::new();
-        for (key,record,previous) in records{
-            // A previously held prior result is rechecked on actual use,
-            // even when no new ledger delta or recovery is scheduled.
-            match live_approval_policy(&tx,&scope,&key,&record,&state,review||previous){
-                Ok(Some(policy))=>profiles.push(policy),
-                Ok(None)=>{if review{return Err("현재 승인 원본 또는 규격 확인 보류".into());}},
+        for (key,slots) in records{
+            match select_live_approval(&tx,&scope,&key,slots,&state){
+                Ok(Some((_,policy)))=>profiles.push(policy),
+                Ok(None)=>{},
                 Err(e)=>{if review{return Err(e);}}
             }
         }
@@ -1169,38 +1163,62 @@ fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
                 g["id"].as_str()==Some(gid)&&g["deletedAt"].as_str().is_some_and(|v|!v.is_empty())))))
 }
 
-// Both the operating reader and the restoration writer use the same
-// live source/audit check. The caller has already checked sealed facts.
-// Restoration additionally verifies frozen catalog content through the
-// existing current/backup catalog resolver. Missing catalog data stays
-// held, never invalidated merely because a backup is unavailable.
-fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record:&Value,state:&Value,
-    restore:bool)->Result<Option<crate::gateway::StoredTypePolicy>,String>{
-    if operational_approval_authority().is_none()||
-        record["contributionVersion"].as_i64()!=Some(recognition_learning_store::contribution_version()){return Ok(None);}
-    if record["candidate"]["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?{
-        return Ok(None);
+// Selection is identical for operating consumption and replacement.
+// Held preserves the current slot and does not authorize a previous one.
+enum LiveApproval{
+    Valid(crate::gateway::StoredTypePolicy),
+    Held,
+    Invalid,
+}
+fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record:&Value,state:&Value)
+    ->Result<LiveApproval,String>{
+    use recognition_learning_store::ApprovalEvidence;
+    if operational_approval_authority().is_none(){return Ok(LiveApproval::Held);}
+    if record["contributionVersion"].as_i64().is_some_and(|v|v!=recognition_learning_store::contribution_version()){
+        return Ok(LiveApproval::Invalid);
+    }
+    if record["contributionVersion"].as_i64()!=Some(recognition_learning_store::contribution_version())||
+        !record["businessRevision"].as_u64().zip(state["revision"].as_u64()).is_some_and(|(a,b)|a<=b)||
+        record["candidate"]["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?{
+        return Ok(LiveApproval::Held);
     }
     let Some(policy)=record["input"].as_str().and_then(|input|
-        crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(None);};
-    let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(None);};
+        crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(LiveApproval::Held);};
+    let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(LiveApproval::Held);};
     let mut catalogs=std::collections::BTreeSet::new();
     let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
+    let mut held=false;
     for mut input in learning_inputs(state,&ids){
-        if input["learningActive"]!=true{return Ok(None);}
-        if restore{
-            let Some(digest)=input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
-                ["recognitionContext"]["catalogInputDigest"].as_str()
-                .filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))else{return Ok(None);};
-            catalogs.insert(digest.to_owned());
+        if input["learningActive"]!=true{held=true;continue;}
+        let Some(digest)=input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["recognitionContext"]["catalogInputDigest"].as_str()
+            .filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))else{held=true;continue;};
+        catalogs.insert(digest.to_owned());
+        if attach_learning_audit(tx,&mut input).is_err(){held=true;continue;}
+        let Some(id)=input["id"].as_str()else{held=true;continue;};
+        match recognition_learning_store::approval_input_state(tx,scope,id,&evidence[id],&input,
+            &record["candidate"]["context"]){
+            Ok(ApprovalEvidence::Valid)=>{},
+            Ok(ApprovalEvidence::Invalid)=>return Ok(LiveApproval::Invalid),
+            _=>held=true,
         }
-        attach_learning_audit(tx,&mut input)?;
-        let Some(id)=input["id"].as_str()else{return Ok(None);};
-        if recognition_learning_store::approval_input_state(tx,scope,id,&evidence[id],&input,
-            &record["candidate"]["context"])?!=recognition_learning_store::ApprovalEvidence::Valid{return Ok(None);}
     }
-    if restore&&!crate::gateway::verify_learning_catalogs(state,catalogs)?{return Ok(None);}
-    Ok(Some(policy))
+    if held||!crate::gateway::verify_learning_catalogs(state,catalogs)?{return Ok(LiveApproval::Held);}
+    Ok(LiveApproval::Valid(policy))
+}
+// Keep the original encoded record for the existing atomic slot update.
+// A held record is not equivalent to an absent or invalid record.
+fn select_live_approval(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,
+    slots:[Option<String>;2],state:&Value)->Result<Option<(String,crate::gateway::StoredTypePolicy)>,String>{
+    for encoded in slots.into_iter().flatten(){
+        let record:Value=serde_json::from_str(&encoded).map_err(|_|"승인 저장 규격 오류")?;
+        match live_approval_policy(tx,scope,key,&record,state)?{
+            LiveApproval::Valid(policy)=>return Ok(Some((encoded,policy))),
+            LiveApproval::Invalid=>continue,
+            LiveApproval::Held=>return Err("현재 승인 원본 또는 규격 확인 보류".into()),
+        }
+    }
+    Ok(None)
 }
 
 // Reuse the same source projection and sealed fingerprint at selection and
@@ -1309,9 +1327,10 @@ pub(crate) fn fit_audit_affects(changed:&std::collections::BTreeSet<Option<Strin
 // evidence and E03/E04 permission are defined and actually verified.
 struct IndependentApprovalAuthority{_private:()}
 fn operational_approval_authority()->Option<IndependentApprovalAuthority>{None}
-pub(super) struct AuthorizedFit{record:Value}
+pub(super) struct AuthorizedFit{record:Value,previous:Option<String>}
 impl AuthorizedFit{
     pub(super) fn record(&self)->&Value{&self.record}
+    pub(super) fn previous(&self)->Option<&str>{self.previous.as_deref()}
 }
 // One automatic pattern request owns only the facts actually read by
 // its contexts. The token is a fast path, not proof that inputs changed.
@@ -1480,18 +1499,21 @@ impl<'a> FitReviewInputs<'a>{
             }
             clients
         }else{context["client"].as_str().into_iter().map(str::to_owned).collect()};
+        let mut previous=None;
         for client in clients.iter().map(|id|Some(id.as_str())).chain(std::iter::once(None)){
             let key=json!({"pattern":context["pattern"],"task":"type","feature":null,"client":client}).to_string();
             let expected=review.current_inputs.iter().find(|(c,_)|c.as_deref()==client).map(|(_,input)|input.as_str());
-            let current=recognition_learning_store::approved_current(tx,self.scope,&key)?;
-            if current.as_ref().and_then(|r|r["input"].as_str())!=expected{
+            let selected=match recognition_learning_store::approved_slots(tx,self.scope,&key)?{
+                Some(slots)=>select_live_approval(tx,self.scope,&key,slots,source.ok_or("승인 원본 확인 누락")?)?,
+                None=>None,
+            };
+            let selected_input=selected.as_ref().map(|(encoded,_)|
+                serde_json::from_str::<Value>(encoded)).transpose().map_err(|_|"승인 저장 규격 오류")?;
+            if selected_input.as_ref().and_then(|r|r["input"].as_str())!=expected{
                 return Err("현재 승인 비교 기준 변경: 승인 보류".into());
             }
-            if let Some(record)=current{
-                let state=source.ok_or("승인 원본 확인 누락")?;
-                if live_approval_policy(tx,self.scope,&key,&record,state,false)?.is_none(){
-                    return Err("현재 승인 비교 근거 변경: 승인 보류".into());
-                }
+            if context["client"].as_str()==client{
+                previous=selected.map(|(encoded,_)|encoded);
             }
         }
         let mut evidence=serde_json::Map::new();
@@ -1506,7 +1528,7 @@ impl<'a> FitReviewInputs<'a>{
         Ok(Some(AuthorizedFit{record:json!({"candidate":candidate,"proposal":proposal,
             "input":review.report["automaticReviewInput"],"contributionVersion":recognition_learning_store::contribution_version(),
             "businessRevision":source.and_then(|v|v["revision"].as_u64()).ok_or("승인 원본 개정 누락")?,
-            "evidence":evidence})}))
+            "evidence":evidence}),previous}))
     }
     pub(crate) fn finish_bound(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,
         review:&crate::gateway::BoundFitReview)->Result<(),String>{
