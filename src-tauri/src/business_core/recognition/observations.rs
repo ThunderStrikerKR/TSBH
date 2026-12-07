@@ -3,6 +3,7 @@
 //! This is the first P02 slice, not a statistics writer or a classifier.
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
+use sha2::{Digest,Sha256};
 
 pub(super) type Span=(usize,usize);
 type Candidates=BTreeMap<(Span,&'static str),BTreeSet<String>>;
@@ -585,16 +586,19 @@ struct AuditChain<'a>{
     last_change:&'a Value,
     changes:usize,
     same_client:bool,
+    transition_proof:String,
 }
 // Include all matching audit snapshots, even when an intermediate selection
 // does not match the original text. Only the final transition needs a
 // source-grounded correction candidate; intermediate choices get no votes.
-fn verified_chain<'a,T:Eq>(events:&[&'a Value],initial:T,final_value:T,
+fn verified_chain<'a,T:Eq+serde::Serialize>(events:&[&'a Value],initial:T,final_value:T,
     state:impl Fn(&Value)->Option<T>)->Option<AuditChain<'a>>{
     let mut current=initial;
     let mut last_change=None;
     let mut last_at=None;
     let mut changes=0usize;
+    let mut proof=Sha256::new();
+    proof.update(b"bando-observation-transition-v1\0");
     let mut same_client=true;
     let mut client:Option<(&Value,&Value)>=None;
     for &event in events{
@@ -608,12 +612,17 @@ fn verified_chain<'a,T:Eq>(events:&[&'a Value],initial:T,final_value:T,
         last_at=Some(at);
         let next_client=(&event["context"]["clientId"],&event["context"]["clientSelection"]);
         if let Some(old)=client{same_client &= old==next_client;}else{client=Some(next_client);}
+        // Bind the actual changed transition, not unrelated fields in
+        // the complete audit event. No source or business values are stored.
+        let bytes=serde_json::to_vec(&(&event["id"],&event["at"],next_client,&before,&after)).ok()?;
+        proof.update((bytes.len() as u64).to_le_bytes());
+        proof.update(bytes);
         current=after;
         last_change=Some(event);
         changes+=1;
     }
     if current!=final_value{return None;}
-    Some(AuditChain{last_change:last_change?,changes,same_client})
+    Some(AuditChain{last_change:last_change?,changes,same_client,transition_proof:format!("{:x}",proof.finalize())})
 }
 
 fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,events:&[&Value],candidates:&BTreeMap<Span,Vec<(&Value,Value)>>,
@@ -699,6 +708,7 @@ fn reconcile_field_audits(units:&[u16],initial_rows:&Value,final_rows:&Value,eve
         o["negativeCandidates"]=o["initialCandidates"].clone();
         o["positiveCandidates"]=o["finalCandidates"].clone();
         o["verifiedTransitionCount"]=json!(chain.changes);
+        o["auditTransitionProof"]=json!(chain.transition_proof);
         if chain.same_client{
             o["auditClientId"]=event["context"]["clientId"].clone();
             o["auditClientSelection"]=event["context"]["clientSelection"].clone();
@@ -818,6 +828,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
             o["reason"]=json!("verified_requested_type");
             o["positiveCandidates"]=o["finalCandidates"].clone();
             o["verifiedTransitionCount"]=json!(chain.changes);
+        o["auditTransitionProof"]=json!(chain.transition_proof);
             if chain.same_client{
                 o["auditClientId"]=event["context"]["clientId"].clone();
                 o["auditClientSelection"]=event["context"]["clientSelection"].clone();
@@ -864,6 +875,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
             o["requiresReview"]=json!(false);
             o["positiveCandidates"]=o["finalCandidates"].clone();
             o["verifiedTransitionCount"]=json!(chain.changes);
+        o["auditTransitionProof"]=json!(chain.transition_proof);
             if chain.same_client{
                 o["auditClientId"]=chain.last_change["context"]["clientId"].clone();
                 o["auditClientSelection"]=chain.last_change["context"]["clientSelection"].clone();
@@ -900,6 +912,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
         o["requiresReview"]=json!(false);
         o["negativeCandidates"]=o["initialCandidates"].clone();
         o["positiveCandidates"]=o["finalCandidates"].clone();
+        o["auditTransitionProof"]=json!(chain.transition_proof);
         if chain.same_client{
             o["auditClientId"]=chain.last_change["context"]["clientId"].clone();
             o["auditClientSelection"]=chain.last_change["context"]["clientSelection"].clone();
@@ -963,6 +976,7 @@ fn reconcile_owner_audits(payload:&Value,units:&[u16],first:&Value,observations:
         observation["positiveCandidates"]=observation["finalCandidates"].clone();
         // Client-specific evidence must additionally match the audited client.
         observation["verifiedTransitionCount"]=json!(chain.changes);
+        observation["auditTransitionProof"]=json!(chain.transition_proof);
         if chain.same_client{
             observation["auditClientId"]=event["context"]["clientId"].clone();
             observation["auditClientSelection"]=event["context"]["clientSelection"].clone();
