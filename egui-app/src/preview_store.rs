@@ -1955,7 +1955,12 @@ impl<'a> FitReviewInputs<'a>{
             if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
             Some(state)
         }else{None};
-        if let Some(review)=review{self.validate_approval_members(key,review)?;}
+        if let Some(review)=review{
+            // The report being committed must be the very report whose
+            // actual producer membership was checked, not another JSON value.
+            if !std::ptr::eq(result,&review.report){return Err("적합 결과와 실제 사용 근거 연결 불일치".into());}
+            self.validate_approval_members(key,review)?;
+        }
         self.refresh_before_write(conn)?;
         // No approval-specific source load or slot scan for an ordinary
         // diagnostic. Prepare a genuinely eligible approval in a read
@@ -2517,6 +2522,8 @@ mod pattern_learning_lifecycle_tests{
         let mut conn=Connection::open_in_memory().unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
         let mut entries=Vec::new();
+        let mut comparison_entries=Vec::new();
+        let mut comparison_prepared=Vec::new();
         // Each document is separately analyzed, assigned, audited and
         // confirmed. Keep the original two-order checks and exercise the
         // automatic chronological split on 50 independent inputs.
@@ -2524,6 +2531,12 @@ mod pattern_learning_lifecycle_tests{
             ("010-2345-6789\n\n보면대".to_owned(),"product")];
         documents.extend((0..48).map(|i|(
             format!("010-9876-{:04}\n\n보면대",1000+i),
+            if i%5==0{"product"}else{"name"})));
+        // The first 50 remain the original fit fixture. Ten additional
+        // independent documents are needed only for a later comparison
+        // against its real, unapproved diagnostic candidate.
+        documents.extend((0..10).map(|i|(
+            format!("010-7654-{:04}\n\n보면대",2000+i),
             if i%5==0{"product"}else{"name"})));
         for (index,(raw,role)) in documents.iter().enumerate(){
             let raw=raw.as_str();
@@ -2656,6 +2669,13 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(partial["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
             assert_eq!(partial["explicitNegativeCandidates"],json!({}),"{role}");
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            if index>=50{
+                // Do not schedule this new generation until the first
+                // diagnostic has actually completed and reserved its holdout.
+                comparison_prepared.push(prepared);
+                comparison_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                continue;
+            }
             let tx=conn.transaction().unwrap();
             recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
             recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
@@ -2922,6 +2942,76 @@ mod pattern_learning_lifecycle_tests{
         tx.commit().unwrap();
         println!("native-bound diagnostic committed proposal={} reason={}",
             saved["probability"]["proposal"],saved["initialReview"]["reason"]);
+        drop(binding);
+        // A real previous fitted diagnostic is a comparator ONLY in this
+        // isolated test. No approved storage, authority or verification
+        // flags are created. Do not reuse any prior independent truth.
+        let first=&saved["probability"];
+        let prior_input=saved["automaticReviewInput"].as_str().unwrap();
+        let mut previous=Some(crate::gateway::StoredTypePolicy::decode(
+            &first["approvalReview"]["frozenCandidate"],&first["proposal"],prior_input).unwrap());
+        let tx=conn.transaction().unwrap();
+        for prepared in &comparison_prepared{
+            recognition_learning_store::apply(&tx,"test",prepared).unwrap();
+        }
+        tx.commit().unwrap();
+        let later_generation=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap().into_iter()
+            .find(|(k,_)|k==&key).unwrap().1;
+        assert!(later_generation>generation);
+        let mut later_orders=request["orders"].as_array().unwrap()[..40].to_vec();
+        assert_eq!(comparison_entries.len(),10);
+        later_orders.extend(comparison_entries);
+        // Same training/calibration inputs, genuinely different later
+        // validation orders. Assert actual clock ordering, not the sleep.
+        for pair in later_orders.windows(2){
+            let confirmed=pair[0]["sourceOrder"]["confirmedAt"].as_str().unwrap();
+            let analyzed=pair[1]["analysisAt"].as_str().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(confirmed).unwrap()<
+                chrono::DateTime::parse_from_rfc3339(analyzed).unwrap());
+        }
+        let later_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":later_orders});
+        let mut later=FitReviewInputs::new(&later_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
+        later.begin(&conn,None).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut later));
+        let mut later_holdout=None;
+        let mut next=crate::gateway::fit_confirmed_profiles_bound(&later_request,None,&query,true,
+            |orders,key|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.read(conn,orders,key)
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                let allowed=binding.reserve(conn,&key,later_generation,input,selected,consume)?;
+                if consume{
+                    assert!(allowed);
+                    assert_eq!(selected.len(),10);
+                    assert!(selected.is_disjoint(&holdout));
+                    later_holdout=Some(selected.clone());
+                }
+                Ok(allowed)
+            },
+            |_,_|Ok(vec![previous.take().expect("one real diagnostic reference")])).unwrap();
+        drop(calls);
+        let comparison=&next.report["probability"]["approvalReview"];
+        assert_eq!(comparison["currentApprovalComparison"]["regressions"],0);
+        assert_eq!(comparison["currentApprovalComparison"]["failedOrders"],0);
+        assert_eq!(comparison["requestedTypeHoldout"]["independentOrders"],10);
+        assert_eq!(comparison["requestedTypeHoldout"]["combinedApplication"]["selectedLocalPolicyApplied"],10);
+        assert_eq!(next.current_inputs,vec![(None,prior_input.to_owned())]);
+        assert!(previous.is_none());
+        let later_holdout=later_holdout.expect("new independent reservation");
+        println!("native-bound prior diagnostic comparison={} new independent orders={}",
+            comparison["currentApprovalComparison"],later_holdout.len());
+        next.report["inputCoverage"]=json!({"businessRevision":1});
+        later.finish_bound_business_inner(&mut conn,&business,&key,later_generation,&next.report,Some(&next)).unwrap();
+        let used:String=conn.query_row("SELECT used_holdout FROM recognition_learning_fit_review
+            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&used).unwrap(),
+            holdout.union(&later_holdout).cloned().collect());
+        let tx=conn.transaction().unwrap();
+        assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
         let _=std::fs::remove_file(&business);
         drop(store);
         let _=std::fs::remove_file(&path);
