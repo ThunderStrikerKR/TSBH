@@ -1055,17 +1055,28 @@ struct ProbabilityOrder{
     current_regressions:usize,
     current_comparison_failed:bool,
 }
+// A general replacement can be the fallback behind an unchanged exact
+// client policy. Credit only the replaced policy, not the retained one.
+fn replacement_application(status:Option<&str>,retained_primary:bool)->&'static str{
+    match status{
+        Some("applied") if !retained_primary=>"applied",
+        Some("fallback_applied") if retained_primary=>"applied",
+        Some("applied"|"fallback_applied"|"not_applied")=>"not_applied",
+        Some("insufficient_support")=>"insufficient_support",_=>"not_observed"
+    }
+}
 #[derive(PartialEq,Eq)]
 enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
-    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None,None)
+    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None,None,None)
 }
 fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     mut requested_decisions:Option<&mut [Decisions;3]>,
-    current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>,replacement_fallback:Option<BlendSpec<'_>>)->ProbabilityOrder{
+    current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>,replacement_fallback:Option<BlendSpec<'_>>,
+    retained_primary:Option<BlendSpec<'_>>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
@@ -1095,6 +1106,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     });
     let current=current.filter(|_|blend.is_some()&&!calibration);
     let replacement_fallback=replacement_fallback.filter(|_|blend.is_some()&&!calibration);
+    let retained_primary=retained_primary.filter(|_|blend.is_some()&&!calibration);
     let current_trial=current.map(|(primary,fallback)|{
         let i=profiles.len();profiles.push(weights::BASELINE);(i,primary,fallback)
     });
@@ -1115,7 +1127,8 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     if let Ok(state)=super::reception_state(order.state){
         // Each failed trial is reported independently. An error before
         // common discovery completes leaves all mode outcomes failed.
-        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,blend,replacement_fallback,current_trial,|i,trial|{
+        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,retained_primary.or(blend),
+            if retained_primary.is_some(){blend}else{replacement_fallback},current_trial,|i,trial|{
             let mode=if i==0{0}else if Some(i)==feature_index{1}
                 else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
             let Ok(out)=trial else{return;};
@@ -1184,10 +1197,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             }else if mode==2{
                 for (j,o) in order.labels.iter().enumerate(){
                     if let Some(input)=matching_competition(&units,&out["competitionInputs"],o){
-                        application[j]=match input["policyStatus"].as_str(){
-                            Some("applied")=>"applied",Some("insufficient_support")=>"insufficient_support",
-                            Some("not_applied"|"fallback_applied")=>"not_applied",_=>"not_observed"
-                        };
+                        application[j]=replacement_application(input["policyStatus"].as_str(),retained_primary.is_some());
                         local_match[j]=matching_competition(&units,&baseline_inputs,o)
                             .and_then(|base|same_local_competition(base,input));
                     }
@@ -1934,6 +1944,12 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     if let Some(reserve)=reserve{
         if scope.is_none(){return Ok(FitReplay::Deferred("no_unambiguous_improvement_scope"));}
         if fit.is_none(){return Ok(FitReplay::Deferred("no_fitted_policy"));}
+        // General replacement must cover the existing exact contexts
+        // before consuming holdout. Presence alone is not a rejection.
+        if client.is_none()&&current.iter().filter_map(|p|p.client.as_deref()).any(|id|
+            !prepared.orders.iter().any(|o|o.part==Cohort::Validation&&super::client_id(o.client.as_ref())==id)){
+            return Ok(FitReplay::Deferred("current_client_validation_coverage_missing"));
+        }
         if !reserve()?{return Ok(FitReplay::Deferred("unchanged_input_or_consumed_holdout"));}
     }
     let (feature_report,feature)=if include_feature{
@@ -1948,13 +1964,19 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let (mut protected_baseline_correct,mut protected_regressions)=(0,0);
     let (mut current_regressions,mut current_failed_orders)=(0,0);
     let replacement_fallback=client.and_then(|_|current.iter().find(|p|p.matches(pattern,None))).map(StoredTypePolicy::spec);
-    let current=stored_blends(current,pattern,client);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
         let before=requested_decisions[0];
         let improved_before=requested_decisions[2].applied_improvement;
+        let actual_client=client.or_else(||{
+            let id=super::client_id(order.client.as_ref());
+            (!id.is_empty()).then_some(id)
+        });
+        let old=stored_blends(current,pattern,actual_client);
+        let retained_primary=if client.is_none(){actual_client.and_then(|id|
+            current.iter().find(|p|p.matches(pattern,Some(id)))).map(StoredTypePolicy::spec)}else{None};
         let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
-            approval_review.then_some(&mut requested_decisions),current,replacement_fallback);
+            approval_review.then_some(&mut requested_decisions),old,replacement_fallback,retained_primary);
         if approval_review{
             protected_baseline_correct+=evaluated.protected_baseline_correct;
             protected_regressions+=evaluated.protected_regressions;
@@ -2042,7 +2064,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             "reason":if current_failed_orders>0{"current_approval_comparison_failed"}
                 else if current_regressions>0{"current_approval_regression"}
                 else{approval_block_reason(fit.as_ref(),&metrics,&requested_decisions[2],&scope_improved_orders,protected_regressions)},
-            "currentApprovalComparison":current.map(|_|json!({"regressions":current_regressions,
+            "currentApprovalComparison":(!current.is_empty()).then(||json!({"regressions":current_regressions,
                 "failedOrders":current_failed_orders})) ,
             "otherVerifiedObservationProtection":{"baselineCorrect":protected_baseline_correct,
                 "regressions":protected_regressions,"fullBusinessRulesVerified":false},
@@ -2402,7 +2424,17 @@ mod tests{
             &[],&[],None,Some((&policy,&geometry,&mut inputs)));
         assert_eq!(retained.name,learned.name);
         assert_eq!(inputs.len(),1);
-        assert_eq!(inputs.pop().unwrap().wire()["policyStatus"],"fallback_applied");
+        let status=inputs.pop().unwrap().wire();
+        assert_eq!(status["policyStatus"],"fallback_applied");
+        assert_eq!(replacement_application(status["policyStatus"].as_str(),false),"not_applied");
+        assert_eq!(replacement_application(status["policyStatus"].as_str(),true),"applied");
+        policy.blend=Some(spec);
+        let mut inputs=Vec::new();
+        let retained_exact=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
+            &[],&[],None,Some((&policy,&geometry,&mut inputs)));
+        assert_eq!(retained_exact.name,learned.name);
+        let status=inputs.pop().unwrap().wire();
+        assert_eq!(replacement_application(status["policyStatus"].as_str(),true),"not_applied");
         let units=raw.encode_utf16().collect::<Vec<_>>();
         let observation=json!({"task":"type","source":{"start":span.0,"end":span.1},
             "finalCandidates":["name"],"outcome":"explicit_correction_observed"});
