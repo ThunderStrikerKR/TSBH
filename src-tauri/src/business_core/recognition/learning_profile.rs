@@ -770,16 +770,18 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             // cohorts; an unavailable current reference is not first approval.
             let client=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?.client;
             let current=if let Some(load)=load_current{load(prepared.pattern,client)?}else{Vec::new()};
-            let (input,holdout)=automatic_review_identity(&prepared,&ledger,&current)?;
-            if !reserve(&input,&holdout,false)?{
+            let (input,mut holdout)=automatic_review_identity(&prepared,&ledger,&current)?;
+            // Preflight the existing completed identity, not every possible
+            // validation order before a calibration scope has been selected.
+            if !reserve(&input,&BTreeSet::new(),false)?{
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
             let replay={
-                let mut reserve_candidate=||reserve(&input,&holdout,true);
-                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current,Some(&holdout),members)?
+                let mut reserve_candidate=|selected:&BTreeSet<String>|reserve(&input,selected,true);
+                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current,Some(&mut holdout),members)?
             };
             let mut evaluated=match replay{
                 FitReplay::Evaluated(value)=>value,
@@ -2167,12 +2169,12 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
     fit_probability_replay(&prepare_orders(payload,true,None)?,None,false,None)?.diagnostic()
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
-    include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>)->Result<FitReplay,String>{
+    include_feature:bool,reserve:Option<&mut dyn FnMut(&BTreeSet<String>)->Result<bool,String>>)->Result<FitReplay,String>{
     fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[],None,&mut None)
 }
 fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
-    include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>,
-    current:&[StoredTypePolicy],holdout:Option<&BTreeSet<String>>,
+    include_feature:bool,reserve:Option<&mut dyn FnMut(&BTreeSet<String>)->Result<bool,String>>,
+    current:&[StoredTypePolicy],mut holdout:Option<&mut BTreeSet<String>>,
     members:&mut Option<[BTreeMap<String,Value>;3]>)->Result<FitReplay,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
@@ -2230,18 +2232,35 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         let affected_scopes=fit.as_ref().and_then(|f|f.type_scopes.as_ref()).into_iter().flatten().copied()
             .chain(current.iter().filter(|p|p.matches(pattern,client))
                 .flat_map(|p|p.fit.type_scopes.iter().flatten().copied())).collect::<BTreeSet<_>>();
+        // The same exact-policy scope/support mask used for coverage
+        // proves that a general replacement cannot affect these clients.
+        // Do not expose their independent truth or reserve their orders.
+        let masked_clients=if client.is_none(){
+            current.iter().filter(|p|p.client.is_some()).filter(|p|{
+                !affected_scopes.is_empty()&&affected_scopes.iter().all(|scope|{
+                    let labels=weights::TYPE_ROLES.iter().copied().filter(|role|type_bit(role)&*scope!=0)
+                        .map(str::to_owned).collect::<Vec<_>>();
+                    p.fit.blend>0.0&&p.fit.covers(&labels)&&learning_distribution(&labels,&p.counts,p.fit.weak,true).is_some()
+                })
+            }).filter_map(|p|p.client.as_deref()).collect::<BTreeSet<_>>()
+        }else{BTreeSet::new()};
         if client.is_none()&&current.iter().filter(|p|p.client.is_some()).any(|p|{
-            let masked=affected_scopes.iter().all(|scope|{
-                let labels=weights::TYPE_ROLES.iter().copied().filter(|role|type_bit(role)&*scope!=0)
-                    .map(str::to_owned).collect::<Vec<_>>();
-                p.fit.blend>0.0&&p.fit.covers(&labels)&&learning_distribution(&labels,&p.counts,p.fit.weak,true).is_some()
-            });
-            !masked&&!prepared.orders.iter().any(|o|o.part==Cohort::Validation&&
-                Some(super::client_id(o.client.as_ref()))==p.client.as_deref())
+            !p.client.as_deref().is_some_and(|id|masked_clients.contains(id))&&
+                !prepared.orders.iter().any(|o|o.part==Cohort::Validation&&
+                    Some(super::client_id(o.client.as_ref()))==p.client.as_deref())
         }){
             return Ok(FitReplay::Deferred("current_client_validation_coverage_missing"));
         }
-        if !reserve()?{return Ok(FitReplay::Deferred("unchanged_input_or_consumed_holdout"));}
+        let mut selected=BTreeSet::new();
+        for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
+            let actual=super::client_id(order.client.as_ref());
+            if masked_clients.contains(actual){continue;}
+            let id=order.entry["sourceOrder"]["id"].as_str().ok_or("검증 주문 ID 누락")?;
+            selected.insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+        }
+        if selected.len()<INITIAL_MIN_ORDERS{return Ok(FitReplay::Deferred("affected_validation_orders_insufficient"));}
+        if !reserve(&selected)?{return Ok(FitReplay::Deferred("unchanged_input_or_consumed_holdout"));}
+        if let Some(reserved)=holdout.as_deref_mut(){*reserved=selected;}
     }
     let (feature_report,feature)=if include_feature{
         let (report,chosen)=fit_feature(prepared,false)?;
@@ -2258,6 +2277,10 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let replacement_fallback=client.and_then(|_|current.iter().find(|p|p.matches(pattern,None))).map(StoredTypePolicy::spec);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
+        if let Some(reserved)=holdout.as_deref(){
+            let id=order.entry["sourceOrder"]["id"].as_str().ok_or("검증 주문 ID 누락")?;
+            if !reserved.contains(&format!("{:x}",Sha256::digest(id.as_bytes()))){continue;}
+        }
         let before=requested_decisions[0];
         let actual_client=client.or_else(||{
             let id=super::client_id(order.client.as_ref());
@@ -2269,7 +2292,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         let old_replaced=current.iter().any(|p|p.matches(pattern,client));
         // An affected order is compared against its actual old exact
         // and general reference, never unrelated clients' policies.
-        let independent=holdout.is_none_or(|h|current.iter().filter(|p|
+        let independent=holdout.as_deref().is_none_or(|h|current.iter().filter(|p|
             p.matches(pattern,actual_client)||p.matches(pattern,None)).all(|p|p.used_orders.is_disjoint(h)));
         let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
             approval_review.then_some(&mut requested_decisions),old,replacement_fallback,retained_primary,
@@ -3585,7 +3608,7 @@ mod tests{
         // no-candidate return boundary, not a positive automatic fit.
         prepared.orders.retain(|o|o.part!=Cohort::Training);
         assert!(prepared.orders.iter().any(|o|o.part==Cohort::Validation));
-        let mut reserve=||panic!("no candidate must not reserve independent orders");
+        let mut reserve=|_:&BTreeSet<String>|panic!("no candidate must not reserve independent orders");
         assert!(matches!(fit_probability_replay(&prepared,None,true,Some(&mut reserve)).unwrap(),
             FitReplay::Deferred("no_unambiguous_improvement_scope")));
     }
