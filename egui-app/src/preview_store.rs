@@ -1199,13 +1199,16 @@ pub(crate) struct FitReviewInputs<'a>{
     client:Option<String>,
     facts:BTreeMap<String,(String,Option<recognition_learning_store::VerifiedFacts>)>,
     consumed:std::collections::BTreeSet<String>,
+    // Only a successful native reservation may establish the candidate's
+    // independent validation membership for this consumer.
+    reservation:Option<(String,std::collections::BTreeSet<String>)>,
 }
 impl<'a> FitReviewInputs<'a>{
     pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64,
         remaining:std::collections::BTreeSet<Option<String>>,
         preparation_failed:std::collections::BTreeSet<Option<String>>)->Self{
         Self{request,scope,version,audit_version:version,changed_audits:Default::default(),
-            remaining,preparation_failed,client:None,facts:BTreeMap::new(),consumed:Default::default()}
+            remaining,preparation_failed,client:None,facts:BTreeMap::new(),consumed:Default::default(),reservation:None}
     }
     // The request can only lose scheduled consumers. An already checked
     // version therefore never gains a previously unchecked dependency.
@@ -1274,6 +1277,7 @@ impl<'a> FitReviewInputs<'a>{
     }
     pub(crate) fn begin(&mut self,conn:&Connection,client:Option<&str>)->Result<(),String>{
         self.consumed.clear();
+        self.reservation=None;
         self.client=client.map(str::to_owned);
         if !self.remaining.contains(&self.client){return Err("적합 문맥 범위 오류".into());}
         self.refresh_before_write(conn)
@@ -1306,7 +1310,48 @@ impl<'a> FitReviewInputs<'a>{
         self.check_version(&tx)?;
         let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout,consume)?;
         tx.commit().map_err(|e|e.to_string())?;
+        if allowed&&consume{self.reservation=Some((input.to_owned(),holdout.clone()));}
         Ok(allowed)
+    }
+    // Native finalization is a trust boundary: the candidate's declared
+    // cohorts must be the ones actually verified and reserved by this
+    // worker. This is a necessary condition, not an approval authority.
+    fn check_candidate_evidence(&self,key:&str,result:&Value)->Result<(),String>{
+        use sha2::{Digest,Sha256};
+        use std::collections::BTreeSet;
+        let candidate=&result["probability"]["approvalReview"]["frozenCandidate"];
+        if candidate.is_null(){return Ok(());}
+        let (input,holdout)=self.reservation.as_ref().ok_or("승인 후보 검증 예약 누락")?;
+        if result["automaticReviewInput"].as_str()!=Some(input.as_str())||
+            candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?||
+            !result["probability"]["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|v|v>0.0&&v<=1.0){
+            return Err("승인 후보 입력 또는 문맥 불일치".into());
+        }
+        let hashes=&candidate["cohortOrderHashes"];
+        let mut all=BTreeSet::new();
+        for part in ["training","calibration","validation"]{
+            let values=hashes[part].as_array().filter(|v|!v.is_empty()).ok_or("승인 후보 독립 집단 누락")?;
+            let mut cohort=BTreeSet::new();
+            for value in values{
+                let hash=value.as_str().filter(|v|v.len()==64).ok_or("승인 후보 주문 지문 오류")?;
+                if !all.insert(hash){return Err("승인 후보 독립 집단 중복".into());}
+                cohort.insert(hash);
+            }
+            if part=="validation"&& !cohort.iter().copied().eq(holdout.iter().map(String::as_str)){
+                return Err("승인 후보 검증 예약 불일치".into());
+            }
+        }
+        // The existing version/CAS check has already revalidated the
+        // cached fingerprint and fact proof if their source changed.
+        // All retained initial cohorts entered that same verified read.
+        for id in &self.consumed{
+            if self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
+                all.remove(format!("{:x}",Sha256::digest(id.as_bytes())).as_str());
+            }
+            if all.is_empty(){break;}
+        }
+        if !all.is_empty(){return Err("승인 후보 원장 검증 근거 누락".into());}
+        Ok(())
     }
     pub(crate) fn finish(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
         if crate::business_state::authorized_business_write_path()?.canonicalize()
@@ -1321,6 +1366,10 @@ impl<'a> FitReviewInputs<'a>{
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
+        self.check_candidate_evidence(key,result)?;
+        // The separate historical/representative/full-business evidence
+        // and E03/E04 authority have no verified producer yet. Do not
+        // reinterpret a successfully bound diagnostic as an approval.
         recognition_learning_store::finish_fit_review(&tx,self.scope,key,generation,result)?;
         tx.commit().map_err(|e|e.to_string())
     }
@@ -1576,6 +1625,13 @@ mod pattern_learning_lifecycle_tests{
             db.execute("UPDATE app_state SET payload='{\"revision\":2}'",[]).unwrap();
             assert!(inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).is_err());
             db.execute("UPDATE app_state SET payload='{\"revision\":1}'",[]).unwrap();
+            assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
+            // A claimed candidate without the actual native reservation
+            // is rejected at the same writer boundary, not approved by JSON.
+            let mut malformed=result.clone();
+            malformed["probability"]["approvalReview"]=json!({"frozenCandidate":{}});
+            assert!(inputs.finish_bound_business(&mut isolated,&business,key,*generation,&malformed)
+                .unwrap_err().contains("검증 예약 누락"));
             assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
             inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
             assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());

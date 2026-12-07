@@ -124,11 +124,15 @@ fn same_delivery_value(kind:&str,field:&str,actual:&str,original:&str)->bool{
     if kind=="address" && field=="address"{
         // Combined address fragments are valid only at token boundaries.
         // Do not promote a stale link after replacing the building number.
-        let matches=|value:&str|actual.match_indices(value).any(|(start,text)|{
-            let end=start+text.len();
-            actual[..start].chars().next_back().is_none_or(char::is_whitespace)
-                && actual[end..].chars().next().is_none_or(char::is_whitespace)
-        });
+        let actual=super::address_relation::normalize(actual);
+        let matches=|value:&str|{
+            let value=super::address_relation::normalize(value);
+            !value.is_empty()&&actual.match_indices(value.as_str()).any(|(start,text)|{
+                let end=start+text.len();
+                actual[..start].chars().next_back().is_none_or(char::is_whitespace)
+                    && actual[end..].chars().next().is_none_or(char::is_whitespace)
+            })
+        };
         if matches(original){return true;}
         // Reuse the operational address normalization for a written
         // address envelope containing a separately parsed phone. Do
@@ -148,7 +152,7 @@ fn same_delivery_value(kind:&str,field:&str,actual:&str,original:&str)->bool{
 }
 
 struct Link<'a>{row:usize,field:&'a str,value:&'a str}
-struct OwnerIndex<'a>{
+pub(super) struct OwnerIndex<'a>{
     links:BTreeMap<Span,Vec<Link<'a>>>,
     names:BTreeMap<Span,BTreeSet<usize>>,
     row_names:BTreeMap<usize,BTreeSet<Span>>,
@@ -196,11 +200,14 @@ impl<'a> OwnerIndex<'a>{
             .is_some_and(|row|self.unique_anchor(*row)==Some(s))
     }
     fn owner(&self,s:Span,kind:&str,original:&str)->Option<Span>{
+        self.owner_link(s,kind,original).map(|(anchor,_,_)|anchor)
+    }
+    fn owner_link(&self,s:Span,kind:&str,original:&str)->Option<(Span,&Link<'a>,bool)>{
         let links=self.links.get(&s)?;
         let first=links.first()?;
         if !links.iter().all(|l|l.row==first.row && l.field==first.field &&
             same_delivery_value(kind,l.field,l.value,original)){return None;}
-        self.unique_anchor(first.row)
+        Some((self.unique_anchor(first.row)?,first,links.len()==1))
     }
 }
 fn owner_observations(units:&[u16],first:&Value,final_rows:&Value,
@@ -1063,10 +1070,50 @@ fn observation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<
 // Extra business-value protection for an already independently eligible
 // observation. The original resolution/anchor comparison remains separate.
 // A partial address link does not establish the truth of the entire field.
+#[cfg(test)]
 pub(super) fn protected_business_value(units:&[u16],rs:&Value,o:&Value)->Option<Value>{
+    protected_business_value_indexed(units,rs,o,&mut None)
+}
+fn protected_delivery_value(kind:&str,link:&Link<'_>,original:&str)->Option<Value>{
+    if kind=="address"&&link.field=="address"{
+        let normalize=super::address_relation::normalize;
+        let actual=normalize(link.value);
+        if actual!=normalize(original){
+            static PHONE:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+            let normalized=super::address_text_candidate(original,0,PHONE.get_or_init(super::phone_regex))?;
+            if normalize(&normalized.value)!=actual{return None;}
+        }
+        Some(json!(["address",actual]))
+    }else if contact(kind)&&contact(link.field){
+        Some(json!(["contact",link.value.chars().filter(char::is_ascii_digit).collect::<String>()]))
+    }else{None}
+}
+// Share the existing owner proof between the old resolution and exact
+// value checks; the index belongs only to this one frozen/replayed result.
+pub(super) fn protected_replay<'a>(units:&[u16],result:&'a Value,o:&Value,expected:Option<&Value>,
+    owners:&mut Option<OwnerIndex<'a>>)->(bool,bool){
+    let rs=&result["recipients"];
+    if o["task"]=="recipient_ownership"{
+        let Some(s)=position(units,&o["source"])else{return (false,false);};
+        let Some(kind)=o["sourceKind"].as_str()else{return (false,false);};
+        let Ok(original)=String::from_utf16(&units[s.0..s.1])else{return (false,false);};
+        let Some((anchor,link,unique))=owners.get_or_insert_with(||OwnerIndex::new(units,rs))
+            .owner_link(s,kind,&original)else{return (false,false);};
+        let correct=Some(anchor)==position(units,&o["finalAnchor"]);
+        let exact=correct&&unique&&expected.is_some_and(|value|
+            protected_delivery_value(kind,link,&original).as_ref()==Some(value));
+        return (correct,exact);
+    }
+    let correct=replay_resolution(units,result,o)==Some(true);
+    let exact=correct&&expected.is_some_and(|value|
+        protected_business_value_indexed(units,rs,o,owners).as_ref()==Some(value));
+    (correct,exact)
+}
+pub(super) fn protected_business_value_indexed<'a>(units:&[u16],rs:&'a Value,o:&Value,
+    owners:&mut Option<OwnerIndex<'a>>)->Option<Value>{
     let s=position(units,&o["source"])?;
     let task=o["task"].as_str()?;
-    let compact=|v:&str|v.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact=super::address_relation::normalize;
     match task{
         "variant"=>{
             let (target,field)=unique_source_target(units,rs,s)?;
@@ -1081,25 +1128,13 @@ pub(super) fn protected_business_value(units:&[u16],rs:&Value,o:&Value)->Option<
         },
         "recipient_ownership"=>{
             let kind=o["sourceKind"].as_str()?;
-            let state=observation_state(units,rs,s,task,kind)?;
-            let field=state[1].as_str()?;
-            let actual=state[2].as_str()?;
-            if kind=="address"&&field=="address"{
-                let original=String::from_utf16(&units[s.0..s.1]).ok()?;
-                let actual=compact(actual);
-                if actual!=compact(&original){
-                    // Only the existing operational address normalization
-                    // can certify a different representation of this source.
-                    static PHONE:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
-                    let normalized=super::address_text_candidate(&original,0,PHONE.get_or_init(super::phone_regex))?;
-                    if compact(&normalized.value)!=actual{return None;}
-                }
-                Some(json!(["address",actual]))
-            }else if contact(kind)&&contact(field){
-                // The current delivery proof already checks original digits;
-                // phone/mobile slot differences need not change their value.
-                Some(json!(["contact",actual.chars().filter(char::is_ascii_digit).collect::<String>()]))
-            }else{None}
+            let original=String::from_utf16(&units[s.0..s.1]).ok()?;
+            let (_,link,unique)=owners.get_or_insert_with(||OwnerIndex::new(units,rs))
+                .owner_link(s,kind,&original)?;
+            // Preserve unique_source_target's stronger exact-value
+            // eligibility, without a second scan of the same links.
+            if !unique{return None;}
+            protected_delivery_value(kind,link,&original)
         },
         _=>None
     }

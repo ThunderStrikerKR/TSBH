@@ -163,15 +163,25 @@ struct ProtectedObservation<'a>{
     exact:Option<Value>,
 }
 const PROTECTION_FIELDS:[&str;5]=["task","source","sourceKind","finalCandidates","finalAnchor"];
-fn protection_input<'a>(p:&'a ProtectedObservation<'_>)->(BTreeMap<&'static str,&'a Value>,&'a Option<Value>){
-    (PROTECTION_FIELDS.into_iter().map(|key|(key,&p.fact[key])).collect(),&p.exact)
+// Match the sorted v6 map keys and null values without constructing
+// a map for every protected observation.
+#[derive(serde::Serialize)]
+#[serde(rename_all="camelCase")]
+struct ProtectionFields<'a>{
+    final_anchor:&'a Value,final_candidates:&'a Value,source:&'a Value,
+    source_kind:&'a Value,task:&'a Value,
+}
+fn protection_input<'a>(p:&'a ProtectedObservation<'_>)->(ProtectionFields<'a>,&'a Option<Value>){
+    (ProtectionFields{final_anchor:&p.fact["finalAnchor"],final_candidates:&p.fact["finalCandidates"],
+        source:&p.fact["source"],source_kind:&p.fact["sourceKind"],task:&p.fact["task"]},&p.exact)
 }
 fn prepare_exact_protection(order:&mut PreparedOrder<'_>){
     if order.protected_observations.is_empty(){return;}
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
     let frozen=&order.entry["sourceOrder"]["confirmationSnapshot"]["recipients"];
+    let mut owners=None;
     for p in &mut order.protected_observations{
-        p.exact=observations::protected_business_value(&units,frozen,&p.fact);
+        p.exact=observations::protected_business_value_indexed(&units,frozen,&p.fact,&mut owners);
     }
 }
 struct PreparedOrders<'a>{
@@ -1050,18 +1060,19 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             // Protect other verified observations on the same replay.
             // Only baseline-correct facts need a candidate comparison.
             if requested_decisions.is_some()&&compare_local{
+                let mut owners=None;
                 if mode==0{
-                    protected_correct.extend(order.protected_observations.iter().filter(|p|
-                        observations::replay_resolution(&units,out,&p.fact)==Some(true)).map(|p|{
-                        let exact=p.exact.as_ref().is_some_and(|expected|
-                            observations::protected_business_value(&units,&out["recipients"],&p.fact).as_ref()==Some(expected));
-                        (p,exact)
+                    protected_correct.extend(order.protected_observations.iter().filter_map(|p|{
+                        let (correct,exact)=observations::protected_replay(&units,out,&p.fact,p.exact.as_ref(),&mut owners);
+                        correct.then_some((p,exact))
                     }));
                     result.protected_baseline_correct=protected_correct.len();
                 }else if mode==2{
-                    result.protected_regressions=protected_correct.iter().filter(|(p,exact)|
-                        observations::replay_resolution(&units,out,&p.fact)!=Some(true)||
-                        (*exact&&observations::protected_business_value(&units,&out["recipients"],&p.fact)!=p.exact)).count();
+                    result.protected_regressions=protected_correct.iter().filter(|(p,exact)|{
+                        let (correct,value_correct)=observations::protected_replay(&units,out,&p.fact,
+                            if *exact{p.exact.as_ref()}else{None},&mut owners);
+                        !correct||(*exact&&!value_correct)
+                    }).count();
                 }
             }
             let values=order.labels.iter().map(|o|if ctx.kind.is_empty(){
@@ -2466,7 +2477,10 @@ mod tests{
         let mut display_address=out.clone();
         let row=display_address["recipients"].as_array_mut().unwrap().iter_mut()
             .find(|r|r["name"]=="박가상").unwrap();
-        row["address"]=json!("경기도 성남시 분당구 불정로 6  ");
+        row["address"]=json!("경기도 성남시 분당구 불정로  6  ");
+        assert_eq!(observations::replay_resolution(&units,&display_address,&o),Some(true));
+        assert_eq!(observations::protected_replay(&units,&display_address,&o,Some(&expected),&mut None),(true,true));
+        assert_eq!(observations::protected_replay(&units,&changed_address,&o,Some(&expected),&mut None),(true,false));
         assert_eq!(observations::protected_business_value(&units,&display_address["recipients"],&o),Some(expected));
         // The math is not an alternative recognition dispatcher.
         let plain=super::super::analyze(raw,&state,None).unwrap();
@@ -2561,7 +2575,12 @@ mod tests{
         let plain=select_orders(&mut shared.common,&initial,false,true).unwrap();
         assert_eq!(plain.orders.len(),1);
         let input=|order:&PreparedOrder<'_>|order.protected_observations.iter()
-            .map(|p|serde_json::to_value(protection_input(p)).unwrap()).collect::<Vec<_>>();
+            .map(|p|{
+                let old=PROTECTION_FIELDS.into_iter().map(|key|(key,&p.fact[key])).collect::<BTreeMap<_,_>>();
+                assert_eq!(serde_json::to_vec(&protection_input(p)).unwrap(),
+                    serde_json::to_vec(&(old,&p.exact)).unwrap());
+                serde_json::to_value(protection_input(p)).unwrap()
+            }).collect::<Vec<_>>();
         assert!(plain.orders[0].protected_observations.iter().all(|p|matches!(&p.fact,Cow::Borrowed(_))));
         assert!(plain.orders[0].protected_observations.iter().any(|p|p.fact["task"]=="recipient_ownership"));
         let (plain_labels,plain_input,plain_client,plain_exclusions)=(plain.orders[0].labels.clone(),
