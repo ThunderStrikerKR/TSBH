@@ -1886,17 +1886,26 @@ impl<'a> FitReviewInputs<'a>{
         }else{None};
         if let Some(review)=review{self.validate_approval_members(key,review)?;}
         self.refresh_before_write(conn)?;
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        self.check_version(&tx)?;
-        let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review,approval_source.as_ref())?}
-        else{
+        // No approval-specific source load or slot scan for an ordinary
+        // diagnostic. Prepare a genuinely eligible approval in a read
+        // snapshot, then retain the existing audit version check across
+        // the final write boundary.
+        let approval=if let Some(review)=review{
+            if approval_source.is_some(){
+                let read=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+                self.check_version(&read)?;
+                let prepared=self.authorized_fit(&read,key,review,approval_source.as_ref())?;
+                read.commit().map_err(|e|e.to_string())?;
+                prepared
+            }else{None}
+        }else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
                 return Err("실제 네이티브 후보 근거 누락".into());
             }
             None
         };
-        // The expensive comparison is complete. Only a prepared approval
-        // needs business write exclusion for its final durable commit.
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        self.check_version(&tx)?;
         let source_guard=if approval.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
         recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
         if approval.is_some(){
