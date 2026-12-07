@@ -2573,7 +2573,7 @@ mod pattern_learning_lifecycle_tests{
         // worker will open. Prior reservations are produced, not imported.
         let mut conn=store.open_connection().unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
-        let mut entries=Vec::new();
+        let mut entries:Vec<Value>=Vec::new();
         let mut comparison_entries=Vec::new();
         let mut comparison_prepared=Vec::new();
         let mut unaffected_entries=Vec::new();
