@@ -2498,6 +2498,18 @@ mod pattern_learning_lifecycle_tests{
     #[test]
     fn requested_type_learning_uses_native_assignment_and_audit(){
         use crate::gateway::{LocalGateway,BandoGateway,ReadOperation,rules};
+        // Run the real worker in a single-test child process. Its path
+        // bindings never alter the parent or another parallel test.
+        if let Some(root)=std::env::var_os("BANDO_TEST_NATIVE_WORKER_ROOT"){
+            let root=PathBuf::from(root).canonicalize().unwrap();
+            assert!(root.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+            assert!(root.file_name().unwrap().to_string_lossy().starts_with("bando-native-worker-"));
+            assert_eq!(crate::business_state::authorized_business_write_path().unwrap().canonicalize().unwrap(),
+                root.join("bando-native-worker.sqlite3"));
+            assert_eq!(PreviewStore::directory().unwrap(),root.join("BANDO-HUB-egui-preview"));
+            crate::gateway::run_learning_worker_for_test();
+            return;
+        }
         let client=json!({"id":"c","name":"가상 거래처","tier":"wholesale","payment":"POSTPAID",
             "address":"서울특별시 강남구 테헤란로 1","phone":"02-1234-5678","active":true,
             "shippingFeeExcluded":false,"overrides":{}});
@@ -2510,14 +2522,28 @@ mod pattern_learning_lifecycle_tests{
         // Use the worker's real catalog projection at original analysis time.
         // Keep the complete business catalog for the manual rules.
         let mut worker_state=catalog.clone();
-        worker_state["orders"]=json!([]);
+        for field in ["orders","queue","exports"]{worker_state[field]=json!([]);}
         worker_state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
         worker_state["settings"]=json!({});
         worker_state["workflow"]=json!({"groups":[],"shipments":[],"events":[]});
         let analysis_catalog=crate::gateway::learning_catalog_for_test(&worker_state).unwrap();
-        let path=std::env::temp_dir().join(format!(
-            "bando-egui-requested-audit-{}.sqlite",uuid::Uuid::new_v4()));
+        let root=std::env::temp_dir().join(format!("bando-native-worker-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let root=root.canonicalize().unwrap();
+        let preview=root.join("BANDO-HUB-egui-preview");
+        std::fs::create_dir(&preview).unwrap();
+        let path=preview.join("egui-preview.sqlite3");
+        let business=root.join("bando-native-worker.sqlite3");
+        let db=Connection::open(&business).unwrap();
+        db.execute_batch(include_str!("test_workspace_schema.sql")).unwrap();
+        db.execute("INSERT INTO app_state(id,payload) VALUES(1,?1)",
+            [json!({"revision":1}).to_string()]).unwrap();
+        drop(db);
+        let scope_value=learning_scope(&business.canonicalize().unwrap());
+        let scope=scope_value.as_str();
         let audit_db=Connection::open(&path).unwrap();
+        audit_db.execute_batch("CREATE TABLE preview_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").unwrap();
+        audit_db.execute("INSERT INTO preview_meta(key,value) VALUES('signature',?1)",[SIGNATURE]).unwrap();
         audit_db.execute_batch("CREATE TABLE working_source(
             id INTEGER PRIMARY KEY,raw TEXT NOT NULL,order_type TEXT NOT NULL,
             revision INTEGER NOT NULL,active_id TEXT NOT NULL,drafts_json TEXT NOT NULL,updated_at TEXT);
@@ -2530,12 +2556,16 @@ mod pattern_learning_lifecycle_tests{
         drop(audit_db);
         let store=PreviewStore{path:path.clone()};
         let mut revision=0;
-        let mut conn=Connection::open_in_memory().unwrap();
+        // Same physical audit/ledger and canonical scope that the real
+        // worker will open. Prior reservations are produced, not imported.
+        let mut conn=store.open_connection().unwrap();
         recognition_learning_store::prepare(&conn).unwrap();
         let mut entries=Vec::new();
         let mut comparison_entries=Vec::new();
         let mut comparison_prepared=Vec::new();
         let mut unaffected_entries=Vec::new();
+        let mut later_states=Vec::new();
+        let mut later_prepared=Vec::new();
         // Separate isolated ledger history for the mixed-impact regression.
         // Reuse the same actual native contributions, not copied observations.
         let mixed_scope="test-mixed-impact";
@@ -2564,6 +2594,7 @@ mod pattern_learning_lifecycle_tests{
             let raw=raw.as_str();
             let role=*role;
             let unaffected=index>=60;
+            let item_id=format!("egui-manual-i-{index}");
             let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2628,21 +2659,21 @@ mod pattern_learning_lifecycle_tests{
             // manual reducers; they are not invented source-linked truth.
             edit(&mut draft,json!({"action":"set_manual_recipient_field",
                 "cell":{"recipientId":rid,"field":"address"},"value":"서울특별시 마포구 월드컵로 20"}));
-            edit(&mut draft,json!({"action":"add_manual_item","recipientId":rid,"itemId":"egui-manual-i"}));
+            edit(&mut draft,json!({"action":"add_manual_item","recipientId":rid,"itemId":item_id}));
             if role=="name"{
                 edit(&mut draft,json!({"action":"set_manual_product","cell":{"recipientId":rid,
-                    "itemId":"egui-manual-i","field":"product"},"value":"709","state":catalog,"product":catalog["products"][0]}));
+                    "itemId":item_id,"field":"product"},"value":"709","state":catalog,"product":catalog["products"][0]}));
             }else{
                 edit(&mut draft,json!({"action":"set_manual_recipient_field",
                     "cell":{"recipientId":rid,"field":"name"},"value":"가상 수취인"}));
                 edit(&mut draft,json!({"action":"assign_manual_block","id":id,
-                    "cell":{"recipientId":rid,"itemId":"egui-manual-i","field":"product"},
+                    "cell":{"recipientId":rid,"itemId":item_id,"field":"product"},
                     "state":catalog,"product":catalog["products"][0]}));
             }
             edit(&mut draft,json!({"action":"set_manual_quantity_draft","cell":{"recipientId":rid,
-                "itemId":"egui-manual-i","field":"quantity"},"value":"1"}));
+                "itemId":item_id,"field":"quantity"},"value":"1"}));
             edit(&mut draft,json!({"action":"confirm_manual_quantity","cell":{"recipientId":rid,
-                "itemId":"egui-manual-i","field":"quantity"}}));
+                "itemId":item_id,"field":"quantity"}}));
             let mut applied=rule(json!({"action":"apply_manual","order":order,"model":draft["model"],
                 "assignmentOrder":draft["assignmentOrder"]}))["order"].clone();
             let keys=draft["assignmentOrder"].as_array().unwrap().iter().map(|v|v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -2687,8 +2718,9 @@ mod pattern_learning_lifecycle_tests{
             let new_boundary=approval_workflow_boundary(&reconfirmed["state"],&source.id).unwrap();
             assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&new_boundary)==ApprovalEvidence::Valid);
             }
-            // Assemble the full test state from actual confirmed workflow
-            // records, not from the projected learning request.
+            // The first 60 form the earlier time snapshot. The final two
+            // are subsequent confirmed orders, not ineligible/filtered ones.
+            // Both enter the full persisted state before the real worker.
             if !unaffected{
                 worker_state["orders"].as_array_mut().unwrap().extend(
                     confirmed["state"]["orders"].as_array().unwrap().iter().cloned());
@@ -2696,6 +2728,8 @@ mod pattern_learning_lifecycle_tests{
                     worker_state["workflow"][key].as_array_mut().unwrap().extend(
                         confirmed["state"]["workflow"][key].as_array().unwrap().iter().cloned());
                 }
+            }else{
+                later_states.push(confirmed["state"].clone());
             }
             let mut input=learning_input(&confirmed["state"],&source.id);
             input["recognitionAuditEvents"]=json!(events);
@@ -2717,6 +2751,7 @@ mod pattern_learning_lifecycle_tests{
             if unaffected{
                 assert!(ty.is_object(),"explicit recipient must be eligible for the type context");
                 unaffected_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
+                later_prepared.push(prepared);
                 continue;
             }
             assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
@@ -2733,14 +2768,14 @@ mod pattern_learning_lifecycle_tests{
                 continue;
             }
             let tx=conn.transaction().unwrap();
-            recognition_learning_store::mark_pending(&tx,"test",&source.id).unwrap();
-            recognition_learning_store::apply(&tx,"test",&prepared).unwrap();
+            recognition_learning_store::mark_pending(&tx,scope,&source.id).unwrap();
+            recognition_learning_store::apply(&tx,scope,&prepared).unwrap();
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
-            let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+            let sealed=verified_candidate_orders_in(&tx,scope,&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
             let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
-            let sealed=verified_candidate_orders_in(&tx,"test",&[&input],&key).unwrap();
+            let sealed=verified_candidate_orders_in(&tx,scope,&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}),"{role}");
             tx.commit().unwrap();
@@ -2844,7 +2879,7 @@ mod pattern_learning_lifecycle_tests{
                 "calibrationFrom":entries[1]["analysisAt"],"validationFrom":validation,"evaluationAsOf":as_of});
             let fit=crate::gateway::fit_learning_for_test(&request,|orders,key|{
                 let tx=conn.transaction().map_err(|e|e.to_string())?;
-                let rows=verified_candidate_orders_in(&tx,"test",orders,key)?;
+                let rows=verified_candidate_orders_in(&tx,scope,orders,key)?;
                 tx.commit().map_err(|e|e.to_string())?;
                 Ok(rows)
             }).unwrap();
@@ -2896,10 +2931,10 @@ mod pattern_learning_lifecycle_tests{
             ["initialAnalysis"]["documentStructure"]["pattern"]==pattern));
         let context=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
         let key=context.to_string();
-        let generation=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap().into_iter()
+        let generation=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap().into_iter()
             .find(|(k,_)|k==&key).expect("native ledger must schedule type review").1;
         let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
-        let mut binding=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+        let mut binding=FitReviewInputs::new(&request,scope,PreviewStore::fit_source_version(&conn).unwrap(),
             [None].into_iter().collect(),Default::default());
         binding.begin(&conn,None).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut binding));
@@ -2910,7 +2945,7 @@ mod pattern_learning_lifecycle_tests{
                 FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",params![scope,&key],
                 |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap()
         };
-        let review_row=|conn:&Connection|scoped_row(conn,"test");
+        let review_row=|conn:&Connection|scoped_row(conn,scope);
         let hash=|id:&str|format!("{:x}",Sha256::digest(id.as_bytes()));
         let digest_set=|set:&std::collections::BTreeSet<String>|
             format!("{:x}",Sha256::digest(serde_json::to_vec(set).unwrap()));
@@ -3018,15 +3053,10 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(tested["combinedComparison"]["selectedLocalAppliedImprovement"],8);
         assert_eq!(approval["status"],"not_authorized");
         assert_eq!(approval["reason"],"full_validation_and_operational_authorization_pending");
-        let business=path.with_extension("business.sqlite3");
-        let db=Connection::open(&business).unwrap();
-        db.execute_batch("CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
-            INSERT INTO app_state VALUES(1,'{\"revision\":1}');").unwrap();
-        drop(db);
         review.report["inputCoverage"]=json!({"businessRevision":1});
         binding.finish_bound_business_inner(&mut conn,&business,&key,generation,&review.report,Some(&review)).unwrap();
         let saved:String=conn.query_row("SELECT diagnostic FROM recognition_learning_fit_review
-            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+            WHERE scope=?2 AND context_key=?1",params![&key,scope],|r|r.get(0)).unwrap();
         let saved:Value=serde_json::from_str(&saved).unwrap();
         assert_eq!(saved["probability"]["approved"],false);
         assert_eq!(saved["probability"]["activeBlendWeight"],0.0);
@@ -3036,7 +3066,7 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(saved["probability"]["proposal"],review.report["probability"]["proposal"]);
         assert_eq!(saved["probability"]["approvalReview"],review.report["probability"]["approvalReview"]);
         let used:String=conn.query_row("SELECT used_holdout FROM recognition_learning_fit_review
-            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+            WHERE scope=?2 AND context_key=?1",params![&key,scope],|r|r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&used).unwrap(),holdout);
         assert!(operational_approval_authority().is_none());
         let tx=conn.transaction().unwrap();
@@ -3054,10 +3084,10 @@ mod pattern_learning_lifecycle_tests{
             &first["approvalReview"]["frozenCandidate"],&first["proposal"],prior_input).unwrap());
         let tx=conn.transaction().unwrap();
         for prepared in &comparison_prepared{
-            recognition_learning_store::apply(&tx,"test",prepared).unwrap();
+            recognition_learning_store::apply(&tx,scope,prepared).unwrap();
         }
         tx.commit().unwrap();
-        let later_generation=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap().into_iter()
+        let later_generation=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap().into_iter()
             .find(|(k,_)|k==&key).unwrap().1;
         assert!(later_generation>generation);
         // Reuse all sixty genuine native fixture orders, rather than the
@@ -3084,13 +3114,18 @@ mod pattern_learning_lifecycle_tests{
         let by_id=|orders:&[Value]|orders.iter().map(|entry|(
             entry["sourceOrder"]["id"].as_str().unwrap().to_owned(),
             entry["sourceOrder"].clone())).collect::<BTreeMap<_,_>>();
-        assert_eq!(by_id(full_request["orders"].as_array().unwrap()),by_id(&full_orders));
+        {
+            let actual=by_id(full_request["orders"].as_array().unwrap());
+            let expected=by_id(&full_orders);
+            assert_eq!((actual.len(),expected.len()),(60,60));
+            assert_eq!(actual,expected);
+        }
         assert_eq!(full_request["frozenCatalogs"].as_object().unwrap().len(),1);
         println!("native-worker-preparation selected=60 matched=60 audit_failures=0 exact source equality");
         println!("native-worker-prior-consumed={}",json!(holdout));
         for compare_previous in [false,true]{
             let before=review_row(&conn);
-            let mut full=FitReviewInputs::new(&full_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+            let mut full=FitReviewInputs::new(&full_request,scope,PreviewStore::fit_source_version(&conn).unwrap(),
                 [None].into_iter().collect(),Default::default());
             full.begin(&conn,None).unwrap();
             let calls=std::cell::RefCell::new((&mut conn,&mut full));
@@ -3154,7 +3189,7 @@ mod pattern_learning_lifecycle_tests{
                 chrono::DateTime::parse_from_rfc3339(analyzed).unwrap());
         }
         let later_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":later_orders});
-        let mut later=FitReviewInputs::new(&later_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+        let mut later=FitReviewInputs::new(&later_request,scope,PreviewStore::fit_source_version(&conn).unwrap(),
             [None].into_iter().collect(),Default::default());
         later.begin(&conn,None).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut later));
@@ -3203,7 +3238,7 @@ mod pattern_learning_lifecycle_tests{
         next.report["inputCoverage"]=json!({"businessRevision":1});
         later.finish_bound_business_inner(&mut conn,&business,&key,later_generation,&next.report,Some(&next)).unwrap();
         let used:String=conn.query_row("SELECT used_holdout FROM recognition_learning_fit_review
-            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+            WHERE scope=?2 AND context_key=?1",params![&key,scope],|r|r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&used).unwrap(),
             holdout.union(&later_holdout).cloned().collect());
         let tx=conn.transaction().unwrap();
@@ -3349,9 +3384,90 @@ mod pattern_learning_lifecycle_tests{
         let tx=conn.transaction().unwrap();
         assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
         tx.commit().unwrap();
-        let _=std::fs::remove_file(&business);
+        // Advance the fixture state with the last two genuine confirmations.
+        // The earlier direct cases retain their exact 50/60/56 boundaries.
+        assert_eq!(later_states.len(),2);
+        for state in later_states{
+            worker_state["orders"].as_array_mut().unwrap().extend(
+                state["orders"].as_array().unwrap().iter().cloned());
+            for field in ["groups","shipments","events"]{
+                worker_state["workflow"][field].as_array_mut().unwrap().extend(
+                    state["workflow"][field].as_array().unwrap().iter().cloned());
+            }
+        }
+        worker_state["revision"]=json!(2);
+        assert_eq!(worker_state["orders"].as_array().unwrap().len(),62);
+        // The real v2 relational bootstrap, with the existing workflow
+        // envelope. No production DB or synthesized approval is used.
+        let mut db=Connection::open(&business).unwrap();
+        let tx=db.transaction().unwrap();
+        bando_data_access::store_v2_relational(&tx,&worker_state).unwrap();
+        let mut envelope=worker_state.clone();
+        for field in ["products","clients","orders"]{envelope.as_object_mut().unwrap().remove(field);}
+        tx.execute("UPDATE app_state SET payload=?1 WHERE id=1",[envelope.to_string()]).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(bando_data_access::read_v2_snapshot(&db).unwrap(),worker_state);
+        drop(db);
+        let tx=conn.transaction().unwrap();
+        for prepared in &later_prepared{
+            recognition_learning_store::apply(&tx,scope,prepared).unwrap();
+        }
+        tx.commit().unwrap();
+        let before=review_row(&conn);
+        assert!(before.0>before.1);
+        let prior:BTreeSet<String>=serde_json::from_str(&before.4).unwrap();
+        assert_eq!(prior,holdout.union(&later_holdout).cloned().collect());
+        let client_key=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"}).to_string();
+        let pending=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap();
+        assert_eq!(pending.len(),2);
+        assert!(pending.iter().any(|(k,_)|k==&key));
+        assert!(pending.iter().any(|(k,_)|k==&client_key));
+        println!("native-worker-start orders=62 contexts=2 prior_general_consumed={}",prior.len());
+        // The child calls the real request entry; no duplicate worker body.
+        // All path overrides belong only to this one process.
+        let status=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit","--nocapture"])
+            .env("BANDO_TEST_NATIVE_WORKER_ROOT",&root)
+            .env("LOCALAPPDATA",&root)
+            .env("BANDO_EGUI_BUSINESS_DB",&business)
+            .env_remove("BANDO_EGUI_DEVELOPER_TEST")
+            .env_remove("BANDO_EGUI_CLIENT_INDEX")
+            .status().unwrap();
+        assert!(status.success(),"isolated native worker child failed");
+        assert!(recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap().is_empty());
+        let after=review_row(&conn);
+        assert_eq!((after.0,after.1),(before.0,before.0));
+        // A deferred review completes the pending generation, but preserves
+        // the previous genuine diagnostic and permanent reservation.
+        assert_eq!((&after.2,&after.3,&after.4,&after.5,&after.6),
+            (&before.2,&before.3,&before.4,&before.5,&before.6));
+        let (client_used,client_diagnostic):(String,String)=conn.query_row(
+            "SELECT used_holdout,diagnostic FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",
+            params![scope,&client_key],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let client_used:BTreeSet<String>=serde_json::from_str(&client_used).unwrap();
+        let diagnostic:Value=serde_json::from_str(&client_diagnostic).unwrap();
+        assert_eq!(diagnostic["inputCoverage"]["matchedOrders"],62);
+        assert_eq!(diagnostic["inputCoverage"]["businessRevision"],2);
+        assert_eq!(diagnostic["ledgerCoverage"]["verifiedContextOrders"],62);
+        assert_eq!(diagnostic["initialReview"]["eligibleOrders"],62);
+        assert_eq!(diagnostic["initialReview"]["validationOrders"],13);
+        let candidate=&diagnostic["probability"]["approvalReview"]["frozenCandidate"];
+        let selected=candidate["cohortOrderHashes"]["validation"].as_array().unwrap().iter()
+            .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(selected.len(),11);
+        assert_eq!(client_used,selected);
+        assert!(!client_used.contains(&fresh_unaffected));
+        assert_eq!(diagnostic["probability"]["approved"],false);
+        assert_eq!(diagnostic["probability"]["activeBlendWeight"],0.0);
+        assert_eq!(diagnostic["probability"]["eligibleForAutomaticDecision"],false);
+        let tx=conn.transaction().unwrap();
+        assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
+        println!("native-worker-finished pending=0 general_prior={} general_new=0 preserved_diagnostic=true client_reserved={} matched=62 revision=2 approval=false",
+            prior.len(),client_used.len());
+        drop(conn);
         drop(store);
-        let _=std::fs::remove_file(&path);
+        std::fs::remove_dir_all(&root).unwrap();
     }
     #[test]
     fn sealed_structural_learning_reaches_native_fit_without_mixing_cohorts(){

@@ -1423,6 +1423,19 @@ fn request_learning_review(){
     }
 }
 
+// Only the single-test child uses this join boundary. The real worker
+// still owns its thread, pending query, lock and storage transactions.
+#[cfg(test)]
+pub(crate) fn run_learning_worker_for_test(){
+    use std::sync::atomic::Ordering::SeqCst;
+    request_learning_review();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(600);
+    while FIT_RUNNING.load(SeqCst){
+        assert!(std::time::Instant::now()<deadline,"native learning worker did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 pub fn from_environment() -> Result<Arc<dyn BandoGateway>, String> {
     let mode = std::env::var("BANDO_HUB_GATEWAY")
         .unwrap_or_else(|_| "local".to_owned());
