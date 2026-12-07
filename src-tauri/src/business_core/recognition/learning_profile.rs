@@ -3,6 +3,7 @@
 //! All trials reuse the native common graph. Caller-supplied catalog and
 //! timestamps cannot certify historical provenance.
 use serde_json::{json,Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap,BTreeSet};
 use super::{observations,weights,learning_context,learning_evaluation as probability};
 use sha2::{Digest,Sha256};
@@ -152,7 +153,26 @@ struct PreparedOrder<'a>{
     // structural fact producer, without copying selected labels.
     other_types:Vec<Value>,
     // Other verified facts are protection evidence, never fit labels.
-    protected_observations:Vec<Value>,
+    protected_observations:Vec<ProtectedObservation<'a>>,
+}
+// Borrow the existing common comparison for shared consumers. The last
+// consumer moves only the resolution fields. Exact value proof is produced
+// only for actual validation orders, and is consumed by digest and replay.
+struct ProtectedObservation<'a>{
+    fact:Cow<'a,Value>,
+    exact:Option<Value>,
+}
+const PROTECTION_FIELDS:[&str;5]=["task","source","sourceKind","finalCandidates","finalAnchor"];
+fn protection_input<'a>(p:&'a ProtectedObservation<'_>)->(BTreeMap<&'static str,&'a Value>,&'a Option<Value>){
+    (PROTECTION_FIELDS.into_iter().map(|key|(key,&p.fact[key])).collect(),&p.exact)
+}
+fn prepare_exact_protection(order:&mut PreparedOrder<'_>){
+    if order.protected_observations.is_empty(){return;}
+    let units=order.raw.encode_utf16().collect::<Vec<_>>();
+    let frozen=&order.entry["sourceOrder"]["confirmationSnapshot"]["recipients"];
+    for p in &mut order.protected_observations{
+        p.exact=observations::protected_business_value(&units,frozen,&p.fact);
+    }
 }
 struct PreparedOrders<'a>{
     pattern:&'a Value,ctx:Option<RelationContext<'a>>,orders:Vec<PreparedOrder<'a>>,
@@ -162,7 +182,7 @@ struct PreparedOrders<'a>{
 // Common eligibility is tied to the immutable request and one evaluation
 // time. Only actual context selection and fitting are repeated.
 struct VerifiedOrder<'a>{
-    entry:&'a Value,raw:&'a str,state:&'a Value,client:Option<Value>,part:Cohort,compared:Value,
+    entry:&'a Value,raw:&'a str,state:&'a Value,client:Option<Value>,part:Cohort,compared:Cow<'a,Value>,
 }
 struct VerifiedOrders<'a>{
     pattern:&'a Value,orders:Vec<VerifiedOrder<'a>>,
@@ -178,8 +198,9 @@ fn prepare_orders_for<'a>(payload:&'a Value,query:&'a Value,require_calibration:
     let mut selected=Vec::new();
     // Each successful comparison is consumed before the next order.
     let (ctx,exclusion_reasons)=verify_orders(payload,&catalogs,require_calibration,initial_as_of,Some(query),
-        |mut order,ctx|{
-            selected.push(select_order(&mut order,ctx,true,protect)?);
+        |order,ctx|{
+            let protect=protect&&(initial_as_of.is_some()||order.part==Cohort::Validation);
+            selected.push(select_order(order,ctx,protect)?);
             Ok(())
         })?;
     let excluded=exclusion_reasons.values().sum();
@@ -239,11 +260,11 @@ fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
             Err(reason)=>{exclude(&reason);continue;}
         };
         let Ok(compared)=verified_comparison(source)else{exclude("unverified_audit_manifest");continue;};
-        if let Err(reason)=accept(VerifiedOrder{entry,raw,state,client,part,compared},ctx.as_ref()){exclude(reason);}
+        if let Err(reason)=accept(VerifiedOrder{entry,raw,state,client,part,compared:Cow::Owned(compared)},ctx.as_ref()){exclude(reason);}
     }
     Ok((ctx,exclusion_reasons))
 }
-fn select_orders<'src,'q>(common:&mut VerifiedOrders<'src>,query:&'q Value,consume:bool,protect:bool)
+fn select_orders<'src,'q>(common:&'q mut VerifiedOrders<'src>,query:&'q Value,consume:bool,protect:bool)
     ->Result<PreparedOrders<'q>,String> where 'src:'q{
     let pattern=common.pattern;
     let ctx=Some(relation_context(query,pattern)?);
@@ -251,7 +272,11 @@ fn select_orders<'src,'q>(common:&mut VerifiedOrders<'src>,query:&'q Value,consu
     let mut exclusion_reasons=if consume{std::mem::take(&mut common.exclusion_reasons)}else{common.exclusion_reasons.clone()};
     let mut exclude=|reason:&str|{*exclusion_reasons.entry(reason.to_owned()).or_default()+=1;};
     for order in &mut common.orders{
-        match select_order(order,ctx.as_ref(),consume,protect){
+        let compared:Cow<'q,Value>=if consume{std::mem::take(&mut order.compared)}
+            else{Cow::Borrowed(order.compared.as_ref())};
+        let client=if consume{order.client.take()}else{order.client.clone()};
+        let order=VerifiedOrder{entry:order.entry,raw:order.raw,state:order.state,part:order.part,client,compared};
+        match select_order(order,ctx.as_ref(),protect){
             Ok(order)=>selected.push(order),
             Err(reason)=>exclude(reason),
         }
@@ -259,40 +284,63 @@ fn select_orders<'src,'q>(common:&mut VerifiedOrders<'src>,query:&'q Value,consu
     let excluded=exclusion_reasons.values().sum();
     Ok(PreparedOrders{pattern,ctx,orders:selected,excluded,exclusion_reasons})
 }
-fn select_order<'src,'q>(order:&mut VerifiedOrder<'src>,ctx:Option<&RelationContext<'q>>,consume:bool,protect:bool)
-    ->Result<PreparedOrder<'q>,&'static str> where 'src:'q{
-        // The final consumer moves observations out of the same verified
-        // comparison. Earlier consumers retain the common comparison.
-        let mut owned;
-        let compared=if consume{owned=order.compared.take();&mut owned}else{&mut order.compared};
-        let (entry,raw,state,part)=(order.entry,order.raw,order.state,order.part);
-        let source=&entry["sourceOrder"];
-        if ctx.as_ref().is_some_and(|c|c.client.is_some()&&
-            learning_context::client_context(source,compared).as_deref()!=c.client){
-            return Err("client_context_unverified");
-        }
-        let labels=compared["observations"].as_array_mut().ok_or("observations_missing")?;
-        let keep_types=part!=Cohort::Training&&ctx.as_ref().is_some_and(|c|structural_task(c.task).is_some());
-        let mut selected_labels=Vec::new();
-        let mut other_types=Vec::new();
-        let mut protected_observations=Vec::new();
-        for o in labels{
-            let eligible=o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
-                matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"));
-            if eligible&&ctx.as_ref().is_none_or(|c|c.matches(o)){
-                selected_labels.push(if consume{o.take()}else{o.clone()});
-            }else if keep_types&&o["task"]=="type"&&o["sourceOnly"]!=true{
-                other_types.push(if consume{o.take()}else{o.clone()});
-            }else if protect&&eligible&&o["finalFactVerified"]==true{
-                // Keep only the input consumed by the existing resolution
-                // comparison, not another copy of the full audit observation.
-                protected_observations.push(json!({"task":o["task"],"source":o["source"],
-                    "sourceKind":o["sourceKind"],"finalCandidates":o["finalCandidates"],"finalAnchor":o["finalAnchor"]}));
+fn eligible_observation(o:&Value)->bool{
+    o["sourceOnly"]!=true&&o["eligibleForCandidateLearning"]==true&&
+        matches!(o["outcome"].as_str(),Some("explicit_correction_observed"|"unchanged_observed"))
+}
+fn selected_observation(o:&Value,ctx:Option<&RelationContext<'_>>)->bool{
+    eligible_observation(o)&&ctx.is_none_or(|c|c.matches(o))
+}
+fn select_observations<'a>(labels:impl Iterator<Item=Cow<'a,Value>>,
+    ctx:Option<&RelationContext<'a>>,keep_types:bool,protect:bool)
+    ->(Vec<Value>,Vec<Value>,Vec<ProtectedObservation<'a>>){
+    let mut selected=Vec::new();
+    let mut other=Vec::new();
+    let mut protected=Vec::new();
+    for mut o in labels{
+        if selected_observation(&o,ctx){
+            selected.push(o.into_owned());
+        }else if keep_types&&o["task"]=="type"&&o["sourceOnly"]!=true{
+            other.push(o.into_owned());
+        }else if protect&&eligible_observation(&o)&&o["finalFactVerified"]==true{
+            if let Cow::Owned(value)=&mut o{
+                // Reuse the existing allocation and move its five fields;
+                // no separate JSON projection or copy of the audit row.
+                if let Some(fields)=value.as_object_mut(){
+                    fields.retain(|key,_|PROTECTION_FIELDS.contains(&key.as_str()));
+                }
             }
+            protected.push(ProtectedObservation{fact:o,exact:None});
         }
-        if selected_labels.is_empty(){return Err("no_eligible_context_observations");}
-        let client=if consume{order.client.take()}else{order.client.clone()};
-        Ok(PreparedOrder{entry,raw,state,client,labels:selected_labels,part,other_types,protected_observations})
+    }
+    (selected,other,protected)
+}
+fn select_order<'a>(order:VerifiedOrder<'a>,ctx:Option<&RelationContext<'a>>,protect:bool)
+    ->Result<PreparedOrder<'a>,&'static str>{
+    let VerifiedOrder{entry,raw,state,client,part,compared}=order;
+    let source=&entry["sourceOrder"];
+    if ctx.is_some_and(|c|c.client.is_some()&&
+        learning_context::client_context(source,&compared).as_deref()!=c.client){
+        return Err("client_context_unverified");
+    }
+    let labels=compared["observations"].as_array().ok_or("observations_missing")?;
+    // No protection input for a context that cannot select this order.
+    if protect&&!labels.iter().any(|o|selected_observation(o,ctx)){
+        return Err("no_eligible_context_observations");
+    }
+    let keep_types=part!=Cohort::Training&&ctx.is_some_and(|c|structural_task(c.task).is_some());
+    let (labels,other_types,protected_observations)=match compared{
+        Cow::Owned(mut value)=>{
+            let Value::Array(labels)=value["observations"].take()else{return Err("observations_missing");};
+            select_observations(labels.into_iter().map(Cow::Owned),ctx,keep_types,protect)
+        },
+        Cow::Borrowed(value)=>select_observations(value["observations"].as_array()
+            .ok_or("observations_missing")?.iter().map(Cow::Borrowed),ctx,keep_types,protect),
+    };
+    if labels.is_empty(){return Err("no_eligible_context_observations");}
+    let mut prepared=PreparedOrder{entry,raw,state,client,labels,part,other_types,protected_observations};
+    if part==Cohort::Validation{prepare_exact_protection(&mut prepared);}
+    Ok(prepared)
 }
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
@@ -421,7 +469,10 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
     mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
     let (prepared,as_of)=if let Some(review)=review{
-        (select_orders(&mut review.common,query,consume,true)?,review.as_of.clone())
+        {
+            let as_of=review.as_of.clone();
+            (select_orders(&mut review.common,query,consume,true)?,as_of)
+        }
     }else{
         let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
         (prepare_orders_for(payload,query,true,Some(&as_of),true)?,as_of)
@@ -507,7 +558,7 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     // A changed policy must not retry an old reserved holdout as identical input.
-    digest.update(b"bando-initial-fit-review-v5\0");
+    digest.update(b"bando-initial-fit-review-v6\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
@@ -519,8 +570,9 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
         let catalog=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["catalogInputDigest"];
         if catalog.as_str().is_none_or(|v|v.len()!=64){return Err("자동 적합 동결 카탈로그 지문 누락".into());}
         let counts=if order.part==Cohort::Training{ledger.get(id)}else{None};
+        let protection=order.protected_observations.iter().map(protection_input).collect::<Vec<_>>();
         let entry=serde_json::to_vec(&(id,part,&order.entry["analysisAt"],&source["confirmedAt"],
-            catalog,order.raw,&order.client,&order.labels,counts,&order.protected_observations)).map_err(|e|e.to_string())?;
+            catalog,order.raw,&order.client,&order.labels,counts,&protection)).map_err(|e|e.to_string())?;
         digest.update((entry.len() as u64).to_le_bytes());
         digest.update(entry);
         if order.part==Cohort::Validation{
@@ -604,7 +656,7 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
         let (Some(start),Some(end))=(date(&o.entry["analysisAt"]),date(&o.entry["sourceOrder"]["confirmedAt"]))else{return false;};
         let Some(part)=cohort(&start,&end,&calibration,&validation,as_of)else{return false;};
         o.part=part;
-        if part!=Cohort::Validation{o.protected_observations.clear();}
+        if part!=Cohort::Validation{o.protected_observations=Vec::new();}
         true
     });
     let crossed=n-prepared.orders.len();
@@ -622,6 +674,11 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
     review["excludedCrossingOrders"]=json!(crossed);
     review["ready"]=json!(ready);
     if !ready{review["reason"]=json!("insufficient_eligible_cohort_orders");}
+    else{
+        for order in prepared.orders.iter_mut().filter(|o|o.part==Cohort::Validation){
+            prepare_exact_protection(order);
+        }
+    }
     Ok(review)
 }
 // F01: a single exact pattern and three disjoint chronological cohorts.
@@ -994,12 +1051,17 @@ fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             // Only baseline-correct facts need a candidate comparison.
             if requested_decisions.is_some()&&compare_local{
                 if mode==0{
-                    protected_correct.extend(order.protected_observations.iter().filter(|o|
-                        observations::replay_resolution(&units,out,o)==Some(true)));
+                    protected_correct.extend(order.protected_observations.iter().filter(|p|
+                        observations::replay_resolution(&units,out,&p.fact)==Some(true)).map(|p|{
+                        let exact=p.exact.as_ref().is_some_and(|expected|
+                            observations::protected_business_value(&units,&out["recipients"],&p.fact).as_ref()==Some(expected));
+                        (p,exact)
+                    }));
                     result.protected_baseline_correct=protected_correct.len();
                 }else if mode==2{
-                    result.protected_regressions=protected_correct.iter().filter(|o|
-                        observations::replay_resolution(&units,out,o)!=Some(true)).count();
+                    result.protected_regressions=protected_correct.iter().filter(|(p,exact)|
+                        observations::replay_resolution(&units,out,&p.fact)!=Some(true)||
+                        (*exact&&observations::protected_business_value(&units,&out["recipients"],&p.fact)!=p.exact)).count();
                 }
             }
             let values=order.labels.iter().map(|o|if ctx.kind.is_empty(){
@@ -2392,6 +2454,20 @@ mod tests{
         assert_eq!(sample.labels.len(),2);
         assert_eq!(sample.labels[sample.truth],"next");
         assert!(correct_rank(&sample.base,sample.truth));
+        // Same anchor and original address fragment, but a changed full
+        // address must not pass value protection. Formatting alone is safe.
+        let expected=observations::protected_business_value(&units,&out["recipients"],&o).unwrap();
+        let mut changed_address=out.clone();
+        let row=changed_address["recipients"].as_array_mut().unwrap().iter_mut()
+            .find(|r|r["name"]=="박가상").unwrap();
+        row["address"]=json!("경기도 성남시 분당구 불정로 6 999호");
+        assert_eq!(observations::replay_resolution(&units,&changed_address,&o),Some(true));
+        assert_ne!(observations::protected_business_value(&units,&changed_address["recipients"],&o),Some(expected.clone()));
+        let mut display_address=out.clone();
+        let row=display_address["recipients"].as_array_mut().unwrap().iter_mut()
+            .find(|r|r["name"]=="박가상").unwrap();
+        row["address"]=json!("경기도 성남시 분당구 불정로 6  ");
+        assert_eq!(observations::protected_business_value(&units,&display_address["recipients"],&o),Some(expected));
         // The math is not an alternative recognition dispatcher.
         let plain=super::super::analyze(raw,&state,None).unwrap();
         assert_eq!(out["recipients"],plain["recipients"]);
@@ -2484,23 +2560,32 @@ mod tests{
         assert_eq!(shared.common.orders.len(),1);
         let plain=select_orders(&mut shared.common,&initial,false,true).unwrap();
         assert_eq!(plain.orders.len(),1);
+        let input=|order:&PreparedOrder<'_>|order.protected_observations.iter()
+            .map(|p|serde_json::to_value(protection_input(p)).unwrap()).collect::<Vec<_>>();
+        assert!(plain.orders[0].protected_observations.iter().all(|p|matches!(&p.fact,Cow::Borrowed(_))));
+        assert!(plain.orders[0].protected_observations.iter().any(|p|p.fact["task"]=="recipient_ownership"));
+        let (plain_labels,plain_input,plain_client,plain_exclusions)=(plain.orders[0].labels.clone(),
+            input(&plain.orders[0]),plain.orders[0].client.clone(),plain.exclusion_reasons.clone());
+        drop(plain);
         let other=json!({"task":"type","clientId":"not-the-verified-client"});
         let scoped=select_orders(&mut shared.common,&other,false,true).unwrap();
         assert!(scoped.orders.is_empty());
         assert_eq!(scoped.exclusion_reasons.get("client_context_unverified"),Some(&1));
+        drop(scoped);
         let owned=select_orders(&mut shared.common,&initial,true,true).unwrap();
-        assert_eq!(owned.orders[0].labels,plain.orders[0].labels);
-        assert_eq!(owned.orders[0].protected_observations,plain.orders[0].protected_observations);
-        assert!(plain.orders[0].protected_observations.iter().any(|o|o["task"]=="recipient_ownership"));
-        assert_eq!(owned.orders[0].client,plain.orders[0].client);
+        assert_eq!(owned.orders[0].labels,plain_labels);
+        assert_eq!(input(&owned.orders[0]),plain_input);
+        assert!(owned.orders[0].protected_observations.iter().all(|p|matches!(&p.fact,Cow::Owned(_))));
+        assert_eq!(owned.orders[0].client,plain_client);
+        drop(owned);
         assert!(shared.common.orders[0].compared.is_null());
         let mut shared=prepare_initial_fit_review(&initial).unwrap();
         let single=prepare_orders_for(&initial,&initial,true,Some(&shared.as_of),true).unwrap();
-        assert_eq!(single.orders[0].labels,plain.orders[0].labels);
-        assert_eq!(single.orders[0].protected_observations,plain.orders[0].protected_observations);
+        assert_eq!(single.orders[0].labels,plain_labels);
+        assert_eq!(input(&single.orders[0]),plain_input);
         let manual=prepare_orders_for(&initial,&initial,true,Some(&shared.as_of),false).unwrap();
         assert!(manual.orders[0].protected_observations.is_empty());
-        assert_eq!(single.exclusion_reasons,plain.exclusion_reasons);
+        assert_eq!(single.exclusion_reasons,plain_exclusions);
         let shared_result=fit_native_review(&initial,Some(&mut shared),&initial,true,|_,_|panic!("insufficient"),|_,_,_|panic!("insufficient")).unwrap();
         assert_eq!(shared_result["initialReview"]["preLedgerSelectedOrders"],1);
         let single_result=fit_native_review(&initial,None,&initial,true,|_,_|panic!("insufficient"),|_,_,_|panic!("insufficient")).unwrap();
@@ -2534,12 +2619,15 @@ mod tests{
         // it does not authorize a type model or production approval.
         let mut requested=[Decisions::default();3];
         let positive_result=probability_order(validation,ctx,Some(positive_spec),None,false,false,Some(&mut requested));
-        let protected=validation.protected_observations.iter().filter(|o|
-            observations::replay_resolution(&units,&replays[0],o)==Some(true)).collect::<Vec<_>>();
+        let protected=validation.protected_observations.iter().filter(|p|
+            observations::replay_resolution(&units,&replays[0],&p.fact)==Some(true)).collect::<Vec<_>>();
         assert!(!protected.is_empty());
         assert_eq!(positive_result.protected_baseline_correct,protected.len());
-        assert_eq!(positive_result.protected_regressions,protected.iter().filter(|o|
-            observations::replay_resolution(&units,&replays[1],o)!=Some(true)).count());
+        assert_eq!(positive_result.protected_regressions,protected.iter().filter(|p|
+            observations::replay_resolution(&units,&replays[1],&p.fact)!=Some(true)||
+            p.exact.as_ref().is_some_and(|expected|
+                observations::protected_business_value(&units,&replays[0]["recipients"],&p.fact).as_ref()==Some(expected)&&
+                observations::protected_business_value(&units,&replays[1]["recipients"],&p.fact).as_ref()!=Some(expected))).count());
         assert_eq!(no_fit.protected_baseline_correct,0);
         assert_eq!(zero_result.protected_baseline_correct,0);
         for label in 0..2{

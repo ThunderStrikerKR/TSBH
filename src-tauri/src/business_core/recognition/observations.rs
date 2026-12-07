@@ -1060,6 +1060,50 @@ fn observation_state(units:&[u16],rs:&Value,s:Span,task:&str,kind:&str)->Option<
         _=>None
     }
 }
+// Extra business-value protection for an already independently eligible
+// observation. The original resolution/anchor comparison remains separate.
+// A partial address link does not establish the truth of the entire field.
+pub(super) fn protected_business_value(units:&[u16],rs:&Value,o:&Value)->Option<Value>{
+    let s=position(units,&o["source"])?;
+    let task=o["task"].as_str()?;
+    let compact=|v:&str|v.split_whitespace().collect::<Vec<_>>().join(" ");
+    match task{
+        "variant"=>{
+            let (target,field)=unique_source_target(units,rs,s)?;
+            if field!="product"{return None;}
+            let features=option_target(target)?;
+            let product=target["productId"].as_str().filter(|v|!v.is_empty())?;
+            let actual_color=target["color"].as_str().filter(|v|!v.trim().is_empty()&&*v!="색상 미표기")
+                .map(super::model::norm_color);
+            let mut labels=extra_option_labels(target).iter().map(|v|compact(v)).collect::<Vec<_>>();
+            labels.sort_unstable();
+            Some(json!([product,features.color,features.configuration,actual_color,labels]))
+        },
+        "recipient_ownership"=>{
+            let kind=o["sourceKind"].as_str()?;
+            let state=observation_state(units,rs,s,task,kind)?;
+            let field=state[1].as_str()?;
+            let actual=state[2].as_str()?;
+            if kind=="address"&&field=="address"{
+                let original=String::from_utf16(&units[s.0..s.1]).ok()?;
+                let actual=compact(actual);
+                if actual!=compact(&original){
+                    // Only the existing operational address normalization
+                    // can certify a different representation of this source.
+                    static PHONE:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
+                    let normalized=super::address_text_candidate(&original,0,PHONE.get_or_init(super::phone_regex))?;
+                    if compact(&normalized.value)!=actual{return None;}
+                }
+                Some(json!(["address",actual]))
+            }else if contact(kind)&&contact(field){
+                // The current delivery proof already checks original digits;
+                // phone/mobile slot differences need not change their value.
+                Some(json!(["contact",actual.chars().filter(char::is_ascii_digit).collect::<String>()]))
+            }else{None}
+        },
+        _=>None
+    }
+}
 fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])->Result<(),String>{
     let Some(live)=payload.get("currentRecipients")else{return Ok(());};
     let frozen=&payload["confirmationSnapshot"]["recipients"];
@@ -1656,6 +1700,24 @@ mod tests{
         unresolved[0]["items"][0]["quantityConfirmed"]=json!(false);
         assert_eq!(field_state(&units,&unresolved,(5,7),"quantity"),None);
         assert_eq!(item_relationship(&units,&unresolved,(5,7),"quantity_link"),None);
+
+        // Same variant ID and source can conceal a changed actual option.
+        let raw="GT-1 Black";
+        let units=raw.encode_utf16().collect::<Vec<_>>();
+        let rs=json!([{"items":[{"productId":"p","variantId":"v","name":"GT-1 / Black","color":"Black",
+            "sources":[{"field":"product","start":0,"end":4,"text":"GT-1"}]}]}]);
+        let o=json!({"task":"variant","source":{"start":0,"end":4},"finalCandidates":["v"]});
+        assert!(verified_variant(&units,(0,4),&rs,&rs[0]["items"][0],None));
+        let expected=protected_business_value(&units,&rs,&o).unwrap();
+        let mut display=rs.clone();
+        display[0]["items"][0]["name"]=json!("GT-1 / 블랙");
+        display[0]["items"][0]["color"]=json!("블랙");
+        assert_eq!(protected_business_value(&units,&display,&o),Some(expected.clone()));
+        let mut changed=rs.clone();
+        changed[0]["items"][0]["name"]=json!("GT-1 / White");
+        changed[0]["items"][0]["color"]=json!("White");
+        assert_eq!(replay_resolution(&units,&json!({"recipients":changed}),&o),Some(true));
+        assert_ne!(protected_business_value(&units,&changed,&o),Some(expected));
     }
     #[test]
     fn same_direction_quantity_reassignment_has_distinct_target_candidates(){
