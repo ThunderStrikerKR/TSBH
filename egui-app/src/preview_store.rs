@@ -1381,12 +1381,15 @@ impl<'a> LearningOrder<'a>{
         if frozen.is_empty()||frozen.len()!=boundary["shipments"].as_array().map_or(0,Vec::len)||
             old.len()!=boundary["events"].as_array().map_or(0,Vec::len){return Held;}
         let Some(events)=self.event_ids()else{return Held;};
-        if old.iter().any(|e|!events.contains_key(e)){return Held;}
+        // A new, uniquely identified committed whole-cancellation witness
+        // does not depend on reconstructing unrelated earlier membership.
+        // Retain the validated frozen boundary and current event identities.
         if events.iter().any(|(id,event)|!old.contains(id)&&cancellation_event(event)&&
             event["committedWholeCancellationOrders"].as_array().is_some_and(|ids|
                 ids.iter().filter(|v|v.as_str()==Some(self.id)).count()==1)){
             return Invalid;
         }
+        if old.iter().any(|e|!events.contains_key(e)){return Held;}
         if !frozen.is_subset(&known){return Held;}
         if self.whole_cancelled{return Invalid;}
         let membership_proven=frozen==current&&known.difference(&current).all(|shipment|
@@ -2996,6 +2999,13 @@ mod pattern_learning_lifecycle_tests{
         let comparison=&next.report["probability"]["approvalReview"];
         assert_eq!(comparison["currentApprovalComparison"]["regressions"],0);
         assert_eq!(comparison["currentApprovalComparison"]["failedOrders"],0);
+        // Identical training/calibration inputs produce the same policy.
+        // Baseline improvement is not improvement over that prior policy.
+        assert_eq!(next.report["probability"]["proposal"],first["proposal"]);
+        assert_eq!(comparison["frozenCandidate"]["support"],first["approvalReview"]["frozenCandidate"]["support"]);
+        assert_eq!(comparison["requestedTypeHoldout"]["selectedLocalAppliedImprovedOrders"],0);
+        assert_eq!(comparison["reason"],"independent_requested_type_improvement_not_repeated");
+        assert_eq!(comparison["status"],"not_authorized");
         assert_eq!(comparison["requestedTypeHoldout"]["independentOrders"],10);
         assert_eq!(comparison["requestedTypeHoldout"]["combinedApplication"]["selectedLocalPolicyApplied"],10);
         assert_eq!(next.current_inputs,vec![(None,prior_input.to_owned())]);
@@ -3257,6 +3267,16 @@ mod pattern_learning_lifecycle_tests{
         assert!(workflow_approval_state(&state,"a",&boundary)==Invalid);
         let renewed=approval_workflow_boundary(&state,"a").unwrap();
         assert!(workflow_approval_state(&state,"a",&renewed)==Valid);
+        // A retained committed cancellation is independent of a missing
+        // earlier archive event. Without the witness, that gap is Held.
+        let mut missing_history=state.clone();
+        missing_history["workflow"]["events"].as_array_mut().unwrap()
+            .retain(|e|e["id"]!="old-archive");
+        assert!(workflow_approval_state(&missing_history,"a",&boundary)==Invalid);
+        missing_history["workflow"]["events"].as_array_mut().unwrap()
+            .iter_mut().find(|e|e["id"]=="last-undo").unwrap()
+            .as_object_mut().unwrap().remove("committedWholeCancellationOrders");
+        assert!(workflow_approval_state(&missing_history,"a",&boundary)==Held);
     }
 }
 
