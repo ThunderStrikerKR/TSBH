@@ -1488,7 +1488,7 @@ impl<'a> FitReviewInputs<'a>{
         for (id,used) in members.iter().flat_map(|part|part.iter()){
             let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
             let proof=facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?;
-            if used["version"]!=1||used["observations"].as_array().is_none_or(Vec::is_empty){
+            if !crate::gateway::valid_used_order_evidence(used){
                 return Err("실제 사용 근거 누락".into());
             }
             evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof,"used":used}));
