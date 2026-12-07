@@ -703,12 +703,14 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
     let Some(revision)=state["revision"].as_u64()else{return Err("승인 원본 개정 누락".into());};
     let mut references=BTreeMap::<&str,Vec<(usize,usize,&Value)>>::new();
     let mut invalid=BTreeMap::new();
-    let mut deferred=selected.held;
+    // Hold by slot, not by the order or number of failed alternatives.
+    // Reference selection failures are separate and cannot be resolved here.
+    let mut held_slots=BTreeSet::new();
     for (row,(_,records)) in rows.iter().enumerate(){
         for (slot,record) in records.iter().enumerate(){
             let Some((_,record))=record else{continue;};
-            if !record["businessRevision"].as_u64().is_some_and(|v|v<=revision){deferred+=1;continue;}
-            let Some(evidence)=record["evidence"].as_object()else{deferred+=1;continue;};
+            if !record["businessRevision"].as_u64().is_some_and(|v|v<=revision){held_slots.insert((row,slot));continue;}
+            let Some(evidence)=record["evidence"].as_object()else{held_slots.insert((row,slot));continue;};
             for (order,proof) in evidence.iter().filter(|(order,_)|selected.orders.contains(*order)){
                 if record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
                     invalid.insert((row,slot),None);break;
@@ -742,17 +744,25 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
         }else{
             // Reuse the current authority, including audit-only changes.
             recovered_input=projection.input();
-            if recovered_input["learningActive"]!=true{deferred+=1;continue;}
+            if recovered_input["learningActive"]!=true{
+                held_slots.extend(remaining.iter().map(|(row,slot,_)|(*row,*slot)));continue;
+            }
             match super::attach_learning_audit(tx,&mut recovered_input){
                 Ok(())=>{},
-                Err(error) if !error.storage_failure()=>{eprintln!("승인 복구 근거 확인 보류: {error:?}");deferred+=1;continue;},
+                Err(error) if !error.storage_failure()=>{
+                    eprintln!("승인 복구 근거 확인 보류: {error:?}");
+                    held_slots.extend(remaining.iter().map(|(row,slot,_)|(*row,*slot)));continue;
+                },
                 Err(error)=>return Err(error.into()),
             }
             let digest=fingerprint(&recovered_input)?;
             if proofs.iter().all(|proof|proof["fingerprint"].as_str()==Some(digest.as_str())){continue;}
             recovered_comparison=match crate::gateway::compare_approval_observations(&recovered_input){
                 Ok(value)=>value,
-                Err(error)=>{eprintln!("승인 관측 근거 확인 보류: {error}");deferred+=1;continue;}
+                Err(error)=>{
+                    eprintln!("승인 관측 근거 확인 보류: {error}");
+                    held_slots.extend(remaining.iter().map(|(row,slot,_)|(*row,*slot)));continue;
+                }
             };
             (&recovered_input,&recovered_comparison)
         };
@@ -767,11 +777,17 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
                         let snapshot=audit_snapshot.get_or_insert_with(||std::sync::Arc::new(input["recognitionAuditEvents"].clone()));
                         audits.push((order_id.to_owned(),std::sync::Arc::clone(snapshot)));
                     }
-                }else if comparison.is_none()&&!invalid.contains_key(&(row,slot)){deferred+=1;}
+                }else if comparison.is_none(){held_slots.insert((row,slot));}
             },
-            Err(error)=>{eprintln!("승인 관측 근거 확인 보류: {error}");deferred+=1;},
+            Err(error)=>{
+                eprintln!("승인 관측 근거 확인 보류: {error}");
+                held_slots.extend(remaining.iter().map(|(row,slot,_)|(*row,*slot)));
+            },
         }
     }
+    // A selected invalidation is checked again at the final write boundary.
+    // The caller reports a failed freshness check or CAS there, once.
+    let deferred=selected.held+held_slots.iter().filter(|slot|!invalid.contains_key(*slot)).count();
     Ok((invalid.into_iter().filter_map(|((row,slot),audits)|{
         let (key,slots)=&rows[row];
         Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:slots[slot].as_ref()?.0.clone(),audits})
@@ -1054,6 +1070,80 @@ mod pattern_learning_ledger_tests{
         assert_eq!(approved_slots(&tx,"db","mixed").unwrap(),Some([Some("{broken".into()),None]));
         assert_eq!(approved_slots(&tx,"db","unknown").unwrap(),Some([Some("{}".into()),None]));
         tx.rollback().unwrap();
+    }
+    #[test]
+    fn revocation_holds_only_unresolved_slots_after_independent_invalidation(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let tx=conn.transaction().unwrap();
+        prepare_approval(&tx).unwrap();
+        // Isolated stored reference fixtures, never operational approvals.
+        // The two missing orders are encountered before the deleted order.
+        let resolved=json!({"businessRevision":1,"contributionVersion":CONTRIBUTION_VERSION,
+            "evidence":{"a":{},"b":{},"z":{}}}).to_string();
+        let unresolved=json!({"businessRevision":1,"contributionVersion":CONTRIBUTION_VERSION,
+            "evidence":{"a":{},"b":{}}}).to_string();
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
+            VALUES('db',?1,'mixed',?2,?3)",params![FEATURE_VERSION,resolved,unresolved]).unwrap();
+        let state=json!({"revision":2,"orders":[{"id":"z","deletedAt":"2026-01-01T00:00:00Z"}],
+            "workflow":{"shipments":[],"groups":[],"events":[]}});
+        let selected=approval_references(&tx,"db",None).unwrap();
+        let (mut updates,held)=prepare_approval_revocations(&tx,&state,&selected,&BTreeMap::new()).unwrap();
+        assert_eq!(held,1,"only the unresolved previous slot remains held");
+        assert_eq!(updates.len(),1);
+        assert!(updates[0].current);
+        assert_eq!(verify_revocation_audits(&tx,&mut updates).unwrap(),0);
+        assert_eq!(apply_approval_revocations(&tx,"db",&updates).unwrap(),0);
+        assert_eq!(approved_slots(&tx,"db","mixed").unwrap(),Some([None,Some(unresolved)]));
+        tx.rollback().unwrap();
+    }
+    #[test]
+    fn recovery_retries_failed_revocation_without_rebuilding_unchanged_ledger(){
+        let path=std::env::temp_dir().join(format!("bando-revocation-retry-{}-{}.sqlite3",
+            std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+        let mut conn=Connection::open(&path).unwrap();
+        prepare(&conn).unwrap();
+        // Isolated storage fixture. No actual business writer, authority or
+        // approved candidate is manufactured. Seal the inactive projection.
+        let state=json!({"revision":2,"orders":[{"id":"z","deletedAt":"2026-01-01T00:00:00Z"}],
+            "workflow":{"shipments":[],"groups":[],"events":[]}});
+        let input=super::super::learning_input(&state,"z");
+        assert_eq!(input["learningActive"],false);
+        let digest=fingerprint(&input).unwrap();
+        let record=json!({"businessRevision":1,"contributionVersion":CONTRIBUTION_VERSION,
+            "evidence":{"z":{}}}).to_string();
+        {
+            let tx=conn.transaction().unwrap();
+            let item=Prepared{id:"z".into(),digest:digest.clone(),facts:vec![]};
+            apply(&tx,"db",&item).unwrap();
+            prepare_approval(&tx).unwrap();
+            tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current)
+                VALUES('db',?1,'retry',?2)",params![FEATURE_VERSION,record]).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch("CREATE TRIGGER fail_revocation BEFORE UPDATE OF current ON recognition_learning_approval
+            BEGIN SELECT RAISE(ABORT,'isolated revocation write failure'); END;").unwrap();
+        let no_summary=|_:&Value|->Result<Value,String>{panic!("unchanged contribution must not be rebuilt")};
+        let error=super::super::recover_learning_in(&mut conn,"db",&state,None,no_summary,||Ok(())).unwrap_err();
+        assert!(error.contains("isolated revocation write failure"));
+        {
+            let tx=conn.transaction().unwrap();
+            assert_eq!(approved_slots(&tx,"db","retry").unwrap(),Some([Some(record.clone()),None]));
+            assert_eq!(cached_count(&tx,"db","z",&digest).unwrap(),Some(0));
+            tx.commit().unwrap();
+        }
+        conn.execute_batch("DROP TRIGGER fail_revocation").unwrap();
+        drop(conn);
+        let mut reopened=Connection::open(&path).unwrap();
+        super::super::recover_learning_in(&mut reopened,"db",&state,None,no_summary,||Ok(())).unwrap();
+        drop(reopened);
+        let mut readback=Connection::open(&path).unwrap();
+        let tx=readback.transaction().unwrap();
+        assert_eq!(approved_slots(&tx,"db","retry").unwrap(),None);
+        assert_eq!(cached_count(&tx,"db","z",&digest).unwrap(),Some(0));
+        tx.commit().unwrap();
+        drop(readback);
+        std::fs::remove_file(&path).unwrap();
     }
     #[test]
     fn unchanged_or_replacement_rejects_corrupt_affected_aggregate(){
