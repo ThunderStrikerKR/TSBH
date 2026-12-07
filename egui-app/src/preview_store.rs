@@ -975,9 +975,9 @@ impl PreviewStore {
         recognition_learning_store::prepare(&conn)?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
-        let has_approval=recognition_learning_store::approval_storage_exists(&tx)?;
+        let related=recognition_learning_store::approval_referenced_orders(&tx,&scope,ids)?;
         tx.commit().map_err(|e|e.to_string())?;
-        let audit_version=if has_approval{Some(Self::fit_source_version(&conn)?)}else{None};
+        let audit_version=if related.is_empty(){None}else{Some(Self::fit_source_version(&conn)?)};
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
         business_conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -993,16 +993,26 @@ impl PreviewStore {
             attach_learning_audit(&conn,&mut input)?;
             let (report,compared)=summarize(&input)?;
             let item=recognition_learning_store::prepare_order(&input,&report)?;
-            prepared.push((item,has_approval.then_some((input,compared))));
+            let related=input["id"].as_str().is_some_and(|id|related.contains(id));
+            prepared.push((item,related.then_some((input,compared))));
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        if let Some(version)=audit_version{
-            if Self::fit_source_version(&tx)?!=version{return Err("학습 감사 원본 변경: 갱신 보류".into());}
-        }
+        let audit_changed=if let Some(version)=audit_version{Self::fit_source_version(&tx)?!=version}else{false};
+        let mut deferred=0usize;
         for ((item,source),id) in prepared.iter().zip(ids){
             if let Some((input,compared))=source{
+                // A global audit token only requests a check of the actual
+                // referenced order. Other orders keep their normal delta.
+                if audit_changed&&input["learningActive"]==true{
+                    match audit_events_for_order(&tx,id){
+                        Ok(events) if input["recognitionAuditEvents"]==json!(events)=>{},
+                        Ok(_)=>{deferred+=1;continue;},
+                        Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
+                        Err(error)=>return Err(error.into()),
+                    }
+                }
                 recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id),input,compared.as_ref())?;
             }else{
                 recognition_learning_store::apply(&tx,&scope,item)?;
@@ -1019,6 +1029,7 @@ impl PreviewStore {
             tx.commit().map_err(|e|e.to_string())?;
             return Err("학습 원본 변경: 갱신 보류".into());
         }
+        if deferred>0{return Err(format!("관련 승인 감사 원본 변경: {deferred}건 갱신 보류"));}
         Ok(())
     }
 
@@ -1164,9 +1175,9 @@ fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
 }
 
 // Existing business rules preserve event IDs and payloads but may reorder
-// the list. Freeze only the relevant cancellation identities and shipment
+// the list. Freeze only the relevant cancellation/correction identities and shipment
 // membership, not a second copy of the event history.
-fn cancellation_events<'a>(state:&'a Value,id:&str,shipments:&std::collections::BTreeSet<&str>)
+fn approval_workflow_events<'a>(state:&'a Value,id:&str,shipments:&std::collections::BTreeSet<&str>)
     ->Option<BTreeMap<&'a str,&'a Value>>{
     let mut result=BTreeMap::new();
     for event in state["workflow"]["events"].as_array()?{
@@ -1175,7 +1186,9 @@ fn cancellation_events<'a>(state:&'a Value,id:&str,shipments:&std::collections::
             ||event["action"]=="묶음 소프트 삭제"
             ||(event["action"]=="재검증 필요"&&event["after"]==0)
             ||event["action"]=="배송 건 제외";
-        if !deletion&&!cancellation{continue;}
+        let correction=event["action"]=="확정 주문 수정"&&matches!(event["reason"].as_str(),
+            Some("name"|"address"|"phone"|"mobile"|"note"|"quantity"|"product"|"color"|"variant"|"addItem"|"removeItem"));
+        if !deletion&&!cancellation&&!correction{continue;}
         let targets=event["shipmentIds"].as_array()?;
         if !deletion&&!targets.iter().any(|v|v.as_str().is_some_and(|id|shipments.contains(id))){continue;}
         let event_id=event["id"].as_str().filter(|id|!id.is_empty())?;
@@ -1192,7 +1205,7 @@ fn workflow_shipment_ids<'a>(state:&'a Value,id:&str)->Option<std::collections::
 }
 fn approval_workflow_boundary(state:&Value,id:&str)->Option<Value>{
     let shipments=workflow_shipment_ids(state,id)?;
-    let events=cancellation_events(state,id,&shipments)?;
+    let events=approval_workflow_events(state,id,&shipments)?;
     Some(json!({"shipments":shipments,"events":events.keys().collect::<Vec<_>>()}))
 }
 fn workflow_approval_state(state:&Value,id:&str,boundary:&Value)->recognition_learning_store::ApprovalEvidence{
@@ -1208,12 +1221,23 @@ fn workflow_approval_state(state:&Value,id:&str,boundary:&Value)->recognition_le
     if frozen.is_empty()||frozen.len()!=boundary["shipments"].as_array().map_or(0,Vec::len)||
         old.len()!=boundary["events"].as_array().map_or(0,Vec::len){return Held;}
     let all=frozen.union(&current).copied().collect();
-    let Some(events)=cancellation_events(state,id,&all)else{return Held;};
+    let Some(events)=approval_workflow_events(state,id,&all)else{return Held;};
     if old.iter().any(|e|!events.contains_key(e)){return Held;}
     let mut partial=0usize;
     for (event_id,event) in events{
         if old.contains(event_id){continue;}
         if event["action"]=="발주 삭제"&&event["before"].as_str()==Some(id){return Invalid;}
+        if event["action"]=="확정 주문 수정"{
+            // New event identities prove order relative to the approval,
+            // even if a clock was reset. A malformed/older timestamp must
+            // not disappear from the existing observation projection.
+            let at=event["at"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok());
+            let confirmed=order["confirmedAt"].as_str().and_then(|v|chrono::DateTime::parse_from_rfc3339(v).ok());
+            if !at.zip(confirmed).is_some_and(|(at,confirmed)|at>=confirmed)||
+                event["before"]["id"].as_str().is_none_or(str::is_empty)||
+                event["before"]["id"]!=event["after"]["id"]{return Held;}
+            continue; // the existing actual observation comparison consumes it
+        }
         // A single persisted event that cancelled every known shipment
         // proves whole-order cancellation even after reactivation.
         if frozen==current&&(event["action"]=="이전 단계 취소"&&event["before"]==1&&event["after"]==0
@@ -1256,7 +1280,12 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
     for mut input in learning_inputs(state,&ids){
         let Some(id)=input["id"].as_str()else{held=true;continue;};
         match workflow_approval_state(state,id,&evidence[id]["workflowBoundary"]){
-            ApprovalEvidence::Invalid=>return Ok(LiveApproval::Invalid),
+            ApprovalEvidence::Invalid=>{
+                if record["businessRevision"].as_u64().zip(state["revision"].as_u64()).is_some_and(|(a,b)|a<b){
+                    return Ok(LiveApproval::Invalid);
+                }
+                held=true;
+            },
             ApprovalEvidence::Held=>held=true,
             ApprovalEvidence::Valid=>{},
         }
@@ -1270,7 +1299,12 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
         match recognition_learning_store::approval_input_state(tx,scope,id,&evidence[id],&input,
             &record["candidate"]["context"]){
             Ok(ApprovalEvidence::Valid)=>{},
-            Ok(ApprovalEvidence::Invalid)=>return Ok(LiveApproval::Invalid),
+            Ok(ApprovalEvidence::Invalid)=>{
+                if record["businessRevision"].as_u64().zip(state["revision"].as_u64()).is_some_and(|(a,b)|a<b){
+                    return Ok(LiveApproval::Invalid);
+                }
+                held=true;
+            },
             _=>held=true,
         }
     }

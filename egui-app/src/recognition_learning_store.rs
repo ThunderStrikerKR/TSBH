@@ -151,6 +151,18 @@ pub(super) fn approval_storage_exists(tx:&Transaction<'_>)->Result<bool,String>{
     tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table'
         AND name='recognition_learning_approval')",[],|r|r.get(0)).map_err(|e|e.to_string())
 }
+// Query only orders actually referenced by either existing approval slot.
+pub(super) fn approval_referenced_orders(tx:&Transaction<'_>,scope:&str,ids:&[String])->Result<BTreeSet<String>,String>{
+    if !approval_storage_exists(tx)?{return Ok(BTreeSet::new());}
+    let encoded=serde_json::to_string(ids).map_err(|e|e.to_string())?;
+    let mut stmt=tx.prepare("WITH slots(encoded) AS (
+        SELECT current FROM recognition_learning_approval WHERE scope=?1 AND feature_version=?2
+        UNION ALL SELECT previous FROM recognition_learning_approval WHERE scope=?1 AND feature_version=?2)
+        SELECT DISTINCT e.key FROM slots,json_each(CASE WHEN json_valid(encoded) THEN encoded ELSE NULL END,'$.evidence') e
+        WHERE e.key IN (SELECT value FROM json_each(?3))").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![scope,FEATURE_VERSION,encoded],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+    rows.collect::<Result<BTreeSet<_>,_>>().map_err(|e|e.to_string())
+}
 fn facts(report:&Value)->Result<Vec<Fact>,String>{
     if report["featureVersion"]!=FEATURE_VERSION || report["uniqueOrders"]!=1 ||
         report["status"]!="diagnostic_only" || report["eligibleForDurableLearning"]!=false{
