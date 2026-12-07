@@ -1381,6 +1381,17 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
         if result.is_err(){deferred+=1;}
     }
     verify()?;
+    // Ledger freshness does not mean the approval's irreversible
+    // cancellation was consumed. Recovery reuses the same stored-slot
+    // reconciliation, even for orders with an unchanged fingerprint.
+    if operational_approval_authority().is_some(){
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+        if recognition_learning_store::approval_storage_exists(&tx)?{
+            recognition_learning_store::reconcile_approvals(&tx,scope,state,None)?;
+        }
+        verify()?;
+        tx.commit().map_err(|e|e.to_string())?;
+    }
     if deferred>0{return Err(format!("학습 복구 보류 주문: {deferred}건"));}
     Ok(())
 }
@@ -1564,10 +1575,11 @@ impl<'a> FitReviewInputs<'a>{
         // replay ran. Do not replace a different or newly appeared record.
         let context=&candidate["context"];
         let clients=if context["client"].is_null(){
-            let clients=recognition_learning_store::approved_client_ids(tx,self.scope,&context["pattern"])?;
-            if clients.len()!=review.current_inputs.iter().filter(|(c,_)|c.is_some()).count(){
-                return Err("패턴 교체의 거래처별 비교 기준 변경: 승인 보류".into());
-            }
+            // Include old references that vanished and newly appeared
+            // slots. Count of stored slots is not count of valid policies.
+            let mut clients=recognition_learning_store::approved_client_ids(tx,self.scope,&context["pattern"])?;
+            clients.extend(review.current_inputs.iter().filter_map(|(c,_)|c.clone()));
+            clients.sort();clients.dedup();
             clients
         }else{context["client"].as_str().into_iter().map(str::to_owned).collect()};
         let mut previous=None;
@@ -1642,6 +1654,11 @@ impl<'a> FitReviewInputs<'a>{
             None
         };
         recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
+        if approval.is_some(){
+            let latest:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+                [],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if latest!=revision{return Err("승인 저장 직전 원본 개정 변경".into());}
+        }
         tx.commit().map_err(|e|e.to_string())
     }
 }

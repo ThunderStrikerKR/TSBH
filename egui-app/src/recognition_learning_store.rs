@@ -452,9 +452,9 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
     // A recovery can also make an earlier held reference readable.
     // An already refreshed ledger is not proof that the committed
     // transition was consumed by approval reconciliation.
-    if let Some((state,before,input,compared))=transition{
+    if let Some((state,_before,input,compared))=transition{
         if approval_storage_exists(tx)?{
-            reconcile_approved_order(tx,scope,prepared,state,before,input,compared)?;
+            reconcile_approvals(tx,scope,state,Some((prepared,input,compared)))?;
         }
     }
     Ok(())
@@ -587,12 +587,12 @@ pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Op
 // contribution version permanently removes the affected record. Other
 // fingerprint changes still require actual used-evidence comparison.
 // Promotion requires the sealed ledger AND the verified live source.
-fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:&Value,
-    input:&Value,compared:Option<&Value>)->Result<(),String>{
-    let id=prepared.id.as_str();
+pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
+    delta:Option<(&Prepared,&Value,Option<&Value>)>)->Result<(),String>{
+    let id=delta.map(|(prepared,_,_)|prepared.id.as_str());
     let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
         WHERE scope=?1 AND feature_version=?2 AND
-        (EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence') WHERE key=?3) OR
+        (?3 IS NULL OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence') WHERE key=?3) OR
          EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.previous) THEN a.previous ELSE NULL END,'$.evidence') WHERE key=?3))").map_err(|e|e.to_string())?;
     let rows=stmt.query_map(params![scope,FEATURE_VERSION,id],|r|
         Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))
@@ -600,25 +600,27 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,st
     drop(stmt);
     if rows.is_empty(){return Ok(());}
     let Some(revision)=state["revision"].as_u64()else{return Ok(());};
-    // 'state' is the verified persisted result of the native write,
-    // not a recovery snapshot. The before-image belongs to that write.
-    let revoked=before["learningActive"]==true&&super::confirmed_learning_revocation(state,id);
-    // Reuse the contribution's verified observation comparison; never
-    // fetch and reproject the same audit once per approval reference.
+    // The persisted cancellation boundary is usable after recovery
+    // without a volatile before-image. Only a native delta can share
+    // the already-produced observation comparison here.
     let parsed=rows.iter().map(|(_,current,previous)|
         [current,previous].map(|slot|slot.as_ref().and_then(|text|serde_json::from_str::<Value>(text).ok())))
         .collect::<Vec<_>>();
     let references=parsed.iter().flatten().flatten()
-        .filter_map(|record|record["evidence"].get(id))
+        .filter_map(|record|id.and_then(|id|record["evidence"].get(id)))
         .map(|proof|&proof["used"]).collect::<Vec<_>>();
-    let comparisons=if !revoked{
-        if let Some(compared)=compared{
-            crate::gateway::verify_used_order_evidence_many(input,compared,&references)?
-        }else{vec![None;references.len()]}
+    let comparisons=if let Some((_,input,Some(compared)))=delta{
+        match crate::gateway::verify_used_order_evidence_many(input,compared,&references){
+            Ok(results)=>results,
+            Err(error)=>{
+                eprintln!("승인 관측 근거 확인 보류: {error}");
+                vec![None;references.len()]
+            }
+        }
     }else{vec![None;references.len()]};
     let mut comparisons=comparisons.into_iter();
-    let facts=if !revoked&&!references.is_empty(){
-        match verified_facts(tx,scope,id,&prepared.digest){
+    let facts=if let Some((prepared,_,_))=delta.filter(|_|!references.is_empty()){
+        match verified_facts(tx,scope,&prepared.id,&prepared.digest){
             Ok(facts)=>facts,Err(e) if !e.storage_failure()=>None,Err(e)=>return Err(e.into()),
         }
     }else{None};
@@ -626,15 +628,22 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,st
         let old=(current.clone(),previous.clone());
         for (slot,record) in [&mut current,&mut previous].into_iter().zip(records){
             let Some(record)=record else{continue;};
-            let Some(proof)=record["evidence"].get(id)else{continue;};
-            let comparison=comparisons.next().flatten();
+            let proof=id.and_then(|id|record["evidence"].get(id));
+            let comparison=proof.and_then(|_|comparisons.next().flatten());
+            if id.is_some()&&proof.is_none(){continue;}
             // A later approval is not revoked by an earlier committed
             // change, even if its values match again.
             if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
-            let lifecycle=super::workflow_approval_state(state,id,&proof["workflowBoundary"]);
-            let changed=if lifecycle==ApprovalEvidence::Invalid{true}else if let Some(facts)=facts.as_ref(){
-                approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
-                    &prepared.digest,facts,||Ok(comparison))?==ApprovalEvidence::Invalid
+            let lifecycle_invalid=record["evidence"].as_object().is_some_and(|evidence|
+                evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str()))
+                    .any(|(order,proof)|super::workflow_approval_state(state,order,&proof["workflowBoundary"])==ApprovalEvidence::Invalid));
+            let changed=if lifecycle_invalid{true}else if let (Some(proof),Some(facts),Some((prepared,input,_)))=(proof,facts.as_ref(),delta){
+                match approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
+                    &prepared.digest,facts,||Ok(comparison)){
+                    Ok(ApprovalEvidence::Invalid)=>true,
+                    Ok(_)=>false,
+                    Err(error)=>{eprintln!("승인 원장 근거 확인 보류: {error}");false}
+                }
             }else{false};
             if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
                 *slot=None;
