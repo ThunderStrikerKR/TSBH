@@ -863,9 +863,10 @@ impl BandoGateway for LocalGateway {
         let mut before_learning=std::collections::BTreeMap::new();
         let mutate=|before:&Value|->Result<Value,String>{
         if learning_relevant{
-            for id in learning_lifecycle_order_ids(before,&args){
-                before_learning.insert(id.clone(),crate::preview_store::learning_input(before,&id));
-            }
+            let ids=learning_lifecycle_order_ids(before,&args);
+            let requested=ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let inputs=crate::preview_store::learning_inputs(before,&requested);
+            before_learning.extend(ids.into_iter().zip(inputs));
         }
         checkpoint("read_snapshot");
         // An unconfirmed egui draft may enter the operational ledger ONLY
@@ -1114,9 +1115,10 @@ impl BandoGateway for LocalGateway {
         if learning_relevant{
             let mut ids=before_learning.keys().cloned().collect::<std::collections::BTreeSet<_>>();
             ids.extend(learning_lifecycle_order_ids(&verified,&args));
-            let changed=ids.iter().filter(|id|
-                before_learning.get(*id)!=Some(&crate::preview_store::learning_input(&verified,id)))
-                .cloned().collect::<Vec<_>>();
+            let requested=ids.iter().map(String::as_str).collect::<Vec<_>>();
+            let inputs=crate::preview_store::learning_inputs(&verified,&requested);
+            let changed=ids.iter().zip(inputs).filter_map(|(id,input)|
+                (before_learning.get(id)!=Some(&input)).then(||id.clone())).collect::<Vec<_>>();
             // Cancellation and restore may change the approval's workflow
             // history without changing the ordinary recognition input.
             let approval_ids=if matches!(action,"undo_group"|"delete_group"|"restore_group"|"edit_confirmed_recipient"){
