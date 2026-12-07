@@ -1298,6 +1298,31 @@ fn replacement_application(status:Option<&str>,retained_primary:bool)->&'static 
 }
 #[derive(PartialEq,Eq)]
 enum ReplayTarget{Relationship(observations::Span),Field(String)}
+// Opt-in, thread-local test observation of actual ranking and truth
+// evaluation calls. No operational instrumentation or retained truth.
+#[cfg(test)]
+std::thread_local!{
+    static APPROVAL_REPLAY_COUNTS:std::cell::RefCell<Option<BTreeMap<String,(usize,usize)>>> =
+        std::cell::RefCell::new(None);
+}
+#[cfg(test)]
+pub(crate) fn approval_replay_counts_for_test(reset:bool)->BTreeMap<String,(usize,usize)>{
+    APPROVAL_REPLAY_COUNTS.with(|counts|{
+        let mut counts=counts.borrow_mut();
+        if reset{counts.replace(BTreeMap::new()).unwrap_or_default()}
+        else{counts.as_ref().cloned().unwrap_or_default()}
+    })
+}
+#[cfg(test)]
+fn observe_approval_replay_for_test(order:&PreparedOrder<'_>,truth:bool){
+    APPROVAL_REPLAY_COUNTS.with(|counts|{
+        if let Some(counts)=counts.borrow_mut().as_mut(){
+            let id=order.entry["sourceOrder"]["id"].as_str().expect("test validation order ID");
+            let count=counts.entry(id.to_owned()).or_default();
+            if truth{count.1+=1;}else{count.0+=1;}
+        }
+    });
+}
 // Only the current review owns these moved, truth-free comparison inputs.
 // Keep neither full recognition output nor an additional stored cache.
 struct ApprovalTrials{
@@ -1365,8 +1390,11 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let compare_local=blend_index.is_some();
     // The ranking callback is shared by ordinary diagnostics and the
     // automatic review's prepare phase. The consume phase never calls it.
+    let approval_review=approval_context.is_some();
     let replay=|emit:&mut dyn FnMut(usize,&mut Value)|{
         if let Ok(state)=super::reception_state(order.state){
+            #[cfg(test)]
+            if approval_review{observe_approval_replay_for_test(order,false);}
             let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,retained_primary.or(blend),
                 if retained_primary.is_some(){blend}else{replacement_fallback},current_trial,|i,trial|{
                 let mode=if i==0{0}else if Some(i)==feature_index{1}
@@ -1377,7 +1405,6 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             });
         }
     };
-    let approval_review=approval_context.is_some();
     let staged=match approval_context{
         Some(ApprovalReplay::Prepare{old_replaced,independent,output})=>{
             let mut trial_outputs:[Option<Value>;4]=Default::default();
@@ -1417,11 +1444,15 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let mut sample_indices=Vec::new();
     let mut outcomes:[Option<Vec<Option<ReplayTarget>>>;4]=Default::default();
     let truth=std::cell::OnceCell::new();
-    let truth_values=||order.labels.iter().map(|o|if ctx.kind.is_empty(){
-        o["finalCandidates"].as_array().filter(|a|a.len()==1)
-            .and_then(|a|a[0].as_str()).map(|v|ReplayTarget::Field(v.to_owned()))
-    }else{observations::position(&units,&o["finalAnchor"]).map(ReplayTarget::Relationship)})
-        .collect::<Vec<_>>();
+    let truth_values=||{
+        #[cfg(test)]
+        if approval_review{observe_approval_replay_for_test(order,true);}
+        order.labels.iter().map(|o|if ctx.kind.is_empty(){
+            o["finalCandidates"].as_array().filter(|a|a.len()==1)
+                .and_then(|a|a[0].as_str()).map(|v|ReplayTarget::Field(v.to_owned()))
+        }else{observations::position(&units,&o["finalAnchor"]).map(ReplayTarget::Relationship)})
+            .collect::<Vec<_>>()
+    };
     let mut application=if compare_local{vec!["not_observed";order.labels.len()]}else{Vec::new()};
     let mut local_match=if compare_local{vec![None;order.labels.len()]}else{Vec::new()};
     let mut baseline_inputs=Value::Null;

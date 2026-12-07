@@ -2850,6 +2850,29 @@ mod pattern_learning_lifecycle_tests{
             [None].into_iter().collect(),Default::default());
         binding.begin(&conn,None).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut binding));
+        use sha2::{Digest,Sha256};
+        use crate::gateway::approval_replay_counts_for_test;
+        let review_row=|conn:&Connection|->(i64,i64,Option<String>,Option<String>,String,Option<String>,Option<String>){
+            conn.query_row("SELECT generation,completed,last_input,reserved_input,used_holdout,reserved_holdout_digest,diagnostic
+                FROM recognition_learning_fit_review WHERE scope='test' AND context_key=?1",[&key],
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap()
+        };
+        let hash=|id:&str|format!("{:x}",Sha256::digest(id.as_bytes()));
+        let digest_set=|set:&std::collections::BTreeSet<String>|
+            format!("{:x}",Sha256::digest(serde_json::to_vec(set).unwrap()));
+        let assert_prepared=|selected:&std::collections::BTreeSet<String>|{
+            let calls=approval_replay_counts_for_test(false);
+            assert_eq!(calls.len(),selected.len());
+            assert!(calls.values().all(|&count|count==(1,0)));
+            assert_eq!(calls.keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),*selected);
+        };
+        let assert_consumed=|selected:&std::collections::BTreeSet<String>|{
+            let calls=approval_replay_counts_for_test(false);
+            assert_eq!(calls.len(),selected.len());
+            assert!(calls.values().all(|&count|count==(1,1)));
+            assert_eq!(calls.keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),*selected);
+        };
+        approval_replay_counts_for_test(true);
         let mut ledger_verified=false;
         let mut reserved_holdout=None;
         let mut review=crate::gateway::fit_confirmed_profiles_bound(&request,None,&query,true,
@@ -2866,12 +2889,28 @@ mod pattern_learning_lifecycle_tests{
             },
             |input,holdout,consume|{
                 let (conn,binding)=&mut *calls.borrow_mut();
+                if consume{assert_prepared(holdout);}
                 let allowed=binding.reserve(conn,&key,generation,input,holdout,consume)?;
                 println!("native-bound reservation consume={consume} orders={} allowed={allowed}",holdout.len());
                 if consume{
                     assert!(allowed,"independent validation reservation must succeed");
                     assert_eq!(holdout.len(),10);
                     assert!(reserved_holdout.replace(holdout.clone()).is_none(),"one independent reservation expected");
+                    let committed=review_row(conn);
+                    assert_eq!(committed.3.as_deref(),Some(input));
+                    assert_eq!(committed.5.as_deref(),Some(digest_set(holdout).as_str()));
+                    assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&committed.4).unwrap(),*holdout);
+                    // Reuse the real reserved set and input, not an injected
+                    // candidate. Failed direct retry probes leave every field intact.
+                    assert!(binding.reserve(conn,&key,generation,input,holdout,true)?);
+                    assert_eq!(review_row(conn),committed);
+                    let mut different=holdout.clone();
+                    different.pop_first().unwrap();
+                    assert!(!binding.reserve(conn,&key,generation,input,&different,true)?);
+                    assert!(binding.reserve(conn,&key,generation-1,input,holdout,true).is_err());
+                    assert_eq!(review_row(conn),committed);
+                    assert_prepared(holdout);
+                    println!("native-bound reservation readback/retry mismatch/stale generation verified, ranking=10 truth=0");
                 }
                 Ok(allowed)
             },
@@ -2910,6 +2949,12 @@ mod pattern_learning_lifecycle_tests{
         let frozen_holdout=candidate["cohortOrderHashes"]["validation"].as_array().unwrap().iter()
             .map(|v|v.as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(holdout,frozen_holdout);
+        assert_consumed(&holdout);
+        let actual_members=review.members.as_ref().expect("actual validation members");
+        assert_eq!(actual_members[2].keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),holdout);
+        assert_eq!(candidate["usedCohortDigests"]["validation"],
+            json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&json!(&actual_members[2])).unwrap()))));
+        println!("native-bound first validation ranking=10 truth=10 actual members and digest verified");
         let tested=&approval["requestedTypeHoldout"];
         assert_eq!(tested["independentOrders"],10);
         assert_eq!(tested["combinedApplication"]["selectedLocalPolicyApplied"],10);
@@ -2961,6 +3006,67 @@ mod pattern_learning_lifecycle_tests{
         let later_generation=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap().into_iter()
             .find(|(k,_)|k==&key).unwrap().1;
         assert!(later_generation>generation);
+        // Reuse all sixty genuine native fixture orders, rather than the
+        // later positive control's manually sliced forty. The chronological
+        // 60/20/20 split leaves two earlier validation orders in the new
+        // twelve-order validation cohort. Neither rejection may read truth.
+        let mut full_orders=request["orders"].as_array().unwrap().clone();
+        full_orders.extend(comparison_entries.iter().cloned());
+        let full_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":full_orders});
+        for compare_previous in [false,true]{
+            let before=review_row(&conn);
+            let mut full=FitReviewInputs::new(&full_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+                [None].into_iter().collect(),Default::default());
+            full.begin(&conn,None).unwrap();
+            let calls=std::cell::RefCell::new((&mut conn,&mut full));
+            let mut consume_calls=0;
+            let mut preflight_calls=0;
+            approval_replay_counts_for_test(true);
+            let rejected=crate::gateway::fit_confirmed_profiles_bound(&full_request,None,&query,true,
+                |orders,key|{
+                    let (conn,binding)=&mut *calls.borrow_mut();
+                    binding.read(conn,orders,key)
+                },
+                |input,selected,consume|{
+                    let (conn,binding)=&mut *calls.borrow_mut();
+                    if consume{
+                        consume_calls+=1;
+                        assert!(!compare_previous);
+                        assert_eq!(selected.len(),12);
+                        assert_eq!(selected.intersection(&holdout).count(),2);
+                        assert_prepared(selected);
+                    }else{
+                        preflight_calls+=1;
+                        assert!(selected.is_empty());
+                    }
+                    let allowed=binding.reserve(conn,&key,later_generation,input,selected,consume)?;
+                    assert_eq!(allowed,!consume);
+                    Ok(allowed)
+                },
+                |_,_|{
+                    if compare_previous{
+                        Ok(vec![crate::gateway::StoredTypePolicy::decode(
+                            &first["approvalReview"]["frozenCandidate"],&first["proposal"],prior_input)
+                            .expect("actual prior diagnostic comparator")])
+                    }else{Ok(Vec::new())}
+                }).unwrap();
+            drop(calls);
+            let expected=if compare_previous{"current_approval_independence_not_verified"}
+                else{"unchanged_input_or_consumed_holdout"};
+            assert_eq!(rejected.report["initialReview"]["reason"],expected);
+            assert_eq!(rejected.report["initialReview"]["ready"],false);
+            assert!(rejected.members.is_none());
+            assert!(rejected.report.get("automaticReviewInput").is_none());
+            assert_eq!(preflight_calls,1);
+            assert_eq!(consume_calls,usize::from(!compare_previous));
+            let observed=approval_replay_counts_for_test(false);
+            assert!(!observed.is_empty());
+            assert!(observed.values().all(|&count|count==(1,0)));
+            assert_eq!(review_row(&conn),before);
+            println!("native-bound full60 rejection={} reserve_calls={} ranking={} truth=0 durable row unchanged",
+                expected,consume_calls,observed.len());
+        }
+        approval_replay_counts_for_test(true);
         let mut later_orders=request["orders"].as_array().unwrap()[..40].to_vec();
         assert_eq!(comparison_entries.len(),10);
         later_orders.extend(comparison_entries);
@@ -2985,6 +3091,7 @@ mod pattern_learning_lifecycle_tests{
             },
             |input,selected,consume|{
                 let (conn,binding)=&mut *calls.borrow_mut();
+                if consume{assert_prepared(selected);}
                 let allowed=binding.reserve(conn,&key,later_generation,input,selected,consume)?;
                 if consume{
                     assert!(allowed);
@@ -3011,6 +3118,11 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(next.current_inputs,vec![(None,prior_input.to_owned())]);
         assert!(previous.is_none());
         let later_holdout=later_holdout.expect("new independent reservation");
+        assert_consumed(&later_holdout);
+        let members=next.members.as_ref().expect("actual later validation members");
+        assert_eq!(members[2].keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),later_holdout);
+        assert_eq!(comparison["frozenCandidate"]["usedCohortDigests"]["validation"],
+            json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&json!(&members[2])).unwrap()))));
         println!("native-bound prior diagnostic comparison={} new independent orders={}",
             comparison["currentApprovalComparison"],later_holdout.len());
         next.report["inputCoverage"]=json!({"businessRevision":1});
