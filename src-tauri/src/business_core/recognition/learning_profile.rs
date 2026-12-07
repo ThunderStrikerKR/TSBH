@@ -320,7 +320,7 @@ fn select_observations<'a>(labels:impl Iterator<Item=Cow<'a,Value>>,
                 // Reuse the existing allocation and move its five fields;
                 // no separate JSON projection or copy of the audit row.
                 if let Some(fields)=value.as_object_mut(){
-                    fields.retain(|key,_|PROTECTION_FIELDS.contains(&key.as_str()));
+                    fields.retain(|key,_|PROTECTION_FIELDS.contains(&key.as_str())||key=="auditTransitionProof");
                 }
             }
             protected.push(ProtectedObservation{fact:o,exact:None});
@@ -354,6 +354,85 @@ fn select_order<'a>(order:VerifiedOrder<'a>,ctx:Option<&RelationContext<'a>>,pro
     let mut prepared=PreparedOrder{entry,raw,state,client,labels,part,other_types,protected_observations};
     if part==Cohort::Validation{prepare_exact_protection(&mut prepared);}
     Ok(prepared)
+}
+// Persist hashes and observation identities only; the existing verifier
+// remains the sole producer of source/audit facts. Whole-order fingerprints
+// detect a change, but must not decide whether these consumed facts changed.
+fn evidence_digest<T:serde::Serialize>(value:&T)->Result<String,String>{
+    let bytes=serde_json::to_vec(value).map_err(|e|e.to_string())?;
+    Ok(format!("{:x}",Sha256::digest(bytes)))
+}
+fn evidence_source(source:&Value)->Result<String,String>{
+    let snapshot=&source["confirmationSnapshot"];
+    let first=&snapshot["recognitionBaseline"]["initialAnalysis"];
+    evidence_digest(&(&snapshot["raw"],&source["confirmedAt"],&snapshot["at"],
+        &snapshot["data"]["clientId"],&first["recognitionContext"],
+        &first["documentStructure"]["pattern"],&first["documentStructure"]["learningSourceEvidence"]["version"]))
+}
+fn evidence_key(o:&Value)->Value{
+    json!([o["source"],o["task"],o["sourceKind"]])
+}
+fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>)->Result<String,String>{
+    if protection{
+        // Same five facts and exact business value already consumed by
+        // the existing protection replay; also bind the verified chain.
+        let p=ProtectedObservation{fact:Cow::Borrowed(o),exact:exact.cloned()};
+        let mut bytes=Vec::new();
+        write_protection_input(&mut bytes,&p).map_err(|e|e.to_string())?;
+        let audit=serde_json::to_vec(&o["auditTransitionProof"]).map_err(|e|e.to_string())?;
+        bytes.extend_from_slice(&audit);
+        Ok(format!("{:x}",Sha256::digest(bytes)))
+    }else{
+        // Selected labels are the actual existing fit/replay input.
+        evidence_digest(o)
+    }
+}
+fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'a Value>,
+    protect:bool,counts:Option<&Value>)->Result<Value,String>{
+    let mut observations=Vec::new();
+    for o in labels{
+        observations.push(json!({"key":evidence_key(o),"digest":evidence_observation(o,false,None)?,"protection":false}));
+    }
+    if protect{
+        for p in &order.protected_observations{
+            observations.push(json!({"key":evidence_key(&p.fact),"digest":evidence_observation(&p.fact,true,p.exact.as_ref())?,"protection":true}));
+        }
+    }
+    Ok(json!({"version":1,"source":evidence_source(&order.entry["sourceOrder"])?,
+        "observations":observations,"trainingCounts":counts}))
+}
+// Some(true): same used facts; Some(false): a verified used fact changed;
+// None: the source/audit/identity is incomplete, not an invalidation proof.
+// Recompare confirmed facts only. Never run the recognition engine again.
+pub(crate) fn verify_used_order_evidence(source:&Value,used:&Value)->Result<Option<bool>,String>{
+    if used["version"]!=1||source["learningActive"]!=true||
+        used["source"].as_str()!=Some(evidence_source(source)?.as_str()){return Ok(None);}
+    let Some(expected)=used["observations"].as_array().filter(|a|!a.is_empty())else{return Ok(None);};
+    let compared=verified_comparison(source)?;
+    let Some(actual)=compared["observations"].as_array()else{return Ok(None);};
+    let snapshot=&source["confirmationSnapshot"];
+    let raw=snapshot["raw"].as_str().ok_or("승인 근거 원문 누락")?;
+    let units=raw.encode_utf16().collect::<Vec<_>>();
+    let mut owners=None;
+    let mut changed=false;
+    for proof in expected{
+        let mut matching=actual.iter().filter(|o|evidence_key(o)==proof["key"]);
+        let Some(o)=matching.next()else{return Ok(None);};
+        if matching.next().is_some(){return Ok(None);}
+        if !eligible_observation(o){
+            // The existing verifier checks all later edit transitions,
+            // including a change followed by restoration of the value.
+            if o["reason"]=="post_confirmation_edit_requires_review"{changed=true;continue;}
+            return Ok(None);
+        }
+        let protection=proof["protection"]==true;
+        if protection&&o["finalFactVerified"]!=true{return Ok(None);}
+        let exact=if protection{observations::protected_business_value_indexed(&units,&snapshot["recipients"],o,&mut owners)}else{None};
+        if proof["digest"].as_str()!=Some(evidence_observation(o,protection,exact.as_ref())?.as_str()){
+            changed=true;
+        }
+    }
+    Ok(Some(!changed))
 }
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
@@ -488,7 +567,7 @@ pub(crate) struct BoundFitReview{
     pub(crate) report:Value,
     // Actual fit/selection and validation consumers. The complete
     // reserved cohort remains in cohortOrderHashes for independence.
-    pub(crate) members:Option<[Vec<String>;3]>,
+    pub(crate) members:Option<[BTreeMap<String,Value>;3]>,
     // Actual current policies used as the comparison reference; the
     // native writer checks these exact references before any replacement.
     pub(crate) current_inputs:Vec<(Option<String>,String)>,
@@ -517,7 +596,7 @@ pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>>,
-    members:&mut Option<[Vec<String>;3]>,
+    members:&mut Option<[BTreeMap<String,Value>;3]>,
     load_current:Option<&mut dyn FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>>,
     current_inputs:&mut Vec<(Option<String>,String)>)->Result<Value,String>{
     if let Some(as_of)=initial_as_of.as_ref(){
@@ -610,7 +689,7 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     // A changed policy must not retry an old reserved holdout as identical input.
     // v7 identifies the changed address evidence semantics, not a new
     // serialization format. The old holdout consumption remains binding.
-    digest.update(b"bando-initial-fit-review-v7\0");
+    digest.update(b"bando-initial-fit-review-v8\0");
     digest.update(ctx.key().to_string().as_bytes());
     if !current.is_empty(){
         digest.update(b"\0current-approval-reference\0");
@@ -1054,6 +1133,7 @@ struct ProbabilityOrder{
     protected_regressions:usize,
     current_regressions:usize,
     current_comparison_failed:bool,
+    calibration_observations:Vec<usize>,
 }
 // A general replacement can be the fallback behind an unchanged exact
 // client policy. Credit only the replaced policy, not the retained one.
@@ -1136,9 +1216,10 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             if calibration{
                 calibration_succeeded=true;
                 // Confirmation agreement is not a calibration input.
-                for o in &order.labels{
+                for (i,o) in order.labels.iter().enumerate(){
                     if let Some(mut sample)=common_sample(&units,out,o,false,verify_structure){
                         sample.requested_type=select_requested_type&&learning_context::requested_type(o);
+                        if select_requested_type{result.calibration_observations.push(i);}
                         result.samples.push(sample);
                     }
                 }
@@ -1893,7 +1974,7 @@ fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<S
 }
 fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>,
-    current:&[StoredTypePolicy],members:&mut Option<[Vec<String>;3]>)->Result<FitReplay,String>{
+    current:&[StoredTypePolicy],members:&mut Option<[BTreeMap<String,Value>;3]>)->Result<FitReplay,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
@@ -1903,7 +1984,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let mut no_contribution=0usize;
     let probability_supported=ctx.probability_supported();
     let mut support=Supports::new();let mut trained=0usize;
-    let mut training_members=Vec::new();
+    let mut training_members=BTreeMap::new();
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
         let source=&order.entry["sourceOrder"];
         let contribution=if let Some(ledger)=ledger{
@@ -1918,7 +1999,12 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         match contribution{
             Ok(true)=>{
                 trained+=1;
-                if approval_review{training_members.push(source["id"].as_str().ok_or("학습 주문 ID 누락")?);}
+                if approval_review{
+                    let id=source["id"].as_str().ok_or("학습 주문 ID 누락")?;
+                    // These are the already-selected type observations whose
+                    // per-order candidate counts were consumed by the fit.
+                    training_members.insert(id.to_owned(),used_order_evidence(order,order.labels.iter(),false,ledger.and_then(|l|l.get(id)))?);
+                }
             },
             Ok(false)=>{excluded+=1;no_contribution+=1;},
             Err(err)=>return Err(err),
@@ -2047,16 +2133,21 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             });
         if frozen.is_some(){
             let id=|o:&PreparedOrder<'_>|o.entry["sourceOrder"]["id"].as_str().map(str::to_owned).ok_or("적합 주문 ID 누락");
-            // Nonempty calibration samples enter scope selection and
-            // fitting; failed/empty samples do not add fit evidence.
-            // All attempted validation orders affect the decision,
-            // including failures. Reservation membership stays separate.
+            // Actual calibration samples influence scope selection and fit.
+            // An empty replay still counts toward the initial cohort's
+            // eligibility: retain one eligible witness, not every label.
             let calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration)
-                .zip(&calibration_orders).filter(|(_,evaluated)|!evaluated.samples.is_empty())
-                .map(|(o,_)|id(o)).collect::<Result<Vec<_>,_>>()?;
+                .zip(&calibration_orders).map(|(o,evaluated)|{
+                    let labels=if evaluated.calibration_observations.is_empty(){vec![&o.labels[0]]}
+                        else{evaluated.calibration_observations.iter().map(|&i|&o.labels[i]).collect()};
+                    Ok((id(o)?,used_order_evidence(o,labels.into_iter(),false,None)?))
+                }).collect::<Result<BTreeMap<_,_>,String>>()?;
+            // All attempted validation labels and protected observations
+            // influence the approval comparison, including failed trials.
             let validation=prepared.orders.iter().filter(|o|o.part==Cohort::Validation)
-                .map(id).collect::<Result<Vec<_>,_>>()?;
-            *members=Some([training_members.into_iter().map(str::to_owned).collect(),calibration,validation]);
+                .map(|o|Ok((id(o)?,used_order_evidence(o,o.labels.iter(),true,None)?)))
+                .collect::<Result<BTreeMap<_,_>,String>>()?;
+            *members=Some([training_members,calibration,validation]);
         }
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
