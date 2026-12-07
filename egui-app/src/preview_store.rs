@@ -1311,6 +1311,27 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
     let Some(policy)=record["input"].as_str().and_then(|input|
         crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(LiveApproval::Held);};
     let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(LiveApproval::Held);};
+    // A prior record without a proved cohort role cannot establish
+    // the independent training/calibration/validation boundary.
+    {
+        use sha2::{Digest,Sha256};
+        let mut roles=HashSet::new();
+        let mut hashes=BTreeMap::new();
+        for role in ["training","calibration","validation"]{
+            let Some(values)=record["candidate"]["cohortOrderHashes"][role].as_array()else{return Ok(LiveApproval::Held);};
+            hashes.insert(role,values.iter().filter_map(Value::as_str).collect::<HashSet<_>>());
+        }
+        for (id,proof) in evidence{
+            let Some(role)=proof["cohort"].as_str().filter(|role|hashes.contains_key(role))else{return Ok(LiveApproval::Held);};
+            let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
+            if !hashes[role].contains(hash.as_str())||
+                (role=="training")!=proof["used"]["trainingCounts"].is_object(){
+                return Ok(LiveApproval::Held);
+            }
+            roles.insert(role);
+        }
+        if roles.len()!=3{return Ok(LiveApproval::Held);}
+    }
     let mut catalogs=std::collections::BTreeSet::new();
     let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
     let mut held=false;
@@ -1620,20 +1641,30 @@ impl<'a> FitReviewInputs<'a>{
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
         self.refresh(&tx)?;
         let mut seen=HashSet::new();
+        let mut reserved=HashSet::new();
         let mut holdouts=BTreeMap::new();
         for (role,part) in ["training","calibration","validation"].into_iter().zip(members){
             let hashes=candidate["cohortOrderHashes"][role].as_array().ok_or("적합 집단 지문 누락")?;
-            let hashes=hashes.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
+            let mut cohort_hashes=HashSet::new();
+            for value in hashes{
+                let hash=value.as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))
+                    .ok_or("적합 집단 지문 규격 오류")?;
+                if !reserved.insert(hash)||!cohort_hashes.insert(hash){
+                    return Err("예약 집단 지문 중복".into());
+                }
+            }
             for (id,used) in part{
                 let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
-                if !seen.insert(id.as_str())||!hashes.contains(hash.as_str())||
+                if !seen.insert(id.as_str())||!cohort_hashes.contains(hash.as_str())||
                     !crate::gateway::valid_used_order_evidence(used)||
                     (role=="training")!=used["trainingCounts"].is_object(){
                     return Err(format!("실제 적합 집단 근거 불일치: {role}"));
                 }
                 if role=="training"{
-                    if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
-                        return Err("실제 학습 집단 원장 근거 누락".into());
+                    let facts=self.facts.get(id).and_then(|(_,facts)|facts.as_ref())
+                        .filter(|_|self.consumed.contains(id)).ok_or("실제 학습 집단 원장 근거 누락")?;
+                    if facts.candidate_orders(&candidate["context"])?.as_ref()!=Some(&used["trainingCounts"]){
+                        return Err("실제 학습 집단 기여량 불일치".into());
                     }
                 }else{holdouts.insert(id.as_str(),role);}
             }
