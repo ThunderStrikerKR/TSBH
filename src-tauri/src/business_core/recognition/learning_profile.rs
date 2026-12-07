@@ -2851,6 +2851,19 @@ mod tests{
         assert!(fit_calibration(&calibration[..1],&support,None).is_none());
         let fit=fit_calibration(&calibration,&support,None).unwrap();
         assert!(fit.blend>0.0);
+        // Structural reference check only: no stored authority is minted.
+        let mut policy=StoredTypePolicy{pattern:Value::Null,client:None,counts:Supports::new(),
+            fit:fit.clone(),used_orders:BTreeSet::new(),reference_digest:"a".repeat(64)};
+        let first=json!({"input":"a".repeat(64),"evidence":{"order":"first"}}).to_string();
+        let changed=json!({"input":"a".repeat(64),"evidence":{"order":"changed"}}).to_string();
+        policy.bind_reference(0,&first);
+        let initial=policy.reference_digest().to_owned();
+        policy.bind_reference(0,&first);
+        assert_eq!(policy.reference_digest(),initial.as_str());
+        policy.bind_reference(0,&changed);
+        assert_ne!(policy.reference_digest(),initial.as_str());
+        policy.bind_reference(1,&first);
+        assert_ne!(policy.reference_digest(),initial.as_str());
         let mut metrics=ProbabilityMetrics::default();
         metrics.add_order(&order(0),&support,Some(&fit),true);
         assert_eq!(metrics.eligible,1);
