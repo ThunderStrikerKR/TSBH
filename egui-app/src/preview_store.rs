@@ -2708,6 +2708,12 @@ mod pattern_learning_lifecycle_tests{
             let mut changed_context=proof.clone();
             changed_context["used"]["source"]=json!("a".repeat(64));
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&changed_context).unwrap(),Some(false));
+            let mut missing_identity=edited.clone();
+            missing_identity["id"]=Value::Null;
+            assert_eq!(crate::gateway::verify_used_order_evidence(&missing_identity,&changed_context).unwrap(),None);
+            missing_identity=edited.clone();
+            missing_identity["confirmationSnapshot"]["at"]=Value::Null;
+            assert_eq!(crate::gateway::verify_used_order_evidence(&missing_identity,&changed_context).unwrap(),None);
             changed_context["used"].as_object_mut().unwrap().remove("sourceAnchor");
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&changed_context).unwrap(),None);
             // A separately unresolved observation must not mask the
@@ -3017,6 +3023,13 @@ mod pattern_learning_lifecycle_tests{
         state["workflow"]["events"].as_array_mut().unwrap().push(json!({
             "id":"last-undo","action":"이전 단계 취소","shipmentIds":["s3"],"before":1,"after":0
         }));
+        let mut ambiguous_commit=state.clone();
+        ambiguous_commit["workflow"]["events"].as_array_mut().unwrap().push(json!({
+            "id":"another-undo","action":"이전 단계 취소","shipmentIds":["s3"],"before":1,"after":0
+        }));
+        record_committed_whole_cancellations(&before_last,&mut ambiguous_commit).unwrap();
+        assert!(ambiguous_commit["workflow"]["events"].as_array().unwrap().iter().all(|e|
+            e.get("committedWholeCancellationOrders").is_none()));
         record_committed_whole_cancellations(&before_last,&mut state).unwrap();
         assert_eq!(state["workflow"]["events"].as_array().unwrap().last().unwrap()["committedWholeCancellationOrders"],json!(["a"]));
         assert!(workflow_approval_state(&state,"a",&boundary)==Invalid);
