@@ -865,6 +865,32 @@ mod pattern_learning_ledger_tests{
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
     }
     #[test]
+    fn legacy_reservation_migration_preserves_consumption_without_proving_retry(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE recognition_learning_fit_review(
+            scope TEXT NOT NULL,feature_version INTEGER NOT NULL,context_key TEXT NOT NULL,
+            generation INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,
+            last_input TEXT,reserved_input TEXT,used_holdout TEXT NOT NULL DEFAULT '[]',
+            diagnostic TEXT,PRIMARY KEY(scope,feature_version,context_key));").unwrap();
+        let used=BTreeSet::from(["old-order".to_owned()]);
+        conn.execute("INSERT INTO recognition_learning_fit_review
+            (scope,feature_version,context_key,generation,reserved_input,used_holdout)
+            VALUES('db',?1,'context',1,'old-input',?2)",
+            params![FEATURE_VERSION,serde_json::to_string(&used).unwrap()]).unwrap();
+        prepare(&conn).unwrap();
+        prepare(&conn).unwrap();
+        let tx=conn.transaction().unwrap();
+        assert!(!reserve_fit_review(&tx,"db","context",1,"old-input",&used,true).unwrap());
+        assert!(!reserve_fit_review(&tx,"db","context",1,"new-input",&used,true).unwrap());
+        let fresh=BTreeSet::from(["new-order".to_owned()]);
+        assert!(reserve_fit_review(&tx,"db","context",1,"new-input",&fresh,true).unwrap());
+        let stored:String=tx.query_row("SELECT used_holdout FROM recognition_learning_fit_review
+            WHERE scope='db' AND context_key='context'",[],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<BTreeSet<String>>(&stored).unwrap(),
+            BTreeSet::from(["old-order".to_owned(),"new-order".to_owned()]));
+        tx.commit().unwrap();
+    }
+    #[test]
     fn approval_reference_errors_do_not_block_independent_workflow_retraction(){
         let mut conn=Connection::open_in_memory().unwrap();
         prepare(&conn).unwrap();
