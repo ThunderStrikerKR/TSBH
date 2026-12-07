@@ -779,7 +779,7 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             // Only retain membership for an actually applicable frozen candidate.
             if let Some(candidate)=evaluated["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
                 candidate.insert("cohortOrderHashes".into(),candidate_cohort_hashes(&prepared,holdout)?);
-                current_inputs.extend(current.iter().map(|p|(p.client.clone(),p.input_digest.clone())));
+                current_inputs.extend(current.iter().map(|p|(p.client.clone(),p.reference_digest.clone())));
             }
             evaluated
         }else{fit_selected_both(&prepared,Some(&ledger))?};
@@ -808,7 +808,7 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
         digest.update(b"\0current-approval-reference\0");
         // Native loader returns exact-client then general; stable sort
         // also prevents an equivalent reference order changing identity.
-        let mut references=current.iter().map(|p|(p.client.as_deref(),p.input_digest.as_str())).collect::<Vec<_>>();
+        let mut references=current.iter().map(|p|(p.client.as_deref(),p.reference_digest.as_str())).collect::<Vec<_>>();
         references.sort_unstable();
         let encoded=serde_json::to_vec(&references).map_err(|e|e.to_string())?;
         digest.update((encoded.len() as u64).to_le_bytes());
@@ -1535,7 +1535,7 @@ struct ProbabilityFit{
 pub(crate) struct StoredTypePolicy{
     pattern:Value,client:Option<String>,counts:Supports,fit:ProbabilityFit,
     used_orders:BTreeSet<String>,
-    input_digest:String,
+    reference_digest:String,
 }
 impl StoredTypePolicy{
     pub(crate) fn decode(candidate:&Value,proposal:&Value,input:&str)->Option<Self>{
@@ -1583,8 +1583,18 @@ impl StoredTypePolicy{
                 if !used_orders.insert(hash.to_owned()){return None;}
             }
         }
-        Some(Self{pattern,client,counts,fit,used_orders,input_digest:input.to_owned()})
+        Some(Self{pattern,client,counts,fit,used_orders,reference_digest:input.to_owned()})
     }
+    // The native slot reader binds the full selected record, including
+    // the slot identity. A diagnostic decode is never an authority.
+    pub(crate) fn bind_reference(&mut self,slot:usize,encoded:&str){
+        let mut digest=Sha256::new();
+        digest.update(b"bando-selected-approval-record-v1\0");
+        digest.update((slot as u64).to_le_bytes());
+        digest.update(encoded.as_bytes());
+        self.reference_digest=format!("{:x}",digest.finalize());
+    }
+    pub(crate) fn reference_digest(&self)->&str{&self.reference_digest}
     pub(super) fn matches(&self,pattern:&Value,client:Option<&str>)->bool{
         self.pattern==*pattern&&self.client.as_deref()==client
     }
