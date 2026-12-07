@@ -975,9 +975,19 @@ impl PreviewStore {
         recognition_learning_store::prepare(&conn)?;
         let tx=conn.transaction().map_err(|e|e.to_string())?;
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
-        let related=recognition_learning_store::approval_referenced_orders(&tx,&scope,ids)?;
         tx.commit().map_err(|e|e.to_string())?;
-        let audit_version=if related.is_empty(){None}else{Some(Self::fit_source_version(&conn)?)};
+        let mut deferred=0usize;
+        let audit_version=Self::fit_source_version(&conn)?;
+        // The pending marker is durable before optional approval work.
+        let related={
+            let tx=conn.transaction().map_err(|e|e.to_string())?;
+            let result=recognition_learning_store::approval_referenced_orders(&tx,&scope,ids);
+            tx.commit().map_err(|e|e.to_string())?;
+            match result{
+                Ok(related)=>related,
+                Err(error)=>{eprintln!("승인 참조 확인 보류: {error}");deferred+=1;Default::default()}
+            }
+        };
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
         business_conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -990,41 +1000,67 @@ impl PreviewStore {
         let mut prepared=Vec::new();
         let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
-            attach_learning_audit(&conn,&mut input)?;
-            let related=input["id"].as_str().is_some_and(|id|related.contains(id));
-            let (report,compared)=summarize(&input,related)?;
-            let item=recognition_learning_store::prepare_order(&input,&report)?;
-            let source=if related{
+            match attach_learning_audit(&conn,&mut input){
+                Ok(())=>{},
+                Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
+                Err(error)=>return Err(error.into()),
+            }
+            let Some(id)=input["id"].as_str().map(str::to_owned)else{deferred+=1;continue;};
+            let referenced=related.contains(&id);
+            let (report,compared)=match summarize(&input,referenced){
+                Ok(result)=>result,
+                Err(error)=>{eprintln!("주문 학습 준비 보류: {error}");deferred+=1;continue;}
+            };
+            let item=match recognition_learning_store::prepare_order(&input,&report){
+                Ok(item)=>item,
+                Err(error)=>{eprintln!("주문 기여량 준비 보류: {error}");deferred+=1;continue;}
+            };
+            let updates=if referenced{
                 let tx=conn.transaction().map_err(|e|e.to_string())?;
-                let updates=recognition_learning_store::prepare_approval_revocations(&tx,&scope,state,
-                    Some((&input,compared.as_ref())))?;
+                let result=recognition_learning_store::prepare_approval_revocations(&tx,&scope,state,
+                    Some((&input,compared.as_ref())));
                 tx.commit().map_err(|e|e.to_string())?;
-                Some((input,updates))
-            }else{None};
-            prepared.push((item,source));
+                match result{
+                    Ok(updates)=>updates,
+                    Err(error)=>{eprintln!("승인 회수 준비 보류: {error}");deferred+=1;Vec::new()}
+                }
+            }else{Vec::new()};
+            prepared.push((id,input,item,updates));
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        let audit_changed=if let Some(version)=audit_version{Self::fit_source_version(&tx)?!=version}else{false};
-        let mut deferred=0usize;
-        for ((item,source),id) in prepared.iter().zip(ids){
-            if let Some((input,updates))=source{
-                // A global audit token only requests a check of the actual
-                // referenced order. Other orders keep their normal delta.
-                if audit_changed&&input["learningActive"]==true{
-                    match audit_events_for_order(&tx,id){
-                        Ok(events) if input["recognitionAuditEvents"]==json!(events)=>{},
-                        Ok(_)=>{deferred+=1;continue;},
-                        Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
-                        Err(error)=>return Err(error.into()),
-                    }
+        let audit_changed=Self::fit_source_version(&tx)?!=audit_version;
+        for (id,input,item,updates) in &prepared{
+            // Ordinary contribution freshness does not depend on approval
+            // membership. Compare the actual audit when its DB changed.
+            if audit_changed&&input["learningActive"]==true{
+                match audit_events_for_order(&tx,id){
+                    Ok(events) if input["recognitionAuditEvents"]==json!(events)=>{},
+                    Ok(_)=>{deferred+=1;continue;},
+                    Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
+                    Err(error)=>return Err(error.into()),
                 }
-                recognition_learning_store::apply(&tx,&scope,item)?;
-                recognition_learning_store::apply_approval_revocations(&tx,&scope,updates)?;
-            }else{
-                recognition_learning_store::apply(&tx,&scope,item)?;
             }
+            tx.execute_batch("SAVEPOINT order_delta").map_err(|e|e.to_string())?;
+            let result=recognition_learning_store::apply(&tx,&scope,item);
+            if result.is_err(){
+                tx.execute_batch("ROLLBACK TO order_delta").map_err(|e|e.to_string())?;
+            }
+            tx.execute_batch("RELEASE order_delta").map_err(|e|e.to_string())?;
+            match result{
+                Ok(())=>{},
+                Err(error) if !error.storage_failure()=>{deferred+=1;},
+                Err(error)=>return Err(error.into()),
+            }
+            if updates.is_empty(){continue;}
+            tx.execute_batch("SAVEPOINT approval_delta").map_err(|e|e.to_string())?;
+            if let Err(error)=recognition_learning_store::apply_approval_revocations(&tx,&scope,updates){
+                tx.execute_batch("ROLLBACK TO approval_delta").map_err(|e|e.to_string())?;
+                eprintln!("승인 회수 보류: {error}");
+                deferred+=1;
+            }
+            tx.execute_batch("RELEASE approval_delta").map_err(|e|e.to_string())?;
         }
         tx.commit().map_err(|e|e.to_string())?;
         // Another process may have committed between the revision read and
@@ -1037,7 +1073,7 @@ impl PreviewStore {
             tx.commit().map_err(|e|e.to_string())?;
             return Err("학습 원본 변경: 갱신 보류".into());
         }
-        if deferred>0{return Err(format!("관련 승인 감사 원본 변경: {deferred}건 갱신 보류"));}
+        if deferred>0{return Err(format!("학습 또는 승인 갱신 보류: {deferred}건"));}
         Ok(())
     }
 
