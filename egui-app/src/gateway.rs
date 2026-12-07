@@ -309,11 +309,6 @@ fn management_catalog_projection(full:&Value)->Result<Value,String>{
     }))
 }
 
-// Promotion may prove a frozen catalog directly from the current
-// authoritative projection. A nonmatching digest is not proof of loss.
-pub(crate) fn current_learning_catalog_digest(state:&Value)->Result<String,String>{
-    recognition::catalog_input_digest(&management_catalog_projection(state)?)
-}
 
 fn message_account_wire(state:&Value)->Result<Vec<Value>,String>{
     state["settings"]["accounts"].as_array().into_iter().flatten().map(|account|
@@ -377,6 +372,52 @@ pub(crate) fn prepare_learning_sources(query:&Value,state:&Value,
             sources.retain(|source|fit_scope_contains(&remaining,fit_snapshot_client_id(source)));
         Ok((sources,early))
 }
+// The existing frozen-catalog lookup has one producer. The fit keeps
+// matched snapshots; restoration only consumes verified digest matches.
+fn resolve_learning_catalogs(business:&std::path::Path,state:&Value,
+    wanted:&mut std::collections::BTreeSet<String>,force_current:bool,
+    mut accept:impl FnMut(String,Value))->Result<usize,String>{
+        // Same management projection used at analysis time, even when the
+        // revision changed for an unrelated order. Content must match.
+        if force_current||!wanted.is_empty(){
+            let catalog=management_catalog_projection(state)?;
+            let digest=recognition::catalog_input_digest(&catalog)?;
+            if wanted.remove(&digest){accept(digest,catalog);}
+        }
+        // Don't scan a backup for each order; inspect each at most once.
+        // Each accepted input is referenced by digest, not cloned per order.
+        let base=if force_current||!wanted.is_empty(){Some(business.parent().ok_or("기존 백업 경로 오류")?)}else{None};
+        let backup_paths=if wanted.is_empty(){Vec::new()}else{
+            bando_data_access::backup_service::list_backups(base.ok_or("기존 백업 경로 오류")?)?
+        };
+        let mut unreadable=0usize;
+        if !wanted.is_empty()&&!backup_paths.is_empty(){
+            let allowed=bando_data_access::backup_service::backup_dir(base.ok_or("기존 백업 경로 오류")?).canonicalize()
+                .map_err(|_|"기존 백업 폴더 오류")?;
+            for name in backup_paths{
+                if wanted.is_empty(){break;}
+                let candidate=(||->Result<Value,String>{
+                    let path=std::path::PathBuf::from(name).canonicalize().map_err(|e|e.to_string())?;
+                    if path.parent()!=Some(allowed.as_path()){return Err("백업 경로 불일치".into());}
+                    let conn=bando_data_access::backup_service::read_backup(&path)?;
+                    let state=bando_data_access::read_v2_catalog_snapshot(&conn)?;
+                    management_catalog_projection(&state)
+                })();
+                let catalog=match candidate{Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
+                let digest=recognition::catalog_input_digest(&catalog)?;
+                if wanted.remove(&digest){accept(digest,catalog);}
+            }
+        }
+    Ok(unreadable)
+}
+pub(crate) fn verify_learning_catalogs(state:&Value,mut wanted:std::collections::BTreeSet<String>)->Result<bool,String>{
+    if wanted.is_empty(){return Ok(false);}
+    let business=crate::business_state::authorized_business_write_path()?.canonicalize()
+        .map_err(|_|"학습 카탈로그 원본 DB 식별 실패")?;
+    resolve_learning_catalogs(&business,state,&mut wanted,false,|_,_|{})?;
+    Ok(wanted.is_empty())
+}
+
 pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,state:&Value,
     mut sources:Vec<Value>,automatic:Option<&rusqlite::Connection>)
     ->Result<(Value,Value,std::collections::BTreeSet<Option<String>>),String>{
@@ -397,37 +438,9 @@ pub(crate) fn prepare_learning_review(query:&Value,business:&std::path::Path,sta
             }
         }
         let mut catalogs=serde_json::Map::new();
-        // Same management projection used at analysis time, even when the
-        // revision changed for an unrelated order. Content must match.
-        if automatic.is_none()||!wanted.is_empty(){
-            let catalog=management_catalog_projection(state)?;
-            let digest=recognition::catalog_input_digest(&catalog)?;
-            if wanted.remove(&digest){catalogs.insert(digest,catalog);}
-        }
-        // Don't scan a backup for each order; inspect each at most once.
-        // Each accepted input is referenced by digest, not cloned per order.
-        let base=if automatic.is_none()||!wanted.is_empty(){Some(business.parent().ok_or("기존 백업 경로 오류")?)}else{None};
-        let backup_paths=if wanted.is_empty(){Vec::new()}else{
-            bando_data_access::backup_service::list_backups(base.ok_or("기존 백업 경로 오류")?)?
-        };
-        let mut unreadable=0usize;
-        if !wanted.is_empty()&&!backup_paths.is_empty(){
-            let allowed=bando_data_access::backup_service::backup_dir(base.ok_or("기존 백업 경로 오류")?).canonicalize()
-                .map_err(|_|"기존 백업 폴더 오류")?;
-            for name in backup_paths{
-                if wanted.is_empty(){break;}
-                let candidate=(||->Result<Value,String>{
-                    let path=std::path::PathBuf::from(name).canonicalize().map_err(|e|e.to_string())?;
-                    if path.parent()!=Some(allowed.as_path()){return Err("백업 경로 불일치".into());}
-                    let conn=bando_data_access::backup_service::read_backup(&path)?;
-                    let state=bando_data_access::read_v2_catalog_snapshot(&conn)?;
-                    management_catalog_projection(&state)
-                })();
-                let catalog=match candidate{Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
-                let digest=recognition::catalog_input_digest(&catalog)?;
-                if wanted.remove(&digest){catalogs.insert(digest,catalog);}
-            }
-        }
+        let unreadable=resolve_learning_catalogs(business,state,&mut wanted,automatic.is_none(),|digest,catalog|{
+            catalogs.insert(digest,catalog);
+        })?;
         let mut unavailable=0usize;
         let mut missing_time=0usize;let mut missing_digest=0usize;let mut missing_catalog=0usize;
         sources.retain(|source|{
