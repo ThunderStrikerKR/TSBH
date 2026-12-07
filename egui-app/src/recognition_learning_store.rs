@@ -603,15 +603,19 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),S
     }
     Ok(())
 }
-// A pattern replacement cannot claim equivalence when client overrides
-// are not represented by the comparison. Fail closed until covered.
-pub(super) fn has_client_approval(tx:&Transaction<'_>,scope:&str,pattern:&Value)->Result<bool,String>{
-    if !approval_storage_exists(tx)?{return Ok(false);}
-    tx.query_row("SELECT EXISTS(SELECT 1 FROM recognition_learning_approval
+// The comparison reads the exact contexts that must remain unchanged
+// during a general replacement. The writer checks the same set.
+pub(super) fn approved_client_ids(tx:&Transaction<'_>,scope:&str,pattern:&Value)->Result<Vec<String>,String>{
+    if !approval_storage_exists(tx)?{return Ok(Vec::new());}
+    let mut stmt=tx.prepare("SELECT DISTINCT json_extract(context_key,'$.client')
+        FROM recognition_learning_approval
         WHERE scope=?1 AND feature_version=?2 AND current IS NOT NULL
         AND json_extract(context_key,'$.client') IS NOT NULL
-        AND json_extract(context_key,'$.pattern')=json(?3))",
-        params![scope,FEATURE_VERSION,pattern.to_string()],|r|r.get(0)).map_err(|e|e.to_string())
+        AND json_extract(context_key,'$.pattern')=json(?3)
+        ORDER BY 1").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![scope,FEATURE_VERSION,pattern.to_string()],|r|r.get::<_,String>(0))
+        .map_err(|e|e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
 
 pub(super) fn pattern_totals(conn:&Connection,scope:&str,pattern:&Value)->Result<Vec<Value>,String>{
