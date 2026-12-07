@@ -1588,18 +1588,65 @@ impl<'a> FitReviewInputs<'a>{
         let result=verified_candidate_orders_with(orders,|order,id|{
             // All orders come from this same immutable, duplicate-checked
             // native request; no caller-supplied replacements are accepted.
-            if !self.facts.contains_key(id){
-                let digest=recognition_learning_store::fingerprint(order)?;
-                let facts=recognition_learning_store::verified_facts(&tx,self.scope,id,&digest)?;
-                self.facts.insert(id.to_owned(),(digest,facts));
-            }
-            self.consumed.insert(id.to_owned());
+            self.bind_fact(&tx,order,id)?;
             self.facts[id].1.as_ref().map(|facts|facts.candidate_orders(key)).transpose()
                 .map(|v|v.map(|counts|counts.unwrap_or(Value::Null)))
         })?;
         tx.commit().map_err(|e|e.to_string())?;
         self.check_version(conn)?;
         Ok(result)
+    }
+    fn bind_fact(&mut self,tx:&rusqlite::Transaction<'_>,order:&Value,id:&str)->Result<(),String>{
+        if !self.facts.contains_key(id){
+            let digest=recognition_learning_store::fingerprint(order)?;
+            let facts=recognition_learning_store::verified_facts(tx,self.scope,id,&digest)?;
+            self.facts.insert(id.to_owned(),(digest,facts));
+        }
+        self.consumed.insert(id.to_owned());
+        Ok(())
+    }
+    // The native replay owns membership. Bind only its actual holdout
+    // consumers to sealed facts, after fitting; never feed them into support.
+    fn bind_approval_members(&mut self,conn:&Connection,review:&crate::gateway::BoundFitReview)->Result<(),String>{
+        use sha2::{Digest,Sha256};
+        let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
+        if candidate.is_null(){return Ok(());}
+        let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
+        if members.iter().any(BTreeMap::is_empty){return Err("실제 적합 집단 누락".into());}
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        self.refresh(&tx)?;
+        let mut seen=HashSet::new();
+        let mut holdouts=BTreeMap::new();
+        for (role,part) in ["training","calibration","validation"].into_iter().zip(members){
+            let hashes=candidate["cohortOrderHashes"][role].as_array().ok_or("적합 집단 지문 누락")?;
+            let hashes=hashes.iter().filter_map(Value::as_str).collect::<HashSet<_>>();
+            for (id,used) in part{
+                let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
+                if !seen.insert(id.as_str())||!hashes.contains(hash.as_str())||
+                    !crate::gateway::valid_used_order_evidence(used)||
+                    (role=="training")!=used["trainingCounts"].is_object(){
+                    return Err(format!("실제 적합 집단 근거 불일치: {role}"));
+                }
+                if role=="training"{
+                    if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
+                        return Err("실제 학습 집단 원장 근거 누락".into());
+                    }
+                }else{holdouts.insert(id.as_str(),role);}
+            }
+        }
+        let request=self.request;
+        for entry in request["orders"].as_array().into_iter().flatten(){
+            let order=&entry["sourceOrder"];
+            let Some(id)=order["id"].as_str()else{continue;};
+            let Some(role)=holdouts.remove(id)else{continue;};
+            self.bind_fact(&tx,order,id)?;
+            if !self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
+                return Err(format!("실제 적합 집단 원장 근거 누락: {role}"));
+            }
+        }
+        if !holdouts.is_empty(){return Err("실제 보정/검증 원본 누락".into());}
+        tx.commit().map_err(|e|e.to_string())?;
+        self.check_version(conn)
     }
     pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
         input:&str,holdout:&std::collections::BTreeSet<String>,consume:bool)->Result<bool,String>{
@@ -1679,14 +1726,17 @@ impl<'a> FitReviewInputs<'a>{
         let state=source.ok_or("승인 원본 확인 누락")?;
         let ids=members.iter().flat_map(|part|part.keys().map(String::as_str)).collect::<Vec<_>>();
         let projections=learning_orders(state,&ids,true);
-        for ((id,used),order) in members.iter().flat_map(|part|part.iter()).zip(&projections){
+        for ((role,(id,used)),order) in ["training","calibration","validation"].into_iter()
+            .zip(members).flat_map(|(role,part)|part.iter().map(move |entry|(role,entry))).zip(&projections){
             let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
             let proof=facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?;
             if !crate::gateway::valid_used_order_evidence(used){
                 return Err("실제 사용 근거 누락".into());
             }
             let workflow=order.approval_boundary().ok_or("승인 업무 사건 경계 확인 보류")?;
-            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof,"used":used,"workflowBoundary":workflow}));
+            if evidence.insert(id.clone(),json!({"cohort":role,"fingerprint":fingerprint,"proof":proof,"used":used,"workflowBoundary":workflow})).is_some(){
+                return Err("승인 집단 주문 중복".into());
+            }
         }
         Ok(Some(AuthorizedFit{record:json!({"candidate":candidate,"proposal":proposal,
             "input":review.report["automaticReviewInput"],"contributionVersion":recognition_learning_store::contribution_version(),
@@ -1721,6 +1771,7 @@ impl<'a> FitReviewInputs<'a>{
             if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
             Some(state)
         }else{None};
+        if let Some(review)=review{self.bind_approval_members(conn,review)?;}
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
