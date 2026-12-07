@@ -631,7 +631,8 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,st
             // A later approval is not revoked by an earlier committed
             // change, even if its values match again.
             if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
-            let changed=if revoked{true}else if let Some(facts)=facts.as_ref(){
+            let lifecycle=super::workflow_approval_state(state,id,&proof["workflowBoundary"]);
+            let changed=if lifecycle==ApprovalEvidence::Invalid{true}else if let Some(facts)=facts.as_ref(){
                 approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
                     &prepared.digest,facts,||Ok(comparison))?==ApprovalEvidence::Invalid
             }else{false};

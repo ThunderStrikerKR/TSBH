@@ -1163,6 +1163,71 @@ fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
                 g["id"].as_str()==Some(gid)&&g["deletedAt"].as_str().is_some_and(|v|!v.is_empty())))))
 }
 
+// Existing business rules preserve event IDs and payloads but may reorder
+// the list. Freeze only the relevant cancellation identities and shipment
+// membership, not a second copy of the event history.
+fn cancellation_events<'a>(state:&'a Value,id:&str,shipments:&std::collections::BTreeSet<&str>)
+    ->Option<BTreeMap<&'a str,&'a Value>>{
+    let mut result=BTreeMap::new();
+    for event in state["workflow"]["events"].as_array()?{
+        let deletion=event["action"]=="발주 삭제"&&event["before"].as_str()==Some(id);
+        let cancellation=(event["action"]=="이전 단계 취소"&&event["after"]==0)
+            ||event["action"]=="묶음 소프트 삭제"
+            ||(event["action"]=="재검증 필요"&&event["after"]==0)
+            ||event["action"]=="배송 건 제외";
+        if !deletion&&!cancellation{continue;}
+        let targets=event["shipmentIds"].as_array()?;
+        if !deletion&&!targets.iter().any(|v|v.as_str().is_some_and(|id|shipments.contains(id))){continue;}
+        let event_id=event["id"].as_str().filter(|id|!id.is_empty())?;
+        if targets.iter().any(|v|v.as_str().is_none_or(str::is_empty))||result.insert(event_id,event).is_some(){return None;}
+    }
+    Some(result)
+}
+fn workflow_shipment_ids<'a>(state:&'a Value,id:&str)->Option<std::collections::BTreeSet<&'a str>>{
+    let mut ids=std::collections::BTreeSet::new();
+    for shipment in state["workflow"]["shipments"].as_array()?.iter().filter(|s|s["orderId"].as_str()==Some(id)){
+        if !ids.insert(shipment["id"].as_str().filter(|id|!id.is_empty())?){return None;}
+    }
+    (!ids.is_empty()).then_some(ids)
+}
+fn approval_workflow_boundary(state:&Value,id:&str)->Option<Value>{
+    let shipments=workflow_shipment_ids(state,id)?;
+    let events=cancellation_events(state,id,&shipments)?;
+    Some(json!({"shipments":shipments,"events":events.keys().collect::<Vec<_>>()}))
+}
+fn workflow_approval_state(state:&Value,id:&str,boundary:&Value)->recognition_learning_store::ApprovalEvidence{
+    use recognition_learning_store::ApprovalEvidence::{Valid,Held,Invalid};
+    let Some(orders)=state["orders"].as_array()else{return Held;};
+    let Some(order)=orders.iter().find(|o|o["id"].as_str()==Some(id))else{return Held;};
+    if order["deletedAt"].as_str().is_some_and(|v|!v.is_empty()){return Invalid;}
+    let Some(current)=workflow_shipment_ids(state,id)else{return Held;};
+    let Some(frozen)=boundary["shipments"].as_array().and_then(|v|v.iter().map(Value::as_str)
+        .collect::<Option<std::collections::BTreeSet<_>>>())else{return Held;};
+    let Some(old)=boundary["events"].as_array().and_then(|v|v.iter().map(Value::as_str)
+        .collect::<Option<std::collections::BTreeSet<_>>>())else{return Held;};
+    if frozen.is_empty()||frozen.len()!=boundary["shipments"].as_array().map_or(0,Vec::len)||
+        old.len()!=boundary["events"].as_array().map_or(0,Vec::len){return Held;}
+    let all=frozen.union(&current).copied().collect();
+    let Some(events)=cancellation_events(state,id,&all)else{return Held;};
+    if old.iter().any(|e|!events.contains_key(e)){return Held;}
+    let mut partial=0usize;
+    for (event_id,event) in events{
+        if old.contains(event_id){continue;}
+        if event["action"]=="발주 삭제"&&event["before"].as_str()==Some(id){return Invalid;}
+        // A single persisted event that cancelled every known shipment
+        // proves whole-order cancellation even after reactivation.
+        if frozen==current&&(event["action"]=="이전 단계 취소"&&event["before"]==1&&event["after"]==0
+            ||event["action"]=="묶음 소프트 삭제"&&event["before"]["deletedAt"].is_null()&&
+              event["after"]["deletedAt"].as_str().is_some_and(|v|!v.is_empty()))&&
+            event["shipmentIds"].as_array().is_some_and(|v|current.iter().all(|id|v.iter().any(|x|x.as_str()==Some(*id)))){
+            return Invalid;
+        }
+        partial+=1;
+    }
+    if frozen!=current||partial>0{return Held;}
+    Valid
+}
+
 // Selection is identical for operating consumption and replacement.
 // Held preserves the current slot and does not authorize a previous one.
 enum LiveApproval{
@@ -1189,6 +1254,12 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
     let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
     let mut held=false;
     for mut input in learning_inputs(state,&ids){
+        let Some(id)=input["id"].as_str()else{held=true;continue;};
+        match workflow_approval_state(state,id,&evidence[id]["workflowBoundary"]){
+            ApprovalEvidence::Invalid=>return Ok(LiveApproval::Invalid),
+            ApprovalEvidence::Held=>held=true,
+            ApprovalEvidence::Valid=>{},
+        }
         if input["learningActive"]!=true{held=true;continue;}
         let Some(digest)=input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
             ["recognitionContext"]["catalogInputDigest"].as_str()
@@ -1523,7 +1594,9 @@ impl<'a> FitReviewInputs<'a>{
             if !crate::gateway::valid_used_order_evidence(used){
                 return Err("실제 사용 근거 누락".into());
             }
-            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof,"used":used}));
+            let state=source.ok_or("승인 원본 확인 누락")?;
+            let workflow=approval_workflow_boundary(state,id).ok_or("승인 업무 사건 경계 확인 보류")?;
+            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof,"used":used,"workflowBoundary":workflow}));
         }
         Ok(Some(AuthorizedFit{record:json!({"candidate":candidate,"proposal":proposal,
             "input":review.report["automaticReviewInput"],"contributionVersion":recognition_learning_store::contribution_version(),
@@ -2154,6 +2227,19 @@ mod pattern_learning_lifecycle_tests{
                 "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-confirm",
                 "auditEventIds":(0..256).map(|i|format!("requested-confirm-{i}")).collect::<Vec<_>>()})).unwrap();
             assert_eq!(confirmed["step"],1);
+            let boundary=approval_workflow_boundary(&confirmed["state"],&source.id).unwrap();
+            use recognition_learning_store::ApprovalEvidence;
+            assert!(workflow_approval_state(&confirmed["state"],&source.id,&boundary)==ApprovalEvidence::Valid);
+            let undone=rules::execute("apply_workflow_action",json!({"state":confirmed["state"],"action":"undo_group",
+                "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-undo",
+                "auditEventIds":(0..256).map(|i|format!("requested-undo-{i}")).collect::<Vec<_>>()})).unwrap();
+            assert!(workflow_approval_state(&undone["state"],&source.id,&boundary)==ApprovalEvidence::Invalid);
+            let reconfirmed=rules::execute("apply_workflow_action",json!({"state":undone["state"],"action":"advance_group",
+                "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-reconfirm",
+                "auditEventIds":(0..256).map(|i|format!("requested-reconfirm-{i}")).collect::<Vec<_>>()})).unwrap();
+            assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&boundary)==ApprovalEvidence::Invalid);
+            let new_boundary=approval_workflow_boundary(&reconfirmed["state"],&source.id).unwrap();
+            assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&new_boundary)==ApprovalEvidence::Valid);
             let mut input=learning_input(&confirmed["state"],&source.id);
             input["recognitionAuditEvents"]=json!(events);
             assert_eq!(input["learningActive"],true);
