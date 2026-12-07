@@ -541,6 +541,16 @@ pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:
         crate::gateway::verify_used_order_evidence(input,proof)?
     };
     if comparison==Some(false){return Ok(ApprovalEvidence::Invalid);}
+    // Independent evaluation did not consume candidate-order counts.
+    // Its actual native observation witness and original input identity
+    // are the evidence; a derived training ledger is not a prerequisite.
+    if matches!(proof["cohort"].as_str(),Some("calibration"|"validation")){
+        if !proof["proof"].is_null()||!used["trainingCounts"].is_null(){return Ok(ApprovalEvidence::Held);}
+        return Ok(if proof["fingerprint"].as_str()==Some(digest.as_str())||comparison==Some(true){
+            ApprovalEvidence::Valid
+        }else{ApprovalEvidence::Held});
+    }
+    if proof["cohort"]!="training"{return Ok(ApprovalEvidence::Held);}
     let facts=match verified_facts(tx,scope,id,&digest){
         Ok(Some(facts))=>facts,Ok(None)=>return Ok(ApprovalEvidence::Held),
         Err(e) if !e.storage_failure()=>return Ok(ApprovalEvidence::Held),
