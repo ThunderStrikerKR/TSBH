@@ -907,11 +907,11 @@ impl PreviewStore {
         let scope=learning_scope(&business);
         let conn=Self::audit_read_connection()?;
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
-        if review&&client.is_none()&&recognition_learning_store::has_client_approval(&tx,&scope,pattern)?{
-            return Err("패턴 교체의 거래처별 영향 범위 검증 보류".into());
-        }
+        let clients=if review&&client.is_none(){
+            recognition_learning_store::approved_client_ids(&tx,&scope,pattern)?
+        }else{client.into_iter().map(str::to_owned).collect()};
         let mut records=Vec::new();
-        for c in client.into_iter().map(Some).chain(std::iter::once(None)){
+        for c in clients.iter().map(|id|Some(id.as_str())).chain(std::iter::once(None)){
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":c}).to_string();
             match recognition_learning_store::approved_current(&tx,&scope,&key){
                 Ok(Some(record))=>{
@@ -1431,10 +1431,14 @@ impl<'a> FitReviewInputs<'a>{
         // The current reference may have changed while the independent
         // replay ran. Do not replace a different or newly appeared record.
         let context=&candidate["context"];
-        if context["client"].is_null()&&recognition_learning_store::has_client_approval(tx,self.scope,&context["pattern"])?{
-            return Err("패턴 교체의 거래처별 영향 범위 변경: 승인 보류".into());
-        }
-        for client in context["client"].as_str().into_iter().map(Some).chain(std::iter::once(None)){
+        let clients=if context["client"].is_null(){
+            let clients=recognition_learning_store::approved_client_ids(tx,self.scope,&context["pattern"])?;
+            if clients.len()!=review.current_inputs.iter().filter(|(c,_)|c.is_some()).count(){
+                return Err("패턴 교체의 거래처별 비교 기준 변경: 승인 보류".into());
+            }
+            clients
+        }else{context["client"].as_str().into_iter().map(str::to_owned).collect()};
+        for client in clients.iter().map(|id|Some(id.as_str())).chain(std::iter::once(None)){
             let key=json!({"pattern":context["pattern"],"task":"type","feature":null,"client":client}).to_string();
             let expected=review.current_inputs.iter().find(|(c,_)|c.as_deref()==client).map(|(_,input)|input.as_str());
             let current=recognition_learning_store::approved_current(tx,self.scope,&key)?;
