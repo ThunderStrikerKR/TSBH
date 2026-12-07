@@ -434,6 +434,16 @@ pub(crate) fn verify_used_order_evidence(source:&Value,used:&Value)->Result<Opti
     }
     Ok(Some(!changed))
 }
+// Exercise the production proof producer with the existing real native
+// assignment/audit fixture, without manufacturing a fit or authorization.
+#[cfg(test)]
+pub(crate) fn requested_observation_proof_for_test(entry:&Value)->Result<Value,String>{
+    let source=&entry["sourceOrder"];
+    let raw=source["confirmationSnapshot"]["raw"].as_str().ok_or("원문 누락")?;
+    let order=select_order(VerifiedOrder{entry,raw,state:&entry["frozenState"],client:None,
+        part:Cohort::Training,compared:Cow::Owned(verified_comparison(source)?)},None,false)?;
+    used_order_evidence(&order,order.labels.iter().filter(|o|learning_context::requested_type(o)),false,None)
+}
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
     // Every selected observation belongs to every trial, even when
