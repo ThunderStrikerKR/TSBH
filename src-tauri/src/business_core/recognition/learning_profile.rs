@@ -555,7 +555,8 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             // No current policy lookup for an insufficient cohort or
             // rejected input preflight. An unavailable current policy is
             // not equivalent to a verified first approval.
-            let current=if let Some(load)=load_current{load(prepared.pattern,ctx.client)?}else{Vec::new()};
+            let client=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?.client;
+            let current=if let Some(load)=load_current{load(prepared.pattern,client)?}else{Vec::new()};
             if current.iter().any(|policy|!policy.used_orders.is_disjoint(&holdout)){
                 let mut blocked=review;
                 blocked["ready"]=json!(false);
@@ -2457,6 +2458,7 @@ mod tests{
             eligible:[0,1],decisions:[[Decisions::default(),Decisions{correct:usize::from(truth==0),
                 wrong:usize::from(truth!=0),..Decisions::default()}],[Decisions::default();2],[Decisions::default();2]],
             requested_improved_scopes:BTreeSet::new(),protected_baseline_correct:0,protected_regressions:0,
+            current_regressions:0,current_comparison_failed:false,
         };
         let mut support=Supports::new();
         support.insert("previous".into(),Support{weak:0,positive:0,negative:20});

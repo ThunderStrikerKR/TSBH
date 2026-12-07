@@ -898,6 +898,10 @@ impl PreviewStore {
     // diagnostic. No record means no extra source/audit projection.
     pub(crate) fn stored_type_profiles(pattern:&Value,client:Option<&str>,review:bool)
         ->Result<Vec<crate::gateway::StoredTypePolicy>,String>{
+        // No stored JSON, even a syntactically valid row, establishes
+        // separate operational permission. No database read in the
+        // ordinary analysis path until the real authority exists.
+        let Some(_authority)=operational_approval_authority()else{return Ok(Vec::new());};
         let business=crate::business_state::authorized_business_write_path()?.canonicalize()
             .map_err(|_|"업무 DB 식별 실패")?;
         let scope=learning_scope(&business);
@@ -1247,6 +1251,7 @@ pub(crate) fn fit_audit_affects(changed:&std::collections::BTreeSet<Option<Strin
 // A sealed native authorization has no producer until independent
 // evidence and E03/E04 permission are defined and actually verified.
 struct IndependentApprovalAuthority{_private:()}
+fn operational_approval_authority()->Option<IndependentApprovalAuthority>{None}
 pub(super) struct AuthorizedFit{record:Value}
 impl AuthorizedFit{
     pub(super) fn record(&self)->&Value{&self.record}
@@ -1376,7 +1381,6 @@ impl<'a> FitReviewInputs<'a>{
     // established historical, representative, full-business evidence and
     // the separate E03/E04 authority. None has a trusted producer yet.
     // No request flag, stored diagnostic or synthetic fixture can mint it.
-    fn approval_authority(&self)->Option<IndependentApprovalAuthority>{None}
     fn authorized_fit(&self,key:&str,review:&crate::gateway::BoundFitReview)
         ->Result<Option<AuthorizedFit>,String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
@@ -1393,12 +1397,18 @@ impl<'a> FitReviewInputs<'a>{
                 return Err("실제 적합 집단 원장 근거 누락".into());
             }
         }
-        let Some(_authority)=self.approval_authority()else{return Ok(None);};
-        // This branch is intentionally unavailable until a trusted authority
-        // producer is implemented. It consumes only the actual bound result.
-        if review.report["probability"]["approvalReview"]["reason"]!="full_validation_and_operational_authorization_pending"{
+        // A passing local improvement rule is necessary, not sufficient.
+        // These are produced by the native engine, never caller JSON.
+        let probability=&review.report["probability"];
+        if probability["historicalProvenanceVerified"]!=true||
+            probability["representativeLabelsVerified"]!=true||
+            probability["approvalReview"]["otherVerifiedObservationProtection"]["fullBusinessRulesVerified"]!=true||
+            probability["approvalReview"]["reason"]!="full_validation_and_operational_authorization_pending"{
             return Ok(None);
         }
+        let Some(_authority)=operational_approval_authority()else{return Ok(None);};
+        // Both independently verified evidence and the separate authority
+        // are required. Neither positive proof producer exists today.
         let proposal=&review.report["probability"]["proposal"];
         if crate::gateway::StoredTypePolicy::decode(candidate,proposal).is_none(){return Ok(None);}
         let mut evidence=serde_json::Map::new();
@@ -1706,6 +1716,9 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
             inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
             assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());
+            let approved:i64=isolated.query_row("SELECT count(*) FROM recognition_learning_approval",[],|r|r.get(0)).unwrap();
+            assert_eq!(approved,0);
+            assert!(operational_approval_authority().is_none());
             // The fixture has no clients array: catalog projection fails
             // before backup lookup. Verify that exact downstream error.
             let sources=PreviewStore::learning_source_candidates(&early_state,&pattern,None);
