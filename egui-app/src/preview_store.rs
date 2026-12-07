@@ -1358,6 +1358,47 @@ enum LiveApproval{
     Held,
     Invalid,
 }
+// Same native-produced membership contract at the writer and reader.
+// Reserved cohorts protect independence; actual evidence must reproduce
+// the producer's per-role digest and the actual training support.
+fn approval_members_match(candidate:&Value,members:&[BTreeMap<&str,&Value>;3])->bool{
+    use sha2::{Digest,Sha256};
+    let mut reserved=HashSet::new();
+    let mut seen=HashSet::new();
+    let mut support=serde_json::Map::new();
+    for (role,part) in ["training","calibration","validation"].into_iter().zip(members){
+        if part.is_empty(){return false;}
+        let Some(hashes)=candidate["cohortOrderHashes"][role].as_array()else{return false;};
+        let mut cohort=HashSet::new();
+        for value in hashes{
+            let Some(hash)=value.as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))else{return false;};
+            if !reserved.insert(hash)||!cohort.insert(hash){return false;}
+        }
+        let Ok(bytes)=serde_json::to_vec(&json!(part))else{return false;};
+        if candidate["usedCohortDigests"][role].as_str()!=Some(format!("{:x}",Sha256::digest(bytes)).as_str()){return false;}
+        for (&id,&used) in part{
+            let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
+            if !seen.insert(id)||!cohort.contains(hash.as_str())||
+                !crate::gateway::valid_used_order_evidence(used)||
+                (role=="training")!=used["trainingCounts"].is_object()||
+                (role!="calibration"&&used["observations"].as_array().is_some_and(Vec::is_empty)){
+                return false;
+            }
+            if role=="training"{
+                for (metric,field) in [("weakCandidateOrders","weak"),("explicitPositiveCandidateOrders","positive"),
+                    ("explicitNegativeCandidateOrders","negative")]{
+                    let Some(counts)=used["trainingCounts"][metric].as_object()else{return false;};
+                    for (name,count) in counts{
+                        let entry=support.entry(name.clone()).or_insert_with(||json!({"weak":0,"positive":0,"negative":0}));
+                        let Some(n)=entry[field].as_u64().zip(count.as_u64()).and_then(|(a,b)|a.checked_add(b))else{return false;};
+                        entry[field]=json!(n);
+                    }
+                }
+            }
+        }
+    }
+    candidate["support"]==Value::Object(support)
+}
 fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record:&Value,state:&Value)
     ->Result<LiveApproval,String>{
     use recognition_learning_store::ApprovalEvidence;
@@ -1373,28 +1414,18 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
     let Some(policy)=record["input"].as_str().and_then(|input|
         crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(LiveApproval::Held);};
     let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(LiveApproval::Held);};
-    // A prior record without a proved cohort role cannot establish
-    // the independent training/calibration/validation boundary.
-    {
-        use sha2::{Digest,Sha256};
-        let mut roles=HashSet::new();
-        let mut hashes=BTreeMap::new();
-        for role in ["training","calibration","validation"]{
-            let Some(values)=record["candidate"]["cohortOrderHashes"][role].as_array()else{return Ok(LiveApproval::Held);};
-            hashes.insert(role,values.iter().filter_map(Value::as_str).collect::<HashSet<_>>());
+    let mut members:[BTreeMap<&str,&Value>;3]=Default::default();
+    for (id,proof) in evidence{
+        let Some(role)=["training","calibration","validation"].iter().position(|r|proof["cohort"].as_str()==Some(*r))else{
+            return Ok(LiveApproval::Held);
+        };
+        if !proof["fingerprint"].as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))||
+            (role==0)!=proof["proof"].as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())){
+            return Ok(LiveApproval::Held);
         }
-        for (id,proof) in evidence{
-            let Some(role)=proof["cohort"].as_str().filter(|role|hashes.contains_key(role))else{return Ok(LiveApproval::Held);};
-            let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
-            if !hashes[role].contains(hash.as_str())||
-                (role=="training")!=proof["used"]["trainingCounts"].is_object()||
-                (role!="calibration"&&proof["used"]["observations"].as_array().is_some_and(Vec::is_empty)){
-                return Ok(LiveApproval::Held);
-            }
-            roles.insert(role);
-        }
-        if roles.len()!=3{return Ok(LiveApproval::Held);}
+        members[role].insert(id.as_str(),&proof["used"]);
     }
+    if !approval_members_match(&record["candidate"],&members){return Ok(LiveApproval::Held);}
     let mut catalogs=std::collections::BTreeSet::new();
     let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
     let mut held=false;
@@ -1698,59 +1729,25 @@ impl<'a> FitReviewInputs<'a>{
         self.consumed.insert(id.to_owned());
         Ok(())
     }
-    // The native replay owns membership. Bind only its actual holdout
-    // consumers to sealed facts, after fitting; never feed them into support.
-    fn bind_approval_members(&mut self,conn:&Connection,review:&crate::gateway::BoundFitReview)->Result<(),String>{
-        use sha2::{Digest,Sha256};
+    // Validate actual producer membership without querying a training
+    // ledger for independent calibration and validation consumers.
+    fn validate_approval_members(&self,key:&str,review:&crate::gateway::BoundFitReview)->Result<(),String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(());}
         let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
-        if members.iter().any(BTreeMap::is_empty){return Err("실제 적합 집단 누락".into());}
-        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
-        self.refresh(&tx)?;
-        let mut seen=HashSet::new();
-        let mut reserved=HashSet::new();
-        let mut holdouts=BTreeMap::new();
-        for (role,part) in ["training","calibration","validation"].into_iter().zip(members){
-            let hashes=candidate["cohortOrderHashes"][role].as_array().ok_or("적합 집단 지문 누락")?;
-            let mut cohort_hashes=HashSet::new();
-            for value in hashes{
-                let hash=value.as_str().filter(|v|v.len()==64&&v.bytes().all(|b|b.is_ascii_hexdigit()))
-                    .ok_or("적합 집단 지문 규격 오류")?;
-                if !reserved.insert(hash)||!cohort_hashes.insert(hash){
-                    return Err("예약 집단 지문 중복".into());
-                }
-            }
-            for (id,used) in part{
-                let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
-                if !seen.insert(id.as_str())||!cohort_hashes.contains(hash.as_str())||
-                    !crate::gateway::valid_used_order_evidence(used)||
-                    (role=="training")!=used["trainingCounts"].is_object()||
-                    (role!="calibration"&&used["observations"].as_array().is_some_and(Vec::is_empty)){
-                    return Err(format!("실제 적합 집단 근거 불일치: {role}"));
-                }
-                if role=="training"{
-                    let facts=self.facts.get(id).and_then(|(_,facts)|facts.as_ref())
-                        .filter(|_|self.consumed.contains(id)).ok_or("실제 학습 집단 원장 근거 누락")?;
-                    if facts.candidate_orders(&candidate["context"])?.as_ref()!=Some(&used["trainingCounts"]){
-                        return Err("실제 학습 집단 기여량 불일치".into());
-                    }
-                }else{holdouts.insert(id.as_str(),role);}
+        let borrowed=std::array::from_fn(|i|members[i].iter().map(|(id,used)|(id.as_str(),used)).collect());
+        if candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?||
+            !approval_members_match(candidate,&borrowed){
+            return Err("실제 적합 집단 근거 불일치".into());
+        }
+        for (id,used) in &members[0]{
+            let facts=self.facts.get(id).and_then(|(_,facts)|facts.as_ref())
+                .filter(|_|self.consumed.contains(id)).ok_or("실제 학습 집단 원장 근거 누락")?;
+            if facts.candidate_orders(&candidate["context"])?.as_ref()!=Some(&used["trainingCounts"]){
+                return Err("실제 학습 집단 기여량 불일치".into());
             }
         }
-        let request=self.request;
-        for entry in request["orders"].as_array().into_iter().flatten(){
-            let order=&entry["sourceOrder"];
-            let Some(id)=order["id"].as_str()else{continue;};
-            let Some(role)=holdouts.remove(id)else{continue;};
-            self.bind_fact(&tx,order,id)?;
-            if !self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
-                return Err(format!("실제 적합 집단 원장 근거 누락: {role}"));
-            }
-        }
-        if !holdouts.is_empty(){return Err("실제 보정/검증 원본 누락".into());}
-        tx.commit().map_err(|e|e.to_string())?;
-        self.check_version(conn)
+        Ok(())
     }
     pub(crate) fn reserve(&mut self,conn:&mut Connection,key:&str,generation:i64,
         input:&str,holdout:&std::collections::BTreeSet<String>,consume:bool)->Result<bool,String>{
@@ -1771,18 +1768,6 @@ impl<'a> FitReviewInputs<'a>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(None);}
         let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
-        if members.iter().any(BTreeMap::is_empty)||
-            candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?{
-            return Err("승인 후보 문맥 또는 실제 집단 불일치".into());
-        }
-        // Check the actual engine-owned fit/replay consumers, not a
-        // reconstructed set of order hashes. Reserved holdout identity
-        // remains separate and is bound by existing reserve/finish CAS.
-        for id in members.iter().flat_map(|part|part.keys()){
-            if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
-                return Err("실제 적합 집단 원장 근거 누락".into());
-            }
-        }
         // A passing local improvement rule is necessary, not sufficient.
         // These are produced by the native engine, never caller JSON.
         let probability=&review.report["probability"];
@@ -1828,10 +1813,20 @@ impl<'a> FitReviewInputs<'a>{
         let state=source.ok_or("승인 원본 확인 누락")?;
         let ids=members.iter().flat_map(|part|part.keys().map(String::as_str)).collect::<Vec<_>>();
         let projections=learning_orders(state,&ids,true);
+        let requested=self.request["orders"].as_array().ok_or("적합 원본 누락")?;
+        let sources=requested.iter().filter_map(|entry|{
+            let source=&entry["sourceOrder"];
+            source["id"].as_str().map(|id|(id,source))
+        }).collect::<BTreeMap<_,_>>();
         for ((role,(id,used)),order) in ["training","calibration","validation"].into_iter()
             .zip(members).flat_map(|(role,part)|part.iter().map(move |entry|(role,entry))).zip(&projections){
-            let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
-            let proof=facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?;
+            let (fingerprint,proof)=if role=="training"{
+                let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
+                (fingerprint.clone(),Some(facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?))
+            }else{
+                let input=sources.get(id.as_str()).ok_or("독립 검증 원본 누락")?;
+                (recognition_learning_store::fingerprint(input)?,None)
+            };
             if !crate::gateway::valid_used_order_evidence(used){
                 return Err("실제 사용 근거 누락".into());
             }
@@ -1867,13 +1862,18 @@ impl<'a> FitReviewInputs<'a>{
         if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
         // Full source loading is needed only for an actually authorized
         // candidate. Keep it outside the audit write transaction.
-        let approval_source=if operational_approval_authority().is_some()&&review.is_some_and(|r|
-            !r.report["probability"]["approvalReview"]["frozenCandidate"].is_null()){
+        let approval_source=if operational_approval_authority().is_some()&&review.is_some_and(|r|{
+            let p=&r.report["probability"];
+            !p["approvalReview"]["frozenCandidate"].is_null()&&p["historicalProvenanceVerified"]==true&&
+                p["representativeLabelsVerified"]==true&&
+                p["approvalReview"]["otherVerifiedObservationProtection"]["fullBusinessRulesVerified"]==true&&
+                p["approvalReview"]["reason"]=="full_validation_and_operational_authorization_pending"
+        }){
             let state=crate::business_state::load()?;
             if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
             Some(state)
         }else{None};
-        if let Some(review)=review{self.bind_approval_members(conn,review)?;}
+        if let Some(review)=review{self.validate_approval_members(key,review)?;}
         self.refresh_before_write(conn)?;
         let source_guard=if approval_source.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
@@ -2725,7 +2725,7 @@ mod pattern_learning_lifecycle_tests{
             let hashes=|id:&str|vec![format!("{:x}",Sha256::digest(id.as_bytes()))];
             let candidate=json!({"context":context,"cohortOrderHashes":{"training":hashes("sealed-1"),
                 "calibration":hashes("sealed-10"),"validation":hashes("sealed-20")}});
-            let review=crate::gateway::BoundFitReview{
+            let mut review=crate::gateway::BoundFitReview{
                 report:json!({"probability":{"approvalReview":{"frozenCandidate":candidate}}}),
                 members:Some([
                     [("sealed-1".to_owned(),proof(counts["sealed-1"].clone()))].into_iter().collect(),
@@ -2733,16 +2733,28 @@ mod pattern_learning_lifecycle_tests{
                     [("sealed-20".to_owned(),proof(Value::Null))].into_iter().collect()]),
                 current_inputs:Vec::new()
             };
+            let mut support=serde_json::Map::new();
+            for (metric,field) in [("weakCandidateOrders","weak"),("explicitPositiveCandidateOrders","positive"),
+                ("explicitNegativeCandidateOrders","negative")]{
+                for (name,count) in counts["sealed-1"][metric].as_object().unwrap(){
+                    support.entry(name.clone()).or_insert_with(||json!({"weak":0,"positive":0,"negative":0}))[field]=count.clone();
+                }
+            }
+            let candidate=&mut review.report["probability"]["approvalReview"]["frozenCandidate"];
+            candidate["support"]=Value::Object(support);
+            for (role,part) in ["training","calibration","validation"].into_iter().zip(review.members.as_ref().unwrap()){
+                candidate["usedCohortDigests"][role]=json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&json!(part)).unwrap())));
+            }
             assert_eq!(binding.consumed.len(),1);
-            binding.bind_approval_members(&conn,&review).unwrap();
-            assert_eq!(binding.consumed.len(),3);
-            assert_eq!(binding.facts.len(),3);
+            binding.validate_approval_members(&context.to_string(),&review).unwrap();
+            assert_eq!(binding.consumed.len(),1);
+            assert_eq!(binding.facts.len(),1);
             let tx=conn.unchecked_transaction().unwrap();
             assert!(binding.authorized_fit(&tx,&context.to_string(),&review,None).unwrap().is_none());
             tx.commit().unwrap();
             let mut invalid=review;
             invalid.members.as_mut().unwrap()[2].insert("sealed-10".into(),proof(Value::Null));
-            assert!(binding.bind_approval_members(&conn,&invalid).is_err());
+            assert!(binding.validate_approval_members(&context.to_string(),&invalid).is_err());
         }
         conn.execute_batch("PRAGMA query_only=ON").unwrap();
         let mut read=|orders:&[&Value],key:&Value|{
