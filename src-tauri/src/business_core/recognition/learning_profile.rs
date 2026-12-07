@@ -737,15 +737,9 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
                 blocked["reason"]=json!("unchanged_input_or_consumed_holdout");
                 return Ok(insufficient_initial_review(blocked,coverage));
             }
-            if current.iter().any(|policy|!policy.used_orders.is_disjoint(&holdout)){
-                let mut blocked=review;
-                blocked["ready"]=json!(false);
-                blocked["reason"]=json!("current_approval_independence_not_verified");
-                return Ok(insufficient_initial_review(blocked,coverage));
-            }
             let replay={
                 let mut reserve_candidate=||reserve(&input,&holdout,true);
-                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current,members)?
+                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current,Some(&holdout),members)?
             };
             let mut evaluated=match replay{
                 FitReplay::Evaluated(value)=>value,
@@ -1229,6 +1223,9 @@ struct ProbabilityOrder{
     current_regressions:usize,
     current_comparison_failed:bool,
     calibration_observations:Vec<usize>,
+    // None means the common trial could not establish the impact.
+    replacement_impact:Option<bool>,
+    independence_failed:bool,
 }
 // A general replacement can be the fallback behind an unchanged exact
 // client policy. Credit only the replaced policy, not the retained one.
@@ -1245,13 +1242,14 @@ enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
-    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None,None,None)
+    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None,None,None,None)
 }
 fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     mut requested_decisions:Option<&mut [Decisions;3]>,
     current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>,replacement_fallback:Option<BlendSpec<'_>>,
-    retained_primary:Option<BlendSpec<'_>>)->ProbabilityOrder{
+    retained_primary:Option<BlendSpec<'_>>,
+    approval_context:Option<(bool,bool)>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
@@ -1263,13 +1261,12 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     let blend=blend.filter(|_|!calibration&&capture.is_some());
     let mut sample_indices=Vec::new();
     let mut outcomes:[Option<Vec<Option<ReplayTarget>>>;4]=Default::default();
-    let truth=if calibration{Vec::new()}else{
-        order.labels.iter().map(|o|if ctx.kind.is_empty(){
-            o["finalCandidates"].as_array().filter(|a|a.len()==1)
-                .and_then(|a|a[0].as_str()).map(|v|ReplayTarget::Field(v.to_owned()))
-        }else{observations::position(&units,&o["finalAnchor"]).map(ReplayTarget::Relationship)})
-            .collect::<Vec<_>>()
-    };
+    let truth=std::cell::OnceCell::new();
+    let truth_values=||order.labels.iter().map(|o|if ctx.kind.is_empty(){
+        o["finalCandidates"].as_array().filter(|a|a.len()==1)
+            .and_then(|a|a[0].as_str()).map(|v|ReplayTarget::Field(v.to_owned()))
+    }else{observations::position(&units,&o["finalAnchor"]).map(ReplayTarget::Relationship)})
+        .collect::<Vec<_>>();
     let disabled_status=match blend{
         None=>"no_fit",Some(b) if b.fit.blend<=0.0=>"zero_weight",Some(_)=>"not_observed"
     };
@@ -1299,15 +1296,11 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         learning_context::structural_truth(structure,order.labels.iter().chain(&order.other_types),
             ctx.client,task,target)
     };
-    if let Ok(state)=super::reception_state(order.state){
-        // Each failed trial is reported independently. An error before
-        // common discovery completes leaves all mode outcomes failed.
-        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,retained_primary.or(blend),
-            if retained_primary.is_some(){blend}else{replacement_fallback},current_trial,|i,trial|{
-            let mode=if i==0{0}else if Some(i)==feature_index{1}
-                else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
-            let Ok(out)=trial else{return;};
-            if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
+    // Automatic review determines actual replacement impact from the
+    // already executed common ranking trials before reading any truth.
+    // Move the temporary results for this order only; no extra replay.
+    let mut trial_outputs:[Option<Value>;4]=Default::default();
+    let mut consume=|mode:usize,out:&mut Value|{
             if calibration{
                 calibration_succeeded=true;
                 // Confirmation agreement is not a calibration input.
@@ -1320,6 +1313,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 }
                 return;
             }
+            let truth=truth.get_or_init(&truth_values);
             // Protect other verified observations on the same replay.
             // Only baseline-correct facts need a candidate comparison.
             if requested_decisions.is_some()&&compare_local{
@@ -1380,14 +1374,46 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                 }
             }
             outcomes[mode]=Some(values);
+    };
+    if let Ok(state)=super::reception_state(order.state){
+        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,retained_primary.or(blend),
+            if retained_primary.is_some(){blend}else{replacement_fallback},current_trial,|i,trial|{
+            let mode=if i==0{0}else if Some(i)==feature_index{1}
+                else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
+            let Ok(out)=trial else{return;};
+            if out["documentStructure"]["pattern"]!=*ctx.pattern{return;}
+            if approval_context.is_some(){trial_outputs[mode]=Some(std::mem::take(out));}
+            else{consume(mode,out);}
         });
     }
+    if let Some((old_replaced,independent))=approval_context{
+        let applied=|mode:usize|trial_outputs[mode].as_ref()?.get("competitionInputs")?.as_array().map(|inputs|
+            inputs.iter().any(|input|replacement_application(input["policyStatus"].as_str(),retained_primary.is_some())=="applied"));
+        let old=if old_replaced{applied(3)}else{Some(false)};
+        let new=applied(2);
+        let impact=old.zip(new).map(|(old,new)|old||new)
+            .filter(|_|trial_outputs[0].is_some()&&(!current_trial.is_some()||trial_outputs[3].is_some()));
+        // Unknown impact is a failed comparison, not a harmless order.
+        // Do not read its independent truth or manufacture a missing result.
+        if impact!=Some(true)||!independent{
+            drop(consume);
+            result.replacement_impact=impact;
+            result.independence_failed=impact==Some(true)&&!independent;
+            return result;
+        }
+        for mode in [0,1,3,2]{
+            if let Some(mut out)=trial_outputs[mode].take(){consume(mode,&mut out);}
+        }
+        drop(consume);
+        result.replacement_impact=impact;
+    }else{drop(consume);}
     if calibration{
         if !calibration_succeeded{
             for label in 0..2{result.decisions[0][label].failed=result.eligible[label];}
         }
         return result;
     }
+    let truth=truth.get_or_init(&truth_values);
     if compare_local&&outcomes[2].is_none(){result.protected_regressions=result.protected_baseline_correct;}
     if current_trial.is_some(){
         match (&outcomes[3],&outcomes[2]){
@@ -2071,11 +2097,12 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>)->Result<FitReplay,String>{
-    fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[],&mut None)
+    fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[],None,&mut None)
 }
 fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>,
-    current:&[StoredTypePolicy],members:&mut Option<[BTreeMap<String,Value>;3]>)->Result<FitReplay,String>{
+    current:&[StoredTypePolicy],holdout:Option<&BTreeSet<String>>,
+    members:&mut Option<[BTreeMap<String,Value>;3]>)->Result<FitReplay,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
@@ -2126,10 +2153,21 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     if let Some(reserve)=reserve{
         if scope.is_none(){return Ok(FitReplay::Deferred("no_unambiguous_improvement_scope"));}
         if fit.is_none(){return Ok(FitReplay::Deferred("no_fitted_policy"));}
-        // General replacement must cover the existing exact contexts
-        // before consuming holdout. Presence alone is not a rejection.
-        if client.is_none()&&current.iter().filter_map(|p|p.client.as_deref()).any(|id|
-            !prepared.orders.iter().any(|o|o.part==Cohort::Validation&&super::client_id(o.client.as_ref())==id)){
+        // A retained exact policy can mask every affected general role
+        // set. Use the same scope/support conditions as rank; absence of
+        // a validation order alone is not proof of no effect.
+        let affected_scopes=fit.as_ref().and_then(|f|f.type_scopes.as_ref()).into_iter().flatten().copied()
+            .chain(current.iter().filter(|p|p.matches(pattern,client))
+                .flat_map(|p|p.fit.type_scopes.iter().flatten().copied())).collect::<BTreeSet<_>>();
+        if client.is_none()&&current.iter().filter(|p|p.client.is_some()).any(|p|{
+            let masked=affected_scopes.iter().all(|scope|{
+                let labels=weights::TYPE_ROLES.iter().copied().filter(|role|type_bit(role)&*scope!=0)
+                    .map(str::to_owned).collect::<Vec<_>>();
+                p.fit.blend>0.0&&p.fit.covers(&labels)&&learning_distribution(&labels,&p.counts,p.fit.weak,true).is_some()
+            });
+            !masked&&!prepared.orders.iter().any(|o|o.part==Cohort::Validation&&
+                Some(super::client_id(o.client.as_ref()))==p.client.as_deref())
+        }){
             return Ok(FitReplay::Deferred("current_client_validation_coverage_missing"));
         }
         if !reserve()?{return Ok(FitReplay::Deferred("unchanged_input_or_consumed_holdout"));}
@@ -2140,6 +2178,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     }else{(Value::Null,None)};
     let mut metrics=[ProbabilityMetrics::default(),ProbabilityMetrics::default()];
     let mut validated=0usize;
+    let mut validation_members=Vec::new();
     let mut requested_decisions=[Decisions::default();3];
     let (mut requested_orders,mut requested_improved_orders)=(0,0);
     let mut scope_improved_orders=BTreeMap::<u16,usize>::new();
@@ -2156,9 +2195,21 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         let old=stored_blends(current,pattern,actual_client);
         let retained_primary=if client.is_none(){actual_client.and_then(|id|
             current.iter().find(|p|p.matches(pattern,Some(id)))).map(StoredTypePolicy::spec)}else{None};
+        let old_replaced=current.iter().any(|p|p.matches(pattern,client));
+        // An affected order is compared against its actual old exact
+        // and general reference, never unrelated clients' policies.
+        let independent=holdout.is_none_or(|h|current.iter().filter(|p|
+            p.matches(pattern,actual_client)||p.matches(pattern,None)).all(|p|p.used_orders.is_disjoint(h)));
         let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
-            approval_review.then_some(&mut requested_decisions),old,replacement_fallback,retained_primary);
+            approval_review.then_some(&mut requested_decisions),old,replacement_fallback,retained_primary,
+            approval_review.then_some((old_replaced,independent)));
         if approval_review{
+            if evaluated.independence_failed{return Ok(FitReplay::Deferred("current_approval_independence_not_verified"));}
+            match evaluated.replacement_impact{
+                Some(false)=>continue,
+                None=>return Ok(FitReplay::Deferred("replacement_competition_impact_unverified")),
+                Some(true)=>validation_members.push(order),
+            }
             protected_baseline_correct+=evaluated.protected_baseline_correct;
             protected_regressions+=evaluated.protected_regressions;
             current_regressions+=evaluated.current_regressions;
@@ -2173,6 +2224,9 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         }
         validated+=1;
         for (i,m) in metrics.iter_mut().enumerate(){m.add_order(&evaluated,&support,fit.as_ref(),i==1);}
+    }
+    if approval_review&&validated<INITIAL_MIN_ORDERS{
+        return Ok(FitReplay::Deferred("insufficient_affected_validation_orders"));
     }
     let proposal=fit.as_ref().map(|f|json!({"base":{"temperature":f.base.0,"smoothing":f.base.1},
         "learning":{"temperature":f.learning.0,"smoothing":f.learning.1,"weakWeight":f.weak},
@@ -2241,7 +2295,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
                 }).collect::<Result<BTreeMap<_,_>,String>>()?;
             // All attempted validation labels and protected observations
             // influence the approval comparison, including failed trials.
-            let validation=prepared.orders.iter().filter(|o|o.part==Cohort::Validation)
+            let validation=validation_members.into_iter()
                 .map(|o|Ok((id(o)?,used_order_evidence(o,o.labels.iter(),true,None)?)))
                 .collect::<Result<BTreeMap<_,_>,String>>()?;
             let training=training_members.into_iter().map(|o|{

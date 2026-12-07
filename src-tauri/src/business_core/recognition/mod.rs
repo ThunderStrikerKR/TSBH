@@ -6512,7 +6512,7 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
                     targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,
                     fallback:if let Some((_,_,fallback))=prior{fallback}
                         else if i+1==profiles.len()&&blend.is_some(){replacement_fallback}else{None},
-                    compare_local:blend.is_some()&&prior.is_none(),
+                    compare_local:blend.is_some(),
                     structural:structural.as_ref()});
             search.profile=profile;
             search.trace=include_trace;
