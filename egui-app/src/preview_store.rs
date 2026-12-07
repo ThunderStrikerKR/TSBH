@@ -1178,6 +1178,11 @@ fn cancellation_event(e:&Value)->bool{
         (e["action"]=="재검증 필요"&&e["after"]==0)||e["action"]=="배송 건 제외"
 }
 pub(super) fn learning_orders<'a>(state:&'a Value,ids:&[&'a str],approval:bool)->Vec<LearningOrder<'a>>{
+    project_learning_orders(state,ids,approval,true)
+}
+// The same shipment/group predicates also serve the transaction-local
+// cancellation witness; that producer has no use for historical events.
+fn project_learning_orders<'a>(state:&'a Value,ids:&[&'a str],approval:bool,include_events:bool)->Vec<LearningOrder<'a>>{
     let requested=ids.iter().copied().collect::<HashSet<_>>();
     let mut orders=HashMap::new();
     for order in state["orders"].as_array().into_iter().flatten(){
@@ -1196,10 +1201,12 @@ pub(super) fn learning_orders<'a>(state:&'a Value,ids:&[&'a str],approval:bool)-
     for s in state["workflow"]["shipments"].as_array().into_iter().flatten(){
         let Some(id)=s["orderId"].as_str().filter(|id|requested.contains(id))else{continue;};
         shipments.entry(id).or_default().push(s);
-        if let Some(sid)=s["id"].as_str(){shipment_orders.entry(sid).or_default().insert(id);}
+        if include_events{
+            if let Some(sid)=s["id"].as_str(){shipment_orders.entry(sid).or_default().insert(id);}
+        }
     }
     let mut events=HashMap::<&str,Vec<&Value>>::new();
-    for e in state["workflow"]["events"].as_array().into_iter().flatten(){
+    for e in state["workflow"]["events"].as_array().filter(|_|include_events).into_iter().flatten(){
         if approval&&e["action"]=="발주 삭제"{
             if let Some(id)=e["before"].as_str().filter(|id|requested.contains(id)){
                 events.entry(id).or_default().push(e);
@@ -1309,8 +1316,9 @@ pub(crate) fn record_committed_whole_cancellations(before:&Value,after:&mut Valu
         }
     }
     let ids=candidates.keys().copied().collect::<Vec<_>>();
-    let previous=learning_orders(before,&ids,true);
-    let current=learning_orders(after,&ids,true);
+    if ids.is_empty(){return Ok(());}
+    let previous=project_learning_orders(before,&ids,true,false);
+    let current=project_learning_orders(after,&ids,true,false);
     let mut witnesses=BTreeMap::<usize,Vec<String>>::new();
     for (old,new) in previous.iter().zip(&current){
         if old.workflow_complete&&new.workflow_complete&&!old.whole_cancelled&&new.whole_cancelled&&
