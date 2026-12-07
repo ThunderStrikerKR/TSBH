@@ -1361,7 +1361,8 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
             let Some(role)=proof["cohort"].as_str().filter(|role|hashes.contains_key(role))else{return Ok(LiveApproval::Held);};
             let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
             if !hashes[role].contains(hash.as_str())||
-                (role=="training")!=proof["used"]["trainingCounts"].is_object(){
+                (role=="training")!=proof["used"]["trainingCounts"].is_object()||
+                (role!="calibration"&&proof["used"]["observations"].as_array().is_some_and(Vec::is_empty)){
                 return Ok(LiveApproval::Held);
             }
             roles.insert(role);
@@ -1693,7 +1694,8 @@ impl<'a> FitReviewInputs<'a>{
                 let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
                 if !seen.insert(id.as_str())||!cohort_hashes.contains(hash.as_str())||
                     !crate::gateway::valid_used_order_evidence(used)||
-                    (role=="training")!=used["trainingCounts"].is_object(){
+                    (role=="training")!=used["trainingCounts"].is_object()||
+                    (role!="calibration"&&used["observations"].as_array().is_some_and(Vec::is_empty)){
                     return Err(format!("실제 적합 집단 근거 불일치: {role}"));
                 }
                 if role=="training"{
@@ -2672,6 +2674,41 @@ mod pattern_learning_lifecycle_tests{
             recognition_learning_store::mark_pending(&tx,"test","sealed-1").unwrap();
             assert!(verified_candidate_orders_in(&tx,"test",&[training],&key).unwrap().is_empty());
             tx.rollback().unwrap();
+        }
+        // Use the same persisted independent orders to exercise the
+        // native binding boundary. The witness below is a structural
+        // fixture, NOT a native positive candidate or approval proof.
+        {
+            use sha2::{Digest,Sha256};
+            let context=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
+            let mut binding=FitReviewInputs::new(&request,"test",PreviewStore::fit_source_version(&conn).unwrap(),
+                [None].into_iter().collect(),Default::default());
+            binding.begin(&conn,None).unwrap();
+            let counts=binding.read(&conn,&[training],&context).unwrap();
+            assert!(counts["sealed-1"].is_object());
+            let proof=|counts:Value|json!({"version":2,"source":"a".repeat(64),"trainingCounts":counts,
+                "observations":[{"key":[{"start":0,"end":1},"type",null],"digest":"b".repeat(64),"protection":false}]});
+            let hashes=|id:&str|vec![format!("{:x}",Sha256::digest(id.as_bytes()))];
+            let candidate=json!({"context":context,"cohortOrderHashes":{"training":hashes("sealed-1"),
+                "calibration":hashes("sealed-10"),"validation":hashes("sealed-20")}});
+            let review=crate::gateway::BoundFitReview{
+                report:json!({"probability":{"approvalReview":{"frozenCandidate":candidate}}}),
+                members:Some([
+                    [("sealed-1".to_owned(),proof(counts["sealed-1"].clone()))].into_iter().collect(),
+                    [("sealed-10".to_owned(),proof(Value::Null))].into_iter().collect(),
+                    [("sealed-20".to_owned(),proof(Value::Null))].into_iter().collect()]),
+                current_inputs:Vec::new()
+            };
+            assert_eq!(binding.consumed.len(),1);
+            binding.bind_approval_members(&conn,&review).unwrap();
+            assert_eq!(binding.consumed.len(),3);
+            assert_eq!(binding.facts.len(),3);
+            let tx=conn.unchecked_transaction().unwrap();
+            assert!(binding.authorized_fit(&tx,&context.to_string(),&review,None).unwrap().is_none());
+            tx.commit().unwrap();
+            let mut invalid=review;
+            invalid.members.as_mut().unwrap()[2].insert("sealed-10".into(),proof(Value::Null));
+            assert!(binding.bind_approval_members(&conn,&invalid).is_err());
         }
         conn.execute_batch("PRAGMA query_only=ON").unwrap();
         let mut read=|orders:&[&Value],key:&Value|{
