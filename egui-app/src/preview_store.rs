@@ -999,23 +999,18 @@ impl PreviewStore {
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
         let mut compared_orders=BTreeMap::new();
-        let ordinary=ids.iter().map(String::as_str).collect::<HashSet<_>>();
-        let order_ids=ordinary.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let order_ids=ids.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
             let Some(id)=input["id"].as_str().map(str::to_owned)else{deferred+=1;continue;};
             let referenced=references.as_ref().is_some_and(|r|r.orders.contains(&id));
-            let result=if ordinary.contains(id.as_str()){
-                match attach_learning_audit(&conn,&mut input){
-                    Ok(())=>summarize(&input,referenced).map(|(report,compared)|(Some(report),compared)).map_err(LearningError::from),
-                    Err(error)=>Err(error),
-                }
-            }else{
-                // Lifecycle-only changes need no contribution computation.
-                // The workflow proof below can establish revocation alone.
-                Ok((None,None))
+            // This batch contains ordinary contributions only; the
+            // separate approval preparation consumes lifecycle-only orders.
+            let result=match attach_learning_audit(&conn,&mut input){
+                Ok(())=>summarize(&input,referenced).map_err(LearningError::from),
+                Err(error)=>Err(error),
             };
             let (report,compared)=match result{
-                Ok((report,compared))=>(report,compared),
+                Ok((report,compared))=>(Some(report),compared),
                 Err(error) if !error.storage_failure()=>{eprintln!("주문 학습 준비 보류: {error:?}");deferred+=1;(None,None)},
                 Err(error)=>return Err(error.into()),
             };
@@ -1031,7 +1026,7 @@ impl PreviewStore {
         }
         let mut revocations=Vec::new();
         if let Some(references)=references.as_ref(){
-            if !references.orders.is_empty(){
+            if !references.orders.is_empty()||references.held>0{
                 let tx=conn.transaction().map_err(|e|e.to_string())?;
                 let result=recognition_learning_store::prepare_approval_revocations(&tx,state,references,&compared_orders);
                 tx.commit().map_err(|e|e.to_string())?;
