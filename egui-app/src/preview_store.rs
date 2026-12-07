@@ -998,49 +998,44 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("학습 원본 revision 누락")?;
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
+        let mut revocations=Vec::new();
         let order_ids=ids.iter().map(String::as_str).collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
-            match attach_learning_audit(&conn,&mut input){
-                Ok(())=>{},
-                Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
-                Err(error)=>return Err(error.into()),
-            }
             let Some(id)=input["id"].as_str().map(str::to_owned)else{deferred+=1;continue;};
             let referenced=related.contains(&id);
-            let (report,compared)=match summarize(&input,referenced){
-                Ok(result)=>result,
-                Err(error)=>{eprintln!("주문 학습 준비 보류: {error}");deferred+=1;continue;}
+            let result=match attach_learning_audit(&conn,&mut input){
+                Ok(())=>summarize(&input,referenced).map_err(LearningError::from),
+                Err(error)=>Err(error),
             };
-            let item=match recognition_learning_store::prepare_order(&input,&report){
-                Ok(item)=>item,
-                Err(error)=>{eprintln!("주문 기여량 준비 보류: {error}");deferred+=1;continue;}
+            let (report,compared)=match result{
+                Ok((report,compared))=>(Some(report),compared),
+                Err(error) if !error.storage_failure()=>{eprintln!("주문 학습 준비 보류: {error:?}");deferred+=1;(None,None)},
+                Err(error)=>return Err(error.into()),
             };
-            let updates=if referenced{
+            // Workflow proof does not depend on an available audit or on
+            // successfully preparing a derived training contribution.
+            if referenced{
                 let tx=conn.transaction().map_err(|e|e.to_string())?;
                 let result=recognition_learning_store::prepare_approval_revocations(&tx,&scope,state,
                     Some((&input,compared.as_ref())));
                 tx.commit().map_err(|e|e.to_string())?;
                 match result{
-                    Ok(updates)=>updates,
-                    Err(error)=>{eprintln!("승인 회수 준비 보류: {error}");deferred+=1;Vec::new()}
+                    Ok(updates)=>revocations.extend(updates),
+                    Err(error)=>{eprintln!("승인 회수 준비 보류: {error}");deferred+=1;}
                 }
-            }else{Vec::new()};
-            prepared.push((id,input,item,updates));
+            }
+            if let Some(report)=report{
+                match recognition_learning_store::prepare_order(&input,&report){
+                    Ok(item)=>prepared.push((id,input,item)),
+                    Err(error)=>{eprintln!("주문 기여량 준비 보류: {error}");deferred+=1;}
+                }
+            }
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
-        // Ordinary deltas retain the existing pending/recheck path. An
-        // irreversible slot removal must additionally exclude a concurrent
-        // business writer until the derived DB transaction commits.
-        let approval_source_guard=if prepared.iter().any(|(_,_,_,updates)|!updates.is_empty()){
-            match lock_approval_source(&business,revision){
-                Ok(guard)=>Some(guard),
-                Err(error)=>{eprintln!("승인 회수 원본 잠금 보류: {error}");deferred+=1;None}
-            }
-        }else{None};
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         let audit_changed=Self::fit_source_version(&tx)?!=audit_version;
-        for (id,input,item,updates) in &prepared{
+        for (id,input,item) in &prepared{
             // Ordinary contribution freshness does not depend on approval
             // membership. Compare the actual audit when its DB changed.
             if audit_changed&&input["learningActive"]==true{
@@ -1062,17 +1057,25 @@ impl PreviewStore {
                 Err(error) if !error.storage_failure()=>{deferred+=1;},
                 Err(error)=>return Err(error.into()),
             }
-            if updates.is_empty()||approval_source_guard.is_none(){continue;}
-            tx.execute_batch("SAVEPOINT approval_delta").map_err(|e|e.to_string())?;
-            if let Err(error)=recognition_learning_store::apply_approval_revocations(&tx,&scope,updates){
-                tx.execute_batch("ROLLBACK TO approval_delta").map_err(|e|e.to_string())?;
-                eprintln!("승인 회수 보류: {error}");
-                deferred+=1;
-            }
-            tx.execute_batch("RELEASE approval_delta").map_err(|e|e.to_string())?;
         }
         tx.commit().map_err(|e|e.to_string())?;
-        drop(approval_source_guard);
+        // A separate, short irreversible commit. Acquire the audit writer
+        // first, then try the business writer without waiting. Do not hold
+        // the business lock during general contribution updates.
+        if !revocations.is_empty(){
+            let result=(||->Result<usize,String>{
+                let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+                let guard=lock_approval_source(&business,revision)?;
+                let held=recognition_learning_store::apply_approval_revocations(&tx,&scope,&revocations)?;
+                tx.commit().map_err(|e|e.to_string())?;
+                drop(guard);
+                Ok(held)
+            })();
+            match result{
+                Ok(held)=>deferred+=held,
+                Err(error)=>{eprintln!("승인 회수 보류: {error}");deferred+=1;}
+            }
+        }
         // Another process may have committed between the revision read and
         // the separate derived DB commit. Quarantine this stale contribution.
         if current_revision()?!=revision{
@@ -1575,7 +1578,6 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,business:Opt
     // Ledger freshness does not mean the approval's irreversible
     // cancellation was consumed. Recovery reuses the same stored-slot
     // reconciliation, even for orders with an unchanged fingerprint.
-    let version=PreviewStore::fit_source_version(conn)?;
     let tx=conn.transaction().map_err(|e|e.to_string())?;
     let revocations=recognition_learning_store::prepare_approval_revocations(&tx,scope,state,None)?;
     tx.commit().map_err(|e|e.to_string())?;
@@ -1583,11 +1585,10 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,business:Opt
         verify()?;
         // The isolated tests pass no business file; the native startup
         // path supplies its authorized file and cannot skip the guard.
+        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         let source_guard=business.map(|path|lock_approval_source(path,
             state["revision"].as_u64().ok_or("승인 원본 개정 누락")?)).transpose()?;
-        let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        if PreviewStore::fit_source_version(&tx)?!=version{return Err("승인 복구 감사 원본 변경".into());}
-        recognition_learning_store::apply_approval_revocations(&tx,scope,&revocations)?;
+        deferred+=recognition_learning_store::apply_approval_revocations(&tx,scope,&revocations)?;
         verify()?;
         tx.commit().map_err(|e|e.to_string())?;
         drop(source_guard);
@@ -1875,7 +1876,6 @@ impl<'a> FitReviewInputs<'a>{
         }else{None};
         if let Some(review)=review{self.validate_approval_members(key,review)?;}
         self.refresh_before_write(conn)?;
-        let source_guard=if approval_source.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
         let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review,approval_source.as_ref())?}
@@ -1885,6 +1885,9 @@ impl<'a> FitReviewInputs<'a>{
             }
             None
         };
+        // The expensive comparison is complete. Only a prepared approval
+        // needs business write exclusion for its final durable commit.
+        let source_guard=if approval.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
         recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
         if approval.is_some(){
             let latest:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
