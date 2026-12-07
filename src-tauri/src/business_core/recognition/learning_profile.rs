@@ -162,18 +162,21 @@ struct ProtectedObservation<'a>{
     fact:Cow<'a,Value>,
     exact:Option<Value>,
 }
-const PROTECTION_FIELDS:[&str;5]=["task","source","sourceKind","finalCandidates","finalAnchor"];
-// Match the sorted v6 map keys and null values without constructing
-// a map for every protected observation.
-#[derive(serde::Serialize)]
-#[serde(rename_all="camelCase")]
-struct ProtectionFields<'a>{
-    final_anchor:&'a Value,final_candidates:&'a Value,source:&'a Value,
-    source_kind:&'a Value,task:&'a Value,
-}
-fn protection_input<'a>(p:&'a ProtectedObservation<'_>)->(ProtectionFields<'a>,&'a Option<Value>){
-    (ProtectionFields{final_anchor:&p.fact["finalAnchor"],final_candidates:&p.fact["finalCandidates"],
-        source:&p.fact["source"],source_kind:&p.fact["sourceKind"],task:&p.fact["task"]},&p.exact)
+const PROTECTION_FIELDS:[&str;5]=["finalAnchor","finalCandidates","source","sourceKind","task"];
+// Preserve the sorted v6 map representation, with the existing JSON
+// serializer for every field/value. No per-observation map or vector.
+fn write_protection_input(out:&mut Vec<u8>,p:&ProtectedObservation<'_>)->Result<(),serde_json::Error>{
+    out.extend_from_slice(b"[{");
+    for (i,key) in PROTECTION_FIELDS.into_iter().enumerate(){
+        if i>0{out.push(b',');}
+        serde_json::to_writer(&mut *out,key)?;
+        out.push(b':');
+        serde_json::to_writer(&mut *out,&p.fact[key])?;
+    }
+    out.extend_from_slice(b"},");
+    serde_json::to_writer(&mut *out,&p.exact)?;
+    out.push(b']');
+    Ok(())
 }
 fn prepare_exact_protection(order:&mut PreparedOrder<'_>){
     if order.protected_observations.is_empty(){return;}
@@ -580,9 +583,16 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
         let catalog=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["catalogInputDigest"];
         if catalog.as_str().is_none_or(|v|v.len()!=64){return Err("자동 적합 동결 카탈로그 지문 누락".into());}
         let counts=if order.part==Cohort::Training{ledger.get(id)}else{None};
-        let protection=order.protected_observations.iter().map(protection_input).collect::<Vec<_>>();
-        let entry=serde_json::to_vec(&(id,part,&order.entry["analysisAt"],&source["confirmedAt"],
-            catalog,order.raw,&order.client,&order.labels,counts,&protection)).map_err(|e|e.to_string())?;
+        let mut entry=serde_json::to_vec(&(id,part,&order.entry["analysisAt"],&source["confirmedAt"],
+            catalog,order.raw,&order.client,&order.labels,counts)).map_err(|e|e.to_string())?;
+        // Extend the existing tuple's JSON array with its last v6 field.
+        if entry.pop()!=Some(b']'){return Err("적합 입력 직렬화 오류".into());}
+        entry.extend_from_slice(b",[");
+        for (i,observation) in order.protected_observations.iter().enumerate(){
+            if i>0{entry.push(b',');}
+            write_protection_input(&mut entry,observation).map_err(|e|e.to_string())?;
+        }
+        entry.extend_from_slice(b"]]");
         digest.update((entry.len() as u64).to_le_bytes());
         digest.update(entry);
         if order.part==Cohort::Validation{
@@ -2577,9 +2587,10 @@ mod tests{
         let input=|order:&PreparedOrder<'_>|order.protected_observations.iter()
             .map(|p|{
                 let old=PROTECTION_FIELDS.into_iter().map(|key|(key,&p.fact[key])).collect::<BTreeMap<_,_>>();
-                assert_eq!(serde_json::to_vec(&protection_input(p)).unwrap(),
-                    serde_json::to_vec(&(old,&p.exact)).unwrap());
-                serde_json::to_value(protection_input(p)).unwrap()
+                let mut encoded=Vec::new();
+                write_protection_input(&mut encoded,p).unwrap();
+                assert_eq!(encoded,serde_json::to_vec(&(old,&p.exact)).unwrap());
+                serde_json::from_slice::<Value>(&encoded).unwrap()
             }).collect::<Vec<_>>();
         assert!(plain.orders[0].protected_observations.iter().all(|p|matches!(&p.fact,Cow::Borrowed(_))));
         assert!(plain.orders[0].protected_observations.iter().any(|p|p.fact["task"]=="recipient_ownership"));
