@@ -9,7 +9,7 @@ mod weights;
 mod observations;
 mod learning_context;
 mod learning_profile;
-pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy};
+pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy,verify_used_order_evidence};
 mod sender_context;
 mod recipient_projection;
 mod learning_evaluation;
