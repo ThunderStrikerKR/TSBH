@@ -2582,6 +2582,9 @@ mod pattern_learning_lifecycle_tests{
         // Separate isolated ledger history for the mixed-impact regression.
         // Reuse the same actual native contributions, not copied observations.
         let mixed_scope="test-mixed-impact";
+        let replacement_scope="test-independent-policy-change";
+        let mut replacement_entries=Vec::new();
+        let mut replacement_later_prepared=Vec::new();
         // Each document is separately analyzed, assigned, audited and
         // confirmed. Keep the original two-order checks and exercise the
         // automatic chronological split on 50 independent inputs.
@@ -2603,10 +2606,19 @@ mod pattern_learning_lifecycle_tests{
             ("010-7654-2010\n수취인: 김가상".to_owned(),"name"),
             ("010-7654-2011\n수취인: 이가상".to_owned(),"name"),
         ]);
+        // Prespecified, separate synthetic inputs for an opposite policy.
+        // 30 training (24 product, 6 name), 10 calibration (8 product, 2 name),
+        // 10 product-only validation, then 10 mixed validation (5/5).
+        // Every document traverses the same native analysis and audit path.
+        documents.extend((0..60).map(|i|(
+            format!("010-8642-{:04}\n\n보면대",3000+i),
+            if i<40{if i%5==0{"name"}else{"product"}}
+            else if i<50||i%2==1{"product"}else{"name"})));
         for (index,(raw,role)) in documents.iter().enumerate(){
             let raw=raw.as_str();
             let role=*role;
-            let unaffected=index>=60;
+            let unaffected=(60..62).contains(&index);
+            let replacement=index>=62;
             let item_id=format!("egui-manual-i-{index}");
             let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
@@ -2739,14 +2751,14 @@ mod pattern_learning_lifecycle_tests{
             // The first 60 form the earlier time snapshot. The final two
             // are subsequent confirmed orders, not ineligible/filtered ones.
             // Both enter the full persisted state before the real worker.
-            if !unaffected{
+            if !replacement&&!unaffected{
                 worker_state["orders"].as_array_mut().unwrap().extend(
                     confirmed["state"]["orders"].as_array().unwrap().iter().cloned());
                 for key in ["groups","shipments","events"]{
                     worker_state["workflow"][key].as_array_mut().unwrap().extend(
                         confirmed["state"]["workflow"][key].as_array().unwrap().iter().cloned());
                 }
-            }else{
+            }else if unaffected{
                 later_states.push(confirmed["state"].clone());
             }
             let mut input=learning_input(&confirmed["state"],&source.id);
@@ -2782,6 +2794,19 @@ mod pattern_learning_lifecycle_tests{
                 assert_eq!(client_ty["explicitNegativeCandidates"],json!({}));
             }
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            if replacement{
+                assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
+                assert_eq!(ty["explicitNegativeCandidates"],json!({}));
+                assert_eq!(pattern,entries[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+                    ["initialAnalysis"]["documentStructure"]["pattern"]);
+                if index<112{
+                    let tx=conn.transaction().unwrap();
+                    recognition_learning_store::apply(&tx,replacement_scope,&prepared).unwrap();
+                    tx.commit().unwrap();
+                }else{replacement_later_prepared.push(prepared);}
+                replacement_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
+                continue;
+            }
             if index<44||index>=50{
                 let tx=conn.transaction().unwrap();
                 recognition_learning_store::apply(&tx,mixed_scope,&prepared).unwrap();
@@ -3550,6 +3575,133 @@ mod pattern_learning_lifecycle_tests{
         tx.commit().unwrap();
         println!("native-worker-finished pending=0 general_prior={} general_new=0 preserved_diagnostic=true client_reserved={} matched=62 revision=2 approval=false",
             prior.len(),client_used.len());
+        // Compare a genuinely different fitted policy, not a fabricated
+        // approval. Use two fixed disjoint validation sets; never search
+        // the independent outcomes to choose a favorable cohort.
+        assert_eq!(replacement_entries.len(),60);
+        assert_eq!(replacement_later_prepared.len(),10);
+        let entry_hash=|e:&Value|hash(e["sourceOrder"]["id"].as_str().unwrap());
+        let hashes=|orders:&[Value]|orders.iter().map(entry_hash).collect::<BTreeSet<_>>();
+        let new_all=hashes(&replacement_entries);
+        assert_eq!(new_all.len(),60);
+        let old_all=worker_state["orders"].as_array().unwrap().iter()
+            .map(|o|hash(o["id"].as_str().unwrap())).collect::<BTreeSet<_>>();
+        assert_eq!(old_all.len(),62);
+        assert!(old_all.is_disjoint(&new_all));
+        let old_candidate=&first["approvalReview"]["frozenCandidate"];
+        let old_used=["training","calibration","validation"].into_iter()
+            .flat_map(|part|old_candidate["cohortOrderHashes"][part].as_array().unwrap().iter())
+            .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(old_used.len(),50);
+        assert!(old_used.is_disjoint(&new_all));
+        let t=hashes(&replacement_entries[..30]);
+        let c=hashes(&replacement_entries[30..40]);
+        let clean=hashes(&replacement_entries[40..50]);
+        let mixed=hashes(&replacement_entries[50..60]);
+        assert_eq!((t.len(),c.len(),clean.len(),mixed.len()),(30,10,10,10));
+        for pair in replacement_entries.windows(2){
+            assert!(confirmation_time(&pair[0])<analysis_time(&pair[1]));
+        }
+        let prior_record=review_row(&conn);
+        let mut expected_consumed=BTreeSet::new();
+        for (case,expected,validation,improvements) in [
+            ("improvement",&clean,&replacement_entries[40..50],10usize),
+            ("regression",&mixed,&replacement_entries[50..60],5usize),
+        ]{
+            if case=="regression"{
+                let tx=conn.transaction().unwrap();
+                for prepared in &replacement_later_prepared{
+                    recognition_learning_store::apply(&tx,replacement_scope,prepared).unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            let generation=recognition_learning_store::pending_fit_reviews(&conn,replacement_scope)
+                .unwrap().into_iter().find(|(k,_)|k==&key).unwrap().1;
+            let before=scoped_row(&conn,replacement_scope);
+            assert_eq!(serde_json::from_str::<BTreeSet<String>>(&before.4).unwrap(),expected_consumed);
+            assert!(expected.is_disjoint(&expected_consumed));
+            let orders=replacement_entries[..40].iter().chain(validation).collect::<Vec<_>>();
+            let comparison_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":orders});
+            let mut binding=FitReviewInputs::new(&comparison_request,replacement_scope,
+                PreviewStore::fit_source_version(&conn).unwrap(),[None].into_iter().collect(),Default::default());
+            binding.begin(&conn,None).unwrap();
+            let calls=std::cell::RefCell::new((&mut conn,&mut binding));
+            approval_replay_counts_for_test(true);
+            let mut reservation_count=0;
+            let mut candidate_review=crate::gateway::fit_confirmed_profiles_bound(&comparison_request,None,&query,true,
+                |orders,key|{
+                    let (conn,binding)=&mut *calls.borrow_mut();
+                    binding.read(conn,orders,key)
+                },
+                |input,selected,consume|{
+                    let (conn,binding)=&mut *calls.borrow_mut();
+                    if consume{
+                        reservation_count+=1;
+                        assert_eq!(selected,expected);
+                        assert_prepared(selected);
+                    }
+                    let allowed=binding.reserve(conn,&key,generation,input,selected,consume)?;
+                    assert!(allowed);
+                    Ok(allowed)
+                },
+                |_,_|Ok(vec![crate::gateway::StoredTypePolicy::decode(
+                    old_candidate,&first["proposal"],prior_input).expect("real prior diagnostic comparator")])).unwrap();
+            drop(calls);
+            let p=&candidate_review.report["probability"];
+            let comparison=&p["approvalReview"];
+            println!("native-bound different-policy case={case} initial={} proposal={} review={}",
+                candidate_review.report["initialReview"],p["proposal"],comparison);
+            assert_eq!(reservation_count,1);
+            assert_consumed(expected);
+            assert_eq!(candidate_review.report["initialReview"]["ready"],true);
+            assert_eq!(candidate_review.report["initialReview"]["trainingOrders"],30);
+            assert_eq!(candidate_review.report["initialReview"]["calibrationOrders"],10);
+            assert_eq!(candidate_review.report["initialReview"]["validationOrders"],10);
+            let candidate=&comparison["frozenCandidate"];
+            assert_eq!(candidate["support"]["product"]["positive"],24);
+            assert_eq!(candidate["support"]["name"]["positive"],6);
+            assert_ne!(candidate["support"],old_candidate["support"]);
+            assert_eq!(candidate["typeCompetitionScopes"],old_candidate["typeCompetitionScopes"]);
+            assert!(p["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w>0.0));
+            for (part,expected_part) in [("training",&t),("calibration",&c),("validation",expected)]{
+                let actual=candidate["cohortOrderHashes"][part].as_array().unwrap().iter()
+                    .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+                assert_eq!(&actual,expected_part);
+            }
+            assert_eq!(comparison["currentApprovalComparison"]["failedOrders"],0);
+            let requested=&comparison["requestedTypeHoldout"];
+            assert_eq!(requested["independentOrders"],10);
+            assert_eq!(requested["combinedApplication"]["selectedLocalPolicyApplied"],10);
+            assert_eq!(requested["combined"]["correct"],improvements);
+            assert_eq!(requested["selectedLocalAppliedImprovedOrders"],improvements);
+            if case=="improvement"{
+                assert_eq!(comparison["currentApprovalComparison"]["regressions"],0);
+                assert_eq!(comparison["reason"],"full_validation_and_operational_authorization_pending");
+            }else{
+                assert!(comparison["currentApprovalComparison"]["regressions"].as_u64().is_some_and(|n|n>=5));
+                assert_eq!(comparison["reason"],"current_approval_regression");
+            }
+            assert_eq!(candidate_review.current_inputs,vec![(None,prior_input.to_owned())]);
+            assert_eq!(p["approved"],false);
+            assert_eq!(p["activeBlendWeight"],0.0);
+            assert_eq!(p["eligibleForAutomaticDecision"],false);
+            // This is the existing isolated bound diagnostic writer, not
+            // a worker run or a real approval. Its revision anchor belongs
+            // to the isolated business fixture, not a claimed source load.
+            candidate_review.report["inputCoverage"]=json!({"businessRevision":2});
+            binding.finish_bound_business_inner(&mut conn,&business,&key,generation,
+                &candidate_review.report,Some(&candidate_review)).unwrap();
+            expected_consumed.extend(expected.iter().cloned());
+            let stored=scoped_row(&conn,replacement_scope);
+            assert_eq!((stored.0,stored.1),(generation,generation));
+            assert_eq!(serde_json::from_str::<BTreeSet<String>>(&stored.4).unwrap(),expected_consumed);
+            let saved:Value=serde_json::from_str(stored.6.as_deref().unwrap()).unwrap();
+            assert_eq!(saved["probability"]["approvalReview"],candidate_review.report["probability"]["approvalReview"]);
+            assert_eq!(review_row(&conn),prior_record);
+            let tx=conn.transaction().unwrap();
+            assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+            tx.commit().unwrap();
+        }
         drop(conn);
         drop(store);
         std::fs::remove_dir_all(&root).unwrap();
