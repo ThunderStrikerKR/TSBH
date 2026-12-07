@@ -1292,10 +1292,10 @@ fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),LearningE
 pub(crate) fn record_committed_whole_cancellations(before:&Value,after:&mut Value)->Result<(),String>{
     let Some(old)=before["workflow"]["events"].as_array()else{return Ok(());};
     let Some(new)=after["workflow"]["events"].as_array()else{return Ok(());};
-    if !new.starts_with(old){return Err("기존 업무 사건 변경".into());}
-    let appended=new[old.len()..].iter().enumerate().filter(|(_,e)|cancellation_event(e))
-        .collect::<Vec<_>>();
+    let Some(suffix)=new.get(old.len()..)else{return Err("기존 업무 사건 변경".into());};
+    let appended=suffix.iter().enumerate().filter(|(_,e)|cancellation_event(e)).collect::<Vec<_>>();
     if appended.is_empty(){return Ok(());}
+    if !new.starts_with(old){return Err("기존 업무 사건 변경".into());}
     let mut targets=BTreeMap::<&str,usize>::new();
     for (index,event) in appended{
         for id in event["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str){
@@ -2562,9 +2562,12 @@ mod pattern_learning_lifecycle_tests{
             let boundary=approval_workflow_boundary(&confirmed["state"],&source.id).unwrap();
             use recognition_learning_store::ApprovalEvidence;
             assert!(workflow_approval_state(&confirmed["state"],&source.id,&boundary)==ApprovalEvidence::Valid);
-            let undone=rules::execute("apply_workflow_action",json!({"state":confirmed["state"],"action":"undo_group",
+            let mut undone=rules::execute("apply_workflow_action",json!({"state":confirmed["state"],"action":"undo_group",
                 "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-undo",
                 "auditEventIds":(0..256).map(|i|format!("requested-undo-{i}")).collect::<Vec<_>>()})).unwrap();
+            record_committed_whole_cancellations(&confirmed["state"],&mut undone["state"]).unwrap();
+            assert!(undone["state"]["workflow"]["events"].as_array().unwrap().iter().any(|e|
+                e["committedWholeCancellationOrders"].as_array().is_some_and(|ids|ids.contains(&json!(source.id)))));
             assert!(workflow_approval_state(&undone["state"],&source.id,&boundary)==ApprovalEvidence::Invalid);
             let reconfirmed=rules::execute("apply_workflow_action",json!({"state":undone["state"],"action":"advance_group",
                 "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-reconfirm",
@@ -2956,8 +2959,24 @@ mod pattern_learning_lifecycle_tests{
         // Both IDs were cancelled at some time, but the order of
         // restoration is not established by the old unordered history.
         assert!(workflow_approval_state(&state,"a",&boundary)==Held);
-        for ship in state["workflow"]["shipments"].as_array_mut().unwrap(){ship["step"]=json!(0);}
+        for ship in state["workflow"]["shipments"].as_array_mut().unwrap(){
+            ship["step"]=json!(if ship["id"]=="s3"{1}else{0});
+        }
+        let before_last=state.clone();
+        state["workflow"]["shipments"].as_array_mut().unwrap().iter_mut()
+            .find(|ship|ship["id"]=="s3").unwrap()["step"]=json!(0);
+        state["workflow"]["events"].as_array_mut().unwrap().push(json!({
+            "id":"last-undo","action":"이전 단계 취소","shipmentIds":["s3"],"before":1,"after":0
+        }));
+        record_committed_whole_cancellations(&before_last,&mut state).unwrap();
+        assert_eq!(state["workflow"]["events"].as_array().unwrap().last().unwrap()["committedWholeCancellationOrders"],json!(["a"]));
         assert!(workflow_approval_state(&state,"a",&boundary)==Invalid);
+        for ship in state["workflow"]["shipments"].as_array_mut().unwrap().iter_mut().filter(|ship|ship["legacyArchived"]!=true){
+            ship["step"]=json!(1);
+        }
+        assert!(workflow_approval_state(&state,"a",&boundary)==Invalid);
+        let renewed=approval_workflow_boundary(&state,"a").unwrap();
+        assert!(workflow_approval_state(&state,"a",&renewed)==Valid);
     }
 }
 
