@@ -1123,9 +1123,10 @@ impl BandoGateway for LocalGateway {
                 // ledger remains pending; do not report the order failed.
                 verified["_recognitionLearningPending"]=Value::Bool(true);
                 eprintln!("recognition learning contribution pending");
-            }else if !changed.is_empty(){
-                request_learning_review();
             }
+            // Independent successful deltas may already have committed
+            // review generations even if another order/approval is held.
+            if !changed.is_empty(){request_learning_review();}
         }
         Ok(verified)
     }
