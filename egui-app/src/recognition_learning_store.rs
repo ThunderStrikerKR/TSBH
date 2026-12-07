@@ -544,8 +544,9 @@ pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,ge
             record["input"].as_str()!=completed_input{return Err("승인 결과 경계 불일치".into());}
         prepare_approval(tx)?;
         let encoded=serde_json::to_string(record).map_err(|e|e.to_string())?;
-        // The selected effective record was already verified by authorized_fit
-        // within this same immediate transaction, including the reference CAS.
+        // authorized_fit prepared the actual selected reference in a read
+        // snapshot; the adapter retains its audit version and business
+        // revision through the final immediate transaction.
         let previous=approval.previous();
         tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
             VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope,feature_version,context_key)
