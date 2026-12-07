@@ -1082,9 +1082,12 @@ impl BandoGateway for LocalGateway {
             else{"apply_workflow_action"};
         let result=rules::execute(op,request)?;
         checkpoint("apply_action");
-        let changed=result.get("state")
+        let mut changed=result.get("state")
             .ok_or("업무 처리 결과에 상태가 없습니다.")?.clone();
         if !scoped_shipment{
+            // This is the actual transactional before-image and reducer
+            // result, not a later reconstruction of historical membership.
+            crate::preview_store::record_committed_whole_cancellations(before,&mut changed)?;
             rules::execute("validate_workflow",serde_json::json!({
                 "state":&changed,"before":&before
             }))?;
@@ -1134,6 +1137,18 @@ impl BandoGateway for LocalGateway {
             // Independent successful deltas may already have committed
             // review generations even if another order/approval is held.
             if !changed.is_empty(){request_learning_review();}
+        }else if scoped_group_move{
+            // The scoped writer exposes the changed shipment's own order;
+            // do not treat unrelated orders missing from its projection as
+            // deleted or recompute their ordinary learning contributions.
+            let ids=verified["workflow"]["shipments"].as_array().into_iter().flatten()
+                .filter(|s|s["id"]==args["shipmentId"])
+                .filter_map(|s|s["orderId"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
+            if PreviewStore::synchronize_learning(&verified,&[],&ids,
+                recognition::summarize_confirmation_with_comparison).is_err(){
+                verified["_recognitionLearningPending"]=Value::Bool(true);
+            }
         }
         Ok(verified)
     }
