@@ -358,16 +358,16 @@ fn select_order<'a>(order:VerifiedOrder<'a>,ctx:Option<&RelationContext<'a>>,pro
 // Persist hashes and observation identities only; the existing verifier
 // remains the sole producer of source/audit facts. Whole-order fingerprints
 // detect a change, but must not decide whether these consumed facts changed.
-fn evidence_digest<T:serde::Serialize>(value:&T)->Result<String,String>{
+fn evidence_digest(value:&Value)->Result<String,String>{
     let bytes=serde_json::to_vec(value).map_err(|e|e.to_string())?;
     Ok(format!("{:x}",Sha256::digest(bytes)))
 }
 fn evidence_source(source:&Value)->Result<String,String>{
     let snapshot=&source["confirmationSnapshot"];
     let first=&snapshot["recognitionBaseline"]["initialAnalysis"];
-    evidence_digest(&(&snapshot["raw"],&source["confirmedAt"],&snapshot["at"],
-        &snapshot["data"]["clientId"],&first["recognitionContext"],
-        &first["documentStructure"]["pattern"],&first["documentStructure"]["learningSourceEvidence"]["version"]))
+    evidence_digest(&json!([snapshot["raw"],source["confirmedAt"],snapshot["at"],
+        snapshot["data"]["clientId"],first["recognitionContext"],
+        first["documentStructure"]["pattern"],first["documentStructure"]["learningSourceEvidence"]["version"]]))
 }
 fn evidence_key(o:&Value)->Value{
     json!([o["source"],o["task"],o["sourceKind"]])
