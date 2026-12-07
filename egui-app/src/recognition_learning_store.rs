@@ -596,7 +596,10 @@ pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Op
 }
 // Prepare only irreversible removals, outside the write transaction.
 // The existing slot bytes are the CAS; no new approval history or index.
-pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String}
+pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String,
+    // Only an observation-based removal depends on this audit snapshot.
+    // A proved workflow cancellation is independent of the derived ledger.
+    audit:Option<(String,Value)>}
 pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,scope:&str,state:&Value,
     delta:Option<(&Value,Option<&Value>)>)->Result<Vec<ApprovalRevocation>,String>{
     if !approval_storage_exists(tx)?{return Ok(Vec::new());}
@@ -615,15 +618,15 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,scope:&str,state:
         [current,previous].map(|slot|slot.as_ref().and_then(|text|serde_json::from_str::<Value>(text).ok())))
         .collect::<Vec<_>>();
     let mut references=BTreeMap::<&str,Vec<(usize,usize,&Value)>>::new();
-    let mut invalid=BTreeSet::new();
+    let mut invalid=BTreeMap::new();
     for (row,records) in parsed.iter().enumerate(){
         for (slot,record) in records.iter().enumerate(){
             let Some(record)=record else{continue;};
-            if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
+            if !record["businessRevision"].as_u64().is_some_and(|v|v<=revision){continue;}
             let Some(evidence)=record["evidence"].as_object()else{continue;};
             for (order,proof) in evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str())){
                 if record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
-                    invalid.insert((row,slot));break;
+                    invalid.insert((row,slot),None);break;
                 }
                 references.entry(order).or_default().push((row,slot,proof));
             }
@@ -634,46 +637,61 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,scope:&str,state:
         let refs=&references[order_id];
         let mut remaining=Vec::new();
         for &(row,slot,proof) in refs{
-            if invalid.contains(&(row,slot)){continue;}
-            if projection.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid{
-                invalid.insert((row,slot));
-            }else{remaining.push((row,slot,proof));}
+            if invalid.get(&(row,slot)).is_some_and(Option::is_none){continue;}
+            if parsed[row][slot].as_ref().and_then(|r|r["businessRevision"].as_u64()).is_some_and(|v|v<revision)&&
+                projection.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid{
+                invalid.insert((row,slot),None);
+            }else if !invalid.contains_key(&(row,slot)){remaining.push((row,slot,proof));}
         }
         if remaining.is_empty(){continue;}
         let proofs=remaining.iter().map(|(_,_,proof)|*proof).collect::<Vec<_>>();
-        let comparisons=if let Some((input,compared))=delta{
-            if let Some(compared)=compared{crate::gateway::verify_used_order_evidence_many(input,compared,&proofs)}
-            else{continue;}
-        }else{
-            // Startup can reconsume real committed corrections even if
-            // the derived ledger was already up to date.
-            let mut input=projection.input();
-            if input["learningActive"]!=true||!input["postConfirmationEdits"].as_array().is_some_and(|edits|!edits.is_empty()){
-                continue;
-            }
-            match super::attach_learning_audit(tx,&mut input){
+        let mut recovered_input;
+        let recovered_comparison;
+        let (input,compared)=if let Some((input,Some(compared)))=delta{
+            (input,compared)
+        }else if delta.is_some(){continue;}else{
+            // Reuse the current authority, including audit-only changes.
+            recovered_input=projection.input();
+            if recovered_input["learningActive"]!=true{continue;}
+            match super::attach_learning_audit(tx,&mut recovered_input){
                 Ok(())=>{},
                 Err(error) if !error.storage_failure()=>{eprintln!("승인 복구 근거 확인 보류: {error:?}");continue;},
                 Err(error)=>return Err(error.into()),
             }
-            crate::gateway::compare_approval_observations(&input).and_then(|compared|
-                crate::gateway::verify_used_order_evidence_many(&input,&compared,&proofs))
+            let digest=fingerprint(&recovered_input)?;
+            if proofs.iter().all(|proof|proof["fingerprint"].as_str()==Some(digest.as_str())){continue;}
+            recovered_comparison=match crate::gateway::compare_approval_observations(&recovered_input){
+                Ok(value)=>value,
+                Err(error)=>{eprintln!("승인 관측 근거 확인 보류: {error}");continue;}
+            };
+            (&recovered_input,&recovered_comparison)
         };
-        match comparisons{
+        match crate::gateway::verify_used_order_evidence_many(input,compared,&proofs){
             Ok(results)=>for ((row,slot,_),comparison) in remaining.into_iter().zip(results){
-                if comparison==Some(false){invalid.insert((row,slot));}
+                if comparison==Some(false){
+                    invalid.insert((row,slot),Some((order_id.to_owned(),input["recognitionAuditEvents"].clone())));
+                }
             },
             Err(error)=>eprintln!("승인 관측 근거 확인 보류: {error}"),
         }
     }
-    Ok(invalid.into_iter().filter_map(|(row,slot)|{
+    Ok(invalid.into_iter().filter_map(|((row,slot),audit)|{
         let (key,current,previous)=&rows[row];
         let encoded=if slot==0{current}else{previous};
-        Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:encoded.as_ref()?.clone()})
+        Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:encoded.as_ref()?.clone(),audit})
     }).collect())
 }
-pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:&[ApprovalRevocation])->Result<(),String>{
+pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:&[ApprovalRevocation])->Result<usize,String>{
+    let mut deferred=0;
     for update in updates{
+        if let Some((id,expected))=&update.audit{
+            match super::audit_events_for_order(tx,id){
+                Ok(events) if json!(events)==*expected=>{},
+                Ok(_)=>{deferred+=1;continue;},
+                Err(error) if !error.storage_failure()=>{deferred+=1;continue;},
+                Err(error)=>return Err(error.into()),
+            }
+        }
         let sql=if update.current{
             "UPDATE recognition_learning_approval SET current=NULL
                 WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND current=?4"
@@ -681,9 +699,12 @@ pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:
             "UPDATE recognition_learning_approval SET previous=NULL
                 WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND previous=?4"
         };
-        tx.execute(sql,params![scope,FEATURE_VERSION,update.key,update.encoded]).map_err(|e|e.to_string())?;
+        let changed=tx.execute(sql,params![scope,FEATURE_VERSION,update.key,update.encoded]).map_err(|e|e.to_string())?;
+        if changed==0&&approved_slots(tx,scope,&update.key)?.is_some_and(|slots|slots[usize::from(!update.current)].is_some()){
+            deferred+=1;
+        }
     }
-    Ok(())
+    Ok(deferred)
 }
 // The comparison reads the exact contexts that must remain unchanged
 // during a general replacement. The writer checks the same set.
