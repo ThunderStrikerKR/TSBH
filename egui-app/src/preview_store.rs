@@ -2827,6 +2827,8 @@ mod pattern_learning_lifecycle_tests{
             [None].into_iter().collect(),Default::default());
         binding.begin(&conn,None).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut binding));
+        let mut ledger_verified=false;
+        let mut reserved_holdout=None;
         let mut review=crate::gateway::fit_confirmed_profiles_bound(&request,None,&query,true,
             |orders,key|{
                 let (conn,binding)=&mut *calls.borrow_mut();
@@ -2835,12 +2837,19 @@ mod pattern_learning_lifecycle_tests{
                     .is_some_and(|m|!m.is_empty())).count();
                 println!("native-bound training requested={} sealed={} positive_orders={}",
                     orders.len(),rows.len(),requested);
+                assert_eq!((orders.len(),rows.len(),requested),(50,50,50));
+                ledger_verified=true;
                 Ok(rows)
             },
             |input,holdout,consume|{
                 let (conn,binding)=&mut *calls.borrow_mut();
                 let allowed=binding.reserve(conn,&key,generation,input,holdout,consume)?;
                 println!("native-bound reservation consume={consume} orders={} allowed={allowed}",holdout.len());
+                if consume{
+                    assert!(allowed,"independent validation reservation must succeed");
+                    assert_eq!(holdout.len(),10);
+                    assert!(reserved_holdout.replace(holdout.clone()).is_none(),"one independent reservation expected");
+                }
                 Ok(allowed)
             },
             |_,_|Ok(Vec::new())).unwrap();
@@ -2850,11 +2859,43 @@ mod pattern_learning_lifecycle_tests{
             review.report["probability"]["probabilityEvaluationStatus"],
             review.report["probability"]["proposal"],
             review.report["probability"]["approvalReview"]);
-        // These are actual native counts, not a manufactured success.
-        // Failures in earlier eligibility/ledger stages must be visible.
-        assert_eq!(review.report["initialReview"]["trainingOrders"],30);
-        assert_eq!(review.report["initialReview"]["calibrationOrders"],10);
-        assert_eq!(review.report["initialReview"]["validationOrders"],10);
+        // Positive-path regression, independent of the earlier shortage checks.
+        // No candidate, support or authorization is injected into the engine.
+        let initial=&review.report["initialReview"];
+        assert_eq!(initial["ready"],true);
+        assert_eq!(initial["eligibleOrders"],50);
+        assert_eq!(initial["excludedCrossingOrders"],0);
+        assert_eq!(initial["requestedTrainingOrders"],30);
+        assert_eq!(initial["trainingOrders"],30);
+        assert_eq!(initial["calibrationOrders"],10);
+        assert_eq!(initial["validationOrders"],10);
+        assert!(ledger_verified);
+        assert_eq!(review.report["ledgerCoverage"]["verifiedContextOrders"],50);
+        let p=&review.report["probability"];
+        println!("native-bound calibration attempted={} samples={} supported={} exclusions={}",
+            p["calibrationAttemptedOrders"],p["calibrationSamples"],p["calibrationSupportedSamples"],p["selectionExclusions"]);
+        assert_eq!(p["trainingOrders"],30);
+        assert_eq!(p["calibrationAttemptedOrders"],10);
+        assert!(p["calibrationSupportedSamples"].as_u64().is_some_and(|n|n>=10));
+        assert!(p["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w.is_finite()&&w>0.0));
+        let approval=&p["approvalReview"];
+        let candidate=&approval["frozenCandidate"];
+        assert_eq!(candidate["support"]["name"]["positive"],23);
+        assert_eq!(candidate["support"]["product"]["positive"],7);
+        assert_eq!(candidate["typeCompetitionScopes"],json!([["name","product"]]));
+        let holdout=reserved_holdout.expect("positive candidate must reserve independent orders");
+        let frozen_holdout=candidate["cohortOrderHashes"]["validation"].as_array().unwrap().iter()
+            .map(|v|v.as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(holdout,frozen_holdout);
+        let tested=&approval["requestedTypeHoldout"];
+        assert_eq!(tested["independentOrders"],10);
+        assert_eq!(tested["combinedApplication"]["selectedLocalPolicyApplied"],10);
+        assert_eq!(tested["baseline"]["unconfirmed"],10);
+        assert_eq!(tested["combined"]["correct"],8);
+        assert_eq!(tested["combined"]["incorrect"],2);
+        assert_eq!(tested["combinedComparison"]["selectedLocalAppliedImprovement"],8);
+        assert_eq!(approval["status"],"not_authorized");
+        assert_eq!(approval["reason"],"full_validation_and_operational_authorization_pending");
         let business=path.with_extension("business.sqlite3");
         let db=Connection::open(&business).unwrap();
         db.execute_batch("CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
@@ -2868,6 +2909,13 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(saved["probability"]["approved"],false);
         assert_eq!(saved["probability"]["activeBlendWeight"],0.0);
         assert_eq!(saved["probability"]["eligibleForAutomaticDecision"],false);
+        assert_eq!(saved["probability"]["historicalProvenanceVerified"],false);
+        assert_eq!(saved["probability"]["representativeLabelsVerified"],false);
+        assert_eq!(saved["probability"]["proposal"],review.report["probability"]["proposal"]);
+        assert_eq!(saved["probability"]["approvalReview"],review.report["probability"]["approvalReview"]);
+        let used:String=conn.query_row("SELECT used_holdout FROM recognition_learning_fit_review
+            WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&used).unwrap(),holdout);
         assert!(operational_approval_authority().is_none());
         let tx=conn.transaction().unwrap();
         assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
