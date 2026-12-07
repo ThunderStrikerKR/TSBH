@@ -526,6 +526,9 @@ pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(Stri
         .map_err(|e|e.to_string())?;
     rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
+fn holdout_digest(holdout:&BTreeSet<String>)->Result<String,String>{
+    Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(holdout).map_err(|e|e.to_string())?)))
+}
 // Reserve before any candidate/holdout replay. A crash may retry the
 // identical input; a different candidate cannot consume reserved holdout
 // orders. Only hashes of order IDs and the input digest are persisted.
@@ -540,16 +543,16 @@ pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generat
     if current!=generation||completed==generation{return Err("적합 입력 변경 또는 처리 완료".into());}
     if last.as_deref()==Some(input){return Ok(false);}
     let mut used:BTreeSet<String>=serde_json::from_str(&used).map_err(|_|"검증 소비 기록 손상")?;
-    let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(holdout).map_err(|e|e.to_string())?));
     if reserved.as_deref()==Some(input){
         let Some(prior)=reserved_digest else{return Ok(false);};
         // Empty preflight asks only whether fitting may proceed. The
         // actual consuming call must prove the exact previously reserved set.
         if !consume&&holdout.is_empty(){return Ok(true);}
-        return Ok(prior==digest&&holdout.is_subset(&used));
+        return Ok(prior==holdout_digest(holdout)?&&holdout.is_subset(&used));
     }
     if holdout.iter().any(|id|used.contains(id)){return Ok(false);}
     if !consume{return Ok(true);}
+    let digest=holdout_digest(holdout)?;
     used.extend(holdout.iter().cloned());
     let encoded=serde_json::to_string(&used).map_err(|e|e.to_string())?;
     tx.execute("UPDATE recognition_learning_fit_review SET reserved_input=?4,used_holdout=?5,reserved_holdout_digest=?6
@@ -568,6 +571,32 @@ pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,ge
     if result["probability"]["approved"]!=false||result["probability"]["activeBlendWeight"]!=0.0
         ||result["probability"]["eligibleForAutomaticDecision"]!=false{
         return Err("미승인 진단 결과 규격 오류".into());
+    }
+    // The native adapter has already validated actual member digests and
+    // subset membership against this immutable candidate. Bind its full
+    // reserved validation cohort to the durable reservation at completion.
+    let candidate=&result["probability"]["approvalReview"]["frozenCandidate"];
+    if !candidate.is_null(){
+        let input=completed_input.ok_or("양수 후보 예약 입력 누락")?;
+        if candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?{
+            return Err("양수 후보 예약 문맥 불일치".into());
+        }
+        let hashes=candidate["cohortOrderHashes"]["validation"].as_array().ok_or("양수 후보 예약 집단 누락")?;
+        let holdout=hashes.iter().map(|v|v.as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_owned))
+            .collect::<Option<BTreeSet<_>>>().ok_or("양수 후보 예약 집단 규격 오류")?;
+        if holdout.is_empty()||holdout.len()!=hashes.len(){
+            return Err("양수 후보 예약 집단 규격 오류".into());
+        }
+        let row:Option<(Option<String>,String)>=tx.query_row(
+            "SELECT reserved_holdout_digest,used_holdout FROM recognition_learning_fit_review
+             WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND generation=?4 AND completed<>?4 AND reserved_input=?5",
+            params![scope,FEATURE_VERSION,key,generation,input],|r|Ok((r.get(0)?,r.get(1)?)))
+            .optional().map_err(|e|e.to_string())?;
+        let Some((Some(digest),used))=row else{return Err("양수 후보 예약 증명 누락 또는 입력 변경".into());};
+        let used:BTreeSet<String>=serde_json::from_str(&used).map_err(|_|"검증 소비 기록 손상")?;
+        if digest!=holdout_digest(&holdout)?||!holdout.is_subset(&used){
+            return Err("양수 후보 예약 집단 불일치".into());
+        }
     }
     let diagnostic=serde_json::to_string(result).map_err(|e|e.to_string())?;
     let changed=tx.execute("UPDATE recognition_learning_fit_review
@@ -863,6 +892,42 @@ mod pattern_learning_ledger_tests{
         let key=json!({"pattern":{"version":1,"roles":[role]},"task":"type","feature":null,"client":null}).to_string();
         let facts=if amount>0{vec![("fieldContextStatistics".into(),key,"weakCandidates".into(),"name".into(),amount)]}else{vec![]};
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
+    }
+    #[test]
+    fn positive_diagnostic_finish_checks_durable_reservation_before_mutation(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let order=prepared("a",1,1);
+        let key=&order.facts[0].1;
+        let tx=conn.transaction().unwrap();
+        apply(&tx,"db",&order).unwrap();
+        let a="a".repeat(64);let b="b".repeat(64);
+        let holdout=BTreeSet::from([a.clone(),b.clone()]);
+        assert!(reserve_fit_review(&tx,"db",key,1,"input",&holdout,true).unwrap());
+        // This is a storage-boundary fixture, not an actual fit or approval.
+        let result=json!({"automaticReviewInput":"input","probability":{"approved":false,
+            "activeBlendWeight":0.0,"eligibleForAutomaticDecision":false,
+            "approvalReview":{"frozenCandidate":{"context":serde_json::from_str::<Value>(key).unwrap(),
+                "cohortOrderHashes":{"validation":holdout}}}}});
+        let mut wrong=result.clone();
+        wrong["probability"]["approvalReview"]["frozenCandidate"]["cohortOrderHashes"]["validation"]=json!([a]);
+        assert!(finish_fit_review(&tx,"db",key,1,&wrong).is_err());
+        assert!(finish_fit_review(&tx,"db",key,2,&result).is_err());
+        tx.execute("UPDATE recognition_learning_fit_review SET reserved_holdout_digest=NULL WHERE context_key=?1",[key]).unwrap();
+        assert!(finish_fit_review(&tx,"db",key,1,&result).is_err());
+        tx.execute("UPDATE recognition_learning_fit_review SET reserved_holdout_digest=?2,used_holdout='[]' WHERE context_key=?1",
+            params![key,holdout_digest(&holdout).unwrap()]).unwrap();
+        assert!(finish_fit_review(&tx,"db",key,1,&result).is_err());
+        let (completed,diagnostic):(i64,Option<String>)=tx.query_row(
+            "SELECT completed,diagnostic FROM recognition_learning_fit_review WHERE context_key=?1",[key],
+            |r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!((completed,diagnostic),(0,None));
+        tx.execute("UPDATE recognition_learning_fit_review SET used_holdout=?2 WHERE context_key=?1",
+            params![key,serde_json::to_string(&holdout).unwrap()]).unwrap();
+        finish_fit_review(&tx,"db",key,1,&result).unwrap();
+        assert!(finish_fit_review(&tx,"db",key,1,&result).is_err());
+        assert!(!approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
     }
     #[test]
     fn legacy_reservation_migration_preserves_consumption_without_proving_retry(){
