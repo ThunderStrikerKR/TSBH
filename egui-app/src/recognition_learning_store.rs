@@ -428,10 +428,13 @@ pub(super) fn prepare_order(order:&Value,report:&Value)->Result<Prepared,String>
 pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),LearningError>{
     apply_inner(tx,scope,prepared,false,None)
 }
-pub(super) fn apply_with_source(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,state:&Value)->Result<(),LearningError>{
-    apply_inner(tx,scope,prepared,recovered,Some(state))
+pub(super) fn apply_with_source(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)->Result<(),LearningError>{
+    apply_inner(tx,scope,prepared,recovered,None)
 }
-fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,state:Option<&Value>)->Result<(),LearningError>{
+pub(super) fn apply_committed(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:Option<&Value>)->Result<(),LearningError>{
+    apply_inner(tx,scope,prepared,false,before.map(|before|(state,before)))
+}
+fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,transition:Option<(&Value,&Value)>)->Result<(),LearningError>{
     let prior:Option<(String,i64)>=tx.query_row("SELECT fingerprint,contribution_version
         FROM recognition_learning_fingerprints WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
         params![scope,FEATURE_VERSION,&prepared.id],|r|Ok((r.get(0)?,r.get(1)?)))
@@ -445,8 +448,12 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
     clear_pending(tx,scope,&prepared.id)?;
     // No approval table or record is produced on ordinary learning.
     // A recovery can also make an earlier held reference readable.
-    if (source_changed||recovered)&&approval_storage_exists(tx)?{
-        reconcile_approved_order(tx,scope,&prepared.id,state)?;
+    if source_changed{
+        if let Some((state,before))=transition{
+            if approval_storage_exists(tx)?{
+                reconcile_approved_order(tx,scope,&prepared.id,state,before)?;
+            }
+        }
     }
     Ok(())
 }
@@ -519,17 +526,12 @@ pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,ge
             let mut valid=None;
             for text in [current,previous].into_iter().flatten(){
                 let old:Value=serde_json::from_str(&text).map_err(|_|"승인 저장 규격 오류")?;
-                match approval_ledger_state(tx,scope,&old)?{
-                    ApprovalEvidence::Valid=>{
-                        let state=source.ok_or("이전 승인 원본 확인 누락")?;
-                        if super::live_approval_policy(tx,key,&old,state,true)?.is_none(){
-                            return Err("이전 승인 원본 또는 동결 카탈로그 확인 보류: 교체 중단".into());
-                        }
-                        valid=Some(text);break;
-                    },
-                    ApprovalEvidence::Held=>return Err("이전 승인 근거 확인 보류: 교체 중단".into()),
-                    ApprovalEvidence::Invalid=>{}
+                if old["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION){continue;}
+                let state=source.ok_or("이전 승인 원본 확인 누락")?;
+                if super::live_approval_policy(tx,scope,key,&old,state,false)?.is_none(){
+                    return Err("이전 승인 근거 확인 보류: 교체 중단".into());
                 }
+                valid=Some(text);break;
             }
             valid
         }else{None};
@@ -544,29 +546,42 @@ pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,ge
 // the historical source or authority has been independently established.
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum ApprovalEvidence{Valid,Held,Invalid}
-pub(super) fn approval_ledger_state(tx:&Transaction<'_>,scope:&str,record:&Value)->Result<ApprovalEvidence,String>{
-    if record["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION){return Ok(ApprovalEvidence::Invalid);}
-    let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(ApprovalEvidence::Held);};
-    for (id,proof) in evidence{
-        let Some(digest)=proof["fingerprint"].as_str()else{return Ok(ApprovalEvidence::Held);};
-        // A full-order change is a reason to suspend, not proof that a
-        // used observation changed. Missing/pending/corrupt evidence is
-        // likewise not a permanent invalidation certificate.
-        let facts=match verified_facts(tx,scope,id,digest){
-            Ok(Some(facts))=>facts,Ok(None)=>return Ok(ApprovalEvidence::Held),
-            Err(e) if !e.storage_failure()=>return Ok(ApprovalEvidence::Held),
-            Err(e)=>return Err(e.into()),
-        };
-        if proof["proof"].as_str()!=Some(facts.proof()?.as_str()){return Ok(ApprovalEvidence::Held);}
+pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:&Value,
+    input:&Value,context:&Value)->Result<ApprovalEvidence,String>{
+    let used=&proof["used"];
+    if used["version"]!=1||input["learningActive"]!=true{return Ok(ApprovalEvidence::Held);}
+    let digest=fingerprint(input)?;
+    let facts=match verified_facts(tx,scope,id,&digest){
+        Ok(Some(facts))=>facts,Ok(None)=>return Ok(ApprovalEvidence::Held),
+        Err(e) if !e.storage_failure()=>return Ok(ApprovalEvidence::Held),
+        Err(e)=>return Err(e.into()),
+    };
+    if proof["fingerprint"].as_str()==Some(digest.as_str()){
+        return Ok(if proof["proof"].as_str()==Some(facts.proof()?.as_str()){
+            ApprovalEvidence::Valid
+        }else{ApprovalEvidence::Held});
+    }
+    match super::super::gateway::verify_used_order_evidence(input,used){
+        Ok(Some(true))=>{},
+        Ok(Some(false))=>return Ok(ApprovalEvidence::Invalid),
+        _=>return Ok(ApprovalEvidence::Held),
+    }
+    if let Some(expected)=used["trainingCounts"].as_object(){
+        let Some(current)=facts.candidate_orders(context)?else{return Ok(ApprovalEvidence::Held);};
+        // Newly added unrelated candidate support does not revoke a
+        // frozen policy. Every consumed contribution must still exist.
+        for (metric,counts) in expected{
+            let Some(counts)=counts.as_object()else{return Ok(ApprovalEvidence::Held);};
+            if counts.iter().any(|(role,n)|current[metric.as_str()][role.as_str()]!=*n){
+                return Ok(ApprovalEvidence::Held);
+            }
+        }
     }
     Ok(ApprovalEvidence::Valid)
 }
-pub(super) fn approval_ledger_valid(tx:&Transaction<'_>,scope:&str,record:&Value)->Result<bool,String>{
-    Ok(approval_ledger_state(tx,scope,record)?==ApprovalEvidence::Valid)
-}
 pub(super) fn approved_current(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<Value>,String>{
     if !approval_storage_exists(tx)?{return Ok(None);}
-    let record:Option<String>=tx.query_row("SELECT current FROM recognition_learning_approval
+    let record:Option<String>=tx.query_row("SELECT COALESCE(current,previous) FROM recognition_learning_approval
         WHERE scope=?1 AND feature_version=?2 AND context_key=?3",params![scope,FEATURE_VERSION,key],
         |r|r.get::<_,Option<String>>(0)).optional().map_err(|e|e.to_string())?.flatten();
     record.map(|v|serde_json::from_str(&v).map_err(|_|"승인 저장 규격 오류".into())).transpose()
@@ -575,7 +590,7 @@ pub(super) fn approved_current(tx:&Transaction<'_>,scope:&str,key:&str)->Result<
 // contribution version permanently removes the affected record. Other
 // fingerprint changes still require actual used-evidence comparison.
 // Promotion requires the sealed ledger AND the verified live source.
-fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:Option<&Value>)->Result<(),String>{
+fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:&Value,before:&Value)->Result<(),String>{
     let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
         WHERE scope=?1 AND feature_version=?2 AND
         (EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence') WHERE key=?3) OR
@@ -585,34 +600,33 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:Option<
         .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     drop(stmt);
     if rows.is_empty(){return Ok(());}
-    let revoked=state.is_some_and(|source|super::confirmed_learning_revocation(source,id));
+    let Some(revision)=state["revision"].as_u64()else{return Ok(());};
+    // 'state' is the verified persisted result of the native write,
+    // not a recovery snapshot. The before-image belongs to that write.
+    let mut input=super::learning_input(state,id);
+    let revoked=before["learningActive"]==true&&super::confirmed_learning_revocation(state,id);
+    if !revoked{super::attach_learning_audit(tx,&mut input)?;}
     for (key,mut current,mut previous) in rows{
         let old=(current.clone(),previous.clone());
         for slot in [&mut current,&mut previous]{
             if let Some(encoded)=slot.as_ref(){
-                // A malformed individual record is not proof that the
-                // underlying source was revoked; preserve it, never consume it.
                 if let Ok(record)=serde_json::from_str::<Value>(encoded){
-                    if record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION)||
-                        revoked&&record["evidence"].as_object().is_some_and(|e|e.contains_key(id)){
+                    let Some(proof)=record["evidence"].get(id)else{continue;};
+                    // A later approval is not revoked by an earlier
+                    // committed change, even if its values match again.
+                    if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
+                    let changed=if revoked{true}else{
+                        matches!(super::super::gateway::verify_used_order_evidence(&input,&proof["used"]),Ok(Some(false)))
+                    };
+                    if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
                         *slot=None;
                     }
                 }
             }
         }
-        if current.is_none(){
-            if let Some(encoded)=previous.as_ref(){
-                if let Ok(record)=serde_json::from_str::<Value>(encoded){
-                    // Unknown source/audit/catalog validity preserves the
-                    // prior slot without activating it. Never promote on
-                    // ledger validity alone or discard it on a read error.
-                    if matches!(approval_ledger_state(tx,scope,&record),Ok(ApprovalEvidence::Valid))&&
-                        state.is_some_and(|source|matches!(super::live_approval_policy(tx,&key,&record,source,true),Ok(Some(_)))){
-                        current=previous.take();
-                    }
-                }
-            }
-        }
+        // Never perform catalog I/O or promote an unverified previous
+        // record in this write transaction. The effective reader can
+        // restore a surviving previous policy after full verification.
         if old!=(current.clone(),previous.clone()){
             tx.execute("UPDATE recognition_learning_approval SET current=?4,previous=?5
                 WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
@@ -627,7 +641,7 @@ pub(super) fn approved_client_ids(tx:&Transaction<'_>,scope:&str,pattern:&Value)
     if !approval_storage_exists(tx)?{return Ok(Vec::new());}
     let mut stmt=tx.prepare("SELECT DISTINCT json_extract(context_key,'$.client')
         FROM recognition_learning_approval
-        WHERE scope=?1 AND feature_version=?2 AND current IS NOT NULL
+        WHERE scope=?1 AND feature_version=?2 AND COALESCE(current,previous) IS NOT NULL
         AND json_extract(context_key,'$.client') IS NOT NULL
         AND json_extract(context_key,'$.pattern')=json(?3)
         ORDER BY 1").map_err(|e|e.to_string())?;
