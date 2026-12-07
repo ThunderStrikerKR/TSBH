@@ -591,7 +591,7 @@ struct AuditChain<'a>{
 // Include all matching audit snapshots, even when an intermediate selection
 // does not match the original text. Only the final transition needs a
 // source-grounded correction candidate; intermediate choices get no votes.
-fn verified_chain<'a,T:Eq+serde::Serialize>(events:&[&'a Value],initial:T,final_value:T,
+fn verified_chain<'a,T:Eq+std::fmt::Debug>(events:&[&'a Value],initial:T,final_value:T,
     state:impl Fn(&Value)->Option<T>)->Option<AuditChain<'a>>{
     let mut current=initial;
     let mut last_change=None;
@@ -614,7 +614,11 @@ fn verified_chain<'a,T:Eq+serde::Serialize>(events:&[&'a Value],initial:T,final_
         if let Some(old)=client{same_client &= old==next_client;}else{client=Some(next_client);}
         // Bind the actual changed transition, not unrelated fields in
         // the complete audit event. No source or business values are stored.
-        let bytes=serde_json::to_vec(&(&event["id"],&event["at"],next_client,&before,&after)).ok()?;
+        // All state types at these existing callers are strings, spans,
+        // options or tuples thereof. Bind their versioned, escaped Debug
+        // representation without adding a serialization dependency.
+        let bytes=serde_json::to_vec(&(&event["id"],&event["at"],next_client,
+            format!("{before:?}"),format!("{after:?}"))).ok()?;
         proof.update((bytes.len() as u64).to_le_bytes());
         proof.update(bytes);
         current=after;
