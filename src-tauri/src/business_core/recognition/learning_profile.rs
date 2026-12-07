@@ -398,6 +398,7 @@ pub(crate) fn valid_used_order_evidence(used:&Value)->bool{
     if proofs.is_empty(){
         let eligibility=&used["cohortEligibility"];
         return version==Some(2)&&eligibility["calibrationSamples"]==0&&
+            matches!(eligibility["reason"].as_str(),Some("replay_failed"|"no_eligible_sample"))&&
             eligibility.get("client").is_some_and(|v|v.is_null()||v.as_str().is_some_and(|s|!s.is_empty()))&&
             used["trainingCounts"].is_null();
     }
@@ -499,12 +500,11 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
         }
         let expected=proof_set["observations"].as_array().ok_or("승인 관측 근거 누락")?;
         if expected.is_empty(){
-            let client=proof_set["cohortEligibility"]["client"].as_str();
-            let pattern=&snapshot["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"];
-            let ctx=RelationContext{pattern,task:"type",kind:"",client};
-            let valid=(client.is_none()||learning_context::client_context(source,compared).as_deref()==client)&&
-                actual.iter().any(|o|selected_observation(o,Some(&ctx)));
-            results.push(valid.then_some(true));continue;
+            // A selected observation is not proof that the original
+            // calibration replay still has zero usable samples. Without
+            // the same input identity the original zero-sample reason
+            // cannot be re-established by a truth-only comparison.
+            results.push(None);continue;
         }
         let version=proof_set["version"].as_u64().ok_or("승인 근거 규격 누락")?;
         let prior_events=record["workflowBoundary"]["events"].as_array().and_then(|events|{
@@ -2345,7 +2345,9 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
                     let labels=evaluated.calibration_observations.iter().map(|&i|&o.labels[i]);
                     let mut used=used_order_evidence(o,labels,false,None)?;
                     if evaluated.calibration_observations.is_empty(){
-                        used["cohortEligibility"]=json!({"client":client,"calibrationSamples":0});
+                        let failed=evaluated.decisions[0].iter().any(|d|d.failed>0);
+                        used["cohortEligibility"]=json!({"client":client,"calibrationSamples":0,
+                            "reason":if failed{"replay_failed"}else{"no_eligible_sample"}});
                     }
                     Ok((id(o)?,used))
                 }).collect::<Result<BTreeMap<_,_>,String>>()?;
@@ -2436,6 +2438,8 @@ mod tests{
         let mut used=json!({"version":2,"source":"a".repeat(64),"observations":[]});
         assert!(!valid_used_order_evidence(&used));
         used["cohortEligibility"]=json!({"client":null,"calibrationSamples":0});
+        assert!(!valid_used_order_evidence(&used));
+        used["cohortEligibility"]["reason"]=json!("no_eligible_sample");
         assert!(valid_used_order_evidence(&used));
         used["cohortEligibility"]["calibrationSamples"]=json!(1);
         assert!(!valid_used_order_evidence(&used));
