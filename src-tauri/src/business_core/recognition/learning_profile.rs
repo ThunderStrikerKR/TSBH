@@ -1637,6 +1637,12 @@ impl StoredTypePolicy{
         BlendSpec{pattern:&self.pattern,task:"type",kind:"",counts:&self.counts,fit:&self.fit}
     }
 }
+// Check the independent order against the exact and general policies
+// which may participate in its comparison, never another client's policy.
+fn independent_current_order(policies:&[StoredTypePolicy],pattern:&Value,client:Option<&str>,hash:&str)->bool{
+    policies.iter().filter(|p|p.matches(pattern,client)||p.matches(pattern,None))
+        .all(|p|!p.used_orders.contains(hash))
+}
 // Share exactly the operational context precedence with the current
 // approval trial. One local competition consumes at most one policy.
 pub(super) fn stored_blends<'a>(policies:&'a [StoredTypePolicy],pattern:&Value,client:Option<&str>)
@@ -2287,10 +2293,12 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let replacement_fallback=client.and_then(|_|current.iter().find(|p|p.matches(pattern,None))).map(StoredTypePolicy::spec);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
-        if let Some(reserved)=holdout.as_deref(){
+        let order_hash=if let Some(reserved)=holdout.as_deref(){
             let id=order.entry["sourceOrder"]["id"].as_str().ok_or("검증 주문 ID 누락")?;
-            if !reserved.contains(&format!("{:x}",Sha256::digest(id.as_bytes()))){continue;}
-        }
+            let hash=format!("{:x}",Sha256::digest(id.as_bytes()));
+            if !reserved.contains(&hash){continue;}
+            Some(hash)
+        }else{None};
         let before=requested_decisions[0];
         let actual_client=client.or_else(||{
             let id=super::client_id(order.client.as_ref());
@@ -2302,8 +2310,13 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
         let old_replaced=current.iter().any(|p|p.matches(pattern,client));
         // An affected order is compared against its actual old exact
         // and general reference, never unrelated clients' policies.
-        let independent=holdout.as_deref().is_none_or(|h|current.iter().filter(|p|
-            p.matches(pattern,actual_client)||p.matches(pattern,None)).all(|p|p.used_orders.is_disjoint(h)));
+        // Check the actual order against every potentially applicable
+        // reference. An unrelated client's holdout member is not a
+        // truth exposure for this comparison. Impact is still resolved
+        // before truth by probability_order_current; all affected orders
+        // must pass this check individually.
+        let independent=order_hash.as_deref().is_none_or(|hash|
+            independent_current_order(current,pattern,actual_client,hash));
         let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
             approval_review.then_some(&mut requested_decisions),old,replacement_fallback,retained_primary,
             approval_review.then_some((old_replaced,independent)));
@@ -2924,6 +2937,22 @@ mod tests{
         assert_ne!(policy.reference_digest(),initial.as_str());
         policy.bind_reference(1,&first);
         assert_ne!(policy.reference_digest(),initial.as_str());
+        // Context/consumption boundary fixture only. The other client's
+        // consumed order must not veto an unrelated comparison, but the
+        // same order cannot be used against its applicable prior policy.
+        let mut exact_a=policy;
+        exact_a.client=Some("a".into());
+        exact_a.used_orders.insert("a-used".into());
+        let exact_b=StoredTypePolicy{pattern:Value::Null,client:Some("b".into()),counts:Supports::new(),
+            fit:fit.clone(),used_orders:BTreeSet::from(["b-used".into()]),reference_digest:"b".repeat(64)};
+        let general=StoredTypePolicy{pattern:Value::Null,client:None,counts:Supports::new(),
+            fit:fit.clone(),used_orders:BTreeSet::from(["general-used".into()]),reference_digest:"c".repeat(64)};
+        let references=[exact_a,exact_b,general];
+        assert!(independent_current_order(&references,&Value::Null,Some("a"),"b-used"));
+        assert!(!independent_current_order(&references,&Value::Null,Some("a"),"a-used"));
+        assert!(!independent_current_order(&references,&Value::Null,Some("b"),"b-used"));
+        assert!(!independent_current_order(&references,&Value::Null,Some("a"),"general-used"));
+        assert!(independent_current_order(&references,&Value::Null,Some("b"),"fresh"));
         let mut metrics=ProbabilityMetrics::default();
         metrics.add_order(&order(0),&support,Some(&fit),true);
         assert_eq!(metrics.eligible,1);
