@@ -9,7 +9,7 @@ mod weights;
 mod observations;
 mod learning_context;
 mod learning_profile;
-pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy,verify_used_order_evidence};
+pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence};
 #[cfg(test)]
 pub(crate) use learning_profile::requested_observation_proof_for_test;
 mod sender_context;
