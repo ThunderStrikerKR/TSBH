@@ -448,11 +448,11 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
     clear_pending(tx,scope,&prepared.id)?;
     // No approval table or record is produced on ordinary learning.
     // A recovery can also make an earlier held reference readable.
-    if source_changed{
-        if let Some((state,before))=transition{
-            if approval_storage_exists(tx)?{
-                reconcile_approved_order(tx,scope,&prepared.id,state,before)?;
-            }
+    // An already refreshed ledger is not proof that the committed
+    // transition was consumed by approval reconciliation.
+    if let Some((state,before))=transition{
+        if approval_storage_exists(tx)?{
+            reconcile_approved_order(tx,scope,&prepared.id,state,before)?;
         }
     }
     Ok(())
