@@ -132,11 +132,20 @@ pub(super) fn prepare(conn:&Connection)->Result<(),String>{
         scope TEXT NOT NULL,feature_version INTEGER NOT NULL,context_key TEXT NOT NULL,
         generation INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,
         last_input TEXT,reserved_input TEXT,used_holdout TEXT NOT NULL DEFAULT '[]',
-        diagnostic TEXT,
+        diagnostic TEXT,reserved_holdout_digest TEXT,
         PRIMARY KEY(scope,feature_version,context_key));")
         .map_err(|e|e.to_string())?;
     let version:i64=conn.query_row("SELECT value FROM recognition_learning_meta WHERE key='schema'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     if version!=1{return Err("지원하지 않는 학습 저장소 스키마입니다.".into());}
+    // Existing cumulative consumption is not a proof of the last reservation.
+    // Old rows retain NULL and cannot retry that reservation as identical.
+    let has_digest=||conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('recognition_learning_fit_review')
+        WHERE name='reserved_holdout_digest')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string());
+    if !has_digest()?{
+        if let Err(error)=conn.execute_batch("ALTER TABLE recognition_learning_fit_review ADD COLUMN reserved_holdout_digest TEXT;"){
+            if !has_digest()?{return Err(error.to_string());}
+        }
+    }
     Ok(())
 }
 
@@ -514,24 +523,30 @@ pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(Stri
 // orders. Only hashes of order IDs and the input digest are persisted.
 pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
     input:&str,holdout:&BTreeSet<String>,consume:bool)->Result<bool,String>{
-    let row:Option<(i64,i64,Option<String>,Option<String>,String)>=tx.query_row(
-        "SELECT generation,completed,last_input,reserved_input,used_holdout
+    let row:Option<(i64,i64,Option<String>,Option<String>,String,Option<String>)>=tx.query_row(
+        "SELECT generation,completed,last_input,reserved_input,used_holdout,reserved_holdout_digest
         FROM recognition_learning_fit_review WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
-        params![scope,FEATURE_VERSION,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
+        params![scope,FEATURE_VERSION,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))
         .optional().map_err(|e|e.to_string())?;
-    let Some((current,completed,last,reserved,used))=row else{return Err("적합 문맥 누락".into());};
+    let Some((current,completed,last,reserved,used,reserved_digest))=row else{return Err("적합 문맥 누락".into());};
     if current!=generation||completed==generation{return Err("적합 입력 변경 또는 처리 완료".into());}
     if last.as_deref()==Some(input){return Ok(false);}
     let mut used:BTreeSet<String>=serde_json::from_str(&used).map_err(|_|"검증 소비 기록 손상")?;
-    if reserved.as_deref()!=Some(input)&&holdout.iter().any(|id|used.contains(id)){return Ok(false);}
-    // Preflight shares the exact existing rejection rules but cannot
-    // consume independent data. Recheck in the actual reservation tx.
+    let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(holdout).map_err(|e|e.to_string())?));
+    if reserved.as_deref()==Some(input){
+        let Some(prior)=reserved_digest else{return Ok(false);};
+        // Empty preflight asks only whether fitting may proceed. The
+        // actual consuming call must prove the exact previously reserved set.
+        if !consume&&holdout.is_empty(){return Ok(true);}
+        return Ok(prior==digest&&holdout.is_subset(&used));
+    }
+    if holdout.iter().any(|id|used.contains(id)){return Ok(false);}
     if !consume{return Ok(true);}
     used.extend(holdout.iter().cloned());
     let encoded=serde_json::to_string(&used).map_err(|e|e.to_string())?;
-    tx.execute("UPDATE recognition_learning_fit_review SET reserved_input=?4,used_holdout=?5
+    tx.execute("UPDATE recognition_learning_fit_review SET reserved_input=?4,used_holdout=?5,reserved_holdout_digest=?6
         WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
-        params![scope,FEATURE_VERSION,key,input,encoded]).map_err(|e|e.to_string())?;
+        params![scope,FEATURE_VERSION,key,input,encoded,digest]).map_err(|e|e.to_string())?;
     Ok(true)
 }
 pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
@@ -959,6 +974,16 @@ mod pattern_learning_ledger_tests{
         let tx=conn.transaction().unwrap();
         assert!(!reserve_fit_review(&tx,"db",&context,1,"different",&holdout,true).unwrap());
         assert!(reserve_fit_review(&tx,"db",&context,1,"first",&holdout,true).unwrap());
+        assert!(reserve_fit_review(&tx,"db",&context,1,"first",&BTreeSet::new(),false).unwrap());
+        let changed=BTreeSet::from(["held".to_owned(),"new".to_owned()]);
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"first",&changed,false).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"first",&changed,true).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"first",&BTreeSet::new(),true).unwrap());
+        tx.execute("UPDATE recognition_learning_fit_review SET reserved_holdout_digest=NULL WHERE scope='db' AND context_key=?1",[&context]).unwrap();
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"first",&holdout,true).unwrap());
+        assert!(!reserve_fit_review(&tx,"db",&context,1,"first",&BTreeSet::new(),false).unwrap());
+        let used:String=tx.query_row("SELECT used_holdout FROM recognition_learning_fit_review WHERE scope='db' AND context_key=?1",[&context],|r|r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<BTreeSet<String>>(&used).unwrap(),holdout);
         let result=json!({"automaticReviewInput":"first","probability":{"approved":false,
             "activeBlendWeight":0.0,"eligibleForAutomaticDecision":false}});
         finish_fit_review(&tx,"db",&context,1,&result).unwrap();
