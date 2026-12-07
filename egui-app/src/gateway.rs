@@ -309,6 +309,12 @@ fn management_catalog_projection(full:&Value)->Result<Value,String>{
     }))
 }
 
+// Promotion may prove a frozen catalog directly from the current
+// authoritative projection. A nonmatching digest is not proof of loss.
+pub(crate) fn current_learning_catalog_digest(state:&Value)->Result<String,String>{
+    recognition::catalog_input_digest(&management_catalog_projection(state)?)
+}
+
 fn message_account_wire(state:&Value)->Result<Vec<Value>,String>{
     state["settings"]["accounts"].as_array().into_iter().flatten().map(|account|
         Ok(serde_json::json!({
