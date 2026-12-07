@@ -1298,24 +1298,31 @@ pub(crate) fn record_committed_whole_cancellations(before:&Value,after:&mut Valu
     let appended=suffix.iter().enumerate().filter(|(_,e)|cancellation_event(e)).collect::<Vec<_>>();
     if appended.is_empty(){return Ok(());}
     if !new.starts_with(old){return Err("기존 업무 사건 변경".into());}
-    let mut targets=BTreeMap::<&str,usize>::new();
+    let mut targets=BTreeMap::<&str,Option<usize>>::new();
     for (index,event) in appended{
+        let index=old.len()+index;
         for id in event["shipmentIds"].as_array().into_iter().flatten().filter_map(Value::as_str){
-            targets.entry(id).or_insert(old.len()+index);
+            targets.entry(id).and_modify(|prior|{
+                if *prior!=Some(index){*prior=None;}
+            }).or_insert(Some(index));
         }
     }
     let groups=before["workflow"]["groups"].as_array().into_iter().flatten()
         .filter(|g|g["deletedAt"].as_str().is_none_or(str::is_empty))
         .filter_map(|g|g["id"].as_str()).collect::<HashSet<_>>();
-    let mut candidates=BTreeMap::<&str,usize>::new();
+    let mut candidates=BTreeMap::<&str,Option<usize>>::new();
     for ship in before["workflow"]["shipments"].as_array().into_iter().flatten(){
         if ship["legacyArchived"]==true||!ship["step"].as_i64().is_some_and(|v|(1..=4).contains(&v))||
             !ship["groupId"].as_str().is_some_and(|id|groups.contains(id)){continue;}
         if let Some((id,index))=ship["orderId"].as_str().zip(ship["id"].as_str().and_then(|id|targets.get(id))){
-            candidates.entry(id).or_insert(*index);
+            candidates.entry(id).and_modify(|prior|{
+                if prior!=index{*prior=None;}
+            }).or_insert(*index);
         }
     }
-    let ids=candidates.keys().copied().collect::<Vec<_>>();
+    // A transaction-level transition is real, but cannot be attached to
+    // an arbitrary first event if several distinct events could own it.
+    let ids=candidates.iter().filter_map(|(&id,index)|index.map(|_|id)).collect::<Vec<_>>();
     if ids.is_empty(){return Ok(());}
     let previous=project_learning_orders(before,&ids,true,false);
     let current=project_learning_orders(after,&ids,true,false);
@@ -1323,7 +1330,9 @@ pub(crate) fn record_committed_whole_cancellations(before:&Value,after:&mut Valu
     for (old,new) in previous.iter().zip(&current){
         if old.workflow_complete&&new.workflow_complete&&!old.whole_cancelled&&new.whole_cancelled&&
             !old.order.is_null()&&!new.order.is_null(){
-            witnesses.entry(candidates[old.id]).or_default().push(old.id.to_owned());
+            if let Some(index)=candidates[old.id]{
+                witnesses.entry(index).or_default().push(old.id.to_owned());
+            }
         }
     }
     for (index,ids) in witnesses{
