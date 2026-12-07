@@ -1227,7 +1227,7 @@ pub(super) fn learning_orders<'a>(state:&'a Value,ids:&[&'a str],approval:bool)-
             events:events.get(id).cloned().unwrap_or_default(),active,whole_cancelled,workflow_complete:complete}
     }).collect()
 }
-fn learning_inputs(state:&Value,ids:&[&str])->Vec<Value>{
+pub(crate) fn learning_inputs(state:&Value,ids:&[&str])->Vec<Value>{
     learning_orders(state,ids,false).iter().map(LearningOrder::input).collect()
 }
 impl LearningOrder<'_>{
