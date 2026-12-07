@@ -643,7 +643,7 @@ pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Op
 pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String,
     // Only an observation-based removal depends on this audit snapshot.
     // A proved workflow cancellation is independent of the derived ledger.
-    audit:Option<(String,Value)>}
+    audits:Option<Vec<(String,Value)>>}
 pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
     selected:&ApprovalReferences,delta:&BTreeMap<String,(Value,Option<Value>)>)->Result<(Vec<ApprovalRevocation>,usize),String>{
     let rows=&selected.rows;
@@ -674,9 +674,14 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
             if rows[row].1[slot].as_ref().and_then(|(_,r)|r["businessRevision"].as_u64()).is_some_and(|v|v<revision)&&
                 projection.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid{
                 invalid.insert((row,slot),None);
-            }else if !invalid.contains_key(&(row,slot)){remaining.push((row,slot,proof));}
+            }else{remaining.push((row,slot,proof));}
         }
-        if remaining.is_empty(){continue;}
+        // Reuse an already-produced comparison for alternative proofs.
+        // Do not perform a new comparison solely to collect redundant
+        // proof for a slot whose invalidation is already established.
+        if remaining.is_empty()||
+            (delta.get(order_id).and_then(|(_,compared)|compared.as_ref()).is_none()&&
+                remaining.iter().all(|(row,slot,_)|invalid.contains_key(&(*row,*slot)))){continue;}
         let proofs=remaining.iter().map(|(_,_,proof)|*proof).collect::<Vec<_>>();
         let mut recovered_input;
         let recovered_comparison;
@@ -702,15 +707,18 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
         match crate::gateway::verify_used_order_evidence_many(input,compared,&proofs){
             Ok(results)=>for ((row,slot,_),comparison) in remaining.into_iter().zip(results){
                 if comparison==Some(false){
-                    invalid.insert((row,slot),Some((order_id.to_owned(),input["recognitionAuditEvents"].clone())));
-                }else if comparison.is_none(){deferred+=1;}
+                    let audits=invalid.entry((row,slot)).or_insert_with(||Some(Vec::new()));
+                    if let Some(audits)=audits.as_mut(){
+                        audits.push((order_id.to_owned(),input["recognitionAuditEvents"].clone()));
+                    }
+                }else if comparison.is_none()&&!invalid.contains_key(&(row,slot)){deferred+=1;}
             },
             Err(error)=>{eprintln!("승인 관측 근거 확인 보류: {error}");deferred+=1;},
         }
     }
-    Ok((invalid.into_iter().filter_map(|((row,slot),audit)|{
+    Ok((invalid.into_iter().filter_map(|((row,slot),audits)|{
         let (key,slots)=&rows[row];
-        Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:slots[slot].as_ref()?.0.clone(),audit})
+        Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:slots[slot].as_ref()?.0.clone(),audits})
     }).collect(),deferred))
 }
 // The caller already owns the audit writer. Resolve actual related audit
@@ -719,7 +727,7 @@ pub(super) fn verify_revocation_audits(tx:&Transaction<'_>,updates:&mut Vec<Appr
     let mut audits=BTreeMap::new();
     let mut deferred=0;
     for update in updates.iter(){
-        if let Some((id,_))=&update.audit{
+        for (id,_) in update.audits.iter().flatten(){
             if audits.contains_key(id){continue;}
             match super::audit_events_for_order(tx,id){
                 Ok(events)=>{audits.insert(id.clone(),Some(json!(events)));},
@@ -729,8 +737,8 @@ pub(super) fn verify_revocation_audits(tx:&Transaction<'_>,updates:&mut Vec<Appr
         }
     }
     updates.retain(|update|{
-        let valid=update.audit.as_ref().is_none_or(|(id,expected)|
-            audits.get(id).and_then(Option::as_ref)==Some(expected));
+        let valid=update.audits.as_ref().is_none_or(|proofs|proofs.iter().any(|(id,expected)|
+            audits.get(id).and_then(Option::as_ref)==Some(expected)));
         if !valid{deferred+=1;}
         valid
     });
