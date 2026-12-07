@@ -549,7 +549,7 @@ pub(super) enum ApprovalEvidence{Valid,Held,Invalid}
 pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:&Value,
     input:&Value,context:&Value)->Result<ApprovalEvidence,String>{
     let used=&proof["used"];
-    if used["version"]!=1||input["learningActive"]!=true{return Ok(ApprovalEvidence::Held);}
+    if !crate::gateway::valid_used_order_evidence(used)||input["learningActive"]!=true{return Ok(ApprovalEvidence::Held);}
     let digest=fingerprint(input)?;
     let facts=match verified_facts(tx,scope,id,&digest){
         Ok(Some(facts))=>facts,Ok(None)=>return Ok(ApprovalEvidence::Held),
