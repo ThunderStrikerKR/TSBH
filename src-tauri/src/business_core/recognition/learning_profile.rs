@@ -779,6 +779,14 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             // Only retain membership for an actually applicable frozen candidate.
             if let Some(candidate)=evaluated["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
                 candidate.insert("cohortOrderHashes".into(),candidate_cohort_hashes(&prepared,holdout)?);
+                let actual=members.as_ref().ok_or("실제 적합 집단 누락")?;
+                // Seal actual consumers separately from the reserved cohort.
+                // The reservation remains unchanged, including unused holdout.
+                let mut digests=serde_json::Map::new();
+                for (role,part) in ["training","calibration","validation"].into_iter().zip(actual){
+                    digests.insert(role.to_owned(),json!(evidence_digest(&json!(part))?));
+                }
+                candidate.insert("usedCohortDigests".into(),Value::Object(digests));
                 current_inputs.extend(current.iter().map(|p|(p.client.clone(),p.reference_digest.clone())));
             }
             evaluated
