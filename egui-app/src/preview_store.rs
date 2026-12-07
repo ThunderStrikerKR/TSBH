@@ -979,13 +979,13 @@ impl PreviewStore {
         let mut deferred=0usize;
         let audit_version=Self::fit_source_version(&conn)?;
         // The pending marker is durable before optional approval work.
-        let related={
+        let references={
             let tx=conn.transaction().map_err(|e|e.to_string())?;
-            let result=recognition_learning_store::approval_referenced_orders(&tx,&scope,approval_ids);
+            let result=recognition_learning_store::approval_references(&tx,&scope,Some(approval_ids));
             tx.commit().map_err(|e|e.to_string())?;
             match result{
-                Ok(related)=>related,
-                Err(error)=>{eprintln!("승인 참조 확인 보류: {error}");deferred+=1;Default::default()}
+                Ok(references)=>Some(references),
+                Err(error)=>{eprintln!("승인 참조 확인 보류: {error}");deferred+=1;None}
             }
         };
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -998,13 +998,12 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("학습 원본 revision 누락")?;
         if current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let mut prepared=Vec::new();
-        let mut revocations=Vec::new();
+        let mut compared_orders=BTreeMap::new();
         let ordinary=ids.iter().map(String::as_str).collect::<HashSet<_>>();
-        let order_ids=ordinary.iter().copied().chain(related.iter().map(String::as_str))
-            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let order_ids=ordinary.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         for mut input in learning_inputs(state,&order_ids){
             let Some(id)=input["id"].as_str().map(str::to_owned)else{deferred+=1;continue;};
-            let referenced=related.contains(&id);
+            let referenced=references.as_ref().is_some_and(|r|r.orders.contains(&id));
             let result=if ordinary.contains(id.as_str()){
                 match attach_learning_audit(&conn,&mut input){
                     Ok(())=>summarize(&input,referenced).map(|(report,compared)|(Some(report),compared)).map_err(LearningError::from),
@@ -1020,22 +1019,25 @@ impl PreviewStore {
                 Err(error) if !error.storage_failure()=>{eprintln!("주문 학습 준비 보류: {error:?}");deferred+=1;(None,None)},
                 Err(error)=>return Err(error.into()),
             };
-            // Workflow proof does not depend on an available audit or on
-            // successfully preparing a derived training contribution.
-            if referenced{
-                let tx=conn.transaction().map_err(|e|e.to_string())?;
-                let result=recognition_learning_store::prepare_approval_revocations(&tx,&scope,state,
-                    Some((&input,compared.as_ref())));
-                tx.commit().map_err(|e|e.to_string())?;
-                match result{
-                    Ok(updates)=>revocations.extend(updates),
-                    Err(error)=>{eprintln!("승인 회수 준비 보류: {error}");deferred+=1;}
-                }
+            if referenced&&compared.is_some(){
+                compared_orders.insert(id.clone(),(input.clone(),compared));
             }
             if let Some(report)=report{
                 match recognition_learning_store::prepare_order(&input,&report){
                     Ok(item)=>prepared.push((id,input,item)),
                     Err(error)=>{eprintln!("주문 기여량 준비 보류: {error}");deferred+=1;}
+                }
+            }
+        }
+        let mut revocations=Vec::new();
+        if let Some(references)=references.as_ref(){
+            if !references.orders.is_empty(){
+                let tx=conn.transaction().map_err(|e|e.to_string())?;
+                let result=recognition_learning_store::prepare_approval_revocations(&tx,state,references,&compared_orders);
+                tx.commit().map_err(|e|e.to_string())?;
+                match result{
+                    Ok((updates,held))=>{revocations=updates;deferred+=held;},
+                    Err(error)=>{eprintln!("승인 회수 준비 보류: {error}");deferred+=1;}
                 }
             }
         }
@@ -1075,8 +1077,10 @@ impl PreviewStore {
         if !revocations.is_empty(){
             let result=(||->Result<usize,String>{
                 let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+                let mut held=recognition_learning_store::verify_revocation_audits(&tx,&mut revocations)?;
+                if revocations.is_empty(){return Ok(held);}
                 let guard=lock_approval_source(&business,revision)?;
-                let held=recognition_learning_store::apply_approval_revocations(&tx,&scope,&revocations)?;
+                held+=recognition_learning_store::apply_approval_revocations(&tx,&scope,&revocations)?;
                 tx.commit().map_err(|e|e.to_string())?;
                 drop(guard);
                 Ok(held)
@@ -1465,12 +1469,10 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
         match recognition_learning_store::approval_input_state(tx,scope,id,&evidence[id],&input,
             &record["candidate"]["context"]){
             Ok(ApprovalEvidence::Valid)=>{},
-            Ok(ApprovalEvidence::Invalid)=>{
-                if record["businessRevision"].as_u64().zip(state["revision"].as_u64()).is_some_and(|(a,b)|a<b){
-                    return Ok(LiveApproval::Invalid);
-                }
-                held=true;
-            },
+            // Observation invalidation already requires the independently
+            // verified original fact and committed change; unlike a
+            // workflow cancellation it is not inferred from revision.
+            Ok(ApprovalEvidence::Invalid)=>return Ok(LiveApproval::Invalid),
             _=>held=true,
         }
     }
@@ -1589,15 +1591,18 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,business:Opt
     // cancellation was consumed. Recovery reuses the same stored-slot
     // reconciliation, even for orders with an unchanged fingerprint.
     let tx=conn.transaction().map_err(|e|e.to_string())?;
-    let revocations=recognition_learning_store::prepare_approval_revocations(&tx,scope,state,None)?;
+    let references=recognition_learning_store::approval_references(&tx,scope,None)?;
+    let (mut revocations,held)=recognition_learning_store::prepare_approval_revocations(&tx,state,&references,&BTreeMap::new())?;
+    deferred+=held;
     tx.commit().map_err(|e|e.to_string())?;
     if !revocations.is_empty(){
         verify()?;
         // The isolated tests pass no business file; the native startup
         // path supplies its authorized file and cannot skip the guard.
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        let source_guard=business.map(|path|lock_approval_source(path,
-            state["revision"].as_u64().ok_or("승인 원본 개정 누락")?)).transpose()?;
+        deferred+=recognition_learning_store::verify_revocation_audits(&tx,&mut revocations)?;
+        let source_guard=if revocations.is_empty(){None}else{business.map(|path|lock_approval_source(path,
+            state["revision"].as_u64().ok_or("승인 원본 개정 누락")?)).transpose()?};
         deferred+=recognition_learning_store::apply_approval_revocations(&tx,scope,&revocations)?;
         verify()?;
         tx.commit().map_err(|e|e.to_string())?;
@@ -2591,6 +2596,14 @@ mod pattern_learning_lifecycle_tests{
             edited["currentRecipients"]=live;
             edited["postConfirmationEdits"]=json!([{"before":[row],"after":[removed],"eventId":"used-edit"}]);
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&proof).unwrap(),Some(false));
+            // Broader source context mismatch cannot erase an independently
+            // proved edit of this exact confirmation. Old witnesses without
+            // the independent anchor remain conservative.
+            let mut changed_context=proof.clone();
+            changed_context["used"]["source"]=json!("a".repeat(64));
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&changed_context).unwrap(),Some(false));
+            changed_context["used"].as_object_mut().unwrap().remove("sourceAnchor");
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&changed_context).unwrap(),None);
             // A separately unresolved observation must not mask the
             // already proven committed change of the real used fact.
             let mut wrong=proof.clone();
