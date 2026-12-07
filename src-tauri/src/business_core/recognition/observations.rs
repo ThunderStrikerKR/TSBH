@@ -1167,18 +1167,38 @@ fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])
         return Err("확정 후 정정 이력 형식 오류".into());
     }
     for o in observations.iter_mut().filter(|o|o["eligibleForCandidateLearning"]==true){
+        let mut confirmed_change=false;
         let valid=position(units,&o["source"]).is_some_and(|s|{
             let task=o["task"].as_str().unwrap_or("");
             let kind=o["sourceKind"].as_str().unwrap_or("");
             let state=|rs:&Value|observation_state(units,rs,s,task,kind);
             let before=state(frozen);
-            before.is_some()&&before==state(live)&&edits.iter().all(|e|state(&e["before"])==state(&e["after"]))
+            let mut unchanged=before.is_some()&&before==state(live);
+            for edit in edits{
+                let prior=state(&edit["before"]);
+                let next=state(&edit["after"]);
+                if prior==next{continue;}
+                unchanged=false;
+                // Only a known frozen fact and a committed row transition
+                // can prove a change. An ambiguous target is not deletion.
+                let old_row=&edit["before"][0];
+                let new_row=&edit["after"][0];
+                if before.is_none()||prior!=before||
+                    old_row["id"].as_str().is_none_or(str::is_empty)||old_row["id"]!=new_row["id"]{continue;}
+                let removed=next.is_none()&&new_row["items"].is_array()&&
+                    std::iter::once(new_row).chain(rows(&new_row["items"])).all(|target|
+                        target["sources"].as_array().is_some_and(|sources|sources.iter().all(|source|
+                            position(units,source).is_some_and(|p|p!=s))));
+                if next.is_some()||removed{confirmed_change=true;}
+            }
+            unchanged
         });
         if !valid{
             o["outcome"]=json!("changed_requires_review");
             o["eligibleForCandidateLearning"]=json!(false);
             o["requiresReview"]=json!(true);
             o["reason"]=json!("post_confirmation_edit_requires_review");
+            if confirmed_change{o["confirmedUsedFactChange"]=json!(true);}
             if let Some(object)=o.as_object_mut(){
                 object.remove("positiveCandidates");object.remove("negativeCandidates");
             }
