@@ -15,7 +15,7 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
-pub(crate) use recognition::{fit_snapshot_client_id,BoundFitReview,StoredTypePolicy};
+pub(crate) use recognition::{fit_snapshot_client_id,BoundFitReview,StoredTypePolicy,verify_used_order_evidence};
 #[cfg(test)]
 pub(crate) use recognition::fit_confirmed_profiles_review;
 #[cfg(test)]
@@ -1115,7 +1115,7 @@ impl BandoGateway for LocalGateway {
             let changed=ids.into_iter().filter(|id|
                 before_learning.get(id)!=Some(&crate::preview_store::learning_input(&verified,id)))
                 .collect::<Vec<_>>();
-            if PreviewStore::synchronize_learning(&verified,&changed,|order|
+            if PreviewStore::synchronize_learning(&verified,&changed,&before_learning,|order|
                 recognition::execute("summarize_learning_confirmation",order.clone())).is_err(){
                 // The operational transaction succeeded. The derived
                 // ledger remains pending; do not report the order failed.
