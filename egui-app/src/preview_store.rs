@@ -2527,6 +2527,10 @@ mod pattern_learning_lifecycle_tests{
         let mut entries=Vec::new();
         let mut comparison_entries=Vec::new();
         let mut comparison_prepared=Vec::new();
+        let mut unaffected_entries=Vec::new();
+        // Separate isolated ledger history for the mixed-impact regression.
+        // Reuse the same actual native contributions, not copied observations.
+        let mixed_scope="test-mixed-impact";
         // Each document is separately analyzed, assigned, audited and
         // confirmed. Keep the original two-order checks and exercise the
         // automatic chronological split on 50 independent inputs.
@@ -2541,9 +2545,18 @@ mod pattern_learning_lifecycle_tests{
         documents.extend((0..10).map(|i|(
             format!("010-7654-{:04}\n\n보면대",2000+i),
             if i%5==0{"product"}else{"name"})));
+        // Explicit recipient boundaries cannot be replaced by the learned
+        // name/product competition. Their actual pattern/eligibility and
+        // exclusion from reservation must still be proven by native replay.
+        documents.extend([
+            ("010-7654-2010\n수취인: 김가상".to_owned(),"name"),
+            ("010-7654-2011\n수취인: 이가상".to_owned(),"name"),
+        ]);
         for (index,(raw,role)) in documents.iter().enumerate(){
             let raw=raw.as_str();
             let role=*role;
+            let unaffected=index>=60;
+            let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
             std::thread::sleep(std::time::Duration::from_millis(2));
             let analysis_at=chrono::Utc::now().to_rfc3339();
@@ -2554,9 +2567,14 @@ mod pattern_learning_lifecycle_tests{
             let pattern=first["documentStructure"]["pattern"].clone();
             let mut initial_review=json!({});
             rules::install_document_review(&mut initial_review,&first);
-            let at=raw[..raw.find("보면대").unwrap()].encode_utf16().count();
-            assert!(initial_review["documentReview"]["materials"].as_array().unwrap().iter()
-                .any(|m|m["start"]==at&&m["end"]==at+3));
+            let at=raw[..raw.find(token).unwrap()].encode_utf16().count();
+            if !unaffected{
+                assert!(initial_review["documentReview"]["materials"].as_array().unwrap().iter()
+                    .any(|m|m["start"]==at&&m["end"]==at+3));
+            }else{
+                assert_eq!(pattern,json!({"version":3,"roles":[2,1]}),
+                    "explicit recipient must retain the actual original pattern: {raw}");
+            }
             let mut source=WorkingReception{
                 id:format!("egui-requested-{index}-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
                 source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
@@ -2567,18 +2585,25 @@ mod pattern_learning_lifecycle_tests{
             };
             let gateway=LocalGateway;
             let order=crate::manual_workspace::native_order(&gateway,&source,source.analysis_evidence.as_ref().unwrap()).unwrap();
-            assert!(order["documentReview"]["materials"].as_array().unwrap().iter()
-                .any(|m|m["start"]==at&&m["end"]==at+3),
-                "the actual analysis must request review of the exact source");
+            if !unaffected{
+                assert!(order["documentReview"]["materials"].as_array().unwrap().iter()
+                    .any(|m|m["start"]==at&&m["end"]==at+3),
+                    "the actual analysis must request review of the exact source");
+            }
             let rule=|payload|gateway.execute(ReadOperation::ManualClassification,payload).unwrap();
             let before=rule(json!({"action":"initial_manual","order":order,"assignmentOrder":[]}));
             let rid=before["model"]["rows"].as_array().unwrap().iter().find(|r|
                 !r["mobile"].as_str().unwrap_or("").is_empty()||!r["phone"].as_str().unwrap_or("").is_empty())
                 .expect("native recipient with contact")["id"].as_str().unwrap().to_owned();
-            let id=before["model"]["blocks"].as_array().unwrap().iter().find(|b|
-                b["start"]==at&&b["end"]==at+3).unwrap()["id"].as_str().unwrap().to_owned();
-            assert!(before["model"]["assignments"].get(&id).is_none());
-            let mut draft=if role=="name"{
+            let already_named=unaffected&&before["model"]["rows"].as_array().unwrap().iter().any(|r|
+                r["id"]==rid.as_str()&&r["name"]==token);
+            let id=if already_named{String::new()}else{
+                before["model"]["blocks"].as_array().unwrap().iter().find(|b|
+                    b["start"]==at&&b["end"]==at+3).expect("real source name/type block")
+                    ["id"].as_str().unwrap().to_owned()
+            };
+            if !unaffected{assert!(before["model"]["assignments"].get(&id).is_none());}
+            let mut draft=if role=="name"&&!already_named{
                 rule(json!({"action":"assign_manual_block","model":before["model"],
                     "assignmentOrder":before["assignmentOrder"],"id":id,
                     "cell":{"recipientId":rid,"field":"name"}}))
@@ -2665,13 +2690,23 @@ mod pattern_learning_lifecycle_tests{
                     json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
                 .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
             let ty=counts(&report,"type");
+            let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            if index<44||index>=50{
+                let tx=conn.transaction().unwrap();
+                recognition_learning_store::apply(&tx,mixed_scope,&prepared).unwrap();
+                tx.commit().unwrap();
+            }
+            if unaffected{
+                assert!(ty.is_object(),"explicit recipient must be eligible for the type context");
+                unaffected_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                continue;
+            }
             assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
             assert_eq!(ty["explicitNegativeCandidates"],json!({}));
             let partial=counts(&report,"partial_order");
             let relation=json!(["mobile",role]).to_string();
             assert_eq!(partial["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
             assert_eq!(partial["explicitNegativeCandidates"],json!({}),"{role}");
-            let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
             if index>=50{
                 // Do not schedule this new generation until the first
                 // diagnostic has actually completed and reserved its holdout.
@@ -2852,11 +2887,12 @@ mod pattern_learning_lifecycle_tests{
         let calls=std::cell::RefCell::new((&mut conn,&mut binding));
         use sha2::{Digest,Sha256};
         use crate::gateway::approval_replay_counts_for_test;
-        let review_row=|conn:&Connection|->(i64,i64,Option<String>,Option<String>,String,Option<String>,Option<String>){
+        let scoped_row=|conn:&Connection,scope:&str|->(i64,i64,Option<String>,Option<String>,String,Option<String>,Option<String>){
             conn.query_row("SELECT generation,completed,last_input,reserved_input,used_holdout,reserved_holdout_digest,diagnostic
-                FROM recognition_learning_fit_review WHERE scope='test' AND context_key=?1",[&key],
+                FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",params![scope,&key],
                 |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).unwrap()
         };
+        let review_row=|conn:&Connection|scoped_row(conn,"test");
         let hash=|id:&str|format!("{:x}",Sha256::digest(id.as_bytes()));
         let digest_set=|set:&std::collections::BTreeSet<String>|
             format!("{:x}",Sha256::digest(serde_json::to_vec(set).unwrap()));
@@ -3131,6 +3167,146 @@ mod pattern_learning_lifecycle_tests{
             WHERE scope='test' AND context_key=?1",[&key],|r|r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&used).unwrap(),
             holdout.union(&later_holdout).cloned().collect());
+        let tx=conn.transaction().unwrap();
+        assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
+        // Preserve both established positive controls above. Mixed
+        // history has its own ledger so none of their consumed affected
+        // orders are reclassified as fresh independent evidence.
+        assert_eq!(unaffected_entries.len(),2);
+        let order_hash=|entry:&Value|hash(entry["sourceOrder"]["id"].as_str().unwrap());
+        let previous_unaffected=order_hash(&unaffected_entries[0]);
+        let fresh_unaffected=order_hash(&unaffected_entries[1]);
+        let generation=recognition_learning_store::pending_fit_reviews(&conn,mixed_scope).unwrap()
+            .into_iter().find(|(k,_)|k==&key).unwrap().1;
+        let mut shortage_orders=request["orders"].as_array().unwrap()[..40].to_vec();
+        shortage_orders.extend(later_request["orders"].as_array().unwrap()[40..49].iter().cloned());
+        shortage_orders.push(unaffected_entries[0].clone());
+        let shortage_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":shortage_orders});
+        let before=scoped_row(&conn,mixed_scope);
+        assert!(serde_json::from_str::<std::collections::BTreeSet<String>>(&before.4).unwrap().is_empty());
+        let mut shortage=FitReviewInputs::new(&shortage_request,mixed_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
+        shortage.begin(&conn,None).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut shortage));
+        let mut preflight=0;
+        approval_replay_counts_for_test(true);
+        let rejected=crate::gateway::fit_confirmed_profiles_bound(&shortage_request,None,&query,true,
+            |orders,key|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.read(conn,orders,key)
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                assert!(!consume,"nine affected and one unaffected must not reserve");
+                assert!(selected.is_empty());
+                preflight+=1;
+                binding.reserve(conn,&key,generation,input,selected,consume)
+            },|_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        assert_eq!(preflight,1);
+        assert_eq!(rejected.report["initialReview"]["validationOrders"],10);
+        assert_eq!(rejected.report["initialReview"]["reason"],"insufficient_affected_validation_orders");
+        assert_eq!(rejected.report["initialReview"]["ready"],false);
+        assert!(rejected.members.is_none());
+        assert!(rejected.report.get("automaticReviewInput").is_none());
+        let observed=approval_replay_counts_for_test(false);
+        assert_eq!(observed.keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),
+            shortage_request["orders"].as_array().unwrap()[40..].iter().map(order_hash).collect());
+        assert!(observed.values().all(|&count|count==(1,0)));
+        assert_eq!(scoped_row(&conn,mixed_scope),before);
+        println!("native-bound mixed shortage candidates=10 ranking=10 truth=0 consume=0 durable row unchanged");
+        // Reproduce a prior over-broad reservation as an explicit
+        // isolated storage precondition, NOT as a prior native fit or
+        // a historic approval. The actual store reserves this real order
+        // hash; neither its truth nor its replay status is fabricated.
+        let prior_set=std::collections::BTreeSet::from([previous_unaffected.clone()]);
+        let prior_fixture_input=hash(&format!("isolated-legacy-reservation:{previous_unaffected}"));
+        let tx=conn.transaction().unwrap();
+        assert!(recognition_learning_store::reserve_fit_review(&tx,mixed_scope,&key,generation,
+            &prior_fixture_input,&prior_set,true).unwrap());
+        tx.commit().unwrap();
+        let before=scoped_row(&conn,mixed_scope);
+        assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&before.4).unwrap(),prior_set);
+        assert_eq!(before.5.as_deref(),Some(digest_set(&prior_set).as_str()));
+        // With 56 eligible native inputs the normal 60/20/20 split
+        // leaves ten independently affected and two unaffected orders
+        // in validation. The latter must be ranked, but not consumed.
+        let mut mixed_orders=request["orders"].as_array().unwrap()[..44].to_vec();
+        mixed_orders.extend(later_request["orders"].as_array().unwrap()[40..].iter().cloned());
+        mixed_orders.extend(unaffected_entries);
+        let mixed_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":mixed_orders});
+        let expected_selected=mixed_request["orders"].as_array().unwrap()[44..54].iter()
+            .map(order_hash).collect::<std::collections::BTreeSet<_>>();
+        let expected_unaffected=std::collections::BTreeSet::from([previous_unaffected,fresh_unaffected.clone()]);
+        let expected_ranked=expected_selected.union(&expected_unaffected).cloned().collect::<std::collections::BTreeSet<_>>();
+        assert!(expected_selected.is_disjoint(&expected_unaffected));
+        let expected_used=prior_set.union(&expected_selected).cloned().collect::<std::collections::BTreeSet<_>>();
+        let mut mixed=FitReviewInputs::new(&mixed_request,mixed_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
+        mixed.begin(&conn,None).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut mixed));
+        let mut consuming_calls=0;
+        approval_replay_counts_for_test(true);
+        let mut accepted=crate::gateway::fit_confirmed_profiles_bound(&mixed_request,None,&query,true,
+            |orders,key|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.read(conn,orders,key)
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                if consume{
+                    consuming_calls+=1;
+                    assert_eq!(selected,&expected_selected);
+                    assert_eq!(scoped_row(conn,mixed_scope),before);
+                    let observed=approval_replay_counts_for_test(false);
+                    assert_eq!(observed.keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),expected_ranked);
+                    assert!(observed.values().all(|&count|count==(1,0)));
+                }else{assert!(selected.is_empty());}
+                let allowed=binding.reserve(conn,&key,generation,input,selected,consume)?;
+                assert!(allowed,"unaffected previously reserved order must not veto fresh affected orders");
+                if consume{
+                    let stored=scoped_row(conn,mixed_scope);
+                    assert_eq!(stored.3.as_deref(),Some(input));
+                    assert_eq!(stored.5.as_deref(),Some(digest_set(selected).as_str()));
+                    assert_eq!(serde_json::from_str::<std::collections::BTreeSet<String>>(&stored.4).unwrap(),expected_used);
+                }
+                Ok(allowed)
+            },|_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        assert_eq!(consuming_calls,1);
+        let initial=&accepted.report["initialReview"];
+        assert_eq!(initial["ready"],true);
+        assert_eq!(initial["eligibleOrders"],56);
+        assert_eq!(initial["validationOrders"],12);
+        let observed=approval_replay_counts_for_test(false);
+        assert_eq!(observed.keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),expected_ranked);
+        for (id,count) in observed{
+            let h=hash(&id);
+            assert_eq!(count,(1,usize::from(expected_selected.contains(&h))));
+        }
+        let candidate=&accepted.report["probability"]["approvalReview"]["frozenCandidate"];
+        assert_eq!(candidate["typeCompetitionScopes"],json!([["name","product"]]));
+        let frozen=candidate["cohortOrderHashes"]["validation"].as_array().unwrap().iter()
+            .map(|v|v.as_str().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(frozen,expected_selected);
+        let members=accepted.members.as_ref().unwrap();
+        assert_eq!(members[2].keys().map(|id|hash(id)).collect::<std::collections::BTreeSet<_>>(),expected_selected);
+        assert_eq!(candidate["usedCohortDigests"]["validation"],
+            json!(format!("{:x}",Sha256::digest(serde_json::to_vec(&json!(&members[2])).unwrap()))));
+        accepted.report["inputCoverage"]=json!({"businessRevision":1});
+        mixed.finish_bound_business_inner(&mut conn,&business,&key,generation,&accepted.report,Some(&accepted)).unwrap();
+        let stored=scoped_row(&conn,mixed_scope);
+        let used=serde_json::from_str::<std::collections::BTreeSet<String>>(&stored.4).unwrap();
+        assert_eq!(used,expected_used);
+        assert!(!used.contains(&fresh_unaffected));
+        assert!(prior_set.is_subset(&used));
+        let saved:Value=serde_json::from_str(stored.6.as_deref().unwrap()).unwrap();
+        assert_eq!(saved["probability"]["approvalReview"],accepted.report["probability"]["approvalReview"]);
+        assert_eq!(saved["probability"]["approved"],false);
+        assert_eq!(saved["probability"]["activeBlendWeight"],0.0);
+        println!("native-bound mixed accepted R={} S={} U={} prior={} cumulative={} truth={} fresh unaffected not consumed",
+            expected_ranked.len(),expected_selected.len(),expected_unaffected.len(),prior_set.len(),used.len(),expected_selected.len());
         let tx=conn.transaction().unwrap();
         assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
         tx.commit().unwrap();
