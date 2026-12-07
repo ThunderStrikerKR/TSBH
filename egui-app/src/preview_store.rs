@@ -1029,6 +1029,15 @@ impl PreviewStore {
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
+        // Ordinary deltas retain the existing pending/recheck path. An
+        // irreversible slot removal must additionally exclude a concurrent
+        // business writer until the derived DB transaction commits.
+        let approval_source_guard=if prepared.iter().any(|(_,_,_,updates)|!updates.is_empty()){
+            match lock_approval_source(&business,revision){
+                Ok(guard)=>Some(guard),
+                Err(error)=>{eprintln!("승인 회수 원본 잠금 보류: {error}");deferred+=1;None}
+            }
+        }else{None};
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         let audit_changed=Self::fit_source_version(&tx)?!=audit_version;
         for (id,input,item,updates) in &prepared{
@@ -1053,7 +1062,7 @@ impl PreviewStore {
                 Err(error) if !error.storage_failure()=>{deferred+=1;},
                 Err(error)=>return Err(error.into()),
             }
-            if updates.is_empty(){continue;}
+            if updates.is_empty()||approval_source_guard.is_none(){continue;}
             tx.execute_batch("SAVEPOINT approval_delta").map_err(|e|e.to_string())?;
             if let Err(error)=recognition_learning_store::apply_approval_revocations(&tx,&scope,updates){
                 tx.execute_batch("ROLLBACK TO approval_delta").map_err(|e|e.to_string())?;
@@ -1063,6 +1072,7 @@ impl PreviewStore {
             tx.execute_batch("RELEASE approval_delta").map_err(|e|e.to_string())?;
         }
         tx.commit().map_err(|e|e.to_string())?;
+        drop(approval_source_guard);
         // Another process may have committed between the revision read and
         // the separate derived DB commit. Quarantine this stale contribution.
         if current_revision()?!=revision{
@@ -1096,10 +1106,26 @@ impl PreviewStore {
             }
             Ok(())
         };
-        recover_learning_in(&mut conn,&scope,state,summarize,verify)
+        recover_learning_in(&mut conn,&scope,state,Some(&business),summarize,verify)
     }
 
     pub fn path(&self) -> &std::path::Path { &self.path }
+}
+
+// Every native business writer uses SQLite on this bound file. Hold
+// its existing write exclusion only across an irreversible approval
+// commit; no business rows, schema, or journal mode are changed.
+// Drop closes the read-only-in-effect transaction without committing it.
+fn lock_approval_source(business:&Path,revision:u64)->Result<Connection,String>{
+    if crate::business_state::authorized_business_write_path()?.canonicalize()
+        .map_err(|_|"승인 원본 DB 식별 실패")?!=business{return Err("승인 원본 DB 변경".into());}
+    let conn=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|e|e.to_string())?;
+    conn.busy_timeout(Duration::ZERO).map_err(|e|e.to_string())?;
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(|e|e.to_string())?;
+    let current:u64=conn.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+        [],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if current!=revision{return Err("승인 원본 개정 변경".into());}
+    Ok(conn)
 }
 
 // Match only learning-relevant source fields, never prices or shipping fees.
@@ -1439,7 +1465,7 @@ fn recovery_input_status(tx:&rusqlite::Transaction<'_>,scope:&str,id:&str,input:
 
 // Startup and the isolated lifecycle test use this same recovery path.
 // Independent orders are not one foreground business transaction.
-fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
+fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,business:Option<&Path>,
     summarize:impl Fn(&Value)->Result<Value,String>,
     verify:impl Fn()->Result<(),String>)->Result<(),String>{
     verify()?;
@@ -1524,11 +1550,16 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
     tx.commit().map_err(|e|e.to_string())?;
     if !revocations.is_empty(){
         verify()?;
+        // The isolated tests pass no business file; the native startup
+        // path supplies its authorized file and cannot skip the guard.
+        let source_guard=business.map(|path|lock_approval_source(path,
+            state["revision"].as_u64().ok_or("승인 원본 개정 누락")?)).transpose()?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         if PreviewStore::fit_source_version(&tx)?!=version{return Err("승인 복구 감사 원본 변경".into());}
         recognition_learning_store::apply_approval_revocations(&tx,scope,&revocations)?;
         verify()?;
         tx.commit().map_err(|e|e.to_string())?;
+        drop(source_guard);
     }
     if deferred>0{return Err(format!("학습 복구 보류 주문: {deferred}건"));}
     Ok(())
@@ -1844,6 +1875,7 @@ impl<'a> FitReviewInputs<'a>{
         }else{None};
         if let Some(review)=review{self.bind_approval_members(conn,review)?;}
         self.refresh_before_write(conn)?;
+        let source_guard=if approval_source.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
         let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review,approval_source.as_ref())?}
@@ -1859,7 +1891,9 @@ impl<'a> FitReviewInputs<'a>{
                 [],|r|r.get(0)).map_err(|e|e.to_string())?;
             if latest!=revision{return Err("승인 저장 직전 원본 개정 변경".into());}
         }
-        tx.commit().map_err(|e|e.to_string())
+        tx.commit().map_err(|e|e.to_string())?;
+        drop(source_guard);
+        Ok(())
     }
 }
 
@@ -2026,7 +2060,7 @@ mod pattern_learning_lifecycle_tests{
             crate::gateway::summarize_learning_for_test(input)
         };
         let persist=|conn:&mut Connection,state:&Value|{
-            recover_learning_in(conn,"test",state,&summarize,||Ok(())).unwrap();
+            recover_learning_in(conn,"test",state,None,&summarize,||Ok(())).unwrap();
             recognition_learning_store::pattern_totals(conn,"test",&pattern).unwrap()
         };
         // First fail on malformed JSON and on a stored row's wrong type.
@@ -2044,7 +2078,7 @@ mod pattern_learning_lifecycle_tests{
         // audit row, not the shared schema or a real business database.
         conn.execute("INSERT INTO reception_edit_audit VALUES(
             'bad-type','1-bad-type',X'80','{}','[]','[]','2026-01-01T00:00:00Z',NULL)",[]).unwrap();
-        assert!(recover_learning_in(&mut conn,"test",&state,|input|{
+        assert!(recover_learning_in(&mut conn,"test",&state,None,|input|{
             assert_eq!(input["id"],"a");
             let other=Connection::open(&path).unwrap();
             // Both failures have already committed pending, and a has not
@@ -2184,7 +2218,7 @@ mod pattern_learning_lifecycle_tests{
         // A storage/schema failure is not a damaged order: stop without
         // marking the otherwise valid orders pending.
         conn.execute_batch("ALTER TABLE reception_edit_audit RENAME TO unavailable_audit").unwrap();
-        assert!(recover_learning_in(&mut conn,"test",&state,&summarize,||Ok(())).is_err());
+        assert!(recover_learning_in(&mut conn,"test",&state,None,&summarize,||Ok(())).is_err());
         assert_eq!(conn.query_row("SELECT count(*) FROM recognition_learning_pending
             WHERE scope='test'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
         conn.execute_batch("ALTER TABLE unavailable_audit RENAME TO reception_edit_audit").unwrap();
@@ -2210,7 +2244,7 @@ mod pattern_learning_lifecycle_tests{
             recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
             tx.commit().unwrap();
         }
-        recover_learning_in(&mut conn,"test",&state,|input|{
+        recover_learning_in(&mut conn,"test",&state,None,|input|{
             let report=summarize(input)?;
             let mut other=Connection::open(&path).unwrap();
             let tx=other.transaction().unwrap();
@@ -2230,7 +2264,7 @@ mod pattern_learning_lifecycle_tests{
             recognition_learning_store::mark_pending(&tx,"test","a").unwrap();
             tx.commit().unwrap();
         }
-        assert!(recover_learning_in(&mut conn,"test",&state,|input|{
+        assert!(recover_learning_in(&mut conn,"test",&state,None,|input|{
             let report=summarize(input)?;
             let other=Connection::open(&path).unwrap();
             other.execute("INSERT INTO reception_edit_audit VALUES(
@@ -2269,7 +2303,7 @@ mod pattern_learning_lifecycle_tests{
             "id":"next-shipment","orderId":"z-after-write-failure","groupId":"g","step":1}));
         let pending_before=recognition_learning_store::pending_fit_reviews(&conn,"test").unwrap();
         let visited=std::cell::RefCell::new(Vec::new());
-        assert!(recover_learning_in(&mut conn,"test",&state,|input|{
+        assert!(recover_learning_in(&mut conn,"test",&state,None,|input|{
             let id=input["id"].as_str().unwrap();
             visited.borrow_mut().push(id.to_owned());
             if id=="z-after-write-failure"{
