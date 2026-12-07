@@ -983,7 +983,7 @@ impl PreviewStore {
         for id in ids{recognition_learning_store::mark_pending(&tx,&scope,id)?;}
         let has_approval=recognition_learning_store::approval_storage_exists(&tx)?;
         tx.commit().map_err(|e|e.to_string())?;
-        let audit_version=Self::fit_source_version(&conn)?;
+        let audit_version=if has_approval{Some(Self::fit_source_version(&conn)?)}else{None};
         let business_conn=Connection::open_with_flags(&business,OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e|e.to_string())?;
         business_conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
@@ -1004,7 +1004,9 @@ impl PreviewStore {
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        if Self::fit_source_version(&tx)?!=audit_version{return Err("학습 감사 원본 변경: 갱신 보류".into());}
+        if let Some(version)=audit_version{
+            if Self::fit_source_version(&tx)?!=version{return Err("학습 감사 원본 변경: 갱신 보류".into());}
+        }
         for ((item,source),id) in prepared.iter().zip(ids){
             if let Some((input,compared))=source{
                 recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id),input,compared.as_ref())?;
@@ -2172,6 +2174,8 @@ mod pattern_learning_lifecycle_tests{
             let entry=json!({"sourceOrder":input,"frozenState":catalog});
             let used=crate::gateway::requested_observation_proof_for_test(&entry).unwrap();
             assert_eq!(used["observations"].as_array().unwrap().len(),1);
+            assert_eq!(used["version"],2);
+            assert!(used["observations"][0]["key"][0].get("text").is_none());
             assert_eq!(crate::gateway::verify_used_order_evidence(&input,&used).unwrap(),Some(true));
             assert!(crate::gateway::verify_used_order_evidence(&no_audit,&used).is_err());
             let mut edited=input.clone();
@@ -2184,6 +2188,15 @@ mod pattern_learning_lifecycle_tests{
             edited["currentRecipients"]=live;
             edited["postConfirmationEdits"]=json!([{"before":[row],"after":[other]}]);
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(true));
+            // A duplicate binding is uncertainty, not proof of deletion.
+            let mut ambiguous=row.clone();
+            let links=if role=="name"{&mut ambiguous["sources"]}else{&mut ambiguous["items"][0]["sources"]};
+            let duplicate=links.as_array().unwrap().iter().find(|s|s["start"]==at&&s["end"]==at+3).unwrap().clone();
+            links.as_array_mut().unwrap().push(duplicate);
+            let mut live=frozen.clone();live[0]=ambiguous.clone();
+            edited["currentRecipients"]=live;
+            edited["postConfirmationEdits"]=json!([{"before":[row],"after":[ambiguous]}]);
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),None);
             // Remove the exact source link on the requested role. A
             // later restoration cannot erase the observed edit history.
             let mut removed=row.clone();
@@ -2196,6 +2209,13 @@ mod pattern_learning_lifecycle_tests{
             edited["currentRecipients"]=live;
             edited["postConfirmationEdits"]=json!([{"before":[row],"after":[removed]}]);
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(false));
+            // A separately unresolved observation must not mask the
+            // already proven committed change of the real used fact.
+            let mut mixed=used.clone();
+            let mut missing=used["observations"][0].clone();
+            missing["key"][2]=json!("unavailable_test_source_kind");
+            mixed["observations"].as_array_mut().unwrap().insert(0,missing);
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&mixed).unwrap(),Some(false));
             edited["currentRecipients"]=frozen;
             edited["postConfirmationEdits"].as_array_mut().unwrap().push(json!({"before":[removed],"after":[row]}));
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(false));
