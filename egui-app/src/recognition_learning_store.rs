@@ -438,17 +438,12 @@ pub(super) fn prepare_order(order:&Value,report:&Value)->Result<Prepared,String>
     Ok(Prepared{id:id.to_owned(),digest:fingerprint(order)?,facts})
 }
 pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(),LearningError>{
-    apply_inner(tx,scope,prepared,false,None)
+    apply_inner(tx,scope,prepared,false)
 }
 pub(super) fn apply_with_source(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)->Result<(),LearningError>{
-    apply_inner(tx,scope,prepared,recovered,None)
+    apply_inner(tx,scope,prepared,recovered)
 }
-pub(super) fn apply_committed(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:Option<&Value>,
-    input:&Value,compared:Option<&Value>)->Result<(),LearningError>{
-    apply_inner(tx,scope,prepared,false,before.map(|before|(state,before,input,compared)))
-}
-fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
-    transition:Option<(&Value,&Value,&Value,Option<&Value>)>)->Result<(),LearningError>{
+fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)->Result<(),LearningError>{
     let prior:Option<(String,i64)>=tx.query_row("SELECT fingerprint,contribution_version
         FROM recognition_learning_fingerprints WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
         params![scope,FEATURE_VERSION,&prepared.id],|r|Ok((r.get(0)?,r.get(1)?)))
@@ -460,15 +455,6 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
     replace(tx,scope,&prepared.id,&prepared.facts,source_changed||recovered)?;
     save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
     clear_pending(tx,scope,&prepared.id)?;
-    // No approval table or record is produced on ordinary learning.
-    // A recovery can also make an earlier held reference readable.
-    // An already refreshed ledger is not proof that the committed
-    // transition was consumed by approval reconciliation.
-    if let Some((state,_before,input,compared))=transition{
-        if approval_storage_exists(tx)?{
-            reconcile_approvals(tx,scope,state,Some((prepared,input,compared)))?;
-        }
-    }
     Ok(())
 }
 // A generation is a durable notification, not the identity of fit input.
@@ -598,13 +584,13 @@ pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Op
         if current.is_none()&&previous.is_none(){None}else{Some([current,previous])}
     }))
 }
-// A confirmed whole-order deletion/cancellation or incompatible
-// contribution version permanently removes the affected record. Other
-// fingerprint changes still require actual used-evidence comparison.
-// Promotion requires the sealed ledger AND the verified live source.
-pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
-    delta:Option<(&Prepared,&Value,Option<&Value>)>)->Result<(),String>{
-    let id=delta.map(|(prepared,_,_)|prepared.id.as_str());
+// Prepare only irreversible removals, outside the write transaction.
+// The existing slot bytes are the CAS; no new approval history or index.
+pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String}
+pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,scope:&str,state:&Value,
+    delta:Option<(&Value,Option<&Value>)>)->Result<Vec<ApprovalRevocation>,String>{
+    if !approval_storage_exists(tx)?{return Ok(Vec::new());}
+    let id=delta.and_then(|(input,_)|input["id"].as_str());
     let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
         WHERE scope=?1 AND feature_version=?2 AND
         (?3 IS NULL OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence') WHERE key=?3) OR
@@ -613,60 +599,79 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
         Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))
         .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     drop(stmt);
-    if rows.is_empty(){return Ok(());}
-    let Some(revision)=state["revision"].as_u64()else{return Ok(());};
-    // The persisted cancellation boundary is usable after recovery
-    // without a volatile before-image. Only a native delta can share
-    // the already-produced observation comparison here.
+    if rows.is_empty(){return Ok(Vec::new());}
+    let Some(revision)=state["revision"].as_u64()else{return Ok(Vec::new());};
     let parsed=rows.iter().map(|(_,current,previous)|
         [current,previous].map(|slot|slot.as_ref().and_then(|text|serde_json::from_str::<Value>(text).ok())))
         .collect::<Vec<_>>();
-    let order_ids=parsed.iter().flatten().flatten().filter_map(|record|record["evidence"].as_object())
-        .flat_map(|evidence|evidence.keys().map(String::as_str))
-        .filter(|order|id.is_none_or(|id|id==*order)).collect::<BTreeSet<_>>();
-    let order_ids=order_ids.into_iter().collect::<Vec<_>>();
-    let projections=super::learning_orders(state,&order_ids,true);
-    let projections=order_ids.iter().copied().zip(&projections).collect::<BTreeMap<_,_>>();
-    let references=parsed.iter().flatten().flatten()
-        .filter_map(|record|id.and_then(|id|record["evidence"].get(id)))
-        .collect::<Vec<_>>();
-    let comparisons=if let Some((_,input,Some(compared)))=delta{
-        match crate::gateway::verify_used_order_evidence_many(input,compared,&references){
-            Ok(results)=>results,
-            Err(error)=>{
-                eprintln!("승인 관측 근거 확인 보류: {error}");
-                vec![None;references.len()]
-            }
-        }
-    }else{vec![None;references.len()]};
-    let mut comparisons=comparisons.into_iter();
-    for ((key,mut current,mut previous),records) in rows.into_iter().zip(&parsed){
-        let old=(current.clone(),previous.clone());
-        for (slot,record) in [&mut current,&mut previous].into_iter().zip(records){
+    let mut references=BTreeMap::<&str,Vec<(usize,usize,&Value)>>::new();
+    let mut invalid=BTreeSet::new();
+    for (row,records) in parsed.iter().enumerate(){
+        for (slot,record) in records.iter().enumerate(){
             let Some(record)=record else{continue;};
-            let proof=id.and_then(|id|record["evidence"].get(id));
-            let comparison=proof.and_then(|_|comparisons.next().flatten());
-            if id.is_some()&&proof.is_none(){continue;}
-            // A later approval is not revoked by an earlier committed
-            // change, even if its values match again.
             if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
-            let lifecycle_invalid=record["evidence"].as_object().is_some_and(|evidence|
-                evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str()))
-                    .any(|(order,proof)|projections.get(order.as_str()).is_some_and(|p|
-                        p.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid)));
-            let changed=lifecycle_invalid||comparison==Some(false);
-            if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
-                *slot=None;
+            let Some(evidence)=record["evidence"].as_object()else{continue;};
+            for (order,proof) in evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str())){
+                if record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
+                    invalid.insert((row,slot));break;
+                }
+                references.entry(order).or_default().push((row,slot,proof));
             }
         }
-        // Never perform catalog I/O or promote an unverified previous
-        // record in this write transaction. The effective reader can
-        // restore a surviving previous policy after full verification.
-        if old!=(current.clone(),previous.clone()){
-            tx.execute("UPDATE recognition_learning_approval SET current=?4,previous=?5
-                WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
-                params![scope,FEATURE_VERSION,key,current,previous]).map_err(|e|e.to_string())?;
+    }
+    let ids=references.keys().copied().collect::<Vec<_>>();
+    for (order_id,projection) in ids.iter().copied().zip(super::learning_orders(state,&ids,true)){
+        let refs=&references[order_id];
+        let mut remaining=Vec::new();
+        for &(row,slot,proof) in refs{
+            if invalid.contains(&(row,slot)){continue;}
+            if projection.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid{
+                invalid.insert((row,slot));
+            }else{remaining.push((row,slot,proof));}
         }
+        if remaining.is_empty(){continue;}
+        let proofs=remaining.iter().map(|(_,_,proof)|*proof).collect::<Vec<_>>();
+        let comparisons=if let Some((input,compared))=delta{
+            if let Some(compared)=compared{crate::gateway::verify_used_order_evidence_many(input,compared,&proofs)}
+            else{continue;}
+        }else{
+            // Startup can reconsume real committed corrections even if
+            // the derived ledger was already up to date.
+            let mut input=projection.input();
+            if input["learningActive"]!=true||!input["postConfirmationEdits"].as_array().is_some_and(|edits|!edits.is_empty()){
+                continue;
+            }
+            match super::attach_learning_audit(tx,&mut input){
+                Ok(())=>{},
+                Err(error) if !error.storage_failure()=>{eprintln!("승인 복구 근거 확인 보류: {error:?}");continue;},
+                Err(error)=>return Err(error.into()),
+            }
+            crate::gateway::compare_approval_observations(&input).and_then(|compared|
+                crate::gateway::verify_used_order_evidence_many(&input,&compared,&proofs))
+        };
+        match comparisons{
+            Ok(results)=>for ((row,slot,_),comparison) in remaining.into_iter().zip(results){
+                if comparison==Some(false){invalid.insert((row,slot));}
+            },
+            Err(error)=>eprintln!("승인 관측 근거 확인 보류: {error}"),
+        }
+    }
+    Ok(invalid.into_iter().filter_map(|(row,slot)|{
+        let (key,current,previous)=&rows[row];
+        let encoded=if slot==0{current}else{previous};
+        Some(ApprovalRevocation{key:key.clone(),current:slot==0,encoded:encoded.as_ref()?.clone()})
+    }).collect())
+}
+pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:&[ApprovalRevocation])->Result<(),String>{
+    for update in updates{
+        let sql=if update.current{
+            "UPDATE recognition_learning_approval SET current=NULL
+                WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND current=?4"
+        }else{
+            "UPDATE recognition_learning_approval SET previous=NULL
+                WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND previous=?4"
+        };
+        tx.execute(sql,params![scope,FEATURE_VERSION,update.key,update.encoded]).map_err(|e|e.to_string())?;
     }
     Ok(())
 }

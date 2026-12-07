@@ -967,7 +967,7 @@ impl PreviewStore {
     // A confirmed order never depends on derived learning storage success.
     // Mark pending before computing; preserve the prior sealed contribution.
     // Its replacement is one delta transaction; pending facts are not eligible.
-    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],before:&BTreeMap<String,Value>,
+    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],
         summarize:impl Fn(&Value,bool)->Result<(Value,Option<Value>),String>)->Result<(),String>{
         if ids.is_empty(){return Ok(());}
         let _guard=LEARNING_SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
@@ -994,7 +994,14 @@ impl PreviewStore {
             let related=input["id"].as_str().is_some_and(|id|related.contains(id));
             let (report,compared)=summarize(&input,related)?;
             let item=recognition_learning_store::prepare_order(&input,&report)?;
-            prepared.push((item,related.then_some((input,compared))));
+            let source=if related{
+                let tx=conn.transaction().map_err(|e|e.to_string())?;
+                let updates=recognition_learning_store::prepare_approval_revocations(&tx,&scope,state,
+                    Some((&input,compared.as_ref())))?;
+                tx.commit().map_err(|e|e.to_string())?;
+                Some((input,updates))
+            }else{None};
+            prepared.push((item,source));
         }
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
@@ -1002,7 +1009,7 @@ impl PreviewStore {
         let audit_changed=if let Some(version)=audit_version{Self::fit_source_version(&tx)?!=version}else{false};
         let mut deferred=0usize;
         for ((item,source),id) in prepared.iter().zip(ids){
-            if let Some((input,compared))=source{
+            if let Some((input,updates))=source{
                 // A global audit token only requests a check of the actual
                 // referenced order. Other orders keep their normal delta.
                 if audit_changed&&input["learningActive"]==true{
@@ -1013,7 +1020,8 @@ impl PreviewStore {
                         Err(error)=>return Err(error.into()),
                     }
                 }
-                recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id),input,compared.as_ref())?;
+                recognition_learning_store::apply(&tx,&scope,item)?;
+                recognition_learning_store::apply_approval_revocations(&tx,&scope,updates)?;
             }else{
                 recognition_learning_store::apply(&tx,&scope,item)?;
             }
@@ -1448,11 +1456,15 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
     // Ledger freshness does not mean the approval's irreversible
     // cancellation was consumed. Recovery reuses the same stored-slot
     // reconciliation, even for orders with an unchanged fingerprint.
-    if operational_approval_authority().is_some(){
+    let version=PreviewStore::fit_source_version(conn)?;
+    let tx=conn.transaction().map_err(|e|e.to_string())?;
+    let revocations=recognition_learning_store::prepare_approval_revocations(&tx,scope,state,None)?;
+    tx.commit().map_err(|e|e.to_string())?;
+    if !revocations.is_empty(){
+        verify()?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        if recognition_learning_store::approval_storage_exists(&tx)?{
-            recognition_learning_store::reconcile_approvals(&tx,scope,state,None)?;
-        }
+        if PreviewStore::fit_source_version(&tx)?!=version{return Err("승인 복구 감사 원본 변경".into());}
+        recognition_learning_store::apply_approval_revocations(&tx,scope,&revocations)?;
         verify()?;
         tx.commit().map_err(|e|e.to_string())?;
     }
