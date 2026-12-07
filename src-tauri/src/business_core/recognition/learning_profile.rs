@@ -2402,7 +2402,7 @@ mod tests{
             &[],&[],None,Some((&policy,&geometry,&mut inputs)));
         assert_eq!(retained.name,learned.name);
         assert_eq!(inputs.len(),1);
-        assert_eq!(inputs[0].wire()["policyStatus"],"fallback_applied");
+        assert_eq!(inputs.pop().unwrap().wire()["policyStatus"],"fallback_applied");
         let units=raw.encode_utf16().collect::<Vec<_>>();
         let observation=json!({"task":"type","source":{"start":span.0,"end":span.1},
             "finalCandidates":["name"],"outcome":"explicit_correction_observed"});
