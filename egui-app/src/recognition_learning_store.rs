@@ -431,10 +431,12 @@ pub(super) fn apply(tx:&Transaction<'_>,scope:&str,prepared:&Prepared)->Result<(
 pub(super) fn apply_with_source(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)->Result<(),LearningError>{
     apply_inner(tx,scope,prepared,recovered,None)
 }
-pub(super) fn apply_committed(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:Option<&Value>)->Result<(),LearningError>{
-    apply_inner(tx,scope,prepared,false,before.map(|before|(state,before)))
+pub(super) fn apply_committed(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:Option<&Value>,
+    input:&Value,compared:Option<&Value>)->Result<(),LearningError>{
+    apply_inner(tx,scope,prepared,false,before.map(|before|(state,before,input,compared)))
 }
-fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,transition:Option<(&Value,&Value)>)->Result<(),LearningError>{
+fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
+    transition:Option<(&Value,&Value,&Value,Option<&Value>)>)->Result<(),LearningError>{
     let prior:Option<(String,i64)>=tx.query_row("SELECT fingerprint,contribution_version
         FROM recognition_learning_fingerprints WHERE scope=?1 AND feature_version=?2 AND order_id=?3",
         params![scope,FEATURE_VERSION,&prepared.id],|r|Ok((r.get(0)?,r.get(1)?)))
@@ -450,9 +452,9 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool,
     // A recovery can also make an earlier held reference readable.
     // An already refreshed ledger is not proof that the committed
     // transition was consumed by approval reconciliation.
-    if let Some((state,before))=transition{
+    if let Some((state,before,input,compared))=transition{
         if approval_storage_exists(tx)?{
-            reconcile_approved_order(tx,scope,&prepared.id,state,before)?;
+            reconcile_approved_order(tx,scope,prepared,state,before,input,compared)?;
         }
     }
     Ok(())
@@ -556,12 +558,19 @@ pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:
         Err(e) if !e.storage_failure()=>return Ok(ApprovalEvidence::Held),
         Err(e)=>return Err(e.into()),
     };
-    if proof["fingerprint"].as_str()==Some(digest.as_str()){
+    approval_input_state_with_facts(proof,input,context,&digest,&facts,||
+        crate::gateway::verify_used_order_evidence(input,used))
+}
+fn approval_input_state_with_facts(proof:&Value,input:&Value,context:&Value,digest:&str,facts:&VerifiedFacts,
+    compare:impl FnOnce()->Result<Option<bool>,String>)->Result<ApprovalEvidence,String>{
+    let used=&proof["used"];
+    if !crate::gateway::valid_used_order_evidence(used)||input["learningActive"]!=true{return Ok(ApprovalEvidence::Held);}
+    if proof["fingerprint"].as_str()==Some(digest){
         return Ok(if proof["proof"].as_str()==Some(facts.proof()?.as_str()){
             ApprovalEvidence::Valid
         }else{ApprovalEvidence::Held});
     }
-    match crate::gateway::verify_used_order_evidence(input,used){
+    match compare(){
         Ok(Some(true))=>{},
         Ok(Some(false))=>return Ok(ApprovalEvidence::Invalid),
         _=>return Ok(ApprovalEvidence::Held),
@@ -596,7 +605,9 @@ pub(super) fn approved_effective(tx:&Transaction<'_>,scope:&str,key:&str)->Resul
 // contribution version permanently removes the affected record. Other
 // fingerprint changes still require actual used-evidence comparison.
 // Promotion requires the sealed ledger AND the verified live source.
-fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:&Value,before:&Value)->Result<(),String>{
+fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,state:&Value,before:&Value,
+    input:&Value,compared:Option<&Value>)->Result<(),String>{
+    let id=prepared.id.as_str();
     let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
         WHERE scope=?1 AND feature_version=?2 AND
         (EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence') WHERE key=?3) OR
@@ -609,25 +620,41 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:&Value,
     let Some(revision)=state["revision"].as_u64()else{return Ok(());};
     // 'state' is the verified persisted result of the native write,
     // not a recovery snapshot. The before-image belongs to that write.
-    let mut input=super::learning_input(state,id);
     let revoked=before["learningActive"]==true&&super::confirmed_learning_revocation(state,id);
-    if !revoked{super::attach_learning_audit(tx,&mut input)?;}
-    for (key,mut current,mut previous) in rows{
+    // Reuse the contribution's verified observation comparison; never
+    // fetch and reproject the same audit once per approval reference.
+    let parsed=rows.iter().map(|(_,current,previous)|
+        [current,previous].map(|slot|slot.as_ref().and_then(|text|serde_json::from_str::<Value>(text).ok())))
+        .collect::<Vec<_>>();
+    let references=parsed.iter().flatten().flatten()
+        .filter_map(|record|record["evidence"].get(id))
+        .map(|proof|&proof["used"]).collect::<Vec<_>>();
+    let comparisons=if !revoked{
+        if let Some(compared)=compared{
+            crate::gateway::verify_used_order_evidence_many(input,compared,&references)?
+        }else{vec![None;references.len()]}
+    }else{vec![None;references.len()]};
+    let mut comparisons=comparisons.into_iter();
+    let facts=if !revoked&&!references.is_empty(){
+        match verified_facts(tx,scope,id,&prepared.digest){
+            Ok(facts)=>facts,Err(e) if !e.storage_failure()=>None,Err(e)=>return Err(e.into()),
+        }
+    }else{None};
+    for ((key,mut current,mut previous),records) in rows.into_iter().zip(&parsed){
         let old=(current.clone(),previous.clone());
-        for slot in [&mut current,&mut previous]{
-            if let Some(encoded)=slot.as_ref(){
-                if let Ok(record)=serde_json::from_str::<Value>(encoded){
-                    let Some(proof)=record["evidence"].get(id)else{continue;};
-                    // A later approval is not revoked by an earlier
-                    // committed change, even if its values match again.
-                    if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
-                    let changed=if revoked{true}else{
-                        matches!(crate::gateway::verify_used_order_evidence(&input,&proof["used"]),Ok(Some(false)))
-                    };
-                    if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
-                        *slot=None;
-                    }
-                }
+        for (slot,record) in [&mut current,&mut previous].into_iter().zip(records){
+            let Some(record)=record else{continue;};
+            let Some(proof)=record["evidence"].get(id)else{continue;};
+            let comparison=comparisons.next().flatten();
+            // A later approval is not revoked by an earlier committed
+            // change, even if its values match again.
+            if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
+            let changed=if revoked{true}else if let Some(facts)=facts.as_ref(){
+                approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
+                    &prepared.digest,facts,||Ok(comparison))?==ApprovalEvidence::Invalid
+            }else{false};
+            if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
+                *slot=None;
             }
         }
         // Never perform catalog I/O or promote an unverified previous
