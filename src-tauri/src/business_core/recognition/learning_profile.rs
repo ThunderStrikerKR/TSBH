@@ -372,9 +372,16 @@ fn evidence_source(source:&Value)->Result<String,String>{
 // Bind the actual confirmation occurrence independently from the broader
 // analysis context. A changed context cannot hide a separately proved
 // committed edit of the exact original observation.
-fn evidence_source_anchor(source:&Value)->Result<String,String>{
+fn evidence_source_anchor(source:&Value)->Result<Option<String>,String>{
     let snapshot=&source["confirmationSnapshot"];
-    evidence_digest(&json!([source["id"],source["confirmedAt"],snapshot["at"],snapshot["raw"]]))
+    // Same confirmation boundary required by reconcile_owner_audits.
+    if !source["id"].as_str().is_some_and(|s|!s.is_empty())||
+        !source["confirmedAt"].as_str().is_some_and(|at|
+            snapshot["at"].as_str()==Some(at)&&chrono::DateTime::parse_from_rfc3339(at).is_ok())||
+        !snapshot["raw"].as_str().is_some_and(|s|!s.is_empty()){
+        return Ok(None);
+    }
+    evidence_digest(&json!([source["id"],source["confirmedAt"],snapshot["at"],snapshot["raw"]])).map(Some)
 }
 // The identity is a UTF-16 occurrence, not a copy of the source value.
 fn evidence_key(o:&Value)->Value{
@@ -455,9 +462,11 @@ fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'
             observations.push(json!({"key":evidence_key(&p.fact),"digest":evidence_observation(&p.fact,true,p.exact.as_ref(),2)?,"protection":true}));
         }
     }
-    Ok(json!({"version":2,"source":evidence_source(&order.entry["sourceOrder"])?,
-        "sourceAnchor":evidence_source_anchor(&order.entry["sourceOrder"])?,
-        "observations":observations,"trainingCounts":counts}))
+    let source=&order.entry["sourceOrder"];
+    let mut used=json!({"version":2,"source":evidence_source(source)?,
+        "observations":observations,"trainingCounts":counts});
+    if let Some(anchor)=evidence_source_anchor(source)?{used["sourceAnchor"]=json!(anchor);}
+    Ok(used)
 }
 // Some(true): same used facts; Some(false): a verified used fact changed;
 // None: the source/audit/identity is incomplete, not an invalidation proof.
@@ -467,7 +476,7 @@ pub(crate) fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Opt
     if !valid_used_order_evidence(used)||source["learningActive"]!=true{return Ok(None);}
     let digest=evidence_source(source)?;
     if used["source"].as_str()!=Some(digest.as_str())&&
-        used["sourceAnchor"].as_str()!=Some(evidence_source_anchor(source)?.as_str()){return Ok(None);}
+        !evidence_source_anchor(source)?.as_deref().is_some_and(|a|used["sourceAnchor"].as_str()==Some(a)){return Ok(None);}
     let compared=observations::compare_for_approval(source)?;
     if compared["status"]!="compared"||compared["auditCoverage"]!="verified_manifest"{
         return Err("검증된 정정 이력 누락".into());
@@ -507,7 +516,7 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
     for record in used{
         let proof_set=&record["used"];
         let same_source=proof_set["source"].as_str()==Some(source_digest);
-        if !valid_used_order_evidence(proof_set)||(!same_source&&proof_set["sourceAnchor"].as_str()!=Some(anchor.as_str())){
+        if !valid_used_order_evidence(proof_set)||(!same_source&&!anchor.as_deref().is_some_and(|a|proof_set["sourceAnchor"].as_str()==Some(a))){
             results.push(None);continue;
         }
         let expected=proof_set["observations"].as_array().ok_or("승인 관측 근거 누락")?;
@@ -825,9 +834,10 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     // A changed policy must not retry an old reserved holdout as identical input.
-    // v8 binds the actual verified transition proof in selected labels.
-    // Existing holdout consumption remains binding.
-    digest.update(b"bando-initial-fit-review-v8\0");
+    // v9 binds the revised deterministic exact-mask reservation rule.
+    // Legacy v8 reservations cannot retry as identical inputs under the
+    // changed selection rule; existing used_holdout remains binding.
+    digest.update(b"bando-initial-fit-review-v9\0");
     digest.update(ctx.key().to_string().as_bytes());
     if !current.is_empty(){
         digest.update(b"\0current-approval-reference\0");
