@@ -1114,10 +1114,15 @@ impl BandoGateway for LocalGateway {
         if learning_relevant{
             let mut ids=before_learning.keys().cloned().collect::<std::collections::BTreeSet<_>>();
             ids.extend(learning_lifecycle_order_ids(&verified,&args));
-            let changed=ids.into_iter().filter(|id|
-                before_learning.get(id)!=Some(&crate::preview_store::learning_input(&verified,id)))
-                .collect::<Vec<_>>();
-            if PreviewStore::synchronize_learning(&verified,&changed,
+            let changed=ids.iter().filter(|id|
+                before_learning.get(*id)!=Some(&crate::preview_store::learning_input(&verified,id)))
+                .cloned().collect::<Vec<_>>();
+            // Cancellation and restore may change the approval's workflow
+            // history without changing the ordinary recognition input.
+            let approval_ids=if matches!(action,"undo_group"|"delete_group"|"restore_group"|"edit_confirmed_recipient"){
+                ids.into_iter().collect::<Vec<_>>()
+            }else{changed.clone()};
+            if PreviewStore::synchronize_learning(&verified,&changed,&approval_ids,
                 recognition::summarize_confirmation_with_comparison).is_err(){
                 // The operational transaction succeeded. The derived
                 // ledger remains pending; do not report the order failed.
