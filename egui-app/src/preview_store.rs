@@ -2159,6 +2159,38 @@ mod pattern_learning_lifecycle_tests{
             let mut no_audit=input.clone();
             no_audit["recognitionAuditEvents"]=json!([]);
             assert!(counts(&summarize(&no_audit),"type")["explicitPositiveCandidates"][role].is_null());
+            // The same real native assignment/audit, not an injected approval.
+            // A type proof does not depend on a later unrelated quantity edit.
+            let entry=json!({"sourceOrder":input,"frozenState":catalog});
+            let used=crate::gateway::requested_observation_proof_for_test(&entry).unwrap();
+            assert_eq!(used["observations"].as_array().unwrap().len(),1);
+            assert_eq!(crate::gateway::verify_used_order_evidence(&input,&used).unwrap(),Some(true));
+            assert!(crate::gateway::verify_used_order_evidence(&no_audit,&used).is_err());
+            let mut edited=input.clone();
+            let frozen=learning_rows(&input["confirmationSnapshot"]["recipients"]);
+            let row=frozen[0].clone();
+            let mut other=row.clone();
+            other["items"][0]["quantity"]=json!(2);
+            let mut live=frozen.clone();
+            live[0]=other.clone();
+            edited["currentRecipients"]=live;
+            edited["postConfirmationEdits"]=json!([{"before":[row],"after":[other]}]);
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(true));
+            // Remove the exact source link on the requested role. A
+            // later restoration cannot erase the observed edit history.
+            let mut removed=row.clone();
+            if role=="name"{
+                removed["sources"].as_array_mut().unwrap().retain(|s|s["start"]!=at||s["end"]!=at+3);
+            }else{
+                removed["items"][0]["sources"].as_array_mut().unwrap().retain(|s|s["start"]!=at||s["end"]!=at+3);
+            }
+            let mut live=frozen.clone();live[0]=removed.clone();
+            edited["currentRecipients"]=live;
+            edited["postConfirmationEdits"]=json!([{"before":[row],"after":[removed]}]);
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(false));
+            edited["currentRecipients"]=frozen;
+            edited["postConfirmationEdits"].as_array_mut().unwrap().push(json!({"before":[removed],"after":[row]}));
+            assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&used).unwrap(),Some(false));
             println!("requested-type-learning role={role} positive={} negative={} partial={}",
                 ty["explicitPositiveCandidates"],ty["explicitNegativeCandidates"],partial);
             entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
