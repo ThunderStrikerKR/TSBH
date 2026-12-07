@@ -2528,6 +2528,18 @@ mod pattern_learning_lifecycle_tests{
         worker_state["settings"]=json!({});
         worker_state["workflow"]=json!({"groups":[],"shipments":[],"events":[]});
         let analysis_catalog=crate::gateway::learning_catalog_for_test(&worker_state).unwrap();
+        // Use the production reception analysis and its original manual
+        // client context writer. Only the catalog transport is isolated.
+        struct FixtureAnalysisGateway<'a>(&'a Value);
+        impl BandoGateway for FixtureAnalysisGateway<'_>{
+            fn load_catalog(&self)->Result<Value,String>{Ok(self.0.clone())}
+            fn load_working_source(&self)->Result<WorkingSource,String>{Err("fixture analysis is read-only".into())}
+            fn save_working_source(&self,_:&WorkingSource)->Result<u64,String>{Err("fixture analysis is read-only".into())}
+            fn execute(&self,operation:ReadOperation,payload:Value)->Result<Value,String>{
+                LocalGateway.execute(operation,payload)
+            }
+        }
+        let analysis_gateway=FixtureAnalysisGateway(&analysis_catalog);
         let root=std::env::temp_dir().join(format!("bando-native-worker-{}",uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let root=root.canonicalize().unwrap();
@@ -2599,11 +2611,16 @@ mod pattern_learning_lifecycle_tests{
             let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
             std::thread::sleep(std::time::Duration::from_millis(2));
-            let analysis_at=chrono::Utc::now().to_rfc3339();
-            let mut first=crate::gateway::analyze_learning_for_test(raw,&analysis_catalog).unwrap();
-            let digest=first["catalogInputDigest"].clone();
-            first["recognitionContext"]=json!({"catalogRevision":catalog["revision"],
-                "catalogInputDigest":digest,"analysisAt":analysis_at});
+            let analysis=crate::reception_service::analyze_raw(
+                &analysis_gateway,raw,json!([]),None,Some("c".into()),"AGENCY").unwrap();
+            let first=analysis.recognition;
+            let context=&first["recognitionContext"];
+            assert_eq!(context["clientId"],"c");
+            assert_eq!(context["clientBasis"],"MANUAL");
+            assert_eq!(context["orderType"],"AGENCY");
+            assert_eq!(context["catalogRevision"],catalog["revision"]);
+            assert_eq!(context["catalogInputDigest"].as_str().unwrap().len(),64);
+            let analysis_at=context["analysisAt"].as_str().unwrap().to_owned();
             let pattern=first["documentStructure"]["pattern"].clone();
             let mut initial_review=json!({});
             rules::install_document_review(&mut initial_review,&first);
@@ -2619,7 +2636,7 @@ mod pattern_learning_lifecycle_tests{
                 id:format!("egui-requested-{index}-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
                 source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
                 analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
-                client_match:Some(json!({})),chat_handle:None,chat_title:None,client_id:Some("c".into()),
+                client_match:Some(analysis.client_match),chat_handle:None,chat_title:None,client_id:Some("c".into()),
                 client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
                 working_synced:false,manual_model:None,edit_history:Vec::new()
             };
@@ -2738,11 +2755,32 @@ mod pattern_learning_lifecycle_tests{
             let summarize=|input:&Value|crate::gateway::summarize_learning_for_test(input).unwrap();
             let report=summarize(&input);
             assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
+            let snapshot=&input["confirmationSnapshot"];
+            let baseline=&snapshot["recognitionBaseline"];
+            assert_eq!(snapshot["data"]["clientId"],"c");
+            assert_eq!(baseline["finalClientId"],"c");
+            assert_eq!(baseline["finalClientSelection"],"MANUAL");
+            assert_eq!(baseline["initialAnalysis"]["recognitionContext"]["clientId"],"c");
+            assert_eq!(baseline["initialAnalysis"]["recognitionContext"]["clientBasis"],"MANUAL");
+            let audit=input["recognitionAuditEvents"].as_array().unwrap();
+            assert_eq!(audit.len(),1);
+            assert_eq!(audit[0]["context"]["clientId"],"c");
+            assert_eq!(audit[0]["context"]["clientSelection"],"MANUAL");
+            assert_eq!(audit[0]["initialAnalysis"],baseline["initialAnalysis"]);
             let counts=|report:&Value,task:&str|report["fieldContextStatistics"].as_array().unwrap().iter()
                 .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==
                     json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
                 .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
             let ty=counts(&report,"type");
+            let client_context=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"});
+            let client_ty=&report["fieldContextStatistics"].as_array().unwrap().iter()
+                .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==client_context)
+                .expect("manual initial context must produce client type statistics")["counts"];
+            assert!(client_ty.is_object());
+            if !unaffected{
+                assert_eq!(client_ty["explicitPositiveCandidateOrders"][role],1,"client type contribution {index}");
+                assert_eq!(client_ty["explicitNegativeCandidates"],json!({}));
+            }
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
             if index<44||index>=50{
                 let tx=conn.transaction().unwrap();
@@ -2775,6 +2813,11 @@ mod pattern_learning_lifecycle_tests{
             let sealed=verified_candidate_orders_in(&tx,scope,&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
+            if index==0{
+                let client_sealed=verified_candidate_orders_in(&tx,scope,&[&input],&client_context).unwrap();
+                assert_eq!(client_sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
+                assert_eq!(client_sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}));
+            }
             let key=json!({"pattern":pattern,"task":"partial_order","feature":null,"client":null});
             let sealed=verified_candidate_orders_in(&tx,scope,&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][relation.as_str()],1,"{role}");
@@ -2932,7 +2975,11 @@ mod pattern_learning_lifecycle_tests{
             ["initialAnalysis"]["documentStructure"]["pattern"]==pattern));
         let context=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
         let key=context.to_string();
-        let generation=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap().into_iter()
+        let client_key=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"}).to_string();
+        let pending=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap();
+        assert_eq!(pending.iter().map(|(k,_)|k.as_str()).collect::<BTreeSet<_>>(),
+            BTreeSet::from([key.as_str(),client_key.as_str()]),"first 50 actual contributions: {pending:?}");
+        let generation=pending.into_iter()
             .find(|(k,_)|k==&key).expect("native ledger must schedule type review").1;
         let request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
         let mut binding=FitReviewInputs::new(&request,scope,PreviewStore::fit_source_version(&conn).unwrap(),
@@ -3452,11 +3499,9 @@ mod pattern_learning_lifecycle_tests{
         let prior:BTreeSet<String>=serde_json::from_str(&before.4).unwrap();
         assert_eq!(prior.len(),20);
         assert_eq!(prior,holdout.union(&later_holdout).cloned().collect());
-        let client_key=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"}).to_string();
         let pending=recognition_learning_store::pending_fit_reviews(&conn,scope).unwrap();
-        assert_eq!(pending.len(),2);
-        assert!(pending.iter().any(|(k,_)|k==&key));
-        assert!(pending.iter().any(|(k,_)|k==&client_key));
+        assert_eq!(pending.iter().map(|(k,_)|k.as_str()).collect::<BTreeSet<_>>(),
+            BTreeSet::from([key.as_str(),client_key.as_str()]),"all 62 actual contributions: {pending:?}");
         println!("native-worker-start orders=62 contexts=2 prior_general_consumed={}",prior.len());
         // The child calls the real request entry; no duplicate worker body.
         // All path overrides belong only to this one process.
