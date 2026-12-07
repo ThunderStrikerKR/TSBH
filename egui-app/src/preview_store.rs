@@ -907,13 +907,20 @@ impl PreviewStore {
         let scope=learning_scope(&business);
         let conn=Self::audit_read_connection()?;
         let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        if review&&client.is_none()&&recognition_learning_store::has_client_approval(&tx,&scope,pattern)?{
+            return Err("패턴 교체의 거래처별 영향 범위 검증 보류".into());
+        }
         let mut records=Vec::new();
         for c in client.into_iter().map(Some).chain(std::iter::once(None)){
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":c}).to_string();
-            if let Some(record)=recognition_learning_store::approved_current(&tx,&scope,&key)?{
-                if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
-                    records.push(record);
-                }
+            match recognition_learning_store::approved_current(&tx,&scope,&key){
+                Ok(Some(record))=>{
+                    if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
+                        records.push(record);
+                    }else if review{return Err("현재 승인 문맥 확인 보류".into());}
+                },
+                Ok(None)=>{},
+                Err(e)=>{if review{return Err(e);}}
             }
         }
         if records.is_empty(){return Ok(Vec::new());}
@@ -921,9 +928,10 @@ impl PreviewStore {
         let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
         let mut profiles=Vec::new();
         for record in records{
-            if !recognition_learning_store::approval_ledger_valid(&tx,&scope,&record)?{
-                if review{return Err("현재 승인 근거 확인 보류".into());}
-                continue;
+            match recognition_learning_store::approval_ledger_valid(&tx,&scope,&record){
+                Ok(true)=>{},
+                Ok(false)=>{if review{return Err("현재 승인 근거 확인 보류".into());}continue;},
+                Err(e)=>{if review{return Err(e);}continue;}
             }
             let Some(policy)=record["input"].as_str().and_then(|input|
                 crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{
@@ -935,10 +943,13 @@ impl PreviewStore {
             let mut valid=true;
             for mut input in learning_inputs(&state,&ids){
                 if input["learningActive"]!=true{valid=false;break;}
-                attach_learning_audit(&tx,&mut input)?;
-                let id=input["id"].as_str().ok_or("승인 근거 주문 누락")?;
-                if evidence[id]["fingerprint"]!=recognition_learning_store::fingerprint(&input)?{
-                    valid=false;break;
+                if let Err(e)=attach_learning_audit(&tx,&mut input){
+                    if review{return Err(e.into());}valid=false;break;
+                }
+                let Some(id)=input["id"].as_str()else{valid=false;break;};
+                match recognition_learning_store::fingerprint(&input){
+                    Ok(digest) if evidence[id]["fingerprint"]==digest=>{},
+                    _=>{valid=false;break;}
                 }
             }
             if valid{profiles.push(policy);}
@@ -946,7 +957,10 @@ impl PreviewStore {
         }
         tx.commit().map_err(|e|e.to_string())?;
         if crate::business_state::authorized_business_write_path()?.canonicalize()
-            .map_err(|_|"승인 원본 DB 식별 실패")?!=business{return Ok(Vec::new());}
+            .map_err(|_|"승인 원본 DB 식별 실패")?!=business{
+                if review{return Err("현재 승인 DB 변경".into());}
+                return Ok(Vec::new());
+            }
         let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         let current:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -1416,6 +1430,9 @@ impl<'a> FitReviewInputs<'a>{
         // The current reference may have changed while the independent
         // replay ran. Do not replace a different or newly appeared record.
         let context=&candidate["context"];
+        if context["client"].is_null()&&recognition_learning_store::has_client_approval(tx,self.scope,&context["pattern"])?{
+            return Err("패턴 교체의 거래처별 영향 범위 변경: 승인 보류".into());
+        }
         for client in context["client"].as_str().into_iter().map(Some).chain(std::iter::once(None)){
             let key=json!({"pattern":context["pattern"],"task":"type","feature":null,"client":client}).to_string();
             let expected=review.current_inputs.iter().find(|(c,_)|c.as_deref()==client).map(|(_,input)|input.as_str());
@@ -1734,8 +1751,9 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
             inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
             assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());
-            let approved:i64=isolated.query_row("SELECT count(*) FROM recognition_learning_approval",[],|r|r.get(0)).unwrap();
-            assert_eq!(approved,0);
+            let tx=isolated.transaction().unwrap();
+            assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+            tx.commit().unwrap();
             assert!(operational_approval_authority().is_none());
             // The fixture has no clients array: catalog projection fails
             // before backup lookup. Verify that exact downstream error.

@@ -1066,12 +1066,12 @@ enum ReplayTarget{Relationship(observations::Span),Field(String)}
 fn probability_order(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     requested_decisions:Option<&mut [Decisions;3]>)->ProbabilityOrder{
-    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None)
+    probability_order_current(order,ctx,blend,feature,calibration,select_requested_type,requested_decisions,None,None)
 }
 fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     blend:Option<BlendSpec<'_>>,feature:Option<weights::Profile>,calibration:bool,select_requested_type:bool,
     mut requested_decisions:Option<&mut [Decisions;3]>,
-    current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>)->ProbabilityOrder{
+    current:Option<(BlendSpec<'_>,Option<BlendSpec<'_>>)>,replacement_fallback:Option<BlendSpec<'_>>)->ProbabilityOrder{
     let raw=order.raw;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut result=ProbabilityOrder::default();
@@ -1100,6 +1100,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         let i=profiles.len();profiles.push(profile);i
     });
     let current=current.filter(|_|blend.is_some()&&!calibration);
+    let replacement_fallback=replacement_fallback.filter(|_|blend.is_some()&&!calibration);
     let current_trial=current.map(|(primary,fallback)|{
         let i=profiles.len();profiles.push(weights::BASELINE);(i,primary,fallback)
     });
@@ -1120,7 +1121,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     if let Ok(state)=super::reception_state(order.state){
         // Each failed trial is reported independently. An error before
         // common discovery completes leaves all mode outcomes failed.
-        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,blend,current_trial,|i,trial|{
+        let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),&profiles,false,capture,blend,replacement_fallback,current_trial,|i,trial|{
             let mode=if i==0{0}else if Some(i)==feature_index{1}
                 else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
             let Ok(out)=trial else{return;};
@@ -1699,7 +1700,7 @@ impl ReplayPolicy<'_>{
         let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
         let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
         let mut base=None;
-        for spec in [self.blend,self.fallback].into_iter().flatten(){
+        for (index,spec) in [self.blend,self.fallback].into_iter().enumerate().filter_map(|(i,s)|s.map(|s|(i,s))){
             if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
                 spec.kind!=input.kind||spec.fit.blend<=0.0||!spec.fit.covers(&labels){continue;}
             let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak,self.kind.is_empty())else{
@@ -1708,7 +1709,7 @@ impl ReplayPolicy<'_>{
             if base.is_none(){base=base_distribution(&scores);}
             let combined=combined_distribution(base.as_ref()?,&learned,spec.fit);
             let max=combined.iter().copied().reduce(f64::max)?;
-            input.status="applied";
+            input.status=if index==1&&self.compare_local{"fallback_applied"}else{"applied"};
             return Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))));
         }
         None
@@ -1948,13 +1949,14 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let mut scope_improved_orders=BTreeMap::<u16,usize>::new();
     let (mut protected_baseline_correct,mut protected_regressions)=(0,0);
     let (mut current_regressions,mut current_failed_orders)=(0,0);
+    let replacement_fallback=client.and_then(|_|current.iter().find(|p|p.matches(pattern,None))).map(StoredTypePolicy::spec);
     let current=stored_blends(current,pattern,client);
     let blend=fit.as_ref().map(|fit|BlendSpec{pattern,task,kind,counts:&support,fit});
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Validation){
         let before=requested_decisions[0];
         let improved_before=requested_decisions[2].applied_improvement;
         let evaluated=probability_order_current(order,ctx,blend,feature,false,false,
-            approval_review.then_some(&mut requested_decisions),current);
+            approval_review.then_some(&mut requested_decisions),current,replacement_fallback);
         if approval_review{
             protected_baseline_correct+=evaluated.protected_baseline_correct;
             protected_regressions+=evaluated.protected_regressions;

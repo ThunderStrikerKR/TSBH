@@ -6461,10 +6461,11 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
     observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
-    replay_common_profiles_with_current(raw,state,client,profiles,include_trace,capture,blend,None,observe)
+    replay_common_profiles_with_current(raw,state,client,profiles,include_trace,capture,blend,None,None,observe)
 }
 fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
+    replacement_fallback:Option<learning_profile::BlendSpec<'_>>,
     current:Option<(usize,learning_profile::BlendSpec<'_>,Option<learning_profile::BlendSpec<'_>>)>,
     mut observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
     let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
@@ -6506,7 +6507,9 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
             let replay=capture.map(|(task,kind)|
                 learning_profile::ReplayPolicy{first:&evidence,task,kind,
                     targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,
-                    fallback:prior.and_then(|(_,_,fallback)|fallback),compare_local:blend.is_some()&&prior.is_none(),
+                    fallback:if let Some((_,_,fallback))=prior{fallback}
+                        else if i+1==profiles.len()&&blend.is_some(){replacement_fallback}else{None},
+                    compare_local:blend.is_some()&&prior.is_none(),
                     structural:structural.as_ref()});
             search.profile=profile;
             search.trace=include_trace;
