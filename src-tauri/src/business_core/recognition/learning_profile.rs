@@ -369,6 +369,13 @@ fn evidence_source(source:&Value)->Result<String,String>{
         snapshot["data"]["clientId"],first["recognitionContext"],
         first["documentStructure"]["pattern"],first["documentStructure"]["learningSourceEvidence"]["version"]]))
 }
+// Bind the actual confirmation occurrence independently from the broader
+// analysis context. A changed context cannot hide a separately proved
+// committed edit of the exact original observation.
+fn evidence_source_anchor(source:&Value)->Result<String,String>{
+    let snapshot=&source["confirmationSnapshot"];
+    evidence_digest(&json!([source["id"],source["confirmedAt"],snapshot["at"],snapshot["raw"]]))
+}
 // The identity is a UTF-16 occurrence, not a copy of the source value.
 fn evidence_key(o:&Value)->Value{
     json!([{"start":o["source"]["start"],"end":o["source"]["end"]},o["task"],o["sourceKind"]])
@@ -393,7 +400,8 @@ fn valid_digest(v:&Value)->bool{
 // reason for permanent revocation. New records never copy source text.
 pub(crate) fn valid_used_order_evidence(used:&Value)->bool{
     let version=used["version"].as_u64();
-    if !matches!(version,Some(1|2))||!valid_digest(&used["source"]){return false;}
+    if !matches!(version,Some(1|2))||!valid_digest(&used["source"])||
+        used.get("sourceAnchor").is_some_and(|v|!valid_digest(v)){return false;}
     let Some(proofs)=used["observations"].as_array()else{return false;};
     if proofs.is_empty(){
         let eligibility=&used["cohortEligibility"];
@@ -448,6 +456,7 @@ fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'
         }
     }
     Ok(json!({"version":2,"source":evidence_source(&order.entry["sourceOrder"])?,
+        "sourceAnchor":evidence_source_anchor(&order.entry["sourceOrder"])?,
         "observations":observations,"trainingCounts":counts}))
 }
 // Some(true): same used facts; Some(false): a verified used fact changed;
@@ -457,7 +466,8 @@ pub(crate) fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Opt
     let used=&proof["used"];
     if !valid_used_order_evidence(used)||source["learningActive"]!=true{return Ok(None);}
     let digest=evidence_source(source)?;
-    if used["source"].as_str()!=Some(digest.as_str()){return Ok(None);}
+    if used["source"].as_str()!=Some(digest.as_str())&&
+        used["sourceAnchor"].as_str()!=Some(evidence_source_anchor(source)?.as_str()){return Ok(None);}
     let compared=observations::compare_for_approval(source)?;
     if compared["status"]!="compared"||compared["auditCoverage"]!="verified_manifest"{
         return Err("검증된 정정 이력 누락".into());
@@ -493,9 +503,11 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
     for edit in source["postConfirmationEdits"].as_array().into_iter().flatten(){
         if let Some(id)=edit["eventId"].as_str(){*event_counts.entry(id).or_insert(0usize)+=1;}
     }
+    let anchor=evidence_source_anchor(source)?;
     for record in used{
         let proof_set=&record["used"];
-        if !valid_used_order_evidence(proof_set)||proof_set["source"].as_str()!=Some(source_digest){
+        let same_source=proof_set["source"].as_str()==Some(source_digest);
+        if !valid_used_order_evidence(proof_set)||(!same_source&&proof_set["sourceAnchor"].as_str()!=Some(anchor.as_str())){
             results.push(None);continue;
         }
         let expected=proof_set["observations"].as_array().ok_or("승인 관측 근거 누락")?;
@@ -512,7 +524,10 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
             (ids.len()==events.len()).then_some(ids)
         });
         let mut changed=false;
-        let mut held=false;
+        // A changed broader context cannot establish continued validity
+        // on its own. It also cannot erase an independently verified
+        // committed edit anchored to this same confirmation.
+        let mut held=!same_source;
         for proof in expected{
             let Some(key)=proof_identity(proof)else{held=true;continue;};
             let Some(o)=indexed.get(&key).copied().flatten()else{held=true;continue;};
