@@ -1949,13 +1949,17 @@ impl<'a> FitReviewInputs<'a>{
         // diagnostic. Prepare a genuinely eligible approval in a read
         // snapshot, then retain the existing audit version check across
         // the final write boundary.
-        let approval=if let Some(review)=review{
+        let mut approval_held=false;
+        let mut approval=if let Some(review)=review{
             if approval_source.is_some(){
                 let read=conn.unchecked_transaction().map_err(|e|e.to_string())?;
                 self.check_version(&read)?;
-                let prepared=self.authorized_fit(&read,key,review,approval_source.as_ref())?;
+                let prepared=self.authorized_fit(&read,key,review,approval_source.as_ref());
                 read.commit().map_err(|e|e.to_string())?;
-                prepared
+                match prepared{
+                    Ok(value)=>value,
+                    Err(error)=>{eprintln!("승인 준비 보류: {error}");approval_held=true;None}
+                }
             }else{None}
         }else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
@@ -1964,14 +1968,47 @@ impl<'a> FitReviewInputs<'a>{
             None
         };
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
-        self.check_version(&tx)?;
-        let source_guard=if approval.is_some(){Some(lock_approval_source(business,revision)?)}else{None};
-        recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
-        if approval.is_some(){
-            let latest:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
-                [],|r|r.get(0)).map_err(|e|e.to_string())?;
-            if latest!=revision{return Err("승인 저장 직전 원본 개정 변경".into());}
+        if PreviewStore::fit_source_version(&tx)?!=self.version{
+            // Recheck the actual diagnostic inputs. A prepared approval
+            // still belongs to the earlier reference snapshot.
+            self.refresh(&tx)?;
+            if approval.take().is_some(){approval_held=true;}
         }
+        self.check_version(&tx)?;
+        let mut source_guard=if approval.is_some(){
+            match lock_approval_source(business,revision){
+                Ok(guard)=>Some(guard),
+                Err(error)=>{eprintln!("승인 저장 잠금 보류: {error}");approval=None;approval_held=true;None}
+            }
+        }else{None};
+        let latest:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+            [],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if latest!=revision{return Err("적합 저장 직전 원본 개정 변경".into());}
+        if let Some(approved)=approval.as_ref(){
+            tx.execute_batch("SAVEPOINT approval_finish").map_err(|e|e.to_string())?;
+            let stored=recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,Some(approved),approval_source.as_ref());
+            if let Err(error)=stored{
+                tx.execute_batch("ROLLBACK TO approval_finish; RELEASE approval_finish").map_err(|e|e.to_string())?;
+                source_guard.take();
+                eprintln!("승인 확정 보류: {error}");
+                approval_held=true;
+            }else{
+                tx.execute_batch("RELEASE approval_finish").map_err(|e|e.to_string())?;
+                tx.commit().map_err(|e|e.to_string())?;
+                drop(source_guard);
+                return Ok(());
+            }
+        }
+        // No authorization is minted by a diagnostic. If a separate
+        // approval-only operation failed, preserve the completed genuine
+        // diagnostic and the already-consumed independent input.
+        let mut held;
+        let diagnostic=if approval_held{
+            held=result.clone();
+            held["probability"]["approvalReview"]["reason"]=json!("approval_finalization_held");
+            &held
+        }else{result};
+        recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,diagnostic,None,None)?;
         tx.commit().map_err(|e|e.to_string())?;
         drop(source_guard);
         Ok(())
