@@ -401,11 +401,17 @@ pub(crate) fn valid_used_order_evidence(used:&Value)->bool{
             eligibility.get("client").is_some_and(|v|v.is_null()||v.as_str().is_some_and(|s|!s.is_empty()))&&
             used["trainingCounts"].is_null();
     }
-    used["cohortEligibility"].is_null()&&proofs.iter().all(|p|
-        proof_identity(p).is_some()&&valid_digest(&p["digest"])&&p["protection"].is_boolean()&&
+    let mut seen=BTreeSet::new();
+    let counts=&used["trainingCounts"];
+    let counts_valid=counts.is_null()||counts.as_object().is_some_and(|counts|
+        counts.len()==3&&["weakCandidateOrders","explicitPositiveCandidateOrders","explicitNegativeCandidateOrders"]
+            .iter().all(|key|counts.get(*key).and_then(Value::as_object).is_some_and(|roles|
+                roles.iter().all(|(role,n)|weights::TYPE_ROLES.contains(&role.as_str())&&n.as_u64()==Some(1)))));
+    counts_valid&&used["cohortEligibility"].is_null()&&proofs.iter().all(|p|
+        proof_identity(p).zip(p["protection"].as_bool()).is_some_and(|key|seen.insert(key))&&valid_digest(&p["digest"])&&
         (version==Some(1)||p["key"][0].as_object().is_some_and(|v|v.len()==2)))
 }
-fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>,version:u64)->Result<String,String>{
+pub(super) fn evidence_observation(o:&Value,protection:bool,exact:Option<&Value>,version:u64)->Result<String,String>{
     if protection{
         // Same five facts and exact business value already consumed by
         // the existing protection replay; also bind the verified chain.
@@ -446,12 +452,16 @@ fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'
 // Some(true): same used facts; Some(false): a verified used fact changed;
 // None: the source/audit/identity is incomplete, not an invalidation proof.
 // Recompare confirmed facts only. Never run the recognition engine again.
-pub(crate) fn verify_used_order_evidence(source:&Value,used:&Value)->Result<Option<bool>,String>{
+pub(crate) fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Option<bool>,String>{
+    let used=&proof["used"];
     if !valid_used_order_evidence(used)||source["learningActive"]!=true{return Ok(None);}
     let digest=evidence_source(source)?;
     if used["source"].as_str()!=Some(digest.as_str()){return Ok(None);}
-    let compared=verified_comparison(source)?;
-    Ok(verify_compared_used_evidence(source,&digest,&compared,&[used])?.into_iter().next().flatten())
+    let compared=observations::compare_for_approval(source)?;
+    if compared["status"]!="compared"||compared["auditCoverage"]!="verified_manifest"{
+        return Err("검증된 정정 이력 누락".into());
+    }
+    Ok(verify_compared_used_evidence(source,&digest,&compared,&[proof])?.into_iter().next().flatten())
 }
 // A native delta may touch several approval contexts and both slots.
 // Reuse the already verified comparison, occurrence index and digest
@@ -478,7 +488,12 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
     let mut owners=None;
     let mut digests=BTreeMap::new();
     let mut results=Vec::with_capacity(used.len());
-    for proof_set in used{
+    let mut event_counts=BTreeMap::new();
+    for edit in source["postConfirmationEdits"].as_array().into_iter().flatten(){
+        if let Some(id)=edit["eventId"].as_str(){*event_counts.entry(id).or_insert(0usize)+=1;}
+    }
+    for record in used{
+        let proof_set=&record["used"];
         if !valid_used_order_evidence(proof_set)||proof_set["source"].as_str()!=Some(source_digest){
             results.push(None);continue;
         }
@@ -492,13 +507,23 @@ fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Valu
             results.push(valid.then_some(true));continue;
         }
         let version=proof_set["version"].as_u64().ok_or("승인 근거 규격 누락")?;
+        let prior_events=record["workflowBoundary"]["events"].as_array().and_then(|events|{
+            let ids=events.iter().map(|id|id.as_str().filter(|s|!s.is_empty())).collect::<Option<BTreeSet<_>>>()?;
+            (ids.len()==events.len()).then_some(ids)
+        });
         let mut changed=false;
         let mut held=false;
         for proof in expected{
             let Some(key)=proof_identity(proof)else{held=true;continue;};
             let Some(o)=indexed.get(&key).copied().flatten()else{held=true;continue;};
             if !eligible_observation(o){
-                if o["confirmedUsedFactChange"]==true{changed=true;}else{held=true;}
+                let change=&o["confirmedUsedFactChange"];
+                let original=if proof["protection"]==true{&change["protectedDigest"]}
+                    else if version==1{&change["legacyDigest"]}else{&change["digest"]};
+                let new_event=prior_events.as_ref().is_some_and(|old|
+                    change["events"].as_array().is_some_and(|events|events.iter().filter_map(Value::as_str)
+                        .any(|id|!old.contains(id)&&event_counts.get(id)==Some(&1))));
+                if original==&proof["digest"]&&new_event{changed=true;}else{held=true;}
                 continue;
             }
             let protection=proof["protection"]==true;

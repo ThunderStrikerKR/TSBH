@@ -551,13 +551,16 @@ pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:
     let used=&proof["used"];
     if !crate::gateway::valid_used_order_evidence(used)||input["learningActive"]!=true{return Ok(ApprovalEvidence::Held);}
     let digest=fingerprint(input)?;
+    let comparison=if proof["fingerprint"].as_str()==Some(digest.as_str()){None}else{
+        crate::gateway::verify_used_order_evidence(input,proof)?
+    };
+    if comparison==Some(false){return Ok(ApprovalEvidence::Invalid);}
     let facts=match verified_facts(tx,scope,id,&digest){
         Ok(Some(facts))=>facts,Ok(None)=>return Ok(ApprovalEvidence::Held),
         Err(e) if !e.storage_failure()=>return Ok(ApprovalEvidence::Held),
         Err(e)=>return Err(e.into()),
     };
-    approval_input_state_with_facts(proof,input,context,&digest,&facts,||
-        crate::gateway::verify_used_order_evidence(input,used))
+    approval_input_state_with_facts(proof,input,context,&digest,&facts,||Ok(comparison))
 }
 fn approval_input_state_with_facts(proof:&Value,input:&Value,context:&Value,digest:&str,facts:&VerifiedFacts,
     compare:impl FnOnce()->Result<Option<bool>,String>)->Result<ApprovalEvidence,String>{
@@ -626,7 +629,7 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
     let projections=order_ids.iter().copied().zip(&projections).collect::<BTreeMap<_,_>>();
     let references=parsed.iter().flatten().flatten()
         .filter_map(|record|id.and_then(|id|record["evidence"].get(id)))
-        .map(|proof|&proof["used"]).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     let comparisons=if let Some((_,input,Some(compared)))=delta{
         match crate::gateway::verify_used_order_evidence_many(input,compared,&references){
             Ok(results)=>results,
@@ -637,11 +640,6 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
         }
     }else{vec![None;references.len()]};
     let mut comparisons=comparisons.into_iter();
-    let facts=if let Some((prepared,_,_))=delta.filter(|_|!references.is_empty()){
-        match verified_facts(tx,scope,&prepared.id,&prepared.digest){
-            Ok(facts)=>facts,Err(e) if !e.storage_failure()=>None,Err(e)=>return Err(e.into()),
-        }
-    }else{None};
     for ((key,mut current,mut previous),records) in rows.into_iter().zip(&parsed){
         let old=(current.clone(),previous.clone());
         for (slot,record) in [&mut current,&mut previous].into_iter().zip(records){
@@ -656,14 +654,7 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
                 evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str()))
                     .any(|(order,proof)|projections.get(order.as_str()).is_some_and(|p|
                         p.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid)));
-            let changed=if lifecycle_invalid{true}else if let (Some(proof),Some(facts),Some((prepared,input,_)))=(proof,facts.as_ref(),delta){
-                match approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
-                    &prepared.digest,facts,||Ok(comparison)){
-                    Ok(ApprovalEvidence::Invalid)=>true,
-                    Ok(_)=>false,
-                    Err(error)=>{eprintln!("승인 원장 근거 확인 보류: {error}");false}
-                }
-            }else{false};
+            let changed=lifecycle_invalid||comparison==Some(false);
             if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
                 *slot=None;
             }

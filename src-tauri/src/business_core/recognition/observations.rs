@@ -1157,7 +1157,7 @@ pub(super) fn protected_business_value_indexed<'a>(units:&[u16],rs:&'a Value,o:&
         _=>None
     }
 }
-fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])->Result<(),String>{
+fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value],approval:bool)->Result<(),String>{
     let Some(live)=payload.get("currentRecipients")else{return Ok(());};
     let frozen=&payload["confirmationSnapshot"]["recipients"];
     let edits=payload["postConfirmationEdits"].as_array().ok_or("확정 후 정정 이력 형식 오류")?;
@@ -1166,8 +1166,9 @@ fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])
         ||!e["after"].as_array().is_some_and(|r|r.len()==1)){
         return Err("확정 후 정정 이력 형식 오류".into());
     }
+    let mut owners=None;
     for o in observations.iter_mut().filter(|o|o["eligibleForCandidateLearning"]==true){
-        let mut confirmed_change=false;
+        let mut confirmed_changes=BTreeSet::new();
         let valid=position(units,&o["source"]).is_some_and(|s|{
             let task=o["task"].as_str().unwrap_or("");
             let kind=o["sourceKind"].as_str().unwrap_or("");
@@ -1189,16 +1190,31 @@ fn revalidate_later_edits(payload:&Value,units:&[u16],observations:&mut [Value])
                     std::iter::once(new_row).chain(rows(&new_row["items"])).all(|target|
                         target["sources"].as_array().is_some_and(|sources|sources.iter().all(|source|
                             position(units,source).is_some_and(|p|p!=s))));
-                if next.is_some()||removed{confirmed_change=true;}
+                if approval&&(next.is_some()||removed){
+                    if let Some(id)=edit["eventId"].as_str().filter(|v|!v.is_empty()){
+                        confirmed_changes.insert(id);
+                    }
+                }
             }
             unchanged
         });
         if !valid{
+            // Bind the actual original observation, not just its occurrence
+            // or a boolean produced by a later edit.
+            if !confirmed_changes.is_empty(){
+                let digest=super::learning_profile::evidence_observation(o,false,None,2)?;
+                let legacy=super::learning_profile::evidence_observation(o,false,None,1)?;
+                let protected=if o["finalFactVerified"]==true{
+                    let exact=protected_business_value_indexed(units,frozen,o,&mut owners);
+                    Some(super::learning_profile::evidence_observation(o,true,exact.as_ref(),2)?)
+                }else{None};
+                o["confirmedUsedFactChange"]=json!({"events":confirmed_changes,"digest":digest,
+                    "legacyDigest":legacy,"protectedDigest":protected});
+            }
             o["outcome"]=json!("changed_requires_review");
             o["eligibleForCandidateLearning"]=json!(false);
             o["requiresReview"]=json!(true);
             o["reason"]=json!("post_confirmation_edit_requires_review");
-            if confirmed_change{o["confirmedUsedFactChange"]=json!(true);}
             if let Some(object)=o.as_object_mut(){
                 object.remove("positiveCandidates");object.remove("negativeCandidates");
             }
@@ -1389,6 +1405,12 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
 }
 
 pub(super) fn compare(payload:&Value)->Result<Value,String>{
+    compare_inner(payload,false)
+}
+pub(super) fn compare_for_approval(payload:&Value)->Result<Value,String>{
+    compare_inner(payload,true)
+}
+fn compare_inner(payload:&Value,approval:bool)->Result<Value,String>{
     let snapshot=&payload["confirmationSnapshot"];
     let Some(raw)=snapshot["raw"].as_str().filter(|raw|!raw.trim().is_empty())
     else{return Ok(json!({"status":"unavailable","observations":[]}));};
@@ -1510,7 +1532,7 @@ pub(super) fn compare(payload:&Value)->Result<Value,String>{
         o["auditEvidenceStatus"]=json!(status);
     }
     verify_learning_sources(&units,first,&mut observations);
-    revalidate_later_edits(payload,&units,&mut observations)?;
+    revalidate_later_edits(payload,&units,&mut observations,approval)?;
     let coverage=audit_coverage(payload);
     if matches!(coverage,"invalid_manifest"|"incomplete_history") ||
         baseline.get("auditEventIds").is_some()&&coverage!="verified_manifest"{
@@ -1905,7 +1927,7 @@ mod tests{
                 obs(&quantity,"quantity"),obs(&quantity,"quantity_link"),obs(&quantity,"type")];
             let payload=json!({"confirmationSnapshot":{"recipients":[row]},
                 "currentRecipients":[live],"postConfirmationEdits":[{"before":[row],"after":[changed]}]});
-            revalidate_later_edits(&payload,&raw.encode_utf16().collect::<Vec<_>>(),&mut observations).unwrap();
+            revalidate_later_edits(&payload,&raw.encode_utf16().collect::<Vec<_>>(),&mut observations,false).unwrap();
             assert!(observations[..3].iter().all(|o|o["eligibleForCandidateLearning"]==true));
             assert!(observations[3..5].iter().all(|o|o["eligibleForCandidateLearning"]==false
                 &&o["outcome"]=="changed_requires_review"));
@@ -1939,7 +1961,7 @@ mod tests{
             let payload=json!({"confirmationSnapshot":{"recipients":initial},
                 "currentRecipients":[edited,other],"postConfirmationEdits":[{"before":[row],"after":[edited]}]});
             let mut facts=observations();
-            revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+            revalidate_later_edits(&payload,&units,&mut facts,false).unwrap();
             assert!(facts[..2].iter().all(|o|o["eligibleForCandidateLearning"]==false));
             assert!(facts[2..].iter().all(|o|o["eligibleForCandidateLearning"]==true));
         }
@@ -1947,7 +1969,7 @@ mod tests{
         edited["items"][0]["sources"]=json!([quantity]);
         let payload=json!({"confirmationSnapshot":{"recipients":initial},
             "currentRecipients":[edited,other],"postConfirmationEdits":[{"before":[row],"after":[edited]}]});
-        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts,false).unwrap();
         assert!(facts[2..4].iter().all(|o|o["eligibleForCandidateLearning"]==false));
         assert_eq!(facts[4]["eligibleForCandidateLearning"],true);
         let mut moved=row.clone();moved["items"]=json!([]);
@@ -1955,7 +1977,7 @@ mod tests{
         let payload=json!({"confirmationSnapshot":{"recipients":initial},
             "currentRecipients":[moved,destination],"postConfirmationEdits":[{"before":[row],"after":[moved]},
                 {"before":[other],"after":[destination]}]});
-        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts).unwrap();
+        let mut facts=observations();revalidate_later_edits(&payload,&units,&mut facts,false).unwrap();
         assert_eq!(facts[2]["eligibleForCandidateLearning"],false);
         // Only the ownership assertion is tested by this transfer. Whether
         // a row-local edit history proves continuous item-to-count linkage
@@ -1977,7 +1999,7 @@ mod tests{
             let payload=json!({"confirmationSnapshot":{"recipients":[row]},
                 "currentRecipients":[after],"postConfirmationEdits":[{"before":[row],"after":[after]}]});
             let mut observations=vec![obs.clone()];
-            revalidate_later_edits(&payload,&units,&mut observations).unwrap();
+            revalidate_later_edits(&payload,&units,&mut observations,false).unwrap();
             assert_eq!(observations[0]["eligibleForCandidateLearning"],json!(expected));
         }
     }

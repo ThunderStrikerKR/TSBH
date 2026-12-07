@@ -696,7 +696,8 @@ fn contribution(order:&Value,comparison:Option<&mut Option<Value>>)->Result<Opti
         ||order["deletedAt"].as_str().is_some_and(|v|!v.trim().is_empty()){return Ok(None);}
     let structure=&snapshot["recognitionBaseline"]["initialAnalysis"]["documentStructure"];
     let Some(p)=pattern(structure)else{return Ok(None);};
-    let compared=super::observations::compare(order)?;
+    let compared=if comparison.is_some(){super::observations::compare_for_approval(order)?}
+        else{super::observations::compare(order)?};
     let coverage=compared["auditCoverage"].as_str().unwrap_or("unavailable").to_owned();
     let mut groups=BTreeMap::new();
     if compared["status"]!="compared"||coverage!="verified_manifest"{return Ok(Some((groups,coverage)));}
@@ -758,9 +759,9 @@ pub(super) fn summarize_confirmation(order:&Value)->Result<Value,String>{
 }
 // Native delta consumers reuse the verified comparison that actually
 // produced the contribution, without adding it to the public report.
-pub(crate) fn summarize_confirmation_with_comparison(order:&Value)->Result<(Value,Option<Value>),String>{
+pub(crate) fn summarize_confirmation_with_comparison(order:&Value,approval:bool)->Result<(Value,Option<Value>),String>{
     let mut compared=None;
-    let report=statistics_inner(&json!({"orders":[order]}),Some(&mut compared))?;
+    let report=statistics_inner(&json!({"orders":[order]}),approval.then_some(&mut compared))?;
     Ok((report,compared))
 }
 #[cfg(test)]
