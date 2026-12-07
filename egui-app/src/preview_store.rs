@@ -1162,9 +1162,9 @@ fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
 
 // Both the operating reader and the restoration writer use the same
 // live source/audit check. The caller has already checked sealed facts.
-// Restoration additionally requires proof of the frozen catalog content;
-// current content is sufficient only on an exact digest match. A historic
-// catalog not present in this projection stays held, never invalidated.
+// Restoration additionally verifies frozen catalog content through the
+// existing current/backup catalog resolver. Missing catalog data stays
+// held, never invalidated merely because a backup is unavailable.
 fn live_approval_policy(tx:&rusqlite::Transaction<'_>,key:&str,record:&Value,state:&Value,
     restore:bool)->Result<Option<crate::gateway::StoredTypePolicy>,String>{
     if operational_approval_authority().is_none(){return Ok(None);}
@@ -1174,18 +1174,21 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,key:&str,record:&Value,sta
     let Some(policy)=record["input"].as_str().and_then(|input|
         crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(None);};
     let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(None);};
-    let catalog=if restore{Some(crate::gateway::current_learning_catalog_digest(state)?)}else{None};
+    let mut catalogs=std::collections::BTreeSet::new();
     let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
     for mut input in learning_inputs(state,&ids){
         if input["learningActive"]!=true{return Ok(None);}
-        if let Some(expected)=catalog.as_deref(){
-            if input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
-                ["recognitionContext"]["catalogInputDigest"].as_str()!=Some(expected){return Ok(None);}
+        if restore{
+            let Some(digest)=input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["recognitionContext"]["catalogInputDigest"].as_str()
+                .filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()))else{return Ok(None);};
+            catalogs.insert(digest.to_owned());
         }
         attach_learning_audit(tx,&mut input)?;
         let Some(id)=input["id"].as_str()else{return Ok(None);};
         if evidence[id]["fingerprint"]!=recognition_learning_store::fingerprint(&input)?{return Ok(None);}
     }
+    if restore&&!crate::gateway::verify_learning_catalogs(state,catalogs)?{return Ok(None);}
     Ok(Some(policy))
 }
 
