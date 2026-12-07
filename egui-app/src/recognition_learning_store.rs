@@ -189,7 +189,15 @@ pub(super) fn approval_references(tx:&Transaction<'_>,scope:&str,ids:Option<&[St
         Ok((r.get::<_,String>(0)?,r.get::<_,rusqlite::types::Value>(1)?,r.get::<_,rusqlite::types::Value>(2)?)))
         .map_err(|e|e.to_string())?;
     for row in rows{
-        let (key,current,previous)=row.map_err(|e|e.to_string())?;
+        let (key,current,previous)=match row{
+            Ok(row)=>row,
+            Err(error)=>{
+                let error=LearningError::order_row(error);
+                if error.storage_failure(){return Err(error.into());}
+                result.held+=1;
+                continue;
+            }
+        };
         let mut slots:[Option<(String,Value)>;2]=Default::default();
         for (i,encoded) in [current,previous].into_iter().enumerate(){
             let encoded=match encoded{
@@ -658,7 +666,7 @@ pub(super) fn approved_slots(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Op
 pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String,
     // Only an observation-based removal depends on this audit snapshot.
     // A proved workflow cancellation is independent of the derived ledger.
-    audits:Option<Vec<(String,Value)>>}
+    audits:Option<Vec<(String,std::sync::Arc<Value>)>>}
 pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
     selected:&ApprovalReferences,delta:&BTreeMap<String,(Value,Option<Value>)>)->Result<(Vec<ApprovalRevocation>,usize),String>{
     let rows=&selected.rows;
@@ -719,12 +727,16 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
             };
             (&recovered_input,&recovered_comparison)
         };
+        // Share one immutable audit snapshot per order across all slots.
+        // Only allocate when an actual invalidation needs this evidence.
+        let mut audit_snapshot=None;
         match crate::gateway::verify_used_order_evidence_many(input,compared,&proofs){
             Ok(results)=>for ((row,slot,_),comparison) in remaining.into_iter().zip(results){
                 if comparison==Some(false){
                     let audits=invalid.entry((row,slot)).or_insert_with(||Some(Vec::new()));
                     if let Some(audits)=audits.as_mut(){
-                        audits.push((order_id.to_owned(),input["recognitionAuditEvents"].clone()));
+                        let snapshot=audit_snapshot.get_or_insert_with(||std::sync::Arc::new(input["recognitionAuditEvents"].clone()));
+                        audits.push((order_id.to_owned(),std::sync::Arc::clone(snapshot)));
                     }
                 }else if comparison.is_none()&&!invalid.contains_key(&(row,slot)){deferred+=1;}
             },
@@ -753,7 +765,7 @@ pub(super) fn verify_revocation_audits(tx:&Transaction<'_>,updates:&mut Vec<Appr
     }
     updates.retain(|update|{
         let valid=update.audits.as_ref().is_none_or(|proofs|proofs.iter().any(|(id,expected)|
-            audits.get(id).and_then(Option::as_ref)==Some(expected)));
+            audits.get(id).and_then(Option::as_ref)==Some(expected.as_ref())));
         if !valid{deferred+=1;}
         valid
     });
@@ -869,14 +881,16 @@ mod pattern_learning_ledger_tests{
             VALUES(?1,?2,'mixed','{broken',?3)",params!["db",FEATURE_VERSION,record]).unwrap();
         tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current)
             VALUES(?1,?2,'unknown','{}')",params!["db",FEATURE_VERSION]).unwrap();
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current)
+            VALUES(?1,?2,X'01',?3)",params!["db",FEATURE_VERSION,record]).unwrap();
         let selected=approval_references(&tx,"db",Some(&["a".to_owned()])).unwrap();
-        assert_eq!(selected.held,2);
+        assert_eq!(selected.held,3);
         assert_eq!(selected.orders,BTreeSet::from(["a".to_owned()]));
         assert!(prepare_approval_revocations(&tx,&json!({}),&selected,&BTreeMap::new()).is_err());
         let state=json!({"revision":2,"orders":[{"id":"a","deletedAt":"2026-01-01T00:00:00Z"}],
             "workflow":{"shipments":[],"groups":[],"events":[]}});
         let (mut updates,held)=prepare_approval_revocations(&tx,&state,&selected,&BTreeMap::new()).unwrap();
-        assert_eq!(held,2);
+        assert_eq!(held,3);
         assert_eq!(updates.len(),1);
         assert_eq!(verify_revocation_audits(&tx,&mut updates).unwrap(),0);
         assert_eq!(apply_approval_revocations(&tx,"db",&updates).unwrap(),0);
