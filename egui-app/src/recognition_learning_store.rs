@@ -618,6 +618,12 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
     let parsed=rows.iter().map(|(_,current,previous)|
         [current,previous].map(|slot|slot.as_ref().and_then(|text|serde_json::from_str::<Value>(text).ok())))
         .collect::<Vec<_>>();
+    let order_ids=parsed.iter().flatten().flatten().filter_map(|record|record["evidence"].as_object())
+        .flat_map(|evidence|evidence.keys().map(String::as_str))
+        .filter(|order|id.is_none_or(|id|id==*order)).collect::<BTreeSet<_>>();
+    let order_ids=order_ids.into_iter().collect::<Vec<_>>();
+    let projections=super::learning_orders(state,&order_ids,true);
+    let projections=order_ids.iter().copied().zip(&projections).collect::<BTreeMap<_,_>>();
     let references=parsed.iter().flatten().flatten()
         .filter_map(|record|id.and_then(|id|record["evidence"].get(id)))
         .map(|proof|&proof["used"]).collect::<Vec<_>>();
@@ -648,7 +654,8 @@ pub(super) fn reconcile_approvals(tx:&Transaction<'_>,scope:&str,state:&Value,
             if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
             let lifecycle_invalid=record["evidence"].as_object().is_some_and(|evidence|
                 evidence.iter().filter(|(order,_)|id.is_none_or(|id|id==order.as_str()))
-                    .any(|(order,proof)|super::workflow_approval_state(state,order,&proof["workflowBoundary"])==ApprovalEvidence::Invalid));
+                    .any(|(order,proof)|projections.get(order.as_str()).is_some_and(|p|
+                        p.approval_state(&proof["workflowBoundary"])==ApprovalEvidence::Invalid)));
             let changed=if lifecycle_invalid{true}else if let (Some(proof),Some(facts),Some((prepared,input,_)))=(proof,facts.as_ref(),delta){
                 match approval_input_state_with_facts(proof,input,&record["candidate"]["context"],
                     &prepared.digest,facts,||Ok(comparison)){
