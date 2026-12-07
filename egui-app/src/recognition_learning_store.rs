@@ -156,28 +156,45 @@ pub(super) fn approval_storage_exists(tx:&Transaction<'_>)->Result<bool,String>{
 pub(super) struct ApprovalReferences{
     rows:Vec<(String,[Option<(String,Value)>;2])>,
     pub(super) orders:BTreeSet<String>,
+    pub(super) held:usize,
 }
 pub(super) fn approval_references(tx:&Transaction<'_>,scope:&str,ids:Option<&[String]>)->Result<ApprovalReferences,String>{
-    let mut result=ApprovalReferences{rows:Vec::new(),orders:BTreeSet::new()};
+    let mut result=ApprovalReferences{rows:Vec::new(),orders:BTreeSet::new(),held:0};
     if ids.is_some_and(<[String]>::is_empty)||!approval_storage_exists(tx)?{return Ok(result);}
     let encoded=ids.map(serde_json::to_string).transpose().map_err(|e|e.to_string())?;
     let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
         WHERE scope=?1 AND feature_version=?2 AND
-        (?3 IS NULL OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence')
+        (?3 IS NULL
+         OR (a.current IS NOT NULL AND CASE WHEN json_valid(a.current) THEN
+             COALESCE(json_type(a.current,'$.evidence'),'missing')<>'object'
+             OR NOT EXISTS(SELECT 1 FROM json_each(a.current,'$.evidence')) ELSE 1 END)
+         OR (a.previous IS NOT NULL AND CASE WHEN json_valid(a.previous) THEN
+             COALESCE(json_type(a.previous,'$.evidence'),'missing')<>'object'
+             OR NOT EXISTS(SELECT 1 FROM json_each(a.previous,'$.evidence')) ELSE 1 END)
+         OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.current) THEN a.current ELSE NULL END,'$.evidence')
             WHERE key IN (SELECT value FROM json_each(?3))) OR
          EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(a.previous) THEN a.previous ELSE NULL END,'$.evidence')
             WHERE key IN (SELECT value FROM json_each(?3))))").map_err(|e|e.to_string())?;
     let selected=ids.map(|ids|ids.iter().map(String::as_str).collect::<BTreeSet<_>>());
     let rows=stmt.query_map(params![scope,FEATURE_VERSION,encoded],|r|
-        Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))
+        Ok((r.get::<_,String>(0)?,r.get::<_,rusqlite::types::Value>(1)?,r.get::<_,rusqlite::types::Value>(2)?)))
         .map_err(|e|e.to_string())?;
     for row in rows{
         let (key,current,previous)=row.map_err(|e|e.to_string())?;
         let mut slots:[Option<(String,Value)>;2]=Default::default();
         for (i,encoded) in [current,previous].into_iter().enumerate(){
-            let Some(encoded)=encoded else{continue;};
-            let record:Value=serde_json::from_str(&encoded).map_err(|_|"승인 저장 규격 오류")?;
-            let Some(evidence)=record["evidence"].as_object()else{continue;};
+            let encoded=match encoded{
+                rusqlite::types::Value::Null=>continue,
+                rusqlite::types::Value::Text(s)=>s,
+                _=>{result.held+=1;continue;}
+            };
+            let record:Value=match serde_json::from_str(&encoded){
+                Ok(record)=>record,
+                Err(_)=>{result.held+=1;continue;}
+            };
+            let Some(evidence)=record["evidence"].as_object().filter(|e|!e.is_empty())else{
+                result.held+=1;continue;
+            };
             let mut relevant=false;
             for id in evidence.keys().filter(|id|selected.as_ref().is_none_or(|ids|ids.contains(id.as_str()))){
                 result.orders.insert(id.clone());
@@ -630,10 +647,11 @@ pub(super) struct ApprovalRevocation{key:String,current:bool,encoded:String,
 pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
     selected:&ApprovalReferences,delta:&BTreeMap<String,(Value,Option<Value>)>)->Result<(Vec<ApprovalRevocation>,usize),String>{
     let rows=&selected.rows;
+    if rows.is_empty(){return Ok((Vec::new(),selected.held));}
     let Some(revision)=state["revision"].as_u64()else{return Err("승인 원본 개정 누락".into());};
     let mut references=BTreeMap::<&str,Vec<(usize,usize,&Value)>>::new();
     let mut invalid=BTreeMap::new();
-    let mut deferred=0;
+    let mut deferred=selected.held;
     for (row,(_,records)) in rows.iter().enumerate(){
         for (slot,record) in records.iter().enumerate(){
             let Some((_,record))=record else{continue;};
