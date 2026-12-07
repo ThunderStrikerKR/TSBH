@@ -916,7 +916,7 @@ impl PreviewStore {
             match recognition_learning_store::approved_current(&tx,&scope,&key){
                 Ok(Some(record))=>{
                     if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
-                        records.push(record);
+                        records.push((key,record));
                     }else if review{return Err("현재 승인 문맥 확인 보류".into());}
                 },
                 Ok(None)=>{},
@@ -927,33 +927,17 @@ impl PreviewStore {
         let state=crate::business_state::load()?;
         let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
         let mut profiles=Vec::new();
-        for record in records{
+        for (key,record) in records{
             match recognition_learning_store::approval_ledger_valid(&tx,&scope,&record){
                 Ok(true)=>{},
                 Ok(false)=>{if review{return Err("현재 승인 근거 확인 보류".into());}continue;},
                 Err(e)=>{if review{return Err(e);}continue;}
             }
-            let Some(policy)=record["input"].as_str().and_then(|input|
-                crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{
-                if review{return Err("현재 승인 규격 확인 보류".into());}
-                continue;
-            };
-            let evidence=record["evidence"].as_object().ok_or("승인 근거 누락")?;
-            let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
-            let mut valid=true;
-            for mut input in learning_inputs(&state,&ids){
-                if input["learningActive"]!=true{valid=false;break;}
-                if let Err(e)=attach_learning_audit(&tx,&mut input){
-                    if review{return Err(e.into());}valid=false;break;
-                }
-                let Some(id)=input["id"].as_str()else{valid=false;break;};
-                match recognition_learning_store::fingerprint(&input){
-                    Ok(digest) if evidence[id]["fingerprint"]==digest=>{},
-                    _=>{valid=false;break;}
-                }
+            match live_approval_policy(&tx,&key,&record,&state,false){
+                Ok(Some(policy))=>profiles.push(policy),
+                Ok(None)=>{if review{return Err("현재 승인 원본 또는 규격 확인 보류".into());}},
+                Err(e)=>{if review{return Err(e);}}
             }
-            if valid{profiles.push(policy);}
-            else if review{return Err("현재 승인 원본 확인 보류".into());}
         }
         tx.commit().map_err(|e|e.to_string())?;
         if crate::business_state::authorized_business_write_path()?.canonicalize()
@@ -1020,7 +1004,7 @@ impl PreviewStore {
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let tx=conn.transaction().map_err(|e|e.to_string())?;
-        for item in &prepared{recognition_learning_store::apply(&tx,&scope,item)?;}
+        for item in &prepared{recognition_learning_store::apply_with_source(&tx,&scope,item,false,state)?;}
         tx.commit().map_err(|e|e.to_string())?;
         // Another process may have committed between the revision read and
         // the separate derived DB commit. Quarantine this stale contribution.
@@ -1161,6 +1145,50 @@ fn attach_learning_audit(conn:&Connection,input:&mut Value)->Result<(),LearningE
     Ok(())
 }
 
+// A complete committed source can prove an order deletion or a whole
+// cancellation. Inactivity due to malformed/missing proof alone is not
+// a permanent revocation. Partial cancellation is not a whole-order proof.
+fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
+    let Some(orders)=state["orders"].as_array()else{return false;};
+    let Some(order)=orders.iter().find(|o|o["id"].as_str()==Some(id))else{return true;};
+    if order["deletedAt"].as_str().is_some_and(|s|!s.is_empty()){return true;}
+    let Some(shipments)=state["workflow"]["shipments"].as_array()else{return false;};
+    let mut live=shipments.iter().filter(|s|s["orderId"].as_str()==Some(id)&&s["legacyArchived"]!=true).peekable();
+    live.peek().is_some()&&live.all(|s|s["step"].as_i64()==Some(0)||
+        state["workflow"]["groups"].as_array().is_some_and(|groups|
+            s["groupId"].as_str().is_some_and(|gid|groups.iter().any(|g|
+                g["id"].as_str()==Some(gid)&&g["deletedAt"].as_str().is_some_and(|v|!v.is_empty())))))
+}
+
+// Both the operating reader and the restoration writer use the same
+// live source/audit check. The caller has already checked sealed facts.
+// Restoration additionally requires proof of the frozen catalog content;
+// current content is sufficient only on an exact digest match. A historic
+// catalog not present in this projection stays held, never invalidated.
+fn live_approval_policy(tx:&rusqlite::Transaction<'_>,key:&str,record:&Value,state:&Value,
+    restore:bool)->Result<Option<crate::gateway::StoredTypePolicy>,String>{
+    if operational_approval_authority().is_none(){return Ok(None);}
+    if record["candidate"]["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?{
+        return Ok(None);
+    }
+    let Some(policy)=record["input"].as_str().and_then(|input|
+        crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"],input))else{return Ok(None);};
+    let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(None);};
+    let catalog=if restore{Some(crate::gateway::current_learning_catalog_digest(state)?)}else{None};
+    let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
+    for mut input in learning_inputs(state,&ids){
+        if input["learningActive"]!=true{return Ok(None);}
+        if let Some(expected)=catalog.as_deref(){
+            if input["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+                ["recognitionContext"]["catalogInputDigest"].as_str()!=Some(expected){return Ok(None);}
+        }
+        attach_learning_audit(tx,&mut input)?;
+        let Some(id)=input["id"].as_str()else{return Ok(None);};
+        if evidence[id]["fingerprint"]!=recognition_learning_store::fingerprint(&input)?{return Ok(None);}
+    }
+    Ok(Some(policy))
+}
+
 // Reuse the same source projection and sealed fingerprint at selection and
 // commit. The latter read runs inside the SQLite write transaction because
 // reception audit writes do not share the business revision or learning lock.
@@ -1227,7 +1255,7 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
         let result=match (selected,current,prepared){
             (Ok((before,None)),Ok((now,None)),Ok(item)) if before==now=>{
                 tx.execute_batch("SAVEPOINT recovery_delta").map_err(|e|e.to_string())?;
-                let result=recognition_learning_store::apply_recovered(&tx,scope,&item);
+                let result=recognition_learning_store::apply_with_source(&tx,scope,&item,true,state);
                 if result.is_err(){
                     tx.execute_batch("ROLLBACK TO recovery_delta").map_err(|e|e.to_string())?;
                 }
@@ -1491,7 +1519,12 @@ impl<'a> FitReviewInputs<'a>{
             }
             None
         };
-        recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref())?;
+        let approval_source=if approval.is_some(){
+            let state=crate::business_state::load()?;
+            if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
+            Some(state)
+        }else{None};
+        recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
         tx.commit().map_err(|e|e.to_string())
     }
 }
@@ -2302,11 +2335,17 @@ mod pattern_learning_lifecycle_tests{
             "data":{"clientId":"c"},"recognitionBaseline":{"schemaVersion":1}}}],
             "workflow":{"groups":[{"id":"g"}],"shipments":[{"orderId":"a","groupId":"g","step":1}]}});
         assert_eq!(learning_input(&state,"a")["learningActive"],true);
+        assert!(!confirmed_learning_revocation(&state,"a"));
         state["workflow"]["shipments"][0]["step"]=json!(0);
         assert_eq!(learning_input(&state,"a")["learningActive"],false);
+        assert!(confirmed_learning_revocation(&state,"a"));
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({"orderId":"a","groupId":"g","step":1}));
+        assert!(!confirmed_learning_revocation(&state,"a"));
+        state["workflow"]["shipments"].as_array_mut().unwrap().pop();
         state["workflow"]["shipments"][0]["step"]=json!(1);
         state["workflow"]["groups"][0]["deletedAt"]=json!("t");
         assert_eq!(learning_input(&state,"a")["learningActive"],false);
+        assert!(confirmed_learning_revocation(&state,"a"));
         state["workflow"]["groups"][0]["deletedAt"]=Value::Null;
         state["orders"][0]["recipients"][0]["items"][0]["quantity"]=json!(2);
         let partial=learning_input(&state,"a");
@@ -2316,6 +2355,10 @@ mod pattern_learning_lifecycle_tests{
         state["orders"][0]["recipients"][0]["items"][0]["quantity"]=json!(1);
         assert_eq!(learning_input(&state,"a")["learningActive"],true);
         assert_eq!(learning_input(&state,"missing")["learningActive"],false);
+        assert!(confirmed_learning_revocation(&state,"missing"));
+        assert!(!confirmed_learning_revocation(&Value::Null,"missing"));
+        state["orders"][0]["deletedAt"]=json!("t");
+        assert!(confirmed_learning_revocation(&state,"a"));
     }
 }
 
