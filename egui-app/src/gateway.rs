@@ -299,6 +299,10 @@ pub trait BandoGateway: Send + Sync {
 }
 
 pub(crate) fn kakao_title_key(title:&str)->String{native_title_clients::key(title)}
+#[cfg(test)]
+pub(crate) fn learning_catalog_for_test(full:&Value)->Result<Value,String>{
+    management_catalog_projection(full)
+}
 fn management_catalog_projection(full:&Value)->Result<Value,String>{
     let (clients,mut settings)=crate::client_directory::project_index(full)?;
     settings["colorGuidanceGroups"]=full["settings"]

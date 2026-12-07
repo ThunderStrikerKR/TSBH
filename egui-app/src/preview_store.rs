@@ -2507,6 +2507,14 @@ mod pattern_learning_lifecycle_tests{
             {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대","origin":"FACTORY",
              "active":true,"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
         ],"aliases":[],"clients":[client]});
+        // Use the worker's real catalog projection at original analysis time.
+        // Keep the complete business catalog for the manual rules.
+        let mut worker_state=catalog.clone();
+        worker_state["orders"]=json!([]);
+        worker_state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
+        worker_state["settings"]=json!({});
+        worker_state["workflow"]=json!({"groups":[],"shipments":[],"events":[]});
+        let analysis_catalog=crate::gateway::learning_catalog_for_test(&worker_state).unwrap();
         let path=std::env::temp_dir().join(format!(
             "bando-egui-requested-audit-{}.sqlite",uuid::Uuid::new_v4()));
         let audit_db=Connection::open(&path).unwrap();
@@ -2560,7 +2568,7 @@ mod pattern_learning_lifecycle_tests{
             // Ensure a strict boundary even on a coarse system clock.
             std::thread::sleep(std::time::Duration::from_millis(2));
             let analysis_at=chrono::Utc::now().to_rfc3339();
-            let mut first=crate::gateway::analyze_learning_for_test(raw,&catalog).unwrap();
+            let mut first=crate::gateway::analyze_learning_for_test(raw,&analysis_catalog).unwrap();
             let digest=first["catalogInputDigest"].clone();
             first["recognitionContext"]=json!({"catalogRevision":catalog["revision"],
                 "catalogInputDigest":digest,"analysisAt":analysis_at});
@@ -2656,10 +2664,10 @@ mod pattern_learning_lifecycle_tests{
             state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
             state["settings"]=json!({});
             let prepared=rules::execute("reconcile_workflow",json!({"state":state,"draft":applied,"now":now,
-                "eventIds":(0..256).map(|i|format!("requested-reconcile-{i}")).collect::<Vec<_>>()})).unwrap();
+                "eventIds":(0..256).map(|i|format!("requested-reconcile-{index}-{i}")).collect::<Vec<_>>()})).unwrap();
             let confirmed=rules::execute("apply_workflow_action",json!({"state":prepared["state"],"action":"advance_group",
-                "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":"requested-confirm",
-                "auditEventIds":(0..256).map(|i|format!("requested-confirm-{i}")).collect::<Vec<_>>()})).unwrap();
+                "groupId":format!("group:{}",source.id),"now":now,"actor":"검증 담당자","eventId":format!("requested-confirm-{index}"),
+                "auditEventIds":(0..256).map(|i|format!("requested-confirm-{index}-{i}")).collect::<Vec<_>>()})).unwrap();
             assert_eq!(confirmed["step"],1);
             let boundary=approval_workflow_boundary(&confirmed["state"],&source.id).unwrap();
             use recognition_learning_store::ApprovalEvidence;
@@ -2678,6 +2686,16 @@ mod pattern_learning_lifecycle_tests{
             assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&boundary)==ApprovalEvidence::Invalid);
             let new_boundary=approval_workflow_boundary(&reconfirmed["state"],&source.id).unwrap();
             assert!(workflow_approval_state(&reconfirmed["state"],&source.id,&new_boundary)==ApprovalEvidence::Valid);
+            }
+            // Assemble the full test state from actual confirmed workflow
+            // records, not from the projected learning request.
+            if !unaffected{
+                worker_state["orders"].as_array_mut().unwrap().extend(
+                    confirmed["state"]["orders"].as_array().unwrap().iter().cloned());
+                for key in ["groups","shipments","events"]{
+                    worker_state["workflow"][key].as_array_mut().unwrap().extend(
+                        confirmed["state"]["workflow"][key].as_array().unwrap().iter().cloned());
+                }
             }
             let mut input=learning_input(&confirmed["state"],&source.id);
             input["recognitionAuditEvents"]=json!(events);
@@ -2698,7 +2716,7 @@ mod pattern_learning_lifecycle_tests{
             }
             if unaffected{
                 assert!(ty.is_object(),"explicit recipient must be eligible for the type context");
-                unaffected_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                unaffected_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
                 continue;
             }
             assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
@@ -2711,7 +2729,7 @@ mod pattern_learning_lifecycle_tests{
                 // Do not schedule this new generation until the first
                 // diagnostic has actually completed and reserved its holdout.
                 comparison_prepared.push(prepared);
-                comparison_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                comparison_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
                 continue;
             }
             let tx=conn.transaction().unwrap();
@@ -2727,7 +2745,7 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(sealed[&source.id]["explicitNegativeCandidateOrders"],json!({}),"{role}");
             tx.commit().unwrap();
             if index>=2{
-                entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+                entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
                 continue;
             }
             // A choice not tied to a requested review is not a new strong vote.
@@ -2739,7 +2757,7 @@ mod pattern_learning_lifecycle_tests{
             assert!(counts(&summarize(&no_audit),"type")["explicitPositiveCandidates"][role].is_null());
             // The same real native assignment/audit, not an injected approval.
             // A type proof does not depend on a later unrelated quantity edit.
-            let entry=json!({"sourceOrder":input,"frozenState":catalog});
+            let entry=json!({"sourceOrder":input,"frozenState":analysis_catalog});
             let used=crate::gateway::requested_observation_proof_for_test(&entry).unwrap();
             assert_eq!(used["observations"].as_array().unwrap().len(),1);
             assert_eq!(used["version"],2);
@@ -2811,7 +2829,7 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(crate::gateway::verify_used_order_evidence(&edited,&proof).unwrap(),Some(false));
             println!("requested-type-learning role={role} positive={} negative={} partial={}",
                 ty["explicitPositiveCandidates"],ty["explicitNegativeCandidates"],partial);
-            entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":catalog}));
+            entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
         }
         // Separate chronological cohorts, with no replicated orders and
         // no forced fitting. Inspect all existing order/distance tasks.
@@ -3048,7 +3066,28 @@ mod pattern_learning_lifecycle_tests{
         // twelve-order validation cohort. Neither rejection may read truth.
         let mut full_orders=request["orders"].as_array().unwrap().clone();
         full_orders.extend(comparison_entries.iter().cloned());
-        let full_request=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":full_orders});
+        // Replace the direct full60 request with the actual source and
+        // frozen-catalog preparation used by the worker. Audit and ledger
+        // remain in their existing isolated test connections.
+        let worker_query=json!({"pattern":pattern,"task":"type","initialReview":true});
+        let planned=std::collections::BTreeSet::from([None]);
+        let (sources,early)=crate::gateway::prepare_learning_sources(&worker_query,&worker_state,&planned).unwrap();
+        assert!(early.is_empty());
+        assert_eq!(sources.len(),60);
+        let audit_db=store.open_connection().unwrap();
+        let (full_request,coverage,failed_audits)=crate::gateway::prepare_learning_review(
+            &worker_query,&business,&worker_state,sources,Some(&audit_db)).unwrap();
+        drop(audit_db);
+        assert!(failed_audits.is_empty());
+        assert_eq!(coverage["matchedOrders"],60);
+        assert_eq!(coverage["unavailableOrders"],0);
+        let by_id=|orders:&[Value]|orders.iter().map(|entry|(
+            entry["sourceOrder"]["id"].as_str().unwrap().to_owned(),
+            entry["sourceOrder"].clone())).collect::<BTreeMap<_,_>>();
+        assert_eq!(by_id(full_request["orders"].as_array().unwrap()),by_id(&full_orders));
+        assert_eq!(full_request["frozenCatalogs"].as_object().unwrap().len(),1);
+        println!("native-worker-preparation selected=60 matched=60 audit_failures=0 exact source equality");
+        println!("native-worker-prior-consumed={}",json!(holdout));
         for compare_previous in [false,true]{
             let before=review_row(&conn);
             let mut full=FitReviewInputs::new(&full_request,"test",PreviewStore::fit_source_version(&conn).unwrap(),

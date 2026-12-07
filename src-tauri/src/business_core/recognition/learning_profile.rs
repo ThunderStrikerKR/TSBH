@@ -957,6 +957,18 @@ fn initial_cohorts(prepared:&mut PreparedOrders<'_>,as_of:&Date)->Result<Value,S
     let crossed=n-prepared.orders.len();
     prepared.excluded+=crossed;
     if crossed>0{*prepared.exclusion_reasons.entry("outside_or_crossing_cohort".into()).or_default()+=crossed;}
+    // Observe actual assigned cohorts in the existing opt-in native test.
+    // No operational telemetry or new retained evidence.
+    #[cfg(test)]
+    APPROVAL_REPLAY_COUNTS.with(|counts|{
+        if counts.borrow().is_some(){
+            let hashes=|part|prepared.orders.iter().filter(|o|o.part==part).map(|o|
+                format!("{:x}",Sha256::digest(o.entry["sourceOrder"]["id"].as_str().unwrap().as_bytes())))
+                .collect::<BTreeSet<_>>();
+            println!("native-cohort-selection={}",json!({"T":hashes(Cohort::Training),
+                "C":hashes(Cohort::Calibration),"V":hashes(Cohort::Validation)}));
+        }
+    });
     let count=|part|prepared.orders.iter().filter(|o|o.part==part).count();
     let requested=prepared.orders.iter().filter(|o|o.part==Cohort::Training&&
         o.labels.iter().any(learning_context::requested_type)).count();
@@ -2315,6 +2327,19 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     for order in prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration){
         calibration_orders.push(probability_order(order,ctx,None,None,true,approval_review,None));
     }
+    #[cfg(test)]
+    APPROVAL_REPLAY_COUNTS.with(|counts|{
+        if approval_review&&counts.borrow().is_some(){
+            let hash=|o:&PreparedOrder<'_>|format!("{:x}",Sha256::digest(
+                o.entry["sourceOrder"]["id"].as_str().unwrap().as_bytes()));
+            let training=training_members.iter().map(|o|hash(o)).collect::<BTreeSet<_>>();
+            let sampled=prepared.orders.iter().filter(|o|probability_supported&&o.part==Cohort::Calibration)
+                .zip(&calibration_orders).filter(|(_,result)|!result.samples.is_empty())
+                .map(|(o,_)|hash(o)).collect::<BTreeSet<_>>();
+            println!("native-cohort-observations={}",json!({"trainingContributors":training,
+                "calibrationWithSamples":sampled}));
+        }
+    });
     // Select and fit one clear improvement scope on calibration
     // samples only. No full-scope fit followed by a narrowed replay.
     let scope=if approval_review{select_type_scope(&calibration_orders,&support)}else{None};
