@@ -561,7 +561,7 @@ pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:
             ApprovalEvidence::Valid
         }else{ApprovalEvidence::Held});
     }
-    match super::super::gateway::verify_used_order_evidence(input,used){
+    match crate::gateway::verify_used_order_evidence(input,used){
         Ok(Some(true))=>{},
         Ok(Some(false))=>return Ok(ApprovalEvidence::Invalid),
         _=>return Ok(ApprovalEvidence::Held),
@@ -580,11 +580,17 @@ pub(super) fn approval_input_state(tx:&Transaction<'_>,scope:&str,id:&str,proof:
     Ok(ApprovalEvidence::Valid)
 }
 pub(super) fn approved_current(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<Value>,String>{
+    Ok(approved_effective(tx,scope,key)?.map(|(record,_)|record))
+}
+pub(super) fn approved_effective(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<(Value,bool)>,String>{
     if !approval_storage_exists(tx)?{return Ok(None);}
-    let record:Option<String>=tx.query_row("SELECT COALESCE(current,previous) FROM recognition_learning_approval
+    let row:Option<(Option<String>,bool)>=tx.query_row("SELECT COALESCE(current,previous),current IS NULL FROM recognition_learning_approval
         WHERE scope=?1 AND feature_version=?2 AND context_key=?3",params![scope,FEATURE_VERSION,key],
-        |r|r.get::<_,Option<String>>(0)).optional().map_err(|e|e.to_string())?.flatten();
-    record.map(|v|serde_json::from_str(&v).map_err(|_|"승인 저장 규격 오류".into())).transpose()
+        |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+    match row{
+        Some((Some(encoded),previous))=>Ok(Some((serde_json::from_str(&encoded).map_err(|_|"승인 저장 규격 오류")?,previous))),
+        _=>Ok(None),
+    }
 }
 // A confirmed whole-order deletion/cancellation or incompatible
 // contribution version permanently removes the affected record. Other
@@ -616,7 +622,7 @@ fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,state:&Value,
                     // committed change, even if its values match again.
                     if !record["businessRevision"].as_u64().is_some_and(|v|v<revision){continue;}
                     let changed=if revoked{true}else{
-                        matches!(super::super::gateway::verify_used_order_evidence(&input,&proof["used"]),Ok(Some(false)))
+                        matches!(crate::gateway::verify_used_order_evidence(&input,&proof["used"]),Ok(Some(false)))
                     };
                     if changed||record["contributionVersion"].as_i64().is_some_and(|v|v!=CONTRIBUTION_VERSION){
                         *slot=None;
