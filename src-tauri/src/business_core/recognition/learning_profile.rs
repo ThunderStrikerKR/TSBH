@@ -447,25 +447,25 @@ fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'
 // None: the source/audit/identity is incomplete, not an invalidation proof.
 // Recompare confirmed facts only. Never run the recognition engine again.
 pub(crate) fn verify_used_order_evidence(source:&Value,used:&Value)->Result<Option<bool>,String>{
-    if !valid_used_order_evidence(used)||source["learningActive"]!=true||
-        used["source"].as_str()!=Some(evidence_source(source)?.as_str()){return Ok(None);}
+    if !valid_used_order_evidence(used)||source["learningActive"]!=true{return Ok(None);}
+    let digest=evidence_source(source)?;
+    if used["source"].as_str()!=Some(digest.as_str()){return Ok(None);}
     let compared=verified_comparison(source)?;
-    verify_used_order_evidence_from_comparison(source,used,&compared)
+    Ok(verify_compared_used_evidence(source,&digest,&compared,&[used])?.into_iter().next().flatten())
 }
-fn verify_used_order_evidence_from_comparison(source:&Value,used:&Value,compared:&Value)->Result<Option<bool>,String>{
-    let Some(actual)=compared["observations"].as_array()else{return Ok(None);};
-    let Some(expected)=used["observations"].as_array()else{return Ok(None);};
-    if expected.is_empty(){
-        // No invented sample: only the actual original cohort admission.
-        let client=used["cohortEligibility"]["client"].as_str();
-        let pattern=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"];
-        let ctx=RelationContext{pattern,task:"type",kind:"",client};
-        if client.is_some()&&learning_context::client_context(source,compared).as_deref()!=client{return Ok(None);}
-        return Ok(actual.iter().any(|o|selected_observation(o,Some(&ctx))).then_some(true));
-    }
-    let version=used["version"].as_u64().ok_or("승인 근거 규격 누락")?;
-    // Index verified occurrences once for this comparison, including
-    // ambiguous keys. Never resolve duplicate candidates by iteration order.
+// A native delta may touch several approval contexts and both slots.
+// Reuse the already verified comparison, occurrence index and digest
+// computations for this order only, never an additional stored cache.
+pub(crate) fn verify_used_order_evidence_many(source:&Value,compared:&Value,used:&[&Value])
+    ->Result<Vec<Option<bool>>,String>{
+    if used.is_empty(){return Ok(Vec::new());}
+    if source["learningActive"]!=true||compared["status"]!="compared"||
+        compared["auditCoverage"]!="verified_manifest"{return Ok(vec![None;used.len()]);}
+    verify_compared_used_evidence(source,&evidence_source(source)?,compared,used)
+}
+fn verify_compared_used_evidence(source:&Value,source_digest:&str,compared:&Value,used:&[&Value])
+    ->Result<Vec<Option<bool>>,String>{
+    let Some(actual)=compared["observations"].as_array()else{return Ok(vec![None;used.len()]);};
     let mut indexed=BTreeMap::new();
     for o in actual{
         if let Some(key)=evidence_identity(&o["source"],&o["task"],&o["sourceKind"]){
@@ -476,26 +476,47 @@ fn verify_used_order_evidence_from_comparison(source:&Value,used:&Value,compared
     let raw=snapshot["raw"].as_str().ok_or("승인 근거 원문 누락")?;
     let units=raw.encode_utf16().collect::<Vec<_>>();
     let mut owners=None;
-    let mut changed=false;
-    let mut held=false;
-    for proof in expected{
-        let Some(o)=proof_identity(proof).and_then(|key|indexed.get(&key)).copied().flatten()
-            else{held=true;continue;};
-        if !eligible_observation(o){
-            // Only the producer's proven committed transition is
-            // irreversible. Ambiguous relation or missing proof is held.
-            if o["confirmedUsedFactChange"]==true{changed=true;}else{held=true;}
-            continue;
+    let mut digests=BTreeMap::new();
+    let mut results=Vec::with_capacity(used.len());
+    for proof_set in used{
+        if !valid_used_order_evidence(proof_set)||proof_set["source"].as_str()!=Some(source_digest){
+            results.push(None);continue;
         }
-        let protection=proof["protection"]==true;
-        if protection&&o["finalFactVerified"]!=true{held=true;continue;}
-        let exact=if protection{observations::protected_business_value_indexed(&units,&snapshot["recipients"],o,&mut owners)}else{None};
-        if proof["digest"].as_str()!=Some(evidence_observation(o,protection,exact.as_ref(),version)?.as_str()){
-            // A digest mismatch alone cannot establish a committed edit.
-            held=true;
+        let expected=proof_set["observations"].as_array().ok_or("승인 관측 근거 누락")?;
+        if expected.is_empty(){
+            let client=proof_set["cohortEligibility"]["client"].as_str();
+            let pattern=&snapshot["recognitionBaseline"]["initialAnalysis"]["documentStructure"]["pattern"];
+            let ctx=RelationContext{pattern,task:"type",kind:"",client};
+            let valid=(client.is_none()||learning_context::client_context(source,compared).as_deref()==client)&&
+                actual.iter().any(|o|selected_observation(o,Some(&ctx)));
+            results.push(valid.then_some(true));continue;
         }
+        let version=proof_set["version"].as_u64().ok_or("승인 근거 규격 누락")?;
+        let mut changed=false;
+        let mut held=false;
+        for proof in expected{
+            let Some(key)=proof_identity(proof)else{held=true;continue;};
+            let Some(o)=indexed.get(&key).copied().flatten()else{held=true;continue;};
+            if !eligible_observation(o){
+                if o["confirmedUsedFactChange"]==true{changed=true;}else{held=true;}
+                continue;
+            }
+            let protection=proof["protection"]==true;
+            if protection&&o["finalFactVerified"]!=true{held=true;continue;}
+            let digest=match digests.entry((key,protection,version)){
+                std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry)=>{
+                    let exact=if protection{observations::protected_business_value_indexed(&units,&snapshot["recipients"],o,&mut owners)}else{None};
+                    entry.insert(evidence_observation(o,protection,exact.as_ref(),version)?)
+                }
+            };
+            if proof["digest"].as_str()!=Some(digest.as_str()){
+                held=true;
+            }
+        }
+        results.push(if changed{Some(false)}else if held{None}else{Some(true)});
     }
-    Ok(if changed{Some(false)}else if held{None}else{Some(true)})
+    Ok(results)
 }
 // Exercise the production proof producer with the existing real native
 // assignment/audit fixture, without manufacturing a fit or authorization.
