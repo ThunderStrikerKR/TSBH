@@ -9,6 +9,7 @@ mod weights;
 mod observations;
 mod learning_context;
 mod learning_profile;
+pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy};
 mod sender_context;
 mod recipient_projection;
 mod learning_evaluation;
@@ -290,6 +291,26 @@ pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
     learning_profile::fit_native_review(payload,review,query,consume,read_facts,reserve)
+}
+pub(crate) fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
+    review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>)->Result<BoundFitReview,String> where 'src:'q{
+    learning_profile::fit_native_review_bound(payload,review,query,consume,read_facts,reserve)
+}
+// Native-only stored profile loader. The public execute operation never
+// reads a learned policy from its JSON request.
+pub(crate) fn analyze_order_with_stored_profiles(payload:Value,
+    load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
+    let raw=required_string(&payload,"raw")?;
+    let state=required_state(&payload)?;
+    let reception=reception_state(state)?;
+    let mut result=analyze_with_sender_review_bound(raw,&reception,payload.get("client"),
+        payload["includeDecisionTrace"]==true,weights::BASELINE,false,payload.get("senderReview"),load)?;
+    if payload["includeCatalogInputDigest"]==true{
+        result["catalogInputDigest"]=json!(learning_profile::catalog_input_digest(state)?);
+    }
+    Ok(result)
 }
 
 fn reception_state(state:&Value)->Result<Value,String>{
@@ -5431,6 +5452,11 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 }
 fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool,review:Option<&Value>)->Result<Value,String>{
+    analyze_with_sender_review_bound(raw,state,client,include_trace,profile,experiment,review,|_,_|Vec::new())
+}
+fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
+    profile:weights::Profile,experiment:bool,review:Option<&Value>,
+    load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
     let mut prepared=prepare_sender(raw,state,client,include_trace,profile);
     let geometry=SourceGeometry::new(raw);
     let spans=sender_spans_json(&geometry,&prepared.spans);
@@ -5476,8 +5502,24 @@ fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,includ
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
     let structure=independent_document_structure(&geometry,&document,&shared_features,&search);
-    let mut result=evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
-        &shared_features,&person_label,&mut search,structure,None)?;
+    let verified_client=client.map(|_|client_id(client)).filter(|id|!id.is_empty());
+    let policies=if !document.incomplete&&shared_features.is_some()&&!released{
+        load(&structure["pattern"],verified_client)
+    }else{Vec::new()};
+    let primary=verified_client.and_then(|id|policies.iter().find(|p|p.matches(&structure["pattern"],Some(id))));
+    let general=policies.iter().find(|p|p.matches(&structure["pattern"],None));
+    let mut result=if primary.is_some()||general.is_some(){
+        let evidence=json!({"documentStructure":structure});
+        let replay=learning_profile::ReplayPolicy{first:&evidence,task:"type",kind:"",targets:&[],
+            blend:primary.map(|p|p.spec()).or_else(||general.map(|p|p.spec())),
+            fallback:if primary.is_some(){general.map(|p|p.spec())}else{None},
+            compare_local:false,structural:None};
+        evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
+            &shared_features,&person_label,&mut search,evidence["documentStructure"].clone(),Some(&replay))?
+    }else{
+        evaluate_prepared(source,state,client,include_trace,profile,experiment,&geometry,&document,
+            &shared_features,&person_label,&mut search,structure,None)?
+    };
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
@@ -6454,7 +6496,7 @@ fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
             let capture=if i==0||policy.is_some(){capture}else{None};
             let replay=capture.map(|(task,kind)|
                 learning_profile::ReplayPolicy{first:&evidence,task,kind,
-                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,compare_local:blend.is_some(),
+                    targets:target_spans.as_deref().unwrap_or(&[]),blend:policy,fallback:None,compare_local:blend.is_some(),
                     structural:structural.as_ref()});
             search.profile=profile;
             search.trace=include_trace;

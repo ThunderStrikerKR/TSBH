@@ -15,7 +15,7 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
-pub(crate) use recognition::fit_snapshot_client_id;
+pub(crate) use recognition::{fit_snapshot_client_id,BoundFitReview,StoredTypePolicy};
 #[cfg(test)]
 pub(crate) use recognition::fit_confirmed_profiles_review;
 #[cfg(test)]
@@ -1153,7 +1153,8 @@ impl BandoGateway for LocalGateway {
     fn execute(&self, operation: ReadOperation, payload: Value) -> Result<Value, String> {
         match operation {
             ReadOperation::AnalyzeOrder => {
-                recognition::execute(operation.operation(), payload)
+                recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
+                    PreviewStore::stored_type_profiles(pattern,client).unwrap_or_default())
             }
             ReadOperation::ResolveRetailUnitPrice
             | ReadOperation::ResolveRemoteDeliveryArea
@@ -1342,7 +1343,7 @@ fn request_learning_review(){
                             source.begin(conn,client)?;
                         }
                         let query=serde_json::json!({"task":"type","clientId":context["client"]});
-                        let mut result=recognition::fit_confirmed_profiles_review(&request,shared.as_mut(),&query,index+1==count,
+                        let mut review=recognition::fit_confirmed_profiles_bound(&request,shared.as_mut(),&query,index+1==count,
                             |orders,key|{
                                 let (conn,source)=&mut *inputs.borrow_mut();
                                 source.read(conn,orders,key)
@@ -1353,9 +1354,9 @@ fn request_learning_review(){
                                 source.reserve(conn,&key,generation,input,holdout,consume)
                             })?;
                         verify_learning_revision(&business,revision)?;
-                        result["inputCoverage"]=coverage.clone();
+                        review.report["inputCoverage"]=coverage.clone();
                         let (conn,source)=&mut *inputs.borrow_mut();
-                        source.finish(conn,&business,&key,generation,&result)
+                        source.finish_bound(conn,&business,&key,generation,&review)
                     })();
                     inputs.borrow_mut().1.end(client);
                     if let Err(error)=result{

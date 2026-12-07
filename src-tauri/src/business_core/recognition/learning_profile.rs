@@ -451,7 +451,7 @@ pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     let initial_as_of=native_initial_time(payload)?;
     let prepared=prepare_orders(payload,true,initial_as_of.as_ref())?;
-    fit_native_prepared(prepared,initial_as_of,read_facts,None)
+    fit_native_prepared(prepared,initial_as_of,read_facts,None,&mut None)
 }
 fn native_initial_time(payload:&Value)->Result<Option<Date>,String>{
     // Only the native sealed-ledger diagnostic accepts initial review.
@@ -479,7 +479,19 @@ pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitRevie
 pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
     query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
+    reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
+    Ok(fit_native_review_bound(payload,review,query,consume,read_facts,reserve)?.report)
+}
+// Internal result, not a caller-supplied candidate JSON. The membership is
+// from the actual final split; the native writer can consume it directly.
+pub(crate) struct BoundFitReview{
+    pub(crate) report:Value,
+    pub(crate) members:Option<[Vec<String>;3]>,
+}
+pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
+    query:&'q Value,consume:bool,
+    read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
+    mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<BoundFitReview,String> where 'src:'q{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
     let (prepared,as_of)=if let Some(review)=review{
         {
@@ -490,11 +502,14 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
         let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
         (prepare_orders_for(payload,query,true,Some(&as_of),true)?,as_of)
     };
-    fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve))
+    let mut members=None;
+    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members)?;
+    Ok(BoundFitReview{report,members})
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
-    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>>)->Result<Value,String>{
+    reserve:Option<&mut dyn FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>>,
+    members:&mut Option<[Vec<String>;3]>)->Result<Value,String>{
     if let Some(as_of)=initial_as_of.as_ref(){
         if let Some(review)=initial_review_before_ledger(&prepared,as_of){
             return Ok(review);
@@ -550,7 +565,9 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             evaluated["automaticReviewInput"]=json!(input);
             // Only retain membership for an actually applicable frozen candidate.
             if let Some(candidate)=evaluated["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
-                candidate.insert("cohortOrderHashes".into(),candidate_cohort_hashes(&prepared,holdout)?);
+                let (hashes,selected)=candidate_cohorts(&prepared,holdout)?;
+                candidate.insert("cohortOrderHashes".into(),hashes);
+                *members=Some(selected);
             }
             evaluated
         }else{fit_selected_both(&prepared,Some(&ledger))?};
@@ -571,7 +588,9 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     let ctx=prepared.ctx.as_ref().ok_or("적합 문맥 누락")?;
     let mut digest=Sha256::new();
     // A changed policy must not retry an old reserved holdout as identical input.
-    digest.update(b"bando-initial-fit-review-v6\0");
+    // v7 identifies the changed address evidence semantics, not a new
+    // serialization format. The old holdout consumption remains binding.
+    digest.update(b"bando-initial-fit-review-v7\0");
     digest.update(ctx.key().to_string().as_bytes());
     let mut orders=prepared.orders.iter().collect::<Vec<_>>();
     orders.sort_by(|a,b|a.entry["sourceOrder"]["id"].as_str().cmp(&b.entry["sourceOrder"]["id"].as_str()));
@@ -601,14 +620,20 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     }
     Ok((format!("{:x}",digest.finalize()),holdout))
 }
-fn candidate_cohort_hashes(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<Value,String>{
+fn candidate_cohorts(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<(Value,[Vec<String>;3]),String>{
     let mut used:[BTreeSet<String>;2]=Default::default();
+    let mut members:[Vec<String>;3]=Default::default();
     for order in &prepared.orders{
-        let i=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>continue};
+        let i=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>2};
         let id=order.entry["sourceOrder"]["id"].as_str().ok_or("적합 주문 ID 누락")?;
-        used[i].insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+        members[i].push(id.to_owned());
+        if i<2{used[i].insert(format!("{:x}",Sha256::digest(id.as_bytes())));}
     }
-    Ok(json!({"training":used[0],"calibration":used[1],"validation":holdout}))
+    Ok((json!({"training":used[0],"calibration":used[1],"validation":holdout}),members))
+}
+#[cfg(test)]
+fn candidate_cohort_hashes(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<Value,String>{
+    Ok(candidate_cohorts(prepared,holdout)?.0)
 }
 
 fn insufficient_initial_review(review:Value,coverage:Value)->Value{
@@ -1190,6 +1215,56 @@ struct ProbabilityFit{
     // None preserves the existing unrestricted diagnostic trials.
     type_scopes:Option<BTreeSet<u16>>,
 }
+// Immutable typed policy decoded at the native approved-record boundary.
+// Never deserialize a request payload or a diagnostic as an approved policy.
+pub(crate) struct StoredTypePolicy{
+    pattern:Value,client:Option<String>,counts:Supports,fit:ProbabilityFit,
+}
+impl StoredTypePolicy{
+    pub(crate) fn decode(candidate:&Value,proposal:&Value)->Option<Self>{
+        if candidate["configuration"]!="baseline_type_probability_blend_scoped_v4"||
+            candidate["baselineProfile"]!=weights::BASELINE.id||
+            candidate["baselineVersion"]!=weights::BASELINE.version||
+            candidate["sourceEvidenceVersion"]!=super::features::LEARNING_SOURCE_EVIDENCE_VERSION||
+            proposal["supportTrial"]!="neutral_unit_positive_over_negative_v1"{return None;}
+        let context=&candidate["context"];
+        if context["task"]!="type"||!context["feature"].is_null(){return None;}
+        let pattern=context["pattern"].clone();
+        if !matches!(pattern["version"].as_u64(),Some(1|2|3))||
+            !pattern["roles"].as_array().is_some_and(|a|!a.is_empty()&&a.len()<=4096&&
+                a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=31).contains(&x)))){return None;}
+        let client=if context["client"].is_null(){None}else{Some(context["client"].as_str()?.to_owned())};
+        let mut counts=Supports::new();
+        for (role,c) in candidate["support"].as_object()?{
+            if !weights::TYPE_ROLES.contains(&role.as_str()){return None;}
+            counts.insert(role.clone(),Support{weak:c["weak"].as_u64()?,positive:c["positive"].as_u64()?,
+                negative:c["negative"].as_u64()?});
+        }
+        let calibration=|v:&Value|->Option<Calibration>{
+            let t=v["temperature"].as_f64()?;
+            let s=v["smoothing"].as_f64()?;
+            ([1.0,0.5,0.75,1.5,2.0].contains(&t)&&[0.0,0.01,0.05,0.10,0.20].contains(&s)).then_some((t,s))
+        };
+        let weak=proposal["learning"]["weakWeight"].as_f64()?;
+        let blend=proposal["candidateBlendWeight"].as_f64()?;
+        if ![0.0,0.5,1.0].contains(&weak)||!blend.is_finite()||blend<=0.0||blend>1.0{return None;}
+        let mut scopes=BTreeSet::new();
+        for roles in candidate["typeCompetitionScopes"].as_array()?{
+            let roles=roles.as_array()?.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+            if !scopes.insert(type_competition_scope(roles.into_iter())?){return None;}
+        }
+        if scopes.len()!=1{return None;}
+        let fit=ProbabilityFit{base:calibration(&proposal["base"])?,learning:calibration(&proposal["learning"])?,
+            weak,blend,type_scopes:Some(scopes)};
+        Some(Self{pattern,client,counts,fit})
+    }
+    pub(super) fn matches(&self,pattern:&Value,client:Option<&str>)->bool{
+        self.pattern==*pattern&&self.client.as_deref()==client
+    }
+    pub(super) fn spec(&self)->BlendSpec<'_>{
+        BlendSpec{pattern:&self.pattern,task:"type",kind:"",counts:&self.counts,fit:&self.fit}
+    }
+}
 #[derive(Clone,Copy)]
 pub(super) struct BlendSpec<'a>{
     pattern:&'a Value,task:&'a str,kind:&'a str,counts:&'a Supports,fit:&'a ProbabilityFit,
@@ -1481,6 +1556,9 @@ pub(super) struct ReplayPolicy<'a>{
     pub(super) kind:&'a str,
     pub(super) targets:&'a [observations::Span],
     pub(super) blend:Option<BlendSpec<'a>>,
+    // The same local rank consumer tries the pattern policy only if the
+    // exact client policy cannot apply. Never combine their support.
+    pub(super) fallback:Option<BlendSpec<'a>>,
     pub(super) compare_local:bool,
     pub(super) structural:Option<&'a StructuralTypeContext<'a>>,
 }
@@ -1533,20 +1611,23 @@ impl ReplayPolicy<'_>{
             targets,type_roles,structural_members,local_support:Vec::new(),status:"not_applied"})
     }
     pub(super) fn rank(&self,input:&mut CompetitionInput)->Option<Option<usize>>{
-        let spec=self.blend?;
-        if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
-            spec.kind!=input.kind||spec.fit.blend<=0.0{return None;}
+        if self.blend.is_none()&&self.fallback.is_none(){return None;}
         let labels=input.targets.iter().map(|(_,label,_)|label.clone()).collect::<Vec<_>>();
-        if !spec.fit.covers(&labels){return None;}
         let scores=input.targets.iter().map(|(_,_,score)|*score).collect::<Vec<_>>();
-        let base=base_distribution(&scores)?;
-        let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak,self.kind.is_empty())else{
-            input.status="insufficient_support";return None;
-        };
-        let combined=combined_distribution(&base,&learned,spec.fit);
-        let max=combined.iter().copied().reduce(f64::max)?;
-        input.status="applied";
-        Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))))
+        let mut base=None;
+        for spec in [self.blend,self.fallback].into_iter().flatten(){
+            if self.first["documentStructure"]["pattern"]!=*spec.pattern||spec.task!=input.task||
+                spec.kind!=input.kind||spec.fit.blend<=0.0||!spec.fit.covers(&labels){continue;}
+            let Some(learned)=learning_distribution(&labels,spec.counts,spec.fit.weak,self.kind.is_empty())else{
+                input.status="insufficient_support";continue;
+            };
+            if base.is_none(){base=base_distribution(&scores);}
+            let combined=combined_distribution(base.as_ref()?,&learned,spec.fit);
+            let max=combined.iter().copied().reduce(f64::max)?;
+            input.status="applied";
+            return Some(super::unique_candidate(combined.iter().enumerate().filter_map(|(i,&v)|(v==max).then_some(i))));
+        }
+        None
     }
 }
 fn combined_distribution(base:&[f64],learning:&[f64],fit:&ProbabilityFit)->Vec<f64>{
@@ -2175,7 +2256,7 @@ mod tests{
         let fit=ProbabilityFit{base:(1.0,0.0),learning:(1.0,0.0),weak:0.0,blend:1.0,type_scopes:None};
         let spec=BlendSpec{pattern:&pattern,task:"partial_order",kind:"",counts:&support,fit:&fit};
         let mut policy=ReplayPolicy{first:&first,task:"partial_order",kind:"",targets:&[],
-            blend:None,compare_local:true,structural:Some(context)};
+            blend:None,fallback:None,compare_local:true,structural:Some(context)};
         // The existing explicit boundary is ineligible even when a
         // structural context is present. No role cell may initialize.
         let explicit=super::super::NameProposal{requirement:super::super::NameRequirement::Structural,..proposal};

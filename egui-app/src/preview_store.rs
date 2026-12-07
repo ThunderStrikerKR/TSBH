@@ -894,6 +894,53 @@ impl PreviewStore {
         let pending=recognition_learning_store::pending_fit_reviews(&conn,&scope)?;
         Ok((conn,business,scope,lock,pending))
     }
+    // Read the current approved record of each applicable context, not the
+    // diagnostic. No record means no extra source/audit projection.
+    pub(crate) fn stored_type_profiles(pattern:&Value,client:Option<&str>)
+        ->Result<Vec<crate::gateway::StoredTypePolicy>,String>{
+        let business=crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"업무 DB 식별 실패")?;
+        let scope=learning_scope(&business);
+        let conn=Self::audit_read_connection()?;
+        let tx=conn.unchecked_transaction().map_err(|e|e.to_string())?;
+        let mut records=Vec::new();
+        for c in client.into_iter().map(Some).chain(std::iter::once(None)){
+            let key=json!({"pattern":pattern,"task":"type","feature":null,"client":c}).to_string();
+            if let Some(record)=recognition_learning_store::approved_current(&tx,&scope,&key)?{
+                if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
+                    records.push(record);
+                }
+            }
+        }
+        if records.is_empty(){return Ok(Vec::new());}
+        let state=crate::business_state::load()?;
+        let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
+        let mut profiles=Vec::new();
+        for record in records{
+            if !recognition_learning_store::approval_ledger_valid(&tx,&scope,&record)?{continue;}
+            let Some(policy)=crate::gateway::StoredTypePolicy::decode(&record["candidate"],&record["proposal"])else{continue;};
+            let evidence=record["evidence"].as_object().ok_or("승인 근거 누락")?;
+            let ids=evidence.keys().map(String::as_str).collect::<Vec<_>>();
+            let mut valid=true;
+            for mut input in learning_inputs(&state,&ids){
+                if input["learningActive"]!=true{valid=false;break;}
+                attach_learning_audit(&tx,&mut input)?;
+                let id=input["id"].as_str().ok_or("승인 근거 주문 누락")?;
+                if evidence[id]["fingerprint"]!=recognition_learning_store::fingerprint(&input)?{
+                    valid=false;break;
+                }
+            }
+            if valid{profiles.push(policy);}
+        }
+        tx.commit().map_err(|e|e.to_string())?;
+        if crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"승인 원본 DB 식별 실패")?!=business{return Ok(Vec::new());}
+        let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
+        let current:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
+            [],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if revision!=current{return Ok(Vec::new());}
+        Ok(profiles)
+    }
     pub(crate) fn fit_source_version(conn:&Connection)->Result<i64,String>{
         conn.query_row("PRAGMA data_version",[],|r|r.get(0)).map_err(|e|e.to_string())
     }
@@ -1187,6 +1234,13 @@ pub(crate) fn fit_audit_affects(changed:&std::collections::BTreeSet<Option<Strin
     if client.is_none(){!changed.is_empty()}else{changed.iter().any(|c|c.as_deref()==client)}
 }
 
+// A sealed native authorization has no producer until independent
+// evidence and E03/E04 permission are defined and actually verified.
+struct IndependentApprovalAuthority{_private:()}
+pub(super) struct AuthorizedFit{record:Value}
+impl AuthorizedFit{
+    pub(super) fn record(&self)->&Value{&self.record}
+}
 // One automatic pattern request owns only the facts actually read by
 // its contexts. The token is a fast path, not proof that inputs changed.
 pub(crate) struct FitReviewInputs<'a>{
@@ -1199,16 +1253,13 @@ pub(crate) struct FitReviewInputs<'a>{
     client:Option<String>,
     facts:BTreeMap<String,(String,Option<recognition_learning_store::VerifiedFacts>)>,
     consumed:std::collections::BTreeSet<String>,
-    // Only a successful native reservation may establish the candidate's
-    // independent validation membership for this consumer.
-    reservation:Option<(String,std::collections::BTreeSet<String>)>,
 }
 impl<'a> FitReviewInputs<'a>{
     pub(crate) fn new(request:&'a Value,scope:&'a str,version:i64,
         remaining:std::collections::BTreeSet<Option<String>>,
         preparation_failed:std::collections::BTreeSet<Option<String>>)->Self{
         Self{request,scope,version,audit_version:version,changed_audits:Default::default(),
-            remaining,preparation_failed,client:None,facts:BTreeMap::new(),consumed:Default::default(),reservation:None}
+            remaining,preparation_failed,client:None,facts:BTreeMap::new(),consumed:Default::default()}
     }
     // The request can only lose scheduled consumers. An already checked
     // version therefore never gains a previously unchecked dependency.
@@ -1277,8 +1328,7 @@ impl<'a> FitReviewInputs<'a>{
     }
     pub(crate) fn begin(&mut self,conn:&Connection,client:Option<&str>)->Result<(),String>{
         self.consumed.clear();
-        self.reservation=None;
-        self.client=client.map(str::to_owned);
+         self.client=client.map(str::to_owned);
         if !self.remaining.contains(&self.client){return Err("적합 문맥 범위 오류".into());}
         self.refresh_before_write(conn)
     }
@@ -1310,48 +1360,52 @@ impl<'a> FitReviewInputs<'a>{
         self.check_version(&tx)?;
         let allowed=recognition_learning_store::reserve_fit_review(&tx,self.scope,key,generation,input,holdout,consume)?;
         tx.commit().map_err(|e|e.to_string())?;
-        if allowed&&consume{self.reservation=Some((input.to_owned(),holdout.clone()));}
-        Ok(allowed)
+         Ok(allowed)
     }
-    // Native finalization is a trust boundary: the candidate's declared
-    // cohorts must be the ones actually verified and reserved by this
-    // worker. This is a necessary condition, not an approval authority.
-    fn check_candidate_evidence(&self,key:&str,result:&Value)->Result<(),String>{
-        use sha2::{Digest,Sha256};
-        use std::collections::BTreeSet;
-        let candidate=&result["probability"]["approvalReview"]["frozenCandidate"];
-        if candidate.is_null(){return Ok(());}
-        let (input,holdout)=self.reservation.as_ref().ok_or("승인 후보 검증 예약 누락")?;
-        if result["automaticReviewInput"].as_str()!=Some(input.as_str())||
-            candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?||
-            !result["probability"]["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|v|v>0.0&&v<=1.0){
-            return Err("승인 후보 입력 또는 문맥 불일치".into());
+    // The only issuer of a persisted approval must have independently
+    // established historical, representative, full-business evidence and
+    // the separate E03/E04 authority. None has a trusted producer yet.
+    // No request flag, stored diagnostic or synthetic fixture can mint it.
+    fn approval_authority(&self)->Option<IndependentApprovalAuthority>{None}
+    fn authorized_fit(&self,key:&str,review:&crate::gateway::BoundFitReview)
+        ->Result<Option<AuthorizedFit>,String>{
+        let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
+        if candidate.is_null(){return Ok(None);}
+        let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
+        if members.iter().any(Vec::is_empty)||
+            candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?{
+            return Err("승인 후보 문맥 또는 실제 집단 불일치".into());
         }
-        let hashes=&candidate["cohortOrderHashes"];
-        let mut all=BTreeSet::new();
-        for part in ["training","calibration","validation"]{
-            let values=hashes[part].as_array().filter(|v|!v.is_empty()).ok_or("승인 후보 독립 집단 누락")?;
-            let mut cohort=BTreeSet::new();
-            for value in values{
-                let hash=value.as_str().filter(|v|v.len()==64).ok_or("승인 후보 주문 지문 오류")?;
-                if !all.insert(hash){return Err("승인 후보 독립 집단 중복".into());}
-                cohort.insert(hash);
-            }
-            if part=="validation"&& !cohort.iter().copied().eq(holdout.iter().map(String::as_str)){
-                return Err("승인 후보 검증 예약 불일치".into());
+        // Check the real engine-owned members, not a reconstructed set of
+        // order hashes. The existing reserve/finish CAS binds the digest.
+        for id in members.iter().flatten(){
+            if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
+                return Err("실제 적합 집단 원장 근거 누락".into());
             }
         }
-        // The existing version/CAS check has already revalidated the
-        // cached fingerprint and fact proof if their source changed.
-        // All retained initial cohorts entered that same verified read.
-        for id in &self.consumed{
-            if self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
-                all.remove(format!("{:x}",Sha256::digest(id.as_bytes())).as_str());
-            }
-            if all.is_empty(){break;}
+        let Some(_authority)=self.approval_authority()else{return Ok(None);};
+        // This branch is intentionally unavailable until a trusted authority
+        // producer is implemented. It consumes only the actual bound result.
+        if review.report["probability"]["approvalReview"]["reason"]!="full_validation_and_operational_authorization_pending"{
+            return Ok(None);
         }
-        if !all.is_empty(){return Err("승인 후보 원장 검증 근거 누락".into());}
-        Ok(())
+        let proposal=&review.report["probability"]["proposal"];
+        if crate::gateway::StoredTypePolicy::decode(candidate,proposal).is_none(){return Ok(None);}
+        let mut evidence=serde_json::Map::new();
+        for id in members.iter().flatten(){
+            let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
+            let proof=facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?;
+            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof}));
+        }
+        Ok(Some(AuthorizedFit{record:json!({"candidate":candidate,"proposal":proposal,
+            "input":review.report["automaticReviewInput"],"contributionVersion":recognition_learning_store::contribution_version(),
+            "evidence":evidence})}))
+    }
+    pub(crate) fn finish_bound(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,
+        review:&crate::gateway::BoundFitReview)->Result<(),String>{
+        if crate::business_state::authorized_business_write_path()?.canonicalize()
+            .map_err(|_|"적합 원본 DB 식별 실패")?!=business{return Err("적합 원본 DB 변경".into());}
+        self.finish_bound_business_inner(conn,business,key,generation,&review.report,Some(review))
     }
     pub(crate) fn finish(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
         if crate::business_state::authorized_business_write_path()?.canonicalize()
@@ -1359,6 +1413,10 @@ impl<'a> FitReviewInputs<'a>{
         self.finish_bound_business(conn,business,key,generation,result)
     }
     fn finish_bound_business(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,result:&Value)->Result<(),String>{
+        self.finish_bound_business_inner(conn,business,key,generation,result,None)
+    }
+    fn finish_bound_business_inner(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,
+        result:&Value,review:Option<&crate::gateway::BoundFitReview>)->Result<(),String>{
         let source=Connection::open_with_flags(business,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e|e.to_string())?;
         let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -1366,11 +1424,14 @@ impl<'a> FitReviewInputs<'a>{
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
-        self.check_candidate_evidence(key,result)?;
-        // The separate historical/representative/full-business evidence
-        // and E03/E04 authority have no verified producer yet. Do not
-        // reinterpret a successfully bound diagnostic as an approval.
-        recognition_learning_store::finish_fit_review(&tx,self.scope,key,generation,result)?;
+        let approval=if let Some(review)=review{self.authorized_fit(key,review)?}
+        else{
+            if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
+                return Err("실제 네이티브 후보 근거 누락".into());
+            }
+            None
+        };
+        recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref())?;
         tx.commit().map_err(|e|e.to_string())
     }
 }
@@ -1631,7 +1692,7 @@ mod pattern_learning_lifecycle_tests{
             let mut malformed=result.clone();
             malformed["probability"]["approvalReview"]=json!({"frozenCandidate":{}});
             assert!(inputs.finish_bound_business(&mut isolated,&business,key,*generation,&malformed)
-                .unwrap_err().contains("검증 예약 누락"));
+                .unwrap_err().contains("네이티브 후보 근거 누락"));
             assert_eq!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap(),vec![(key.clone(),*generation)]);
             inputs.finish_bound_business(&mut isolated,&business,key,*generation,result).unwrap();
             assert!(recognition_learning_store::pending_fit_reviews(&isolated,"test").unwrap().is_empty());

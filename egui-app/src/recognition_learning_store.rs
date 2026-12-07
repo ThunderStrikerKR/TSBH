@@ -10,7 +10,8 @@ use std::collections::{BTreeMap,BTreeSet};
 const FEATURE_VERSION:i64=2;
 // Bump whenever the meaning of a contribution or its input changes,
 // even if the public context feature keys stay the same.
-const CONTRIBUTION_VERSION:i64=18;
+const CONTRIBUTION_VERSION:i64=19;
+pub(super) fn contribution_version()->i64{CONTRIBUTION_VERSION}
 const SCALARS:[&str;7]=["observationCount","independentOrders","weakIndependentOrders",
     "weakUnchangedCount","explicitCorrectionCount","explicitCorrectionOrders","pendingCorrectionCount"];
 const MAPS:[&str;6]=["weakCandidates","explicitPositiveCandidates","explicitNegativeCandidates",
@@ -71,6 +72,7 @@ impl VerifiedFacts{
             n.saturating_add(f.capacity()).saturating_add(k.capacity()).saturating_add(m.capacity()).saturating_add(c.capacity()))
     }
     fn as_slice(&self)->&[Fact]{&self.0}
+    pub(super) fn proof(&self)->Result<String,String>{fact_proof(&self.0)}
     pub(super) fn candidate_orders(&self,key:&Value)->Result<Option<Value>,String>{
         let mut counts=json!({"weakCandidateOrders":{},"explicitPositiveCandidateOrders":{},
             "explicitNegativeCandidateOrders":{}});
@@ -131,6 +133,10 @@ pub(super) fn prepare(conn:&Connection)->Result<(),String>{
         generation INTEGER NOT NULL,completed INTEGER NOT NULL DEFAULT 0,
         last_input TEXT,reserved_input TEXT,used_holdout TEXT NOT NULL DEFAULT '[]',
         diagnostic TEXT,
+        PRIMARY KEY(scope,feature_version,context_key);
+        CREATE TABLE IF NOT EXISTS recognition_learning_approval(
+        scope TEXT NOT NULL,feature_version INTEGER NOT NULL,context_key TEXT NOT NULL,
+        current TEXT,previous TEXT,
         PRIMARY KEY(scope,feature_version,context_key));")
         .map_err(|e|e.to_string())?;
     let version:i64=conn.query_row("SELECT value FROM recognition_learning_meta WHERE key='schema'",[],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -428,7 +434,9 @@ fn apply_inner(tx:&Transaction<'_>,scope:&str,prepared:&Prepared,recovered:bool)
     let source_changed=prior.as_ref().is_none_or(|(digest,version)|digest!=&prepared.digest||*version!=CONTRIBUTION_VERSION);
     replace(tx,scope,&prepared.id,&prepared.facts,source_changed||recovered)?;
     save_fingerprint(tx,scope,&prepared.id,&prepared.digest,&prepared.facts)?;
-    clear_pending(tx,scope,&prepared.id)
+    clear_pending(tx,scope,&prepared.id)?;
+    reconcile_approved_order(tx,scope,&prepared.id,&prepared.digest,&fact_proof(&prepared.facts)?)
+        .map_err(LearningError::from)
 }
 // A generation is a durable notification, not the identity of fit input.
 pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(String,i64)>,String>{
@@ -466,6 +474,10 @@ pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generat
 }
 pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
     result:&Value)->Result<(),String>{
+    finish_bound_fit_review(tx,scope,key,generation,result,None)
+}
+pub(super) fn finish_bound_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
+    result:&Value,approval:Option<&super::AuthorizedFit>)->Result<(),String>{
     let completed_input=result["automaticReviewInput"].as_str();
     // Diagnostic-only, never an approved profile or active weight.
     if result["probability"]["approved"]!=false||result["probability"]["activeBlendWeight"]!=0.0
@@ -480,6 +492,86 @@ pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generati
             AND (?5 IS NULL OR reserved_input=?5)",
         params![scope,FEATURE_VERSION,key,generation,completed_input,diagnostic]).map_err(|e|e.to_string())?;
     if changed!=1{return Err("적합 결과 최신성 검증 실패".into());}
+    if let Some(approval)=approval{
+        let record=approval.record();
+        if record["candidate"]["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?||
+            record["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION)||
+            record["input"].as_str()!=completed_input{return Err("승인 결과 경계 불일치".into());}
+        let encoded=serde_json::to_string(record).map_err(|e|e.to_string())?;
+        let existing:Option<(Option<String>,Option<String>)>=tx.query_row(
+            "SELECT current,previous FROM recognition_learning_approval
+            WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
+            params![scope,FEATURE_VERSION,key],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+        let previous=if let Some((current,previous))=existing{
+            let mut valid=None;
+            for text in [current,previous].into_iter().flatten(){
+                let old:Value=serde_json::from_str(&text).map_err(|_|"승인 저장 규격 오류")?;
+                if approval_ledger_valid(tx,scope,&old)?{valid=Some(text);break;}
+            }
+            valid
+        }else{None};
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
+            VALUES(?1,?2,?3,?4,?5) ON CONFLICT(scope,feature_version,context_key)
+            DO UPDATE SET current=excluded.current,previous=excluded.previous",
+            params![scope,FEATURE_VERSION,key,encoded,previous]).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+// Reuse the sealed per-order contribution proof. This is not a claim that
+// the historical source or authority has been independently established.
+pub(super) fn approval_ledger_valid(tx:&Transaction<'_>,scope:&str,record:&Value)->Result<bool,String>{
+    if record["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION){return Ok(false);}
+    let Some(evidence)=record["evidence"].as_object().filter(|v|!v.is_empty())else{return Ok(false);};
+    for (id,proof) in evidence{
+        let Some(digest)=proof["fingerprint"].as_str()else{return Ok(false);};
+        let Some(facts)=verified_facts(tx,scope,id,digest)?else{return Ok(false);};
+        if proof["proof"].as_str()!=Some(facts.proof()?.as_str()){return Ok(false);}
+    }
+    Ok(true)
+}
+pub(super) fn approved_current(tx:&Transaction<'_>,scope:&str,key:&str)->Result<Option<Value>,String>{
+    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table'
+        AND name='recognition_learning_approval')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if !exists{return Ok(None);}
+    let record:Option<String>=tx.query_row("SELECT current FROM recognition_learning_approval
+        WHERE scope=?1 AND feature_version=?2 AND context_key=?3",params![scope,FEATURE_VERSION,key],
+        |r|r.get::<_,Option<String>>(0)).optional().map_err(|e|e.to_string())?.flatten();
+    record.map(|v|serde_json::from_str(&v).map_err(|_|"승인 저장 규격 오류".into())).transpose()
+}
+// A successful authoritative delta establishes the new fingerprint/proof.
+// Only records depending on that exact order can be invalidated. Pending
+// or unavailable evidence alone never permanently destroys a record.
+fn reconcile_approved_order(tx:&Transaction<'_>,scope:&str,id:&str,digest:&str,proof:&str)->Result<(),String>{
+    let mut stmt=tx.prepare("SELECT context_key,current,previous FROM recognition_learning_approval a
+        WHERE scope=?1 AND feature_version=?2 AND
+        (EXISTS(SELECT 1 FROM json_each(a.current,'$.evidence') WHERE key=?3) OR
+         EXISTS(SELECT 1 FROM json_each(a.previous,'$.evidence') WHERE key=?3))").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![scope,FEATURE_VERSION,id],|r|
+        Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))
+        .map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    drop(stmt);
+    for (key,mut current,mut previous) in rows{
+        let old=(current.clone(),previous.clone());
+        for slot in [&mut current,&mut previous]{
+            if let Some(encoded)=slot.as_ref(){
+                let record:Value=serde_json::from_str(encoded).map_err(|_|"승인 저장 규격 오류")?;
+                let dep=&record["evidence"][id];
+                if record["contributionVersion"].as_i64()!=Some(CONTRIBUTION_VERSION)||
+                    (!dep.is_null()&&(dep["fingerprint"]!=digest||dep["proof"]!=proof)){*slot=None;}
+            }
+        }
+        if current.is_none(){
+            if let Some(encoded)=previous.as_ref(){
+                let record:Value=serde_json::from_str(encoded).map_err(|_|"승인 저장 규격 오류")?;
+                if approval_ledger_valid(tx,scope,&record)?{current=previous.take();}
+            }
+        }
+        if old!=(current.clone(),previous.clone()){
+            tx.execute("UPDATE recognition_learning_approval SET current=?4,previous=?5
+                WHERE scope=?1 AND feature_version=?2 AND context_key=?3",
+                params![scope,FEATURE_VERSION,key,current,previous]).map_err(|e|e.to_string())?;
+        }
+    }
     Ok(())
 }
 
