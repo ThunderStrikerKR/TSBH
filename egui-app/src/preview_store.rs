@@ -1236,6 +1236,10 @@ impl<'a> LearningOrder<'a>{
         let Some(events)=self.event_ids()else{return Held;};
         if old.iter().any(|e|!events.contains_key(e)){return Held;}
         if self.whole_cancelled{return Invalid;}
+        let membership_proven=frozen==current&&known.difference(&current).all(|shipment|
+            events.iter().any(|(id,e)|old.contains(id)&&e["action"]=="배송 건 제외"&&
+                e["shipmentIds"].as_array().is_some_and(|ids|ids.iter().any(|v|v.as_str()==Some(*shipment)))))&&
+            !events.iter().any(|(id,e)|!old.contains(id)&&e["action"]=="배송 건 제외");
         let mut untouched=frozen.intersection(&current).copied().collect::<std::collections::BTreeSet<_>>();
         let mut uncertain=false;
         for (id,event) in events{
@@ -1254,7 +1258,7 @@ impl<'a> LearningOrder<'a>{
             // Membership changes cannot establish historical membership.
             // A single full event is conclusive only if the known active
             // membership is unchanged and no newly archived member exists.
-            if frozen==current&&known==current&&covers(&current)&&
+            if membership_proven&&covers(&current)&&
                 ((event["action"]=="이전 단계 취소"&&event["before"]==1&&event["after"]==0)||
                 (event["action"]=="묶음 소프트 삭제"&&event["before"]["deletedAt"].is_null()&&
                  event["after"]["deletedAt"].as_str().is_some_and(|v|!v.is_empty()))){
@@ -2611,6 +2615,37 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(learning_input(&state,"a")["learningActive"],true);
         assert_eq!(learning_input(&state,"missing")["learningActive"],false);
         state["orders"][0]["deletedAt"]=json!("t");
+        // Projection-only lifecycle cases. The separate native assignment
+        // fixture executes the real advance/undo/advance rules.
+        state["orders"][0]["deletedAt"]=Value::Null;
+        state["workflow"]["shipments"][0]["id"]=json!("s1");
+        state["workflow"]["groups"].as_array_mut().unwrap().push(json!({"id":"g2"}));
+        state["workflow"]["shipments"].as_array_mut().unwrap().extend([
+            json!({"id":"s2","orderId":"a","groupId":"g2","step":1}),
+            json!({"id":"archived","orderId":"a","groupId":"g","step":0,"legacyArchived":true})
+        ]);
+        state["workflow"]["events"]=json!([{"id":"old-archive","action":"배송 건 제외","shipmentIds":["archived"]}]);
+        let boundary=approval_workflow_boundary(&state,"a").unwrap();
+        use recognition_learning_store::ApprovalEvidence::{Valid,Held,Invalid};
+        assert_eq!(boundary["shipments"],json!(["s1","s2"]));
+        assert!(workflow_approval_state(&state,"a",&boundary)==Valid);
+        state["workflow"]["events"].as_array_mut().unwrap().push(json!({
+            "id":"partial-undo","action":"이전 단계 취소","shipmentIds":["s1"],"before":1,"after":0
+        }));
+        state["workflow"]["shipments"][0]["step"]=json!(0);
+        assert!(workflow_approval_state(&state,"a",&boundary)==Held);
+        state["workflow"]["shipments"][0]["step"]=json!(1);
+        assert!(workflow_approval_state(&state,"a",&boundary)==Valid);
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({"id":"s3","orderId":"a","groupId":"g2","step":1}));
+        assert!(workflow_approval_state(&state,"a",&boundary)==Valid);
+        state["workflow"]["events"].as_array_mut().unwrap().push(json!({
+            "id":"other-undo","action":"이전 단계 취소","shipmentIds":["s2"],"before":1,"after":0
+        }));
+        // Both IDs were cancelled at some time, but the order of
+        // restoration is not established by the old unordered history.
+        assert!(workflow_approval_state(&state,"a",&boundary)==Held);
+        for ship in state["workflow"]["shipments"].as_array_mut().unwrap(){ship["step"]=json!(0);}
+        assert!(workflow_approval_state(&state,"a",&boundary)==Invalid);
     }
 }
 

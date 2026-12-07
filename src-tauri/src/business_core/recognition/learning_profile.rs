@@ -1300,6 +1300,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
     // already executed common ranking trials before reading any truth.
     // Move the temporary results for this order only; no extra replay.
     let mut trial_outputs:[Option<Value>;4]=Default::default();
+    let mut affected_sources=BTreeSet::new();
     let mut consume=|mode:usize,out:&mut Value|{
             if calibration{
                 calibration_succeeded=true;
@@ -1387,12 +1388,20 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         });
     }
     if let Some((old_replaced,independent))=approval_context{
-        let applied=|mode:usize|trial_outputs[mode].as_ref()?.get("competitionInputs")?.as_array().map(|inputs|
-            inputs.iter().any(|input|replacement_application(input["policyStatus"].as_str(),retained_primary.is_some())=="applied"));
-        let old=if old_replaced{applied(3)}else{Some(false)};
-        let new=applied(2);
-        let impact=old.zip(new).map(|(old,new)|old||new)
-            .filter(|_|trial_outputs[0].is_some()&&(!current_trial.is_some()||trial_outputs[3].is_some()));
+        let mut applied=|mode:usize|->Option<()>{
+            for input in trial_outputs[mode].as_ref()?.get("competitionInputs")?.as_array()?{
+                if input["task"]!="type"{return None;}
+                match replacement_application(input["policyStatus"].as_str(),retained_primary.is_some()){
+                    "applied"=>{affected_sources.insert(observations::position(&units,&input["source"])?);},
+                    "not_applied"|"insufficient_support"=>{},
+                    _=>return None,
+                }
+            }
+            Some(())
+        };
+        let complete=(!old_replaced||applied(3).is_some())&&applied(2).is_some()&&
+            trial_outputs[0].is_some()&&(current_trial.is_none()||trial_outputs[3].is_some());
+        let impact=complete.then(||!affected_sources.is_empty());
         // Unknown impact is a failed comparison, not a harmless order.
         // Do not read its independent truth or manufacture a missing result.
         if impact!=Some(true)||!independent{
@@ -1434,7 +1443,11 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
         let label=usize::from(o["outcome"]=="explicit_correction_observed");
         let baseline=values(0).map(|v|&v[j]);
         let baseline_outcome=baseline.ok_or(()).map(|v|v.as_ref().map(|value|Some(value)==truth[j].as_ref()));
-        let mut requested=requested_decisions.as_deref_mut().filter(|_|learning_context::requested_type(o));
+        // Other observations still participate in full-order regression
+        // protection; only actual affected competitions earn improvement.
+        let mut requested=requested_decisions.as_deref_mut().filter(|_|
+            learning_context::requested_type(o)&&(approval_context.is_none()||
+                observations::position(&units,&o["source"]).is_some_and(|s|affected_sources.contains(&s))));
         for mode in 0..3{
             if mode==1&&feature.is_none(){continue;}
             let target=values(mode).map(|v|&v[j]);
