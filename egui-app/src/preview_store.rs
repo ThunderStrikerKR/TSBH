@@ -913,10 +913,10 @@ impl PreviewStore {
         let mut records=Vec::new();
         for c in clients.iter().map(|id|Some(id.as_str())).chain(std::iter::once(None)){
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":c}).to_string();
-            match recognition_learning_store::approved_current(&tx,&scope,&key){
-                Ok(Some(record))=>{
+            match recognition_learning_store::approved_effective(&tx,&scope,&key){
+                Ok(Some((record,previous)))=>{
                     if record["candidate"]["context"]==serde_json::from_str::<Value>(&key).map_err(|_|"승인 문맥 오류")?{
-                        records.push((key,record));
+                        records.push((key,record,previous));
                     }else if review{return Err("현재 승인 문맥 확인 보류".into());}
                 },
                 Ok(None)=>{},
@@ -927,13 +927,10 @@ impl PreviewStore {
         let state=crate::business_state::load()?;
         let revision=state["revision"].as_u64().ok_or("승인 원본 개정 누락")?;
         let mut profiles=Vec::new();
-        for (key,record) in records{
-            match recognition_learning_store::approval_ledger_valid(&tx,&scope,&record){
-                Ok(true)=>{},
-                Ok(false)=>{if review{return Err("현재 승인 근거 확인 보류".into());}continue;},
-                Err(e)=>{if review{return Err(e);}continue;}
-            }
-            match live_approval_policy(&tx,&key,&record,&state,false){
+        for (key,record,previous) in records{
+            // A previously held prior result is rechecked on actual use,
+            // even when no new ledger delta or recovery is scheduled.
+            match live_approval_policy(&tx,&scope,&key,&record,&state,review||previous){
                 Ok(Some(policy))=>profiles.push(policy),
                 Ok(None)=>{if review{return Err("현재 승인 원본 또는 규격 확인 보류".into());}},
                 Err(e)=>{if review{return Err(e);}}
@@ -976,7 +973,7 @@ impl PreviewStore {
     // A confirmed order never depends on derived learning storage success.
     // Mark pending before computing; preserve the prior sealed contribution.
     // Its replacement is one delta transaction; pending facts are not eligible.
-    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],
+    pub(crate) fn synchronize_learning(state:&Value,ids:&[String],before:&BTreeMap<String,Value>,
         summarize:impl Fn(&Value)->Result<Value,String>)->Result<(),String>{
         if ids.is_empty(){return Ok(());}
         let _guard=LEARNING_SERIAL.lock().map_err(|_|"학습 갱신 잠금 오류")?;
@@ -1004,7 +1001,9 @@ impl PreviewStore {
         if crate::business_state::authorized_business_write_path()?.canonicalize().map_err(|_|"업무 DB 식별 실패")?!=business
             ||current_revision()?!=revision{return Err("학습 원본 변경: 갱신 보류".into());}
         let tx=conn.transaction().map_err(|e|e.to_string())?;
-        for item in &prepared{recognition_learning_store::apply_with_source(&tx,&scope,item,false,state)?;}
+        for (item,id) in prepared.iter().zip(ids){
+            recognition_learning_store::apply_committed(&tx,&scope,item,state,before.get(id))?;
+        }
         tx.commit().map_err(|e|e.to_string())?;
         // Another process may have committed between the revision read and
         // the separate derived DB commit. Quarantine this stale contribution.
@@ -1165,9 +1164,10 @@ fn confirmed_learning_revocation(state:&Value,id:&str)->bool{
 // Restoration additionally verifies frozen catalog content through the
 // existing current/backup catalog resolver. Missing catalog data stays
 // held, never invalidated merely because a backup is unavailable.
-fn live_approval_policy(tx:&rusqlite::Transaction<'_>,key:&str,record:&Value,state:&Value,
+fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record:&Value,state:&Value,
     restore:bool)->Result<Option<crate::gateway::StoredTypePolicy>,String>{
-    if operational_approval_authority().is_none(){return Ok(None);}
+    if operational_approval_authority().is_none()||
+        record["contributionVersion"].as_i64()!=Some(recognition_learning_store::contribution_version()){return Ok(None);}
     if record["candidate"]["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 문맥 오류")?{
         return Ok(None);
     }
@@ -1186,7 +1186,8 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,key:&str,record:&Value,sta
         }
         attach_learning_audit(tx,&mut input)?;
         let Some(id)=input["id"].as_str()else{return Ok(None);};
-        if evidence[id]["fingerprint"]!=recognition_learning_store::fingerprint(&input)?{return Ok(None);}
+        if recognition_learning_store::approval_input_state(tx,scope,id,&evidence[id],&input,
+            &record["candidate"]["context"])?!=recognition_learning_store::ApprovalEvidence::Valid{return Ok(None);}
     }
     if restore&&!crate::gateway::verify_learning_catalogs(state,catalogs)?{return Ok(None);}
     Ok(Some(policy))
@@ -1258,7 +1259,7 @@ fn recover_learning_in(conn:&mut Connection,scope:&str,state:&Value,
         let result=match (selected,current,prepared){
             (Ok((before,None)),Ok((now,None)),Ok(item)) if before==now=>{
                 tx.execute_batch("SAVEPOINT recovery_delta").map_err(|e|e.to_string())?;
-                let result=recognition_learning_store::apply_with_source(&tx,scope,&item,true,state);
+                let result=recognition_learning_store::apply_with_source(&tx,scope,&item,true);
                 if result.is_err(){
                     tx.execute_batch("ROLLBACK TO recovery_delta").map_err(|e|e.to_string())?;
                 }
@@ -1427,19 +1428,19 @@ impl<'a> FitReviewInputs<'a>{
     // established historical, representative, full-business evidence and
     // the separate E03/E04 authority. None has a trusted producer yet.
     // No request flag, stored diagnostic or synthetic fixture can mint it.
-    fn authorized_fit(&self,tx:&rusqlite::Transaction<'_>,key:&str,review:&crate::gateway::BoundFitReview)
+    fn authorized_fit(&self,tx:&rusqlite::Transaction<'_>,key:&str,review:&crate::gateway::BoundFitReview,source:Option<&Value>)
         ->Result<Option<AuthorizedFit>,String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(None);}
         let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
-        if members.iter().any(Vec::is_empty)||
+        if members.iter().any(BTreeMap::is_empty)||
             candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?{
             return Err("승인 후보 문맥 또는 실제 집단 불일치".into());
         }
         // Check the actual engine-owned fit/replay consumers, not a
         // reconstructed set of order hashes. Reserved holdout identity
         // remains separate and is bound by existing reserve/finish CAS.
-        for id in members.iter().flatten(){
+        for id in members.iter().flat_map(|part|part.keys()){
             if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
                 return Err("실제 적합 집단 원장 근거 누락".into());
             }
@@ -1477,19 +1478,24 @@ impl<'a> FitReviewInputs<'a>{
                 return Err("현재 승인 비교 기준 변경: 승인 보류".into());
             }
             if let Some(record)=current{
-                if !recognition_learning_store::approval_ledger_valid(tx,self.scope,&record)?{
+                let state=source.ok_or("승인 원본 확인 누락")?;
+                if live_approval_policy(tx,self.scope,&key,&record,state,false)?.is_none(){
                     return Err("현재 승인 비교 근거 변경: 승인 보류".into());
                 }
             }
         }
         let mut evidence=serde_json::Map::new();
-        for id in members.iter().flatten(){
+        for (id,used) in members.iter().flat_map(|part|part.iter()){
             let (fingerprint,facts)=self.facts.get(id).ok_or("승인 근거 누락")?;
             let proof=facts.as_ref().ok_or("승인 기여 증명 누락")?.proof()?;
-            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof}));
+            if used["version"]!=1||used["observations"].as_array().is_none_or(Vec::is_empty){
+                return Err("실제 사용 근거 누락".into());
+            }
+            evidence.insert(id.clone(),json!({"fingerprint":fingerprint,"proof":proof,"used":used}));
         }
         Ok(Some(AuthorizedFit{record:json!({"candidate":candidate,"proposal":proposal,
             "input":review.report["automaticReviewInput"],"contributionVersion":recognition_learning_store::contribution_version(),
+            "businessRevision":source.and_then(|v|v["revision"].as_u64()).ok_or("승인 원본 개정 누락")?,
             "evidence":evidence})}))
     }
     pub(crate) fn finish_bound(&mut self,conn:&mut Connection,business:&Path,key:&str,generation:i64,
@@ -1512,21 +1518,24 @@ impl<'a> FitReviewInputs<'a>{
         let revision:u64=source.query_row("SELECT json_extract(payload,'$.revision') FROM app_state WHERE id=1",
             [],|r|r.get(0)).map_err(|e|e.to_string())?;
         if result["inputCoverage"]["businessRevision"].as_u64()!=Some(revision){return Err("적합 원본 개정 변경".into());}
+        // Full source loading is needed only for an actually authorized
+        // candidate. Keep it outside the audit write transaction.
+        let approval_source=if operational_approval_authority().is_some()&&review.is_some_and(|r|
+            !r.report["probability"]["approvalReview"]["frozenCandidate"].is_null()){
+            let state=crate::business_state::load()?;
+            if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
+            Some(state)
+        }else{None};
         self.refresh_before_write(conn)?;
         let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
         self.check_version(&tx)?;
-        let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review)?}
+        let approval=if let Some(review)=review{self.authorized_fit(&tx,key,review,approval_source.as_ref())?}
         else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
                 return Err("실제 네이티브 후보 근거 누락".into());
             }
             None
         };
-        let approval_source=if approval.is_some(){
-            let state=crate::business_state::load()?;
-            if state["revision"].as_u64()!=Some(revision){return Err("승인 원본 개정 변경".into());}
-            Some(state)
-        }else{None};
         recognition_learning_store::finish_bound_fit_review(&tx,self.scope,key,generation,result,approval.as_ref(),approval_source.as_ref())?;
         tx.commit().map_err(|e|e.to_string())
     }
