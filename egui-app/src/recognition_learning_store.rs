@@ -781,23 +781,30 @@ pub(super) fn prepare_approval_revocations(tx:&Transaction<'_>,state:&Value,
 // freshness once per order before acquiring the business writer.
 pub(super) fn verify_revocation_audits(tx:&Transaction<'_>,updates:&mut Vec<ApprovalRevocation>)->Result<usize,String>{
     let mut audits=BTreeMap::new();
-    let mut deferred=0;
+    let mut keep=Vec::with_capacity(updates.len());
     for update in updates.iter(){
-        for (id,_) in update.audits.iter().flatten(){
-            if audits.contains_key(id){continue;}
-            match super::audit_events_for_order(tx,id){
-                Ok(events)=>{audits.insert(id.clone(),Some(json!(events)));},
-                Err(error) if !error.storage_failure()=>{audits.insert(id.clone(),None);},
-                Err(error)=>return Err(error.into()),
-            }
+        let mut valid=update.audits.is_none();
+        for (id,expected) in update.audits.iter().flatten(){
+            // The alternatives are OR proofs. Resolve only until one
+            // proves the removal, reusing prior reads within this transaction.
+            let actual=match audits.entry(id.clone()){
+                std::collections::btree_map::Entry::Occupied(e)=>e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e)=>{
+                    let value=match super::audit_events_for_order(tx,id){
+                        Ok(events)=>Some(json!(events)),
+                        Err(error) if !error.storage_failure()=>None,
+                        Err(error)=>return Err(error.into()),
+                    };
+                    e.insert(value)
+                }
+            };
+            if actual.as_ref()==Some(expected.as_ref()){valid=true;break;}
         }
+        keep.push(valid);
     }
-    updates.retain(|update|{
-        let valid=update.audits.as_ref().is_none_or(|proofs|proofs.iter().any(|(id,expected)|
-            audits.get(id).and_then(Option::as_ref)==Some(expected.as_ref())));
-        if !valid{deferred+=1;}
-        valid
-    });
+    let deferred=keep.iter().filter(|&&valid|!valid).count();
+    let mut keep=keep.into_iter();
+    updates.retain(|_|keep.next().unwrap_or(false));
     Ok(deferred)
 }
 pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:&[ApprovalRevocation])->Result<usize,String>{
@@ -811,8 +818,19 @@ pub(super) fn apply_approval_revocations(tx:&Transaction<'_>,scope:&str,updates:
                 WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND previous=?4"
         };
         let changed=tx.execute(sql,params![scope,FEATURE_VERSION,update.key,update.encoded]).map_err(|e|e.to_string())?;
-        if changed==0&&approved_slots(tx,scope,&update.key)?.is_some_and(|slots|slots[usize::from(!update.current)].is_some()){
-            deferred+=1;
+        if changed==0{
+            // Inspect only the slot whose CAS missed. A malformed sibling
+            // must not abort another independent revocation.
+            let check=if update.current{
+                "SELECT EXISTS(SELECT 1 FROM recognition_learning_approval
+                    WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND current IS NOT NULL)"
+            }else{
+                "SELECT EXISTS(SELECT 1 FROM recognition_learning_approval
+                    WHERE scope=?1 AND feature_version=?2 AND context_key=?3 AND previous IS NOT NULL)"
+            };
+            if tx.query_row(check,params![scope,FEATURE_VERSION,update.key],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?{
+                deferred+=1;
+            }
         }
     }
     Ok(deferred)
@@ -894,10 +912,29 @@ mod pattern_learning_ledger_tests{
         Prepared{id:id.into(),digest:format!("{:064x}",amount),facts}
     }
     #[test]
+    fn revocation_cas_miss_does_not_decode_unrelated_slot(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        prepare(&conn).unwrap();
+        let tx=conn.transaction().unwrap();
+        prepare_approval(&tx).unwrap();
+        tx.execute("INSERT INTO recognition_learning_approval(scope,feature_version,context_key,current,previous)
+            VALUES('db',?1,'empty',NULL,X'01'),('db',?1,'changed','new',X'01'),('db',?1,'independent','old',NULL)",
+            [FEATURE_VERSION]).unwrap();
+        let updates=["empty","changed","independent"].into_iter().map(|key|
+            ApprovalRevocation{key:key.into(),current:true,encoded:"old".into(),audits:None}).collect::<Vec<_>>();
+        assert_eq!(apply_approval_revocations(&tx,"db",&updates).unwrap(),1);
+        assert_eq!(approved_slots(&tx,"db","independent").unwrap(),None);
+        let retained:String=tx.query_row("SELECT current FROM recognition_learning_approval WHERE context_key='changed'",
+            [],|r|r.get(0)).unwrap();
+        assert_eq!(retained,"new");
+        tx.commit().unwrap();
+    }
+    #[test]
     fn positive_diagnostic_finish_checks_durable_reservation_before_mutation(){
         let mut conn=Connection::open_in_memory().unwrap();
         prepare(&conn).unwrap();
-        let order=prepared("a",1,1);
+        let mut order=prepared("a",1,1);
+        order.facts[0].2="weakCandidateOrders".into();
         let key=&order.facts[0].1;
         let tx=conn.transaction().unwrap();
         apply(&tx,"db",&order).unwrap();
