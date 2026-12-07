@@ -689,7 +689,7 @@ pub(super) fn structural_truth<'a>(structure:&Value,observations:impl Iterator<I
     });
     if ambiguous{None}else{result}
 }
-fn contribution(order:&Value)->Result<Option<(BTreeMap<String,FieldCounts>,String)>,String>{
+fn contribution(order:&Value,comparison:Option<&mut Option<Value>>)->Result<Option<(BTreeMap<String,FieldCounts>,String)>,String>{
     let confirmed=order["confirmedAt"].as_str().filter(|v|!v.trim().is_empty());
     let snapshot=&order["confirmationSnapshot"];
     if order["learningActive"]!=true||confirmed.is_none()||snapshot["at"].as_str()!=confirmed
@@ -715,9 +715,13 @@ fn contribution(order:&Value)->Result<Option<(BTreeMap<String,FieldCounts>,Strin
         add(&mut groups,p,task,&feature,o,scoped);
     }
     structural_groups(&mut groups,p,structure,&compared,client.as_deref());
+    if let Some(out)=comparison{*out=Some(compared);}
     Ok(Some((groups,coverage)))
 }
 pub(super) fn statistics(payload:&Value)->Result<Value,String>{
+    statistics_inner(payload,None)
+}
+fn statistics_inner(payload:&Value,mut comparison:Option<&mut Option<Value>>)->Result<Value,String>{
     let orders=payload["orders"].as_array().ok_or("확정 주문 목록이 없습니다.")?;
     // This is a bounded explicit batch, not a latest-250 training cohort.
     if orders.len()>250{return Err("한 번에 최대 250개 주문을 집계합니다.".into());}
@@ -732,7 +736,7 @@ pub(super) fn statistics(payload:&Value)->Result<Value,String>{
             continue;
         }
         seen.insert(id,order);
-        match contribution(order)?{
+        match contribution(order,comparison.as_deref_mut())?{
             Some((local,coverage)) if coverage=="verified_manifest"=>{
                 verified+=1;
                 if local.is_empty(){without_context+=1;}
@@ -751,6 +755,13 @@ pub(super) fn statistics(payload:&Value)->Result<Value,String>{
 }
 pub(super) fn summarize_confirmation(order:&Value)->Result<Value,String>{
     statistics(&json!({"orders":[order]}))
+}
+// Native delta consumers reuse the verified comparison that actually
+// produced the contribution, without adding it to the public report.
+pub(crate) fn summarize_confirmation_with_comparison(order:&Value)->Result<(Value,Option<Value>),String>{
+    let mut compared=None;
+    let report=statistics_inner(&json!({"orders":[order]}),Some(&mut compared))?;
+    Ok((report,compared))
 }
 #[cfg(test)]
 mod tests{
