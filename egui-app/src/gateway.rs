@@ -15,7 +15,7 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
-pub(crate) use recognition::{fit_snapshot_client_id,BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence};
+pub(crate) use recognition::{fit_snapshot_client_id,BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence,verify_used_order_evidence_many};
 #[cfg(test)]
 pub(crate) use recognition::requested_observation_proof_for_test;
 #[cfg(test)]
