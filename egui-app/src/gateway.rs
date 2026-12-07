@@ -1117,8 +1117,8 @@ impl BandoGateway for LocalGateway {
             let changed=ids.into_iter().filter(|id|
                 before_learning.get(id)!=Some(&crate::preview_store::learning_input(&verified,id)))
                 .collect::<Vec<_>>();
-            if PreviewStore::synchronize_learning(&verified,&changed,&before_learning,|order|
-                recognition::execute("summarize_learning_confirmation",order.clone())).is_err(){
+            if PreviewStore::synchronize_learning(&verified,&changed,&before_learning,
+                recognition::summarize_confirmation_with_comparison).is_err(){
                 // The operational transaction succeeded. The derived
                 // ledger remains pending; do not report the order failed.
                 verified["_recognitionLearningPending"]=Value::Bool(true);
