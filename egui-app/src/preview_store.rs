@@ -1405,8 +1405,9 @@ impl<'a> FitReviewInputs<'a>{
             candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?{
             return Err("승인 후보 문맥 또는 실제 집단 불일치".into());
         }
-        // Check the real engine-owned members, not a reconstructed set of
-        // order hashes. The existing reserve/finish CAS binds the digest.
+        // Check the actual engine-owned fit/replay consumers, not a
+        // reconstructed set of order hashes. Reserved holdout identity
+        // remains separate and is bound by existing reserve/finish CAS.
         for id in members.iter().flatten(){
             if !self.consumed.contains(id)||!self.facts.get(id).is_some_and(|(_,facts)|facts.is_some()){
                 return Err("실제 적합 집단 원장 근거 누락".into());

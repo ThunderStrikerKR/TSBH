@@ -486,6 +486,8 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
 // from the actual final split; the native writer can consume it directly.
 pub(crate) struct BoundFitReview{
     pub(crate) report:Value,
+    // Actual fit/selection and validation consumers. The complete
+    // reserved cohort remains in cohortOrderHashes for independence.
     pub(crate) members:Option<[Vec<String>;3]>,
     // Actual current policies used as the comparison reference; the
     // native writer checks these exact references before any replacement.
@@ -570,7 +572,7 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             }
             let replay={
                 let mut reserve_candidate=||reserve(&input,&holdout,true);
-                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current)?
+                fit_probability_replay_current(&prepared,Some(&ledger),true,Some(&mut reserve_candidate),&current,members)?
             };
             let mut evaluated=match replay{
                 FitReplay::Evaluated(value)=>value,
@@ -584,9 +586,7 @@ fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date
             evaluated["automaticReviewInput"]=json!(input);
             // Only retain membership for an actually applicable frozen candidate.
             if let Some(candidate)=evaluated["probability"]["approvalReview"]["frozenCandidate"].as_object_mut(){
-                let (hashes,selected)=candidate_cohorts(&prepared,holdout)?;
-                candidate.insert("cohortOrderHashes".into(),hashes);
-                *members=Some(selected);
+                candidate.insert("cohortOrderHashes".into(),candidate_cohort_hashes(&prepared,holdout)?);
                 current_inputs.extend(current.iter().map(|p|(p.client.clone(),p.input_digest.clone())));
             }
             evaluated
@@ -650,20 +650,14 @@ fn automatic_review_identity(prepared:&PreparedOrders<'_>,ledger:&BTreeMap<Strin
     }
     Ok((format!("{:x}",digest.finalize()),holdout))
 }
-fn candidate_cohorts(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<(Value,[Vec<String>;3]),String>{
-    let mut used:[BTreeSet<String>;2]=Default::default();
-    let mut members:[Vec<String>;3]=Default::default();
-    for order in &prepared.orders{
-        let i=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>2};
-        let id=order.entry["sourceOrder"]["id"].as_str().ok_or("적합 주문 ID 누락")?;
-        members[i].push(id.to_owned());
-        if i<2{used[i].insert(format!("{:x}",Sha256::digest(id.as_bytes())));}
-    }
-    Ok((json!({"training":used[0],"calibration":used[1],"validation":holdout}),members))
-}
-#[cfg(test)]
 fn candidate_cohort_hashes(prepared:&PreparedOrders<'_>,holdout:BTreeSet<String>)->Result<Value,String>{
-    Ok(candidate_cohorts(prepared,holdout)?.0)
+    let mut used:[BTreeSet<String>;2]=Default::default();
+    for order in &prepared.orders{
+        let i=match order.part{Cohort::Training=>0,Cohort::Calibration=>1,Cohort::Validation=>continue};
+        let id=order.entry["sourceOrder"]["id"].as_str().ok_or("적합 주문 ID 누락")?;
+        used[i].insert(format!("{:x}",Sha256::digest(id.as_bytes())));
+    }
+    Ok(json!({"training":used[0],"calibration":used[1],"validation":holdout}))
 }
 
 fn insufficient_initial_review(review:Value,coverage:Value)->Value{
@@ -1192,7 +1186,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
                     if let Some(input)=matching_competition(&units,&out["competitionInputs"],o){
                         application[j]=match input["policyStatus"].as_str(){
                             Some("applied")=>"applied",Some("insufficient_support")=>"insufficient_support",
-                            Some("not_applied")=>"not_applied",_=>"not_observed"
+                            Some("not_applied"|"fallback_applied")=>"not_applied",_=>"not_observed"
                         };
                         local_match[j]=matching_competition(&units,&baseline_inputs,o)
                             .and_then(|base|same_local_competition(base,input));
@@ -1885,11 +1879,11 @@ pub(super) fn fit_probabilities(payload:&Value)->Result<Value,String>{
 }
 fn fit_probability_replay(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>)->Result<FitReplay,String>{
-    fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[])
+    fit_probability_replay_current(prepared,ledger,include_feature,reserve,&[],&mut None)
 }
 fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BTreeMap<String,Value>>,
     include_feature:bool,reserve:Option<&mut dyn FnMut()->Result<bool,String>>,
-    current:&[StoredTypePolicy])->Result<FitReplay,String>{
+    current:&[StoredTypePolicy],members:&mut Option<[Vec<String>;3]>)->Result<FitReplay,String>{
     let pattern=prepared.pattern;
     let ctx=prepared.ctx.as_ref().ok_or("관계 학습 문맥 누락")?;
     let (task,kind,client)=(ctx.task,ctx.kind,ctx.client);
@@ -1899,6 +1893,7 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
     let mut no_contribution=0usize;
     let probability_supported=ctx.probability_supported();
     let mut support=Supports::new();let mut trained=0usize;
+    let mut training_members=Vec::new();
     for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
         let source=&order.entry["sourceOrder"];
         let contribution=if let Some(ledger)=ledger{
@@ -1911,7 +1906,10 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
             add_training(source,ctx,probability_supported.then_some(&mut support))
         };
         match contribution{
-            Ok(true)=>trained+=1,
+            Ok(true)=>{
+                trained+=1;
+                if approval_review{training_members.push(source["id"].as_str().ok_or("학습 주문 ID 누락")?);}
+            },
             Ok(false)=>{excluded+=1;no_contribution+=1;},
             Err(err)=>return Err(err),
         }
@@ -2025,6 +2023,19 @@ fn fit_probability_replay_current(prepared:&PreparedOrders<'_>,ledger:Option<&BT
                         .collect::<Vec<_>>()).collect::<Vec<_>>());
                 candidate
             });
+        if frozen.is_some(){
+            let id=|o:&PreparedOrder<'_>|o.entry["sourceOrder"]["id"].as_str().map(str::to_owned).ok_or("적합 주문 ID 누락");
+            // Nonempty calibration samples enter scope selection and
+            // fitting; failed/empty samples do not add fit evidence.
+            // All attempted validation orders affect the decision,
+            // including failures. Reservation membership stays separate.
+            let calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration)
+                .zip(&calibration_orders).filter(|(_,evaluated)|!evaluated.samples.is_empty())
+                .map(|(o,_)|id(o)).collect::<Result<Vec<_>,_>>()?;
+            let validation=prepared.orders.iter().filter(|o|o.part==Cohort::Validation)
+                .map(id).collect::<Result<Vec<_>,_>>()?;
+            *members=Some([training_members.into_iter().map(str::to_owned).collect(),calibration,validation]);
+        }
         let d=&requested_decisions[0];
         let n=d.correct+d.wrong+d.unresolved+d.failed;
         report["approvalReview"]=json!({"status":"not_authorized",
@@ -2380,6 +2391,18 @@ mod tests{
         let combined=inputs.pop().unwrap().wire();
         assert_eq!(combined["policyStatus"],"applied");
         assert_eq!(same_local_competition(&baseline.pop().unwrap().wire(),&combined),Some(true));
+        // Local arithmetic/consumer fixture only, not an approval.
+        // A replacement that cannot apply preserves the existing fallback,
+        // but its improvement cannot be credited to the replacement.
+        let unsupported=Supports::new();
+        policy.blend=Some(BlendSpec{counts:&unsupported,..spec});
+        policy.fallback=Some(spec);
+        let mut inputs=Vec::new();
+        let retained=super::super::evaluate_field_types(line,&[proposal],&mut search,&mut None,
+            &[],&[],None,Some((&policy,&geometry,&mut inputs)));
+        assert_eq!(retained.name,learned.name);
+        assert_eq!(inputs.len(),1);
+        assert_eq!(inputs[0].wire()["policyStatus"],"fallback_applied");
         let units=raw.encode_utf16().collect::<Vec<_>>();
         let observation=json!({"task":"type","source":{"start":span.0,"end":span.1},
             "finalCandidates":["name"],"outcome":"explicit_correction_observed"});
