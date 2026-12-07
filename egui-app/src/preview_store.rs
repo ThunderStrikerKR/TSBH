@@ -1353,10 +1353,14 @@ fn live_approval_policy(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,record
 // A held record is not equivalent to an absent or invalid record.
 fn select_live_approval(tx:&rusqlite::Transaction<'_>,scope:&str,key:&str,
     slots:[Option<String>;2],state:&Value)->Result<Option<(String,crate::gateway::StoredTypePolicy)>,String>{
-    for encoded in slots.into_iter().flatten(){
+    for (slot,encoded) in slots.into_iter().enumerate(){
+        let Some(encoded)=encoded else{continue;};
         let record:Value=serde_json::from_str(&encoded).map_err(|_|"승인 저장 규격 오류")?;
         match live_approval_policy(tx,scope,key,&record,state)?{
-            LiveApproval::Valid(policy)=>return Ok(Some((encoded,policy))),
+            LiveApproval::Valid(mut policy)=>{
+                policy.bind_reference(slot,&encoded);
+                return Ok(Some((encoded,policy)));
+            },
             LiveApproval::Invalid=>continue,
             LiveApproval::Held=>return Err("현재 승인 원본 또는 규격 확인 보류".into()),
         }
@@ -1713,9 +1717,7 @@ impl<'a> FitReviewInputs<'a>{
                 Some(slots)=>select_live_approval(tx,self.scope,&key,slots,source.ok_or("승인 원본 확인 누락")?)?,
                 None=>None,
             };
-            let selected_input=selected.as_ref().map(|(encoded,_)|
-                serde_json::from_str::<Value>(encoded)).transpose().map_err(|_|"승인 저장 규격 오류")?;
-            if selected_input.as_ref().and_then(|r|r["input"].as_str())!=expected{
+            if selected.as_ref().map(|(_,policy)|policy.reference_digest())!=expected{
                 return Err("현재 승인 비교 기준 변경: 승인 보류".into());
             }
             if context["client"].as_str()==client{
