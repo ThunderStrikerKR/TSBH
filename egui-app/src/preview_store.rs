@@ -2514,12 +2514,16 @@ mod pattern_learning_lifecycle_tests{
         let client=json!({"id":"c","name":"가상 거래처","tier":"wholesale","payment":"POSTPAID",
             "address":"서울특별시 강남구 테헤란로 1","phone":"02-1234-5678","active":true,
             "shippingFeeExcluded":false,"overrides":{}});
+        let mut second_client=client.clone();
+        second_client["id"]=json!("d");
+        second_client["name"]=json!("가상 제이 거래처");
+        second_client["phone"]=json!("02-2345-6789");
         let catalog=json!({"revision":1,"products":[
             {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대","origin":"FACTORY",
              "active":true,"defaultColor":"Black","variants":[{"id":"v709","color":"Black","wholesale":30000}]},
             {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대","origin":"FACTORY",
              "active":true,"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
-        ],"aliases":[],"clients":[client]});
+        ],"aliases":[],"clients":[client,second_client]});
         // Use the worker's real catalog projection at original analysis time.
         // Keep the complete business catalog for the manual rules.
         let mut worker_state=catalog.clone();
@@ -2629,15 +2633,18 @@ mod pattern_learning_lifecycle_tests{
             let unaffected=(60..62).contains(&index);
             let replacement=index>=62;
             let alternate=index>=122;
+            // Reuse the existing opposite-policy cohort as a second real
+            // manual client, without copying or relabelling any audit.
+            let client_id=if replacement&&!alternate{"d"}else{"c"};
             let item_id=format!("egui-manual-i-{index}");
             let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
             std::thread::sleep(std::time::Duration::from_millis(2));
             let analysis=crate::reception_service::analyze_raw(
-                &analysis_gateway,raw,json!([]),None,Some("c".into()),"AGENCY").unwrap();
+                &analysis_gateway,raw,json!([]),None,Some(client_id.into()),"AGENCY").unwrap();
             let first=analysis.recognition;
             let context=&first["recognitionContext"];
-            assert_eq!(context["clientId"],"c");
+            assert_eq!(context["clientId"],client_id);
             assert_eq!(context["clientBasis"],"MANUAL");
             assert_eq!(context["orderType"],"AGENCY");
             assert_eq!(context["catalogRevision"],catalog["revision"]);
@@ -2658,7 +2665,7 @@ mod pattern_learning_lifecycle_tests{
                 id:format!("egui-requested-{index}-{role}"),raw:raw.into(),order_type:"AGENCY".into(),
                 source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
                 analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
-                client_match:Some(analysis.client_match),chat_handle:None,chat_title:None,client_id:Some("c".into()),
+                client_match:Some(analysis.client_match),chat_handle:None,chat_title:None,client_id:Some(client_id.into()),
                 client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
                 working_synced:false,manual_model:None,edit_history:Vec::new()
             };
@@ -2779,14 +2786,14 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
             let snapshot=&input["confirmationSnapshot"];
             let baseline=&snapshot["recognitionBaseline"];
-            assert_eq!(snapshot["data"]["clientId"],"c");
-            assert_eq!(baseline["finalClientId"],"c");
+            assert_eq!(snapshot["data"]["clientId"],client_id);
+            assert_eq!(baseline["finalClientId"],client_id);
             assert_eq!(baseline["finalClientSelection"],"MANUAL");
-            assert_eq!(baseline["initialAnalysis"]["recognitionContext"]["clientId"],"c");
+            assert_eq!(baseline["initialAnalysis"]["recognitionContext"]["clientId"],client_id);
             assert_eq!(baseline["initialAnalysis"]["recognitionContext"]["clientBasis"],"MANUAL");
             let audit=input["recognitionAuditEvents"].as_array().unwrap();
             assert_eq!(audit.len(),1);
-            assert_eq!(audit[0]["context"]["clientId"],"c");
+            assert_eq!(audit[0]["context"]["clientId"],client_id);
             assert_eq!(audit[0]["context"]["clientSelection"],"MANUAL");
             assert_eq!(audit[0]["initialAnalysis"],baseline["initialAnalysis"]);
             let counts=|report:&Value,task:&str|report["fieldContextStatistics"].as_array().unwrap().iter()
@@ -2794,7 +2801,7 @@ mod pattern_learning_lifecycle_tests{
                     json!({"pattern":pattern,"task":task,"feature":null,"client":null}))
                 .map(|r|r["counts"].clone()).unwrap_or(Value::Null);
             let ty=counts(&report,"type");
-            let client_context=json!({"pattern":pattern,"task":"type","feature":null,"client":"c"});
+            let client_context=json!({"pattern":pattern,"task":"type","feature":null,"client":client_id});
             let client_ty=&report["fieldContextStatistics"].as_array().unwrap().iter()
                 .find(|r|serde_json::from_str::<Value>(r["key"].as_str().unwrap()).unwrap()==client_context)
                 .expect("manual initial context must produce client type statistics")["counts"];
@@ -3728,6 +3735,108 @@ mod pattern_learning_lifecycle_tests{
             assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
             tx.commit().unwrap();
         }
+        // Same-pattern client isolation: the real worker already fitted c.
+        // Reuse d's existing opposite-policy audited orders and fit only its
+        // exact context once, in a mixed request. Never refit c or synthesize
+        // a client policy by changing a general candidate's context.
+        let cp=&diagnostic["probability"];
+        let cc=&cp["approvalReview"]["frozenCandidate"];
+        let ci=diagnostic["automaticReviewInput"].as_str().unwrap();
+        assert_eq!(cc["context"],json!({"pattern":pattern,"task":"type","feature":null,"client":"c"}));
+        assert!(cp["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w>0.0));
+        assert_eq!(cp["probabilityEvaluationStatus"],"selected_local_policy_applied");
+        let dq=json!({"task":"type","clientId":"d"});
+        let dk=json!({"pattern":pattern,"task":"type","feature":null,"client":"d"}).to_string();
+        let dg=recognition_learning_store::pending_fit_reviews(&conn,replacement_scope).unwrap()
+            .into_iter().find(|(k,_)|k==&dk).unwrap().1;
+        let d_orders=&replacement_entries[..50];
+        let expected_d=hashes(d_orders);
+        let dr=json!({"pattern":pattern,"task":"type","initialReview":true,
+            "orders":entries.iter().chain(d_orders.iter()).collect::<Vec<_>>()});
+        let mut dbind=FitReviewInputs::new(&dr,replacement_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+            [Some("d".to_owned())].into_iter().collect(),Default::default());
+        dbind.begin(&conn,Some("d")).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut dbind));
+        approval_replay_counts_for_test(true);
+        let mut d_reserved=0;
+        let dreview=crate::gateway::fit_confirmed_profiles_bound(&dr,None,&dq,true,
+            |orders,key|{
+                assert_eq!(key,&json!({"pattern":pattern,"task":"type","feature":null,"client":"d"}));
+                assert_eq!(orders.len(),50);
+                assert!(orders.iter().all(|o|crate::gateway::fit_snapshot_client_id(o)==Some("d")));
+                assert_eq!(orders.iter().map(|o|hash(o["id"].as_str().unwrap())).collect::<BTreeSet<_>>(),expected_d);
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.read(conn,orders,key)
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                if consume{
+                    d_reserved+=1;
+                    assert_eq!(selected,&clean);
+                    assert_prepared(selected);
+                }
+                binding.reserve(conn,&dk,dg,input,selected,consume)
+            },|_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        assert_eq!(d_reserved,1);
+        assert_consumed(&clean);
+        assert_eq!(dreview.report["ledgerCoverage"]["verifiedContextOrders"],50);
+        assert_eq!(dreview.report["initialReview"]["trainingOrders"],30);
+        assert_eq!(dreview.report["initialReview"]["calibrationOrders"],10);
+        assert_eq!(dreview.report["initialReview"]["validationOrders"],10);
+        let dp=&dreview.report["probability"];
+        let dc=&dp["approvalReview"]["frozenCandidate"];
+        let di=dreview.report["automaticReviewInput"].as_str().unwrap();
+        assert_eq!(dc["context"],json!({"pattern":pattern,"task":"type","feature":null,"client":"d"}));
+        assert_ne!(cc["support"],dc["support"]);
+        assert!(dp["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w>0.0));
+        assert_eq!(dp["approvalReview"]["requestedTypeHoldout"]["combinedApplication"]["selectedLocalPolicyApplied"],10);
+        assert_eq!(dp["approved"],false);
+        assert_eq!(dp["activeBlendWeight"],0.0);
+        assert_eq!(dp["eligibleForAutomaticDecision"],false);
+        for (part,expected) in [("training",&t),("calibration",&c),("validation",&clean)]{
+            let actual=dc["cohortOrderHashes"][part].as_array().unwrap().iter()
+                .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
+            assert_eq!(&actual,expected);
+        }
+        let decode_c=||crate::gateway::StoredTypePolicy::decode(cc,&cp["proposal"],ci).unwrap();
+        let decode_d=||crate::gateway::StoredTypePolicy::decode(dc,&dp["proposal"],di).unwrap();
+        for (client_id,probes,own,foreign) in [
+            ("c",&entries[40..42],1u8,2u8),
+            ("d",&replacement_entries[40..42],2u8,1u8)
+        ]{
+            for entry in probes{
+                assert_eq!(crate::gateway::fit_snapshot_client_id(&entry["sourceOrder"]),Some(client_id));
+                let replay=|which:u8|{
+                    let payload=json!({"raw":entry["sourceOrder"]["confirmationSnapshot"]["raw"],
+                        "state":entry["frozenState"],"client":{"id":client_id,"orderType":"AGENCY"}});
+                    crate::gateway::analyze_order_with_stored_profiles(payload,|actual,client|{
+                        assert_eq!(actual,&pattern);
+                        assert_eq!(client,Some(client_id));
+                        match which{
+                            0=>Vec::new(),1=>vec![decode_c()],2=>vec![decode_d()],
+                            3=>vec![decode_c(),decode_d()],4=>vec![decode_d(),decode_c()],
+                            _=>unreachable!()
+                        }
+                    }).unwrap()
+                };
+                let baseline=replay(0);
+                let isolated=replay(own);
+                assert_eq!(replay(foreign),baseline);
+                assert!(isolated["competitionInputs"].as_array().unwrap().iter().any(|input|
+                    input["task"]=="type"&&input["policyStatus"]=="applied"));
+                assert_ne!(isolated["recipients"],baseline["recipients"]);
+                assert_eq!(replay(3),isolated);
+                assert_eq!(replay(4),isolated);
+            }
+            println!("same-pattern-client policy={client_id} probes=2 applied=2 foreign_baseline_equal=true both_orders_full_response_equal=true");
+        }
+        let client_diagnostic_after:String=conn.query_row(
+            "SELECT diagnostic FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",
+            params![scope,&client_key],|r|r.get(0)).unwrap();
+        assert_eq!(client_diagnostic_after,client_diagnostic);
+        println!("same-pattern-client isolation c_blend={} d_blend={} d_sources=50 mixed_sources=100 c_diagnostic_unchanged=true approved=false",
+            cp["proposal"]["candidateBlendWeight"],dp["proposal"]["candidateBlendWeight"]);
         // Distinct-pattern positive policies: use B's already fitted
         // diagnostic, and fit A once from its own 50 audited orders.
         // No repeat B30 fit, no A1000 feature fitting, no approval.
