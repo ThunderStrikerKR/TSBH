@@ -2585,6 +2585,8 @@ mod pattern_learning_lifecycle_tests{
         let replacement_scope="test-independent-policy-change";
         let mut replacement_entries=Vec::new();
         let mut replacement_later_prepared=Vec::new();
+        let alternate_scope="test-distinct-positive-pattern";
+        let mut alternate_entries:Vec<Value>=Vec::new();
         // Each document is separately analyzed, assigned, audited and
         // confirmed. Keep the original two-order checks and exercise the
         // automatic chronological split on 50 independent inputs.
@@ -2614,11 +2616,19 @@ mod pattern_learning_lifecycle_tests{
             format!("010-8642-{:04}\n\n보면대",3000+i),
             if i<40{if i%5==0{"name"}else{"product"}}
             else if i<50||i%2==1{"product"}else{"name"})));
+        // The existing audited fixture supplies the other policy; only
+        // one additional chronological minimum-sized cohort is needed.
+        // Reverse the original material order, retaining the exact local
+        // type competition and the real assignment/confirmation path.
+        documents.extend((0..50).map(|i|(
+            format!("보면대\n\n010-5432-{:04}",4000+i),
+            if i<40&&i%5==0{"name"}else{"product"})));
         for (index,(raw,role)) in documents.iter().enumerate(){
             let raw=raw.as_str();
             let role=*role;
             let unaffected=(60..62).contains(&index);
             let replacement=index>=62;
+            let alternate=index>=122;
             let item_id=format!("egui-manual-i-{index}");
             let token=if unaffected{raw.split_once("수취인: ").unwrap().1}else{"보면대"};
             // Ensure a strict boundary even on a coarse system clock.
@@ -2794,6 +2804,22 @@ mod pattern_learning_lifecycle_tests{
                 assert_eq!(client_ty["explicitNegativeCandidates"],json!({}));
             }
             let prepared=recognition_learning_store::prepare_order(&input,&report).unwrap();
+            if alternate{
+                assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
+                assert_eq!(ty["explicitNegativeCandidates"],json!({}));
+                assert_ne!(pattern,entries[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+                    ["initialAnalysis"]["documentStructure"]["pattern"]);
+                if let Some(previous)=alternate_entries.first(){
+                    assert_eq!(pattern,previous["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+                        ["initialAnalysis"]["documentStructure"]["pattern"]);
+                }
+                let tx=conn.transaction().unwrap();
+                recognition_learning_store::mark_pending(&tx,alternate_scope,&source.id).unwrap();
+                recognition_learning_store::apply(&tx,alternate_scope,&prepared).unwrap();
+                tx.commit().unwrap();
+                alternate_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
+                continue;
+            }
             if replacement{
                 assert_eq!(ty["explicitPositiveCandidateOrders"][role],1);
                 assert_eq!(ty["explicitNegativeCandidates"],json!({}));
@@ -3702,100 +3728,107 @@ mod pattern_learning_lifecycle_tests{
             assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
             tx.commit().unwrap();
         }
-        // Reuse 30 native audited replacement orders in one separate
-        // diagnostic scope: fixed T10/C10/V10, never automatic approval.
-        // Select before fitting, not by searching validation outcomes.
-        {
-            let scale_scope="test-positive-scale";
-            let b_entries=replacement_entries[..10].iter()
-                .chain(&replacement_entries[30..50]).cloned().collect::<Vec<_>>();
-            let b_sources=b_entries.iter().map(|e|e["sourceOrder"].clone()).collect::<Vec<_>>();
-            assert_eq!(b_sources.len(),30);
-            persist_scale_orders(&mut conn,scale_scope,&b_sources);
-            let b_totals=recognition_learning_store::pattern_totals(&conn,scale_scope,&pattern).unwrap();
-            assert!(b_totals.iter().any(|r|r["metric"]=="independentOrders"&&r["amount"]==30));
-            let b_request=json!({"pattern":pattern,"task":"type","orders":b_entries,
-                "calibrationFrom":replacement_entries[30]["analysisAt"],
-                "validationFrom":replacement_entries[40]["analysisAt"],
-                "evaluationAsOf":replacement_entries[50]["analysisAt"]});
-            let expected_training=b_sources[..10].iter().map(|o|o["id"].as_str().unwrap().to_owned())
-                .collect::<BTreeSet<_>>();
-            let expected_validation=b_sources[20..].iter().map(|o|o["id"].as_str().unwrap().to_owned())
-                .collect::<BTreeSet<_>>();
-            let fit_b=|conn:&mut Connection|{
-                let mut used=None;
-                let (report,outputs)=crate::gateway::fit_native_with_outputs_for_test(&b_request,|orders,key|{
-                    let actual=orders.iter().map(|o|o["id"].as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
-                    assert_eq!(actual,expected_training);
-                    assert_eq!(key["pattern"],pattern);
-                    let tx=conn.transaction().map_err(|e|e.to_string())?;
-                    let rows=verified_candidate_orders_in(&tx,scale_scope,orders,key)?;
-                    tx.commit().map_err(|e|e.to_string())?;
-                    assert_eq!(rows.len(),10);
-                    assert!(rows.values().all(Value::is_object));
-                    used=Some(rows.clone());
-                    Ok(rows)
-                }).unwrap();
-                let p=&report["probability"];
-                println!("A1000_B30 positive diagnostic proposal={} status={} holdout={}",p["proposal"],p["probabilityEvaluationStatus"],p["holdout"]);
-                assert_eq!(p["trainingOrders"],10);
-                assert_eq!(p["calibrationOrders"],10);
-                assert_eq!(p["validationOrders"],10);
-                assert!(p["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w>0.0));
-                assert_eq!(p["probabilityEvaluationStatus"],"selected_local_policy_applied");
-                assert_eq!(outputs.keys().cloned().collect::<BTreeSet<_>>(),expected_validation);
-                for out in outputs.values(){
-                    assert_eq!(out["documentStructure"]["pattern"],pattern);
-                    assert!(out["competitionInputs"].as_array().unwrap().iter().any(|input|
-                        input["task"]=="type"&&input["policyStatus"]=="applied"));
-                    assert!(out["recipients"].is_array());
-                }
-                assert_eq!(p["approved"],false);
-                assert_eq!(p["activeBlendWeight"],0.0);
-                assert_eq!(p["eligibleForAutomaticDecision"],false);
-                (report,used.unwrap(),outputs)
-            };
-            let before=fit_b(&mut conn);
-            // Reuse the existing A1000 source projection and sealed ledger
-            // fixture with the same frozen catalog and scope as B.
-            let mut state=json!({"orders":[],"workflow":{"groups":[{"id":"g"}],"shipments":[],"events":[]}});
-            let (a_pattern,a_digest)=build_scale_orders(&mut state,&analysis_catalog,false,1000);
-            assert_ne!(a_pattern,pattern);
-            let a=PreviewStore::learning_source_candidates(&state,&a_pattern,None);
-            assert_eq!(a.len(),1000);
-            persist_scale_orders(&mut conn,scale_scope,&a);
-            let a_totals=recognition_learning_store::pattern_totals(&conn,scale_scope,&a_pattern).unwrap();
-            assert!(a_totals.iter().any(|r|r["metric"]=="independentOrders"&&r["amount"]==1000));
-            let mut catalogs=serde_json::Map::new();
-            catalogs.insert(a_digest,analysis_catalog.clone());
-            let a_entries=a.iter().map(|source|json!({
-                "analysisAt":source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"]["analysisAt"],
-                "sourceOrder":source})).collect::<Vec<_>>();
-            let a_request=json!({"pattern":a_pattern,"task":"type","orders":a_entries,
-                "calibrationFrom":"2026-01-01T10:00:00Z","validationFrom":"2026-01-01T13:20:00Z",
-                "evaluationAsOf":"2026-01-02T00:00:00Z","frozenCatalogs":catalogs});
-            let a_fit=crate::gateway::fit_learning_for_test(&a_request,|orders,key|{
-                assert_eq!(orders.len(),600);
+        // Distinct-pattern positive policies: use B's already fitted
+        // diagnostic, and fit A once from its own 50 audited orders.
+        // No repeat B30 fit, no A1000 feature fitting, no approval.
+        assert_eq!(alternate_entries.len(),50);
+        let a_pattern=alternate_entries[0]["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]
+            ["initialAnalysis"]["documentStructure"]["pattern"].clone();
+        assert_ne!(a_pattern,pattern);
+        let a_key=json!({"pattern":a_pattern,"task":"type","feature":null,"client":null}).to_string();
+        let a_generation=recognition_learning_store::pending_fit_reviews(&conn,alternate_scope).unwrap()
+            .into_iter().find(|(k,_)|k==&a_key).unwrap().1;
+        let a_request=json!({"pattern":a_pattern,"task":"type","initialReview":true,"orders":alternate_entries});
+        let a_orders=a_request["orders"].as_array().unwrap();
+        let a_holdout=hashes(&a_orders[40..]);
+        assert_eq!(a_holdout.len(),10);
+        assert!(hashes(a_orders).is_disjoint(&old_all));
+        assert!(hashes(a_orders).is_disjoint(&new_all));
+        let mut a_binding=FitReviewInputs::new(&a_request,alternate_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+            [None].into_iter().collect(),Default::default());
+        a_binding.begin(&conn,None).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut a_binding));
+        approval_replay_counts_for_test(true);
+        let mut a_reserved=0;
+        let a_review=crate::gateway::fit_confirmed_profiles_bound(&a_request,None,&query,true,
+            |orders,key|{
                 assert_eq!(key["pattern"],a_pattern);
-                let tx=conn.transaction().map_err(|e|e.to_string())?;
-                let rows=verified_candidate_orders_in(&tx,scale_scope,orders,key)?;
-                tx.commit().map_err(|e|e.to_string())?;
-                assert_eq!(rows.len(),600);
-                assert!(rows.values().all(Value::is_object));
+                let (conn,binding)=&mut *calls.borrow_mut();
+                let rows=binding.read(conn,orders,key)?;
+                assert_eq!(rows.len(),50);
                 Ok(rows)
-            }).unwrap();
-            let ap=&a_fit["probability"];
-            assert_eq!(ap["trainingOrders"],600);
-            assert_eq!(ap["calibrationAttemptedOrders"],200);
-            assert_eq!(ap["validationOrders"],200);
-            assert_eq!(ap["approved"],false);
-            assert_eq!(ap["activeBlendWeight"],0.0);
-            assert_eq!(recognition_learning_store::pattern_totals(&conn,scale_scope,&pattern).unwrap(),b_totals);
-            let after=fit_b(&mut conn);
-            assert_eq!(before,after);
-            println!("A1000_B30 positive replay isolation A=1000 B=30 A_train=600 A_calibration=200 A_validation=200 A_status={} A_proposal={} B_blend={} B_orders={} ledger_equal=true fit_equal=true full_replay_equal=true approved=false",
-                ap["probabilityEvaluationStatus"],ap["proposal"],after.0["probability"]["proposal"]["candidateBlendWeight"],after.2.len());
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                if consume{
+                    assert_eq!(selected,&a_holdout);
+                    assert_prepared(selected);
+                    a_reserved+=1;
+                }
+                let allowed=binding.reserve(conn,&a_key,a_generation,input,selected,consume)?;
+                assert!(allowed);
+                Ok(allowed)
+            },|_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        let ap=&a_review.report["probability"];
+        println!("distinct-positive-pattern A={} proposal={} review={}",a_pattern,ap["proposal"],ap["approvalReview"]);
+        assert_eq!(a_reserved,1);
+        assert_consumed(&a_holdout);
+        assert_eq!(a_review.report["initialReview"]["trainingOrders"],30);
+        assert_eq!(a_review.report["initialReview"]["calibrationOrders"],10);
+        assert_eq!(a_review.report["initialReview"]["validationOrders"],10);
+        assert!(ap["proposal"]["candidateBlendWeight"].as_f64().is_some_and(|w|w>0.0));
+        assert_eq!(ap["approvalReview"]["requestedTypeHoldout"]["combinedApplication"]["selectedLocalPolicyApplied"],10);
+        assert_eq!(ap["approvalReview"]["requestedTypeHoldout"]["combined"]["correct"],10);
+        assert_eq!(ap["approved"],false);
+        assert_eq!(ap["activeBlendWeight"],0.0);
+        assert_eq!(ap["eligibleForAutomaticDecision"],false);
+        let a_candidate=&ap["approvalReview"]["frozenCandidate"];
+        let a_input=a_review.report["automaticReviewInput"].as_str().unwrap();
+        assert_eq!(a_candidate["context"]["pattern"],a_pattern);
+        assert_eq!(old_candidate["context"]["pattern"],pattern);
+        assert_ne!(a_candidate["support"],old_candidate["support"]);
+        let decode_a=||crate::gateway::StoredTypePolicy::decode(a_candidate,&ap["proposal"],a_input).unwrap();
+        let decode_b=||crate::gateway::StoredTypePolicy::decode(old_candidate,&first["proposal"],prior_input).unwrap();
+        // Replay existing fixed validation inputs only as invariance probes,
+        // never as fresh independent truth or approval evidence. The native
+        // loader receives both decoded, actually fitted candidates together.
+        let replay=|entry:&Value,expected:&Value,which:u8|{
+            let payload=json!({"raw":entry["sourceOrder"]["confirmationSnapshot"]["raw"],
+                "state":entry["frozenState"],"client":{"id":"c","orderType":"AGENCY"}});
+            crate::gateway::analyze_order_with_stored_profiles(payload,|actual,client|{
+                assert_eq!(actual,expected);
+                assert_eq!(client,Some("c"));
+                match which{
+                    0=>Vec::new(),1=>vec![decode_a()],2=>vec![decode_b()],
+                    3=>vec![decode_a(),decode_b()],4=>vec![decode_b(),decode_a()],
+                    _=>unreachable!()
+                }
+            }).unwrap()
+        };
+        for (label,expected,probes,own,foreign) in [
+            ("A",&a_pattern,&a_orders[40..42],1u8,2u8),
+            ("B",&pattern,&entries[40..42],2u8,1u8)
+        ]{
+            for entry in probes{
+                let baseline=replay(entry,expected,0);
+                let isolated=replay(entry,expected,own);
+                assert_eq!(replay(entry,expected,foreign),baseline);
+                assert!(isolated["competitionInputs"].as_array().unwrap().iter().any(|input|
+                    input["task"]=="type"&&input["policyStatus"]=="applied"));
+                assert_ne!(isolated["recipients"],baseline["recipients"]);
+                assert_eq!(replay(entry,expected,3),isolated);
+                assert_eq!(replay(entry,expected,4),isolated);
+            }
+            println!("distinct-positive-pattern policy={label} probes=2 applied=2 foreign_baseline_equal=true both_orders_full_response_equal=true");
         }
+        assert_eq!(review_row(&conn),prior_record);
+        assert!(operational_approval_authority().is_none());
+        let tx=conn.transaction().unwrap();
+        assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
+        tx.commit().unwrap();
+        println!("distinct-positive-pattern isolation A_blend={} B_blend={} A_probes=2 B_probes=2 approved=false",
+            ap["proposal"]["candidateBlendWeight"],first["proposal"]["candidateBlendWeight"]);
         drop(conn);
         drop(store);
         std::fs::remove_dir_all(&root).unwrap();
@@ -3946,7 +3979,16 @@ mod pattern_learning_lifecycle_tests{
         println!("sealed-learning synthetic address calibrationSamples={} supported={} blend={} paired={}",
             p["calibrationSamples"],p["calibrationSupportedSamples"],p["proposal"]["candidateBlendWeight"],held["paired"]);
     }
-    fn build_scale_orders(state:&mut Value,catalog:&Value,is_b:bool,count:usize)->(Value,String){
+    #[test]
+    fn pattern_a1000_b30_keeps_native_fit_independent(){
+        // Synthetic structural stress only; never production provenance or approval.
+        // Reuse the real source projection, analysis, sealed ledger and diagnostic fit.
+        let catalog=json!({"revision":1,"products":[],"aliases":[],"clients":[]});
+        let mut state=json!({"orders":[],"workflow":{"groups":[{"id":"g"}],"shipments":[],"events":[]}});
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        recognition_learning_store::prepare(&conn).unwrap();
+        let build=|state:&mut Value,is_b:bool,count:usize|{
             let mut pattern=None;
             let mut digest=None;
             let mut raws=BTreeSet::new();
@@ -3958,7 +4000,7 @@ mod pattern_learning_lifecycle_tests{
                     format!("수취인: 이가상\n서울특별시 마포구 월드컵로 20\n010-8765-{:04}",1000+i)
                 };
                 assert!(raws.insert(raw.clone()));
-                let mut first=crate::gateway::analyze_learning_for_test(&raw,catalog).unwrap();
+                let mut first=crate::gateway::analyze_learning_for_test(&raw,&catalog).unwrap();
                 let p=first["documentStructure"]["pattern"].clone();
                 assert!(p["roles"].is_array());
                 if let Some(prior)=&pattern{assert_eq!(prior,&p);}else{pattern=Some(p);}
@@ -3978,30 +4020,19 @@ mod pattern_learning_lifecycle_tests{
                     "id":format!("shipment-{id}"),"orderId":id,"groupId":"g","step":1}));
             }
             (pattern.unwrap(),digest.unwrap())
-    }
-    fn persist_scale_orders(conn:&mut Connection,scope:&str,sources:&[Value]){
+        };
+        let persist=|conn:&mut Connection,sources:&[Value]|{
             let tx=conn.transaction().unwrap();
             for input in sources{
                 let report=crate::gateway::summarize_learning_for_test(input).unwrap();
                 assert_eq!(report["auditCoverage"]["verifiedManifestOrders"],1);
                 assert!(report["fieldContextStatistics"].as_array().is_some_and(|v|!v.is_empty()));
                 let prepared=recognition_learning_store::prepare_order(input,&report).unwrap();
-                recognition_learning_store::mark_pending(&tx,scope,input["id"].as_str().unwrap()).unwrap();
-                recognition_learning_store::apply(&tx,scope,&prepared).unwrap();
+                recognition_learning_store::mark_pending(&tx,"test-scale",input["id"].as_str().unwrap()).unwrap();
+                recognition_learning_store::apply(&tx,"test-scale",&prepared).unwrap();
             }
             tx.commit().unwrap();
-    }
-    #[test]
-    fn pattern_a1000_b30_keeps_native_fit_independent(){
-        // Synthetic structural stress only; never production provenance or approval.
-        // Reuse the real source projection, analysis, sealed ledger and diagnostic fit.
-        let catalog=json!({"revision":1,"products":[],"aliases":[],"clients":[]});
-        let mut state=json!({"orders":[],"workflow":{"groups":[{"id":"g"}],"shipments":[],"events":[]}});
-        let mut conn=Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-        recognition_learning_store::prepare(&conn).unwrap();
-        let build=|state:&mut Value,is_b:bool,count:usize|build_scale_orders(state,&catalog,is_b,count);
-        let persist=|conn:&mut Connection,sources:&[Value]|persist_scale_orders(conn,"test-scale",sources);
+        };
         let (b_pattern,digest)=build(&mut state,true,30);
         let b=PreviewStore::learning_source_candidates(&state,&b_pattern,None);
         assert_eq!(b.len(),30);
