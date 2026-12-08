@@ -5,18 +5,18 @@ use regex::Regex;
 /// From parser.ts:275-284 and order-evidence.ts:185-222.
 pub(super) fn person(value: &str) -> bool {
     let text = value.trim_end_matches('님');
-    if !Regex::new(r"^[가-힣]{2,5}$").expect("person syntax").is_match(text) {
+    if !{ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^[가-힣]{2,5}$").expect("person syntax")) }.is_match(text) {
         return false;
     }
-    if Regex::new(concat!(
+    if { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
         r"^(?:주소|배송지|배송주소|받는곳|보내는곳|연락처|전화번호|사무실|행정실|",
         r"반도|반도스탠드|민판|무타공|비타공|한개|두개|세개|납품장소|",
         r"택배|배송비|운임|발송|배송|출고|주문|모델명|상품명|품목|수량)$"
-    )).expect("excluded role").is_match(text) { return false; }
-    !Regex::new(concat!(
+    )).expect("excluded role")) }.is_match(text) { return false; }
+    !{ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
         r"(?:아파트|빌라|센터|상가|학교|교회|성당|병원|학원|월드|도서관|",
         r"회관|지원청|주세요|감사해요|보내세요)$"
-    )).expect("institution").is_match(text)
+    )).expect("institution")) }.is_match(text)
 }
 
 /// From order-evidence.ts:46-70 and parser.ts:290-315.
@@ -24,7 +24,7 @@ pub(super) fn person(value: &str) -> bool {
 pub(super) fn ignored_document_line(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() { return true; }
-    if Regex::new(concat!(
+    if { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
         r"^(?:\d{1,3}(?:,\d{3})+(?:원)?(?:\s*(?:[+]\s*부가세|입니다.*))?|",
         r"[\d,]+\s*원(?:\s*입니다.*)?|",
         r"(?:합계|합계금액|총액|계좌번호|입금\s*계좌)\s*[:：]?.*|",
@@ -37,21 +37,21 @@ pub(super) fn ignored_document_line(text: &str) -> bool {
         r"납품장소|",
         r"\*+.*연락처.*\d+.*개.*|",
         r"\*+.*발송부탁.*)$"
-    )).expect("document nonproduct").is_match(t) { return true; }
-    if Regex::new(r"^(?:안녕하세요|안녕하십니까|감사합니다|수고하세요|좋은\s*하루)")
-        .expect("greeting").is_match(t)
-        && !Regex::new(r"\d{3}|(?:서울|경기|인천|경북|경남|전남|전북|강원|제주)")
-            .expect("greeting details").is_match(t) { return true; }
+    )).expect("document nonproduct")) }.is_match(t) { return true; }
+    if { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^(?:안녕하세요|안녕하십니까|감사합니다|수고하세요|좋은\s*하루)")
+        .expect("greeting")) }.is_match(t)
+        && !{ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"\d{3}|(?:서울|경기|인천|경북|경남|전남|전북|강원|제주)")
+            .expect("greeting details")) }.is_match(t) { return true; }
     false
 }
 
 /// From parser.ts:321-432 and order-evidence.ts:253-291.
 pub(super) fn only_contact_or_identity(text: &str, phone_spans: &[(usize,usize)]) -> bool {
     if phone_spans.is_empty() {
-        return Regex::new(concat!(
+        return { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
             r"^(?:번호|휴대폰|핸드폰|전화(?:번호)?|연락처|TEL|휴대전화)\s*[:：]?\s*",
             r"\d[\d\s().-]*$"
-        )).expect("contact label").is_match(text.trim());
+        )).expect("contact label")) }.is_match(text.trim());
     }
     let mut masked = text.to_owned();
     for &(start,end) in phone_spans.iter().rev() {
@@ -60,17 +60,13 @@ pub(super) fn only_contact_or_identity(text: &str, phone_spans: &[(usize,usize)]
             masked.replace_range(start..end, &" ".repeat(end-start));
         }
     }
-    let remainder = Regex::new(
-        r"(?i)(?:번호|휴대폰|핸드폰|전화(?:번호)?|휴대전화|연락처|TEL|수취인명|받는\s*사람|수령자|성함|이름)\s*[:：]?"
-    ).expect("identity label").replace_all(&masked," ");
+    let remainder = { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)(?:번호|휴대폰|핸드폰|전화(?:번호)?|휴대전화|연락처|TEL|수취인명|받는\s*사람|수령자|성함|이름)\s*[:：]?").expect("identity label")) }.replace_all(&masked," ");
     let remainder = remainder.trim();
     if remainder.is_empty() || person(remainder) { return true; }
-    if Regex::new(r"^[가-힣]{2,5}\s*(?:님)?$").expect("inline name").is_match(remainder) {
+    if { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^[가-힣]{2,5}\s*(?:님)?$").expect("inline name")) }.is_match(remainder) {
         return true;
     }
-    let has_product = Regex::new(
-        r"(?i)(?:보면대|악보대|스탠드|거치대|트레이|홀더|의자|가방|\bBD[\s-]*[A-Z0-9]+|[A-Z]{2,5}[-\s]?\d+|\d{3}(?:-\d+)?\s*(?:개|대|EA|PCS))"
-    ).expect("remaining product").is_match(remainder);
+    let has_product = { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)(?:보면대|악보대|스탠드|거치대|트레이|홀더|의자|가방|\bBD[\s-]*[A-Z0-9]+|[A-Z]{2,5}[-\s]?\d+|\d{3}(?:-\d+)?\s*(?:개|대|EA|PCS))").expect("remaining product")) }.is_match(remainder);
     !has_product
 }
 
@@ -93,7 +89,7 @@ pub(super) fn table_quantities(text:&str)->Vec<TableQuantity>{
     let mut cells=text.split('|');
     let mut pipe=cells.next().map_or(0,str::len);
     let mut found=Vec::new();
-    let field=Regex::new(r"^\s*([1-9]\d*)\s*$").expect("table quantity");
+    let field={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^\s*([1-9]\d*)\s*$").expect("table quantity")) };
     for cell in cells{
         if let Some(value)=field.captures(cell).and_then(|c|c.get(1)){
             if let Ok(number)=value.as_str().parse(){
@@ -111,8 +107,8 @@ pub(super) fn table_quantities(text:&str)->Vec<TableQuantity>{
 /// quantity. Do not turn five-digit postal codes into fake SKUs.
 pub(super) fn model_before_address(prefix: &str, known:bool, has_quantity:bool) -> bool {
     if known { return true; }
-    let model=Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
-        .expect("legacy unknown model");
+    let model={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
+        .expect("legacy unknown model")) };
     let unknown=model.find_iter(prefix).any(|m|{
         let before=prefix[..m.start()].chars().next_back();
         let after=prefix[m.end()..].chars().next();
