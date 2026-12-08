@@ -46,11 +46,21 @@ pub struct ReceptionAnalysis {
 /// Normalize a display projection using the native identity rule. Never
 /// mutate the immutable first-analysis evidence or use row position as ID.
 pub fn scope_display_recognition(order_id:&str,recognition:&mut Value)->Result<(),String>{
+    // Capture the native document review once, before display-only edits or
+    // row ID normalization. Never recompute it from the edited row snapshot.
+    if recognition.get("documentReview").is_none(){
+        let mut review=json!({});
+        crate::gateway::rules::install_document_review(&mut review,recognition);
+        if let Some(contract)=review.get("documentReview"){
+            recognition["documentReview"]=contract.clone();
+        }
+    }
     let mut candidates=recognition.get("candidates").cloned().unwrap_or_else(||json!([]));
     let rows=recognition.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or("발주 인식 배송 목록이 없습니다.")?;
     crate::gateway::rules::scope_recognition_rows_for_order(order_id,rows,&mut candidates)?;
     if recognition.get("candidates").is_some(){recognition["candidates"]=candidates;}
+    crate::gateway::rules::refresh_material_states_display(recognition);
     Ok(())
 }
 
@@ -79,6 +89,7 @@ impl ReceptionAnalysis {
         let mut recognition=view.get("recognition").filter(|value|
             value.get("recipients").is_some_and(Value::is_array)).cloned()
             .unwrap_or_else(||evidence.clone());
+        scope_display_recognition(&source.id,&mut recognition).ok()?;
         if let Some(rows)=source.manual_model.as_ref().and_then(|model|
             model.pointer("/model/rows")).filter(|rows|rows.is_array()){
             recognition["recipients"]=rows.clone();
@@ -156,6 +167,7 @@ impl ReceptionAnalysis {
                 reference
             }).collect();
         self.recognition["recipients"]=rows.clone();
+        crate::gateway::rules::refresh_material_states_display(&mut self.recognition);
         self.linked_spans=source_highlight::collect(raw,&self.recognition);
     }
 
@@ -210,15 +222,15 @@ impl Deref for ReceptionAnalysis {
 pub fn analyze_raw(
     gateway: &dyn BandoGateway, raw: &str,
     windows: Value, active_chat_handle: Option<String>,
-    manual_client_id: Option<String>,
+    manual_client_id: Option<String>, order_type: &str,
 ) -> Result<ReceptionAnalysis, String> {
-    analyze_raw_for_type(gateway,raw,windows,active_chat_handle,manual_client_id,false)
+    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None)
 }
-
-pub fn analyze_raw_for_type(
+pub fn analyze_raw_with_sender_review(
     gateway:&dyn BandoGateway,raw:&str,windows:Value,active_chat_handle:Option<String>,
-    manual_client_id:Option<String>,direct:bool
+    manual_client_id:Option<String>,order_type:&str,sender_review:Option<&Value>
 )->Result<ReceptionAnalysis,String>{
+    let direct=order_type=="RETAIL";
     if raw.trim().is_empty() {
         return Err("발주원문을 먼저 입력하세요.".to_owned());
     }
@@ -248,8 +260,8 @@ pub fn analyze_raw_for_type(
             client.get("active") != Some(&Value::Bool(false))
         )
     };
-    let automatic = client_match.get("clientId").and_then(Value::as_str)
-        .and_then(client_for);
+    let automatic = if direct{None}else{client_match.get("clientId").and_then(Value::as_str)
+        .and_then(client_for)};
     let matched_client_name = if direct{Some("반도스탠드".into())}else{automatic.map(|client| text(client, "name").to_owned())};
     let selected = if direct{None}else{manual_client_id.as_deref().and_then(client_for).or(automatic)};
     let chosen_client_name = if direct{Some("반도스탠드".into())}else{selected.map(|client| text(client, "name").to_owned())};
@@ -258,11 +270,13 @@ pub fn analyze_raw_for_type(
     // index has NO price tier. Passing only the ID deliberately leaves price
     // calculation unconfirmed; a future production rule owns billing.
     let recognition_client = selected.map(|client| json!({
-        "id": text(client, "id"),
+        "id": text(client, "id"), "orderType": order_type,
     }));
+    let analysis_at=chrono::Utc::now().to_rfc3339();
     let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
         "raw": raw, "state": &state, "client": recognition_client,
         "includeRecommendationTextEvidence":true,
+        "senderReview":sender_review,"includeCatalogInputDigest":true
     }))?;
     // Record the inputs used by THIS analysis. A later pricing/catalog
     // revision cannot be substituted for a missing historical revision.
@@ -272,13 +286,18 @@ pub fn analyze_raw_for_type(
     let client_basis=if manual_client_id.as_deref().is_some_and(|id|client_id==Some(id)){
         "MANUAL"
     }else if selected.is_some(){"AUTO"}else{"NONE"};
-    let context=json!({
+    let input_digest=analysis.as_object_mut().and_then(|o|o.remove("catalogInputDigest"));
+    let mut context=json!({
         "analyzerLabel":"rust.analyze_order",
         "appVersionAtAnalysis":env!("CARGO_PKG_VERSION"),
         "catalogRevision":catalog_revision,
+        "analysisAt":analysis_at,
         "clientId":client_id,
-        "clientBasis":client_basis
+        "clientBasis":client_basis,"orderType":order_type
     });
+    if let Some(digest)=input_digest.filter(|v|v.as_str().is_some_and(|s|s.len()==64)){
+        context["catalogInputDigest"]=digest;
+    }
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);
     let linked_spans=source_highlight::collect(raw,&analysis);

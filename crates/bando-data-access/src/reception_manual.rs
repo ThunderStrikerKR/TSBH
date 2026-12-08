@@ -448,11 +448,28 @@ pub(crate) fn verify_apply(
     if status.get("pending")==Some(&Value::Bool(true)){
         return Err("수량 확인되지 않은 상품이 있습니다.".into());
     }
+    // A submitted review record is an explicit employee decision, never a
+    // trusted replacement for the native source graph. Revalidate it below.
+    if submission.get("documentReviewApprovals").is_some(){
+        native["documentReviewApprovals"]=json!({});
+    }
     let outcome=rule("apply_manual",json!({
         "order":order,"model":native,"assignmentOrder":keys
     }))?;
-    let next=outcome.get("order").filter(|v|v.is_object())
+    let mut next=outcome.get("order").filter(|v|v.is_object())
         .ok_or("수동 분류 적용 결과가 올바르지 않습니다.")?.clone();
+    if let Some(records)=submission.get("documentReviewApprovals").and_then(Value::as_object){
+        let mut ordered=records.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|(_,record)|s(&record["basis"],"kind")=="ANALYSIS_INCOMPLETE");
+        for (id,record) in ordered{
+            let approved=rules::execute("apply_issue_action",json!({
+                "action":"approve_current_information","order":next,"issueId":id,
+                "recipientId":"","approvalBasis":record["basis"],
+                "actor":record["approvedBy"],"now":record["approvedAt"]
+            }))?;
+            next=approved["order"].clone();
+        }
+    }
     if s(&next,"id")!=order_id || s(&next,"raw")!=raw ||
        s(&next,"clientId")!=s(client,"id") ||
        !next.get("manualClassification").is_some_and(Value::is_object) {
@@ -464,6 +481,65 @@ pub(crate) fn verify_apply(
 #[cfg(test)]
 mod tests{
     use super::*;
+    // Exercise the same native replay used inside commit_reception_v2,
+    // not a fabricated approval in the final order. The synthetic review
+    // contract is identical to the already approved document-level rules.
+    #[test]
+    fn document_review_authoritative_replay_preserves_only_current_approvals(){
+        let rid="egui-review:recognition:recipient:0";
+        let raw="김가상\n5개";
+        let order=json!({
+            "id":"egui-review","raw":raw,"analysisRaw":raw,
+            "orderType":"AGENCY","clientId":"c",
+            "recipients":[{"id":rid,"name":"김가상","address":"",
+                "phone":"","mobile":"","note":"","items":[],
+                "sources":[{"field":"name","start":0,"end":3,"text":"김가상",
+                    "recipientId":rid,"targetId":rid}]}],
+            "analysisEvidence":[{"id":"q","kind":"quantity","start":4,
+                "end":6,"text":"5개","recipientId":null}],
+            "documentReview":{"schemaVersion":1,"complete":false,"materials":[
+                {"start":4,"end":6,"text":"5개","kinds":["quantity"]}]}
+        });
+        let state=json!({"products":[],"aliases":[],"clients":[{"id":"c"}]});
+        let client=&state["clients"][0];
+        let initial=rule("initial_manual",json!({"order":order})).unwrap();
+        let mut submitted=json!({"sourceRaw":raw,"orderType":"AGENCY",
+            "clientId":"c","model":initial["model"],
+            "assignmentOrder":initial["assignmentOrder"]});
+        let issues=|o:&Value|rules::execute("order_issues",json!({"order":o}))
+            .unwrap()["issues"].as_array().unwrap().clone();
+        let find=|o:&Value,kind:&str|issues(o).into_iter().find(|i|i["kind"]==kind).unwrap();
+        let mut edited=verify_apply(&order,&state,client,&submitted).unwrap();
+        assert_eq!(find(&edited,"ANALYSIS_INCOMPLETE")["canApproveCurrent"],false);
+        let residual=find(&edited,"DOCUMENT_UNASSIGNED");
+        let approve=|o:&Value,i:&Value|rules::execute("apply_issue_action",json!({
+            "action":"approve_current_information","order":o,
+            "issueId":i["issueId"],"recipientId":"","approvalBasis":i["approvalBasis"],
+            "actor":"가상 직원","now":"2026-12-02T00:00:00Z"
+        })).unwrap()["order"].clone();
+        edited=approve(&edited,&residual);
+        let incomplete=find(&edited,"ANALYSIS_INCOMPLETE");
+        assert_eq!(incomplete["canApproveCurrent"],true);
+        edited=approve(&edited,&incomplete);
+        submitted["model"]["documentReviewApprovals"]=edited["documentReviewApprovals"].clone();
+        // Exercise a serialization round trip of the submitted draft.
+        let submitted:Value=serde_json::from_str(&serde_json::to_string(&submitted).unwrap()).unwrap();
+        let replayed=verify_apply(&order,&state,client,&submitted).unwrap();
+        assert_eq!(replayed["documentReviewApprovals"],edited["documentReviewApprovals"]);
+        assert_eq!(replayed["documentReview"]["complete"],false);
+        assert_eq!(find(&replayed,"DOCUMENT_UNASSIGNED")["severity"],"INFO");
+        assert_eq!(find(&replayed,"ANALYSIS_INCOMPLETE")["severity"],"INFO");
+        let mut stale=submitted.clone();
+        stale["model"]["rows"][0]["name"]=json!("수정 이름");
+        // Old whole-document approval cannot authorize a different order.
+        assert!(verify_apply(&order,&state,client,&stale).is_err());
+        let id=incomplete["issueId"].as_str().unwrap();
+        stale["model"]["documentReviewApprovals"].as_object_mut().unwrap().remove(id);
+        let reopened=verify_apply(&order,&state,client,&stale).unwrap();
+        assert_eq!(find(&reopened,"ANALYSIS_INCOMPLETE")["severity"],"ACTION");
+        assert_eq!(find(&reopened,"DOCUMENT_UNASSIGNED")["severity"],"INFO");
+    }
+
     #[test]
     fn only_native_recognition_blocks_are_eligible(){
         let real=json!({"blocks":[{"id":"0:2","start":0,"end":2,"text":"가나"}]});

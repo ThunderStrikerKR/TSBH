@@ -62,9 +62,12 @@ pub(crate) fn extract(text: &str) -> Vec<Quantity> {
         // A model identifier must not be interpreted as a quantity.
         if whole.start() > 0 && text[..whole.start()].ends_with('-') {
             let prefix = &text[..whole.start() - 1];
-            // A dash immediately after a closed option, e.g. "709(블랙)-1개",
-            // separates the quantity. "709-1개" and negative "-1개" do not.
-            if !matches!(prefix.chars().next_back(), Some(')') | Some(']')) {
+            // A standalone hyphen or one following a closed option
+            // separates a positive quantity. Do not consume a contiguous
+            // model suffix as a quantity (e.g. the ambiguous "709-1개").
+            // No signed quantity or return/adjustment rule is supported.
+            if prefix.chars().next_back().is_some_and(|c|
+                !c.is_whitespace()&&!matches!(c,')'|']')) {
                 continue;
             }
         }
@@ -79,7 +82,9 @@ pub(crate) fn extract(text: &str) -> Vec<Quantity> {
 
 /// Rows transcribed from an order table may use a bare numeric quantity column.
 pub(crate) fn for_product(text: &str, allow_table: bool, allow_trailing: bool) -> Vec<Quantity> {
-    let explicit = extract(text);
+    for_product_with_explicit(text,allow_table,allow_trailing,extract(text))
+}
+pub(super) fn for_product_with_explicit(text:&str,allow_table:bool,allow_trailing:bool,explicit:Vec<Quantity>)->Vec<Quantity>{
     if !explicit.is_empty() { return explicit; }
     if allow_table {
         let pattern = Regex::new(r"\|\s*([1-9]\d*)\s*(?:\||$)").expect("table quantity");

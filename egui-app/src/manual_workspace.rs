@@ -37,6 +37,16 @@ fn rule(gateway:&dyn BandoGateway,payload:Value)->Result<Value,String> {
     gateway.execute(ReadOperation::ManualClassification,payload)
 }
 
+/// Current dealer-specific projection is authoritative for work; the first
+/// recognition stays immutable for audit. Old drafts can use their original
+/// evidence until a current projection exists.
+pub(crate) fn current_recognition(row:&WorkingReception)->Option<&Value>{
+    if row.analysis_raw.as_deref()!=Some(row.raw.as_str()){return None;}
+    row.analysis_view.as_ref().and_then(|view|view.get("recognition"))
+        .filter(|v|v["recipients"].is_array()&&v["candidates"].is_array())
+        .or(row.analysis_evidence.as_ref())
+}
+
 /// A UI-only reconstruction of the native order shape for Rust manual rules.
 /// Recipients and evidence are the ACTUAL Rust analysis, not local parsing.
 pub fn native_order(
@@ -73,6 +83,16 @@ pub fn native_order(
     scope_recognition_rows_for_order(&row.id,recipient_rows,&mut candidates)?;
     order["analysisEvidence"]=candidates;
     order["recipients"]=recipients;
+    order["senderReview"]=recognition["senderReview"].clone();
+    crate::gateway::rules::install_document_review(&mut order,recognition);
+    // The display rows can already contain employee edits. Preserve the
+    // review contract captured from the same analysis BEFORE those edits.
+    if recognition.pointer("/documentReview/schemaVersion").and_then(Value::as_i64)==Some(1){
+        order["documentReview"]=recognition["documentReview"].clone();
+    }
+    if let Some(records)=row.manual_model.as_ref().and_then(|saved|saved.pointer("/model/documentReviewApprovals")).filter(|v|v.is_object()){
+        order["documentReviewApprovals"]=records.clone();
+    }
     Ok(order)
 }
 
@@ -94,6 +114,7 @@ pub fn native_direct_order(
         .ok_or("직접 입력을 시작하지 못했습니다.")?.clone();
     order["id"]=json!(row.id);
     order["raw"]=json!("");
+    order["senderReview"]=Value::Null;
     order["orderType"]=json!(row.order_type);
     order["clientId"]=json!(row.client_id);
     order["recipients"]=json!([]);
@@ -824,8 +845,8 @@ pub fn apply_inline(
     let order=if direct_input{
         native_direct_order(gateway,source)?
     }else{
-        let evidence=source.analysis_evidence.as_ref()
-            .ok_or("최초 발주서 분석 결과가 없습니다.")?;
+        let evidence=current_recognition(source)
+            .ok_or("현재 발주서 분석 결과가 없습니다.")?;
         native_order(gateway,source,evidence)?
     };
     let previous=source.manual_model.as_ref();
@@ -970,6 +991,10 @@ pub fn apply_inline(
             approval_request["state"]=gateway.load_catalog()?;
         }
         let approved=gateway.execute(ReadOperation::ApplyIssueAction,approval_request)?;
+        if change.recipient_id.is_empty(){
+            model["documentReviewApprovals"]=approved["order"]["documentReviewApprovals"].clone();
+            json!({"model":model})
+        }else{
         let row=approved["order"]["recipients"].as_array().into_iter().flatten()
             .find(|r|text(r,"id")==change.recipient_id.as_str())
             .ok_or("승인한 배송 정보를 확인할 수 없습니다.")?;
@@ -978,11 +1003,8 @@ pub fn apply_inline(
             .ok_or("승인할 배송 정보를 찾을 수 없습니다.")?;
         target["validationApprovals"]=row["validationApprovals"].clone();
         target["customerInquiries"]=row["customerInquiries"].clone();
-        if row["unassignedReviewRetained"]==true{
-            target["unassignedReviewRetained"]=json!(true);
-            target["unassignedEvidence"]=row["unassignedEvidence"].clone();
-        }
         json!({"model":model})
+        }
     }else if action=="native_approve_one" || action=="native_cancel_approval"{
         let rid=change.recipient_id.as_str();
         let iid=change.item_id.as_deref()
@@ -1247,7 +1269,7 @@ impl ManualWorkspace {
         let service=Arc::clone(&gateway);
         thread::spawn(move||{
             let result=(||->Result<Outcome,String>{
-                let (order,model,keys)=if direct_input{
+                let (order,mut model,mut keys)=if direct_input{
                     let order=native_direct_order(service.as_ref(),&row)?;
                     let initial=rule(service.as_ref(),json!({
                         "action":"initial_manual","order":order,
@@ -1255,27 +1277,15 @@ impl ManualWorkspace {
                             .and_then(|saved|saved.get("assignmentOrder"))
                             .cloned().unwrap_or_else(||json!([]))
                     }))?;
-                    let mut model=initial.get("model").filter(|v|v.is_object())
+                    let model=initial.get("model").filter(|v|v.is_object())
                         .ok_or("직접 입력을 준비하지 못했습니다.")?.clone();
-                    let mut keys=initial.get("assignmentOrder").and_then(Value::as_array)
+                    let keys=initial.get("assignmentOrder").and_then(Value::as_array)
                         .ok_or("발주원문 분류 순서를 확인할 수 없습니다.")?.iter()
                         .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
                         .collect::<Result<Vec<_>,_>>()?;
-                    if list(&model,"rows").is_empty(){
-                        let resized=rule(service.as_ref(),json!({
-                            "action":"resize_manual_rows","model":model,"count":1,
-                            "newRecipientIds":[unique_id()],"assignmentOrder":keys
-                        }))?;
-                        model=resized.get("model").filter(|v|v.is_object())
-                            .ok_or("새 배송 건을 준비하지 못했습니다.")?.clone();
-                        keys=resized.get("assignmentOrder").and_then(Value::as_array)
-                            .ok_or("직접 입력한 배송 정보의 순서를 확인할 수 없습니다.")?.iter()
-                            .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
-                            .collect::<Result<Vec<_>,_>>()?;
-                    }
                     (order,model,keys)
                 }else{
-                    let recognition=row.analysis_evidence.as_ref()
+                    let recognition=current_recognition(&row)
                         .ok_or("현재 발주서의 분석 결과가 없습니다.")?;
                     let order=native_order(service.as_ref(),&row,recognition)?;
                     let initial=rule(service.as_ref(),json!({
@@ -1292,6 +1302,21 @@ impl ManualWorkspace {
                         .collect::<Result<Vec<_>,_>>()?;
                     (order,model,keys)
                 };
+                // Only the user-opened editor creates a blank row when
+                // recognition could not construct a shipment. Reuse the
+                // same existing native resize operation as direct input.
+                if list(&model,"rows").is_empty(){
+                    let resized=rule(service.as_ref(),json!({
+                        "action":"resize_manual_rows","model":model,"count":1,
+                        "newRecipientIds":[unique_id()],"assignmentOrder":keys
+                    }))?;
+                    model=resized.get("model").filter(|v|v.is_object())
+                        .ok_or("새 배송 건을 준비하지 못했습니다.")?.clone();
+                    keys=resized.get("assignmentOrder").and_then(Value::as_array)
+                        .ok_or("배송 정보의 순서를 확인할 수 없습니다.")?.iter()
+                        .map(|v|v.as_str().map(str::to_owned).ok_or("발주원문 분류 정보를 확인할 수 없습니다.".to_owned()))
+                        .collect::<Result<Vec<_>,_>>()?;
+                }
                 let remote_rows=resolve_remote_rows(service.as_ref(),&model);
                 let view_quote=manual_view_quote(
                     service.as_ref(),&order,&model,&keys,row.client_id.as_deref(),None
@@ -4346,6 +4371,20 @@ mod inline_recognition_identity_tests{
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:None,edit_history:Vec::new(),
         };
+        // Current dealer recognition must be used for the editor and
+        // document review without rewriting the immutable first evidence.
+        let mut current=source.clone();
+        let first=current.analysis_evidence.clone();
+        let mut latest=first.clone().unwrap();
+        latest["recipients"][0]["name"]=json!("현재 분석");
+        latest["materialStates"]=json!({"complete":true});
+        latest["documentReview"]=json!({"schemaVersion":1,"complete":false,"materials":[]});
+        current.analysis_view=Some(json!({"recognition":latest}));
+        let evidence=current_recognition(&current).unwrap();
+        let native=native_order(&gateway,&current,evidence).unwrap();
+        assert_eq!(native["recipients"][0]["name"],"현재 분석");
+        assert_eq!(native["documentReview"]["complete"],false);
+        assert_eq!(current.analysis_evidence,first);
         // Initial recognition and old persisted display snapshots use the
         // provisional ID. Exercise both forms, not only the normalized one.
         for recipient_id in ["recognition:recipient:0","draft-identity:recognition:recipient:0"] {

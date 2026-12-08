@@ -30,6 +30,37 @@ pub struct ChangeResult {
     pub recognition: Option<Value>,
 }
 
+/// Attach the immutable first analysis only at explicit confirmation.
+/// The latest dealer-specific quote is not the original recognition.
+/// The existing order snapshot owns this data; no additional raw copy.
+pub(crate) fn attach_recognition_baseline(order:&mut Value,source:&WorkingReception){
+    if source.raw.trim().is_empty() ||
+        source.analysis_raw.as_deref()!=Some(source.raw.as_str()) ||
+        order.get("raw").and_then(Value::as_str)!=Some(source.raw.as_str()) ||
+        order.get("id").and_then(Value::as_str)!=Some(source.id.as_str()){
+        return;
+    }
+    let Some(first)=source.analysis_evidence.as_ref().filter(|v|
+        v["recipients"].is_array() && v["candidates"].is_array())
+    else{return;};
+    // Capture the exact accepted audit identities at confirmation. A
+    // later DB read cannot interpret missing rows as no user intervention.
+    let audit_ids=source.edit_history.iter().filter(|event|
+        event["sourceRaw"].as_str()==Some(source.raw.as_str())&&
+        &event["initialAnalysis"]==first)
+        .map(|event|event["id"].clone()).collect::<Vec<_>>();
+    if let Some(object)=order.as_object_mut(){
+        object.insert("recognitionBaseline".into(),json!({
+            "schemaVersion":1,
+            "auditEventIds":audit_ids,
+            "initialAnalysis":first,
+            "sourceInputMethod":source.source_input_method,
+            "finalClientId":source.client_id,
+            "finalClientSelection":source.client_selection
+        }));
+    }
+}
+
 fn required<'a>(value:&'a Value,key:&str)->Result<&'a Value,String>{
     value.get(key).filter(|v|!v.is_null()).ok_or_else(||
         format!("Rust 주문 변경 결과에 {key}가 없습니다."))
@@ -293,8 +324,13 @@ pub fn prepare_cancellable(
     // Client-specific product aliases can change the recognized product IDs.
     // Re-recognize using the SELECTED full master client and catalog before
     // merging, instead of repricing stale evidence from another dealer.
+    let mut recognition_client=client.clone();
+    recognition_client["orderType"]=json!(source.order_type);
+    let sender_review=crate::manual_workspace::current_recognition(source)
+        .and_then(|v|v.get("senderReview"));
     let evidence=gateway.execute(ReadOperation::AnalyzeOrder,json!({
-        "raw":source.raw, "state":state, "client":client,
+        "raw":source.raw, "state":state, "client":recognition_client,
+        "senderReview":sender_review
     }))?;
     check_cancelled(cancel)?;
     if !evidence.get("recipients").is_some_and(Value::is_array) ||
@@ -356,8 +392,14 @@ pub fn prepare_cancellable(
             return Err("수동 수정 거래처 재계산 결과가 현재 발주서와 일치하지 않습니다.".into());
         }
         let recipients=required(order,"recipients")?;
-        let manual_model=rebind_manual_model(&source.id,saved,target_id,recipients)?;
+        let mut manual_model=rebind_manual_model(&source.id,saved,target_id,recipients)?;
+        if let Some(records)=order.get("documentReviewApprovals").filter(|v|v.is_object()){
+            manual_model["model"]["documentReviewApprovals"]=records.clone();
+        }
         let mut selected_recognition=evidence.clone();
+        if let Some(contract)=merged_order.get("documentReview"){
+            selected_recognition["documentReview"]=contract.clone();
+        }
         selected_recognition["recipients"]=recipients.clone();
         crate::reception_service::scope_display_recognition(&source.id,&mut selected_recognition)?;
         let preview=json!({

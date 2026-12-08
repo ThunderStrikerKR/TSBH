@@ -558,15 +558,8 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
     issues.into_iter().filter(|issue|seen.insert(issue.clone())).collect()
 }
 fn snapshot_sender(order:&Value,state:&Value)->Value{
-    if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
-        return super::reconciliation::company_client(state);
-    }
-    let client=find_by_id(field(state,"clients"),str_field(order,"clientId"));
-    let raw=field(order,"analysisRaw").as_str()
-        .unwrap_or_else(||str_field(order,"raw"));
-    client.and_then(|base|super::reconciliation::explicit_sender(raw,base))
-        .or_else(||client.cloned())
-        .unwrap_or(Value::Null)
+    // Validate the decision independently of the submitted senderSnapshot.
+    super::reconciliation::sender_for_confirmation(state,order)
 }
 pub(super) fn company_party(state:&Value)->Value{
     let mut company=super::reconciliation::company_client(state);

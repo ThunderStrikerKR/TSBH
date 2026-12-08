@@ -1,5 +1,7 @@
 # TSBH Rust 이전 세션 1 — recognition 인계 기록
 
+> **174차 현행 설계 참조 (2026-11-29):** 이 문서는 과거 Rust 이전 인계·검증 기록이다. 통합 인식·학습 엔진의 현행 목표 구조는 [공통 판단 구조 계약](recognition-decision-contract.md), [설계 이탈 추적표](recognition-design-deviations.md), [제약조건 감사 원장](recognition-constraint-audit.md)을 따른다. 당시 구현 및 검증 기록은 역사적 증거로 유지하며 현재 완료 판정으로 승계하지 않는다.
+
 **최신 판정 (2026-11-13): 수취인/근거 실엔진 동등성 44건에서 39건 완전 일치(근거 배열은 위치/ID로 대응), 기존 78개 차이를 Rust 소관 수정으로 65개로 축소. 남은 65개는 TypeScript 원본의 수취인/주소/품목 오인식 5개 입력에 한정하며 정확한 TS/Rust 값으로 CI 예외 검증. 재분석 9건 중 8건 일치, 나머지 5개 차이는 원본 TS의 오래된 recipientId. 상품 Item 35건 중 32건 일치, TS 원본 문제 22개만 남음. Rust 독립 CI 57/57 통과. 세션 1 독점 파일만 수정, 전체 기능 완전동등성 및 Windows/Tauri 통합 미완료.**
 
 ## 저장소와 커밋
