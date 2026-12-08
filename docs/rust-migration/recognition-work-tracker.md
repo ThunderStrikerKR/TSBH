@@ -1,5 +1,7 @@
 # 통합 인식·학습 엔진 업무추적표 — 176차 재편
 
+> **250차 후속 Work 현행 심사(2026-12-08): MAIN 병합 승인 HOLD.** bd424c3 인수, main b6810e6와 비파괴 병합 계산에서 8파일 충돌. 기존 Debug TEST 330.2초/12표본 응답 및 정상 종료·재시작 초안 보존을 확인했으나 장기/실자료 worker/Release 검증을 대체하지 않는다. 공식 종결3/25·최종조건0/12·UI FAIL/NOT_APPROVED/4 OPEN 유지. 상세 근거와 12조건별 판정은 문서 끝의 '250차 후속 Work' 절 참조.
+
 - 사용자 승인: 176차 Q1, 기존 78개 업무 전면 재편. 기준 소스 `7068d611b19de557f0bdcddd7819e5c718f9dc81` / `integration-recognition-rebuild`, 2026-11-29.
 - 최초 9단계 78개 항목의 전체 원문(사용자 보관 20261128-015707 통합 구현 계획) 대조. **25개 책임 단위로 통합, 기존 78개 ID는 아래 표에 정확히 한 번씩 귀속(78/78, 중복 0, 누락 0). 기능/검증 의무 삭제 없음.** 검증 업무는 담당 기능의 완료 조건으로 흡수하고 최종 12개 조건 유지. 새 ID는 관리용이지 신규 구현 개수 아님.
 - 이 문서가 유일한 활성 업무추적표. [설계 이탈 추적표](recognition-design-deviations.md) 및 [제약 감사 원장](recognition-constraint-audit.md)은 당시 이력·근거 참고로 보존, 별도 진행률/완료 게이트로 사용하지 않는다. [공통 판단 구조 계약](recognition-decision-contract.md)은 176차 합의까지 반영한 목표 규격이다. 아래 원칙은 담당 업무 연결을 위한 요약이며 상세 규격은 설계 계약을 참조한다. 최초 78개 ID는 이력 및 추적용으로 유지한다.
@@ -113,7 +115,7 @@
 |---|---|---|---|---|---|
 | G01 | 기준선 및 독립 정답 관리 | 01-01, 01-02, 01-03, 01-04, 01-05 | 기반 유지 | 고정 main e2e6fcb 및 기존 fixture/harness 유지. CI 47217440736 독립 정답179/179(18건), sourceLinks18/18. | 고정 기준선·독립 정답·기존 회귀 및 측정 방법 보호. 자료 추가는 B06/E02/G02의 공동 검증에서 사용. |
 | G02 | 정확도·일반화 통합 검증 | 09-01, 09-02, 09-03, 09-08 | 검증 중심 | 3044500 CI 47217440736 native320/0/3/5, 독립179/179, itemCount20/20·sku19/19·quantity22/22·quantityConfirmed22/22·sourceLinks18/18. 기존 B05 및 D03 신규 2개 검사 PASS. 최신891d0ab CI47948440754 core 실제 로그: native358/0/3/5, 독립178→179/179(18건), sourceLinks17→18/18, 다른 8종 항목 불변, 기존 정답 퇴행0, sender0. artifact16118335443. Windows 별도 진행 중. | A/B/C/D/E/F의 미검증 통합 범위에 대해 기존 회귀·독립 정답·미관측 양식/상세주소·학습 전후 정확도 검증을 공동 수행. 통과한 하위 업무 재개가 아닌 결과 검증. |
-| G03 | 성능·CI·실환경·병합 검증 | 09-09, 09-10 | 검증 중심 | 3044500 CI 47217440736 두 job PASS. 이전 H05 SQLite 조회/수정/복원 PASS 및 S01 종결 유지. 기존 ce89841 통제 Release CI 47182110738 20입력×400회×3버전, 투영 일치; A→C 중앙값44.33425→44.577ms, P95 85.107→87.24825ms, 최대117.920→125.768ms, peak RSS26048→26384KiB. 245차47964261285 동일7111cf5 대비 정규식 재사용 중앙값 -30.33%, P95 -30.52%, peak RSS +5.02%, 출력 동일; fcc3e63 운영 반영, CI47965145487 과거 ce89841 대비 중앙값 -33.03%, P95 -6.16%, 최대 -27.91%, 19/20 개선, RSS +12.13%; 최신 core359/0/3/5 PASS, Windows 실행 중; 01번 +6.4265ms 및 RSS 증가 보류, 이전 Windows 화면 FAIL/NOT_APPROVED 4 OPEN 보존. 248차 CI47987553193 두 job success, Linux359/0/3/5(35.86초), Windows 학습20/0/0/1414(755.90초), 기존1933.45초 대비1177.55초(60.90%) 단축. 검사 비용이며 운영 latency/RSS 개선으로 해석 금지. 249차 CI47993300938 양 job SUCCESS, Linux359/0/3/5(64.66초), Windows 학습20/0/0/1414(1016.72초), 전체47/47 단계 성공. 248차 대비+260.82초(+34.50%), 247차 대비-916.73초(-47.41%); 추가 C/D 검사 및 별도 runner 포함 검사 묶음 실측, 운영 성능 아님. | 기존 CI 및 통제 성능 근거 활용. 246차 Linux 지속 규모 검사/계측 수정 종료 보호. 실환경 Windows Release/업무 화면(기존 FAIL/NOT_APPROVED 4 OPEN), 실제 DB·worker 동시 실행·장기 메모리/복구, 최종 승인 후 MAIN 통합 잔여. 기존 통제 검증 반복 금지. |
+| G03 | 성능·CI·실환경·병합 검증 | 09-09, 09-10 | 검증 중심 | 3044500 CI 47217440736 두 job PASS. 이전 H05 SQLite 조회/수정/복원 PASS 및 S01 종결 유지. 기존 ce89841 통제 Release CI 47182110738 20입력×400회×3버전, 투영 일치; A→C 중앙값44.33425→44.577ms, P95 85.107→87.24825ms, 최대117.920→125.768ms, peak RSS26048→26384KiB. 245차47964261285 동일7111cf5 대비 정규식 재사용 중앙값 -30.33%, P95 -30.52%, peak RSS +5.02%, 출력 동일; fcc3e63 운영 반영, CI47965145487 과거 ce89841 대비 중앙값 -33.03%, P95 -6.16%, 최대 -27.91%, 19/20 개선, RSS +12.13%; 최신 core359/0/3/5 PASS, Windows 실행 중; 01번 +6.4265ms 및 RSS 증가 보류, 이전 Windows 화면 FAIL/NOT_APPROVED 4 OPEN 보존. 248차 CI47987553193 두 job success, Linux359/0/3/5(35.86초), Windows 학습20/0/0/1414(755.90초), 기존1933.45초 대비1177.55초(60.90%) 단축. 검사 비용이며 운영 latency/RSS 개선으로 해석 금지. 249차 CI47993300938 양 job SUCCESS, Linux359/0/3/5(64.66초), Windows 학습20/0/0/1414(1016.72초), 전체47/47 단계 성공. 248차 대비+260.82초(+34.50%), 247차 대비-916.73초(-47.41%); 추가 C/D 검사 및 별도 runner 포함 검사 묶음 실측, 운영 성능 아님. 후속 Work: Debug TEST330.2초/12표본 응답, 정상 종료0·재시작 초안 해시 동일 확인. Release 해시 직접 일치, 운영 업무/감사 DB 본파일 해시2/2 불변. 최신 main b6810e6와8파일 충돌, 승인HOLD(상세는 말미). | 기존 CI 및 통제 성능 근거 활용. 246차 Linux 지속 규모 검사/계측 수정 종료 보호. 실환경 Windows Release/업무 화면(기존 FAIL/NOT_APPROVED 4 OPEN), 실제 DB·worker 동시 실행·장기 메모리/복구, 최종 승인 후 MAIN 통합 잔여. 기존 통제 검증 반복 금지. |
 
 ## 기존 이탈 이력 연결 (별도 업무 아님)
 
@@ -153,9 +155,9 @@
 | 7 | 패턴별 확률 보정 및 결합 검증 | E03/E04 | 247차 B30 양수1.0 및 적합 파라미터 불변·실제 적용10/10; 248차 A/B 양수1.0 및 각2건 격리 정책 소비 PASS. 249차 동일 패턴 C/D 실제 양수 후보 및 격리 소비 PASS. 독립 실자료 보정/결합 효과·운영 승인 잔여. |
 | 8 | 학습 엔진 실제 분류 정확도 개선 입증 | G02, F03 | 245차 상이 정책 개선10/10·퇴행0, 혼합 정책 퇴행5 차단 유지. 247차 B 합성 정정 미확정10→정답10; 248차 A 독립 합성 검증10/10 및 양쪽 소비 2+2건 결과 변화 확인. 특징 단독도 개선, 결합만의 추가 정답률 개선 미입증. 실제 운영 정확도 및 F03 승인·소비·복귀·장기 효과 잔여. |
 | 9 | 원문 및 기존 업무 규칙 무결성 보호 | A, B, C, G03 | fcc3e63 core359/0/3/5, sourceLinks18/18, 독립 부분179/179, sender0 기존 근거 유지. 248차 CI 양 job 성공 및 A/B native 전체 응답 동등성 PASS(4건, 전달 양순서). 249차 C/D 4건 양순서 전체 응답 동일 및 기존 회귀 PASS. Windows 실제 업무 환경/전체 업무 정답 잔여. |
-| 10 | 처리 속도 및 메모리 사용량 검증 | G03 | 기존 CI47965145487 ce89841→fcc3e63 median -33.03%, P95 -6.16%, max -27.91%, RSS +12.13%, 19/20 개선. 246차 Linux 지속 규모 및 계측 수정 검사 종료. 248차 Windows 학습 검사 묶음 1933.45→755.90초(-60.90%; 운영 성능 아님). 249차 추가 C/D 검사 포함 학습 묶음1016.72초, 248차 대비+34.50%, 247차 대비-47.41%; 별도 CI의 검사 시간이며 운영 성능 아님. 실제 장기/Windows/DB 동시 사용/메모리 승인 잔여. |
+| 10 | 처리 속도 및 메모리 사용량 검증 | G03 | 기존 CI47965145487 ce89841→fcc3e63 median -33.03%, P95 -6.16%, max -27.91%, RSS +12.13%, 19/20 개선. 246차 Linux 지속 규모 및 계측 수정 검사 종료. 248차 Windows 학습 검사 묶음 1933.45→755.90초(-60.90%; 운영 성능 아님). 249차 추가 C/D 검사 포함 학습 묶음1016.72초, 248차 대비+34.50%, 247차 대비-47.41%; 별도 CI의 검사 시간이며 운영 성능 아님. 후속 Work의 Windows Debug 유휴330.2초/12표본은 짧은 부분 관측. 실제 장기/반복 분석/적격 DB-worker 동시 사용/메모리 승인 잔여. |
 | 11 | 불필요한 중복 구현 제거 | A, B01, D04, E, F | 기존 정규식19곳 재사용 유지. 248차 B30 반복 양수 적합 2회 및 A1000 대량 적합 제거, 기존 B 후보 재사용/A50 1회 적합, 전용 전체 응답 수집기 제거. 규모 격리 회귀 보존. 통합 검증 중 입증된 신규 결함만 수정. |
-| 12 | CI 및 운영 환경 검증 | G03 | 248차 CI47987553193 recognition-core147211603932/manual-classification147211604332 completed/success, Windows 핵심 학습20/0. 249차 CI47993300938 양 job completed/success(Windows47/47). 기존 Windows 실화면 FAIL/NOT_APPROVED 4건 및 운영 환경/Release 잔여. |
+| 12 | CI 및 운영 환경 검증 | G03 | 248차 CI47987553193 recognition-core147211603932/manual-classification147211604332 completed/success, Windows 핵심 학습20/0. 249차 CI47993300938 양 job completed/success(Windows47/47). 후속 Work에서 e86c278 CI 성공 및 Release 해시 일치 재확인, TEST 정상 종료·재시작 초안 보존 확인. 기존 Windows 실화면 FAIL/NOT_APPROVED 4건, 독립 Release/장기·동시 사용 및 main과8파일 충돌 해소 통합본 검증 잔여. 승인HOLD. |
 
 최종 조건 완료 확정 0/12 (기존 이력 유지; 이번 시점에서 전체 조건 각각을 닫을 증거 없음). 25개 단위의 '구현'은 완료율이 아니다. 단계별 증거를 갱신하고 임의 진척률을 보고하지 않는다.
 
@@ -2887,3 +2889,46 @@
 ### 250차 — G03 Windows Sandbox 부재 확인 및 Release 실기동 보류
 - 사용자 PowerShell 캡처: Test-Path "$env:WINDIR\System32\WindowsSandbox.exe" 결과 False. 해당 실행파일 경로 부재 확인, Windows 에디션/가상화 지원 여부 및 다른 격리 OS 존재 여부는 미확인. Sandbox 강제 설치·가상머신 신규 구축·기존 debug TEST 보호 우회·운영 DB 직접 연결 금지. 기존 해시 식별 Release 빌드 PASS 유지, 실제 Release 시작/종료 및 DB 연결·worker 동시 실행은 독립 환경 미확보로 보류. 새 검사 시스템이나 운영 변경을 만들지 않음.
 - 다음 진행 가능 범위는 기존 DEV_WINDOWS_EGUI.cmd 격리 Debug TEST에서 이미 통과한 사용자 조작7/7을 반복하지 않고 실제 장시간 실행/종료·복원 및 업무 DB/worker 경합 중 기존 자료 조건이 충족된 범위만 확인하는 것. Debug 결과를 Release 또는 실제 적격 자료 기반 학습 worker 동시 실행의 성공으로 확대하지 않음. 필요한 실제 적격 학습 자료 부족은 기존 B06/G02/F01 및 연관 책임에 유지. G03/C01 OPEN, 종결3/25, 최종조건0/12 및 기존 POST-UI 목록 유지. 운영/검사/workflow/DB/MAIN 변경0, 신규 CI0.
+
+### 250차 후속 Work — Windows 접근성·현재 HEAD·MAIN 병합 승인 심사 (2026-12-08)
+
+#### 인수·소스·기존 CI 증거
+- 직접 재조회한 integration-recognition-rebuild HEAD는 bd424c3f9428ca23e104fe435e398e9cbfa1b0b5(인계 후 새 커밋 없음), MAIN의 실제 Git ref는 소문자 main이며 b6810e66bfd530701e8eff4087fab440fb440487. 로컬 기존 체크아웃은 b1beb33de906c64e50a21170d8e34b3d7efab85e. fetch만 수행하고 로컬 브랜치/작업 파일/MAIN을 변경하지 않았다. e86c2782cb86dbd47375a636b2075655f824d0aa 대비 로컬 기존 지정 소스 diff=0, 원격 HEAD의 업무추적표 제외 전체 추적 파일 diff=0. 운영 fcc3e63/검사 e86c278 근거 재사용; 새 컴파일·기존 회귀/합성/성능 검사 재실행0.
+- read_thread로 250차 원문 및 해당 첨부의 해시 출력 원본을 재확인. 같은 사용자 로컬 Release EXE를 직접 해시 재계산: 25,995,776 bytes, SHA256 12033EDF0D98B66F0EA57055F034E3294D1560E66DC4ADD0EED14A203142D617 일치. 빌드 8m16s/경고63은 기존 사용자 빌드 증거이며 이번에 재빌드하지 않았다. 미추적 Cargo.lock/packaging 보존. 현재 local Cargo.lock Git blob 310b2ffdae9c86e57a689ab5eefb12437f95f056은 main의 d9f533813a7a88b11e3d6dc83194e3098525a226과 다름. 이를 임의 덮어쓰기·삭제하지 않음; 기존 Release 빌드 의존성/향후 MAIN 빌드 동일성 보증으로 확대하지 않는다. packaging 미추적 실파일은 target/.rustc_info.json, target/CACHEDIR.TAG(빌드 산출물)로 확인.
+- CI47993300938/e86c278의 recognition-core147230492938 및 manual-classification147230493333 completed/success 재조회. Linux 원로그 checkout SHA와 359 passed/0 failed/3 ignored/5 filtered/64.66s 확인. Windows 단계 목록의 학습 원장·수명주기 및 나머지 실행 단계 success 확인; learning20/0·1016.72s는 기존 추적표 근거 보존. Windows 전체 원로그 회수는 Transport closed로 1회 재시도까지 실패하여 신규 원로그 독립 재확인으로 보고하지 않음. bd424c3 push workflow run 없음은 문서 변경 상태이며 CI 실패/새 실행 성공으로 판정하지 않는다. main 현재 SHA의 push CI 47403434397/47403434487/47403434448/47403434608은 completed/success 확인. 양 브랜치 CI 성공은 아직 존재하지 않는 충돌 해소 통합본의 CI 성공이 아니다.
+
+#### Windows 실행 환경·DB 보호·관측 범위
+- Work에서 사용자 Windows 파일 및 네이티브 창 접근 가능. WindowsSandbox.exe 직접 Test-Path False 재확인. 조회한 기존 Get-VM/vmrun/VBoxManage 명령, vmms/VMAuthdService/VBoxSDS 서비스, 사용자 기본 Virtual Machines/VirtualBox VMs 폴더, Program Files의 VMware/Oracle/Hyper-V 폴더와 실행 중 관련 프로세스에서 사용 가능한 독립 Windows 환경을 확보하지 못함. 전체 장치/원격 VM 부재를 단정하지 않음. 별도 OS·계정·설정 위장/APPDATA 변경·보호 우회·신규 VM/Sandbox 설치0. Release 실행0, Release 실기동 BLOCKED 유지.
+- 기존 DEV_WINDOWS_EGUI.cmd 및 launch_profile/business_state/preview_store의 TEST 경계를 읽고 기존 debug EXE를 재사용. DEVELOPER_TEST=1, local gateway, 명시 운영 DB/index 제거, UI_SAMPLE_DATA=0 및 기존 TEST 쓰기 플래그로 실행(재빌드·새 표본 투입 없음). 업무 DB는 기존 developer-test/bando-hub-test.sqlite, 접수·감사는 그 아래 preview/egui-preview.sqlite3만 허용. 기존 보호를 유지한 정상 TEST 시작이며 운영 실행으로 보고하지 않는다. debug EXE 63,011,840 bytes, SHA256 5CCDAF23D5CD3A78F022024F591520F2553936C5D34318C3375C619BB954844D. 이 EXE의 컴파일 당시 모든 환경/추적 소스와의 독립적인 바이너리 재현 증명은 미확보.
+- 2026-12-08 16:31:25~16:36:55 KST의 330.2초(약5분30초), 30초 간격12표본(시작 직후 포함) 유휴 관측. Responding 전부 true. 워밍업 이후 WorkingSet 152,932,352~158,134,272 bytes, 첫→마지막152,932,352→157,929,472, PrivateBytes159,272,960→163,332,096, peak WorkingSet192,315,392, handles361~368. 중간 하락/변동도 있었으나 이 짧은 유휴 표본으로 누수 없음/장시간 안정성 PASS를 판정하지 않는다. 대표 반복 분석/실제 적격 worker 부하 관측은 아님. Alt+F4 정상 종료 후 최초 프로세스 Exited=0 확인.
+- 기존 접수 초안은 사용자가 이미 보유한 TEST 상태이며 적격 실학습 원본/독립 정답으로 인정하지 않음. 실제 기존 학습 worker의 startup recovery 호출 경로는 존재하나 thread 수/무오류 로그/앱 생존만으로 전체 적합·소비·동시 업무·복구 실행을 입증하지 않는다. 적격 자료를 조작·복제하거나 기존 합성 검사를 재실행하여 대신하지 않았다. 반복 분석 부하·실자료 DB-worker 경합·강제 중단/복구·장기 수렴은 이번 관측 범위 밖. 현재 DB/지원 백업29개 적격 자료 조사 반복0, 신규 적격 자료/정답 확보0.
+- 정상 종료 전/종료 후/재시작 후 TEST working_source의 raw/order_type/revision/active_id/drafts_json 전체 직렬화 SHA256이 모두 03ac0788999e5e101bc83a9a370f561a311a424f7a541d4d6f51b4ac5b4c378d로 동일, revision197/draftCount1 유지(기존 테이블을 mode=ro/query_only로 읽고 값은 공개하지 않음). 재시작 실제 창에서도 같은 기존 초안 표시 관찰. 이는 기존 초안의 정상 종료·재시작 보존만 확인하며 강제 중단·worker 복구 또는 수동 운임의 재진입/영구 보존을 입증하지 않음. 재시작 앱도 정상 닫기 후 프로세스 부재 확인(두 번째 종료코드 별도 회수 없음). 보호 대상 운영 업무 SQLite 및 운영 접수·감사 SQLite 본파일 전후 SHA256 동일(2/2); 본파일 해시 비교이며 모든 sidecar/I/O의 포렌식 추적 증거는 아님.
+- 로컬 관측 CSV·stdout/stderr·비식별 복원 해시·보호 파일 해시 비교는 현재 Work outputs/tsbh-250-followup에 보존. 실제 개인정보를 포함하는 접수 화면/원문/DB/원본 첨부는 공개 저장소에 업로드하지 않았다. 새 검증 프레임워크/CI/workflow/운영 코드0.
+
+#### MAIN 대조·충돌 및 기능 유실 위험
+- merge base e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3, 통합 ahead1045/behind303. merge base 대비 main 변경230파일, integration64파일, 양쪽 변경24파일. git merge-tree --write-tree로 인덱스·체크아웃·브랜치를 바꾸지 않는 비파괴 계산만 수행; 실제 merge/commit/push to main 없음. 계산 결과 tree d9e0e7e1c015706793128a72fbf0df02c4455a8f는 충돌 마커를 포함하며 실행/완성된 병합본이 아님.
+- 충돌8파일: .github/workflows/egui-manual-classification-check.yml, egui-app/src/main.rs, preview_store.rs, reception_service.rs, review_panel.rs, src-tauri/src/business_core/recognition/mod.rs, model.rs, rules/reception_merge.rs.
+- main.rs/reception_service.rs: MAIN의 소매 direct/order type 분석과 추천 원문 근거 전달 vs 통합의 order type·송하인 review·catalog digest 전달. 어느 한쪽 API만 채택하면 다른 승인 경로를 유실할 위험. preview_store.rs: MAIN의 private_directory/protect_sqlite_files와 통합의 읽기 전용 audit_read_connection/감사 페이지 분리 모두 보존 필요. review_panel.rs: MAIN business_revision 기반 추천 갱신과 통합 document_review/review_evidence 기반 판단 갱신 키를 함께 보존해야 함.
+- recognition/mod.rs/model.rs: MAIN의 registered catalog membership·category evidence·DocumentModel/상품 추천 projection과 통합의 공통 후보/특징/관계·학습·조건부 source scope가 같은 분석 경로에서 충돌. 기존 옛 main e2e6fcb 대비 회귀 성공을 최신 main의 303개 후속 커밋 기능 보존 증거로 확대 금지. 통합 엔진을 구형 strongest/선택 경로로 되돌리거나 최신 MAIN 추천/카테고리 경로를 삭제하여 해결하지 않는다. reception_merge.rs는 quickDelivery/unassignedReviewRetained 보존 목록과 통합의 원문 근거 정정·재생 판단 의무가 충돌. workflow는 MAIN의 --locked/manifest·lock 변경 감지와 통합의 실제 학습·원문·발송인 검사 모두 보존해야 함.
+- 충돌 없는 자동 결합에도 기능 동등성 보증 없음. 로고 brand_drag→handle_header_drag→StartDrag는 현재 main 및 비파괴 결과에서 보존됨을 정적으로 확인(실제 병합본 Windows 동작 미검증). POST-UI-01은 MAIN 기존 구현 보호 우선, 중복 구현 금지. POST-UI-02 상세 높이 조절바·POST-UI-03 거래처 미확정 수동 운임 표시/보존·POST-UI-04 전체 메뉴를 정상 표시하는 최소 창 너비는 승인된 MAIN 이후 범위로 유지. 메뉴 글자/간격·로고·카카오톡 폭 보호, 반응형/숨김 금지. E02도 MAIN 이후 유지.
+- 신규 실제 운영 결함 실증0. 이번 충돌은 병합 준비의 실제 차단 근거이며 현재 브랜치의 정상 엔진/이미 종결된 범위를 재구현할 이유가 아님. 충돌 해소 코드를 임의 확정하거나 추가 설계·검사 체계를 만들지 않음. 충돌 해결과 해당 영향 기능/실제 통합본 검증 없이 병합 승인 불가.
+
+#### 기존 12조건 최종 심사
+| 기존 번호 | 이번 판정 | 남은 근거 |
+|---|---|---|
+| 1 | 부분 충족, 미종결 | 기존359/0·독립179/179 유지. 최신 MAIN 기능을 함께 보존한 통합본 회귀 없음. |
+| 2 | 부분 충족, 미종결 | baseline-v1 보호. 기존 기본 판단의 통합 업무 검증 잔여; E02 신규 프로파일 승인은 MAIN 이후이며 병합 전 추가 선행 조건으로 만들지 않음. |
+| 3 | 부분 충족, 미종결 | A03/A04 기반·D03 CLOSED 유지. 통합 일반화 잔여, 재설계 근거 없음. |
+| 4 | 자료 차단, 미종결 | 미관측 실자료·전체 상세주소 독립 정답·대표성 확보0. |
+| 5 | 합성 범위 충족, 책임 미종결 | D01 기존 A/B·C/D 양수/격리 PASS 보호. 실자료 독립성 미입증. |
+| 6 | 부분 충족, 미종결 | D02/D03 CLOSED 및 D04/F02 기존 원자 갱신 보호. 실제 장기 반복·혼합 오류·중단/경합 복구 잔여. |
+| 7 | 합성 범위 충족, 책임 미종결 | E03/E04 기존 양수 적합·소비 보호. 독립 실자료 효과·전체 업무 보호·별도 운영 승인 없음. |
+| 8 | 자료·권한 차단, 미종결 | 실제 분류 정확도 개선, 승인/소비/퇴행 복귀·장기 효과 미입증. 합성 개선으로 대체 금지. |
+| 9 | 부분 충족, 미종결 | 기존 sourceLinks18/18·sender0·업무 회귀 보호. 최신 MAIN 충돌 해소 및 Windows 전체 업무 정답 잔여. |
+| 10 | 부분 관측, 미종결 | 기존 Linux 성능·규모 측정 보호. 이번 Debug 짧은 유휴 관측은 Windows 장기·반복 분석/DB-worker 동시 사용·메모리 승인 근거 부족. |
+| 11 | 기존 개선 보호, 미종결 | 신규 실질 중복/운영 결함 입증0, 추가 구현0. 충돌 해소 후 양쪽 기능 보존·중복 판단 확인 잔여. |
+| 12 | 부분 충족/환경·통합 차단, 미종결 | 기존 CI 성공 보존. Release 독립 실기동, 통합본 CI/운영 및 기존 UI FAIL/NOT_APPROVED/4 OPEN 해소 증거 없음. |
+
+- 25책임·78ID(중복0/누락0) 직접 재집계, 공식 CLOSED3/25(B05/D02/D03) 및 최종조건0/12 유지. 기반3(A01/A03/G01) 보호, 나머지 기존 책임 미종결 유지. H05/S01/P04/P05 CLOSED, H03/H04/P01~P03 제외, F02 구조 수정 종료 및 F03 OPEN 유지. 사용자 조작7/7 정상은 기존 전체 UI 감사 FAIL/NOT_APPROVED/4 OPEN을 대체하지 않는다. 미승인 보호 approved=false/activeBlendWeight=0/eligibleForAutomaticDecision=false 및 기존 독립 증명/권한 미확보 유지.
+- **최종 MAIN 병합 승인 심사: HOLD / 승인 불가.** 승인 단계 심사 결과를 제출한 것이며 조건 충족·실제 승인·전체 업무 완료 선언이 아님. 필요한 최소 추가 근거는 (1) 이미 존재하는 독립 Windows 환경의 접근 경로 및 그 환경에서 같은 Release의 시작/종료, (2) 새로 확보한 적격 실원본·독립 정답/대표성(기존 DB·29백업 조사 반복 불필요), (3) 기존 권한·자료 사용 정책에 대한 필요한 별도 결정과 실제 승인→소비→무효/복귀 증거, (4) 기존 TEST 또는 안전한 실환경의 대표 업무 장기/반복/경합·복원 증거 및 기존 UI 감사의 미입증 조건, (5) 8충돌 해결 후 양쪽 승인 기능을 보존한 통합본 검증. 앞선 항목의 부족을 새 합성/검사/설계로 채우거나 완료 조건을 완화하지 않는다. MAIN 이후 E02/POST-UI를 사전 구현하라는 요청 아님.
+- 변경 범위: 유일 활성 업무추적표의 현행 증거와 본 심사 기록만. 운영·검사·workflow 소스 변경0, 운영/감사 DB에 앱 실행·수정0, 새 CI0, 실제 MAIN merge/push/배포/승인0. 기존 Debug TEST 실행에 따른 TEST DB·preview/설정 갱신 가능성은 운영 DB 변경과 구별한다.
