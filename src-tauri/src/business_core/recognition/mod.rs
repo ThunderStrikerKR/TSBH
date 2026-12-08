@@ -2546,6 +2546,23 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
         .collect::<HashSet<_>>();
     let named_addresses=fields.iter().copied().filter(|&a|events[a].kind=="address"&&
         confirmed_names.iter().any(|&n|same_block(a,n))).collect::<Vec<_>>();
+    // A single written contact and an individual item can describe a
+    // partial delivery even when no name/address is selected. Losing the
+    // competing name role must not remove the unrelated contact. Submit
+    // the contact as a representative to the existing ownership graph;
+    // the item still needs its own compatible source relationship there.
+    // Do not invent a representative for competing contacts, unresolved
+    // records, common items, or incomplete source discovery.
+    let sole_contact=if names.is_empty()&&shared.is_some()&&
+        rows.iter().all(|r|!r.unresolved&&r.zone!=SourceZone::Sender){
+        match (fields.as_slice(),hits){
+            ([a],[hit]) if matches!(events[*a].kind,"phone"|"mobile")&&hit.scope.is_individual()&&
+                (events[*a].end<=events[hit.evidence].start||events[hit.evidence].end<=events[*a].start)&&
+                !delivery_repeat_relation(&cycle_ids,events,*a,hit.evidence,shared)
+                    .is_some_and(|(_,a,b)|a!=b)=>Some(*a),
+            _=>None,
+        }
+    }else{None};
     let mut alternatives=Vec::new();
     for &a in &fields{
         let same_named_block=names.iter().any(|&n|same_block(a,n))||
@@ -2560,7 +2577,7 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
         // Preserve the existing single partial-address route, while
         // permitting contact-only blocks on positive structural evidence.
         let independent=!same_named_block&&(distinct_destination||separate_repeat||
-            separate_item_blocks||confirmed_names.is_empty()&&events[a].kind=="address");
+            separate_item_blocks||confirmed_names.is_empty()&&events[a].kind=="address"||sole_contact==Some(a));
         alternatives.push((a,independent,distinct_destination,separate_repeat,separate_item_blocks));
     }
     // Representative selection is only a coordinate for the existing
@@ -8993,6 +9010,30 @@ mod tests {
                     assert_eq!(items[0]["quantityConfirmed"],false);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn nameless_single_item_preserves_independent_contact(){
+        // A product and a contact are independent written facts. The
+        // absence of name/address must not discard either source.
+        for raw in ["010-1234-5678\n\n709 2개","709 2개\n\n010-1234-5678"]{
+            let out=blind_spot_analysis(raw,&state());
+            let rows=out["recipients"].as_array().unwrap();
+            assert_eq!(rows.len(),1);
+            let row=&rows[0];
+            assert_eq!(row["name"],"");
+            assert_eq!(row["address"],"");
+            assert_eq!(row["mobile"],"010-1234-5678");
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1);
+            assert_eq!(items[0]["productId"],"p709");
+            assert_eq!(items[0]["quantity"],2);
+            assert_eq!(items[0]["quantityConfirmed"],true);
+            let units=raw.encode_utf16().collect::<Vec<_>>();
+            let start=raw[..raw.find("010-1234-5678").unwrap()].encode_utf16().count();
+            let observation=json!({"task":"type","source":{"start":start,"end":start+13,"text":"010-1234-5678"}});
+            assert_eq!(observations::replay_field_value(&units,&out,&observation).as_deref(),Some("mobile"));
         }
     }
 
