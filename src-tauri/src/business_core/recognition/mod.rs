@@ -671,18 +671,16 @@ fn non_recipient_field_prefix(text:&str)->bool{
     || recipient_label().is_match(text)
     || Regex::new(&format!(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|발주처|수주처)(?:\s*[:：]|\s+|$)"))
         .expect("other field label").is_match(text)
-    || Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))")
-        .expect("document instruction prefix").is_match(text)
+    || { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))")
+        .expect("document instruction prefix")) }.is_match(text)
 }
 fn other_recipient_field(text:&str)->bool{
     non_recipient_field_prefix(text)||
-        Regex::new(r"(?:부탁(?:드려요|드립니다|합니다)?[.!~]*$|주세요[.!~]*$|감사합니다[.!~]*$)")
-            .expect("document instruction ending").is_match(text.trim())
+        { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?:부탁(?:드려요|드립니다|합니다)?[.!~]*$|주세요[.!~]*$|감사합니다[.!~]*$)")
+            .expect("document instruction ending")) }.is_match(text.trim())
 }
 fn composite_name_before_address(prefix: &str) -> Option<(usize,usize)> {
-    let postal=Regex::new(
-        r"(?:\s+(?:\d{5}|\(\d{5,6}\)|\[\d{5,6}\])|(?:\(\d{5,6}\)|\[\d{5,6}\]))\s*$"
-    ).expect("trailing postal marker");
+    let postal={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?:\s+(?:\d{5}|\(\d{5,6}\)|\[\d{5,6}\])|(?:\(\d{5,6}\)|\[\d{5,6}\]))\s*$").expect("trailing postal marker")) };
     let end=postal.find(prefix).map_or(prefix.len(),|m|m.start());
     // Explicit recipient fields were already handled by the caller.
     // Do not reinterpret rejected compound labels as name values here.
@@ -697,8 +695,8 @@ fn composite_name_before_address(prefix: &str) -> Option<(usize,usize)> {
 // validate an explicit or structurally bounded recipient value.
 fn weak_recipient_hint(text: &str) -> bool {
     ts_semantics::person(text) ||
-    Regex::new(r"(?:학교|교회|성당|병원|학원|월드|도서관|회관|목사|선생님|님)$")
-        .expect("weak recipient hint").is_match(text)
+    { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?:학교|교회|성당|병원|학원|월드|도서관|회관|목사|선생님|님)$")
+        .expect("weak recipient hint")) }.is_match(text)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NameRequirement {
@@ -727,8 +725,8 @@ fn recipient_proposals<'a>(line:&'a str,address:Option<usize>,contact:Option<usi
     let mut proposals=Vec::new();
     let end=address.into_iter().chain(contact).min().unwrap_or(line.len());
     let prefix=&line[..end];
-    let contact_label=Regex::new(r"(?i)(?:^|\s+)(?:연락처(?:\s*\([^)]*\))?|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL)\s*[:：]?\s*$")
-        .expect("contact label before phone");
+    let contact_label={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)(?:^|\s+)(?:연락처(?:\s*\([^)]*\))?|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL)\s*[:：]?\s*$")
+        .expect("contact label before phone")) };
     let end=if contact==Some(end){
         contact_label.find(prefix).map_or(end,|m|m.start())
     }else{end};
@@ -2420,13 +2418,11 @@ fn product_signal(text:&str,kind:&str,has_quantity:bool,category:bool)->bool{
     if kind!="UNKNOWN" { return true; }
     // In the TS recognizer an unknown three-digit model is an item candidate,
     // but an unlabelled money or phone line is not.
-    let model=Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
-        .expect("unknown model");
+    let model={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)(?:BD\s*)?\d{3}[A-Za-z0-9-]*")
+        .expect("unknown model")) };
     if model.is_match(t) { return true; }
     if category { return true; }
-    let product_category=Regex::new(
-        r"(?i)보면대|악보대|스탠드|뮤직트레이|스테레오바|홀더|카트|의자|가방|발판|거치대|SSB"
-    ).expect("product category");
+    let product_category={ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"(?i)보면대|악보대|스탠드|뮤직트레이|스테레오바|홀더|카트|의자|가방|발판|거치대|SSB").expect("product category")) };
     product_category.is_match(t)
         && (has_quantity || t.contains("BANDO") || t.contains("반도"))
 }
