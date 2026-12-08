@@ -17,7 +17,7 @@ use crate::preview_store::{PreviewStore, WorkingSource};
 mod recognition;
 pub(crate) use recognition::{compare_approval_observations,fit_snapshot_client_id,BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence,verify_used_order_evidence_many};
 #[cfg(test)]
-pub(crate) use recognition::{requested_observation_proof_for_test,approval_replay_counts_for_test};
+pub(crate) use recognition::{requested_observation_proof_for_test,approval_replay_counts_for_test,fit_native_with_outputs_for_test};
 #[cfg(test)]
 pub(crate) use recognition::{fit_confirmed_profiles_review,fit_confirmed_profiles_bound};
 #[cfg(test)]

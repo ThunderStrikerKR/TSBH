@@ -13,7 +13,7 @@ pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy,valid_used_ord
 pub(crate) use learning_context::summarize_confirmation_with_comparison;
 pub(crate) use observations::compare_for_approval as compare_approval_observations;
 #[cfg(test)]
-pub(crate) use learning_profile::{requested_observation_proof_for_test,approval_replay_counts_for_test};
+pub(crate) use learning_profile::{requested_observation_proof_for_test,approval_replay_counts_for_test,fit_native_with_outputs_for_test};
 mod sender_context;
 mod recipient_projection;
 mod learning_evaluation;

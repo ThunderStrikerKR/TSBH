@@ -1316,6 +1316,8 @@ enum ReplayTarget{Relationship(observations::Span),Field(String)}
 std::thread_local!{
     static APPROVAL_REPLAY_COUNTS:std::cell::RefCell<Option<BTreeMap<String,(usize,usize)>>> =
         std::cell::RefCell::new(None);
+    static TEST_COMBINED_OUTPUTS:std::cell::RefCell<Option<BTreeMap<String,Value>>> =
+        std::cell::RefCell::new(None);
 }
 #[cfg(test)]
 pub(crate) fn approval_replay_counts_for_test(reset:bool)->BTreeMap<String,(usize,usize)>{
@@ -1334,6 +1336,17 @@ fn observe_approval_replay_for_test(order:&PreparedOrder<'_>,truth:bool){
             if truth{count.1+=1;}else{count.0+=1;}
         }
     });
+}
+// Opt-in test observation of the actual ordinary diagnostic combined replay.
+// Nothing is collected during normal execution or other tests.
+#[cfg(test)]
+pub(crate) fn fit_native_with_outputs_for_test(payload:&Value,
+    read:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)
+    ->Result<(Value,BTreeMap<String,Value>),String>{
+    TEST_COMBINED_OUTPUTS.with(|out|assert!(out.borrow_mut().replace(BTreeMap::new()).is_none()));
+    let result=fit_native(payload,read);
+    let outputs=TEST_COMBINED_OUTPUTS.with(|out|out.borrow_mut().take().unwrap());
+    result.map(|report|(report,outputs))
 }
 // The current order owns only comparison inputs. Approval preparation
 // moves these into consumption; ordinary diagnostics consume them inline.
@@ -1495,6 +1508,15 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             ctx.client,task,target)
     };
     let mut consume=|mode:usize,out:&mut Value|{
+            #[cfg(test)]
+            if mode==2&&!calibration&&!approval_review{
+                TEST_COMBINED_OUTPUTS.with(|outputs|{
+                    if let Some(outputs)=outputs.borrow_mut().as_mut(){
+                        let id=order.entry["sourceOrder"]["id"].as_str().unwrap();
+                        assert!(outputs.insert(id.to_owned(),out.clone()).is_none());
+                    }
+                });
+            }
             if calibration{
                 calibration_succeeded=true;
                 // Confirmation agreement is not a calibration input.
