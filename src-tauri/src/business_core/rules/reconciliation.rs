@@ -333,6 +333,15 @@ pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
             };
             if !known{return result;}
             if !compatible_sender_identity(&result,client){return result;}
+            // An old dealer-only queue may retain a postcode without its
+            // address. Complete the missing address from the same dealer,
+            // but never export that unpaired postcode with the new address.
+            // Native reviews and frozen order sender evidence remain intact.
+            if confirmed.get("senderReview").is_none()&&snapshot.is_none()&&
+                !sender_value_present(&result,"address")&&sender_value_present(&result,"postcode")&&
+                sender_value_present(client,"address")&&!sender_value_present(client,"postcode"){
+                result["postcode"]=json!("");
+            }
             client.clone()
         },
         _=>return result,

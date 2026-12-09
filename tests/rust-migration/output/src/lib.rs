@@ -58,8 +58,10 @@ mod tests {
         assert_eq!(output::execute("review_export_sender",json!({"state":s,"ids":["queue-1"]})).unwrap()["companyMissing"],false);
         s["clients"]=json!([{"id":"c","name":"대리점","address":"거래처 주소","phone":"02-1111-1111","tier":"retail"}]);
         let p=output::execute("prepare_factory_export",json!({"state":s,"ids":["queue-1"]})).unwrap();
+        assert_eq!(p["rows"][0]["values"][12],"");
         assert_eq!(p["rows"][0]["values"][13],"거래처 주소");
         assert_eq!(p["rows"][0]["values"][14],"02-1111-1111");
+        assert_eq!(s["workflow"]["queue"][0]["snapshot"]["sender"]["postcode"],"04500");
     }
     #[test]
     fn company_sender_can_be_completed_at_export_without_mutating_receipt_or_queue(){
