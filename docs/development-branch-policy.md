@@ -24,6 +24,22 @@
 - 실제 삭제 전 열린 PR의 head/base, 유지 대상의 직접 워크플로/작업 참조, 로컬 사용 여부 및 HEAD 변경이 없는지 확인한다. 필요한 기존 CI 로그·Artifact는 Git Bundle에 포함되지 않으므로 별도 보존되거나 이미 보존된 근거로 충분함이 확인된 범위만 이관한다. 남은 미확정 참조·증거가 있으면 해당 브랜치만 보류한다. 새 CI·회귀검사를 추가로 실행하지 않는다.
 - 삭제는 승인된 정확한 원격 ref에 한하여 현재 HEAD를 검증하는 lease 및 명시적 확인을 거쳐 수행한다. 운영 소스, 데이터, 브랜치 보호 설정, 기존 필수 검사 및 배포 승인 조건을 변경하거나 우회하지 않는다. 역사적 감사 문서는 당시 기록으로 보존하며 이 예외는 이번 승인 범위에만 적용한다.
 
+## 과거 기준점 태그 전환 및 완료 검증 정리 — 2026-12-10 (261차 사용자 승인)
+
+- 위 259차의 핵심 기준선 보존 규칙에 대한 이번 한정 예외다. `main`은 유일한 신규 개발 기준선으로 유지하며, 아래 5개 과거 기준점의 보존 매체만 원격 브랜치에서 같은 커밋의 고정 Git 태그로 바꿀 수 있다. 태그는 릴리스 발행이나 배포 승인이 아니다. 기존 태그를 덮어쓰지 않는다.
+
+| 원격 브랜치 | 보존 태그 | 승인 기준 HEAD |
+| --- | --- | --- |
+| backup/main-20261128-0213 | archive/main-20261128-0213 | e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3 |
+| backup/main-before-egui-20261119 | archive/main-before-egui-20261119 | 5c2d4dacee7a0be401b08ed765169f1409a696f2 |
+| backup/main-before-rust-integration-20261116 | archive/main-before-rust-integration-20261116 | 30a19cd2da7533dd2ed36b807593309bde70a7eb |
+| integration/final-rust-migration-20261116 | archive/final-rust-migration-20261116 | feb029bbc645d94ef81f20d9d4f07c365bf2866e |
+| integration/main-approved-255 | archive/main-approved-255 | 41fdf1853590188d171d151492307074180be3a9 |
+
+- 완료된 검증 브랜치 `integration/main-merge-validation-250` (17276c7311dfcd699ffbd4c9339178c73f2af6f2), `integration/200-env14-residual` (23717c05b1442e993568d87ad348825006f2a337)만 추가 삭제 대상으로 승인한다. 기존 MAIN 포함 근거를 적용하고 필요한 원본 검사 증거는 유지한다. 250차 자동 push 검사 참조가 해소되지 않으면 그 브랜치만 보류한다.
+- 실행 직전 7개 승인 HEAD와 MAIN ancestry, 로컬 worktree/열린 PR/활성 외부 참조, 필요한 기존 증거 및 태그·삭제 이벤트의 CI 영향을 확인한다. 태그 5개는 원격에서 동일 커밋을 가리키는지 확인된 후에만 원래 브랜치를 lease로 삭제한다. 과거 workflow의 역사적 실행 조건은 원본을 바꾸지 않고 보존하되 실제 재사용이 필요하면 명시적으로 원래 ref를 복원한다. 현재 MAIN의 200차 수동 portable acceptance 조건은 완료된 과거 실행 경로로만 취급하며 현재 배포 승인이나 필수 검사를 대체하지 않는다. 다른 활성 참조, HEAD 변경, 태그 충돌, 자동 CI 실행 위험 또는 미보존 필수 증거가 있으면 해당 작업을 중단한다.
+- 이번 예외는 위 7개에만 적용한다. 이전 Bundle/Artifact, 나머지 원격 브랜치와 PR, 운영 소스·데이터·기존 필수 검사·GitHub 보호 설정·배포 승인 조건은 유지한다. 신규 CI/빌드/회귀검사와 검사 우회 금지.
+
 ## 작업 종료 기준
 
 - Rust 이전 작업 완료: 실제 운영 UI의 업무 판단이 Rust를 호출하고, 원래 TS 테스트 오라클과 동등하며, 업무 데이터 보존과 Windows 네이티브 동작을 확인한 상태.
