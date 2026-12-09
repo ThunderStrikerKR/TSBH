@@ -11,7 +11,8 @@
     "egui-app/src/recognition_learning_store.rs",
     "egui-app/src/review_notice.rs",
     "egui-app/src/review_panel.rs",
-    "egui-app/src/layout.rs"
+    "egui-app/src/layout.rs",
+    "egui-app/src/button/mod.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -420,6 +421,19 @@
       "src-tauri/src/business_core/rules/mod.rs": "2f832bb9755631cfc7b3fb7348aed09d3117cf3e"
     },
     "scope": "Show entered freight without client quote through existing native manual amount and remote multiplier; leave native quote, draft persistence and client rebind authoritative.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "postUi04": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-09",
+    "mainBase": "f89aff3ccb6f3713de964ed6a459045505de1c69",
+    "files": {
+      "egui-app/src/main.rs": "768a5ab7404fbf4d2459e6737b4f4f0b41c12772",
+      "egui-app/src/button/mod.rs": "53134e78606658ed5438bbfdedf53c480e767889"
+    },
+    "scope": "Native minimum inner width uses the unchanged brand, existing navigation font and button padding/spacing, notification width and three window controls; preserves workspace minimum plus outer margins and minimum height. No layout redesign or new resize path.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

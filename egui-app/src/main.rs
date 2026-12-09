@@ -1008,6 +1008,13 @@ fn workspace_content_width(viewport_width:f32)->f32{
         .max(layout::LayoutState::minimum_width())
 }
 
+const MIN_WINDOW_HEIGHT: f32 = 720.0;
+
+fn minimum_workspace_window_width()->f32{
+    let margin=theme::workspace_shell_margin();
+    layout::LayoutState::minimum_width()+f32::from(margin.left)+f32::from(margin.right)
+}
+
 fn kakao_safe_modal_work_area(
     viewport:Rect,layout:&layout::LayoutState
 )->Rect{
@@ -1064,6 +1071,7 @@ struct WorkflowSourceDisplay{
 }
 struct BandoEgui {
     brand_texture: Option<egui::TextureHandle>,
+    minimum_window_scale: Option<f32>,
     gateway: Arc<dyn gateway::BandoGateway>,
     page: Page,
     navigation_snapshots: view_state::NavigationSnapshots<8>,
@@ -1217,6 +1225,7 @@ impl BandoEgui {
     fn with_layout(layout:layout::LayoutState)->Self{
         Self {
             brand_texture: None,
+            minimum_window_scale: None,
             gateway: Arc::new(gateway::LocalGateway),
             page: Page::Reception,
             navigation_snapshots:view_state::NavigationSnapshots::new(Page::Reception as usize),
@@ -6048,6 +6057,35 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         } else {
                             0.0
                         };
+                        // Once per logical scale, reserve the entire unwrapped
+                        // header using the very same fonts and button geometry.
+                        // Defer native minimum changes while maximized, so a
+                        // restored maximized window is not resized by winit.
+                        let scale=ctx.pixels_per_point();
+                        if !maximized && self.minimum_window_scale!=Some(scale){
+                            let mut menu_width=0.0_f32;
+                            let mut active_extra=0.0_f32;
+                            for page in Page::ALL {
+                                let normal=crate::button::navigation_intrinsic_width(bar,page.label(),false);
+                                let active=crate::button::navigation_intrinsic_width(bar,page.label(),true);
+                                menu_width+=normal;
+                                active_extra=active_extra.max(active-normal);
+                            }
+                            // Exactly one tab is active. Include the widest
+                            // active-state increment so changing tabs never
+                            // changes the minimum window size.
+                            let margin=theme::navigation_header_frame().inner_margin;
+                            let header_width=f32::from(margin.left)+f32::from(margin.right)
+                                +icon_and_gap+wordmark.size().x+theme::SPACE_12
+                                +menu_width+active_extra
+                                +bar.spacing().item_spacing.x*(Page::ALL.len()+1) as f32
+                                +crate::button::header_actions_min_width(bar);
+                            let minimum=minimum_workspace_window_width().max(header_width.ceil());
+                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+                                Vec2::new(minimum,MIN_WINDOW_HEIGHT)
+                            ));
+                            self.minimum_window_scale=Some(scale);
+                        }
                         let (_, brand_slot) = bar.shared_allocate_space(Vec2::new(
                             icon_and_gap + wordmark.size().x,
                             theme::HEADER_HEIGHT,
@@ -11368,7 +11406,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_icon(existing_icon)
             .with_inner_size([1600.0, 900.0])
-            .with_min_inner_size([1260.0, 720.0])
+            .with_min_inner_size([minimum_workspace_window_width(), MIN_WINDOW_HEIGHT])
             .with_title("BANDO HUB")
             .with_decorations(false)
             .with_resizable(true),

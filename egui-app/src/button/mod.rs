@@ -60,6 +60,20 @@ pub(crate) fn disclosure_at(
     response
 }
 
+const NAVIGATION_PADDING_X: f32 = 12.0;
+
+/// Intrinsic width of the same three-atom navigation button, without wrapping
+/// its label or allocating a second interactive widget.
+pub(crate) fn navigation_intrinsic_width(ui: &Ui, label: &str, active: bool) -> f32 {
+    let text = egui::WidgetText::from(typography::action_label(
+        label, typography::FONT_MAIN_NAV, active, Color32::WHITE,
+    ));
+    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend),
+        f32::INFINITY, egui::TextStyle::Button);
+    let padding = if ui.visuals().button_frame { 2.0 * NAVIGATION_PADDING_X } else { 0.0 };
+    galley.size().x + padding + 2.0 * ui.spacing().icon_spacing
+}
+
 pub(crate) fn action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) -> Response {
     action_with_min_width(ui, label, role, enabled, 0.0)
 }
@@ -119,7 +133,7 @@ fn action_with_palette(
     let padding_x = match role {
         ButtonRole::Primary => 14.0,
         ButtonRole::Quiet => 8.0,
-        ButtonRole::Navigation | ButtonRole::ActiveNavigation => 12.0,
+        ButtonRole::Navigation | ButtonRole::ActiveNavigation => NAVIGATION_PADDING_X,
         ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 12.0,
         ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 7.0,
         _ => 12.0,
@@ -240,9 +254,24 @@ fn notification_button_slots(rect:Rect,count_width:f32)->(Rect,Rect){
     );
     (bell,count)
 }
+fn notification_count_galley(ui:&Ui)->std::sync::Arc<egui::Galley>{
+    typography::client_table_metadata_galley(ui,"99+",theme::message_ink(theme::MessageInkRole::Error))
+}
+
+fn notification_intrinsic_width(count_width:f32)->f32{
+    ACTION_STANDARD_HEIGHT+count_width+SPACE_8
+}
+
+/// The current right-aligned chrome: three window controls, the existing
+/// compact spacing, the explicit gap and the full notification surface.
+pub(crate) fn header_actions_min_width(ui:&Ui)->f32{
+    3.0*ACTION_QUIET_HEIGHT+3.0*SPACE_4+SPACE_8
+        +notification_intrinsic_width(notification_count_galley(ui).size().x)
+}
+
 pub(crate) fn notification_button(ui:&mut Ui,unread:usize)->Response{
-    let max_count=typography::client_table_metadata_galley(ui,"99+",theme::message_ink(theme::MessageInkRole::Error));
-    let width=ACTION_STANDARD_HEIGHT+max_count.size().x+SPACE_8;
+    let max_count=notification_count_galley(ui);
+    let width=notification_intrinsic_width(max_count.size().x);
     let response=action_with_min_width(ui,"",ButtonRole::Standard,true,width);
     let (bell,count)=notification_button_slots(response.rect,max_count.size().x);
     let center=bell.center();
