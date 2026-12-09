@@ -13,6 +13,7 @@ pub(crate) fn sense(enabled:bool,draggable:bool)->Sense{
 /// Native height resize, deliberately separate from business payloads.
 pub(crate) struct VerticalSplitter {
     pub response: Response,
+    pub active: bool,
     pub began: bool,
     pub motion: Option<f32>,
     pub ended: bool,
@@ -22,8 +23,8 @@ pub(crate) fn vertical_splitter(ui:&Ui,rect:Rect,id:Id)->VerticalSplitter{
     let moving=response.dragged();
     let active=response.hovered()||moving;
     if active{ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);}
-    crate::ui_layout::paint_dock_splitter(ui,rect,false,active);
     VerticalSplitter{
+        active,
         began:response.drag_started(),
         motion:moving.then(||response.total_drag_delta().unwrap_or_default().y),
         ended:response.drag_stopped(),

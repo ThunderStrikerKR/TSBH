@@ -6613,6 +6613,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let gesture=crate::drag_drop::vertical_splitter(
             ui,splitter_rect,ui.make_persistent_id("source-message-splitter")
         );
+        crate::ui_layout::paint_dock_splitter(ui,splitter_rect,false,gesture.active);
         #[cfg(test)]
         crate::ui_test_support::record_control_response("source-message splitter",&gesture.response,ui.clip_rect(),None);
         if gesture.began {
@@ -7812,6 +7813,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         for (index, splitter_rect) in [(0, first_sep), (1, second_sep)] {
             let id = ui.make_persistent_id(("detail-splitter", index));
             let gesture=crate::drag_drop::vertical_splitter(ui,splitter_rect,id);
+            crate::ui_layout::paint_dock_splitter(ui,splitter_rect,false,gesture.active);
             if gesture.began {
                 self.dragging_detail = Some(DetailSplitDrag { index, initial_heights });
             }

@@ -456,5 +456,18 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "postUi257DependencyFix": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-09",
+    "mainBase": "25d14fac00b591108096eec04476f182311b8e89",
+    "files": {
+      "egui-app/src/drag_drop.rs": "2ef848ff372566338a937a43d87c740583e474c1",
+      "egui-app/src/main.rs": "498a9da8ac3af52183c2037dc466d0270515e62e"
+    },
+    "scope": "Return existing splitter active state from pointer owner; paint at existing main.rs callers. Remove only upward dependency on ui_layout; preserve gesture behavior, geometry, IDs, persistence and validator rules.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }
