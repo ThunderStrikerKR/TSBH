@@ -1284,18 +1284,6 @@ impl PreviewStore {
         Ok(failed)
     }
 
-    // Read only the selected training orders; do not use aggregate totals
-    // containing validation contributions or initialize/repair the ledger.
-    pub(crate) fn read_verified_candidate_orders(business:&Path,orders:&[&Value],key:&Value)
-        ->Result<BTreeMap<String,Value>,String>{
-        if orders.is_empty(){return Ok(BTreeMap::new());}
-        let mut conn=Self::audit_read_connection()?;
-        conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
-        let tx=conn.transaction().map_err(|e|e.to_string())?;
-        let result=verified_candidate_orders_in(&tx,&learning_scope(business),orders,key)?;
-        tx.commit().map_err(|e|e.to_string())?;
-        Ok(result)
-    }
 
     // OS ownership ends when the handle closes, including process exit.
     // Only the background consumer waits here; no SQLite transaction or
@@ -1662,6 +1650,7 @@ fn learning_scope(business:&Path)->String{
     // Same canonical bound DB scope used by existing delta writes.
     format!("{:x}",Sha256::digest(business.as_os_str().as_encoded_bytes()))
 }
+#[cfg(test)]
 pub(crate) fn learning_input(state:&Value,id:&str)->Value{
     learning_inputs(state,&[id]).pop().expect("one requested order")
 }
@@ -2350,7 +2339,7 @@ impl<'a> FitReviewInputs<'a>{
     // established historical, representative, full-business evidence and
     // the separate E03/E04 authority. None has a trusted producer yet.
     // No request flag, stored diagnostic or synthetic fixture can mint it.
-    fn authorized_fit(&self,tx:&rusqlite::Transaction<'_>,key:&str,review:&crate::gateway::BoundFitReview,source:Option<&Value>)
+    fn authorized_fit(&self,tx:&rusqlite::Transaction<'_>,review:&crate::gateway::BoundFitReview,source:Option<&Value>)
         ->Result<Option<AuthorizedFit>,String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(None);}
@@ -2476,7 +2465,7 @@ impl<'a> FitReviewInputs<'a>{
             if approval_source.is_some(){
                 let read=conn.unchecked_transaction().map_err(|e|e.to_string())?;
                 self.check_version(&read)?;
-                let prepared=self.authorized_fit(&read,key,review,approval_source.as_ref());
+                let prepared=self.authorized_fit(&read,review,approval_source.as_ref());
                 read.commit().map_err(|e|e.to_string())?;
                 match prepared{
                     Ok(value)=>value,
@@ -2537,9 +2526,8 @@ impl<'a> FitReviewInputs<'a>{
     }
 }
 
-// Shared read-only projection; the production adapter owns the
-// authorized database and transaction. Tests use an isolated SQLite
-// transaction, not a replacement contribution reader.
+// Tests use an isolated SQLite transaction and the shared contribution reader.
+#[cfg(test)]
 fn verified_candidate_orders_in(tx:&rusqlite::Transaction<'_>,scope:&str,
     orders:&[&Value],key:&Value)->Result<BTreeMap<String,Value>,String>{
     verified_candidate_orders_with(orders,|order,id|{
@@ -4543,7 +4531,7 @@ mod pattern_learning_lifecycle_tests{
             assert_eq!(binding.consumed.len(),1);
             assert_eq!(binding.facts.len(),1);
             let tx=conn.unchecked_transaction().unwrap();
-            assert!(binding.authorized_fit(&tx,&context.to_string(),&review,None).unwrap().is_none());
+            assert!(binding.authorized_fit(&tx,&review,None).unwrap().is_none());
             tx.commit().unwrap();
             let mut invalid=review;
             invalid.members.as_mut().unwrap()[2].insert("sealed-10".into(),proof(Value::Null));

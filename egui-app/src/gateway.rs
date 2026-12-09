@@ -150,11 +150,6 @@ pub trait BandoGateway: Send + Sync {
     /// This method does not persist or mutate anything.
     fn load_catalog(&self) -> Result<Value, String>;
     fn load_reception_catalog(&self)->Result<Value,String>{self.load_catalog()}
-    /// Read-only diagnostic fitting against the bound local database.
-    /// No caller-supplied orders or catalogs; no automatic adoption.
-    fn fit_confirmed_learning(&self,_query:&Value)->Result<Value,String>{
-        Err("이 연결은 확정 주문 학습 진단을 지원하지 않습니다.".into())
-    }
     /// Client management uses only the authoritative Tauri v2 business DB.
     /// Upsert/archive requires explicit write authorization; no egui shadow DB.
     fn load_client_master(&self) -> Result<Value, String> {
@@ -508,23 +503,6 @@ fn verify_learning_revision(business:&std::path::Path,revision:u64)->Result<(),S
     if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
     Ok(())
 }
-impl LocalGateway {
-    fn fit_learning_review(&self,query:&Value)->Result<Value,String>{
-        let business=crate::business_state::authorized_business_write_path()?.canonicalize()
-            .map_err(|_|"업무 DB 식별 실패")?;
-        let state=crate::business_state::load()?;
-        let sources=PreviewStore::learning_source_candidates(&state,&query["pattern"],None);
-        let (request,coverage,_)=prepare_learning_review(query,&business,&state,sources,None)?;
-        let revision=coverage["businessRevision"].as_u64().ok_or("학습 원본 개정 누락")?;
-        verify_learning_revision(&business,revision)?;
-        let mut result=recognition::fit_confirmed_profiles(&request,|orders,key|
-            PreviewStore::read_verified_candidate_orders(&business,orders,key))?;
-        verify_learning_revision(&business,revision)?;
-        result["inputCoverage"]=coverage;
-        Ok(result)
-    }
-}
-
 impl BandoGateway for LocalGateway {
 
     fn reception_metadata(&self,known:Option<u64>)
@@ -570,9 +548,6 @@ impl BandoGateway for LocalGateway {
             catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
             Ok(catalog)
         }else{self.load_catalog()}
-    }
-    fn fit_confirmed_learning(&self,query:&Value)->Result<Value,String>{
-        self.fit_learning_review(query)
     }
     fn load_client_master(&self) -> Result<Value,String> {
         crate::client_master::load()

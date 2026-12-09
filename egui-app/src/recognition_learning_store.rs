@@ -67,11 +67,6 @@ impl From<LearningError> for String{
 pub(super) struct VerifiedFacts(Vec<Fact>);
 impl VerifiedFacts{
     pub(super) fn len(&self)->usize{self.0.len()}
-    pub(super) fn memory_bytes(&self)->usize{
-        self.0.iter().fold(self.0.capacity().saturating_mul(std::mem::size_of::<Fact>()),|n,(f,k,m,c,_)|
-            n.saturating_add(f.capacity()).saturating_add(k.capacity()).saturating_add(m.capacity()).saturating_add(c.capacity()))
-    }
-    fn as_slice(&self)->&[Fact]{&self.0}
     pub(super) fn proof(&self)->Result<String,String>{fact_proof(&self.0)}
     pub(super) fn candidate_orders(&self,key:&Value)->Result<Option<Value>,String>{
         let mut counts=json!({"weakCandidateOrders":{},"explicitPositiveCandidateOrders":{},
@@ -461,6 +456,7 @@ pub(super) fn mark_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),St
 /// Only derived records are removed. If a damaged total cannot be safely
 /// decremented, the caller rolls back this revocation but keeps the pending
 /// marker committed separately; the scope is not eligible for activation.
+#[cfg(test)]
 pub(super) fn revoke_pending(tx:&Transaction<'_>,scope:&str,id:&str)->Result<(),String>{
     let old=existing(tx,scope,id)?;
     if !old.is_empty(){
@@ -560,6 +556,7 @@ pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generat
         params![scope,FEATURE_VERSION,key,input,encoded,digest]).map_err(|e|e.to_string())?;
     Ok(true)
 }
+#[cfg(test)]
 pub(super) fn finish_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generation:i64,
     result:&Value)->Result<(),String>{
     finish_bound_fit_review(tx,scope,key,generation,result,None,None)
@@ -866,6 +863,7 @@ pub(super) fn approved_client_ids(tx:&Transaction<'_>,scope:&str,pattern:&Value)
     rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
 
+#[cfg(test)]
 pub(super) fn pattern_totals(conn:&Connection,scope:&str,pattern:&Value)->Result<Vec<Value>,String>{
     // A single statement observes pending, contribution versions,
     // facts and the cached aggregate in one SQLite read snapshot.

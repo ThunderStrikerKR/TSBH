@@ -219,6 +219,7 @@ impl Deref for ReceptionAnalysis {
 /// Analyze a source, then derive separate *read-only* references through
 /// the selected backend (local Rust or an explicitly configured HTTPS API). Build all results in
 /// the existing worker thread; never run these computations every UI frame.
+#[cfg(test)]
 pub fn analyze_raw(
     gateway: &dyn BandoGateway, raw: &str,
     windows: Value, active_chat_handle: Option<String>,
