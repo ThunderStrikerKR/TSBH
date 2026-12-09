@@ -1110,22 +1110,28 @@ fn protected_delivery_value(kind:&str,link:&Link<'_>,original:&str)->Option<Valu
 // value checks; the index belongs only to this one frozen/replayed result.
 pub(super) fn protected_replay<'a>(units:&[u16],result:&'a Value,o:&Value,expected:Option<&Value>,
     owners:&mut Option<OwnerIndex<'a>>)->(bool,bool){
+    let (resolution,exact)=protected_replay_resolution(units,result,o,expected,owners);
+    (resolution==Some(true),exact)
+}
+// Preserve unresolved versus wrong for feature-fit denominators.
+pub(super) fn protected_replay_resolution<'a>(units:&[u16],result:&'a Value,o:&Value,expected:Option<&Value>,
+    owners:&mut Option<OwnerIndex<'a>>)->(Option<bool>,bool){
     let rs=&result["recipients"];
     if o["task"]=="recipient_ownership"{
-        let Some(s)=position(units,&o["source"])else{return (false,false);};
-        let Some(kind)=o["sourceKind"].as_str()else{return (false,false);};
-        let Ok(original)=String::from_utf16(&units[s.0..s.1])else{return (false,false);};
+        let Some(s)=position(units,&o["source"])else{return (None,false);};
+        let Some(kind)=o["sourceKind"].as_str()else{return (None,false);};
+        let Ok(original)=String::from_utf16(&units[s.0..s.1])else{return (None,false);};
         let Some((anchor,link,unique))=owners.get_or_insert_with(||OwnerIndex::new(units,rs))
-            .owner_link(s,kind,&original)else{return (false,false);};
+            .owner_link(s,kind,&original)else{return (None,false);};
         let correct=Some(anchor)==position(units,&o["finalAnchor"]);
         let exact=correct&&unique&&expected.is_some_and(|value|
             protected_delivery_value(kind,link,&original).as_ref()==Some(value));
-        return (correct,exact);
+        return (Some(correct),exact);
     }
-    let correct=replay_resolution(units,result,o)==Some(true);
-    let exact=correct&&expected.is_some_and(|value|
+    let resolution=replay_resolution(units,result,o);
+    let exact=resolution==Some(true)&&expected.is_some_and(|value|
         protected_business_value_indexed(units,rs,o,owners).as_ref()==Some(value));
-    (correct,exact)
+    (resolution,exact)
 }
 pub(super) fn protected_business_value_indexed<'a>(units:&[u16],rs:&'a Value,o:&Value,
     owners:&mut Option<OwnerIndex<'a>>)->Option<Value>{

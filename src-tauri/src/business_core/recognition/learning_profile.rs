@@ -587,14 +587,29 @@ fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Pro
     for o in &order.labels{failed.record(o["outcome"]=="explicit_correction_observed",Err(()));}
     let mut scores=vec![failed;profiles.len()];
     let mut baseline_correct=Vec::new();
+    // Only E02 consumes exact values already supported by the frozen proof.
+    // Compute once per order, not once for every profile.
+    let exact=protect_baseline.then(||{
+        let frozen=&order.entry["sourceOrder"]["confirmationSnapshot"]["recipients"];
+        let mut owners=None;
+        order.labels.iter().map(|o|
+            observations::protected_business_value_indexed(&units,frozen,o,&mut owners))
+            .collect::<Vec<_>>()
+    });
     if let Ok(state)=super::reception_state(order.state){
         let _=super::replay_common_profiles_inner(order.raw,&state,order.client.as_ref(),profiles,
             false,None,None,|i,trial|{
                 let Ok(out)=trial else{return;};
                 if out["documentStructure"]["pattern"]!=*pattern{return;}
                 let mut local=Tally::default();
+                let mut owners=None;
                 for (j,o) in order.labels.iter().enumerate(){
-                    let result=observations::replay_resolution(&units,out,o);
+                    let result=if let Some(exact)=&exact{
+                        let expected=exact[j].as_ref();
+                        let (resolution,value_correct)=observations::protected_replay_resolution(
+                            &units,out,o,expected,&mut owners);
+                        resolution.map(|correct|correct&&(expected.is_none()||value_correct))
+                    }else{observations::replay_resolution(&units,out,o)};
                     if protect_baseline{
                         if i==0{baseline_correct.push(result==Some(true));}
                         else if baseline_correct.get(j)==Some(&true)&&result!=Some(true){local.baseline_regressions+=1;}
@@ -618,7 +633,7 @@ pub(super) fn fit(payload:&Value)->Result<Value,String>{
 // E02: compare one common coefficient vector across verified client/pattern
 // groups. This is a caller diagnostic, never a StoredTypePolicy or approval.
 struct BaselineGroup<'a>{
-    pattern:&'a Value,orders:Vec<PreparedOrder<'a>>,training:Vec<Tally>,
+    pattern:&'a Value,orders:Vec<PreparedOrder<'a>>,training:Vec<Tally>,duplicate_raw_orders:usize,
 }
 fn baseline_comparable(base:&Tally,candidate:&Tally)->bool{
     base.strong_n+base.weak_n>0&&
@@ -660,7 +675,6 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
     let contexts=payload["contexts"].as_array().filter(|v|!v.is_empty()).ok_or("기본 가중치 비교 자료 누락")?;
     let first=&contexts[0];
     let mut ids=BTreeSet::new();
-    let mut sources=BTreeSet::new();
     let mut groups=BTreeMap::<(String,String),BaselineGroup<'_>>::new();
     let mut exclusions=BTreeMap::<String,usize>::new();
     for context in contexts{
@@ -675,13 +689,6 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
             let source=&entry["sourceOrder"];
             let id=source["id"].as_str().filter(|id|!id.is_empty()).ok_or("주문 ID 누락")?;
             if !ids.insert(id){return Err("전역 기본 가중치 비교 중복 주문".into());}
-            // Conservative diagnostic independence: identical raw text is
-            // not counted as independent evidence under a second ID.
-            if let Some(raw)=source["confirmationSnapshot"]["raw"].as_str().filter(|v|!v.trim().is_empty()){
-                if !sources.insert(Sha256::digest(raw.as_bytes()).to_vec()){
-                    return Err("전역 기본 가중치 비교 중복 원문".into());
-                }
-            }
         }
         let pattern=&context["pattern"];
         let catalogs=frozen_catalogs(context)?;
@@ -697,18 +704,35 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
             selected.labels.retain(|o|o["finalFactVerified"]==true);
             if selected.labels.is_empty(){return Err("global_verified_labels_missing");}
             groups.entry((client,pattern.to_string())).or_insert_with(||BaselineGroup{
-                pattern,orders:Vec::new(),training:Vec::new()
+                pattern,orders:Vec::new(),training:Vec::new(),duplicate_raw_orders:0
             }).orders.push(selected);
             Ok(())
         })?;
         for (reason,n) in excluded{*exclusions.entry(reason).or_default()+=n;}
     }
-    // No full candidate sweep when the training input cannot span more
-    // than one client and more than one role sequence.
+    // Exclude every eligible occurrence of repeated exact raw text from
+    // independent comparison, without rejecting unrelated orders or
+    // selecting a representative based on labels or request order.
+    // Borrow raw text from the immutable payload; no repeated hashing.
+    let mut sources=BTreeMap::<&str,usize>::new();
+    for group in groups.values(){
+        for order in &group.orders{*sources.entry(order.raw).or_default()+=1;}
+    }
+    for group in groups.values_mut(){
+        let before=group.orders.len();
+        group.orders.retain(|o|sources.get(o.raw)==Some(&1));
+        group.duplicate_raw_orders=before-group.orders.len();
+        if group.duplicate_raw_orders>0{
+            *exclusions.entry("global_duplicate_raw_evidence".into()).or_default()+=group.duplicate_raw_orders;
+        }
+    }
+    // No full candidate sweep when corrected training evidence cannot
+    // improve more than one client and more than one role sequence.
     let mut training_clients=BTreeSet::new();
     let mut training_patterns=BTreeSet::new();
     for ((client,_),group) in &groups{
-        if group.orders.iter().any(|o|o.part==Cohort::Training){
+        if group.orders.iter().any(|o|o.part==Cohort::Training&&
+            o.labels.iter().any(|label|label["outcome"]=="explicit_correction_observed")){
             training_clients.insert(client.clone());
             training_patterns.insert(group.pattern["roles"].to_string());
         }
@@ -729,12 +753,15 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
     // Freeze the winner before replaying any validation observations.
     let pair=[profiles[0],profiles[selected]];
     let mut reports=Vec::new();
+    let required_validation_groups=groups.len();
+    let mut missing_validation_groups=0usize;
     let mut validation_groups=0usize;
     let mut validation_ok=true;
     for ((client,_),group) in groups{
         let base=&group.training[0];
         let candidate=&group.training[selected];
         let validation_count=group.orders.iter().filter(|o|o.part==Cohort::Validation).count();
+        if validation_count==0{missing_validation_groups+=1;}
         let holdout=if selected!=0&&validation_count>0{
             let scores=score_feature_orders(group.orders.iter().filter(|o|o.part==Cohort::Validation),group.pattern,&pair,true);
             let ok=baseline_comparable(&scores[0],&scores[1]);
@@ -745,6 +772,7 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
         reports.push(json!({"clientId":client,"pattern":group.pattern,
             "training":{"baseline":base.wire(),"candidate":candidate.wire(),"baselineRegressions":candidate.baseline_regressions},
             "reservedCalibrationOrders":group.orders.iter().filter(|o|o.part==Cohort::Calibration).count(),
+            "duplicateRawOrders":group.duplicate_raw_orders,
             "validationOrders":validation_count,"holdout":holdout}));
     }
     Ok(json!({"status":"diagnostic_only","scope":"global_baseline","activeProfile":weights::BASELINE.id,
@@ -752,7 +780,12 @@ fn fit_global_baseline(payload:&Value)->Result<Value,String>{
         "trainingCandidateFound":selected!=0,"chosenParameters":weights::parameters(profiles[selected]),
         "baselineParameters":weights::parameters(profiles[0]),"groupBalancedTrainingGain":best,
         "groups":reports,"selectionExclusions":exclusions,"validationGroups":validation_groups,
-        "holdoutComparableNonregressing":(validation_groups>0).then_some(validation_ok),
+        "requiredValidationGroups":required_validation_groups,
+        "missingValidationGroups":missing_validation_groups,
+        "holdoutComparableNonregressing":if selected==0{None}
+            else if !validation_ok{Some(false)}
+            else if validation_groups==required_validation_groups&&validation_groups>0{Some(true)}
+            else{None},
         "historicalProvenanceVerified":false,"independentBusinessTruthVerified":false,
         "approved":false,"decisionChanged":false,"activeBlendWeight":0,"eligibleForAutomaticDecision":false}))
 }
