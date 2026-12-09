@@ -153,7 +153,7 @@ pub(crate) fn navigation_caption(kind:&str)->&'static str{
         "QUANTITY_MISSING"=>input_action_caption("quantity"),
         "PRICE"=>input_action_caption("unitPrice"),
         "FREIGHT"=>FREIGHT_ACTION,
-        "UNASSIGNED_EVIDENCE"=>"수동 분류에서 확인",
+        "DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"=>"수동 분류에서 확인",
         "CLIENT"=>"거래처 선택",
         k if k.starts_with("CLIENT_MATCH_")=>"거래처 선택",
         "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"QUANTITY_LINK"|"OPTION"=>"해결 절차 보기",
@@ -223,7 +223,7 @@ pub(crate) fn validation_approval_request(issue:&Value)->Value{
 pub(crate) fn show_validation_approval_action(ui:&mut Ui,issue:&Value,enabled:bool)->Option<bool>{
     let cancel=issue["canCancelCurrent"]==true;
     if !cancel && issue["canApproveCurrent"]!=true{return None;}
-    crate::button::review_action(ui,if cancel{"승인 취소"}else if text(issue,"kind")=="UNASSIGNED_EVIDENCE"{"주문 정보 아님"}else{APPROVE_ACTION},
+    crate::button::review_action(ui,if cancel{"승인 취소"}else if text(issue,"kind")=="DOCUMENT_UNASSIGNED"{"주문 정보 아님"}else if text(issue,"kind")=="ANALYSIS_INCOMPLETE"{"원문 전체 검토 완료"}else{APPROVE_ACTION},
         ButtonRole::Standard,enabled).clicked().then_some(cancel)
 }
 pub(crate) fn inquiry_request(issue:&Value)->Value{
@@ -301,6 +301,9 @@ pub(crate) fn inherited_message_groups(issues:&[Value],indices:&[usize],recognit
 pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borrow::Cow<'a,str>{
     let kind=text(issue,"kind");
     let original=text(issue,"title");
+    if issue["internalReviewFirst"]==true{
+        return std::borrow::Cow::Borrowed(original);
+    }
     if kind=="APPLIED" && matches!(original,"거래처 별칭 적용"|"공통 별칭 적용"){
         if let Some((_,item))=review_item_context(issue,recognition){
             let term=text(&item["match"],"term").trim();
@@ -316,6 +319,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "CLIENT"=>"거래처 선택 필요",
         "CLIENT_MATCH_CONFLICT"=>"거래처 정보 불일치",
         "CLIENT_MATCH_ERROR"=>"거래처 자동선택 실패",
+        "RECIPIENT" if original=="발주서 인식 불가: 수동 분류를 진행하세요"=>original,
         "RECIPIENT"=>"수취인 정보 없음",
         "NAME"=>"수취인명 누락",
         "ADDRESS"=>{
@@ -330,7 +334,6 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "CANDIDATE_phone"=>"전화번호 후보 선택 필요",
         "CANDIDATE_mobile"=>"휴대폰 번호 후보 선택 필요",
         "ITEM"=>"상품 정보 누락",
-        "UNASSIGNED_EVIDENCE"=>"연결되지 않은 상품·수량 정보",
         "MODEL" if original=="등록된 상품과 옵션을 확인하세요"=>"상품·옵션 연결 오류",
         "MODEL_CHOICE"=>"상품 모델 선택 필요",
         "ALIAS_CONFLICT"=>"상품 별칭 충돌",
@@ -354,6 +357,8 @@ pub(crate) fn review_instruction(kind:&str)->Option<&'static str>{
     match kind{
         "CLIENT"|"CLIENT_MATCH_CONFLICT"|"CLIENT_MATCH_ERROR"=>Some("적용할 거래처를 선택하세요."),
         "RECIPIENT"=>Some("수취인과 상품을 추가하세요."),
+        "DOCUMENT_UNASSIGNED"=>Some("수동 분류에서 해당 원문을 실제 입력칸에 연결하거나 주문 정보 아님으로 승인하세요."),
+        "ANALYSIS_INCOMPLETE"=>Some("수동 분류로 원문 전체를 검토하고 미귀속 재료를 처리한 뒤 검토 완료를 선택하세요."),
         "NAME"=>Some("수취인명을 입력하세요."),
         "ADDRESS"=>Some("주소를 확인하고 수정하세요. 현재 주소가 정확하면 승인할 수 있습니다."),
         "CONTACT"=>Some("연락처를 확인하고 입력 또는 수정하세요."),

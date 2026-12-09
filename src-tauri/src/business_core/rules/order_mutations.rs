@@ -126,10 +126,9 @@ pub(super) fn delete_order(payload:&Value)->Result<Value,String>{
 }
 
 
-// This is the workflow half of src/workflow.ts::applyOrderRawEdit.
-// The recognition parser is session 1's authority: parsedRecipients is
-// specifically the unchanged parseOrder(raw, selectedClient, state) output.
-// No product recognition, guessed IDs, timestamps or SQLite writes happen here.
+// Raw correction uses the current native recognition result.
+// These helpers preserve existing identities and source links during reconciliation.
+// The caller supplies the timestamp and event IDs; SQLite writes remain outside this reducer.
 fn set_if_present(target:&mut Value,key:&str,source:&Value)->Result<(),String>{
     if let Some(value)=source.get(key){set(target,key,value.clone())?;}
     else{target.as_object_mut().ok_or("수취인 정보 형식 오류")?.remove(key);}
@@ -152,6 +151,7 @@ fn merge_parsed_item(incoming:&Value,previous:&Value)->Result<Value,String>{
     let id=str_field(previous,"id");
     let mut item=if manual{previous.clone()}else{incoming.clone()};
     if manual{set_if_present(&mut item,"sources",incoming)?;}
+    set_if_present(&mut item,"sourceMaterialStates",incoming)?;
     set(&mut item,"id",json!(id))?;
     super::pricing::retain_manual_unit_price(&mut item,previous)?;
     if changed {
@@ -236,8 +236,15 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
     if shipped||delivered{
         return Err("이미 전달 / 배송한 발주는 원문을 다시 분석할 수 없습니다. 변경 요청으로 처리하세요.".into());
     }
-    let parsed=req(payload,"parsedRecipients")?.as_array()
-        .ok_or("분석된 수취인 목록을 입력하세요.")?.clone();
+    // Every permitted raw correction uses the current native analysis.
+    let client=rows(field(&state,"clients")).iter().find(|c|
+        str_field(c,"id")==str_field(&order,"clientId"))
+        .or_else(||order.get("clientSnapshot").filter(|v|v.is_object()));
+    let evidence=super::super::recognition::execute("analyze_order",
+        json!({"raw":raw,"state":&state,"client":client}))?;
+    let parsed=field(&evidence,"recipients").as_array()
+        .ok_or("분석된 수취인 목록을 확인할 수 없습니다.")?.clone();
+    let mut candidates=field(&evidence,"candidates").clone();
     let old=rows(field(&order,"recipients")).to_vec();
     let strict=flag(payload,"strictIdentity");
     let mut used=HashSet::<String>::new();
@@ -269,6 +276,8 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
                 return Err("입금이 연결된 수취인을 다른 사람으로 바꿀 수 없습니다. 입금 배분을 먼저 확인하세요.".into());
             }
             used.insert(previous_id.clone());
+            super::reception_merge::rebind(&mut candidates,"recipientId",
+                str_field(incoming,"id"),&previous_id);
             set(&mut row,"id",json!(previous_id))?;
             set_if_present(&mut row,"vatDefault",previous)?;
             set_if_present(&mut row,"vatOverride",previous)?;
@@ -293,6 +302,8 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
                         field(old_item,"variantId")==field(incoming_item,"variantId")));
                 if let Some(prev_item)=previous_item{
                     let merged_item=merge_parsed_item(incoming_item,prev_item)?;
+                    super::reception_merge::rebind(&mut candidates,"itemId",
+                        str_field(incoming_item,"id"),str_field(&merged_item,"id"));
                     // Mirrors source's Set.add(item.id) after object merge.
                     used_items.insert(str_field(&merged_item,"id").to_string());
                     merged.push(merged_item);
@@ -310,8 +321,22 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         }
         let rid=str_field(&row,"id").to_string();
         retarget_sources(&mut row,&rid)?;
+        {
+            // Preserve the exact source owner after identity reconciliation.
+            if let Some(sources)=row.get_mut("sources").and_then(Value::as_array_mut){
+                for source in sources{set(source,"recipientId",json!(rid))?;}
+            }
+            if let Some(items)=row.get_mut("items").and_then(Value::as_array_mut){
+                for item in items{
+                    if let Some(sources)=item.get_mut("sources").and_then(Value::as_array_mut){
+                        for source in sources{set(source,"recipientId",json!(rid))?;}
+                    }
+                }
+            }
+        }
         selected.push(row);
     }
+    super::reception_merge::scope_recognition_ids(id,&mut selected,&mut candidates)?;
     set(&mut order,"recipients",json!(selected))?;
     let mut cursor=0;
     for si in &ship_indexes{
@@ -342,6 +367,15 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         ("paid",json!(false)),("postpaidApproved",json!(false)),
         ("status",json!("REVIEW")),("shippingMode",json!("AUTO"))
     ]{set(&mut order,key,value)?;}
+    {
+        // A new analysis source invalidates prior explicit review and manual
+        // source coordinates. Keep original recognitionBaseline/rawHistory.
+        for key in ["documentReview","documentReviewApprovals","manualClassification"]{
+            order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);
+        }
+        set(&mut order,"analysisEvidence",candidates)?;
+        super::document_review::install(&mut order,&evidence);
+    }
     for key in ["messageEdits","groupMessageEdits"] {
         order.as_object_mut().ok_or("주문 정보 형식 오류")?.remove(key);
     }
@@ -363,4 +397,38 @@ pub(super) fn apply_raw_edit(payload:&Value)->Result<Value,String>{
         "state":state,"now":now,"eventIds":leftovers
     }))?;
     Ok(json!({"state":field(&reconciled,"state")}))
+}
+
+#[cfg(test)]
+mod document_raw_edit_tests{
+    use super::*;
+    #[test]
+    fn document_raw_edit_rebuilds_review_and_keeps_initial_evidence(){
+        for legacy in [false,true]{
+        let initial=json!({"recipients":[],"candidates":[]});
+        let mut old=json!({"id":"o","orderType":"AGENCY","clientId":"",
+            "raw":"이전 발주","analysisRaw":"이전 발주","recipients":[],
+            "documentReview":{"schemaVersion":1,"complete":true,"materials":[]},
+            "documentReviewApprovals":{"old":{"approvedAt":"2026-12-01"}},
+            "manualClassification":{"blocks":[],"assignments":{}},
+            "recognitionBaseline":{"initialAnalysis":initial}});
+        if legacy{
+            old.as_object_mut().unwrap().remove("documentReview");
+            old.as_object_mut().unwrap().remove("documentReviewApprovals");
+        }
+        let state=json!({"orders":[old],"clients":[],"products":[],"aliases":[]});
+        let raw="김가상\n서울특별시 마포구 월드컵로 20 한개";
+        let result=apply_raw_edit(&json!({"state":state,"orderId":"o","raw":raw,
+            "now":"2026-12-02T00:00:00Z","eventIds":["edit-1"]})).unwrap();
+        let order=&result["state"]["orders"][0];
+        assert_eq!(order["analysisRaw"],raw);
+        assert_eq!(order["recognitionBaseline"]["initialAnalysis"],initial);
+        assert_eq!(order["rawHistory"][0]["raw"],"이전 발주");
+        assert!(order.get("documentReviewApprovals").is_none());
+        assert!(order.get("manualClassification").is_none());
+        assert!(order["analysisEvidence"].as_array().unwrap().iter().any(|c|
+            c["kind"]=="quantity"&&c["text"]=="한개"&&c["recipientId"].is_null()));
+        assert!(order["documentReview"]["materials"].as_array().unwrap().iter().any(|m|m["text"]=="한개"));
+        }
+    }
 }

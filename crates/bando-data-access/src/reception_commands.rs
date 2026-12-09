@@ -201,8 +201,11 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             manual.ok_or("직접 입력 작업본이 없습니다.")?
         )?
     }else{
+        let mut recognition_client=selected_client.clone();
+        recognition_client["orderType"]=json!(kind);
         let evidence=crate::recognition::execute("analyze_order",json!({
-            "raw":raw,"state":&state,"client":selected_client
+            "raw":raw,"state":&state,"client":recognition_client,
+            "senderReview":request.get("senderReview")
         }))?;
         if !evidence.get("recipients").is_some_and(Value::is_array) ||
            !evidence.get("candidates").is_some_and(Value::is_array){
@@ -219,12 +222,9 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             "client":selected_client,"state":&state,"at":at
         }))?)?;
         if let Some(manual_model)=manual{
-            // Keep the source-backed editor's empty analysisEvidence contract,
-            // then restore native evidence for the operational snapshot.
-            let mut baseline=merged.clone();
-            baseline["analysisEvidence"]=json!([]);
+            // Reconstruct all native residual source blocks.
             let mut applied=crate::reception_manual::verify_apply(
-                &baseline,&state,selected_client,manual_model
+                &merged,&state,selected_client,manual_model
             )?;
             applied["analysisEvidence"]=merged.get("analysisEvidence")
                 .cloned().unwrap_or(Value::Null);

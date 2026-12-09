@@ -2229,6 +2229,10 @@ impl BandoEgui {
         &mut self,client_id:&str,ctx:&egui::Context,
         reprice_selection:Option<String>
     ){
+        self.apply_client_with_sender_review(client_id,ctx,reprice_selection,None);
+    }
+    fn apply_client_with_sender_review(&mut self,client_id:&str,ctx:&egui::Context,
+        reprice_selection:Option<String>,sender_review:Option<serde_json::Value>){
         let duplicate=self.client_change.as_ref().is_some_and(|pending|
             pending.order_id==self.active_id.as_deref().unwrap_or("") &&
             pending.client_id==client_id
@@ -2242,7 +2246,17 @@ impl BandoEgui {
             }
         }
         let Some(id) = self.active_id.as_deref() else { return; };
-        let Some(row) = self.drafts.iter().find(|row| row.id == id).cloned() else { return; };
+        let Some(mut row) = self.drafts.iter().find(|row| row.id == id).cloned() else { return; };
+        if let Some(review)=sender_review{
+            // Manual worksheet ownership cannot be silently overwritten
+            // by a new recipient composition. Keep the existing edits.
+            if row.manual_model.is_some()||self.gateway.isolated_client_identity_link(){
+                self.source_save_error=Some("수동 수정 또는 격리 연결 상태에서는 송하인 재분류를 적용할 수 없습니다.".into());
+                return;
+            }
+            let Some(view)=row.analysis_view.as_mut().and_then(|v|v.get_mut("recognition"))else{return;};
+            view["senderReview"]=review;
+        }
         if reprice_selection.is_none() &&
            row.client_id.as_deref() == Some(client_id) &&
            row.client_selection.as_deref()==Some("MANUAL") &&
@@ -2494,6 +2508,9 @@ impl BandoEgui {
         });
         if let Some(model)=manual.as_ref(){
             request["manualModel"]=model.clone();
+        }
+        if let Some(review)=manual_workspace::current_recognition(&source).and_then(|v|v.get("senderReview")){
+            request["senderReview"]=review.clone();
         }
         let (sender,receiver)=mpsc::channel();
         let gateway=Arc::clone(&self.gateway);
@@ -3232,6 +3249,22 @@ impl BandoEgui {
             }
         }
         match action{
+            review_panel::Action::ToggleSender=>{
+                let Some(row)=self.active_id.as_deref().and_then(|id|
+                    self.drafts.iter().find(|r|r.id==id))else{return;};
+                let Some(client_id)=row.client_id.clone()else{
+                    self.source_save_error=Some("거래처 연결 후 송하인 분류를 변경하세요.".into());return;
+                };
+                let Some(mut review)=manual_workspace::current_recognition(row)
+                    .and_then(|v|v.get("senderReview")).cloned()else{return;};
+                if review["sourceRaw"].as_str()!=Some(self.raw_source.as_str())||
+                    review["clientId"].as_str()!=Some(client_id.as_str())||
+                    review["orderType"].as_str()!=Some(self.order_type.as_str()){return;}
+                review["released"]=serde_json::json!(review["released"]!=true);
+                let selection=row.client_selection.clone().unwrap_or_else(||"MANUAL".into());
+                self.apply_client_with_sender_review(&client_id,ctx,Some(selection),Some(review));
+                return;
+            }
             review_panel::Action::OpenFreightRate(target)=>{
                 self.open_reception_rate(target,ctx);
                 return;
@@ -3299,7 +3332,7 @@ impl BandoEgui {
                 if recipient_id.is_empty(){
                     if kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_"){
                         self.open_client_chooser(ctx);
-                    }else if kind=="RECIPIENT"{
+                    }else if matches!(kind.as_str(),"RECIPIENT"|"DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"){
                         let direct=self.active_id.as_deref()
                             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
                             .is_some_and(|row|row.raw.trim().is_empty() &&
@@ -3340,7 +3373,7 @@ impl BandoEgui {
                     return;
                 }
                 let manual=matches!(kind.as_str(),
-                    "UNASSIGNED_EVIDENCE"|"ITEM"|"OPTION"|
+                    "ITEM"|"OPTION"|
                     "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|
                     "CATEGORY_CONFLICT"|"QUANTITY_LINK"|"MODEL_CONFIRM");
                 if manual{
@@ -3473,7 +3506,7 @@ impl BandoEgui {
         // that stale error for a failure of this newly committed edit.
         self.source_save_error=None;
         let manual_workspace::Event::Applied{
-            order_id,raw,order_type,client_id,direct_input,model,assignment_order,
+            order_id,raw,order_type,client_id,direct_input,mut model,assignment_order,
             order,audit_before,quote,quote_error
         }=event else{return;};
                 if self.active_id.as_deref()!=Some(order_id.as_str()) ||
@@ -3542,6 +3575,9 @@ impl BandoEgui {
                     return;
                 }
                 if let Some(recips)=order.get("recipients").filter(|v|v.is_array()) {
+                    if let Some(records)=order.get("documentReviewApprovals").filter(|v|v.is_object()){
+                        model["documentReviewApprovals"]=records.clone();
+                    }
                     if let Some(row)=self.drafts.iter_mut()
                         .find(|row|row.id==order_id) {
                         // Capture exact native before/after evidence, including a
@@ -4570,6 +4606,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_request = self.analysis_request.wrapping_add(1);
         let request = self.analysis_request;
         let source = self.raw_source.clone();
+        let analysis_order_type=self.order_type.as_str().to_owned();
         let gateway = Arc::clone(&self.gateway);
         self.analysis = None;
         self.analysis_error = None;
@@ -4589,7 +4626,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             draft.client_selection.as_deref() == Some("MANUAL") ||
             draft.manual_model.is_some()
         ).and_then(|draft| draft.client_id.clone());
-        let retail=self.order_type==OrderType::Retail;
+        let sender_review=association.and_then(manual_workspace::current_recognition)
+            .and_then(|v|v.get("senderReview")).cloned();
         let manual_receipt=association.filter(|draft|
             draft.manual_model.is_some()
         ).cloned();
@@ -4597,11 +4635,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_receiver = Some(receiver);
         std::thread::spawn(move || {
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
-                let mut analysis=if retail{reception_service::analyze_raw_for_type(
-                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,true
-                )?}else{reception_service::analyze_raw(
-                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id
-                )?};
+                let mut analysis=reception_service::analyze_raw_with_sender_review(
+                    gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,
+                    &analysis_order_type,sender_review.as_ref()
+                )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
                     // not a fresh UI parser. The source must still be exact.
@@ -4626,6 +4663,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .and_then(|order|order.get("recipients"))
                         .filter(|value|value.is_array())
                         .ok_or("저장된 수동 분류 적용 결과에 배송 정보가 없습니다.")?;
+                    if let Some(contract)=order.get("documentReview"){
+                        analysis.recognition["documentReview"]=contract.clone();
+                    }
                     analysis.recognition["recipients"]=recipients.clone();
                     analysis.linked_spans=source_highlight::collect(
                         &source,&analysis.recognition
@@ -9402,7 +9442,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     prepared.client_id!=target_id{
                     return Err("거래처·상품·운임 기준 또는 계산 결과가 변경되었습니다. 거래처를 다시 선택해 최신 금액을 확인하세요.".into());
                 }
-                let order=prepared.order
+                let mut order=prepared.order
                     .ok_or("확정할 주문 정보를 확인할 수 없습니다.")?;
                 if order.get("id").and_then(serde_json::Value::as_str)
                         !=Some(source.id.as_str()) ||
@@ -9414,6 +9454,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         !=Some(source.order_type.as_str()){
                     return Err("최종 주문 데이터가 현재 미확정 발주서와 일치하지 않습니다.".into());
                 }
+                native_order_change::attach_recognition_baseline(&mut order,&source);
                 let args=serde_json::json!({
                     "groupId":worker_group_id,
                     "draft":order

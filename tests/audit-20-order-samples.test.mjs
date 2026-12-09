@@ -240,7 +240,6 @@ for (const sample of legacyParserSamples) {
           variantId:i.variantId,color:i.color,
           match:i.match?.kind,issues:i.issues,
         })),
-        orphanEvidence:(r.unassignedEvidence??[]).map(e=>e.kind+":"+e.text.slice(0,30)),
       })),
       evidenceCount:parsed.evidence?.length??0,
     };

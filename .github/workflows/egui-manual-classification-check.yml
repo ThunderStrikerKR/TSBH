@@ -1,9 +1,12 @@
 name: Native egui interaction, management and workflow regression
 on:
   push:
-    branches: [main]
+    branches: [main, integration-recognition-rebuild, integration/main-merge-validation-250]
     paths:
       - .github/workflows/egui-manual-classification-check.yml
+      - scripts/check-recognition-architecture.py
+      - scripts/recognition-stage.txt
+      - 'tests/rust-migration/recognition/**'
       - egui-app/Cargo.toml
       - egui-app/Cargo.lock
       - egui-app/src/manual_workspace.rs
@@ -25,6 +28,9 @@ on:
     branches: [main]
     paths:
       - .github/workflows/egui-manual-classification-check.yml
+      - scripts/check-recognition-architecture.py
+      - scripts/recognition-stage.txt
+      - 'tests/rust-migration/recognition/**'
       - egui-app/Cargo.toml
       - egui-app/Cargo.lock
       - egui-app/src/manual_workspace.rs
@@ -43,12 +49,296 @@ on:
       - egui-app/src/theme.rs
       - egui-app/src/typography.rs
   workflow_dispatch:
+    inputs:
+      phase_02_admission:
+        description: Require phase 02 admission to stage 03
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: egui-manual-classification-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main') }}
 jobs:
+  recognition-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select recognition validation scope
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          mode=deep
+          # PRs into main, main pushes and manual runs always retain full
+          # experimental and performance validation. Uncertain diffs fail
+          # safe to deep validation rather than silently dropping coverage.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != main && "$GITHUB_REF_NAME" != integration/main-merge-validation-250 && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE_SHA"; then
+              if git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" > /tmp/recognition-changed-files.txt; then
+                if ! grep -Eq '(^src-tauri/src/business_core/recognition/(weights|learning_evaluation)\.rs$|^tests/rust-migration/recognition/src/recipient_regressions\.rs$)' /tmp/recognition-changed-files.txt; then
+                  mode=quick
+                fi
+              fi
+            fi
+          fi
+          echo "RECOGNITION_CHECK_MODE=$mode" >> "$GITHUB_ENV"
+          echo "Recognition validation scope: $mode"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/rust-migration/recognition -> target
+      - name: Audit retired residual-review references across tracked source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only paths, line numbers and matched identifiers; never print raw fixtures.
+          pattern='unassigned_?evidence|unassigned_?review_?retained'
+          echo "Tracked files: $(git ls-files | wc -l)"
+          status=0
+          git grep -n -I -i -o -E "$pattern" -- . ':!docs/**' ':!**/*.md' ':!**/*.json' ':!**/*.csv' ':!.github/**' || status=$?
+          if [[ "$status" -gt 1 ]]; then exit "$status"; fi
+          status=0
+          git grep -n -I -i -o -E "$pattern" -- src-tauri/src egui-app/src crates/bando-data-access/src src || status=$?
+          if [[ "$status" -eq 0 ]]; then
+            echo "Retired residual-review identifier in active source."
+            exit 1
+          elif [[ "$status" -ne 1 ]]; then
+            exit "$status"
+          fi
+          echo "PASS: no retired residual-review identifier in active source."
+      - name: Compile and discover existing recognition regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=tests/rust-migration/recognition/Cargo.toml
+          cargo test --manifest-path "$manifest" --no-run
+          cargo test --manifest-path "$manifest" -- --list > /tmp/recognition-tests.txt
+          for n in $(seq -w 1 20); do
+            test "$(grep -Ec "^regressions::order_${n}: test$" /tmp/recognition-tests.txt || true)" -eq 1
+          done
+          cargo test --manifest-path "$manifest" -- --ignored --list > /tmp/recognition-ignored.txt
+          # Every separately executed report must remain discoverable and
+          # enabled. Runtime scheduling must not weaken stage admission.
+          for name in regressions::recognition_baseline_report recipient_regressions::operational_field_truth_report recipient_regressions::sender_direction_failure_audit_report recipient_regressions::baseline_weight_experiment_report recipient_regressions::sender_direction_weight_grid_report; do
+            test "$(grep -Fxc "$name: test" /tmp/recognition-tests.txt || true)" -eq 1
+            test "$(grep -Fxc "$name: test" /tmp/recognition-ignored.txt || true)" -eq 0
+          done
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+            flags+=(--final)
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && [[ "$(python3 -c 'import json,os; print(str(json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("inputs",{}).get("phase_02_admission","false")).lower())')" == true ]]; then
+            flags+=(--phase02)
+          fi
+          python3 scripts/check-recognition-architecture.py "${flags[@]}" --tests /tmp/recognition-tests.txt --ignored /tmp/recognition-ignored.txt
+      - name: Checkout pinned main baseline with the same measurement harness
+        uses: actions/checkout@v4
+        with:
+          ref: e2e6fcbaf45e2e5826a74be1c5f15102270bdbd3
+          path: .recognition-reference
+          persist-credentials: false
+      - name: Compare fixed main baseline and current recognition
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=tests/rust-migration/recognition/Cargo.toml
+          # Use the exact same fixture expectations, catalog and measurement
+          # code for both engines. Never silently compare different data.
+          # Both engines use the current identical measurement harness,
+          # including the timestamp dependency for verified audit tests.
+          cp "$manifest" ".recognition-reference/$manifest"
+          cmp "$manifest" ".recognition-reference/$manifest"
+          cmp tests/rust-migration/recognition/operational-order-samples.json .recognition-reference/tests/rust-migration/recognition/operational-order-samples.json
+          # The pinned engine stays unchanged; both measurements consume the
+          # same current MAIN catalog. Record the input hashes separately from
+          # historical results (MAIN changed variants and shipping after the pin).
+          sha256sum .recognition-reference/src-tauri/resources/state-seed.json src-tauri/resources/state-seed.json
+          cp src-tauri/resources/state-seed.json .recognition-reference/src-tauri/resources/state-seed.json
+          cmp src-tauri/resources/state-seed.json .recognition-reference/src-tauri/resources/state-seed.json
+          cp tests/rust-migration/recognition/src/lib.rs .recognition-reference/tests/rust-migration/recognition/src/lib.rs
+          capture() {
+            local input="$1" output="$2"
+            cargo test --manifest-path "$input" --lib regressions::recognition_baseline_report -- --exact --nocapture > /tmp/recognition-baseline.log 2>&1 || {
+              echo "Recognition measurement failed; raw parser output withheld."
+              exit 1
+            }
+            sed -n 's/^.*RECOGNITION_BASELINE //p' /tmp/recognition-baseline.log > "$output"
+            python3 -c 'import json,os,sys; r=json.load(open(sys.argv[1])); quick=os.environ["RECOGNITION_CHECK_MODE"]=="quick"; assert r["fixtureCount"]==20 and len(r["fixtures"])==20 and r["timing"]["measurements"]==(20 if quick else 100) and r["timing"]["mode"]==("correctness-only" if quick else "benchmark")' "$output"
+          }
+          capture ".recognition-reference/$manifest" recognition-main-baseline.json
+          capture "$manifest" recognition-current.json
+          python3 - <<'PY'
+          import json,os
+          a=json.load(open("recognition-main-baseline.json"))
+          b=json.load(open("recognition-current.json"))
+          for metric in ("deliveryCountCorrect","quantityMultisetCorrect"):
+              print(metric, a[metric], "->", b[metric])
+          if os.environ["RECOGNITION_CHECK_MODE"]=="deep":
+              for metric in ("median","p95","max"):
+                  print("microseconds", metric, a["timing"][metric], "->", b["timing"][metric])
+          else:
+              print("Correctness-only comparison; performance conclusions not measured.")
+          # Protect individual previously passing cases, not only totals.
+          previous={x["fixtureId"]:x for x in a["fixtures"]}
+          failures=[(x["fixtureId"],k) for x in b["fixtures"]
+                    for k in ("deliveryCountMatches","quantityMultisetMatches")
+                    if previous[x["fixtureId"]][k] and not x[k]]
+          if failures:
+              raise SystemExit("Previously passing fixture regression: "+str(failures))
+          PY
+      - name: Compare independently annotated field truth on the same inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=tests/rust-migration/recognition/Cargo.toml
+          # Reuse the expanded independent test on the pinned engine too.
+          # No changes to the reference production source or catalog.
+          testfile=tests/rust-migration/recognition/src/recipient_regressions.rs
+          cp "$testfile" ".recognition-reference/$testfile"
+          capture_truth() {
+            local input="$1" output="$2"
+            cargo test --manifest-path "$input" --lib recipient_regressions::operational_field_truth_report -- --exact --nocapture > /tmp/recognition-field-truth.log 2>&1 || {
+              echo "Independent field truth test failed; raw output withheld."
+              exit 1
+            }
+            sed -n 's/^.*RECOGNITION_FIELD_TRUTH //p' /tmp/recognition-field-truth.log > "$output"
+          }
+          capture_truth ".recognition-reference/$manifest" recognition-main-field-truth.json
+          capture_truth "$manifest" recognition-current-field-truth.json
+          python3 - <<'PY'
+          import json
+          def flatten(report):
+              assert report["fixtureCount"]==18 and len(report["fixtures"])==18
+              out={}
+              for f in report["fixtures"]:
+                  fid=f["fixtureId"]
+                  for k in ("recipientCount","sourceLinks"):
+                      out[(fid,-1,-1,k)]=f[k]
+                  for ri,r in enumerate(f["recipients"]):
+                      for k in ("name","addressAnchor","contacts","itemCount"):
+                          out[(fid,ri,-1,k)]=r[k]
+                      for ii,item in enumerate(r["items"]):
+                          for k,v in item.items():
+                              if v is not None:
+                                  out[(fid,ri,ii,k)]=v
+              return out
+          a=flatten(json.load(open("recognition-main-field-truth.json")))
+          b=flatten(json.load(open("recognition-current-field-truth.json")))
+          assert a.keys()==b.keys()
+          for k in sorted({key[-1] for key in a}):
+              keys=[key for key in a if key[-1]==k]
+              print("field truth",k,sum(a[key] for key in keys),"->",sum(b[key] for key in keys),"/",len(keys))
+          failures=[key for key in a if a[key] and not b[key]]
+          if failures:
+              raise SystemExit("Independently labelled field regression: "+str(failures))
+          PY
+      - name: Upload paired recognition reports without raw order or contact values
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: recognition-baseline
+          path: |
+            recognition-main-baseline.json
+            recognition-current.json
+            recognition-main-field-truth.json
+            recognition-current-field-truth.json
+          retention-days: 7
+      - name: Diagnose sender direction field mismatches
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=tests/rust-migration/recognition/Cargo.toml
+          cargo test --manifest-path "$manifest" --lib recipient_regressions::sender_direction_failure_audit_report -- --exact --nocapture > /tmp/sender-direction-audit.log 2>&1 || {
+            echo "Sender direction diagnostic failed; raw output withheld."
+            exit 1
+          }
+          sed -n 's/^.*SENDER_DIRECTION_FAILURE_AUDIT //p' /tmp/sender-direction-audit.log > /tmp/sender-direction-audit.json
+          python3 - <<'PY'
+          import json,re
+          r=json.load(open("/tmp/sender-direction-audit.json"))
+          valid=re.compile(r"/(?:recipientCount|sourceLinks|senderTruth/(?:name|address|phone|spans)|recipients/\d+/(?:name|addressAnchor|contacts|itemCount|items/\d+/(?:sku|quantity|quantityConfirmed)))")
+          failures=[]
+          for f in r["failures"]:
+              assert valid.fullmatch(f["check"])
+              record={"fixtureId":int(f["fixtureId"]),"check":f["check"]}
+              assert 1<=record["fixtureId"]<=18
+              for k in ("original","sameClient","oppositePlacement","withoutBlank"):
+                  assert f[k] in (-1,0,1)
+                  record[k]=int(f[k])
+              failures.append(record)
+          cases=[]
+          for c in r["cases"]:
+              case={k:int(c[k]) for k in ("fixtureId","senderSpanCount","recipientCount","expectedRecipientCount")}
+              case.update({k:c[k] is True for k in ("senderFirst","senderApplied")})
+              case["sourceMismatchCounts"]=[int(v) for v in c["sourceMismatchCounts"]]
+              case["rowShapes"]=[]
+              for row in c["rowShapes"]:
+                  shape={k:int(row[k]) for k in ("namePresent","addressPresent","contactCount","expectedContactCount","itemCount","expectedItemCount")}
+                  shape["rowPresent"]=row["rowPresent"] is True
+                  shape["itemShapes"]=[{"present":it["present"] is True,"skuPresent":int(it["skuPresent"]),"quantityPresent":it["quantityPresent"] is True} for it in row["itemShapes"]]
+                  case["rowShapes"].append(shape)
+              cases.append(case)
+          assert len(failures)==r["failureCount"]
+          print("SENDER_DIRECTION_FAILURE_AUDIT",json.dumps({"schemaVersion":1,"failureCount":len(failures),"failures":failures,"cases":cases},ensure_ascii=True))
+          PY
+      - name: Run native recognition regression suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          result=0
+          # These three reports have already executed in mandatory steps.
+          # Do not run the same tests again inside the general suite.
+          skip=(--skip regressions::recognition_baseline_report
+                --skip recipient_regressions::operational_field_truth_report
+                --skip recipient_regressions::sender_direction_failure_audit_report)
+          if [[ "$RECOGNITION_CHECK_MODE" == quick ]]; then
+            skip+=(--skip recipient_regressions::baseline_weight_experiment_report
+                   --skip recipient_regressions::sender_direction_weight_grid_report)
+            echo "Weight research experiments deferred to deep validation."
+          fi
+          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml -- --nocapture "${skip[@]}" > /tmp/recognition-regressions.log 2>&1 || result=$?
+          # Do not publish arbitrary fixture text from failed assertions.
+          grep -E '^test [a-zA-Z0-9_:]+ \.\.\. (ok|FAILED|ignored)$|^test result:' /tmp/recognition-regressions.log || true
+          # Catalog diagnostics are generated only from the committed product seed.
+          # Do not expose arbitrary assertion messages or raw customer orders.
+          if [[ "$result" -ne 0 ]]; then
+            # Only the test identifier and Rust source location; never
+            # publish assertion values, fixture text or arbitrary messages.
+            grep -E "^thread '[a-zA-Z0-9_:]+' (\([0-9]+\) )?panicked at [a-zA-Z0-9_./-]+\.rs:[0-9]+:[0-9]+:$" /tmp/recognition-regressions.log || true
+            grep -E '^(CATALOG_MODEL_COLOR_SUMMARY|MODEL_OUTSIDE|MODEL_UNSAFE_GUESS|COLOR_OUTSIDE|COLOR_UNSAFE_GUESS) \{' /tmp/recognition-regressions.log || true
+            grep -E '^SYNTHETIC_RECIPIENT_DIAGNOSTIC (anchors|alternative|choice|representative)=[0-9,]+$' /tmp/recognition-regressions.log || true
+          fi
+          # The experiment reports only aggregate metrics, never raw orders.
+          sed -n 's/^.*RECOGNITION_WEIGHT_EXPERIMENT //p' /tmp/recognition-regressions.log > /tmp/recognition-weight-experiment.json
+          if [[ "$result" -eq 0 && "$RECOGNITION_CHECK_MODE" == deep && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
+            python3 - <<'PY'
+          import json
+          r=json.load(open("/tmp/recognition-weight-experiment.json"))
+          assert r["realFixtureCount"] == 18 and len(r["profiles"]) == 4
+          print("RECOGNITION_WEIGHT_EXPERIMENT",json.dumps(r,ensure_ascii=True))
+          PY
+            sed -n 's/^.*SENDER_DIRECTION_GRID //p' /tmp/recognition-regressions.log > /tmp/sender-direction-grid.json
+            python3 - <<'PY'
+          import json
+          r=json.load(open("/tmp/sender-direction-grid.json"))
+          assert r["annotatedOrders"]==18 and r["syntheticCases"]==8 and len(r["profiles"])==27
+          assert r["approved"] is False
+          # Rebuild the aggregate-only output from allowed numeric fields.
+          def metric(x):
+              return {k: int(x[k]) for k in ("correct","total")}
+          out={"schemaVersion":1,"active":[int(v) for v in r["active"]],
+               "annotatedOrders":18,"syntheticCases":8,"approved":False,
+               "profiles":[{"points":[int(v) for v in p["points"]],
+                            "augmentedOrders":metric(p["augmentedOrders"]),
+                            "synthetic":metric(p["synthetic"]),
+                            "preservesBaseline":p["preservesBaseline"] is True} for p in r["profiles"]],
+               "bestPreservingCandidates":[[int(v) for v in p] for p in r["bestPreservingCandidates"]]}
+          print("SENDER_DIRECTION_GRID",json.dumps(out,ensure_ascii=True))
+          PY
+          fi
+          exit "$result"
   manual-classification:
     runs-on: windows-latest
     timeout-minutes: 50
@@ -105,8 +395,33 @@ jobs:
         run: cargo test --locked --manifest-path egui-app/Cargo.toml folder_image_inbox_tests -- --nocapture
       - name: Verify source-grounded correction candidate extraction
         run: cargo test --locked --manifest-path egui-app/Cargo.toml recognition::corrections::tests -- --nocapture
+      - name: Verify pattern-isolated learning ledger and lifecycle
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
       - name: Verify content-fitted manual popup and Reception source-pane geometry
         run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_workspace_layout_tests -- --nocapture
+      - name: Verify document source review and manual ownership
+        run: |
+          cargo test --locked --manifest-path egui-app/Cargo.toml document_review::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml document_raw_edit_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml raw_correction_review_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
+      - name: Verify authoritative replay of document review decisions
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals -- --nocapture
+      - name: Verify H05 historical order display, editing and SQLite backup restoration
+        run: |
+          cargo test --locked --manifest-path egui-app/Cargo.toml order_history_detail::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml order_history_manager::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::history::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::order_edit::tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
         run: cargo test --locked --manifest-path egui-app/Cargo.toml date_navigation_segmented_control_tests -- --nocapture
       - name: Verify recipient arrows alone disable while the 1/N label remains visible
@@ -235,6 +550,37 @@ jobs:
           }
       - name: Shared table renderer geometry
         run: cargo test --locked --manifest-path egui-app/Cargo.toml table::regression_tests -- --nocapture
+      - name: Verify sender ownership and native Excel export isolation
+        shell: pwsh
+        run: |
+          $manifest = "egui-app/Cargo.toml"
+          $required = @(
+            "grouped_sender_dispatch_never_mixes_unrelated_dealer_identity",
+            "sender_handoff_uses_frozen_decision_and_never_reparses_at_export",
+            "recognized_sender_wins_over_dealer_and_released_sender_does_not_reappear",
+            "generated_senders_use_official_name_and_preserve_legacy_signature",
+            "independent_sender_export_does_not_fill_missing_contact_from_dealer",
+            "sender_hint_uses_native_export_sender_validation"
+          )
+          $discovered = @(cargo test --locked --manifest-path $manifest --bin bando-hub-egui -- --list)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ignored = @(cargo test --locked --manifest-path $manifest --bin bando-hub-egui -- --ignored --list)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in $required) {
+            $pattern = "(^|::)" + [regex]::Escape($name) + ": test$"
+            $found = @($discovered | Where-Object { $_ -match $pattern })
+            if ($found.Count -ne 1 -or @($ignored | Where-Object { $_ -match $pattern }).Count -ne 0) {
+              throw "Missing, duplicate or ignored sender test: $name"
+            }
+            $fullName = $found[0].Substring(0, $found[0].Length - 6)
+            $result = @(cargo test --locked --manifest-path $manifest --bin bando-hub-egui $fullName -- --exact)
+            $code = $LASTEXITCODE
+            $result | Write-Output
+            if ($code -ne 0) { exit $code }
+            if (-not ($result | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;' })) {
+              throw "Sender test did not execute exactly once: $name"
+            }
+          }
       - name: Compile egui and verify admission and scope contracts
         shell: pwsh
         run: |

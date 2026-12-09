@@ -117,6 +117,70 @@ mod regressions {
     case!(order_19,19);
     case!(order_20,20);
 
+    // A01: Capture the current production parser's behavior without adding a
+    // second recognizer or persisting customer names, contacts, or raw text.
+    // Expected counts come from the existing independently maintained fixtures.
+    #[test]
+    fn recognition_baseline_report(){
+        let fixtures=samples();
+        let state=seed();
+        let client=json!({"id":"ci-dealer","name":"가상거래처","tier":"wholesale",
+            "overrides":{},"active":true,"payment":"PREPAID"});
+        let mut rows=Vec::new();
+        let mut elapsed=Vec::<u64>::new();
+        // Fast correctness comparisons use exactly the same fixtures and
+        // assertions, without the repeated benchmark workload. Default
+        // (including local runs and merge validation) remains the full benchmark.
+        let quick=std::env::var("RECOGNITION_CHECK_MODE").as_deref()==Ok("quick");
+        let (warmup,samples)=if quick{(0,1)}else{(1,5)};
+        for case in &fixtures {
+            let raw=case["raw"].as_str().expect("fixture raw");
+            let mut last=None;
+            for trial in 0..warmup+samples {
+                let payload=json!({"raw":raw,"client":client,"state":state});
+                let began=std::time::Instant::now();
+                let value=recognition::execute("analyze_order",payload)
+                    .unwrap_or_else(|_|panic!("baseline analysis failed for fixture {}",case["id"]));
+                let micros=began.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                if trial>=warmup{elapsed.push(micros);}
+                last=Some(value);
+            }
+            let result=last.expect("baseline analysis");
+            let recipients=result["recipients"].as_array().expect("recipient rows");
+            let mut quantities=recipients.iter().flat_map(|r|r["items"].as_array().into_iter().flatten())
+                .map(|i|i["quantity"].to_string()).collect::<Vec<_>>();
+            let mut expected=case["expectedQuantities"].as_array().expect("expected quantities")
+                .iter().map(Value::to_string).collect::<Vec<_>>();
+            quantities.sort();expected.sort();
+            let projected=recipients.iter().map(|r|{
+                let items=r["items"].as_array().into_iter().flatten().map(|i|json!({
+                    "productId":i["productId"],"variantId":i["variantId"],
+                    "quantity":i["quantity"],"quantityConfirmed":i["quantityConfirmed"]
+                })).collect::<Vec<_>>();
+                json!({"namePresent":r["name"].as_str().is_some_and(|v|!v.is_empty()),
+                    "addressPresent":r["address"].as_str().is_some_and(|v|!v.is_empty()),
+                    "phonePresent":r["phone"].as_str().is_some_and(|v|!v.is_empty()),
+                    "mobilePresent":r["mobile"].as_str().is_some_and(|v|!v.is_empty()),
+                    "items":items})
+            }).collect::<Vec<_>>();
+            rows.push(json!({"fixtureId":case["id"],
+                "deliveryCountMatches":Some(recipients.len() as u64)==case["expectedRecipients"].as_u64(),
+                "quantityMultisetMatches":quantities==expected,"recipients":projected}));
+        }
+        elapsed.sort_unstable();
+        let n=elapsed.len();
+        let percentile=|p:usize|elapsed[((n*p+99)/100).saturating_sub(1)];
+        let report=json!({"schemaVersion":1,"fixtureCount":rows.len(),
+            "deliveryCountCorrect":rows.iter().filter(|r|r["deliveryCountMatches"]==true).count(),
+            "quantityMultisetCorrect":rows.iter().filter(|r|r["quantityMultisetMatches"]==true).count(),
+            "timing":{"unit":"microseconds","measurements":n,"warmupPerFixture":warmup,
+                "mode":if quick{"correctness-only"}else{"benchmark"},
+                "median":percentile(50),"p95":percentile(95),"max":elapsed[n-1]},
+            "fullFieldTruthAvailable":false,"memoryMeasured":false,"fixtures":rows});
+        println!("RECOGNITION_BASELINE {}",report);
+    }
+
+
     // Current reception contract: address institutions are not extra
     // recipients, but explicitly named institutions are valid recipients.
     fn institution_boundary(institution:&str, standalone:bool) {
@@ -199,8 +263,9 @@ mod regressions {
              "variants":[{"id":"vother","color":"Black"}]}
         ],"aliases":[{"id":"a1","clientId":null,"text":"709","productId":"other"}]});
         let outcome=recognition::execute("match_products",json!({"text":"709","state":state})).unwrap();
-        assert_eq!(outcome["productId"],Value::Null);
-        assert_eq!(outcome["match"]["kind"],"CONFLICT");
+        assert_eq!(outcome["productId"],"p709");
+        assert_eq!(outcome["match"]["kind"],"NAME");
+        assert!(outcome["recognitionReason"].as_str().is_some_and(|r|r.contains("별칭으로 등록")));
     }
 
     #[test]
@@ -430,6 +495,10 @@ mod regressions {
         let result=recognition::execute("match_products",json!({
             "text":"709 1개","state":catalog
         })).unwrap();
+        assert_eq!(result["productId"],"mall");
+        let result=recognition::execute("match_products",json!({
+            "text":"반도스탠드 709 1개","state":catalog
+        })).unwrap();
         assert_eq!(result["productId"],"factory");
     }
 
@@ -517,12 +586,27 @@ mod regressions {
             "Both phone numbers must survive analysis: {result}");
     }
     #[test]
-    fn a_negative_quantity_never_becomes_approved() {
-        let state=json!({"products":[],"aliases":[]});
-        let result=recognition::execute("analyze_order",json!({
-            "raw":"미확정 보면대 -1개","state":state
-        })).unwrap();
-        let first=&result["recipients"][0]["items"][0];
-        assert_eq!(first["quantityConfirmed"],false);
+    fn hyphen_separator_is_not_a_negative_quantity_or_model_suffix(){
+        let state=json!({"products":[
+            {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대",
+                "origin":"FACTORY","active":true,"variants":[{"id":"v709","color":"Black"}]},
+            {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대",
+                "origin":"FACTORY","active":true,"variants":[{"id":"v709-1","color":"Black"}]}
+        ],"aliases":[]});
+        for (line,sku,qty) in [
+            ("709 -1개","p709",1),("709 - 1개","p709",1),
+            ("709(블랙)-1개","p709",1),("709-1 3개","p709-1",3),
+        ]{
+            let raw=format!("{line}\n김가상\n010-1234-5678\n서울특별시 마포구 월드컵로 20");
+            let result=recognition::execute("analyze_order",json!({"raw":raw,"state":state})).unwrap();
+            let row=&result["recipients"][0];
+            let items=row["items"].as_array().unwrap();
+            assert_eq!(items.len(),1,"{line}");
+            assert_eq!(items[0]["productId"],sku,"{line}");
+            assert_eq!(items[0]["quantity"],qty,"{line}");
+            assert_eq!(items[0]["quantityConfirmed"],true,"{line}");
+            assert!(result["candidates"].as_array().unwrap().iter().filter(|c|c["kind"]=="quantity")
+                .all(|c|c["value"].as_str().and_then(|v|v.parse::<i64>().ok()).is_some_and(|v|v>0)));
+        }
     }
 }

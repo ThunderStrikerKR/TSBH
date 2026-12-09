@@ -5,7 +5,12 @@
   "files": [
     "egui-app/src/manual_workspace.rs",
     "egui-app/src/components.rs",
-    "egui-app/src/manual_source_view.rs"
+    "egui-app/src/manual_source_view.rs",
+    "egui-app/src/main.rs",
+    "egui-app/src/native_order_change.rs",
+    "egui-app/src/recognition_learning_store.rs",
+    "egui-app/src/review_notice.rs",
+    "egui-app/src/review_panel.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -38,7 +43,7 @@
     "946d03d5b4e039526b8b1cdda72fe1aa101e0017",
     "a28bcc37bb1471a274251a2ef6862e727570f901"
   ],
-  "reason": "2026-11-24 사용자가 Windows 실행 화면을 제시하여 UI 클리핑 및 레이아웃 품질 불합격을 확인했다. 자료에 배송지/연락처가 포함되어 공개 GitHub 저장소에 원본 스크린샷은 올리지 않는다. 배송 건수 증감 버튼의 날짜 선택기 스타일 통합 패치는 main에 반영됐으나 Windows 실화면 재검증 전이므로 기존 FAIL을 유지한다. 2026-11-24 후속: 배송 건수 컨트롤을 단일 segmented UI로 교체하고 1/1 네비게이터의 이름/진행도를 유지하도록 수정했다. Windows 실화면 확인 전까지 FAIL 유지. 2026-11-24 후속: 배송 건수 입력부를 단일 segmented UI로 통합하고 1/1 네비게이터의 이름/진행도를 유지하도록 수정했다. 최신 Windows CI 및 실화면 검증이 끝날 때까지 FAIL 유지. 2026-11-24 후속: 배송 건수 일체형 segmented 컨트롤 및 1/1 네비게이터 구현. Windows cargo check 및 관련 회귀 workflow 전체 PASS. 사용자의 실제 실행 화면 시각 검증 전까지 visualStatus FAIL 유지. 2026-11-25 후속: 수동분류 발주원문 패널을 접수 화면과 동일한 reception_section_with_header_tooltip 및 source_document_frame으로 통합했다. 공통 카드 프레임, 16pt 좌우/8pt 상하 패딩, 구분선, 원문 콘텐츠 4pt 내부 여백을 공유한다. Rust 컴파일 및 수동분류 레이아웃·기능 회귀 테스트는 PASS. 변경된 소스 blob과 동일한 Windows 실화면 캡처 및 실제 조작 검증은 아직 없어 visualStatus FAIL 및 기존 OPEN 결함은 유지한다. 2026-11-25 후속: 수동 분류 원문 블록을 누르는 즉시 드래그 후보와 추천 셀을 표시하고, 선택 원문 텍스트를 Tooltip 레이어의 고스트 프리뷰로 포인터를 따라 이동하도록 수정했다. egui 기본 drag threshold로 클릭/드래그를 구분해 이동 없는 누름·해제는 기존 원문 클릭 선택으로 유지한다. Windows CI의 egui 컴파일, 수동 원문 hit-test, 양방향 클릭/드래그 배정 및 직접입력 공유 워크시트 테스트는 PASS. 실제 Windows 실행 화면의 드래그 중 캡처 및 사용자 조작 확인은 아직 없어 visualStatus FAIL과 releaseDecision NOT_APPROVED는 유지한다.",
+  "reason": "2026-11-24 사용자가 Windows 실행 화면을 제시하여 UI 클리핑 및 레이아웃 품질 불합격을 확인했다. 자료에 배송지/연락처가 포함되어 공개 GitHub 저장소에 원본 스크린샷은 올리지 않는다. 배송 건수 증감 버튼의 날짜 선택기 스타일 통합 패치는 main에 반영됐으나 Windows 실화면 재검증 전이므로 기존 FAIL을 유지한다. 2026-11-24 후속: 배송 건수 컨트롤을 단일 segmented UI로 교체하고 1/1 네비게이터의 이름/진행도를 유지하도록 수정했다. Windows 실화면 확인 전까지 FAIL 유지. 2026-11-24 후속: 배송 건수 입력부를 단일 segmented UI로 통합하고 1/1 네비게이터의 이름/진행도를 유지하도록 수정했다. 최신 Windows CI 및 실화면 검증이 끝날 때까지 FAIL 유지. 2026-11-24 후속: 배송 건수 일체형 segmented 컨트롤 및 1/1 네비게이터 구현. Windows cargo check 및 관련 회귀 workflow 전체 PASS. 사용자의 실제 실행 화면 시각 검증 전까지 visualStatus FAIL 유지. 2026-11-25 후속: 수동분류 발주원문 패널을 접수 화면과 동일한 reception_section_with_header_tooltip 및 source_document_frame으로 통합했다. 공통 카드 프레임, 16pt 좌우/8pt 상하 패딩, 구분선, 원문 콘텐츠 4pt 내부 여백을 공유한다. Rust 컴파일 및 수동분류 레이아웃·기능 회귀 테스트는 PASS. 변경된 소스 blob과 동일한 Windows 실화면 캡처 및 실제 조작 검증은 아직 없어 visualStatus FAIL 및 기존 OPEN 결함은 유지한다. 2026-11-25 후속: 수동 분류 원문 블록을 누르는 즉시 드래그 후보와 추천 셀을 표시하고, 선택 원문 텍스트를 Tooltip 레이어의 고스트 프리뷰로 포인터를 따라 이동하도록 수정했다. egui 기본 drag threshold로 클릭/드래그를 구분해 이동 없는 누름·해제는 기존 원문 클릭 선택으로 유지한다. Windows CI의 egui 컴파일, 수동 원문 hit-test, 양방향 클릭/드래그 배정 및 직접입력 공유 워크시트 테스트는 PASS. 실제 Windows 실행 화면의 드래그 중 캡처 및 사용자 조작 확인은 아직 없어 visualStatus FAIL과 releaseDecision NOT_APPROVED는 유지한다. 251차 MAIN 병합 검증 후보: 새 통합 소스에 대한 실제 Windows 화면 검증 미실시. 기존 FAIL/NOT_APPROVED 및 OPEN 결함 4개 유지.",
   "defects": [
     {
       "id": "UI-84-CLIP-001",
@@ -376,5 +381,19 @@
       "windowsVisual": "NOT_VERIFIED"
     },
     "visualDecision": "FAIL_UNTIL_VERSION_BOUND_WINDOWS_SCREENSHOTS_AND_REAL_POINTER_INTERACTION_REVIEW"
+  },
+  "mergeCandidate251": {
+    "status": "NOT_VERIFIED",
+    "main": "b6810e66bfd530701e8eff4087fab440fb440487",
+    "integration": "1e09267de15eb3a7c4c16780db7c63c70137e917",
+    "files": {
+      "egui-app/src/main.rs": "ff21104115edc5b375430db4d05c79dc268db83d",
+      "egui-app/src/manual_workspace.rs": "af4635dc906beb2b413c8879b91975e639442a37",
+      "egui-app/src/native_order_change.rs": "293b1a1d79fac57b38c8211710a788ab81352312",
+      "egui-app/src/recognition_learning_store.rs": "bdc9c581ebcb0378781b97fdda94f49102eb95b5",
+      "egui-app/src/review_notice.rs": "97784311934410ed0b551e9b4f6f59332e1df303",
+      "egui-app/src/review_panel.rs": "aa22cf5ba699fc7380df0d2d1506e0aaa9de4477"
+    },
+    "reason": "병합 후보의 정적 변경 범위 기록만. 기존 사용자 조작 7/7 및 이전 CI는 이 신규 소스의 Windows 실화면 합격 근거가 아니다."
   }
 }

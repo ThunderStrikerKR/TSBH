@@ -68,11 +68,20 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         let mut row_issues=Vec::new();
         for issue in issues.iter().filter(|issue|matches_issue(issue,row)){
             row_issues.push(issue);
+            // A failed source relationship is not a missing customer field.
+            // Explicit employee inquiries use a neutral confirmation label.
+            if issue["internalReviewFirst"]==true{
+                if issue["inquiryRequested"]==true{
+                    if let Some(label)=unconfigured_label(row,issue){labels.push(label);}
+                    else{labels.push(s(issue,"title").to_owned());}
+                }
+                continue;
+            }
             let key=custom_key(s(issue,"kind"),!s(row,"address").trim().is_empty());
             let configured=key.and_then(|k|settings.get("automaticMessageTemplates")
                 .and_then(|v|v.get(k)).and_then(Value::as_str))
                 .is_some_and(|v|!v.is_empty());
-            if let Some(key)=key.filter(|_|configured){
+            if let Some(key)=key.filter(|key|configured||matches!(*key,"recipientName"|"quantityMissing")){
                 custom.push(render(settings,key,&json!({
                     "수취인":if s(row,"name").is_empty(){"수취인"}else{s(row,"name")},
                     "상품명":item_name(row,issue),
@@ -85,7 +94,6 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
                     "CANDIDATE_address"=>"배송지 주소",
                     "CANDIDATE_phone"=>"전화번호",
                     "CANDIDATE_mobile"=>"휴대폰 번호",
-                    "UNASSIGNED_EVIDENCE"=>"추가 주문 상품 / 수량",
                     _=>s(issue,"title")
                 };
                 labels.push(label.to_owned());
@@ -122,6 +130,16 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         parts.extend(notices);
         lines.push(parts.join("\n"));
     }
+    if list(order,"recipients").is_empty()&&!s(order,"raw").trim().is_empty()&&
+        !issues.iter().any(|issue|s(issue,"kind")=="ANALYSIS_INCOMPLETE"&&s(issue,"severity")=="ACTION")&&
+        s(order,"analysisRaw")==s(order,"raw")&&issues.iter().any(|issue|
+            s(issue,"kind")=="RECIPIENT"&&s(issue,"severity")=="ACTION"){
+        lines.push(render(settings,"requestRecipient",&json!({
+            "번호":(lines.len()+1).to_string(),"수취인":"발주서",
+            "확인항목":"수취인 및 주문 정보"
+        }))?);
+        requires_response=true;
+    }
     let phase=if step>=2&&!requires_response{"payment"}else{"request"};
     let request_text=if lines.is_empty(){String::new()}
         else if requires_response{format!("{}\n\n{}",lines.join("\n\n"),
@@ -134,6 +152,40 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod inquiry_tests{
     use super::*;
+    #[test]
+    fn approved_customer_templates_preserve_missing_fields_and_exclude_internal_warnings(){
+        let order=json!({"recipients":[{"id":"r","name":"","items":[{"id":"i","name":"GT-1"}]}]});
+        let issues=json!([
+            {"recipientId":"r","kind":"NAME","severity":"ACTION","blockingStage":1},
+            {"recipientId":"r","itemId":"i","kind":"QUANTITY_MISSING","severity":"ACTION","blockingStage":1},
+            {"recipientId":"r","itemId":"i","kind":"ALIAS_REGISTRATION_WARNING","severity":"INFO","blockingStage":0,
+             "title":"별칭 등록 오류"}
+        ]);
+        let result=execute(&json!({"settings":{},"order":order,"step":0,"issues":issues})).unwrap();
+        let message=result["requestText"].as_str().unwrap();
+        assert!(message.contains("수취인 이름 누락 확인 부탁드립니다."));
+        assert!(message.contains("GT-1 수량을 확인 부탁드립니다."));
+        assert!(!message.contains("별칭"));
+        assert_eq!(result["requiresCustomerResponse"],true);
+    }
+    #[test]
+    fn incomplete_recognition_is_not_automatically_a_customer_omission(){
+        let out=execute(&json!({"settings":{},"step":0,
+            "order":{"id":"o","raw":"가상 발주","analysisRaw":"가상 발주","recipients":[]},
+            "issues":[{"recipientId":"","kind":"RECIPIENT","severity":"ACTION","blockingStage":1},
+                {"recipientId":"","kind":"ANALYSIS_INCOMPLETE","severity":"ACTION","blockingStage":1,
+                 "internalReviewFirst":true}]})).unwrap();
+        assert_eq!(out["requiresCustomerResponse"],false);
+        assert_eq!(out["requestText"],"");
+    }
+    #[test]
+    fn analyzed_document_without_recipient_can_request_customer_confirmation(){
+        let order=json!({"raw":"확인 필요","analysisRaw":"확인 필요","recipients":[]});
+        let issues=json!([{"kind":"RECIPIENT","severity":"ACTION","blockingStage":1}]);
+        let result=execute(&json!({"settings":{},"order":order,"step":0,"issues":issues})).unwrap();
+        assert!(result["requestText"].as_str().unwrap().contains("수취인 및 주문 정보"));
+        assert_eq!(result["requiresCustomerResponse"],true);
+    }
     #[test]
     fn explicit_candidate_inquiry_is_included_and_approved_issue_is_not(){
         let order=json!({"recipients":[{"id":"r","name":"가상 수취인","items":[]}]});

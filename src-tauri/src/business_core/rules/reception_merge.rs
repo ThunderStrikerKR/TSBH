@@ -60,7 +60,7 @@ fn match_recipient<'a>(incoming:&Value, previous:&'a [Value],
     }
     None
 }
-fn rebind(candidates:&mut Value,key:&str,from:&str,to:&str){
+pub(super) fn rebind(candidates:&mut Value,key:&str,from:&str,to:&str){
     if let Some(items)=candidates.as_array_mut(){
         for item in items {
             if str_field(item,key)==from {
@@ -185,6 +185,7 @@ fn merge_item(incoming:&Value,prior:&Value)->Result<Value,String>{
         saved
     }else{ incoming.clone() };
     clone_field(&mut item,prior,"id")?;
+    clone_field(&mut item,incoming,"sourceMaterialStates")?;
     super::pricing::retain_manual_unit_price(&mut item,prior)?;
     if qty_changed {
         clone_field(&mut item,incoming,"quantity")?;
@@ -222,7 +223,9 @@ fn apply(payload:&Value)->Result<Value,String>{
         field(previous,"pricesLocked")==true||
         str_field(previous,"status")=="EXPORTED" ||
         (field(previous,"analysisRaw").as_str()==Some(raw) &&
-         field(previous,"analysisClientId").as_str()==Some(client_id)) {
+         field(previous,"analysisClientId").as_str()==Some(client_id)&&
+         previous.get("senderReview").is_some()&&
+         field(previous,"senderReview")==field(evidence,"senderReview")) {
         return Ok(json!({"order":previous}));
     }
     let original=rows(field(evidence,"recipients")).to_vec();
@@ -254,7 +257,7 @@ fn apply(payload:&Value)->Result<Value,String>{
             }
         }
         for key in ["confirmedFields","dispatchOrigin","actualFreight","freightCode",
-                    "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","validationApprovals","unassignedReviewRetained","customerInquiries"]{
+                    "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","validationApprovals","customerInquiries"]{
             clone_field(recipient,prior,key)?;
         }
         if rows(field(prior,"confirmedFields")).iter().any(|v|v=="address"){
@@ -320,6 +323,14 @@ fn apply(payload:&Value)->Result<Value,String>{
     }
     let mut next=previous.clone();
     set(&mut next,"analysisEvidence",candidates)?;
+    set(&mut next,"senderReview",field(evidence,"senderReview").clone())?;
+    // A source-bound reclassification precedes first confirmation.
+    if previous.get("senderReview")!=next.get("senderReview"){
+        if let Some(obj)=next.as_object_mut(){obj.remove("senderSnapshot");}
+    }
+    if str_field(previous,"analysisRaw")!=raw{
+        if let Some(object)=next.as_object_mut(){object.remove("documentReviewApprovals");}
+    }
     let original_snapshot=field(previous,"analysisSnapshot");
     if str_field(original_snapshot,"raw")!=raw {
         set(&mut next,"analysisSnapshot",json!({
@@ -333,6 +344,8 @@ fn apply(payload:&Value)->Result<Value,String>{
         ("notified",json!(false)),("paid",json!(false)),("postpaidApproved",json!(false)),
         ("status",json!("REVIEW")),("shippingMode",json!("AUTO"))
     ]{set(&mut next,key,value)?;}
+    super::document_review::install(&mut next,evidence);
+    super::document_review::prune(&mut next);
     // Match the original TypeScript's atomic post-merge freight calculation.
     // No transient null/empty-version state may reach React.
     let freight=super::shipping::reception_recommend_for_client(&next,state,client)?;

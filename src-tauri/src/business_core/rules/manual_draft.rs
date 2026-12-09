@@ -43,12 +43,6 @@ fn initial(payload:&Value)->Result<Value,String>{
             spans.push(s);
         }
         for item in rows(field(r,"items")){spans.extend(rows(field(item,"sources")).iter().cloned());}
-        for c in rows(field(r,"unassignedEvidence")){
-            let mut s=c.clone();
-            set(&mut s,"field",field(c,"kind").clone())?;
-            set(&mut s,"targetId",field(r,"id").clone())?;
-            spans.push(s);
-        }
     }
     for c in rows(field(order,"analysisEvidence")){
         let mut s=c.clone();
@@ -59,8 +53,23 @@ fn initial(payload:&Value)->Result<Value,String>{
         set(&mut s,"targetId",target.clone())?;
         spans.push(s);
     }
-    spans.sort_by(|a,b|field(a,"start").as_i64().unwrap_or(i64::MAX)
-        .cmp(&field(b,"start").as_i64().unwrap_or(i64::MAX))
+    // Only actual projected source links may seed a manual assignment.
+    // Candidate display references are not source ownership.
+    let source_keys=recipients.iter().flat_map(|r|
+        rows(field(r,"sources")).iter().chain(
+            rows(field(r,"items")).iter().flat_map(|i|rows(field(i,"sources")).iter())))
+        .map(|s|(field(s,"start").clone(),field(s,"end").clone(),
+            field(s,"targetId").clone(),field(s,"field").clone()))
+        .collect::<Vec<_>>();
+    let linked=|s:&Value|source_keys.iter().any(|(a,b,target,role)|
+        a==field(s,"start")&&b==field(s,"end")&&
+        target==field(s,"targetId")&&role==field(s,"field"));
+    // Resolve display overlaps in favor of existing source links, then
+    // restore document order. Unselected candidates remain available
+    // when they do not overlap an already represented source.
+    spans.sort_by(|a,b|linked(b).cmp(&linked(a))
+        .then_with(||field(a,"start").as_i64().unwrap_or(i64::MAX)
+            .cmp(&field(b,"start").as_i64().unwrap_or(i64::MAX)))
         .then_with(||field(b,"end").as_i64().unwrap_or(0)
             .cmp(&field(a,"end").as_i64().unwrap_or(0))));
     let mut blocks:Vec<Value>=vec![];
@@ -76,10 +85,12 @@ fn initial(payload:&Value)->Result<Value,String>{
         set(&mut s,"text",json!(utf16_slice(raw,a as usize,b as usize)))?;
         blocks.push(s);
     }
+    blocks.sort_by_key(|s|field(s,"start").as_i64().unwrap_or(i64::MAX));
     let draft=json!({"rows":recipients,"blocks":blocks,"assignments":{}});
     let mut assignments=Map::new();
     let mut keys=vec![];
     for block in &blocks{
+        if !linked(block){continue;}
         let target=str_field(block,"targetId");
         let Some(r)=recipients.iter().find(|r|str_field(r,"id")==target||
             rows(field(r,"items")).iter().any(|i|str_field(i,"id")==target))else{continue};
@@ -98,11 +109,13 @@ fn initial(payload:&Value)->Result<Value,String>{
     }
     if let Some(saved)=order.get("manualClassification").filter(|v|!v.is_null()){
         let old=field(saved,"assignments");
-        return Ok(json!({"model":{"rows":recipients,"blocks":field(saved,"blocks"),
-            "assignments":old},"assignmentOrder":assignment_order(payload,&json!({"assignments":old}))}));
+        let mut model=json!({"rows":recipients,"blocks":field(saved,"blocks"),"assignments":old});
+        super::document_review::copy_approvals(&mut model,order);
+        return Ok(json!({"model":model,"assignmentOrder":assignment_order(payload,&json!({"assignments":old}))}));
     }
-    Ok(json!({"model":{"rows":recipients,"blocks":blocks,"assignments":assignments},
-        "assignmentOrder":keys}))
+    let mut model=json!({"rows":recipients,"blocks":blocks,"assignments":assignments});
+    super::document_review::copy_approvals(&mut model,order);
+    Ok(json!({"model":model,"assignmentOrder":keys}))
 }
 fn set_item(payload:&Value,value:&str)->Result<Value,String>{
     let cell=req(payload,"cell")?;
@@ -218,6 +231,11 @@ fn set_item(payload:&Value,value:&str)->Result<Value,String>{
     set(&mut item,"sources",if preserve{
         field(&previous,"sources").clone()
     }else{json!([])})?;
+    if preserve{
+        if let Some(states)=previous.get("sourceMaterialStates"){
+            set(&mut item,"sourceMaterialStates",states.clone())?;
+        }
+    }
     if preserve && field(&previous,"origin").is_string(){
         set(&mut item,"origin",field(&previous,"origin").clone())?;
     }
@@ -270,6 +288,7 @@ fn assign(payload:&Value)->Result<Value,String>{
             "model":model,"cell":cell,"value":field(block,"text")}))?
     };
     let mut updated=next["model"].clone();
+    super::document_review::clear_linked_exclusions(&mut updated,block);
     let target=format!("{}:{}:{}",str_field(cell,"recipientId"),
         str_field(cell,"itemId"),str_field(cell,"field"));
     let removed=updated["assignments"].as_object().ok_or("배정 정보 오류")?
@@ -337,6 +356,24 @@ mod tests{
         assert_eq!(x["model"]["blocks"].as_array().unwrap().len(),1);
         assert_eq!(x["model"]["blocks"][0]["id"],"0:6");
     }
+    #[test]
+    fn initial_manual_never_promotes_candidate_or_display_owner_to_source_link(){
+        let order=json!({"id":"o","raw":"김가상 추가 다른명",
+            "recipients":[{"id":"r","name":"김가상","items":[],
+                "sources":[{"start":0,"end":3,"targetId":"r","field":"name"}],
+                "candidates":[{"start":0,"end":6,"field":"name"},
+                              {"start":7,"end":10,"field":"name"}]}],
+            "analysisEvidence":[{"start":7,"end":10,"kind":"name","recipientId":null}]});
+        let out=initial(&json!({"order":order})).unwrap();
+        assert_eq!(out["model"]["blocks"][0]["id"],"0:3");
+        assert_eq!(out["model"]["blocks"][1]["id"],"7:10");
+        assert_eq!(out["model"]["assignments"].as_object().unwrap().len(),1);
+        assert_eq!(out["model"]["assignments"]["0:3"]["recipientId"],"r");
+        assert!(out["model"]["assignments"].get("7:10").is_none());
+        assert_eq!(out["assignmentOrder"],json!(["0:3"]));
+        assert_eq!(out["model"]["rows"],order["recipients"]);
+    }
+
     #[test]
     fn explicit_catalog_replacement_keeps_existing_quantity_and_source(){
         let product=json!({"id":"p2","name":"BD 709","origin":"FACTORY",

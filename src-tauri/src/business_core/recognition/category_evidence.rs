@@ -72,10 +72,19 @@ impl CategoryEvidence{
         result
     }
     pub fn matching(&self,raw:&str)->HashSet<String>{
+        self.matching_observed(raw,|_,_|{})
+    }
+    pub(super) fn is_legacy(&self)->bool{self.legacy}
+    pub(super) fn matching_observed(&self,raw:&str,mut observe:impl FnMut(usize,usize))->HashSet<String>{
         let raw=key(raw);
-        let hits=self.nodes.iter().filter(|(id,node)|!id.starts_with("catalog-root:")&&
-            node.label.chars().count()>=2&&raw.contains(&node.label))
-            .map(|(id,_)|id.clone()).collect::<HashSet<_>>();
+        let mut hits=HashSet::new();
+        for (id,node) in &self.nodes{
+            if id.starts_with("catalog-root:")||node.label.chars().count()<2{continue;}
+            for (a,matched) in raw.match_indices(node.label.as_str()){
+                observe(a,a+matched.len());
+                hits.insert(id.clone());
+            }
+        }
         hits.iter().filter(|id|!hits.iter().any(|other|other!=*id&&
             self.ancestry(other).contains(*id))).cloned().collect()
     }

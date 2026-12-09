@@ -1,0 +1,263 @@
+name: Recognition optimization paired benchmark
+on:
+  push:
+    branches: [integration-recognition-rebuild]
+    paths:
+      - .github/workflows/recognition-optimization-benchmark.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: recognition-optimization-benchmark
+  cancel-in-progress: false
+jobs:
+  paired-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout pre-optimization engine
+        uses: actions/checkout@v4
+        with:
+          ref: d2f244b453fb0b12eb3a463f566b57d69372d1cd
+          path: before
+          persist-credentials: false
+      - name: Checkout post-optimization engine
+        uses: actions/checkout@v4
+        with:
+          ref: cb6ad0fed5fd7f37f4bcd9e86e0549c9446e15ca
+          path: after
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build identical release measurement harnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=tests/rust-migration/recognition
+          cmp "before/$root/Cargo.toml" "after/$root/Cargo.toml"
+          cmp "before/$root/operational-order-samples.json" "after/$root/operational-order-samples.json"
+          cmp "before/$root/src/recipient_regressions.rs" "after/$root/src/recipient_regressions.rs"
+          cmp "before/$root/catalog-color-corrections-15.json" "after/$root/catalog-color-corrections-15.json"
+          cmp before/src-tauri/resources/state-seed.json after/src-tauri/resources/state-seed.json
+          rustc -Vv
+          cargo -V
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name):'
+          mkdir -p "before/$root/src/bin" "after/$root/src/bin"
+          cat > "before/$root/src/bin/recognition_perf_pair.rs" <<'RS'
+          use serde_json::{json, Value};
+          use std::{hint::black_box, time::Instant};
+          use tsbh_recognition_regression::recognition;
+
+          // Linux per-thread scheduler accounting; no new dependency.
+          // Read outside the wall-time interval; CPU deltas include the small
+          // accounting-read overhead and are diagnostic, not exact profiling.
+          fn scheduler() -> [u64; 2] {
+              let raw = std::fs::read_to_string("/proc/thread-self/schedstat")
+                  .expect("thread scheduler counters");
+              let mut fields = raw.split_whitespace();
+              [fields.next().expect("runtime").parse().expect("runtime ns"),
+               fields.next().expect("wait").parse().expect("wait ns")]
+          }
+
+          fn main() {
+              let fixtures: Vec<Value> = serde_json::from_str(include_str!(
+                  "../../operational-order-samples.json")).expect("fixture JSON");
+              assert_eq!(fixtures.len(), 20);
+              let state: Value = serde_json::from_str(include_str!(
+                  "../../../../../src-tauri/resources/state-seed.json")).expect("seed JSON");
+              let client = json!({"id":"ci-dealer","name":"가상거래처","tier":"wholesale",
+                  "overrides":{},"active":true,"payment":"PREPAID"});
+              let payloads: Vec<Value> = fixtures.iter().map(|case| json!({
+                  "raw":case["raw"],"client":client,"state":state
+              })).collect();
+              let run = |payload: Value| {
+                  recognition::execute("analyze_order", black_box(payload))
+                      .unwrap_or_else(|_| panic!("recognition failed"))
+              };
+              // Warm all cases before measuring. Construct input outside the timer.
+              let expected: Vec<Value> = payloads.iter().map(|p| run(p.clone())).collect();
+              for (i,p) in payloads.iter().enumerate() {
+                  assert!(run(p.clone()) == expected[i], "unstable warmup case {}", i+1);
+              }
+              let mut times = vec![Vec::<u64>::new(); fixtures.len()];
+              let mut cpu = times.clone();
+              let mut wait = times.clone();
+              for _ in 0..5 {
+                  for (i,p) in payloads.iter().enumerate() {
+                      let input = p.clone();
+                      let counters = scheduler();
+                      let start = Instant::now();
+                      let output = black_box(run(input));
+                      let elapsed = start.elapsed().as_nanos();
+                      let end_counters = scheduler();
+                      cpu[i].push(end_counters[0].checked_sub(counters[0]).expect("runtime monotonic"));
+                      wait[i].push(end_counters[1].checked_sub(counters[1]).expect("wait monotonic"));
+                      times[i].push(u64::try_from(elapsed).expect("duration"));
+                      assert!(output == expected[i], "unstable measured case {}", i+1);
+                  }
+              }
+              // Complete outputs are kept only in runner-local private temp files.
+              println!("{}",json!({"outputs":expected,"timesNs":times,"cpuNs":cpu,"waitNs":wait,
+                  "fixtureIds":fixtures.iter().map(|f|&f["id"]).collect::<Vec<_>>(),
+                  "catalogCount":state["products"].as_array().expect("products").len()}));
+          }
+          RS
+          cp "before/$root/src/bin/recognition_perf_pair.rs" "after/$root/src/bin/recognition_perf_pair.rs"
+          cargo generate-lockfile --manifest-path "before/$root/Cargo.toml"
+          cp "before/$root/Cargo.lock" "after/$root/Cargo.lock"
+          cmp "before/$root/Cargo.lock" "after/$root/Cargo.lock"
+          sha256sum "before/$root/Cargo.lock" "before/$root/operational-order-samples.json" before/src-tauri/resources/state-seed.json
+          for version in before after; do
+            cargo build --release --locked --manifest-path "$version/$root/Cargo.toml" \
+              --bin recognition_perf_pair --target-dir "$RUNNER_TEMP/recognition-$version-target"
+          done
+      - name: Measure alternating release processes and compare complete outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          # Four paired rounds with balanced first/second execution order.
+          round=0
+          for order in "before after" "after before" "after before" "before after"; do
+            round=$((round+1))
+            for version in $order; do
+              if ! /usr/bin/time -f "%M" -o "$scratch/$round-$version.rss" \
+                "$RUNNER_TEMP/recognition-$version-target/release/recognition_perf_pair" \
+                > "$scratch/$round-$version.json" 2> "$scratch/stderr"; then
+                echo "Benchmark process failed: round $round $version (raw diagnostics withheld)"
+                exit 1
+              fi
+            done
+          done
+          python3 - "$scratch" <<'PY'
+          import json, math, pathlib, statistics, sys
+          root = pathlib.Path(sys.argv[1])
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          def percentile(values, p):
+              return sorted(values)[math.ceil(len(values)*p)-1]
+          def summary(values):
+              return {"medianUs": round(statistics.median(values)/1000, 3),
+                      "p95Us": round(percentile(values, .95)/1000, 3),
+                      "maxUs": round(max(values)/1000, 3),
+                      "samples": len(values)}
+          samples = {"before": [], "after": []}
+          rss = {"before": [], "after": []}
+          pairs = []
+          details = {v: [[] for _ in range(20)] for v in samples}
+          reference = None
+          for n in range(1, 5):
+              current = {}
+              for version in samples:
+                  r = json.loads((root/f"{n}-{version}.json").read_text())
+                  require(len(r["outputs"]) == 20 and len(r["fixtureIds"]) == 20
+                          and len(set(r["fixtureIds"])) == 20, "fixture coverage mismatch")
+                  require(len(r["timesNs"]) == 20 and all(
+                          len(t) == 5 and all(isinstance(v,int) and v>0 for v in t)
+                          for t in r["timesNs"]), "timing coverage mismatch")
+                  if reference is None:
+                      reference = r
+                  require(r["fixtureIds"] == reference["fixtureIds"] and
+                          r["catalogCount"] == reference["catalogCount"], "input coverage mismatch")
+                  differences = [i+1 for i,(a,b) in enumerate(zip(
+                      reference["outputs"],r["outputs"])) if a != b]
+                  require(not differences,
+                          f"Complete response mismatch: round {n} {version}, case indices {differences}")
+                  for field in ("cpuNs", "waitNs"):
+                      require(len(r[field]) == 20 and all(len(t) == 5 and all(
+                          isinstance(v,int) and v >= 0 for v in t) for t in r[field]),
+                          "scheduler coverage mismatch")
+                  for i in range(20):
+                      for k,(wall,cpu,wait) in enumerate(zip(r["timesNs"][i],r["cpuNs"][i],r["waitNs"][i])):
+                          details[version][i].append({"case":i+1,"round":n,"repeat":k+1,
+                              "wallNs":wall,"cpuNs":cpu,"waitNs":wait})
+                  values = [v for t in r["timesNs"] for v in t]
+                  samples[version].extend(values)
+                  current[version] = summary(values)
+                  peak = int((root/f"{n}-{version}.rss").read_text().strip())
+                  require(peak > 0, "invalid process peak RSS")
+                  rss[version].append(peak)
+                  current[version]["peakRssKiB"] = peak
+              pairs.append(current)
+          diagnostics = {v: [s for case in cases for s in case] for v,cases in details.items()}
+          def timing_summary(rows):
+              return {key: summary([s[key] for s in rows]) for key in ("wallNs","cpuNs","waitNs")}
+          require(all(sum(s["cpuNs"] for s in rows)>0 for rows in diagnostics.values()),
+                  "thread runtime counter unavailable")
+          result = {"schemaVersion":3,"fixtureCount":20,
+                    "catalogCount":reference["catalogCount"],"rounds":pairs,
+                    "before":summary(samples["before"]), "after":summary(samples["after"]),
+                    "fullResponseEquality":True,
+                    "peakRssKiB": {v: {"rounds": r, "median": statistics.median(r),
+                                       "max": max(r)} for v,r in rss.items()},
+                    "medianImprovementPercent":round(100*(1-statistics.median(samples["after"])/
+                                                           statistics.median(samples["before"])),2)}
+          print("RECOGNITION_PAIRED_BENCHMARK",json.dumps(result,ensure_ascii=True))
+          print("RECOGNITION_LATENCY_DIAGNOSTICS",json.dumps({
+              "units":"summary microseconds; individual samples nanoseconds",
+              "aggregate":{v:timing_summary(rows) for v,rows in diagnostics.items()},
+              "caseSummaries":[{"case":i+1, **{v:timing_summary(cases[i]) for v,cases in details.items()}}
+                               for i in range(20)],
+              "slowestWallSamples":{v:sorted(rows,key=lambda s:s["wallNs"],reverse=True)[:8]
+                                    for v,rows in diagnostics.items()},
+              "schedulerWaitNonzero":{v:sum(s["waitNs"]>0 for s in rows)
+                                      for v,rows in diagnostics.items()}
+          },ensure_ascii=True))
+          PY
+      - name: Compare independent field accuracy on the same runner and release builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          root=tests/rust-migration/recognition
+          for version in before after; do
+            if ! cargo test --release --locked --manifest-path "$version/$root/Cargo.toml" \
+                --target-dir "$RUNNER_TEMP/recognition-$version-target" --lib \
+                recipient_regressions::operational_field_truth_report -- --exact --nocapture \
+                > "$scratch/$version.log" 2>&1; then
+              echo "Independent field truth test failed: $version (raw diagnostics withheld)"
+              exit 1
+            fi
+            sed -n 's/^.*RECOGNITION_FIELD_TRUTH //p' "$scratch/$version.log" > "$scratch/$version.json"
+          done
+          python3 - "$scratch" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          def flatten(report):
+              assert report["fixtureCount"] == 18 and len(report["fixtures"]) == 18
+              out = {}
+              for f in report["fixtures"]:
+                  fid = f["fixtureId"]
+                  for k in ("recipientCount", "sourceLinks"):
+                      out[(fid,-1,-1,k)] = f[k]
+                  for ri,r in enumerate(f["recipients"]):
+                      for k in ("name","addressAnchor","contacts","itemCount"):
+                          out[(fid,ri,-1,k)] = r[k]
+                      for ii,item in enumerate(r["items"]):
+                          for k,v in item.items():
+                              if v is not None:
+                                  out[(fid,ri,ii,k)] = v
+              assert len(out) == 179 and all(isinstance(v,bool) for v in out.values())
+              return out
+          reports = {v:json.loads((root/f"{v}.json").read_text()) for v in ("before","after")}
+          a,b = (flatten(reports[v]) for v in ("before","after"))
+          assert a.keys() == b.keys()
+          metrics = {}
+          for k in sorted({key[-1] for key in a}):
+              keys = [key for key in a if key[-1] == k]
+              metrics[k] = {"before":sum(a[key] for key in keys),
+                            "after":sum(b[key] for key in keys),"total":len(keys)}
+          result = {"fixtureCount":18,"beforeCorrect":sum(a.values()),
+                    "afterCorrect":sum(b.values()),"total":len(a),
+                    "fieldEquality":a==b,
+                    "regressions":sum(a[key] and not b[key] for key in a),
+                    "improvements":sum(not a[key] and b[key] for key in a),
+                    "metrics":metrics,"fullAddressTruth":False,"independentPatternTruth":False}
+          print("RECOGNITION_PAIRED_FIELD_ACCURACY",json.dumps(result,ensure_ascii=True))
+          assert result["fieldEquality"], "Independent field correctness changed"
+          PY

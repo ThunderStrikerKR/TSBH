@@ -39,6 +39,8 @@ fn remote_notice(analysis:&ReceptionAnalysis,selected_recipient:usize)->Option<&
 struct ReviewKey {
     id:String,raw:String,order_type:String,client_id:Option<String>,
     recipients:Value,client_match:Value,price:Option<Value>,client_selection:Option<String>,
+    document_review:Option<(Value,Value,Value)>,
+    review_evidence:Value,
     business_revision:Option<u64>,
 }
 impl ReviewKey {
@@ -49,7 +51,14 @@ impl ReviewKey {
         self.order_type==source.order_type && self.client_id==source.client_id &&
         &self.recipients==analysis.recognition.get("recipients").unwrap_or(&Value::Null) &&
         &self.client_match==source.client_match.as_ref().unwrap_or(&analysis.client_match) &&
-        self.price.as_ref()==source.pricing_preview.as_ref() && self.client_selection==source.client_selection
+        self.price.as_ref()==source.pricing_preview.as_ref() && self.client_selection==source.client_selection &&
+        self.review_evidence==analysis.recognition["documentReview"] &&
+        match (&self.document_review,source.manual_model.as_ref().and_then(|v|v.get("model"))){
+            (None,None)=>true,
+            (Some((blocks,assignments,approvals)),Some(model))=>blocks==&model["blocks"]&&
+                assignments==&model["assignments"]&&approvals==&model["documentReviewApprovals"],
+            _=>false
+        }
     }
 }
 #[derive(Default)]
@@ -66,6 +75,7 @@ pub struct ReviewPanel {
 }
 #[derive(Debug)]
 pub enum Action {
+    ToggleSender,
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
@@ -123,6 +133,9 @@ impl ReviewPanel {
             recipients:analysis.recognition.get("recipients").cloned().unwrap_or(Value::Null),
             client_match:source.client_match.clone().unwrap_or_else(||analysis.client_match.clone()),
             price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),business_revision,
+            review_evidence:analysis.recognition["documentReview"].clone(),
+            document_review:source.manual_model.as_ref().and_then(|v|v.get("model")).map(|v|
+                (v["blocks"].clone(),v["assignments"].clone(),v["documentReviewApprovals"].clone())),
         };
             let same_source=self.key.as_ref().is_some_and(|last|
                 last.id==key.id && last.raw==key.raw);
@@ -139,8 +152,8 @@ impl ReviewPanel {
                     let mut order=if direct{
                         manual_workspace::native_direct_order(gateway.as_ref(),&saved)?
                     }else{
-                        let evidence=saved.analysis_evidence.as_ref()
-                            .ok_or("발주서 분석 결과를 확인할 수 없습니다.")?;
+                        let evidence=manual_workspace::current_recognition(&saved)
+                            .ok_or("현재 발주서 분석 결과를 확인할 수 없습니다.")?;
                         manual_workspace::native_order(gateway.as_ref(),&saved,evidence)?
                     };
                     order["recipients"]=key.recipients;
@@ -316,7 +329,9 @@ impl ReviewPanel {
         let inherited=&self.inherited_indices;
         let remote=remote_notice(analysis,selected_recipient);
         let body=ui.available_rect_before_wrap().intersect(ui.clip_rect());
-        if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none(){
+        let sender=analysis.recognition.get("senderReview").filter(|r|
+            r["spans"].as_array().is_some_and(|a|!a.is_empty()));
+        if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
             if let Some(viewport)=review_empty_overlay_rect(body){
                 crate::status_notice::management_body_state_overlay(
                     ui,viewport,Some("필수 확인 사항 없음")
@@ -328,6 +343,35 @@ impl ReviewPanel {
             let kind=text(issue,"kind");
             let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
             issue_card(ui,issue,analysis,if is_client{client_interactive}else{interactive},&mut selected);
+        }
+        if let Some(sender)=sender{
+            let released=sender["released"]==true;
+            let tone=ReviewTone::Info;
+            crate::card::review_issue_card(ui,tone,|content|{
+                content.add(egui::Label::new(typography::review_title(
+                    if released{"송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
+                if !released&&sender["orderType"]=="AGENCY"{
+                    let dispatch=&sender["dispatch"];
+                    let detail=if dispatch["status"]=="ambiguous"{
+                        Some("명시적 송하인이 여러 명입니다. 발주원문에서 사용할 송하인을 확인해 주세요. 송하인 정보는 합치지 않습니다.")
+                    }else if dispatch["status"]=="explicit"&&dispatch["sameDealer"]!=true{
+                        Some("등록 거래처와 동일한 송하인으로 확인되지 않았습니다. 발주서에 기재된 송하인 정보만 사용합니다.")
+                    }else{None};
+                    if let Some(detail)=detail{
+                        content.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());
+                    }
+                }
+                for line in sender["lines"].as_array().into_iter().flatten().filter_map(Value::as_str){
+                    content.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                }
+                content.horizontal(|buttons|{
+                    if crate::button::review_action(buttons,
+                        if released{"송하인으로 다시 분류"}else{"송하인 정보가 아님"},
+                        ButtonRole::Standard,interactive).clicked(){
+                        selected=Some(Action::ToggleSender);
+                    }
+                });
+            });
         }
         if let Some(remote)=remote{
             // Locality uncertainty remains a blue advisory per reception
@@ -545,11 +589,6 @@ fn issue_card(
             }
             if let Some(instruction)=issue_instruction(issue){
                 cell.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
-            }
-            if kind=="UNASSIGNED_EVIDENCE" {
-                cell.add(egui::Label::new(typography::review_detail(
-                    "상품 또는 수량으로 인식된 문구입니다. 수동 분류에서 발주서 내용과 연결할지 확인하세요.",tone
-                )).wrap());
             }
             if issue["inquiryRequested"]==true{
                 cell.add(egui::Label::new(typography::review_detail(
@@ -1068,7 +1107,8 @@ mod tests {
             id:"a".into(),raw:"원문".into(),order_type:"AGENCY".into(),
             client_id:Some("c1".into()),
             recipients:json!([{"id":"r1","name":"원본"}]),
-            client_match:Value::Null,price:None,client_selection:None,business_revision:Some(17)
+            client_match:Value::Null,price:None,client_selection:None,document_review:None,
+            review_evidence:Value::Null,business_revision:Some(17)
         };
         let mut changed=first.clone();
         changed.recipients[0]["name"]=json!("수정");

@@ -308,8 +308,38 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
 
 #[cfg(test)]
 mod sender_review_tests {
-    use super::sender_review;
+    use super::{sender_review,prepare};
     use serde_json::json;
+
+    #[test]
+    fn independent_sender_export_does_not_fill_missing_contact_from_dealer() {
+        let raw="가상 발주서";
+        let mut state=json!({
+            "clients":[{"id":"c","name":"등록 상호","address":"등록 주소","phone":"02-123-4567"}],
+            "orders":[{"id":"o","orderType":"AGENCY","clientId":"c","raw":raw,"analysisRaw":raw,
+                "senderReview":{"sourceRaw":raw,"clientId":"c","orderType":"AGENCY","released":false,
+                    "dispatch":{"status":"explicit","groupIndex":0,"sameDealer":false},
+                    "groups":[{"origin":"explicitSender","sameDealer":false,"fields":{"name":"별도 상호","address":"별도 주소"}}]}}],
+            "products":[{"id":"p","name":"709","variants":[{"id":"v"}]}],
+            "workflow":{"shipments":[{"id":"s","orderId":"o","step":4,"transferred":true}],
+                "queue":[{"id":"q","shipmentId":"s","origin":"STORE","status":"QUEUED","snapshot":{
+                    "sender":{"name":"별도 상호","address":"별도 주소","phone":"","mobile":""},
+                    "freightCode":"010","recipient":{"name":"가상 수취인","address":"가상 주소","phone":"02-234-5678",
+                        "items":[{"origin":"STORE","name":"709","productId":"p","variantId":"v","quantity":1}]}}}]}
+        });
+        for origin in ["STORE","FACTORY"]{
+            state["workflow"]["queue"][0]["origin"]=json!(origin);
+            state["workflow"]["queue"][0]["snapshot"]["recipient"]["items"][0]["origin"]=json!(origin);
+            assert_eq!(prepare(&state,&json!(["q"]),origin).unwrap_err(),
+                "대리발송 송하인의 상호, 주소, 연락처가 누락되었습니다.");
+            state["workflow"]["queue"][0]["snapshot"]["sender"]["phone"]=json!("031-234-5678");
+            let output=prepare(&state,&json!(["q"]),origin).unwrap();
+            assert_eq!(output["rows"][0]["values"][11],"별도 상호");
+            assert_eq!(output["rows"][0]["values"][13],"별도 주소");
+            assert_eq!(output["rows"][0]["values"][14],"031-234-5678");
+            state["workflow"]["queue"][0]["snapshot"]["sender"]["phone"]=json!("");
+        }
+    }
 
     #[test]
     fn sender_hint_uses_native_export_sender_validation() {

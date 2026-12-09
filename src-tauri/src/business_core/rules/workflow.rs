@@ -720,14 +720,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             if next==1 && field(&state["orders"][oi],"receptionVersion").as_i64()==Some(1)
                 && !has_value(field(&state["orders"][oi],"confirmedAt")) {
-                // The source TS uses senderFor(order,state) during first confirmation.
-                // Rust already owns an equivalent sender_for rule, including
-                // explicitly supplied sender lines in the source document.
-                let sender=payload.get("sender")
-                    .filter(|s|!s.is_null())
-                    .cloned()
-                    .unwrap_or_else(||super::reconciliation::sender_for(
-                        &state,&state["orders"][oi]));
+                // First confirmation and validation use the same projection.
+                // The caller cannot supply a separate sender decision.
+                let sender=super::reconciliation::sender_for_confirmation(
+                    &state,&state["orders"][oi]);
                 let order=&mut state["orders"][oi];
                 // Preserve the explicit staff-to-source product selection
                 // before capturing the immutable first-receipt snapshot.
@@ -743,10 +739,20 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 set(order,"senderSnapshot",sender)?;
                 set(order,"pricesLocked",json!(true))?;
                 set(order,"status",json!("STATEMENT"))?;
+                // Transfer the optional first-analysis evidence into the
+                // immutable snapshot only. Do not duplicate it in live order
+                // fields and do not require it for legacy/direct receipts.
+                let baseline=order.as_object_mut().ok_or("주문 JSON 형식 오류")?
+                    .remove("recognitionBaseline");
                 let mut data=order.clone();
                 data.as_object_mut().ok_or("주문 JSON 형식 오류")?.remove("confirmationSnapshot");
-                let snapshot=json!({"at":now,"raw":field(order,"raw"),"client":client,
+                let mut snapshot=json!({"at":now,"raw":field(order,"raw"),"client":client,
                     "recipients":field(order,"recipients"),"data":data});
+                if let Some(baseline)=baseline.filter(|v|
+                    v["schemaVersion"]==1 && v["initialAnalysis"]["recipients"].is_array()
+                    && v["initialAnalysis"]["candidates"].is_array()){
+                    snapshot["recognitionBaseline"]=baseline;
+                }
                 set(order,"confirmationSnapshot",snapshot)?;
             }
             if let Some(notice_value)=notices {
@@ -1101,10 +1107,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 let order=state["orders"][oi].clone();
                 let row=order["recipients"][ri].clone();
-                let client=party(&state,&order)
-                    .ok_or("거래처 정보를 확인하세요.")?.clone();
-                let sender=state["workflow"]["shipments"][si].get("sender")
-                    .filter(|v|!v.is_null()).unwrap_or(&client).clone();
+                // Retain the existing client-link check without using that
+                // client as an independent shipment sender fallback.
+                party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
+                let sender=super::reconciliation::sender_for_transfer(
+                    &state,&order,&state["workflow"]["shipments"][si]);
                 let totals=shipment_totals(&state,&ship_id)?;
                 // The original processGroup persists RETAIL queue snapshots
                 // even when their outside-payment accounting fields are null.

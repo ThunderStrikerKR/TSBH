@@ -20,7 +20,7 @@ fn money(value: &Value) -> String {
 }
 fn template_default(key: &str) -> Option<(&'static str, &'static [&'static str])> {
     match key {
-        "recipientName" => Some(("받으실 분의 성함을 알려주세요.", &[])),
+        "recipientName" => Some(("수취인 이름 누락 확인 부탁드립니다.", &[])),
         "addressMissing" => Some(("{수취인} 배송지 주소 확인 부탁드려요.", &["수취인"])),
         "addressDetail" => Some(("{수취인} 상세주소 확인 부탁드려요.", &["수취인"])),
         "contactMissing" => Some(("{수취인} 연락처 확인 부탁드려요.", &["수취인"])),

@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use serde_json::{json,Map,Value};
 use super::{field,req,required_str,rows,set,str_field};
+#[path = "../address_relation.rs"]
+mod address_relation;
 
 fn evidence_value(value:&Value)->String {
     match value {
@@ -65,6 +67,7 @@ fn internal_model(name:&str)->String {
 // One Rust eligibility predicate is used both to enable the staff button
 // and to authorize the final action. The React view must not duplicate it.
 fn can_approve_missing_quantity(item:&Value)->bool {
+    !super::material_states::quantity_pending(item).is_some_and(|state|state!="MISSING") &&
     !str_field(item,"productId").is_empty() &&
     !str_field(item,"variantId").is_empty() &&
     field(item,"quantityConfirmed").as_bool()==Some(false) &&
@@ -114,8 +117,11 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
         .map(|candidate|str_field(candidate,"value").trim())
         .filter(|value|!value.is_empty()).collect();
     if parts.len()<2 {return false;}
-    let normalized=|s:&str|s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized(&parts.join(" "))!=normalized(address){return false;}
+    let normalized=address_relation::normalize;
+    let complete=normalized(address);
+    if parts.iter().all(|part|address_relation::extends(part,address))&&
+        parts.iter().any(|part|normalized(part)==complete){return true;}
+    if normalized(&parts.join(" "))!=complete{return false;}
     if parts.iter().filter(|value|valid_address(value)).count()>1{return false;}
 
     // Two different administrative starts or two districts are not one
@@ -148,8 +154,6 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
 fn approval_basis(row:&Value,kind:&str)->Option<Value>{
     let nonempty=|key:&str|!str_field(row,key).trim().is_empty();
     let values=match kind{
-        "UNASSIGNED_EVIDENCE" if !rows(field(row,"unassignedEvidence")).is_empty()=>
-            field(row,"unassignedEvidence").clone(),
         "ADDRESS" if nonempty("address")=>json!([field(row,"address")]),
         "CONTACT" if nonempty("phone")||nonempty("mobile")=>
             json!([field(row,"phone"),field(row,"mobile")]),
@@ -298,19 +302,6 @@ fn contact_problem(value:&str,mobile:bool)->String {
     (if mobile{"휴대폰 번호의 형식과 자릿수를 확인해주세요."}
     else{"일반전화 번호의 지역번호와 자릿수를 확인해주세요."}).to_string()
 }
-fn unassigned_detail(row:&Value)->String {
-    let candidates=rows(field(row,"unassignedEvidence"));
-    let mut parts=Vec::new();
-    for candidate in candidates {
-        let source=str_field(candidate,"text");
-        let source=if source.is_empty(){str_field(candidate,"value")} else{source};
-        let normalized=source.split_whitespace().collect::<Vec<_>>().join(" ");
-        let short=normalized;
-        parts.push(format!("{}: \"{}\"",if str_field(candidate,"kind")=="quantity"{"수량"}else{"상품"},short));
-    }
-    let more="";
-    format!("연결되지 않은 원문: {}{more}",if parts.is_empty(){"확인할 문구 없음".into()}else{parts.join(" / ")})
-}
 struct Info<'a>{
     row:Option<&'a Value>,
     item:Option<&'a Value>,
@@ -331,7 +322,6 @@ fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)
         "CONTACT"=>json!([field(row,"phone"),field(row,"mobile")]),
         "CANDIDATE_phone"=>field(row,"phone").clone(),
         "CANDIDATE_mobile"=>field(row,"mobile").clone(),
-        "UNASSIGNED_EVIDENCE"=>field(row,"unassignedEvidence").clone(),
         "ITEM"=>json!([]),
         "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"OPTION"|"MODEL_CONFIRM"|
         "QUANTITY_MISSING"|"QUANTITY_INVALID"|"QUANTITY_LINK"=>{
@@ -350,6 +340,27 @@ fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)
 }
 fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
     let Info{row,item,kind,title,evidence,field:field_name,stage,customer,resolution}=info;
+    let material_state=match kind{
+        "NAME"=>row.and_then(|r|super::material_states::pending(r,"name")),
+        "ADDRESS" if row.is_some_and(|r|str_field(r,"address").trim().is_empty())=>
+            row.and_then(|r|super::material_states::pending(r,"address")),
+        "CONTACT" if row.is_some_and(|r|str_field(r,"phone").trim().is_empty()&&
+            str_field(r,"mobile").trim().is_empty())=>
+            row.and_then(|r|super::material_states::pending(r,"contact")),
+        "ITEM"=>row.and_then(|r|super::material_states::pending(r,"product")),
+        "QUANTITY_MISSING"|"QUANTITY_LINK"=>item.and_then(super::material_states::quantity_pending),
+        _=>None
+    };
+    let internal_review=material_state.is_some_and(|s|s!="MISSING");
+    let title=if internal_review{
+        match kind{
+            "NAME"=>"수취인명 원문 연결 확인 필요".into(),
+            "ADDRESS"=>"배송주소 원문 연결 확인 필요".into(),
+            "CONTACT"=>"연락처 원문 연결 확인 필요".into(),
+            "ITEM"=>"상품 원문 연결 확인 필요".into(),
+            _=>title
+        }
+    }else{title};
     let id=issue_id(order,row,item,kind);
     let evidence=js_evidence(evidence);
     let decision=field(order,"issueResolutions").get(&id)
@@ -388,11 +399,12 @@ fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
             "OPTION"=>"상품 옵션","ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"MODEL_CONFIRM"=>"상품",
             "QUANTITY_MISSING"|"QUANTITY_LINK"=>"수량",_=>"현재 정보"};
         let who=row.map(|r|str_field(r,"name")).filter(|name|!name.is_empty()).unwrap_or("수취인");
-        if kind=="UNASSIGNED_EVIDENCE"{format!("{who} — 주문 정보 아님: {}",unassigned_detail(row.unwrap()))}
-        else if let Some(item)=item{format!("{who} — {} {target} 사용자 승인",internal_model(str_field(item,"name")))}
+        if let Some(item)=item{format!("{who} — {} {target} 사용자 승인",internal_model(str_field(item,"name")))}
         else{format!("{who} — {target} 사용자 승인")}
-    }else if kind=="UNASSIGNED_EVIDENCE" {
-        row.map(unassigned_detail).unwrap_or_else(||title.clone())
+    }else if kind=="ALIAS_REGISTRATION_WARNING" {
+        // The review surface prefers detail to title, including INFO notices.
+        // Keep the actual registration error visible without asking the customer.
+        title.clone()
     }else if let Some(row)=row {
         format!("{} / {}",if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")},
             item.map(|i|internal_model(str_field(i,"name"))).unwrap_or_else(||title.clone()))
@@ -443,7 +455,11 @@ fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
     if let Some(span)=sources.and_then(|s|rows(s).iter().find(|v|str_field(v,"field")==field_name)){
         let _=set(&mut issue,"sourceSpan",span.clone());
     }
-    if let Some(customer)=customer{let _=set(&mut issue,"customer",json!(customer));}
+    if let Some(state)=material_state{issue["materialState"]=json!(state);}
+    if internal_review{issue["internalReviewFirst"]=json!(true);}
+    if let Some(customer)=customer.filter(|_|!internal_review){
+        let _=set(&mut issue,"customer",json!(customer));
+    }
     result.push(issue);
 }
 fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
@@ -452,7 +468,7 @@ fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
     emit(result,o,Info{row,item,kind,title:title.into(),evidence,field,stage,customer,resolution});
 }
 pub(super) fn order_issues(o:&Value)->Vec<Value>{
-    let mut issues=Vec::new();
+    let mut issues=super::document_review::issues(o);
     // The review is action-oriented: neither manual selection nor a missing
     // auto-match ("NONE") warrants an extra provenance card. A missing dealer
     // already has the single actionable CLIENT issue below. Keep the evidence
@@ -515,19 +531,18 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
     }
     if rows(field(o,"recipients")).is_empty(){
         let zero=json!(0);
-        add(&mut issues,o,None,None,"RECIPIENT","수취인과 상품을 추가하세요",
+        let analyzed_source=!str_field(o,"raw").trim().is_empty()&&
+            field(o,"analysisRaw")==field(o,"raw")&&field(o,"analysisEvidence").is_array();
+        let title=if analyzed_source{"발주서 인식 불가: 발주 내용을 확인하세요"}
+            else{"수취인과 상품을 추가하세요"};
+        add(&mut issues,o,None,None,"RECIPIENT",title,
             "recipient",Some(&zero),1,None,None);
     }
     for row in rows(field(o,"recipients")){
         let who=format!("{}님",if str_field(row,"name").is_empty(){"수취인"}else{str_field(row,"name")});
-        if !rows(field(row,"unassignedEvidence")).is_empty(){
-            add(&mut issues,o,Some(row),None,"UNASSIGNED_EVIDENCE",
-                "상품 또는 수량 정보가 연결되지 않았습니다","product",
-                row.get("unassignedEvidence"),1,None,None);
-        }
         if str_field(row,"name").trim().is_empty(){
             add(&mut issues,o,Some(row),None,"NAME","수취인 이름을 확인하세요","name",
-                row.get("name"),1,Some("받으실 분의 성함을 알려주세요.".into()),None);
+                row.get("name"),1,Some("수취인 이름 누락 확인 부탁드립니다.".into()),None);
         }
         let address=str_field(row,"address");
         let legacy=field(o,"receptionVersion").as_i64()!=Some(1);
@@ -604,8 +619,12 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
             }
             if field(item,"quantityConfirmed").as_bool()==Some(false)&&root!="QUANTITY_LINK"{
                 let evidence=json!([field(item,"quantity"),field(item,"quantityConfirmed")]);
-                add(&mut issues,o,Some(row),Some(item),"QUANTITY_MISSING",
-                    "상품에 귀속된 수량을 확정하세요.","quantity",Some(&evidence),1,None,None);
+                let pending=super::material_states::quantity_pending(item)
+                    .is_some_and(|state|state!="MISSING");
+                let (kind,title)=if pending{("QUANTITY_LINK","원문의 수량 연결을 확인하세요.")}
+                    else{("QUANTITY_MISSING","상품에 귀속된 수량을 확정하세요.")};
+                add(&mut issues,o,Some(row),Some(item),kind,
+                    title,"quantity",Some(&evidence),1,None,None);
             }
             let qty=field(item,"quantity").as_i64();
             if field(item,"quantityConfirmed").as_bool()!=Some(false)&&
@@ -635,6 +654,18 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                 add(&mut issues,o,Some(row),Some(item),"MODEL_CONFIRM",
                     "추천 상품의 고객 확인이 필요합니다","product",Some(&evidence),
                     1,None,Some("PENDING_CUSTOMER"));
+            }
+            // Registration errors are staff-facing facts, independent of
+            // whether another relation prevents product confirmation.
+            let registration_warning=item.get("aliasRegistrationWarning")
+                .filter(|v|v.as_str().is_some_and(|s|!s.is_empty()))
+                .or_else(||(!str_field(item,"productId").is_empty()&&match_kind=="NAME")
+                    .then(||item.get("recognitionReason")).flatten()
+                    .filter(|v|v.as_str().is_some_and(|s|!s.is_empty())));
+            if let Some(warning)=registration_warning{
+                add(&mut issues,o,Some(row),Some(item),"ALIAS_REGISTRATION_WARNING",
+                    warning.as_str().unwrap_or(""),"product",Some(warning),
+                    0,None,Some("AUTO_APPLIED"));
             }
             if ["COMMON_INHERIT","CLIENT_ALIAS","COMMON_ALIAS"].contains(&match_kind)&&
                 !str_field(item,"productId").is_empty()&&!str_field(item,"variantId").is_empty(){
@@ -712,6 +743,10 @@ pub(super) fn synchronize(order:&mut Value)->Result<(),String>{
 pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
     let action=required_str(payload,"action")?;
     let mut order=req(payload,"order")?.clone();
+    if super::document_review::apply_approval(&mut order,payload)?{
+        synchronize(&mut order)?;
+        return Ok(json!({"order":order}));
+    }
     match action {
         "request_customer_inquiry"|"cancel_customer_inquiry"=>{
             let id=required_str(payload,"issueId")?;
@@ -734,7 +769,6 @@ pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
             }else{
                 set(&mut row["customerInquiries"],&key,json!({"basis":basis,
                     "requestedAt":required_str(payload,"now")?,"requestedBy":required_str(payload,"actor")?}))?;
-                if kind=="UNASSIGNED_EVIDENCE"{set(row,"unassignedReviewRetained",json!(true))?;}
             }
             set(&mut order,"updatedAt",json!(required_str(payload,"now")?))?;
             synchronize(&mut order)?;
@@ -760,7 +794,6 @@ pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
                 .iter_mut().find(|row|str_field(row,"id")==rid)
                 .ok_or("승인할 수취인을 찾을 수 없습니다.")?;
             let key=if iid.is_empty(){kind.to_owned()}else{format!("{iid}:{kind}")};
-            if kind=="UNASSIGNED_EVIDENCE"{set(row,"unassignedReviewRetained",json!(true))?;}
             if action=="approve_current_information"{
                 if !field(row,"validationApprovals").is_object(){
                     set(row,"validationApprovals",json!({}))?;
@@ -1137,20 +1170,6 @@ mod current_information_approval_tests {
         assert!(action(&o,"QUANTITY_MISSING","approve_current_information").is_err());
         o["recipients"][0]["items"][0]["variantId"]=Value::Null;
         assert!(!order_issues(&o).iter().any(|i|i["itemId"]=="i"&&i["canApproveCurrent"]==true));
-    }
-    #[test]
-    fn excluded_source_is_preserved_and_can_be_reopened(){
-        let mut o=sample();
-        o["raw"]=json!("지난 주문 709");
-        o["recipients"][0]["unassignedEvidence"]=json!([
-            {"kind":"product","text":"지난 주문 709","start":0,"end":9}]);
-        let mut o=action(&o,"UNASSIGNED_EVIDENCE","approve_current_information").unwrap();
-        assert_eq!(o["raw"],"지난 주문 709");
-        assert_eq!(o["recipients"][0]["unassignedEvidence"].as_array().unwrap().len(),1);
-        assert!(order_issues(&o).iter().any(|i|i["kind"]=="UNASSIGNED_EVIDENCE"&&i["resolution"]=="USER_APPROVED"));
-        o=action(&o,"UNASSIGNED_EVIDENCE","cancel_current_information").unwrap();
-        assert!(order_issues(&o).iter().any(|i|i["kind"]=="UNASSIGNED_EVIDENCE"&&i["severity"]=="ACTION"));
-        assert_eq!(o["recipients"][0]["unassignedReviewRetained"],true);
     }
     #[test]
     fn missing_data_and_stale_basis_cannot_be_approved(){

@@ -5,6 +5,8 @@
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
+pub(crate) const SCHEMA_VERSION:u64=5;
+
 fn value<'a>(row:&'a Value,key:&str)->&'a Value{
     row.get(key).unwrap_or(&Value::Null)
 }
@@ -148,7 +150,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     json!({
         // Invalidate quotes calculated before the freight billing reason
         // and client exemption were represented consistently per shipment.
-        "schema":5,
+        "schema":SCHEMA_VERSION,
         "orderInputs":order_inputs(order),
         "client":{
             "id":value(client,"id"),"tier":value(client,"tier"),
