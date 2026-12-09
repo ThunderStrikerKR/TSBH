@@ -36,13 +36,15 @@ pub(super) fn catalog_input_digest(state:&Value)->Result<String,String>{
 #[derive(Clone,Default)]
 struct Tally{strong_ok:u64,strong_n:u64,weak_ok:u64,weak_n:u64,
     strong_failed:u64,weak_failed:u64,strong_unconfirmed:u64,weak_unconfirmed:u64,
-    strong_macro:f64,weak_macro:f64,strong_orders:u64,weak_orders:u64}
+    strong_macro:f64,weak_macro:f64,strong_orders:u64,weak_orders:u64,
+    baseline_regressions:u64}
 impl Tally{
     fn add(&mut self,local:&Self){
         self.strong_ok+=local.strong_ok;self.strong_n+=local.strong_n;
         self.weak_ok+=local.weak_ok;self.weak_n+=local.weak_n;
         self.strong_failed+=local.strong_failed;self.weak_failed+=local.weak_failed;
         self.strong_unconfirmed+=local.strong_unconfirmed;self.weak_unconfirmed+=local.weak_unconfirmed;
+        self.baseline_regressions+=local.baseline_regressions;
         if local.strong_n>0{self.strong_orders+=1;self.strong_macro+=local.strong_ok as f64/local.strong_n as f64;}
         if local.weak_n>0{self.weak_orders+=1;self.weak_macro+=local.weak_ok as f64/local.weak_n as f64;}
     }
@@ -577,44 +579,200 @@ pub(crate) fn requested_observation_proof_for_test(entry:&Value)->Result<Value,S
         part:Cohort::Training,compared:Cow::Owned(verified_comparison(source)?)},None,false)?;
     used_order_evidence(&order,order.labels.iter().filter(|o|learning_context::requested_type(o)),false,None)
 }
-fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile])->Vec<Tally>{
+fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile],protect_baseline:bool)->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
     // Every selected observation belongs to every trial, even when
     // common discovery or a single profile cannot finish.
     let mut failed=Tally::default();
     for o in &order.labels{failed.record(o["outcome"]=="explicit_correction_observed",Err(()));}
     let mut scores=vec![failed;profiles.len()];
+    let mut baseline_correct=Vec::new();
     if let Ok(state)=super::reception_state(order.state){
         let _=super::replay_common_profiles_inner(order.raw,&state,order.client.as_ref(),profiles,
             false,None,None,|i,trial|{
                 let Ok(out)=trial else{return;};
                 if out["documentStructure"]["pattern"]!=*pattern{return;}
                 let mut local=Tally::default();
-                for o in &order.labels{local.record(o["outcome"]=="explicit_correction_observed",
-                    Ok(observations::replay_resolution(&units,out,o)));}
+                for (j,o) in order.labels.iter().enumerate(){
+                    let result=observations::replay_resolution(&units,out,o);
+                    if protect_baseline{
+                        if i==0{baseline_correct.push(result==Some(true));}
+                        else if baseline_correct.get(j)==Some(&true)&&result!=Some(true){local.baseline_regressions+=1;}
+                    }
+                    local.record(o["outcome"]=="explicit_correction_observed",Ok(result));
+                }
+                if protect_baseline&&i==0{
+                    // An incomplete candidate keeps the default failed tally,
+                    // including every correct baseline observation it lost.
+                    for failed in scores.iter_mut().skip(1){failed.baseline_regressions=local.strong_ok+local.weak_ok;}
+                }
                 scores[i]=local;
             });
     }
     scores
 }
 pub(super) fn fit(payload:&Value)->Result<Value,String>{
+    if payload["scope"]=="global_baseline"{return fit_global_baseline(payload);}
     Ok(fit_feature(&prepare_orders(payload,false,None)?,true)?.0)
+}
+// E02: compare one common coefficient vector across verified client/pattern
+// groups. This is a caller diagnostic, never a StoredTypePolicy or approval.
+struct BaselineGroup<'a>{
+    pattern:&'a Value,orders:Vec<PreparedOrder<'a>>,training:Vec<Tally>,
+}
+fn baseline_comparable(base:&Tally,candidate:&Tally)->bool{
+    base.strong_n+base.weak_n>0&&
+        (base.strong_n,base.weak_n,base.strong_orders,base.weak_orders)==
+            (candidate.strong_n,candidate.weak_n,candidate.strong_orders,candidate.weak_orders)&&
+        base.strong_failed+base.weak_failed+candidate.strong_failed+candidate.weak_failed==0&&
+        candidate.baseline_regressions==0&&
+        candidate.strong_unconfirmed<=base.strong_unconfirmed&&candidate.weak_unconfirmed<=base.weak_unconfirmed&&
+        candidate.strong_ok>=base.strong_ok&&candidate.weak_ok>=base.weak_ok&&
+        candidate.strong_macro+1e-10>=base.strong_macro&&candidate.weak_macro+1e-10>=base.weak_macro
+}
+fn baseline_group_gain(groups:&BTreeMap<(String,String),BaselineGroup<'_>>,i:usize)->Option<f64>{
+    let mut clients=BTreeMap::<&str,(f64,usize)>::new();
+    let mut patterns=BTreeMap::<String,(f64,usize)>::new();
+    let mut improved_clients=BTreeSet::new();
+    let mut improved_patterns=BTreeSet::new();
+    for ((client,_),group) in groups{
+        let base=&group.training[0];let candidate=&group.training[i];
+        // Validation-only groups cannot influence training selection.
+        if base.strong_n+base.weak_n==0{continue;}
+        if !baseline_comparable(base,candidate){return None;}
+        if base.strong_orders==0{continue;}
+        let roles=group.pattern["roles"].to_string();
+        let gain=(candidate.strong_macro-base.strong_macro)/base.strong_orders as f64;
+        if candidate.strong_ok>base.strong_ok&&gain>1e-10{
+            improved_clients.insert(client.as_str());
+            improved_patterns.insert(roles.clone());
+        }
+        let entry=clients.entry(client.as_str()).or_default();entry.0+=gain;entry.1+=1;
+        let entry=patterns.entry(roles).or_default();entry.0+=gain;entry.1+=1;
+    }
+    // Two distinct clients and role sequences are a necessary diagnostic
+    // breadth check, not a statistical sufficiency or promotion rule.
+    if improved_clients.len()<2||improved_patterns.len()<2{return None;}
+    let mean=|values:Vec<(f64,usize)>|values.iter().map(|(sum,n)|sum/(*n as f64)).sum::<f64>()/values.len() as f64;
+    Some(mean(clients.into_values().collect()).min(mean(patterns.into_values().collect())))
+}
+fn fit_global_baseline(payload:&Value)->Result<Value,String>{
+    let contexts=payload["contexts"].as_array().filter(|v|!v.is_empty()).ok_or("기본 가중치 비교 자료 누락")?;
+    let first=&contexts[0];
+    let mut ids=BTreeSet::new();
+    let mut sources=BTreeSet::new();
+    let mut groups=BTreeMap::<(String,String),BaselineGroup<'_>>::new();
+    let mut exclusions=BTreeMap::<String,usize>::new();
+    for context in contexts{
+        // A single chronological partition for the entire global proposal.
+        // A caller cannot move another client's validation into training.
+        for key in ["calibrationFrom","validationFrom","evaluationAsOf"]{
+            if date(&context[key]).is_none()||date(&context[key])!=date(&first[key]){
+                return Err("전역 기본 가중치 자료의 공통 시간 경계 불일치".into());
+            }
+        }
+        for entry in context["orders"].as_array().ok_or("확정 주문 목록 누락")?{
+            let source=&entry["sourceOrder"];
+            let id=source["id"].as_str().filter(|id|!id.is_empty()).ok_or("주문 ID 누락")?;
+            if !ids.insert(id){return Err("전역 기본 가중치 비교 중복 주문".into());}
+            // Conservative diagnostic independence: identical raw text is
+            // not counted as independent evidence under a second ID.
+            if let Some(raw)=source["confirmationSnapshot"]["raw"].as_str().filter(|v|!v.trim().is_empty()){
+                if !sources.insert(Sha256::digest(raw.as_bytes()).to_vec()){
+                    return Err("전역 기본 가중치 비교 중복 원문".into());
+                }
+            }
+        }
+        let pattern=&context["pattern"];
+        let catalogs=frozen_catalogs(context)?;
+        let (_,excluded)=verify_orders(context,&catalogs,true,None,None,|order,_|{
+            let source=&order.entry["sourceOrder"];
+            let initial=&source["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]["recognitionContext"];
+            if initial["catalogInputDigest"].as_str().is_none()||initial["analysisAt"].as_str().is_none(){
+                return Err("global_frozen_identity_missing");
+            }
+            let client=learning_context::client_context(source,order.compared.as_ref())
+                .ok_or("global_client_context_unverified")?;
+            let mut selected=select_order(order,None,false)?;
+            selected.labels.retain(|o|o["finalFactVerified"]==true);
+            if selected.labels.is_empty(){return Err("global_verified_labels_missing");}
+            groups.entry((client,pattern.to_string())).or_insert_with(||BaselineGroup{
+                pattern,orders:Vec::new(),training:Vec::new()
+            }).orders.push(selected);
+            Ok(())
+        })?;
+        for (reason,n) in excluded{*exclusions.entry(reason).or_default()+=n;}
+    }
+    // No full candidate sweep when the training input cannot span more
+    // than one client and more than one role sequence.
+    let mut training_clients=BTreeSet::new();
+    let mut training_patterns=BTreeSet::new();
+    for ((client,_),group) in &groups{
+        if group.orders.iter().any(|o|o.part==Cohort::Training){
+            training_clients.insert(client.clone());
+            training_patterns.insert(group.pattern["roles"].to_string());
+        }
+    }
+    let profiles=if training_clients.len()>=2&&training_patterns.len()>=2{
+        weights::training_trials()
+    }else{vec![weights::BASELINE]};
+    for group in groups.values_mut(){
+        group.training=score_feature_orders(group.orders.iter().filter(|o|o.part==Cohort::Training),group.pattern,&profiles,true);
+    }
+    let mut selected=0;
+    let mut best=0.0;
+    for i in 1..profiles.len(){
+        if let Some(gain)=baseline_group_gain(&groups,i){
+            if gain>best+1e-10{best=gain;selected=i;}
+        }
+    }
+    // Freeze the winner before replaying any validation observations.
+    let pair=[profiles[0],profiles[selected]];
+    let mut reports=Vec::new();
+    let mut validation_groups=0usize;
+    let mut validation_ok=true;
+    for ((client,_),group) in groups{
+        let base=&group.training[0];
+        let candidate=&group.training[selected];
+        let validation_count=group.orders.iter().filter(|o|o.part==Cohort::Validation).count();
+        let holdout=if selected!=0&&validation_count>0{
+            let scores=score_feature_orders(group.orders.iter().filter(|o|o.part==Cohort::Validation),group.pattern,&pair,true);
+            let ok=baseline_comparable(&scores[0],&scores[1]);
+            validation_groups+=1;validation_ok&=ok;
+            Some(json!({"baseline":scores[0].wire(),"candidate":scores[1].wire(),
+                "baselineRegressions":scores[1].baseline_regressions,"comparableNonregressing":ok}))
+        }else{None};
+        reports.push(json!({"clientId":client,"pattern":group.pattern,
+            "training":{"baseline":base.wire(),"candidate":candidate.wire(),"baselineRegressions":candidate.baseline_regressions},
+            "reservedCalibrationOrders":group.orders.iter().filter(|o|o.part==Cohort::Calibration).count(),
+            "validationOrders":validation_count,"holdout":holdout}));
+    }
+    Ok(json!({"status":"diagnostic_only","scope":"global_baseline","activeProfile":weights::BASELINE.id,
+        "baselineVersion":weights::BASELINE.version,"trialCount":profiles.len(),"globalOptimumClaimed":false,
+        "trainingCandidateFound":selected!=0,"chosenParameters":weights::parameters(profiles[selected]),
+        "baselineParameters":weights::parameters(profiles[0]),"groupBalancedTrainingGain":best,
+        "groups":reports,"selectionExclusions":exclusions,"validationGroups":validation_groups,
+        "holdoutComparableNonregressing":(validation_groups>0).then_some(validation_ok),
+        "historicalProvenanceVerified":false,"independentBusinessTruthVerified":false,
+        "approved":false,"decisionChanged":false,"activeBlendWeight":0,"eligibleForAutomaticDecision":false}))
+}
+fn score_feature_orders<'a,'b:'a>(orders:impl Iterator<Item=&'a PreparedOrder<'b>>,pattern:&Value,
+    profiles:&[weights::Profile],protect_baseline:bool)->Vec<Tally>{
+    let mut scores=vec![Tally::default();profiles.len()];
+    for order in orders{
+        for (total,local) in scores.iter_mut().zip(collect_order(order,pattern,profiles,protect_baseline)){total.add(&local);}
+    }
+    scores
 }
 fn fit_feature(prepared:&PreparedOrders<'_>,include_holdout:bool)->Result<(Value,weights::Profile),String>{
     let pattern=prepared.pattern;
     let profiles=weights::training_trials();
-    let mut train=vec![Tally::default();profiles.len()];
+    let train=score_feature_orders(prepared.orders.iter().filter(|o|o.part==Cohort::Training),pattern,&profiles,false);
     let excluded=prepared.excluded;
     let reserved_calibration=prepared.orders.iter().filter(|o|o.part==Cohort::Calibration).count();
-    for order in prepared.orders.iter().filter(|o|o.part==Cohort::Training){
-        for (t,l) in train.iter_mut().zip(collect_order(order,pattern,&profiles)){t.add(&l);}
-    }
     let selected=choose(&train);
     let pair=[profiles[0],profiles[selected]];
-    let mut validation=[Tally::default(),Tally::default()];
-    for order in prepared.orders.iter().filter(|o|include_holdout&&o.part==Cohort::Validation){
-        for (t,l) in validation.iter_mut().zip(collect_order(order,pattern,&pair)){t.add(&l);}
-    }
+    let validation=score_feature_orders(prepared.orders.iter().filter(|o|include_holdout&&o.part==Cohort::Validation),pattern,&pair,false);
     Ok((json!({"status":"diagnostic_only","pattern":pattern,
         "trialCount":profiles.len(),"search":"finite_single_and_joint_feature_trials_v1",
         "globalOptimumClaimed":false,"chosenParameters":weights::parameters(profiles[selected]),
