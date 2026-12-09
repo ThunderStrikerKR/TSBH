@@ -2321,17 +2321,17 @@ impl<'a> FitReviewInputs<'a>{
     fn validate_approval_members(&self,key:&str,review:&crate::gateway::BoundFitReview)->Result<(),String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(());}
-        let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
+        let members=review.members.as_ref().ok_or("적합에 사용된 집단 누락")?;
         let borrowed=std::array::from_fn(|i|members[i].iter().map(|(id,used)|(id.as_str(),used)).collect());
         if candidate["context"]!=serde_json::from_str::<Value>(key).map_err(|_|"승인 후보 문맥 오류")?||
             !approval_members_match(candidate,&borrowed){
-            return Err("실제 적합 집단 근거 불일치".into());
+            return Err("적합에 사용된 집단 근거 불일치".into());
         }
         for (id,used) in &members[0]{
             let facts=self.facts.get(id).and_then(|(_,facts)|facts.as_ref())
-                .filter(|_|self.consumed.contains(id)).ok_or("실제 학습 집단 원장 근거 누락")?;
+                .filter(|_|self.consumed.contains(id)).ok_or("학습에 사용된 집단의 원장 근거 누락")?;
             if facts.candidate_orders(&candidate["context"])?.as_ref()!=Some(&used["trainingCounts"]){
-                return Err("실제 학습 집단 기여량 불일치".into());
+                return Err("학습에 사용된 집단의 기여량 불일치".into());
             }
         }
         Ok(())
@@ -2354,7 +2354,7 @@ impl<'a> FitReviewInputs<'a>{
         ->Result<Option<AuthorizedFit>,String>{
         let candidate=&review.report["probability"]["approvalReview"]["frozenCandidate"];
         if candidate.is_null(){return Ok(None);}
-        let members=review.members.as_ref().ok_or("실제 적합 집단 누락")?;
+        let members=review.members.as_ref().ok_or("적합에 사용된 집단 누락")?;
         // A passing local improvement rule is necessary, not sufficient.
         // These are produced by the native engine, never caller JSON.
         let probability=&review.report["probability"];
@@ -2415,7 +2415,7 @@ impl<'a> FitReviewInputs<'a>{
                 (recognition_learning_store::fingerprint(input)?,None)
             };
             if !crate::gateway::valid_used_order_evidence(used){
-                return Err("실제 사용 근거 누락".into());
+                return Err("사용 근거 누락".into());
             }
             let workflow=order.approval_boundary().ok_or("승인 업무 사건 경계 확인 보류")?;
             if evidence.insert(id.clone(),json!({"cohort":role,"fingerprint":fingerprint,"proof":proof,"used":used,"workflowBoundary":workflow})).is_some(){
@@ -2463,7 +2463,7 @@ impl<'a> FitReviewInputs<'a>{
         if let Some(review)=review{
             // The report being committed must be the very report whose
             // actual producer membership was checked, not another JSON value.
-            if !std::ptr::eq(result,&review.report){return Err("적합 결과와 실제 사용 근거 연결 불일치".into());}
+            if !std::ptr::eq(result,&review.report){return Err("적합 결과와 사용 근거 연결 불일치".into());}
             self.validate_approval_members(key,review)?;
         }
         self.refresh_before_write(conn)?;
@@ -2485,7 +2485,7 @@ impl<'a> FitReviewInputs<'a>{
             }else{None}
         }else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
-                return Err("실제 네이티브 후보 근거 누락".into());
+                return Err("네이티브 엔진이 생성한 후보 근거 누락".into());
             }
             None
         };

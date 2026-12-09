@@ -214,7 +214,7 @@ mod tests{
     }
     fn act(order:&mut Value,issue:&Value,cancel:bool)->Result<bool,String>{
         apply_approval(order,&json!({"action":if cancel{"cancel_current_information"}else{"approve_current_information"},
-            "approvalBasis":issue["approvalBasis"],"issueId":issue["issueId"],"actor":"가상 직원","now":"2026-12-02"}))
+            "approvalBasis":issue["approvalBasis"],"issueId":issue["issueId"],"actor":"가상 작업자","now":"2026-12-02"}))
     }
     #[test]
     fn document_review_residuals_survive_unrelated_edits_and_cross_delivery_link_release(){
@@ -245,7 +245,7 @@ mod tests{
         let result=super::super::issues::issue_action(&json!({
             "action":"approve_current_information","order":order,
             "issueId":candidate["issueId"],"recipientId":"","approvalBasis":candidate["approvalBasis"],
-            "actor":"직원","now":"2026-12-02"
+            "actor":"작업자","now":"2026-12-02"
         })).unwrap();
         order=result["order"].clone();
         assert!(super::super::issues::order_issues(&order).iter().any(|i|

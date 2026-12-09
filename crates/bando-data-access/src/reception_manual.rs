@@ -515,7 +515,7 @@ mod tests{
         let approve=|o:&Value,i:&Value|rules::execute("apply_issue_action",json!({
             "action":"approve_current_information","order":o,
             "issueId":i["issueId"],"recipientId":"","approvalBasis":i["approvalBasis"],
-            "actor":"가상 직원","now":"2026-12-02T00:00:00Z"
+            "actor":"가상 작업자","now":"2026-12-02T00:00:00Z"
         })).unwrap()["order"].clone();
         edited=approve(&edited,&residual);
         let incomplete=find(&edited,"ANALYSIS_INCOMPLETE");

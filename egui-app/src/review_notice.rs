@@ -357,7 +357,7 @@ pub(crate) fn review_instruction(kind:&str)->Option<&'static str>{
     match kind{
         "CLIENT"|"CLIENT_MATCH_CONFLICT"|"CLIENT_MATCH_ERROR"=>Some("적용할 거래처를 선택하세요."),
         "RECIPIENT"=>Some("수취인과 상품을 추가하세요."),
-        "DOCUMENT_UNASSIGNED"=>Some("수동 분류에서 해당 원문을 실제 입력칸에 연결하거나 주문 정보 아님으로 승인하세요."),
+        "DOCUMENT_UNASSIGNED"=>Some("수동 분류에서 해당 원문을 대응하는 입력칸에 연결하거나 주문 정보 아님으로 승인하세요."),
         "ANALYSIS_INCOMPLETE"=>Some("수동 분류로 원문 전체를 검토하고 미귀속 재료를 처리한 뒤 검토 완료를 선택하세요."),
         "NAME"=>Some("수취인명을 입력하세요."),
         "ADDRESS"=>Some("주소를 확인하고 수정하세요. 현재 주소가 정확하면 승인할 수 있습니다."),
