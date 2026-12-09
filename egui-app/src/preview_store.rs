@@ -2474,7 +2474,7 @@ impl<'a> FitReviewInputs<'a>{
             }else{None}
         }else{
             if !result["probability"]["approvalReview"]["frozenCandidate"].is_null(){
-                return Err("네이티브 엔진이 생성한 후보 근거 누락".into());
+                return Err("네이티브 후보 근거 누락".into());
             }
             None
         };
