@@ -1,9 +1,5 @@
 name: Recognition merge production-path audit
 on:
-  push:
-    branches: [integration-recognition-rebuild]
-    paths:
-      - .github/workflows/recognition-merge-path-audit.yml
   workflow_dispatch:
 permissions:
   contents: read

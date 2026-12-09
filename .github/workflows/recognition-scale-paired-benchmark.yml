@@ -1,9 +1,5 @@
 name: Recognition scale optimization paired benchmark
 on:
-  push:
-    branches: [integration-recognition-rebuild]
-    paths:
-      - .github/workflows/recognition-scale-paired-benchmark.yml
   workflow_dispatch:
 permissions:
   contents: read

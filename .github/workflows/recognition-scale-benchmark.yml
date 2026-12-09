@@ -1,9 +1,5 @@
 name: Recognition catalog scale benchmark
 on:
-  push:
-    branches: [integration-recognition-rebuild]
-    paths:
-      - .github/workflows/recognition-scale-benchmark.yml
   workflow_dispatch:
 permissions:
   contents: read

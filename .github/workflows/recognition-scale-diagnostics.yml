@@ -1,9 +1,5 @@
 name: Recognition catalog scale diagnostics
 on:
-  push:
-    branches: [integration-recognition-rebuild]
-    paths:
-      - .github/workflows/recognition-scale-diagnostics.yml
   workflow_dispatch:
 permissions:
   contents: read

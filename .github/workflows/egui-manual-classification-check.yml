@@ -1,7 +1,7 @@
 name: Native egui interaction, management and workflow regression
 on:
   push:
-    branches: [main, integration-recognition-rebuild]
+    branches: [main]
     paths:
       - .github/workflows/egui-manual-classification-check.yml
       - scripts/check-recognition-architecture.py
