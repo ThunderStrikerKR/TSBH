@@ -5058,8 +5058,10 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
             }
             if let Some(basis)=price.get("pricingBasis").filter(|value|!value.is_null()){
                 if !basis.is_object() ||
-                   !matches!(basis.get("schema").and_then(Value::as_u64),Some(1|2)) ||
-                   (basis["schema"]==2 &&
+                   !matches!(basis.get("schema").and_then(Value::as_u64),
+                       Some(1|2|crate::pricing_basis::SCHEMA_VERSION)) ||
+                   (matches!(basis.get("schema").and_then(Value::as_u64),
+                       Some(2|crate::pricing_basis::SCHEMA_VERSION)) &&
                     !basis.pointer("/orderInputs/recipients")
                         .is_some_and(Value::is_array)) {
                     return Err("거래처·상품·운임 계산 기준 스냅샷이 올바르지 않습니다.".into());
@@ -5361,7 +5363,7 @@ mod cached_reception_roundtrip_tests {
         ).unwrap();
         drop(conn);
         let store=PreviewStore{path:path.clone()};
-        let quote=json!({
+        let mut quote=json!({
             "sourceRaw":"원문","orderId":"order-1","orderType":"AGENCY",
             "clientId":"c1","authorityRevision":44,"status":"REVIEW",
             "shippingFee":3000,"shippingVersion":1,
@@ -5381,6 +5383,11 @@ mod cached_reception_roundtrip_tests {
                     "quantity":2,"unitPrice":6000}]
             }],"candidates":[],"unassigned":[]
         });
+        // Exercise the actual current producer, not a hand-written legacy basis.
+        quote["pricingBasis"]=crate::pricing_basis::snapshot(
+            &json!({}),&json!({"id":"c1","tier":"wholesale"}),&recognized
+        );
+        assert_eq!(quote["pricingBasis"]["schema"],5);
         let cache=json!({
             "reference":[{"remote":null,"remoteError":null,
                 "itemPrices":[{"retail":6000,"error":null}]}],
@@ -5404,6 +5411,11 @@ mod cached_reception_roundtrip_tests {
             raw:"원문".into(),order_type:"AGENCY".into(),revision:0,
             active_id:Some("order-1".into()),drafts:vec![draft]
         };
+        let mut invalid=source.clone();
+        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]["schema"]=json!(6);
+        assert!(store.save_source(&invalid).is_err());
+        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]=json!({"schema":5});
+        assert!(store.save_source(&invalid).is_err());
         assert_eq!(store.save_source(&source).unwrap(),1);
         let loaded=store.load_source().unwrap();
         assert_eq!(loaded.revision,1);
