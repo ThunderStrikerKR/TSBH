@@ -410,5 +410,18 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "postUi03": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-09",
+    "mainBase": "39d5bddaf6dc675a0a2c754d16bcaf32cf4ec518",
+    "files": {
+      "egui-app/src/main.rs": "1c413d39e4ae499d439b605413637ce8a994693a",
+      "src-tauri/src/business_core/rules/mod.rs": "2f832bb9755631cfc7b3fb7348aed09d3117cf3e"
+    },
+    "scope": "Show entered freight without client quote through existing native manual amount and remote multiplier; leave native quote, draft persistence and client rebind authoritative.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }

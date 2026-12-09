@@ -819,11 +819,13 @@ pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:
         .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
-    if recipient["quickDelivery"]==true{
-        return quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
-    }
-    if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
-    let line=quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
+    let quick=recipient["quickDelivery"]==true;
+    if !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
+    let Some(quote)=quote else{
+        return gateway::rules::unquoted_manual_freight(recipient);
+    };
+    let line=quote.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
+    if quick{return line["appliedCharge"].as_i64();}
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
     else{line["appliedCharge"].as_i64()}
 }
@@ -831,11 +833,13 @@ fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_js
 /// Display the charged freight, not the retained parcel tariff.
 /// Legacy prepaid snapshots may contain only appliedCharge.
 fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_json::Value)->Option<i64>{
-    if recipient["quickDelivery"]==true{
-        return quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?["appliedCharge"].as_i64();
-    }
-    if recipient["freightCode"].as_str()==Some("020"){return Some(0);}
-    let line=quoted_freight_line(quote?,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
+    let quick=recipient["quickDelivery"]==true;
+    if !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
+    let Some(quote)=quote else{
+        return gateway::rules::unquoted_manual_freight(recipient);
+    };
+    let line=quoted_freight_line(quote,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
+    if quick{return line["appliedCharge"].as_i64();}
     if let Some(billable)=line.get("billableCharge"){billable.as_i64()}
     else{line["appliedCharge"].as_i64()}
 }
@@ -855,6 +859,20 @@ mod quote_identity_tests {
         recipient["freightCode"]=serde_json::json!("010");
         assert_eq!(quoted_billable_freight(Some(&quote),&recipient),Some(8000));
         assert_eq!(quoted_billable_freight(None,&recipient),None);
+        recipient["shippingCharges"]=serde_json::json!({"FACTORY":5000,"STORE":3000});
+        assert_eq!(quoted_billable_freight(None,&recipient),Some(5000));
+        assert_eq!(indexed_billable_freight(None,&recipient),Some(5000));
+        recipient["dispatchOrigin"]=serde_json::json!("STORE");
+        assert_eq!(indexed_billable_freight(None,&recipient),Some(3000));
+        recipient["address"]=serde_json::json!("제주특별자치도 제주시 연동 1");
+        assert_eq!(quoted_billable_freight(None,&recipient),Some(6000));
+        recipient["freightCode"]=serde_json::json!("020");
+        assert_eq!(indexed_billable_freight(None,&recipient),Some(0));
+        recipient["freightCode"]=serde_json::json!("010");
+        recipient["shippingCharges"]["STORE"]=serde_json::json!(0);
+        assert_eq!(quoted_billable_freight(None,&recipient),Some(0));
+        recipient["shippingCharges"]["STORE"]=serde_json::Value::Null;
+        assert_eq!(indexed_billable_freight(None,&recipient),None);
         assert_eq!(quote["freightLines"][0]["appliedCharge"],8000);
     }
 

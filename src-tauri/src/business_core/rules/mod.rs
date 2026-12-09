@@ -421,6 +421,15 @@ pub(super) fn manual_unit_price(item:&Value)->Result<Option<i64>,String>{
 pub(super) fn manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,String>{
     manual_amount(field(field(recipient,"shippingCharges"),origin))
 }
+/// An entered draft amount is available before a dealer quote exists.
+/// Reuse the native base amount and the sole remote-area multiplier;
+/// absence of an override remains unknown, never an automatic tariff.
+pub(crate) fn unquoted_manual_freight(recipient:&Value)->Option<i64>{
+    let origin=field(recipient,"dispatchOrigin").as_str()
+        .filter(|origin|!origin.is_empty()).unwrap_or("FACTORY");
+    let base=manual_freight(recipient,origin).ok()??;
+    remote_delivery::multiply(Some(base),recipient)
+}
 #[cfg(test)]
 mod manual_amount_priority_tests{
     use super::*;
