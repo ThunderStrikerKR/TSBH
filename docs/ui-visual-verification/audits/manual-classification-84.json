@@ -10,7 +10,8 @@
     "egui-app/src/native_order_change.rs",
     "egui-app/src/recognition_learning_store.rs",
     "egui-app/src/review_notice.rs",
-    "egui-app/src/review_panel.rs"
+    "egui-app/src/review_panel.rs",
+    "egui-app/src/layout.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -395,5 +396,19 @@
       "egui-app/src/review_panel.rs": "aa22cf5ba699fc7380df0d2d1506e0aaa9de4477"
     },
     "reason": "병합 후보의 정적 변경 범위 기록만. 기존 사용자 조작 7/7 및 이전 CI는 이 신규 소스의 Windows 실화면 합격 근거가 아니다."
+  },
+  "postUi02": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-09",
+    "baseline": "006e05b",
+    "mainBase": "931489636de517a6ba4877de33c162b9375ec69f",
+    "files": {
+      "egui-app/src/layout.rs": "475cbd86597b204b25dfb8ae2ca287a6020d5a21",
+      "egui-app/src/main.rs": "fac9776f2ed91d184dd6fec70fe8dc27b07d0b54"
+    },
+    "scope": "Restore two former adjacent detail splitters and scoped layout persistence; keep latest default geometry, fixed summary and all unrelated UI.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }

@@ -19,9 +19,8 @@ pub const MIN_WIDTHS: [f32; PANEL_COUNT] = [392.0, 250.0, 250.0, 350.0];
 pub const DEFAULT_RATIOS: [f32; PANEL_COUNT] = [20.9, 24.155, 32.545, 22.4];
 const PREVIOUS_DEFAULT_RATIOS: [f32; PANEL_COUNT] = [20.9, 28.4, 28.3, 22.4];
 const LEGACY_DEFAULT_RATIOS: [f32; PANEL_COUNT] = [20.0, 29.0, 29.0, 22.0];
-// The middle column owns a fixed recipient card and a fixed order total.
-// Review receives 85% of its former equal share; all released height
-// goes to items. Persisted source/message and legacy middle ratios do not apply.
+// Default middle-column geometry keeps the approved recipient and total sizes.
+// Review receives 85% of its former equal share; user adjustments are independent.
 const REVIEW_HEIGHT_FACTOR:f32=0.85;
 pub const SOURCE_MIN: f32 = 275.0;
 pub const MESSAGE_MIN: f32 = 160.0;
@@ -31,6 +30,8 @@ pub const VERTICAL_DEFAULT: f32 = 0.5;
 pub struct LayoutState {
     pub ratios: [f32; PANEL_COUNT],
     pub source_ratio: f32,
+    // Cumulative boundaries in the three detail panes, excluding the gutters.
+    pub detail_ratios: Option<[f32; 2]>,
 }
 
 impl Default for LayoutState {
@@ -38,6 +39,7 @@ impl Default for LayoutState {
         Self {
             ratios: DEFAULT_RATIOS,
             source_ratio: VERTICAL_DEFAULT,
+            detail_ratios: None,
         }
     }
 }
@@ -111,17 +113,24 @@ impl LayoutState {
         Self {
             ratios: if unmodified_legacy_preset { DEFAULT_RATIOS } else { ratios },
             source_ratio: parts[PANEL_COUNT].clamp(0.05, 0.95),
-            // Legacy seven-value layouts are accepted, but their last two
-            // middle-column splitter ratios no longer control geometry.
+            detail_ratios: match parts.get(PANEL_COUNT + 1..) {
+                Some([first, second]) if (0.0..=1.0).contains(first)
+                    && (0.0..=1.0).contains(second) && first <= second => Some([*first, *second]),
+                _ => None,
+            },
         }
     }
 
     pub fn as_string(&self) -> String {
-        format!(
+        let mut saved = format!(
             "{:.5},{:.5},{:.5},{:.5},{:.5}",
             self.ratios[0], self.ratios[1],
             self.ratios[2], self.ratios[3], self.source_ratio
-        )
+        );
+        if let Some([first, second]) = self.detail_ratios {
+            saved.push_str(&format!(",{first:.5},{second:.5}"));
+        }
+        saved
     }
 
     /// Return columns that fill the available area, respect independent
@@ -201,7 +210,7 @@ impl LayoutState {
     /// former review height to items, while preserving the review header.
     /// In a short window reduce the recipient viewport only as necessary
     /// to protect the two variable card headers. Its body can scroll.
-    pub fn detail_heights(&self, available: f32) -> [f32; 3] {
+    fn default_detail_heights(available: f32) -> [f32; 3] {
         use crate::theme;
         let space = (available - 2.0 * SPLITTER).max(0.0);
         let summary = (theme::RECEPTION_ORDER_TOTAL_SECTION_HEIGHT
@@ -215,6 +224,68 @@ impl LayoutState {
         let review = (previous_review * REVIEW_HEIGHT_FACTOR)
             .max(theme::RECEPTION_SECTION_CHROME_HEIGHT.min(previous_review));
         [review, recipient, space - review - recipient]
+    }
+
+    // Do not require more space than the existing compact default can supply.
+    // Keep each header, a usable row where available, and the fixed total.
+    fn detail_min_heights(available: f32) -> [f32; 3] {
+        use crate::theme;
+        let default = Self::default_detail_heights(available);
+        let chrome = theme::RECEPTION_SECTION_CHROME_HEIGHT;
+        let summary = theme::RECEPTION_ORDER_TOTAL_SECTION_HEIGHT
+            + theme::RECEPTION_ORDER_TOTAL_SECTION_GAP;
+        [
+            default[0].min(chrome + theme::INPUT_HEIGHT),
+            default[1].min(chrome + theme::INPUT_HEIGHT),
+            default[2].min(summary + chrome + theme::INPUT_HEIGHT),
+        ]
+    }
+
+    pub fn detail_heights(&self, available: f32) -> [f32; 3] {
+        let default = Self::default_detail_heights(available);
+        let Some([first_ratio, second_ratio]) = self.detail_ratios else { return default; };
+        let space = (available - 2.0 * SPLITTER).max(0.0);
+        let minimum = Self::detail_min_heights(available);
+        let lower = minimum[0] + minimum[1];
+        let upper = (space - minimum[2]).max(lower);
+        let second_end = (space * second_ratio).clamp(lower, upper).min(space);
+        let first = (space * first_ratio).clamp(
+            minimum[0].min(second_end),
+            (second_end - minimum[1]).max(minimum[0].min(second_end)),
+        );
+        [first, (second_end - first).max(0.0), (space - second_end).max(0.0)]
+    }
+
+    /// Restore the former adjacent-pair drag; the other pane stays unchanged.
+    pub fn resize_detail_pair(&mut self, original: [f32; 3], index: usize, delta: f32) {
+        if index >= 2 || !delta.is_finite() { return; }
+        let total: f32 = original.iter().sum();
+        if total <= 0.0 { return; }
+        let minimum = Self::detail_min_heights(total + 2.0 * SPLITTER);
+        let pair = original[index] + original[index + 1];
+        let lower = minimum[index].min(pair);
+        let target = (original[index] + delta).clamp(
+            lower, (pair - minimum[index + 1]).max(lower),
+        );
+        let mut heights = original;
+        heights[index] = target;
+        heights[index + 1] = pair - target;
+        self.detail_ratios = Some([heights[0] / total, (heights[0] + heights[1]) / total]);
+    }
+
+    pub fn reset_detail_pair(&mut self, index: usize, available: f32) {
+        if index >= 2 { return; }
+        let original = self.detail_heights(available);
+        let default = Self::default_detail_heights(available);
+        let delta = if index == 0 {
+            default[0] - original[0]
+        } else {
+            default[0] + default[1] - original[0] - original[1]
+        };
+        self.resize_detail_pair(original, index, delta);
+        if self.detail_heights(available).iter().zip(default).all(|(a,b)| (*a-b).abs() < 0.01) {
+            self.detail_ratios = None;
+        }
     }
 
     pub fn resize_vertical(&mut self, current_first: f32, delta: f32, available: f32) {
@@ -265,6 +336,7 @@ mod geometry_contract {
         let state = LayoutState {
             ratios: [420.0, 410.0, 530.0, 390.0],
             source_ratio: 0.63,
+            detail_ratios: None,
         };
         let restored = LayoutState::from_string(Some(state.as_string()));
         for width in [1260.0, 1637.0, 1908.0] {
@@ -312,13 +384,15 @@ mod geometry_contract {
     }
 
     #[test]
-    fn legacy_middle_ratios_are_ignored_but_other_splits_survive() {
+    fn saved_middle_ratios_and_other_splits_survive() {
         let legacy=LayoutState::from_string(Some("350,440,500,380,0.65,0.10,0.90".into()));
         assert_eq!(legacy.ratios,[350.0,440.0,500.0,380.0]);
         assert!((legacy.source_ratio-0.65).abs()<0.00001);
-        assert_eq!(legacy.as_string().split(',').count(),PANEL_COUNT+1);
+        assert_eq!(legacy.detail_ratios,Some([0.10,0.90]));
+        assert_eq!(legacy.as_string().split(',').count(),PANEL_COUNT+3);
+        let restored=LayoutState::from_string(Some(legacy.as_string()));
         for height in [500.0,700.0,1000.0,1200.0] {
-            assert_eq!(legacy.detail_heights(height),LayoutState::default().detail_heights(height));
+            assert_eq!(legacy.detail_heights(height),restored.detail_heights(height));
         }
     }
 
