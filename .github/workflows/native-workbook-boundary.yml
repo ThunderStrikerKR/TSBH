@@ -2,7 +2,7 @@
 name: Native client and factory XLSX boundary
 on:
   push:
-    branches: [main, integration/v0.8.0-security-i09]
+    branches: [main]
     paths:
       - 'egui-app/src/excel_aggregate.rs'
       - 'egui-app/src/native_workbooks.rs'
@@ -77,5 +77,5 @@ jobs:
       - name: Benchmark native Rust XLSX publication (10k and 100k prior records)
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui accumulated_history_publication_benchmark_10000_and_100000 -- --ignored --nocapture --test-threads=1
       - name: Benchmark S08 Windows original protection (isolated, before and after)
-        if: github.ref == 'refs/heads/integration/v0.8.0-security-i09'
+        if: ${{ false }} # Retired I09-only evidence path; never ran on MAIN.
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui s08_original_protection_windows_benchmark -- --ignored --nocapture --test-threads=1

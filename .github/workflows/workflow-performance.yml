@@ -1,7 +1,7 @@
 name: Native Rust release performance and projection regression
 on:
   push:
-    branches: [main, integration/v0.8.0-security, integration/v0.8.0-security-i09]
+    branches: [main]
     paths:
       - .github/workflows/workflow-performance.yml
       - src-tauri/src/business_core/**

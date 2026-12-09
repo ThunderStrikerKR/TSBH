@@ -1,7 +1,7 @@
 name: Native Rust output and dispatcher regression
 on:
   push:
-    branches: [main, integration/v0.8.0-security, integration/v0.8.0-security-i09]
+    branches: [main]
     paths:
       - 'src-tauri/src/business_core/**'
       - 'src-tauri/resources/state-seed.json'

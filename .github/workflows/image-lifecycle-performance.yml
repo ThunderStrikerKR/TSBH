@@ -1,10 +1,5 @@
 name: IMG-08 isolated Windows image performance
 on:
-  push:
-    branches: [integration/v0.8.0-security-i09]
-    paths:
-      - .github/workflows/image-lifecycle-performance.yml
-      - egui-app/src/folder_image_performance.rs
   workflow_dispatch:
 permissions:
   contents: read

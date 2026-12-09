@@ -1,7 +1,7 @@
 name: egui unused code gate
 on:
   push:
-    branches: [main, integration/v0.8.0-security, integration/v0.8.0-security-i09]
+    branches: [main]
     paths:
       - 'egui-app/**'
       - 'crates/bando-data-access/**'

@@ -1,7 +1,7 @@
 name: Native reception and SQLite regression
 on:
   push:
-    branches: [main, integration/v0.8.0-security-i09]
+    branches: [main]
     paths:
       - 'src-tauri/src/**'
       - 'crates/bando-data-access/**'
@@ -55,7 +55,7 @@ jobs:
           if (-not ($output | Where-Object { $_ -match 'test result: ok\. (?:1[0-9]|[2-9][0-9]|[1-9][0-9]{2,}) passed; 0 failed; 0 ignored;' })) { throw "Expected at least ten actual backup regressions" }
 
       - name: Measure image journal merge on identical synthetic snapshots
-        if: github.event_name == 'push' && github.ref == 'refs/heads/integration/v0.8.0-security-i09' && contains(github.event.head_commit.message, '[image-journal-bench]')
+        if: ${{ false }} # Retired I09-only benchmark; never ran on MAIN.
         shell: pwsh
         run: |
           $records = @()

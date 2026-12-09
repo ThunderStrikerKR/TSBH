@@ -40,6 +40,23 @@
 - 실행 직전 7개 승인 HEAD와 MAIN ancestry, 로컬 worktree/열린 PR/활성 외부 참조, 필요한 기존 증거 및 태그·삭제 이벤트의 CI 영향을 확인한다. 태그 5개는 원격에서 동일 커밋을 가리키는지 확인된 후에만 원래 브랜치를 lease로 삭제한다. 과거 workflow의 역사적 실행 조건은 원본을 바꾸지 않고 보존하되 실제 재사용이 필요하면 명시적으로 원래 ref를 복원한다. 현재 MAIN의 200차 수동 portable acceptance 조건은 완료된 과거 실행 경로로만 취급하며 현재 배포 승인이나 필수 검사를 대체하지 않는다. 다른 활성 참조, HEAD 변경, 태그 충돌, 자동 CI 실행 위험 또는 미보존 필수 증거가 있으면 해당 작업을 중단한다.
 - 이번 예외는 위 7개에만 적용한다. 이전 Bundle/Artifact, 나머지 원격 브랜치와 PR, 운영 소스·데이터·기존 필수 검사·GitHub 보호 설정·배포 승인 조건은 유지한다. 신규 CI/빌드/회귀검사와 검사 우회 금지.
 
+## 과거 보안 및 종료 PR 브랜치 보관 이관 — 2026-12-10 (261차 후속 사용자 승인)
+
+- 다음 6개만 기존 검증된 Bundle 이관 예외의 추가 대상으로 승인한다. PR #67/#76/#78은 원래 HEAD로 미병합 종료되었으며, PR #77/#90의 기존 운영 소스 통합과 별개로 과거 고유 변경 전체의 기능 동등성 또는 폐기를 선언하지 않는다.
+
+| 원격 브랜치 | 승인 기준 HEAD |
+| --- | --- |
+| audit-154-p01-p02 | 27a21245312d0114b62cfcf1d0034f8106221b8f |
+| test/191-env14-release-acceptance | fdb05c3c029e1f5ad490ea7a2f5b3fc4a589d0e0 |
+| test/199-integrated-native-perf | 1d9994ce6e40360e32b0916acfbd93735dc839f5 |
+| security/v0.8.0-pre-release | a867d4b5cb2ef0119039d723f0ec97aa80e5144e |
+| integration/v0.8.0-security | d403db382baf8a5e156d6d757efdfd1648142665 |
+| integration/v0.8.0-security-i09 | d35c3efaef6bff4c9815e7dcef411f89e18c08e3 |
+
+- 기존 46개 Bundle/Artifact를 변경하지 않고 6개 정확한 원격 ref의 전체 Git 이력을 별도 단일 Bundle로 저장한다. 기존 verify/list-heads SHA·ref 전수 일치, SHA256 및 목록 보존, 필요한 기존 로그·Artifact의 별도 보관 조건을 그대로 적용한다. 기존 기록을 재사용하며 미회수 원본 증거를 재생성하기 위한 CI는 실행하지 않는다.
+- MAIN의 위 보안 브랜치 전용 자동 실행 조건만 퇴역시킨다. MAIN push/PR/수동 검사, 독립 OCR 승인, Full/Update/선택 이미지 패키지, 운영 DB 복원·ACL·SMB 및 현장 배포 승인 조건은 유지한다. I09에서만 실행되던 세 job/step은 MAIN 검사로 전환하지 않으며 과거 코드를 보존한다. IMG-08의 기존 수동 실행은 유지한다. 과거 ref의 재현이 필요하면 기존 Bundle로 복원한다.
+- 삭제 전 열린 PR, 활성 workflow/작업 참조, 로컬 worktree, 정확한 HEAD, 필요한 증거 보존 및 자동 CI 영향 확인 후 승인된 ref만 lease로 삭제한다. 이전 사본에 남은 참조는 활성 사용 여부를 구분하고 별도 명시적 근거 없이는 예외 처리하지 않는다. 나머지 브랜치/PR, 기존 필수 검사 및 배포 승인, 운영 소스·데이터·GitHub 보호 설정은 변경하지 않는다. 신규 CI·빌드·회귀검사 및 검사 우회 금지.
+
 ## 작업 종료 기준
 
 - Rust 이전 작업 완료: 실제 운영 UI의 업무 판단이 Rust를 호출하고, 원래 TS 테스트 오라클과 동등하며, 업무 데이터 보존과 Windows 네이티브 동작을 확인한 상태.

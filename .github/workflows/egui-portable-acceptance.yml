@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows-egui-portable:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/security/v0.8.0-pre-release' || github.ref == 'refs/heads/integration/v0.8.0-security' || github.ref == 'refs/heads/integration/v0.8.0-security-i09' || github.ref == 'refs/heads/integration/200-env14-residual'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integration/200-env14-residual'
     permissions:
       contents: read
       actions: read

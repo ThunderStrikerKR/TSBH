@@ -1,7 +1,7 @@
 name: Native dependency security audit
 on:
   push:
-    branches: [main, security/v0.8.0-pre-release, integration/v0.8.0-security, integration/v0.8.0-security-i09]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
