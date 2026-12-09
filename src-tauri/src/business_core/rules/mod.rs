@@ -421,14 +421,12 @@ pub(super) fn manual_unit_price(item:&Value)->Result<Option<i64>,String>{
 pub(super) fn manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,String>{
     manual_amount(field(field(recipient,"shippingCharges"),origin))
 }
-/// An entered draft amount is available before a dealer quote exists.
-/// Reuse the native base amount and the sole remote-area multiplier;
-/// absence of an override remains unknown, never an automatic tariff.
-pub(crate) fn unquoted_manual_freight(recipient:&Value)->Option<i64>{
-    let origin=field(recipient,"dispatchOrigin").as_str()
-        .filter(|origin|!origin.is_empty()).unwrap_or("FACTORY");
-    let base=manual_freight(recipient,origin).ok()??;
-    remote_delivery::multiply(Some(base),recipient)
+/// A staff-entered base charge, with the existing remote multiplier applied
+/// exactly once. Both native quote and unquoted display use this rule.
+pub(crate) fn applied_manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,String>{
+    let Some(base)=manual_freight(recipient,origin)? else{return Ok(None);};
+    remote_delivery::multiply(Some(base),recipient).map(Some)
+        .ok_or_else(||"도서/산간 적용 운임이 안전한 정수 범위를 초과했습니다.".into())
 }
 #[cfg(test)]
 mod manual_amount_priority_tests{

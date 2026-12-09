@@ -818,11 +818,17 @@ pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
         .is_some_and(|line|matches!(line["billingReason"].as_str(),Some("EXEMPT"|"DIRECT_EXEMPT")))
 }
+/// Choose the current draft's origin; the native engine owns the amount.
+fn unquoted_manual_freight(recipient:&serde_json::Value)->Option<i64>{
+    let origin=recipient["dispatchOrigin"].as_str()
+        .filter(|origin|!origin.is_empty()).unwrap_or("FACTORY");
+    gateway::rules::applied_manual_freight(recipient,origin).ok().flatten()
+}
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
     let quick=recipient["quickDelivery"]==true;
     if !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let Some(quote)=quote else{
-        return gateway::rules::unquoted_manual_freight(recipient);
+        return unquoted_manual_freight(recipient);
     };
     let line=quote.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if quick{return line["appliedCharge"].as_i64();}
@@ -836,7 +842,7 @@ fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_jso
     let quick=recipient["quickDelivery"]==true;
     if !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
     let Some(quote)=quote else{
-        return gateway::rules::unquoted_manual_freight(recipient);
+        return unquoted_manual_freight(recipient);
     };
     let line=quoted_freight_line(quote,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?;
     if quick{return line["appliedCharge"].as_i64();}
@@ -1071,7 +1077,6 @@ struct WorkflowSourceDisplay{
 }
 struct BandoEgui {
     brand_texture: Option<egui::TextureHandle>,
-    minimum_window_scale: Option<f32>,
     gateway: Arc<dyn gateway::BandoGateway>,
     page: Page,
     navigation_snapshots: view_state::NavigationSnapshots<8>,
@@ -1225,7 +1230,6 @@ impl BandoEgui {
     fn with_layout(layout:layout::LayoutState)->Self{
         Self {
             brand_texture: None,
-            minimum_window_scale: None,
             gateway: Arc::new(gateway::LocalGateway),
             page: Page::Reception,
             navigation_snapshots:view_state::NavigationSnapshots::new(Page::Reception as usize),
@@ -6057,12 +6061,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         } else {
                             0.0
                         };
-                        // Once per logical scale, reserve the entire unwrapped
-                        // header using the very same fonts and button geometry.
-                        // Defer native minimum changes while maximized, so a
-                        // restored maximized window is not resized by winit.
-                        let scale=ctx.pixels_per_point();
-                        if !maximized && self.minimum_window_scale!=Some(scale){
+                        // The native window owner schedules minimum-size
+                        // changes. Measure the current logical header only
+                        // when that owner needs to refresh the constraint.
+                        self.window_state.update_minimum_size(ctx,||{
                             let mut menu_width=0.0_f32;
                             let mut active_extra=0.0_f32;
                             for page in Page::ALL {
@@ -6081,11 +6083,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 +bar.spacing().item_spacing.x*(Page::ALL.len()+1) as f32
                                 +crate::button::header_actions_min_width(bar);
                             let minimum=minimum_workspace_window_width().max(header_width.ceil());
-                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
-                                Vec2::new(minimum,MIN_WINDOW_HEIGHT)
-                            ));
-                            self.minimum_window_scale=Some(scale);
-                        }
+                            Vec2::new(minimum,MIN_WINDOW_HEIGHT)
+                        });
                         let (_, brand_slot) = bar.shared_allocate_space(Vec2::new(
                             icon_and_gap + wordmark.size().x,
                             theme::HEADER_HEIGHT,
@@ -6611,39 +6610,31 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             },
         );
 
-        let response = ui.interact(
-            splitter_rect, ui.make_persistent_id("source-message-splitter"),
-            Sense::click_and_drag(),
+        let gesture=crate::drag_drop::vertical_splitter(
+            ui,splitter_rect,ui.make_persistent_id("source-message-splitter")
         );
         #[cfg(test)]
-        crate::ui_test_support::record_control_response("source-message splitter",&response,ui.clip_rect(),None);
-        if response.hovered() || response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
-        crate::ui_layout::paint_dock_splitter(
-            ui, splitter_rect, false,
-            response.hovered() || response.dragged(),
-        );
-        if response.drag_started() {
+        crate::ui_test_support::record_control_response("source-message splitter",&gesture.response,ui.clip_rect(),None);
+        if gesture.began {
             self.dragging_vertical = Some(VerticalSplitDrag {
                 initial_source_height: source_height,
                 available_height: height,
             });
         }
-        if response.dragged() {
+        if let Some(delta)=gesture.motion {
             if let Some(drag) = self.dragging_vertical {
                 self.layout.resize_vertical(
                     drag.initial_source_height,
-                    response.total_drag_delta().unwrap_or_default().y,
+                    delta,
                     drag.available_height,
                 );
             }
         }
-        if response.drag_stopped() && self.dragging_vertical.is_some() {
+        if gesture.ended && self.dragging_vertical.is_some() {
             self.dragging_vertical = None;
             let _ = self.layout.save();
         }
-        if response.double_clicked() {
+        if gesture.response.double_clicked() {
             self.layout.reset_vertical();
             let _ = self.layout.save();
         }
@@ -7820,31 +7811,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Restore the pre-006e05b drag lifecycle using the current snapped gutters.
         for (index, splitter_rect) in [(0, first_sep), (1, second_sep)] {
             let id = ui.make_persistent_id(("detail-splitter", index));
-            let response = ui.interact(splitter_rect, id, Sense::click_and_drag());
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            }
-            crate::ui_layout::paint_dock_splitter(
-                ui, splitter_rect, false, response.hovered() || response.dragged(),
-            );
-            if response.drag_started() {
+            let gesture=crate::drag_drop::vertical_splitter(ui,splitter_rect,id);
+            if gesture.began {
                 self.dragging_detail = Some(DetailSplitDrag { index, initial_heights });
             }
-            if response.dragged() {
+            if let Some(delta)=gesture.motion {
                 if let Some(drag) = self.dragging_detail {
                     if drag.index == index {
-                        let delta = response.total_drag_delta().unwrap_or_default().y;
                         self.layout.resize_detail_pair(drag.initial_heights, index, delta);
                     }
                 }
             }
-            if response.drag_stopped()
+            if gesture.ended
                 && self.dragging_detail.is_some_and(|drag| drag.index == index)
             {
                 self.dragging_detail = None;
                 let _ = self.layout.save();
             }
-            if response.double_clicked() {
+            if gesture.response.double_clicked() {
                 self.layout.reset_detail_pair(index, full_height);
                 let _ = self.layout.save();
             }

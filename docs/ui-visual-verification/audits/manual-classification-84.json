@@ -12,7 +12,9 @@
     "egui-app/src/review_notice.rs",
     "egui-app/src/review_panel.rs",
     "egui-app/src/layout.rs",
-    "egui-app/src/button/mod.rs"
+    "egui-app/src/button/mod.rs",
+    "egui-app/src/drag_drop.rs",
+    "egui-app/src/window_state.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -434,6 +436,23 @@
       "egui-app/src/button/mod.rs": "53134e78606658ed5438bbfdedf53c480e767889"
     },
     "scope": "Native minimum inner width uses the unchanged brand, existing navigation font and button padding/spacing, notification width and three window controls; preserves workspace minimum plus outer margins and minimum height. No layout redesign or new resize path.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "postUi257AuditFix": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-09",
+    "mainBase": "a978113dfb98b999b516dd938de651b63d3819c2",
+    "files": {
+      "egui-app/src/main.rs": "0407335343b5a408a8e76de0b02ec299a49e0ff8",
+      "egui-app/src/button/mod.rs": "15ddf73a22947a8bfa995891904586ca70a4369d",
+      "egui-app/src/drag_drop.rs": "92f6715b629492cb55c1fbd21805acc33230c121",
+      "egui-app/src/window_state.rs": "45667f1170f56aab961143565086729288b117a9",
+      "src-tauri/src/business_core/rules/mod.rs": "7852ed293672340ed20a84e7c8b4dd0729067646",
+      "src-tauri/src/business_core/rules/shipping.rs": "aed0cf38bb7f438659cbd901ec440372c0d36d02"
+    },
+    "scope": "Resolve existing CI ownership findings in shared native height gesture, semantic text color, native window minimum-size owner; use the same applied manual freight rule for quote and no-quote display. Existing validators, layout, billing and storage contracts unchanged.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

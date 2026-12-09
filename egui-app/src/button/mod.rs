@@ -66,7 +66,8 @@ const NAVIGATION_PADDING_X: f32 = 12.0;
 /// its label or allocating a second interactive widget.
 pub(crate) fn navigation_intrinsic_width(ui: &Ui, label: &str, active: bool) -> f32 {
     let text = egui::WidgetText::from(typography::action_label(
-        label, typography::FONT_MAIN_NAV, active, Color32::WHITE,
+        label, typography::FONT_MAIN_NAV, active,
+        theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
     ));
     let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend),
         f32::INFINITY, egui::TextStyle::Button);

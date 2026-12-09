@@ -145,6 +145,7 @@ mod native{
     }
     #[derive(Default)]
     pub struct Tracker{
+        pub(super) minimum_scale:Option<(Option<f32>,f32)>,
         initialized:bool,
         hwnd:Option<Hwnd>,
         last_write:Option<Instant>,
@@ -240,11 +241,30 @@ mod native{
 pub use native::Tracker;
 #[cfg(not(windows))]
 #[derive(Default)]
-pub struct Tracker;
+pub struct Tracker{
+    minimum_scale:Option<(Option<f32>,f32)>,
+}
 #[cfg(not(windows))]
 impl Tracker{
     pub fn update(&mut self,_ctx:&eframe::egui::Context){}
     pub fn finish(&mut self){}
+}
+impl Tracker{
+    /// Native viewport constraint ownership. Winit converts logical points
+    /// to physical pixels; track its native scale and egui zoom inputs.
+    /// Do not request a resize while the OS window is maximized.
+    pub(crate) fn update_minimum_size(&mut self,ctx:&eframe::egui::Context,
+        measure:impl FnOnce()->eframe::egui::Vec2){
+        let (maximized,native_scale)=ctx.input(|input|{
+            let viewport=input.viewport();
+            (viewport.maximized.unwrap_or(false),viewport.native_pixels_per_point)
+        });
+        if maximized{return;}
+        let scale=(native_scale,ctx.zoom_factor());
+        if self.minimum_scale==Some(scale){return;}
+        ctx.send_viewport_cmd(eframe::egui::ViewportCommand::MinInnerSize(measure()));
+        self.minimum_scale=Some(scale);
+    }
 }
 #[cfg(test)]
 mod tests{

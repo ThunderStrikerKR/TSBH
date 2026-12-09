@@ -1,6 +1,7 @@
 //! Shared business drag-and-drop interaction and presentation.
 //! Domain payloads, mutation authorization and persistence remain with the
-//! owning screen. Window movement and split resizing are not business drops.
+//! owning screen. Native splitter gestures share only pointer handling here;
+//! they never create or consume a business drag payload.
 use eframe::egui::{self,Context,Id,LayerId,Pos2,Rect,Response,Sense,Ui,Vec2};
 use std::{any::Any,sync::Arc};
 use crate::{theme,typography};
@@ -9,6 +10,27 @@ use crate::ui_layout::geometry::SharedPainterClipExt as _;
 pub(crate) fn sense(enabled:bool,draggable:bool)->Sense{
     if !enabled{Sense::hover()}else if draggable{Sense::click_and_drag()}else{Sense::click()}
 }
+/// Native height resize, deliberately separate from business payloads.
+pub(crate) struct VerticalSplitter {
+    pub response: Response,
+    pub began: bool,
+    pub motion: Option<f32>,
+    pub ended: bool,
+}
+pub(crate) fn vertical_splitter(ui:&Ui,rect:Rect,id:Id)->VerticalSplitter{
+    let response=ui.interact(rect,id,Sense::click_and_drag());
+    let moving=response.dragged();
+    let active=response.hovered()||moving;
+    if active{ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);}
+    crate::ui_layout::paint_dock_splitter(ui,rect,false,active);
+    VerticalSplitter{
+        began:response.drag_started(),
+        motion:moving.then(||response.total_drag_delta().unwrap_or_default().y),
+        ended:response.drag_stopped(),
+        response,
+    }
+}
+
 pub(crate) fn cursor(ctx:&Context,allowed:bool){
     ctx.set_cursor_icon(if allowed{egui::CursorIcon::Grabbing}else{egui::CursorIcon::NotAllowed});
 }
