@@ -23,7 +23,7 @@ mod brands;
 #[path = "catalog_clients/categories.rs"]
 mod categories;
 #[path = "catalog_clients/queries.rs"]
-mod queries;
+pub(crate) mod queries;
 #[path = "catalog_clients/editor.rs"]
 mod editor;
 #[path = "catalog_clients/aliases.rs"]

@@ -62,6 +62,25 @@ pub mod native_rules {
 pub mod native_client_search {
     pub use super::product_commands::catalog_clients::client_search::{execute,search};
 }
+/// Native recommendation entry points shared by the gateway and its benchmark.
+pub mod native_catalog_recommendations {
+    use super::product_commands::catalog_clients::queries;
+    use super::recommendation_evidence::RecommendationSnapshot;
+    use serde_json::Value;
+
+    pub fn review_product_recommendations(payload:&Value)->Result<Value,String>{
+        queries::execute("review_product_recommendations",payload)
+    }
+
+    pub fn review_prepared_recommendations(snapshot:RecommendationSnapshot,
+        payload:&Value)->Result<Value,String>{
+        if payload.get("clientId").and_then(Value::as_str).unwrap_or("")!=snapshot.client_id.as_str(){
+            return Err("추천 거래처 범위 불일치".into());
+        }
+        Ok(queries::review_recommendations_with_evidence(&snapshot.catalog,payload,snapshot.evidence))
+    }
+}
+
 pub mod native_recognition {
     pub use super::recognition::{
         execute, catalog_input_digest, initial_source_upper_bound,

@@ -1,7 +1,6 @@
 //! D14: opt-in release benchmark of the real native review recommendation query.
 //! No production database, duplicated ranking rules or timing assertions.
-#[path = "../src/catalog_query_bridge.rs"]
-mod catalog_query_bridge;
+use bando_data_access::native_catalog_recommendations as catalog_query_bridge;
 
 use bando_data_access::{CatalogIndex, product_text_evidence::ProductTextEvidence};
 use serde_json::{json, Value};

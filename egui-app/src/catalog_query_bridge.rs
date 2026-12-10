@@ -63,18 +63,11 @@ pub fn search_products(payload:&Value)->Result<Value,String>{
     native_queries::execute("search_products_with_urls",payload)
 }
 
-/// Use React ProductManager's exact Rust query, not a second egui filter.
-/// The IDs are joined back to catalog rows for display only.
-pub fn review_product_recommendations(payload:&Value)->Result<Value,String>{
-    native_queries::execute("review_product_recommendations",payload)
-}
-
-/// Typed evidence is local-only; external JSON cannot supply sales scores.
-pub fn review_prepared_recommendations(snapshot:bando_data_access::recommendation_evidence::RecommendationSnapshot,
-    payload:&Value)->Result<Value,String>{
-    if field(payload,"clientId")!=snapshot.client_id.as_str(){return Err("추천 거래처 범위 불일치".into());}
-    Ok(native_queries::review_recommendations_with_evidence(&snapshot.catalog,payload,snapshot.evidence))
-}
+// Use the actual shared query and its typed evidence boundary for both
+// normal gateway requests and the existing release benchmark.
+pub use bando_data_access::native_catalog_recommendations::{
+    review_product_recommendations,review_prepared_recommendations,
+};
 
 pub fn management_products(payload:&Value)->Result<Value,String>{
     native_queries::execute("management_products",payload)

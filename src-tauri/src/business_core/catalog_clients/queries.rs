@@ -221,7 +221,7 @@ fn review_recommendations(state:&Value,payload:&Value)->Value{
     review_recommendations_with_evidence(state,payload,
         bando_data_access::recommendation_evidence::RecommendationEvidence::from_state(state,client))
 }
-pub(super) fn review_recommendations_with_evidence(state:&Value,payload:&Value,
+pub(crate) fn review_recommendations_with_evidence(state:&Value,payload:&Value,
     evidence:bando_data_access::recommendation_evidence::RecommendationEvidence)->Value{
     let client=field(payload,"clientId");
     let context=resolution_suggestions::RecommendationContext::with_evidence(state,evidence);
@@ -349,7 +349,7 @@ fn filtered_product_search<'a>(state: &'a Value,payload:&Value)->Vec<&'a Value>{
              registered_product(p)))
         .collect()
 }
-pub(super) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
+pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
     let state=payload.get("state").unwrap_or(&Value::Null);
     let result=match operation{
         "client_candidates"=>client_search(state,payload),

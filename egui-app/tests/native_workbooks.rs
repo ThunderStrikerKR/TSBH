@@ -3,8 +3,7 @@
 mod native_workbooks;
 #[path="../../src-tauri/src/business_core/catalog_clients/client_preview.rs"]
 mod client_preview;
-#[path="../../src-tauri/src/business_core/rules/factory_reply.rs"]
-mod factory_reply;
+use bando_data_access::native_rules as factory_reply;
 use serde_json::{json,Value};
 use rust_xlsxwriter::Workbook;
 use native_workbooks::*;
@@ -62,7 +61,7 @@ fn analyze(bytes:&[u8])->Value{
     let mut p=read_factory_reply("합성.xlsx",bytes).unwrap();
     p["state"]=factory_state();p["businessDate"]=json!("2026-11-13");
     p["at"]=json!("2026-11-13T10:00:00Z");p["actor"]=json!("합성 작업자");
-    factory_reply::execute("analyze_factory_reply",&p).unwrap()
+    factory_reply::execute("analyze_factory_reply",p).unwrap()
 }
 #[test]
 fn factory_binary_q_g_columns_hash_and_native_application(){
@@ -73,7 +72,7 @@ fn factory_binary_q_g_columns_hash_and_native_application(){
     assert_eq!(source["id"],read_factory_reply("다른이름.xlsx",&bytes).unwrap()["id"]);
     let p=analyze(&bytes);
     assert_eq!(p["applied"],1);
-    let applied=factory_reply::execute("apply_factory_reply",&json!({"state":factory_state(),
+    let applied=factory_reply::execute("apply_factory_reply",json!({"state":factory_state(),
         "preview":p,"freightAt":"2026-11-13T10:00:00Z",
         "freightEventIds":["freight1"],"replyEventIds":["reply1"]})).unwrap();
     assert_eq!(applied["next"]["workflow"]["shipments"][0]["tracking"]["FACTORY"],"001234567890");
@@ -130,7 +129,7 @@ fn factory_reply_requires_actual_g_and_tracking_q_without_substituting_r(){
     missing_q["businessDate"]=json!("2026-11-13");
     missing_q["at"]=json!("2026-11-13T10:00:00Z");
     missing_q["actor"]=json!("합성");
-    let held=factory_reply::execute("analyze_factory_reply",&missing_q).unwrap();
+    let held=factory_reply::execute("analyze_factory_reply",missing_q).unwrap();
     assert_eq!(held["held"],1);
     assert_eq!(held["rows"][0]["issueCode"],"INVALID_TRACKING");
 }
