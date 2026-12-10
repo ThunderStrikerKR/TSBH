@@ -464,6 +464,29 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     let tx=conn.transaction().map_err(db_error)?;
     lookup_in_snapshot(&tx,&query,address,end,existing_postcode)
 }
+// Only an explicit selection reaches this read-only recheck. Reject a
+// candidate from another revision of the official data rather than editing
+// an address on the basis of an obsolete search result.
+pub(crate) fn verify_review_candidate(row:&Value,request:&Value)->Result<Value,String>{
+    let review=&row["addressReview"];
+    let candidate=&request["candidate"];
+    if review["kind"]!="NEAR_ADDRESS"||review!=&request["review"]||
+        review["sourceAddress"]!=row["address"]||field(review,"sourcePostcode")!=field(row,"postcode")||
+        !review["candidates"].as_array().is_some_and(|v|v.contains(candidate)){
+        return Err("주소 보정 후보가 변경되었습니다.".into());
+    }
+    let base=field(candidate,"baseAddress");
+    let address=field(candidate,"address");
+    let code=field(candidate,"postcode");
+    let mut result=lookup_exact_address(base,address,code)?;
+    if result["normalizedAddress"]!=candidate["address"]||result["postcode"]!=candidate["postcode"]||
+        result["officialAddress"]["dataDate"]!=review["dataDate"]||
+        numeric_runs(field(row,"address"))!=numeric_runs(address){
+        return Err("공식 주소 또는 자료 기준일이 변경되었습니다. 주소를 다시 확인하세요.".into());
+    }
+    result["officialAddress"]["verifiedAddress"]=json!(address);
+    Ok(result)
+}
 const NO_ADDRESS_MATCH:&str="공식 주소가 정확히 한 건 일치하지 않습니다.";
 fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
     let mut rows=address_matches(tx,&[query.to_owned()],false)?;

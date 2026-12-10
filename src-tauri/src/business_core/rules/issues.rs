@@ -483,6 +483,23 @@ fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
    evidence:Option<&'a Value>,stage:i64,customer:Option<String>,resolution:Option<&'a str>) {
     emit(result,o,Info{row,item,kind,title:title.into(),evidence,field,stage,customer,resolution});
 }
+// The proposal is advisory, not recognition evidence. A changed field or
+// confirmed address must never expose an earlier proposal as actionable.
+pub(super) fn active_address_review(row:&Value)->Option<&Value>{
+    let review=field(row,"addressReview");
+    if str_field(review,"kind")!="NEAR_ADDRESS"||
+        field(review,"sourceAddress")!=field(row,"address")||
+        str_field(review,"sourcePostcode")!=str_field(row,"postcode")||
+        rows(field(row,"confirmedFields")).iter().any(|v|v=="address"||v=="postcode")||
+        field(row,"officialAddress").is_object()||rows(field(review,"candidates")).is_empty(){
+        return None;
+    }
+    Some(review)
+}
+pub(super) fn address_review_editable(order:&Value)->bool{
+    field(order,"confirmedAt").is_null()&&field(order,"deletedAt").is_null()&&
+        field(order,"pricesLocked")!=&Value::Bool(true)&&str_field(order,"status")!="EXPORTED"
+}
 pub(super) fn order_issues(o:&Value)->Vec<Value>{
     let mut issues=super::document_review::issues(o);
     // The review is action-oriented: neither manual selection nor a missing
@@ -561,6 +578,12 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                 row.get("name"),1,Some("수취인 이름 누락 확인 부탁드립니다.".into()),None);
         }
         let address=str_field(row,"address");
+        if address_review_editable(o){
+            if let Some(review)=active_address_review(row){
+                add(&mut issues,o,Some(row),None,"ADDRESS_REVIEW","공식 주소 보정 후보 확인",
+                    "address",Some(review),1,None,None);
+            }
+        }
         let legacy=field(o,"receptionVersion").as_i64()!=Some(1);
         let address_ok=address_format_ok(row,legacy);
         if !address_ok{

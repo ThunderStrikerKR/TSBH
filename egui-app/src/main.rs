@@ -3494,6 +3494,20 @@ impl BandoEgui {
                 );
                 return;
             }
+            review_panel::Action::AddressReview{recipient_id,request}=>{
+                let Some(index)=self.analysis.as_ref().and_then(|analysis|
+                    reception_service::recipients(analysis).iter().position(|row|
+                        reception_service::text(row,"id")==recipient_id&&row["addressReview"]==request["review"])
+                )else{
+                    self.report_review_action_error(ctx,"주소 보정 후보가 변경되었습니다.");
+                    return;
+                };
+                self.selected_recipient=index;
+                self.workflow_ui.stop_preview();
+                self.link_hover.clear();
+                self.start_review_inline_action(InlineTarget{recipient_id,item_id:None,field:"addressReview"},request,ctx);
+                return;
+            }
             review_panel::Action::Candidate{recipient_id,field,value}=>{
                 let Some(index)=self.analysis.as_ref().and_then(|analysis|
                     reception_service::recipients(analysis).iter().position(|row|

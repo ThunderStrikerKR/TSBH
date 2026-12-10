@@ -889,6 +889,7 @@ pub fn apply_inline(
     }else{
         match change.field.as_str(){
             "validationApproval"|"cancelValidationApproval"|"requestCustomerInquiry"|"cancelCustomerInquiry"=>"native_validation_approval",
+            "addressReview"=>"resolve_address_review",
             "name"|"address"|"mobile"|"phone"|"note"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
             "remoteDelivery"|"vatOverride"|"quickDelivery"=>"set_manual_delivery_option",
@@ -968,6 +969,12 @@ pub fn apply_inline(
         }
         payload["state"]=state;
         payload["candidateIds"]=json!((0..20).map(|_|unique_id()).collect::<Vec<_>>());
+    }
+    if action=="resolve_address_review"&&!change.value["candidate"].is_null(){
+        let row=model["rows"].as_array().into_iter().flatten()
+            .find(|row|text(row,"id")==change.recipient_id)
+            .ok_or("주소 보정 대상 수취인이 없습니다.")?;
+        payload["verifiedAddress"]=crate::address_service::verify_review_candidate(row,&change.value)?;
     }
     let response=if action=="add_manual_item"{
         add_selected_manual_product(gateway,&order,&payload,&change.value,

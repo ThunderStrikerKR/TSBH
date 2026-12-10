@@ -83,6 +83,7 @@ pub enum Action {
     ChooseRecommendedProduct{recipient_id:String,item_id:String,product_id:String,variant_id:String,representative_group_id:Option<String>},
     OpenFreightRate(Value),
     Candidate{recipient_id:String,field:String,value:String},
+    AddressReview{recipient_id:String,request:Value},
     ApproveOne{recipient_id:String,item_id:String},
     CancelApproval{recipient_id:String,item_id:String},
     ValidationApproval{recipient_id:String,request:Value,cancel:bool},
@@ -587,6 +588,31 @@ fn issue_card(
     let caption=review_caption(issue,&analysis.recognition);
     let presentation=notice::review_card_message(issue,&analysis.recognition);
     crate::card::review_issue_card(ui,tone,|cell|{
+            if kind=="ADDRESS_REVIEW"{
+                let Some(row)=analysis.recognition["recipients"].as_array().into_iter().flatten()
+                    .find(|row|text(row,"id")==rid)else{return;};
+                let review=&row["addressReview"];
+                if text(review,"kind")!="NEAR_ADDRESS"||review["sourceAddress"]!=row["address"]||
+                    text(review,"sourcePostcode")!=text(row,"postcode"){return;}
+                cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
+                cell.add(egui::Label::new(typography::review_detail(
+                    &format!("{} / 원문 주소: {}",text(row,"name"),text(review,"sourceAddress")),tone)).wrap());
+                for candidate in review["candidates"].as_array().into_iter().flatten(){
+                    let address=text(candidate,"address");
+                    let postcode=text(candidate,"postcode");
+                    if address.is_empty()||postcode.is_empty(){continue;}
+                    cell.add(egui::Label::new(typography::review_detail(&format!("{address} ({postcode})"),tone)).wrap());
+                    if crate::button::review_action(cell,"보정 적용",ButtonRole::Standard,enabled).clicked(){
+                        *selected=Some(Action::AddressReview{recipient_id:rid.to_owned(),
+                            request:json!({"review":review,"candidate":candidate})});
+                    }
+                }
+                if crate::button::review_action(cell,"원본 유지",ButtonRole::Quiet,enabled).clicked(){
+                    *selected=Some(Action::AddressReview{recipient_id:rid.to_owned(),
+                        request:json!({"review":review,"candidate":Value::Null})});
+                }
+                return;
+            }
             if text(issue,"resolution")=="USER_APPROVED"{
                 if let Some((heading,lines))=presentation.as_ref(){
                     cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());

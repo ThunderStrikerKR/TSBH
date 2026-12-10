@@ -203,6 +203,49 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
 
 pub(super) fn apply(payload: &Value) -> Result<Value, String> {
     let action = required_str(payload, "action")?;
+    if action=="resolve_address_review"{
+        let order=req(payload,"order")?;
+        if !super::issues::address_review_editable(order){return Err("확정된 주문은 주소 보정할 수 없습니다.".into());}
+        let mut model=req(payload,"model")?.clone();
+        let cell=req(payload,"cell")?;
+        let rid=required_str(cell,"recipientId")?;
+        let request=req(payload,"value")?;
+        let row=model["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|row|str_field(row,"id")==rid))
+            .ok_or("주소 보정 대상 수취인이 없습니다.")?;
+        let review=super::issues::active_address_review(row).ok_or("주소 보정 후보가 변경되었습니다.")?;
+        if review!=field(request,"review"){return Err("주소 보정 후보가 변경되었습니다.".into());}
+        if field(request,"candidate").is_null(){
+            // Keeping the source dismisses only this recommendation. It is
+            // not an approval of unrelated address or document issues.
+            row.as_object_mut().ok_or("배송 정보 오류")?.remove("addressReview");
+            return Ok(json!({"model":model}));
+        }
+        let candidate=field(request,"candidate");
+        if !rows(field(review,"candidates")).contains(candidate){return Err("주소 보정 후보가 변경되었습니다.".into());}
+        let verified=req(payload,"verifiedAddress")?;
+        let official=field(verified,"officialAddress");
+        let address=required_str(candidate,"address")?;
+        let code=required_str(candidate,"postcode")?;
+        if code.len()!=5||!code.bytes().all(|b|b.is_ascii_digit())||
+            (!str_field(row,"postcode").is_empty()&&str_field(row,"postcode")!=code)||
+            field(verified,"normalizedAddress")!=field(candidate,"address")||
+            field(verified,"postcode")!=field(candidate,"postcode")||
+            field(official,"verifiedAddress")!=field(candidate,"address")||
+            field(official,"postcode")!=field(candidate,"postcode")||
+            field(official,"dataDate")!=field(review,"dataDate")||
+            field(official,"matchedAddress")!=field(candidate,"baseAddress"){
+            return Err("공식 주소 보정 근거가 일치하지 않습니다.".into());
+        }
+        let mut result=apply(&json!({"action":"set_manual_recipient_field","model":model,
+            "cell":{"recipientId":rid,"field":"address"},"value":format!("[{code}] {address}")}))?;
+        let row=result["model"]["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|row|str_field(row,"id")==rid))
+            .ok_or("수정한 수취인 정보가 없습니다.")?;
+        if str_field(row,"address")!=address||str_field(row,"postcode")!=code{return Err("주소 보정 결과가 일치하지 않습니다.".into());}
+        set(row,"officialAddress",official.clone())?;
+        set(row,"addressKind",json!(if field(official,"matchedAddress")==field(official,"roadAddress"){"ROAD"}else{"LOT"}))?;
+        set(row,"addressStatus",json!(if super::issues::valid_address(address){"COMPLETE"}else{"INCOMPLETE"}))?;
+        return Ok(result);
+    }
     if action == "set_manual_recipient_field" {
         let mut model = req(payload,"model")?.clone();
         let cell = req(payload,"cell")?;
