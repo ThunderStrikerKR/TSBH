@@ -616,3 +616,5 @@ pub fn hydrate_v2(conn: &Connection, state: &mut Value) -> Result<(), String> {
 pub use settings_commands::{dispatch_location_usage,validate_dispatch_location_transition,transfer_dispatch_v2};
 
 pub use settings_commands::{business_registration_key,business_registration_error,business_profile_usage,validate_business_profile_transition};
+
+pub use settings_commands::{sales_channel_platform_key,sales_channel_error,sales_channel_usage,validate_sales_channel_transition,channel_dispatch_reference_count};

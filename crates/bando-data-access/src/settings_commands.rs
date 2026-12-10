@@ -139,7 +139,13 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
         for row in settings[key].as_array().into_iter().flatten(){
             check(row,"accountId","accounts","입금 계좌")?;
             check(row,"senderId","senderProfiles","송하인")?;
-            if key=="salesChannels"{check(row,"businessId","businessProfiles","사업자")?;}
+            if key=="salesChannels"{
+                check(row,"businessId","businessProfiles","사업자")?;
+                if let Some(value)=row.get("defaultDispatchLocationId"){
+                    let id=value.as_str().ok_or("기본 출고지 연결 형식 오류")?;
+                    if !id.is_empty()&&!dispatch_rows(settings).iter().any(|r|dispatch_text(r,"id")==id&&r["active"]!=false){return Err("사용 중인 기본 출고지를 선택하세요.".into());}
+                }
+            }
         }
     }
     Ok(())
@@ -188,6 +194,11 @@ pub fn apply_settings_changes(
         }
     }
     if let Some(locations)=changes.get("dispatchLocations"){validate_dispatch_location_transition(&state,locations)?;}
+    if let Some(channels)=changes.get("salesChannels"){
+        if !channels.is_array(){return Err("판매 경로 목록 형식 오류".into());}
+        let mut next=state["settings"].clone();for (key,value) in changes{next[key]=value.clone();}
+        validate_sales_channel_transition(&state,&next)?;
+    }
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||state["settings"].clone());
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
@@ -480,7 +491,7 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
         if after.is_none_or(|r|(row["active"]!=false&&r["active"]==false)||r["mode"]!=row["mode"]){
             if matches!(id,"STORE"|"FACTORY"){return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());}
-            if dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
+            if channel_dispatch_reference_count(&state["settings"],id)>0||dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
                 return Err(format!("{} 출고지에 연결된 업무 정보가 있어 삭제·중지 또는 출고 방식 변경을 할 수 없습니다.",dispatch_text(row,"name")));
             }
         }
@@ -671,4 +682,110 @@ pub fn business_profile_usage(state:&Value)->Value{
         usage.insert(dispatch_text(row,"id").to_owned(),serde_json::json!(business_usage_counts(state,row)));
     }
     Value::Object(usage)
+}
+
+pub fn sales_channel_platform_key(row:&Value)->String{
+    let value=dispatch_text(row,"platform").trim().to_lowercase();
+    match value.as_str(){
+        "카페24"|"cafe24"=>"cafe24".into(),
+        "오프라인"|"offline"=>"offline".into(),
+        "카카오톡"|"kakao"=>"kakao".into(),
+        "네이버"|"네이버 스마트스토어"|"naver"|"smartstore"=>"smartstore".into(),
+        "쿠팡"|"coupang"=>"coupang".into(),
+        _=>value,
+    }
+}
+fn channel_mall_key(row:&Value)->Option<(String,String)>{
+    if sales_channel_platform_key(row)!="cafe24"{return None;}
+    let mall=dispatch_text(row,"mallId").trim().to_ascii_lowercase();
+    if mall.is_empty(){return None;}
+    let shop=dispatch_text(row,"shopNo").trim();
+    let shop=if shop.is_empty(){"1".to_owned()}else{shop.parse::<u64>().ok().filter(|v|*v>0)?.to_string()};
+    Some((mall,shop))
+}
+pub fn sales_channel_error(settings:&Value,rows:&[Value],row:&Value)->Option<&'static str>{
+    let id=dispatch_text(row,"id");
+    let old=rows.iter().find(|r|!id.is_empty()&&dispatch_text(r,"id")==id);
+    let name=dispatch_name(row);
+    if name.is_empty(){return Some("판매 경로 명칭을 입력하세요.");}
+    if old.is_none_or(|r|dispatch_name(r)!=name)&&rows.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==name){
+        return Some("동일한 판매 경로 명칭이 등록되어 있습니다.");
+    }
+    let platform=sales_channel_platform_key(row);
+    if platform.is_empty()&&old.is_none_or(|r|sales_channel_platform_key(r)!=platform){return Some("플랫폼을 선택하세요.");}
+    let business=dispatch_text(row,"businessId");
+    if row["active"]!=false&&old.is_none_or(|r|r["businessId"]!=row["businessId"]||r["active"]==false)&&
+        (business.is_empty()||!dispatch_list(&settings["businessProfiles"]).iter().any(|r|dispatch_text(r,"id")==business&&r["active"]!=false)){
+        return Some("사용 중인 사업자를 선택하세요.");
+    }
+    let origin=dispatch_text(row,"defaultDispatchLocationId");
+    if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|dispatch_text(r,"id")==origin&&r["active"]!=false){
+        return Some("사용 중인 기본 출고지를 선택하세요.");
+    }
+    if platform=="cafe24"&&old.is_none_or(|r|sales_channel_platform_key(r)!=platform||r["mallId"]!=row["mallId"]||r["shopNo"]!=row["shopNo"]){
+        let shop=dispatch_text(row,"shopNo").trim();
+        if !shop.is_empty()&&shop.parse::<u64>().ok().is_none_or(|n|n==0){return Some("멀티쇼핑몰 번호를 확인하세요.");}
+        if let Some(key)=channel_mall_key(row){
+            if rows.iter().any(|r|dispatch_text(r,"id")!=id&&channel_mall_key(r).as_ref()==Some(&key)){
+                return Some("동일한 카페24 쇼핑몰이 등록되어 있습니다.");
+            }
+        }
+    }
+    None
+}
+fn channel_record_reference(value:&Value,id:&str)->bool{
+    match value{
+        Value::Array(rows)=>rows.iter().any(|r|channel_record_reference(r,id)),
+        Value::Object(fields)=>fields.iter().any(|(key,child)|
+            (key=="salesChannelId"&&child.as_str()==Some(id))||channel_record_reference(child,id)),
+        _=>false
+    }
+}
+fn channel_usage_counts(state:&Value,id:&str)->[usize;2]{
+    let orders=dispatch_list(&state["orders"]);
+    [orders.iter().filter(|o|o["salesChannelId"].as_str()==Some(id)&&dispatch_text(o,"confirmedAt").is_empty()&&o["deletedAt"].is_null()).count(),
+        orders.iter().filter(|o|channel_record_reference(o,id)).count()
+            +["queue","exports","workflow","factoryReplies","sourceLinks","products","productMappings","variantMappings"].iter()
+                .filter(|key|channel_record_reference(&state[**key],id)).count()]
+}
+pub fn sales_channel_usage(state:&Value)->Value{
+    let mut result=Map::new();
+    for row in dispatch_list(&state["settings"]["salesChannels"]){
+        let id=dispatch_text(row,"id");
+        result.insert(id.into(),serde_json::json!(channel_usage_counts(state,id)));
+    }
+    Value::Object(result)
+}
+pub fn validate_sales_channel_transition(state:&Value,settings:&Value)->Result<(),String>{
+    let old=dispatch_list(&state["settings"]["salesChannels"]);
+    let next=dispatch_list(&settings["salesChannels"]);
+    for row in next{
+        if let Some(error)=sales_channel_error(settings,old,row){return Err(error.into());}
+        let id=dispatch_text(row,"id");
+        let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if prior.is_none_or(|r|dispatch_name(r)!=dispatch_name(row))&&next.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==dispatch_name(row)){
+            return Err("동일한 판매 경로 명칭이 등록되어 있습니다.".into());
+        }
+        if let Some(key)=channel_mall_key(row){
+            if prior.and_then(channel_mall_key).as_ref()!=Some(&key)&&next.iter().any(|r|dispatch_text(r,"id")!=id&&channel_mall_key(r).as_ref()==Some(&key)){
+                return Err("동일한 카페24 쇼핑몰이 등록되어 있습니다.".into());
+            }
+        }
+    }
+    for row in old{
+        let id=dispatch_text(row,"id");
+        let after=next.iter().find(|r|dispatch_text(r,"id")==id);
+        let removed=after.is_none();
+        let changed=after.is_some_and(|r|(r["active"]==false&&row["active"]!=false)||r["businessId"]!=row["businessId"]);
+        if removed||changed{
+            let counts=channel_usage_counts(state,id);
+            if (removed&&counts.iter().any(|n|*n>0))||(changed&&counts[0]>0){
+                return Err("연결된 주문 또는 기존 업무 기록이 있습니다.".into());
+            }
+        }
+    }
+    Ok(())
+}
+pub fn channel_dispatch_reference_count(settings:&Value,id:&str)->usize{
+    dispatch_list(&settings["salesChannels"]).iter().filter(|row|dispatch_text(row,"defaultDispatchLocationId")==id).count()
 }

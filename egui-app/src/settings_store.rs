@@ -162,6 +162,11 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
+    if let Some(channels)=changes.get("salesChannels"){
+        if !channels.is_array(){return Err("판매 경로 목록 형식 오류".into());}
+        let mut next=settings.clone();for (key,value) in changes{next[key]=value.clone();}
+        bando_data_access::validate_sales_channel_transition(&json!({"settings":&settings}),&next)?;
+    }
     if let Some(profiles)=changes.get("businessProfiles"){
         bando_data_access::validate_business_profile_transition(&json!({"settings":&settings}),profiles)?;
     }
@@ -432,6 +437,7 @@ pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
     };
     let mut usage=bando_data_access::dispatch_location_usage(&state,revision)?;
     usage["businesses"]=bando_data_access::business_profile_usage(&state);
+    usage["channels"]=bando_data_access::sales_channel_usage(&state);
     Ok(usage)
 }
 pub fn transfer_dispatch(request:Value)->Result<Value,String>{

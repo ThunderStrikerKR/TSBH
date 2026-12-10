@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "channel-management-276",
+  "screen": "설정 판매 경로 관리",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "고정 목록 및 팝업, 플랫폼 선택, 기본 출고지·계좌 지정 및 삭제 보호의 Windows 1920×1080 및 1500px 이하 화면 미확인. 접수 자동 적용 미완료.",
+  "releaseDecision": "NOT_APPROVED"
+}
