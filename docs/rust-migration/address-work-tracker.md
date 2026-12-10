@@ -62,7 +62,7 @@
 |---|---|---|---|
 | ADDR-03A | 사후 공식 주소 검증·정규화·우편번호 | 기존 구현 보호 | ADDR-02 기존 기능/증거 재사용, 별도 재검증 금지 |
 | ADDR-03B | 원문 공식 주소 후보 근거 공급 | 구현 연결 / 기존 자동 CI 미확인 | 행정구역+도로명/지번번호 구간, 기존 인덱스·읽기 snapshot·중복 캐시, UTF-16 범위 및 선택적 native 입력/출력. 03C 소비 전까지 기존 판단 불변 |
-| ADDR-03C | 공통 후보 및 특징·경쟁 연계 | 설계 완료 / 연결 대기 | 동일 후보 그래프, 기존 sender/recipient 귀속, 기존 profile 보호, 호출 계약 |
+| ADDR-03C | 공통 후보 및 특징·경쟁 연계 | 구현 연결 / 기존 자동 CI 미확인 | 원문 좌표 검증·기존 후보 그래프·비구조 후보 등급·송하인 투영·동결 입력 재사용. 상세 경계 및 확인 UI는 03D/E 잔여 |
 | ADDR-03D | 기본주소와 상세주소 범위 | 기존 일부 / 연결 대기 | 원문 범위와 상품·연락처·복수 주소 경계 보호 |
 | ADDR-03E | 복수/번호 충돌/불확실 확인 | 기존 일부 / 연결 대기 | 기존 review 경로의 실제 누락만 연결 |
 | ADDR-03F | 원문·재현·귀속·학습 근거 보호 | 기존 정책 유지 / 신규 연결 대조 대기 | 기존 승인/원장·확정 보호, 좌표/재현 계약 일치 |
@@ -78,3 +78,12 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 정확/안전 정규화와 복수 여부만 공급. UTF-16 start/end를 순차 환산, sourceText, 종류, 공식 주소 식별/우편번호(참고값), snapshot 자료 기준일 보존. 근사 및 번호 충돌의 세부 처리는 기존 사후 보정/03E 책임. 전체 붙여쓰기·여러 줄 기본주소 등 보수적 탐색에서 제외된 구간은 기존 인식에 위임하며 03D에서 실제 필요한 연결만 대조한다.
 - LocalGateway AnalyzeOrder에서 직접 관측한 officialAddressEvidence를 선택적 native 분석 입력/결과에 전달하고 호출자 임의 근거는 제거한다. HTTP gateway/직접 core 호출 불변. 03B에서는 core가 필드를 소비하지 않으므로 후보 경쟁/귀속/가중치/학습 정답/확정 값 불변. 03C에서 소비를 활성화하기 전 native 저장·재분석 및 동결 replay의 동일 관측 근거 재사용 계약을 연결해야 한다.
 - 03B 구현 연결, 기존 자동 CI 미확인. 03C~03F 미종결. 전체 공식 CLOSED 1/9. 별도 검사·수동 CI·Work 없음.
+
+## 269차 ADDR-03C 구현 기록
+- 03B 5c451d75 기존 자동 CI: secret/terminology/layout/performance/unused/XLSX 6개 PASS, Windows/dependency 취소, interaction/freight 진행 중(회수 시점). 신규 검사/재실행 없음. 후속 동일 범위 승계 결과만 재사용.
+- recognition/mod.rs: 공식 관측 기준일·원문 UTF-16 범위·원문 값·순서·공식 ID/번호를 검증하고 내부 byte span으로 변환. 복수 일치를 positive candidate로 소비하지 않는다. 손상된 동결 입력은 다른 후보 집합으로 재현하지 않는다. 기존 collect_address_candidates 이후 동일 record의 address_candidates에 합류, DocumentCandidates/DocumentFeatures 기존 소비 경로 사용.
+- 신규 독립 공식 후보만 기존 nonstructural priority=1 등급을 사용해 evaluate_field_types에 합류. 기존 명시 구조·이름·연락처·메모·주소와 겹치는 후보는 중복 추가하지 않는다. 기존 전체 상세주소를 기본주소로 축소하거나 공식 관측만으로 structural/owner/학습 정답을 강제하지 않는다. 임의 가중치·새 계수 없음. 겹치는 기존 주소의 정밀한 경계 개선은 03D에 남긴다. 공식 데이터가 모든 기존 후보의 점수를 올리거나 새 주소 인식률 개선을 증명한 것은 아니다.
+- recipient_projection 기존 piece 좌표로 한 조각에 완전히 남은 원문 범위만 전달. 제거된 송하인 구간 재유입 금지. 기존 sender_context/수취인 관계 판단 재사용.
+- LocalGateway의 fresh 관측과 same-raw frozen 입력 구분. main/reception_service에서 실제 소비한 officialAddressEvidence만 최초 recognitionContext에 고정(기존 context digest 포함). 03B 진단 메타데이터·기존 무근거 분석 소급 소비 금지. 변경 원문만 fresh 조회. HTTP adapter의 execute 계약 및 비활성 local working bridge commit 상태 불변.
+- 동결 가중치 비교와 보정/결합/승인 replay의 기존 공통 경로에 동일 최초 입력 공급. 같은 확정 원문의 native reanalyze는 snapshot에 기록된 근거만 재사용. 외부 DB 재조회/확정 주문·원장 재작성/사용자 확인 정답 생성 없음.
+- ADDR-03C 코드 반영, 자동 CI 미확인. 03D 경계·탐색 보완, 03E 복수/번호 충돌 확인, 03F 통합 대조 잔여. 전체 CLOSED 1/9.

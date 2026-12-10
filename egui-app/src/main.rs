@@ -4906,6 +4906,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         ).and_then(|draft| draft.client_id.clone());
         let sender_review=association.and_then(manual_workspace::current_recognition)
             .and_then(|v|v.get("senderReview")).cloned();
+        // Explicit null retains the historical no-directory input for
+        // unchanged raw; a changed source receives a fresh observation.
+        let frozen_address_evidence=association.filter(|draft|draft.analysis_raw.as_deref()==Some(source.as_str()))
+            .and_then(|draft|draft.analysis_evidence.as_ref())
+            .map(|first|first["recognitionContext"]["officialAddressEvidence"].clone());
         let manual_receipt=association.filter(|draft|
             draft.manual_model.is_some()
         ).cloned();
@@ -4915,7 +4920,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
                 let mut analysis=reception_service::analyze_raw_with_sender_review(
                     gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,
-                    &analysis_order_type,sender_review.as_ref()
+                    &analysis_order_type,sender_review.as_ref(),frozen_address_evidence.as_ref()
                 )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,

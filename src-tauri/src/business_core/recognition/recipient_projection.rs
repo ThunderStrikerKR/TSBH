@@ -67,6 +67,15 @@ impl<'a> Projection<'a>{
         Ok(Self{original:raw,text:Cow::Owned(text),pieces})
     }
     pub(super) fn text(&self)->&str{&self.text}
+    // Only spans fully retained in one original piece can participate in
+    // recipient analysis. Removed sender material never reenters it.
+    pub(super) fn project_spans(&self,spans:&[DocumentSpan])->Vec<DocumentSpan>{
+        if matches!(&self.text,Cow::Borrowed(_)){return spans.to_vec();}
+        spans.iter().filter_map(|s|{
+            let p=self.pieces.iter().find(|p|p.original<=s.start&&s.end<=p.original+p.len)?;
+            Some(DocumentSpan{start:p.local+s.start-p.original,end:p.local+s.end-p.original})
+        }).collect()
+    }
     fn byte(&self,at:usize,end:bool)->Result<usize,String>{
         if at>self.text.len()||!self.text.is_char_boundary(at){return Err("분석 좌표 오류".into());}
         let found=if end&&at>0{self.pieces.iter().find(|p|p.local<at&&at<=p.local+p.len)}

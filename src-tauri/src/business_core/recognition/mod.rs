@@ -319,7 +319,8 @@ pub fn analyze_order_with_stored_profiles(payload:Value,
     let state=required_state(&payload)?;
     let reception=reception_state(state)?;
     let mut result=analyze_with_sender_review_bound(raw,&reception,payload.get("client"),
-        payload["includeDecisionTrace"]==true,weights::BASELINE,false,payload.get("senderReview"),load)?;
+        payload["includeDecisionTrace"]==true,weights::BASELINE,false,payload.get("senderReview"),
+        payload.get("officialAddressEvidence"),load)?;
     if payload["includeCatalogInputDigest"]==true{
         result["catalogInputDigest"]=json!(learning_profile::catalog_input_digest(state)?);
     }
@@ -833,6 +834,47 @@ impl EvaluatedProduct{
         spans.sort_unstable();spans.dedup();spans
     }
 }
+// Original-source directory observations, not field or owner selections.
+// Reject damaged frozen input rather than silently replay a different set.
+fn official_address_spans(geometry:&SourceGeometry<'_>,evidence:Option<&Value>)
+    ->Result<Vec<DocumentSpan>,String>{
+    let Some(evidence)=evidence else{return Ok(Vec::new());};
+    let invalid=||"공식 주소 원문 근거가 일치하지 않습니다.".to_owned();
+    let date=evidence["dataDate"].as_str().filter(|s|s.len()==8).ok_or_else(invalid)?;
+    chrono::NaiveDate::parse_from_str(date,"%Y%m%d").map_err(|_|invalid())?;
+    let candidates=evidence["candidates"].as_array().filter(|v|!v.is_empty()&&v.len()<=256)
+        .ok_or_else(invalid)?;
+    let byte=|v:&Value|->Result<usize,String>{
+        let units=usize::try_from(v.as_u64().ok_or_else(invalid)?).map_err(|_|invalid())?;
+        geometry.utf16_boundaries.binary_search_by_key(&units,|&(_,u)|u)
+            .ok().map(|i|geometry.utf16_boundaries[i].0).ok_or_else(invalid)
+    };
+    let mut spans=Vec::new();
+    let mut last_end=0;
+    for candidate in candidates{
+        let start=byte(&candidate["start"])?;
+        let end=byte(&candidate["end"])?;
+        let source=geometry.raw.get(start..end).filter(|s|!s.is_empty()&&!s.contains(['\r','\n']))
+            .ok_or_else(invalid)?;
+        if start<last_end||candidate["sourceText"].as_str()!=Some(source){return Err(invalid());}
+        last_end=end;
+        match candidate["kind"].as_str(){
+            Some("EXACT"|"NORMALIZED")=>{
+                if !candidate["roadAddressManagementNo"].as_str().is_some_and(|s|!s.is_empty())
+                    ||!candidate["roadCode"].as_str().is_some_and(|s|!s.is_empty())
+                    ||!candidate["matchedAddress"].as_str().is_some_and(|s|!s.is_empty())
+                    ||!candidate["postcode"].as_str().is_some_and(|s|s.len()==5&&s.bytes().all(|b|b.is_ascii_digit())){
+                    return Err(invalid());
+                }
+                spans.push(DocumentSpan{start,end});
+            }
+            Some("AMBIGUOUS")=>{},
+            _=>return Err(invalid()),
+        }
+    }
+    Ok(spans)
+}
+
 struct ProductSearch<'a,'s>{
     state:&'s Value,
     client:&'s str,
@@ -840,6 +882,7 @@ struct ProductSearch<'a,'s>{
     catalog:model::Catalog<'s>,
     quantity_cache:HashMap<&'a str,Vec<quantity::Quantity>>,
     source:Option<&'a str>,
+    official_addresses:Vec<DocumentSpan>,
     // Cache equality is textual; source occurrence identity is positional.
     source_ranges:BTreeSet<(usize,usize)>,
     // Saturation is explicit. An uncached probe is not a negative
@@ -851,7 +894,7 @@ struct ProductSearch<'a,'s>{
 impl<'a,'s> ProductSearch<'a,'s>{
     fn new(state:&'s Value,client:&'s str)->Self{
         Self{state,client,probes:HashMap::new(),catalog:model::Catalog::new(state),
-            quantity_cache:HashMap::new(),source:None,source_ranges:BTreeSet::new(),truncated:false,trace:false,profile:weights::BASELINE}
+            quantity_cache:HashMap::new(),source:None,official_addresses:Vec::new(),source_ranges:BTreeSet::new(),truncated:false,trace:false,profile:weights::BASELINE}
     }
     fn quantities(&mut self,text:&'a str)->Vec<quantity::Quantity>{
         if let Some(q)=self.quantity_cache.get(text){return q.clone();}
@@ -1047,6 +1090,11 @@ fn evaluate_field_types<'a>(line:&'a str,proposals:&[NameProposal],
         }
         for &span in &row.field_constraints.invalid_addresses{
             invalid_addresses.push(offer("address",span,3,true));
+        }
+        // Existing nonstructural candidate tier, not an explicit boundary
+        // or a new weight/profile.
+        for &span in &row.field_constraints.official_addresses{
+            candidates.push(offer("address",span,1,false));
         }
     }
     for q in quantities{
@@ -1673,6 +1721,27 @@ fn collect_address_candidates(line:&str,raw_start:Option<usize>,legacy_start:Opt
     }
     candidates
 }
+// Join physical observations to the existing record hypotheses. Do not
+// duplicate an existing address, split a detailed address, or treat a
+// directory match as an explicit structural field or a sender assignment.
+fn merge_official_address_candidates(row:&mut LineCandidates<'_>,observed:&[DocumentSpan]){
+    if observed.is_empty()||row.ignored||row.note.is_some()||row.dispatch||row.label_only
+        ||row.labelled_postcode||row.address_detail||row.explicit_zone==Some(SourceZone::Common){return;}
+    let base=row.line.start;
+    let end=base+row.line.text.len();
+    for s in &observed[observed.partition_point(|s|s.start<base)..]{
+        if s.start>=end{break;}
+        if s.end>end{continue;}
+        let span=(s.start-base,s.end-base);
+        if !row.independent_of_explicit_name(span)
+            ||row.sender_name.is_some_and(|name|FieldTypeCandidate::overlaps(name,span))
+            ||row.contact_spans.iter().any(|&c|FieldTypeCandidate::overlaps(c,span))
+            ||row.address_candidates.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span)){continue;}
+        row.address_candidates.push(TextCandidate{span,value:row.line.text[span.0..span.1].to_owned()});
+        row.field_constraints.official_addresses.push(span);
+    }
+}
+
 // A typed candidate is collected before ownership selection. It is
 // projected only if the corresponding record wins the sender zone.
 #[derive(Clone,Debug)]
@@ -1690,6 +1759,7 @@ struct RecordFieldConstraints{
     fixed:Vec<FieldBoundary>,
     addresses:Vec<(usize,usize)>,
     invalid_addresses:Vec<(usize,usize)>,
+    official_addresses:Vec<(usize,usize)>,
 }
 impl RecordFieldConstraints{
     fn collect(row:&LineCandidates<'_>)->Self{
@@ -2373,6 +2443,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             note,dispatch,address_detail,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false};
         row.field_constraints=RecordFieldConstraints::collect(&row);
+        merge_official_address_candidates(&mut row,&search.official_addresses);
         row
     }).collect::<Vec<_>>();
     let contexts=physical_line_contexts(geometry,&rows);
@@ -5383,7 +5454,7 @@ struct SenderPreparation{
     audit:Vec<Value>,
 }
 fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
-    profile:weights::Profile)->SenderPreparation{
+    profile:weights::Profile,official_addresses:&[DocumentSpan])->SenderPreparation{
     let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
         c["id"].as_str().is_some_and(|id|!id.is_empty()));
     if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
@@ -5392,6 +5463,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
     let geometry=SourceGeometry::new(raw);
     let mut search=ProductSearch::new(state,client_id(client));
     search.profile=profile;
+    search.official_addresses=official_addresses.to_vec();
     let document=collect_document_view(&geometry,&phone_regex(),&recipient_label(),&mut search,true);
     let shared=features::DocumentFeatures::build(&geometry,&document);
     let mut rows=document.evaluate_rows(&search,None);
@@ -5497,13 +5569,14 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 }
 fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool,review:Option<&Value>)->Result<Value,String>{
-    analyze_with_sender_review_bound(raw,state,client,include_trace,profile,experiment,review,|_,_|Vec::new())
+    analyze_with_sender_review_bound(raw,state,client,include_trace,profile,experiment,review,None,|_,_|Vec::new())
 }
 fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
-    profile:weights::Profile,experiment:bool,review:Option<&Value>,
+    profile:weights::Profile,experiment:bool,review:Option<&Value>,official_evidence:Option<&Value>,
     load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
-    let mut prepared=prepare_sender(raw,state,client,include_trace,profile);
     let geometry=SourceGeometry::new(raw);
+    let official=official_address_spans(&geometry,official_evidence)?;
+    let mut prepared=prepare_sender(raw,state,client,include_trace,profile,&official);
     let spans=sender_spans_json(&geometry,&prepared.spans);
     let review_client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
     let mode=client.and_then(|c|c["orderType"].as_str()).unwrap_or("");
@@ -5543,6 +5616,7 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     let mut search=ProductSearch::new(state,client_id(client));
     search.trace=include_trace;
     search.profile=profile;
+    search.official_addresses=projection.project_spans(&official);
     let geometry=SourceGeometry::new(source);
     let document=collect_document(&geometry,&phone,&person_label,&mut search);
     let shared_features=features::DocumentFeatures::build(&geometry,&document);
@@ -5564,6 +5638,7 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     projection.restore(&mut result)?;
     attach_sender_preparation(&mut result,raw,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
+    if official_evidence.is_some(){result["officialAddressEvidenceApplied"]=json!(true);}
     Ok(result)
 }
 fn attach_sender_preparation(result:&mut Value,raw:&str,prepared:SenderPreparation){
@@ -6502,21 +6577,27 @@ fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     })?;
     match error{Some(e)=>Err(e),None=>Ok(())}
 }
+#[cfg(test)]
 fn replay_common_profiles_inner(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
     observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
-    replay_common_profiles_with_current(raw,state,client,profiles,include_trace,capture,blend,None,None,observe)
+    replay_common_profiles_with_current(raw,state,client,profiles,include_trace,capture,blend,None,None,None,observe)
 }
 fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],include_trace:bool,capture:Option<(&str,&str)>,blend:Option<learning_profile::BlendSpec<'_>>,
     replacement_fallback:Option<learning_profile::BlendSpec<'_>>,
     current:Option<(usize,learning_profile::BlendSpec<'_>,Option<learning_profile::BlendSpec<'_>>)>,
+    official_evidence:Option<&Value>,
     mut observe:impl FnMut(usize,Result<&mut Value,&str>))->Result<(),String>{
-    let prepared=prepare_sender(raw,state,client,false,weights::BASELINE);
+    let official=if official_evidence.is_some(){
+        official_address_spans(&SourceGeometry::new(raw),official_evidence)?
+    }else{Vec::new()};
+    let prepared=prepare_sender(raw,state,client,false,weights::BASELINE,&official);
     let projection=recipient_projection::Projection::new(raw,&prepared.spans)?;
     let source=projection.text();
     let mut search=ProductSearch::new(state,client_id(client));
     search.trace=include_trace;
+    search.official_addresses=projection.project_spans(&official);
     let geometry=SourceGeometry::new(source);
     let phone=phone_regex();
     let label=recipient_label();
@@ -6540,7 +6621,7 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
             let prior=current.filter(|(index,_,_)|*index==i);
             // The stored approval is a baseline-weight type policy. It
             // consumes the same frozen sender projection, not new source analysis.
-            let sender=if prior.is_some(){None}else{Some(prepare_sender(raw,state,client,include_trace,profile))};
+            let sender=if prior.is_some(){None}else{Some(prepare_sender(raw,state,client,include_trace,profile,&official))};
             if sender.as_ref().is_some_and(|s|s.spans!=prepared.spans){
                 return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());
             }
@@ -8548,8 +8629,12 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
     if let Some(mode)=old.get("orderType").filter(|v|matches!(v.as_str(),Some("AGENCY"|"DEALER"))){
         if client_context.is_object(){client_context["orderType"]=mode.clone();}
     }
-    let analysis = analyze_with_sender_review(raw,state,Some(&client_context),false,
-        weights::BASELINE,false,old.get("senderReview"))?;
+    let snapshot=&old["confirmationSnapshot"];
+    let official=if snapshot["raw"].as_str()==Some(raw){
+        snapshot["recognitionBaseline"]["initialAnalysis"]["recognitionContext"].get("officialAddressEvidence")
+    }else{None};
+    let analysis = analyze_with_sender_review_bound(raw,state,Some(&client_context),false,
+        weights::BASELINE,false,old.get("senderReview"),official,|_,_|Vec::new())?;
     // Null is a completed analysis with no sender, not a legacy order.
     next["senderReview"]=analysis["senderReview"].clone();
     let mut incoming = analysis["recipients"].as_array().cloned().unwrap_or_default();

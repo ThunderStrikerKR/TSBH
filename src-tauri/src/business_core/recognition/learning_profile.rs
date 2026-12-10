@@ -579,6 +579,12 @@ pub(crate) fn requested_observation_proof_for_test(entry:&Value)->Result<Value,S
         part:Cohort::Training,compared:Cow::Owned(verified_comparison(source)?)},None,false)?;
     used_order_evidence(&order,order.labels.iter().filter(|o|learning_context::requested_type(o)),false,None)
 }
+// 03B diagnostic metadata and historical rows without this frozen
+// analysis input must not be retroactively consumed.
+fn frozen_official_address_evidence(entry:&Value)->Option<&Value>{
+    entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+        ["recognitionContext"].get("officialAddressEvidence")
+}
 fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Profile],protect_baseline:bool)->Vec<Tally>{
     let units=order.raw.encode_utf16().collect::<Vec<_>>();
     // Every selected observation belongs to every trial, even when
@@ -597,8 +603,8 @@ fn collect_order(order:&PreparedOrder<'_>,pattern:&Value,profiles:&[weights::Pro
             .collect::<Vec<_>>()
     });
     if let Ok(state)=super::reception_state(order.state){
-        let _=super::replay_common_profiles_inner(order.raw,&state,order.client.as_ref(),profiles,
-            false,None,None,|i,trial|{
+        let _=super::replay_common_profiles_with_current(order.raw,&state,order.client.as_ref(),profiles,
+            false,None,None,None,None,frozen_official_address_evidence(order.entry),|i,trial|{
                 let Ok(out)=trial else{return;};
                 if out["documentStructure"]["pattern"]!=*pattern{return;}
                 let mut local=Tally::default();
@@ -1622,7 +1628,7 @@ fn probability_order_current(order:&PreparedOrder<'_>,ctx:&RelationContext<'_>,
             #[cfg(test)]
             if approval_review{observe_approval_replay_for_test(order,false);}
             let _=super::replay_common_profiles_with_current(raw,&state,order.client.as_ref(),profiles,false,*capture,
-                *primary,*fallback,*current_trial,|i,trial|{
+                *primary,*fallback,*current_trial,frozen_official_address_evidence(order.entry),|i,trial|{
                 let mode=if i==0{0}else if Some(i)==*feature_index{1}
                     else if current_trial.is_some_and(|(index,_,_)|index==i){3}else{2};
                 let Ok(out)=trial else{return;};

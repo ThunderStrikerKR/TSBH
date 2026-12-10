@@ -328,6 +328,11 @@ pub trait BandoGateway: Send + Sync {
     }
     /// Execute one of the explicitly allowed read-only business operations.
     fn execute(&self, operation: ReadOperation, payload: Value) -> Result<Value, String>;
+    // Local callers reuse first-analysis directory observations; default
+    // adapters preserve the existing remote AnalyzeOrder contract.
+    fn analyze_reception_order(&self,payload:Value,_frozen_address_evidence:Option<&Value>)->Result<Value,String>{
+        self.execute(ReadOperation::AnalyzeOrder,payload)
+    }
 }
 
 pub(crate) fn kakao_title_key(title:&str)->String{native_title_clients::key(title)}
@@ -538,7 +543,27 @@ fn verify_learning_revision(business:&std::path::Path,revision:u64)->Result<(),S
     if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
     Ok(())
 }
+fn analyze_local_order(mut payload:Value,evidence:Option<Value>)->Result<Value,String>{
+    if let Some(input)=payload.as_object_mut(){
+        input.remove("officialAddressEvidence");
+        if let Some(value)=evidence.as_ref(){
+            input.insert("officialAddressEvidence".into(),value.clone());
+        }
+    }
+    let mut result=recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
+        PreviewStore::stored_type_profiles(pattern,client,false).unwrap_or_default())?;
+    if let (Some(output),Some(value))=(result.as_object_mut(),evidence){
+        output.insert("officialAddressEvidence".into(),value);
+    }
+    Ok(result)
+}
 impl BandoGateway for LocalGateway {
+    fn analyze_reception_order(&self,payload:Value,frozen_address_evidence:Option<&Value>)->Result<Value,String>{
+        match frozen_address_evidence{
+            Some(value)=>analyze_local_order(payload,(!value.is_null()).then(||value.clone())),
+            None=>self.execute(ReadOperation::AnalyzeOrder,payload),
+        }
+    }
 
     fn reception_metadata(&self,known:Option<u64>)
         ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
@@ -1208,24 +1233,9 @@ impl BandoGateway for LocalGateway {
     fn execute(&self, operation: ReadOperation, payload: Value) -> Result<Value, String> {
         match operation {
             ReadOperation::AnalyzeOrder => {
-                // Only locally observed directory facts are supplied.
-                // ADDR-03C will consume this optional input through the
-                // existing common candidate graph.
                 let evidence=payload.get("raw").and_then(Value::as_str)
                     .and_then(crate::address_service::official_source_evidence);
-                let mut payload=payload;
-                if let Some(input)=payload.as_object_mut(){
-                    input.remove("officialAddressEvidence");
-                    if let Some(value)=evidence.as_ref(){
-                        input.insert("officialAddressEvidence".into(),value.clone());
-                    }
-                }
-                let mut result=recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
-                    PreviewStore::stored_type_profiles(pattern,client,false).unwrap_or_default())?;
-                if let (Some(output),Some(value))=(result.as_object_mut(),evidence){
-                    output.insert("officialAddressEvidence".into(),value);
-                }
-                Ok(result)
+                analyze_local_order(payload,evidence)
             }
             ReadOperation::ResolveRetailUnitPrice
             | ReadOperation::ResolveRemoteDeliveryArea

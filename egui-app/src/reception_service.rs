@@ -227,11 +227,12 @@ pub fn analyze_raw(
     windows: Value, active_chat_handle: Option<String>,
     manual_client_id: Option<String>, order_type: &str,
 ) -> Result<ReceptionAnalysis, String> {
-    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None)
+    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None,None)
 }
 pub fn analyze_raw_with_sender_review(
     gateway:&dyn BandoGateway,raw:&str,windows:Value,active_chat_handle:Option<String>,
-    manual_client_id:Option<String>,order_type:&str,sender_review:Option<&Value>
+    manual_client_id:Option<String>,order_type:&str,sender_review:Option<&Value>,
+    frozen_address_evidence:Option<&Value>
 )->Result<ReceptionAnalysis,String>{
     let direct=order_type=="RETAIL";
     if raw.trim().is_empty() {
@@ -276,11 +277,11 @@ pub fn analyze_raw_with_sender_review(
         "id": text(client, "id"), "orderType": order_type,
     }));
     let analysis_at=chrono::Utc::now().to_rfc3339();
-    let mut analysis = gateway.execute(ReadOperation::AnalyzeOrder, json!({
+    let mut analysis = gateway.analyze_reception_order(json!({
         "raw": raw, "state": &state, "client": recognition_client,
         "includeRecommendationTextEvidence":true,
         "senderReview":sender_review,"includeCatalogInputDigest":true
-    }))?;
+    }),frozen_address_evidence)?;
     // Record the inputs used by THIS analysis. A later pricing/catalog
     // revision cannot be substituted for a missing historical revision.
     let catalog_revision=state.get("revision").filter(|value|
@@ -300,6 +301,13 @@ pub fn analyze_raw_with_sender_review(
     });
     if let Some(digest)=input_digest.filter(|v|v.as_str().is_some_and(|s|s.len()==64)){
         context["catalogInputDigest"]=digest;
+    }
+    if analysis["officialAddressEvidenceApplied"]==true{
+        if let Some(value)=analysis.as_object_mut().and_then(|o|o.remove("officialAddressEvidence")){
+            // Include the actual first-analysis input in the existing
+            // immutable recognition context and its evidence digest.
+            context["officialAddressEvidence"]=value;
+        }
     }
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);
