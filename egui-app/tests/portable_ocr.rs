@@ -2,11 +2,11 @@
 #![cfg(windows)]
 #[path = "../src/private_storage.rs"]
 mod private_storage;
-#[path = "../src/clipboard_intake.rs"]
-mod clipboard_intake;
+#[path = "../src/ocr_image.rs"]
+mod ocr_image;
 
 use std::{path::PathBuf,sync::atomic::AtomicBool};
-use clipboard_intake::{ClipboardImage,recognize_image};
+use ocr_image::{ClipboardImage,recognize_image};
 
 #[test]
 fn cancelled_ocr_never_requires_runtime_or_starts_a_process(){
