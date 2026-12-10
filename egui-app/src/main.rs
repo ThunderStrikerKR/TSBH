@@ -3355,14 +3355,40 @@ impl BandoEgui {
                 self.review_panel.ready_for(row,analysis))
     }
 
+    fn review_management_navigation_allowed(&self)->bool{
+        self.page==Page::Reception&&!self.reception_modal_open()&&self.inline_editor.is_none()
+            &&self.confirmed_cell.is_none()&&self.confirmed_modal_target.is_none()
+            &&self.workflow_freight_editor.is_none()&&!self.active_confirmation_locked()&&!self.active_delete_locked()
+            &&self.reception_job_admission(ReceptionJob::NavigateReception,false)==JobAdmission::Start
+            &&!self.client_manager.as_ref().is_some_and(|manager|manager.has_modal())
+            &&!self.freight_manager.as_ref().is_some_and(|manager|manager.blocks_navigation())
+            &&self.freight_pending_page.is_none()
+    }
+
+    fn open_review_accounts(&mut self,ctx:&egui::Context){
+        if !self.review_management_navigation_allowed(){
+            self.report_review_action_error(ctx,"현재 업무를 완료한 뒤 계좌 관리로 이동하세요.");
+            return;
+        }
+        if let Some(view)=self.settings_view.as_mut(){
+            view.poll(ctx);
+            if view.busy(){
+                self.report_review_action_error(ctx,"설정 조회 또는 저장이 완료된 뒤 계좌 관리로 이동하세요.");
+                return;
+            }
+        }
+        self.page=Page::Settings;
+        self.workflow_ui.stop_preview();
+        self.sync_navigation_snapshot(ctx,Instant::now());
+        // Existing basic settings already owns the account registry and its
+        // save/discard guard. Never select or mutate an order's account here.
+        let view=self.settings_view.get_or_insert_with(||settings_view::SettingsView::new(Arc::clone(&self.gateway),ctx.clone()));
+        view.request_tab(settings_view::SettingsTab::Basic);
+        ctx.request_repaint();
+    }
+
     fn open_review_aliases(&mut self,query:String,ctx:&egui::Context){
-        if self.page!=Page::Reception||self.reception_modal_open()||self.inline_editor.is_some()
-            ||self.confirmed_cell.is_some()||self.confirmed_modal_target.is_some()
-            ||self.workflow_freight_editor.is_some()||self.active_confirmation_locked()||self.active_delete_locked()
-            ||self.reception_job_admission(ReceptionJob::NavigateReception,false)!=JobAdmission::Start
-            ||self.client_manager.as_ref().is_some_and(|manager|manager.has_modal())
-            ||self.freight_manager.as_ref().is_some_and(|manager|manager.blocks_navigation())
-            ||self.freight_pending_page.is_some(){
+        if !self.review_management_navigation_allowed(){
             self.report_review_action_error(ctx,"현재 업무를 완료한 뒤 별칭 관리로 이동하세요.");
             return;
         }
@@ -8041,6 +8067,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut review_add:Option<String>=None;
             let mut review_origin:Option<(String,&'static str)>=None;
             let mut review_aliases:Option<String>=None;
+            let mut review_accounts=false;
             let mut review_rate_target:Option<serde_json::Value>=None;
             let mut confirmed_validation_approval:Option<(String,serde_json::Value,bool)>=None;
             let mut confirmed_customer_inquiry:Option<(String,serde_json::Value,bool)>=None;
@@ -8089,6 +8116,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }else{
                                             content.add(egui::Label::new(typography::review_title(&label,tone)).wrap());
+                                        }
+                                        // ACCOUNT is an order/group issue without a recipient ID.
+                                        if issue["kind"]=="ACCOUNT"&&issue["severity"]=="ACTION"{
+                                            let enabled=confirmed_controls_idle
+                                                && self.workflow_ui.active_preview().is_none()
+                                                && self.review_management_navigation_allowed();
+                                            if crate::button::review_action(content,"계좌 관리",theme::ButtonRole::Standard,enabled).clicked(){
+                                                review_accounts=true;
+                                            }
                                         }
                                         if issue["kind"]=="NOTICE"{
                                             let enabled=confirmed_review_editable && confirmed_controls_idle
@@ -8562,7 +8598,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.workflow_freight_next_selection=None;
             }
             // Destination click wins over the previous editor's blur.
-            else if let Some(query)=review_aliases{
+            else if review_accounts{
+                self.open_review_accounts(ui.ctx());
+            }else if let Some(query)=review_aliases{
                 self.open_review_aliases(query,ui.ctx());
             }else if let Some((target_id,origin))=review_origin{
                 self.start_workflow_action_with_args("change_confirmed_dispatch_origin",&group.id,Some(&target_id),
