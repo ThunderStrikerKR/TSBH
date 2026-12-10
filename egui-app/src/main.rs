@@ -7717,8 +7717,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }
         if let Some(path) = inbox_copy_request {
-            ui.ctx().copy_text(path);
-            self.inbox_folder_open_error = None;
+            if floating_notice::copy_text(ui.ctx(),"clipboard.copy","수신 폴더 경로",Ok(path)){
+                self.inbox_folder_open_error=None;
+            }
         }
         if let Some(path) = inbox_open_request {
             if !std::path::Path::new(&path).is_dir() {
@@ -7836,55 +7837,29 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         "includeGreeting":include_greeting
                     })
                 );
-                match result {
-                    Ok(rendered)=>{
-                        if let Some(text)=rendered.get("text")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|text|!text.trim().is_empty()){
-                            let copied=arboard::Clipboard::new()
-                                .and_then(|mut clipboard|clipboard.set_text(text.to_owned()));
-                            match copied{
-                                Ok(())=>{
-                                    let copy_type=if group.automatic_phase.as_deref()==Some("payment"){
-                                        "PAYMENT"
-                                    }else{"REQUEST"};
-                                    self.start_workflow_action_with_args(
-                                        "record_message_copy",&group.id,None,None,false,
-                                        serde_json::json!({
-                                            "copyType":copy_type,
-                                            "token":uuid::Uuid::new_v4().to_string(),
-                                            "signature":group.automatic_signature,
-                                            "includeLinks":include_link.get() && has_links,
-                                            "messageText":group.message_text(include_link.get() && has_links)
-                                        }),ui.ctx()
-                                    );
-                                    if self.workflow_action.as_ref().is_none_or(|task|
-                                        task.action!="record_message_copy"){
-                                        floating_notice::publish(
-                                            ui.ctx(),"reception.automatic.copy",
-                                            floating_notice::Tone::Error,
-                                            "복사는 완료됐지만 업무 이력 저장을 시작하지 못했습니다. 다시 복사하세요."
-                                        );
-                                    }
-                                }
-                                Err(error)=>floating_notice::publish(
-                                    ui.ctx(),"reception.automatic.copy",
-                                    floating_notice::Tone::Error,
-                                    format!("클립보드 복사 실패: {error}")
-                                )
-                            }
-                        }else{
-                            floating_notice::publish(
-                                ui.ctx(),"reception.automatic.copy",
-                                floating_notice::Tone::Error,
-                                "복사할 메시지가 없습니다."
-                            );
-                        }
+                let text=result.and_then(|rendered|rendered["text"].as_str()
+                    .filter(|text|!text.trim().is_empty()).map(str::to_owned)
+                    .ok_or_else(||"복사할 메시지가 없습니다.".into()));
+                let label=if group.automatic_phase.as_deref()==Some("payment"){"계좌 안내 메시지"}else{"자동 메시지"};
+                if floating_notice::copy_text(ui.ctx(),"reception.automatic.copy",label,text){
+                    let copy_type=if group.automatic_phase.as_deref()==Some("payment"){"PAYMENT"}else{"REQUEST"};
+                    self.start_workflow_action_with_args(
+                        "record_message_copy",&group.id,None,None,false,
+                        serde_json::json!({
+                            "copyType":copy_type,
+                            "token":uuid::Uuid::new_v4().to_string(),
+                            "signature":group.automatic_signature,
+                            "includeLinks":include_link.get() && has_links,
+                            "messageText":group.message_text(include_link.get() && has_links)
+                        }),ui.ctx()
+                    );
+                    if self.workflow_action.as_ref().is_none_or(|task|task.action!="record_message_copy"){
+                        floating_notice::publish_from(
+                            ui.ctx(),"reception.workflow",floating_notice::Tone::Error,
+                            "복사는 완료됐지만 업무 이력 저장을 시작하지 못했습니다. 다시 복사하세요.",
+                            floating_notice::capture_origin(ui.ctx(),"reception.automatic.copy").as_ref()
+                        );
                     }
-                    Err(error)=>floating_notice::publish(
-                        ui.ctx(),"reception.automatic.copy",
-                        floating_notice::Tone::Error,error
-                    ),
                 }
             }
             return;
@@ -7947,19 +7922,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         });
         if let Some(include_greeting)=copy_with_greeting{
             floating_notice::dispatch_pointer(ui.ctx(),"reception.automatic.copy");
-            let result=(||->Result<(),String>{
+            let result=(||->Result<String,String>{
                 let text=draft_message.as_ref().and_then(|r|r.as_ref().ok())
                     .ok_or("복사할 문의 메시지가 없습니다.")?;
                 let rendered=self.gateway.execute(gateway::ReadOperation::DecorateAutomaticCopy,
                     serde_json::json!({"text":text,"includeGreeting":include_greeting}))?;
-                let text=rendered["text"].as_str().filter(|s|!s.trim().is_empty())
-                    .ok_or("복사할 메시지가 없습니다.")?;
-                arboard::Clipboard::new().and_then(|mut clipboard|clipboard.set_text(text.to_owned()))
-                    .map_err(|error|format!("클립보드 복사 실패: {error}"))
+                rendered["text"].as_str().filter(|s|!s.trim().is_empty())
+                    .map(str::to_owned).ok_or_else(||"복사할 메시지가 없습니다.".into())
             })();
-            if let Err(error)=result{
-                floating_notice::publish(ui.ctx(),"reception.automatic.copy",floating_notice::Tone::Error,error);
-            }
+            floating_notice::copy_text(ui.ctx(),"reception.automatic.copy","자동 문의 메시지",result);
             // Draft clipboard copy is not a workflow commit or a send receipt.
         }
     }
@@ -10097,9 +10068,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     }
                 }
                 floating_notice::publish_from(
-                    ctx,"reception.workflow",floating_notice::Tone::Success,
+                    ctx,if action=="record_message_copy"{"reception.automatic.copy"}else{"reception.workflow"},floating_notice::Tone::Success,
                     match action.as_str(){
-                        "record_message_copy"=>"클립보드 복사 및 업무 이력 저장 완료.",
+                        "record_message_copy"=>"복사 및 업무 이력 저장 완료.",
                         "advance_group"=>"업무 단계를 진행했습니다.",
                         "confirm_reception"=>"주문 확인을 완료하고 정식 주문으로 확정했습니다.",
                         "confirm_group_payment"=>"입금 확인 단계를 완료했습니다.",
@@ -10137,8 +10108,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 let routed=action=="confirm_reception" && group_id.strip_prefix("group:")
                     .is_some_and(|order_id|self.focus_failed_draft_input(order_id,&error,ctx,notice_origin.clone()));
                 if !routed{
+                    let message=if action=="record_message_copy"{
+                        format!("복사는 완료됐지만 업무 이력 저장에 실패했습니다. {}",
+                            crate::user_error::display("reception.workflow",&error))
+                    }else{error};
                     floating_notice::publish_from(
-                        ctx,"reception.workflow",floating_notice::Tone::Error,error,notice_origin.as_ref()
+                        ctx,"reception.workflow",floating_notice::Tone::Error,message,notice_origin.as_ref()
                     );
                 }
             }
@@ -10165,7 +10140,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
                 floating_notice::publish_from(
                     ctx,"reception.workflow",floating_notice::Tone::Error,
-                    "주문 변경 처리 도중 작업이 중단되었습니다.",notice_origin.as_ref()
+                    if action=="record_message_copy"{"복사는 완료됐지만 업무 이력 저장이 중단되었습니다."}
+                    else{"주문 변경 처리 도중 작업이 중단되었습니다."},notice_origin.as_ref()
                 );
             }
             Err(mpsc::TryRecvError::Empty)=>{}

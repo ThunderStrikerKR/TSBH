@@ -771,7 +771,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                         action_width
                     ).clicked(){
                         if quick{if let Some(ship)=shipment{*pending_memo=Some(quick_phone_editor(ship,snapshot.state["revision"].as_u64()));}}
-                        else{actions.ctx().copy_text(tracking.clone());}
+                        else{crate::floating_notice::copy_text(actions.ctx(),"clipboard.copy","운송장 번호",Ok(tracking.clone()));}
                     }
                 });
         },
@@ -1073,8 +1073,11 @@ impl OrderHistoryManager {
                     });
                 });
             });
-        if copy&&!close&&!preview.is_empty(){ctx.copy_text(preview);self.delivery_copy=None;}
-        else if close{self.delivery_copy=None;}
+        if copy&&!close&&!preview.is_empty(){
+            if crate::floating_notice::copy_text(ctx,"clipboard.copy","배송 정보",Ok(preview)){
+                self.delivery_copy=None;
+            }
+        }else if close{self.delivery_copy=None;}
     }
 
     pub fn show_memo_modal(&mut self,ctx:&egui::Context,work_area:Rect){
@@ -1188,7 +1191,9 @@ impl OrderHistoryManager {
                     });
                     workspace.footer_single(|bar|{
                         if crate::button::action(bar,"변경",theme::ButtonRole::Standard,writable&&!busy&&!editor.editing&&!editor.original.is_empty()).clicked(){editor.editing=true;}
-                        if crate::button::action(bar,"복사",theme::ButtonRole::Standard,!busy&&!editor.original.is_empty()).clicked(){bar.ctx().copy_text(editor.original.clone());}
+                        if crate::button::action(bar,"복사",theme::ButtonRole::Standard,!busy&&!editor.original.is_empty()).clicked(){
+                            crate::floating_notice::copy_text(bar.ctx(),"clipboard.copy","기사 연락처",Ok(editor.original.clone()));
+                        }
                         let save_button=crate::button::action(bar,"저장",theme::ButtonRole::Primary,writable&&!busy&&editor.editing&&editor.draft!=editor.original&&editor.expected_revision.is_some()&&crate::order_history_memo::valid_quick_phone(&editor.draft));
                         crate::floating_notice::clicked(bar.ctx(),"history.quick-phone.save",&save_button);
                         if save_button.clicked(){save=true;}

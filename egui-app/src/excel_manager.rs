@@ -1127,9 +1127,7 @@ impl ExcelManager{
             });
         }
         if let Some(path)=copy_path{
-            crate::floating_notice::dispatch_pointer(ui.ctx(),"excel.action");
-            ui.ctx().copy_text(path);
-            self.notice=Some("저장 경로를 복사했습니다.".into());
+            crate::floating_notice::copy_text(ui.ctx(),"clipboard.copy","Excel 저장 경로",Ok(path));
         }
         if open_daily{
             let origin=self.tab.origin().to_owned();

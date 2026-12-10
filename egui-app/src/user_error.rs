@@ -45,7 +45,8 @@ fn technical(raw:&str)->bool{
         (!trimmed.is_empty()&&!trimmed.chars().any(|c|matches!(c,'\u{ac00}'..='\u{d7a3}'|'\u{1100}'..='\u{11ff}'|'\u{3130}'..='\u{318f}')))
 }
 fn fallback(context:&str)->&'static str{
-    if context.starts_with("reception.preview"){"주문 미리보기를 불러오지 못했습니다. 주문을 다시 선택해 주세요."}
+    if context=="clipboard.copy"{"클립보드에 기록하지 못했습니다. 다시 시도해 주세요."}
+    else if context.starts_with("reception.preview"){"주문 미리보기를 불러오지 못했습니다. 주문을 다시 선택해 주세요."}
     else if context.starts_with("reception.workflow.read"){"최신 주문 상태를 불러오지 못했습니다. 주문 상태를 다시 확인해 주세요."}
     else if context.starts_with("reception.workflow.message"){"복사용 메시지를 만들지 못했습니다. 주문 정보와 메시지 설정을 확인해 주세요."}
     else if context.starts_with("reception.review"){"확인할 내용을 불러오지 못했습니다. 다시 시도해 주세요."}

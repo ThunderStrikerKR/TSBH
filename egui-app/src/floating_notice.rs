@@ -254,6 +254,50 @@ pub fn publish_from(ctx:&Context,source:&'static str,tone:Tone,
     ctx.request_repaint();
 }
 
+/// Explicit copy commands must report the actual OS clipboard write result.
+/// The same action anchor and single active notice are reused for repeat clicks.
+pub(crate) fn copy_text(ctx:&Context,source:&'static str,label:&str,text:Result<String,String>)->bool{
+    dispatch_pointer(ctx,source);
+    let result=text.and_then(|text|{
+        if text.trim().is_empty(){return Err("복사할 내용이 없습니다.".into());}
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard|clipboard.set_text(text))
+            .map_err(|error|match error{
+                arboard::Error::ClipboardOccupied=>"클립보드를 다른 프로그램에서 사용 중입니다.".into(),
+                arboard::Error::ClipboardNotSupported=>"현재 환경에서 클립보드를 사용할 수 없습니다.".into(),
+                arboard::Error::ConversionFailure=>"클립보드에 기록할 형식으로 변환하지 못했습니다.".into(),
+                other=>crate::user_error::display("clipboard.copy",&other.to_string()).into_owned(),
+            })
+    });
+    match result{
+        Ok(())=>{
+            publish(ctx,source,Tone::Success,format!("{label} 복사 완료."));
+            true
+        }
+        Err(error)=>{
+            let reason=crate::user_error::display("clipboard.copy",&error);
+            publish(ctx,source,Tone::Error,format!("{label} 복사 실패. {reason}"));
+            false
+        }
+    }
+}
+
+fn notice_ttl(source:&str,tone:Tone)->Option<Duration>{
+    if matches!(source,"clipboard.copy"|"reception.automatic.copy"){
+        match tone{
+            Tone::Success=>return Some(Duration::from_millis(1500)),
+            Tone::Error=>return Some(Duration::from_millis(3000)),
+            _=>{}
+        }
+    }
+    match tone{
+        Tone::Success=>Some(Duration::from_millis(2500)),
+        Tone::Info=>Some(Duration::from_millis(3000)),
+        Tone::Validation=>Some(Duration::from_millis(4000)),
+        Tone::Error=>None,
+    }
+}
+
 /// For managers that retain a notice/error String between frames. Emits only
 /// once when the *value changes*, and rearms after the owner clears the value.
 /// Does not consume an error needed for navigation guards or retry logic.
@@ -440,12 +484,7 @@ fn paint_close(painter: &egui::Painter, center: Pos2) {
 pub fn show(ctx: &Context) {
     let active = with_state(ctx, |state| {
         if state.active.as_ref().is_some_and(|n| {
-            let ttl = match n.tone {
-                Tone::Success => Some(Duration::from_millis(2500)),
-                Tone::Info => Some(Duration::from_millis(3000)),
-                Tone::Validation => Some(Duration::from_millis(4000)),
-                Tone::Error => None,
-            };
+            let ttl=notice_ttl(n.source,n.tone);
             ttl.is_some_and(|duration| n.created.elapsed() >= duration)
         }) {
             state.active = None;
@@ -453,14 +492,8 @@ pub fn show(ctx: &Context) {
         state.active.clone()
     });
     let Some(active) = active else { return };
-    match active.tone {
-        Tone::Success => ctx.request_repaint_after(Duration::from_millis(2500)
-            .saturating_sub(active.created.elapsed())),
-        Tone::Info => ctx.request_repaint_after(Duration::from_millis(3000)
-            .saturating_sub(active.created.elapsed())),
-        Tone::Validation => ctx.request_repaint_after(Duration::from_millis(4000)
-            .saturating_sub(active.created.elapsed())),
-        Tone::Error => {},
+    if let Some(ttl)=notice_ttl(active.source,active.tone){
+        ctx.request_repaint_after(ttl.saturating_sub(active.created.elapsed()));
     }
 
     if !crate::overlay::notice_visible(ctx,active.owner){return;}
