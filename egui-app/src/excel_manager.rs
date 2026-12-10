@@ -59,6 +59,46 @@ impl Tab{
     fn origin(self)->&'static str{
         match self{Self::Factory=>"FACTORY",Self::Store=>"STORE",Self::History=>""}
     }
+    fn mode(self)->Option<&'static str>{
+        match self{Self::Factory=>Some("REQUEST"),Self::Store=>Some("DIRECT"),Self::History=>None}
+    }
+}
+fn origin_name(state:&Value,origin:&str)->String{
+    match origin{
+        "FACTORY"=>"공장".into(),
+        "STORE"=>"매장".into(),
+        _=>find(&state["settings"]["dispatchLocations"],origin)
+            .map(|row|text(row,"name")).filter(|name|!name.trim().is_empty())
+            .unwrap_or(origin).to_owned(),
+    }
+}
+fn queue_origins(state:&Value,tab:Tab)->Vec<(String,String)>{
+    let Some(mode)=tab.mode()else{return Vec::new();};
+    let mut ids=vec![tab.origin().to_owned()];
+    // A retired or reconfigured location remains selectable for its
+    // outstanding frozen queue, regardless of the current registry mode.
+    for location in rows(&state["settings"]["dispatchLocations"]){
+        let id=text(location,"id");
+        if !id.is_empty()&&!matches!(id,"STORE"|"FACTORY")&&
+            text(location,"mode")==mode&&location["active"]!=false&&!ids.iter().any(|x|x==id){
+            ids.push(id.to_owned());
+        }
+    }
+    for q in rows(&state["workflow"]["queue"]){
+        let id=text(q,"origin");
+        if !id.is_empty()&&text(q,"status")=="QUEUED"&&
+            bando_data_access::queue_dispatch_mode(q)==Some(mode)&&!ids.iter().any(|x|x==id){
+            ids.push(id.to_owned());
+        }
+    }
+    let labels=ids.iter().map(|id|origin_name(state,id)).collect::<Vec<_>>();
+    ids.into_iter().enumerate().map(|(i,id)|{
+        let name=&labels[i];
+        let label=if labels.iter().filter(|other|*other==name).count()>1{
+            format!("{name} ({id})")
+        }else{name.clone()};
+        (id,label)
+    }).collect()
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Direction{Up,Down}
@@ -102,12 +142,12 @@ impl QueueRow{
         if items.is_empty(){title.to_owned()}else{format!("{title} · {items}")}
     }
 }
-fn records(state:&Value,reads:&Value,tab:Tab,search:&str)->Vec<QueueRow>{
+fn records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:&str)->Vec<QueueRow>{
     let mut result=Vec::new();
-    if tab==Tab::History{return result}
     let query=search.to_lowercase();
     for q in rows(&state["workflow"]["queue"]){
-        if text(q,"origin")!=tab.origin()||text(q,"status")!="QUEUED"{continue}
+        if (!origin.is_empty()&&text(q,"origin")!=origin)||text(q,"status")!="QUEUED"||
+            mode.is_some_and(|mode|bando_data_access::queue_dispatch_mode(q)!=Some(mode)){continue}
         let Some(ship)=find(&state["workflow"]["shipments"],text(q,"shipmentId")) else {continue};
         let Some(order)=find(&state["orders"],text(ship,"orderId")) else {continue};
         let Some(original)=find(&order["recipients"],text(ship,"recipientId")) else {continue};
@@ -126,7 +166,7 @@ fn records(state:&Value,reads:&Value,tab:Tab,search:&str)->Vec<QueueRow>{
             result.push(entry);
         }
     }
-    if tab==Tab::Factory{
+    if origin=="FACTORY"{
         for old in rows(&state["queue"]){
             let Some(id)=old.as_str() else {continue};
             if rows(&state["workflow"]["queue"]).iter().any(|q|
@@ -442,13 +482,14 @@ pub struct ExcelManager{
     gateway:Arc<dyn BandoGateway>,
     refresh_job:crate::screen_refresh::ReadRefresh<Snapshot>,
     result:Option<Snapshot>,
-    queue_cache:crate::screen_refresh::ViewProjectionCache<(Tab,String,Option<Sort>),(Vec<QueueRow>,BTreeSet<String>)>,
+    queue_cache:crate::screen_refresh::ViewProjectionCache<(Tab,String,String,Option<Sort>),(Vec<QueueRow>,BTreeSet<String>)>,
     history_cache:crate::screen_refresh::ViewProjectionCache<(String,String,String,Option<Sort>),Vec<HistoryRow>>,
     operation:Option<Receiver<Result<Value,String>>>,
     operation_name:Option<String>,
     error:Option<String>,
     notice:Option<String>,
     tab:Tab,
+    queue_origin:String,
     tab_snapshots:crate::view_state::NavigationSnapshots<3>,
     tab_filters:[(String,Option<Sort>,BTreeSet<String>);3],
     query:String,
@@ -475,7 +516,7 @@ impl ExcelManager{
         let (export_from,export_to)=default_export_date_range(today);
         let mut manager=Self{
             gateway,refresh_job:Default::default(),result:None,queue_cache:Default::default(),history_cache:Default::default(),operation:None,operation_name:None,
-            error:None,notice:None,tab:Tab::Factory,
+            error:None,notice:None,tab:Tab::Factory,queue_origin:String::new(),
             tab_snapshots:crate::view_state::NavigationSnapshots::new(0),tab_filters:Default::default(),
             query:String::new(),selected:BTreeSet::new(),
             sort_queue:None,sort_history:None,
@@ -489,6 +530,9 @@ impl ExcelManager{
         manager.refresh(ctx);manager
     }
     pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
+    fn selected_origin(&self)->&str{
+        if self.queue_origin.is_empty(){self.tab.origin()}else{&self.queue_origin}
+    }
     fn sync_tab_navigation(&mut self){
         let next=self.tab as usize;
         let previous=self.tab_snapshots.active();
@@ -496,10 +540,12 @@ impl ExcelManager{
             let mut current=(std::mem::take(&mut self.query),self.sort_queue.take(),std::mem::take(&mut self.selected));
             crate::view_state::exchange_tab(&mut self.tab_filters,&mut current,previous,next);
             (self.query,self.sort_queue,self.selected)=current;
+            self.queue_origin.clear();
             // An actual-freight edit panel is not a read-only navigation snapshot.
             self.managed_order=None;self.confirm_delete=false;
         }
         if !self.tab_snapshots.visit(next,std::time::Instant::now()){return;}
+        self.queue_origin.clear();
         self.query.clear();self.sort_queue=None;self.selected.clear();self.managed_order=None;self.confirm_delete=false;
         if self.tab==Tab::History{
             let today=Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).expect("Seoul offset")).date_naive();
@@ -515,6 +561,7 @@ impl ExcelManager{
         // Unsaved freight inputs are not a navigation snapshot.
         let today=Utc::now().with_timezone(&FixedOffset::east_opt(9*3600).expect("Seoul offset")).date_naive();
         let (from,to)=default_export_date_range(today);
+        self.queue_origin.clear();
         self.tab=Tab::Factory;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);self.tab_filters=Default::default();
         self.query.clear();self.selected.clear();self.sort_queue=None;self.sort_history=None;
         self.managed_order=None;self.confirm_delete=false;
@@ -575,7 +622,7 @@ impl ExcelManager{
                     self.notice=Some(match action{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
-                        "mark_store_sent"=>"매장 발송을 확인했습니다.",
+                        "mark_store_sent"=>"직접 발송을 확인했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
                     self.queue_cache.invalidate();self.history_cache.invalidate();
@@ -590,7 +637,7 @@ impl ExcelManager{
                     let origin=text(&result,"origin");
                     self.notice=Some(format!(
                         "{} {}건 Excel 저장과 출력 이력을 기록했습니다.",
-                        if origin=="FACTORY"{"공장 발송"}else{"매장 발송"},count
+                        format!("{} 발송",origin_name(&result["state"],origin)),count
                     ));
                     self.selected.clear();
                     if let Some(warning)=result["folderWarning"].as_str(){
@@ -667,10 +714,11 @@ impl ExcelManager{
         });
     }
     fn queue_projection(&mut self)->std::sync::Arc<(Vec<QueueRow>,BTreeSet<String>)>{
-        self.queue_cache.get((self.tab,self.query.clone(),self.sort_queue),||{
+        let origin=self.selected_origin().to_owned();
+        self.queue_cache.get((self.tab,origin.clone(),self.query.clone(),self.sort_queue),||{
             let mut queued=if self.tab==Tab::History{Vec::new()}
             else if let Some(snapshot)=self.result.as_ref(){
-                records(&snapshot.state,&snapshot.shipments,self.tab,&self.query)
+                records(&snapshot.state,&snapshot.shipments,&origin,self.tab.mode(),&self.query)
             }else{Vec::new()};
             sort_queue(&mut queued,self.sort_queue);
             let visible=queued.iter().filter(|r|!r.legacy).map(|r|r.id().to_owned()).collect();
@@ -723,9 +771,13 @@ impl ExcelManager{
             if self.managed_order.is_none(){self.confirm_delete=false;}
             return;
         };
-        let entry=[Tab::Store,Tab::Factory].into_iter().flat_map(|tab|records(state,&snapshot.shipments,tab,""))
-            .find(|r|r.order_id()==id&&!r.legacy);
-        let customer=entry.as_ref().map(QueueRow::customer).unwrap_or_else(||{
+        let order_entries=records(state,&snapshot.shipments,"",None,"").into_iter()
+            .filter(|r|r.order_id()==id&&!r.legacy).collect::<Vec<_>>();
+        let entry=order_entries.iter().find(|r|bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT"))
+            .or_else(||order_entries.first());
+        let direct_entries=order_entries.iter().filter(|r|
+            bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")).collect::<Vec<_>>();
+        let customer=entry.map(QueueRow::customer).unwrap_or_else(||{
             if text(order,"orderType")=="RETAIL"{"반도스탠드".to_owned()}
             else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
         });
@@ -749,6 +801,7 @@ impl ExcelManager{
             ship_ids.contains(text(q,"shipmentId"))&&matches!(text(q,"status"),"EXPORTED"|"STORE_SENT"));
         let retail=text(order,"orderType")=="RETAIL";
         let mut action=None;
+        let mut direct_entry=None;
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
         if self.confirm_delete{
@@ -791,8 +844,17 @@ impl ExcelManager{
                             );
                             if entry.is_none()&&quick_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
-                            if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",
-                                theme::ButtonRole::Standard,parcel_writable,width).clicked(){action=Some("mark_store_sent");}
+                            for direct in &direct_entries{
+                                let origin=text(&direct.queue,"origin");
+                                let label=if origin=="STORE"&&direct_entries.len()==1{"매장 발송 확인".to_owned()}
+                                    else{format!("{} / {} 발송 확인",origin_name(state,origin),text(&direct.recipient,"name"))};
+                                ui.push_id(("direct-dispatch",direct.id()),|ui|{
+                                    if crate::button::action_with_min_width(ui,&label,
+                                        theme::ButtonRole::Standard,parcel_writable,width).clicked(){
+                                        direct_entry=Some(*direct);
+                                    }
+                                });
+                            }
                         });
                         workspace.footer(
                             |left|{
@@ -820,7 +882,8 @@ impl ExcelManager{
                 self.task("workflow",ctx.clone(),move|gateway|
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
             }
-        }else if let (Some(action),Some(entry))=(action,entry.as_ref()){self.start_order_management(ctx,entry,action);}
+        }else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
+        else if let (Some(action),Some(entry))=(action,entry){self.start_order_management(ctx,entry,action);}
         else if action==Some("restore_queued_order"){
             if let (Some(ship),Some(revision))=(quick_pending,state["revision"].as_u64()){
                 let shipment=text(ship,"id").to_owned();
@@ -855,10 +918,13 @@ impl ExcelManager{
         ui.add_space(theme::SPACE_8);
         let busy=self.operation.is_some()||self.refresh_job.pending();
         let writable_snapshot=!busy&&!self.refresh_job.required();
+        let registry_state=self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null);
+        let has_requests=queue_origins(registry_state,Tab::Factory).len()>1;
+        let has_direct=queue_origins(registry_state,Tab::Store).len()>1;
         let next_tab=crate::ui_layout::management_top_content(ui,|top|
             crate::button::management_tabs(top,&[
-                ("공장 엑셀 대기",self.tab==Tab::Factory,!busy),
-                ("매장 발송 대기",self.tab==Tab::Store,!busy),
+                (if has_requests{"외부 출고 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
+                (if has_direct{"직접 출고 대기"}else{"매장 발송 대기"},self.tab==Tab::Store,!busy),
                 ("엑셀 작성 이력",self.tab==Tab::History,!busy),
             ])
         );
@@ -870,7 +936,34 @@ impl ExcelManager{
         }
         ui.add_space(theme::SPACE_12);
         self.sync_tab_navigation();
-        ui.push_id(("excel-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize)),|ui|{
+        if self.tab!=Tab::History{
+            let choices=queue_origins(self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null),self.tab);
+            let mut selected=self.selected_origin().to_owned();
+            if !choices.iter().any(|(id,_)|id==&selected){
+                selected=self.tab.origin().to_owned();
+            }
+            if choices.len()>1{
+                let caption=choices.iter().find(|(id,_)|id==&selected)
+                    .map(|(_,label)|label.clone()).unwrap_or_default();
+                crate::ui_layout::management_top_content(ui,|top|{
+                    top.push_id("excel-dispatch-location",|top|{
+                        crate::dropdown::management_dropdown(top,&caption[..],theme::MANAGEMENT_SEARCH_MIN_WIDTH,!busy,|menu|{
+                            for (id,label) in &choices{
+                                crate::dropdown::management_dropdown_option(menu,&mut selected,id.clone(),label);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(theme::SPACE_12);
+            }
+            if selected!=self.selected_origin(){
+                self.queue_origin=selected;
+                self.selected.clear();
+                self.managed_order=None;self.confirm_delete=false;
+            }
+        }
+        let origin=self.selected_origin().to_owned();
+        ui.push_id(("excel-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize),&origin),|ui|{
         let mut exported=None;
         let mut open_file=None;
         let mut open_daily=false;
@@ -1010,7 +1103,7 @@ impl ExcelManager{
                         if crate::button::action(actions,
                             &format!("선택 {}건 {} Excel 작성",
                                 self.selected.len(),
-                                if self.tab==Tab::Factory{"공장"}else{"매장"}),
+                                match origin.as_str(){"FACTORY"=>"공장","STORE"=>"매장",_=>"출고"}),
                             theme::ButtonRole::Primary,
                             !self.selected.is_empty()&&writable_snapshot
                                 &&self.gateway.excel_write_enabled()
@@ -1130,13 +1223,13 @@ impl ExcelManager{
             crate::floating_notice::copy_text(ui.ctx(),"clipboard.copy","Excel 저장 경로",Ok(path));
         }
         if open_daily{
-            let origin=self.tab.origin().to_owned();
+            let origin=origin.clone();
             self.task("folder",ui.ctx().clone(),move|g|{
                 g.open_excel_folder(None,Some(&origin))?;Ok(json!({}))
             });
         }
         if let Some(ids)=exported{
-            self.start_export(ui.ctx().clone(),self.tab.origin().to_owned(),ids);
+            self.start_export(ui.ctx().clone(),origin.clone(),ids);
         }
         crate::floating_notice::sync(
             ui.ctx(),"excel.result","excel.action",
@@ -1196,7 +1289,7 @@ mod table_state_tests {
         let start=source.find("if let Some(ids)=exported{").unwrap();
         let end=start+source[start..].find("if let Some((action,shipment_id").unwrap();
         let branch=&source[start..end];
-        assert!(branch.contains("self.start_export(ui.ctx().clone(),self.tab.origin().to_owned(),ids)"));
+        assert!(branch.contains("self.start_export(ui.ctx().clone(),origin.clone(),ids)"));
         assert!(!branch.contains("self.tab==Tab::Factory"));
         assert!(!source.contains(concat!("excel-export-", "confirm")));
         let start=source.find("fn start_export(").unwrap();

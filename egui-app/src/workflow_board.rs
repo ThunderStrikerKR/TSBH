@@ -182,11 +182,22 @@ fn recipient_with_line_amounts(recipient:&Value,preview:&Value)->Value{
 use crate::review_panel::notice::workflow_review_entries;
 pub(crate) use crate::review_panel::notice::workflow_review_extra_messages;
 
+/// Preserve the established factory/store display order and append the
+/// actual independent origins carried by the recipient's items.
+pub(crate) fn freight_origins(recipient:&Value)->Vec<&str>{
+    let mut origins=vec!["FACTORY","STORE"];
+    for item in rows(field(recipient,"items")){
+        let origin=text(item,"origin");
+        if !origin.is_empty()&&!origins.contains(&origin){origins.push(origin);}
+    }
+    origins
+}
+
 /// The persistent accent and the sequential focus use the same native
 /// freight issue and the exact per-origin projected amount.
 pub fn missing_freight_origin(group:&GroupRow,ship:&ShipmentRow,origin:&str)->bool{
     !ship.transferred && (!ship.collect || ship.recipient["quickDelivery"]==true) && !ship.freight_editing_blocked &&
-        ["FACTORY","STORE"].contains(&origin) &&
+        !origin.is_empty() &&
         ship.display_charges.get(origin).copied().flatten().is_none() &&
         rows(field(&ship.recipient,"items")).iter().any(|item|text(item,"origin")==origin) &&
         group.issues.iter().any(|issue|text(issue,"kind")=="FREIGHT" &&
@@ -206,7 +217,7 @@ pub fn missing_freight_target<'a>(group:&'a GroupRow,issue:&Value,preferred:&str
             (ship.collect && ship.recipient["quickDelivery"]!=true)||ship.freight_editing_blocked{return None;}
         rows(field(&ship.recipient,"items")).iter().filter_map(|item|{
             let origin=text(item,"origin");
-            (["FACTORY","STORE"].contains(&origin)&&
+            (!origin.is_empty()&&
                 ship.display_charges.get(origin).copied().flatten().is_none())
                 .then(||origin.to_owned())
         }).next().map(|origin|(ship,origin))
@@ -455,7 +466,7 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             for ship in &display_shipments{
                 if ship.order_id!=text(issue,"orderId")||ship.recipient_id!=text(issue,"recipientId")||
                     ship.transferred||ship.collect||ship.freight_editing_blocked{continue;}
-                let origins=["FACTORY","STORE"].into_iter().filter(|origin|
+                let origins=freight_origins(&ship.recipient).into_iter().filter(|origin|
                     ship.display_charges.get(*origin).copied().flatten().is_none()
                 ).collect::<Vec<_>>();
                 if origins.is_empty(){continue;}

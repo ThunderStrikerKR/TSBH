@@ -687,7 +687,8 @@ fn row(
         if ship.collect||ship.freight_exempt{
             crate::display_format::display_freight(None,ship.freight_exempt,ship.collect)
         }else{
-        let values=["FACTORY","STORE"].into_iter().filter_map(|origin|ship.display_charges.get(origin))
+        let values=crate::workflow_board::freight_origins(&ship.recipient).into_iter()
+            .filter_map(|origin|ship.display_charges.get(origin))
             .map(|amount|crate::display_format::display_freight(*amount,false,false)).collect::<Vec<_>>();
         if values.is_empty(){"—".to_owned()}else{values.join(" / ")}
         }
@@ -992,7 +993,7 @@ fn pending_frame(
                     let freight=if recipient["freightCode"].as_str()==Some("020"){
                         "착불".to_owned()
                     }else if quote_ready{
-                        let values=["FACTORY","STORE"].into_iter().filter_map(|origin|
+                        let values=crate::workflow_board::freight_origins(recipient).into_iter().filter_map(|origin|
                             quote.and_then(|q|crate::quoted_freight_line(q,recipient_id,Some(origin)))
                                 .map(|line|crate::display_format::display_freight(
                                     line.get("billableCharge").unwrap_or(&line["appliedCharge"]).as_i64(),
