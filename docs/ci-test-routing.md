@@ -40,7 +40,7 @@
 | CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 이전 실행 취소·최신 자동 CI 확인 필요 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 변경 경로 미확인 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PATCH, 최신 자동 CI 확인 필요 |
-| CI-04 | 전체 변경 영향 범위 검토 | OPEN |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 확인된 비관련 경로 및 기존 quick 모드 적용, 자동 CI 미확인 |
 | CI-05 | 캐시·실행 구조 개선 | OPEN |
 | CI-06 | 기존 자동 결과 및 전체 종결 | OPEN |
 
@@ -57,3 +57,19 @@
 - CI-01~02 기존 commit e4080be6: 48506378499/job 149013209241 PASS, scope true, 10k/100k 두 테스트 42.27s/17.87s 성공; 일반 XLSX 검증 모두 통과. unrelated fast 경로는 미실행. 48506378610 및 48506378355 PASS, 48506378693 및 48506378535 CANCELLED (PASS 아님). 이전 완료 증거를 최신 SHA에 승계하지 않는다. 수동 CI·신규 검사·운영 소스 수정 없음.
 
 - CI-03 첫 반영 c0a9344d / 48508097626은 workflow-level failure, job 0개. YAML plain scalar에서 `output:: ` 등 콜론+공백을 포함한 명령을 block scalar로 정정. 기존 실행 실패를 보존하며 수정 SHA의 자동 결과 대기.
+
+### CI-04 자동 실행 영향 범위 최소 조정 (2026-12-10)
+
+기준 b68efd6711fc744a17adaf4bd409bd1ed52a7959. 기존 워크플로/Job 식별자, 권한·필수 체크·보호 설정 및 테스트 함수는 변경하지 않는다. 기존 경로 필터가 있는 workflow의 비관련 경로만 좁히고, 불명확하거나 공통 업무 의존성이 포함된 변경은 기존 범위를 유지한다.
+
+| 대상 | 실제 의존성 및 조치 |
+|---|---|
+| workflow-performance | output 테스트 크레이트가 직접 참조하는 output/rules/recognition 및 공통 business_core를 유지. 기존 업무 UI 진입점·data-access 및 미분류 UI 변경도 유지. 순수 egui theme/typography/layout/ui_primitives 4개 경로만 제외. 직접 harness/seed/config 변경 누락 보완. 기존 push-only/수동 조건 유지. |
+| egui-unused-code | 실제 bando-hub-egui bin 및 tests를 cargo check하는 검사. 독립 manifest/lock의 egui-app/packaging만 push·PR에서 제외. 애플리케이션/공통 Rust 의존성과 플랫폼별 강제 진단은 유지; 실제 아이콘·seed 등 리소스/공통 compiler config 변경 포함. |
+| recognition-core | 기존 ci-precision-scope.sh의 full=false가 확인된 push만 기존 quick correctness-only(20 fixture) 사용. 고정 기준선 대조·18개 독립 field truth·전체 일반 회귀·아키텍처/검사 발견 조건 유지. 관련·미분류·PR·수동은 deep(100 timing samples per engine) 및 기존 정밀 실험 유지. 새로운 검사/분류 시스템 없음. |
+| egui-compile-gate | 정적 디자인 API 및 category assignment 검사가 git ls-files *.rs 전체를 검사하므로 전체 Rust glob 유지. |
+| verify-tauri / freight-sqlite / native-workbook / client-name | 공통 relational/storage/recovery/rules 및 Windows fixture 실행이 연결되어 있으므로 기존 공통 경로와 독립 플랫폼 책임 유지. |
+| security-dependency-audit / security-gitleaks / UI terminology | exact-SHA 배포 보안 계약/전체 이력 및 전역 용어 검사 유지. 경로 제외·필수 체크 변경 금지. |
+| cell-navigation / state-layout / OCR 및 데이터 갱신 / 기존 수동·릴리스 검사 | 기존 책임·실행 조건 유지. |
+
+CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success, 48508099910 cancelled, 48508099874 cancelled, 48508099951 success, 48508097626 failure; 0a5ec030: 48508201217 success, 48508201213 cancelled, 48508201251 success. 미완료 c0a9344d: 48508099938 pending; 0a5ec030: 48508201212 in_progress는 PASS로 판정하지 않는다. 기존 e4080be6 XLSX 원본 로그 PASS 기록 재사용. c0a9344d workflow YAML 실패는 수정 이력 유지. 0a5ec030 Git history 감사 완료 job 149019437099 success. 비관련 scope 절감 시간은 아직 실측하지 않았다. 수동 CI·신규 검증·추가 빌드·운영 소스 수정 없음.

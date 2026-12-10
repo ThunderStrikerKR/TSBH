@@ -79,21 +79,15 @@ jobs:
       - name: Select recognition validation scope
         shell: bash
         env:
-          BEFORE_SHA: ${{ github.event.before }}
+          PRECISION_FULL: ${{ steps.precision.outputs.full }}
         run: |
           set -euo pipefail
           mode=deep
-          # PRs into main, main pushes and manual runs always retain full
-          # experimental and performance validation. Uncertain diffs fail
-          # safe to deep validation rather than silently dropping coverage.
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != main && "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ && "$BEFORE_SHA" != 0000000000000000000000000000000000000000 ]]; then
-            if git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE_SHA"; then
-              if git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" > /tmp/recognition-changed-files.txt; then
-                if ! grep -Eq '(^src-tauri/src/business_core/recognition/(weights|learning_evaluation)\.rs$|^tests/rust-migration/recognition/src/recipient_regressions\.rs$)' /tmp/recognition-changed-files.txt; then
-                  mode=quick
-                fi
-              fi
-            fi
+          # Keep fixed-baseline correctness on every invocation. Only
+          # proven unrelated pushes use the existing 20-case quick mode.
+          # PR admission, manual runs and uncertain diffs stay deep.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$PRECISION_FULL" == false ]]; then
+            mode=quick
           fi
           echo "RECOGNITION_CHECK_MODE=$mode" >> "$GITHUB_ENV"
           echo "Recognition validation scope: $mode"

@@ -4,6 +4,15 @@ on:
     branches: [main]
     paths:
       - 'egui-app/**'
+      # Separate packager has its own manifest/lock and security checks.
+      - '!egui-app/packaging/**'
+      - 'src-tauri/icons/icon.ico'
+      - 'src-tauri/icons/icon.png'
+      - 'src-tauri/resources/**'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'crates/bando-data-access/**'
       - 'src-tauri/src/**'
       - 'scripts/check-egui-unused.py'
@@ -12,6 +21,15 @@ on:
     branches: [main]
     paths:
       - 'egui-app/**'
+      # Separate packager has its own manifest/lock and security checks.
+      - '!egui-app/packaging/**'
+      - 'src-tauri/icons/icon.ico'
+      - 'src-tauri/icons/icon.png'
+      - 'src-tauri/resources/**'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'crates/bando-data-access/**'
       - 'src-tauri/src/**'
       - 'scripts/check-egui-unused.py'

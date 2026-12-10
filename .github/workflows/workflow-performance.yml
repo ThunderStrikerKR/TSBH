@@ -21,6 +21,19 @@ on:
       - egui-app/src/workflow_board.rs
       - egui-app/src/manual_workspace.rs
       - crates/bando-data-access/**
+      # The release harness imports business_core, not egui rendering.
+      # Keep existing workflow/reception entrypoints and unknown UI changes.
+      - '!egui-app/src/theme.rs'
+      - '!egui-app/src/typography.rs'
+      - '!egui-app/src/layout.rs'
+      - '!egui-app/src/ui_primitives.rs'
+      # Direct harness inputs and shared compiler settings must trigger it.
+      - 'tests/rust-migration/output/**'
+      - 'src-tauri/resources/state-seed.json'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
 permissions:
   contents: read
