@@ -11,7 +11,7 @@
 ## 최초 설계 책임
 | ID | 책임 | 상태 | 근거 및 다음 업무 |
 |---|---|---|---|
-| ADDR-01 | 공통 주소 API·설정 | PARTIAL — 실제 배포·개발용 설치 성공 / 운영 증거 보류 | 기존 verification-ledger ADDR-01F: 최초 공식 자료 공개 배포, 원본 전수 대조, Windows 개발용 설치·조회·재시작 PASS. 정기 예약 수집 실행 및 운영 설치 미확인. 268차 성능 업무 제외. |
+| ADDR-01 | 공통 주소 API·설정 | PARTIAL — 운영 수용 증거 2건 대기 | 기존 공식 배포·전수 대조·개발 앱 PASS 재사용. 정기 workflow 447970560 active, 예약 실행 목록 0건, 최초 운영 설치 미확인. 268차 성능 업무 제외. |
 | ADDR-02 | 저장·DB 연계 | CLOSED | 02A~02E 종결, 구현 8be00a6c, 설정 수정 852a6be8, 후속 747ce8d5 CI 48502130971 Windows compile 및 필수 UI 계약 PASS. 268차 성능 개선 제외. |
 | ADDR-03 | 발주서 분석·우편번호 자동입력 | CLOSED — 명시된 안전 범위 | c24855db 구현, 기존 수동 분류 PASS, 직접 자동 CI 9/10 PASS 및 92ca2dcb 승계 의존성 보안 PASS. 인접 2행 기본주소는 조회·문서 검토 전용. 3행 이상/불명확한 경계는 기존 인식 유지. 아래 최종 종결 심사 참조. |
 | ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | CLOSED — 기존 CI 승계 | 4cb5fe5b 6/11 PASS, 5 취소. cabc3036 후속 성공으로 11개 검사 책임 충족. 수동 원문/상세주소 보호 및 기존 검토 연결 유지. 별도 검색 UI·팝업 제외. |
@@ -230,3 +230,9 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 위 세 책임의 판정은 기존 구현 소스 보존 및 기존 회귀 성공 증거를 결합한 기술 종결이며 신규 분기별 전용 실운영 실행/주소 DB 정확도·성능 측정으로 해석하지 않는다. 기존 실패 원인 이미 해소되어 추가 운영 코드 수정 0.
 - ADDR-01: 최초 승인 회수 요지(실시간 API 대신 공식 로컬 DB, 전체분 설치 및 일변동분 자동 갱신)와 기존 docs/rust-migration/verification-ledger.json의 addressDataCollection20261210(ADDR-01F) 대조. 기존 실제 공식 전체분 20261130 + 20261201~09 일변동 9개 공개 배포 address-data-v1, manifest/ZIP 10개 해시 확인, 861d92e4 원본 8,205,516행 파서 대조 불일치/거부 0, b330c04b 실제 Windows 개발 앱 설치 20261209/16시도/활성 주소 6,428,191 및 관련지번 1,773,175, 수상·관련지번 조회 및 재시작/탭 이동 PASS 기록 확보. 기존 화면 파일/개발 DB를 이번에 직접 열지는 않음. 운영 DB 및 운영 실행본 설치는 이전 사용자 지시에 따라 미수행. 정기 workflow juso-address-data.yml은 매일 13:17 KST schedule 설정, 실제 예약 실행 성공 미확인; 연결된 GitHub fetch의 workflow 목록 및 workflow별 run URL 거부로 새 예약 증거 미회수. 기존 최초 배포 성공과 실제 정기 수집 성공 구분. 268차 성능 개선에 개입하거나 재실행/수동 dispatch/운영 DB 조작하지 않는다. ADDR-01 PARTIAL 유지; 다음 기존 예약 실행 증거 및 기존 사용자 운영 수용 조건 확인만 필요, 신규 개발/검증 업무 생성 없음.
 - 전체 공식 CLOSED 8/9(88.9%), 남은 ADDR-01만 PARTIAL. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지. 기존 성공 검사 반복 실행, 추가 빌드, 수동 CI, Work 모드 없음.
+
+## 275차 ADDR-01 최종 종결 심사 (2026-12-11)
+- 기존 verification-ledger.json addressDataCollection20261210(ADDR-01F), rawParserComparison20261210 및 developerAppAcceptance20261210의 기존 최초 공개 배포·전체/일변동 원본 8,205,516행·Windows 개발 앱 설치/조회/재시작/탭 이동 PASS 기록 재사용. 기존 테스트/다운로드/파서 실행/개발 앱 조작 반복 없음.
+- 기존 공식 주소 정기 수집 workflow juso-address-data.yml ID 447970560, state active, 생성 2026-12-10 14:42:32 KST. 기존 cron 04:17 UTC(13:17 KST) 유지. workflow별 runs URL은 연결 도구 접근 거부, 대체 허용된 repository actions/runs?event=schedule&per_page=30 조회 결과 total_count=0, 반환 예약 실행 없음. 기존 address-data-v1 release ID 476222198 published_at 2026-12-10T05:39:55Z, manifest.json asset updated_at 2026-12-10T05:39:53Z, 신규 20261210/11 자산 없음. 최초 공개 배포와 정기 예약 실행 성공을 구분하며 신규 예약 성공 증거 미확보. 실패/코드 결함으로 간주하지 않음. 수동 dispatch 금지 유지.
+- 기존 운영 수용 조건(verification-ledger.json rawParserComparison20261210.remaining 및 developerAppAcceptance20261210.limitations/remaining): 정상 운영 실행본의 운영 주소 DB에서 설정→시스템→주소 데이터 설치·업데이트 완료(이미 설치/진행 중이면 중복 설치 금지), 현재 공개 manifest 기준일/시도/건수 확인, 기존 송하인 공식 우편번호 조회의 수상 53087 및 관련지번 48944 예시 확인(설정 저장 없이 원래 입력 복원), 정상 종료·재시작 후 기준일 유지 확인. 기존 개발 앱에서 수행한 설치 중 탭 이동 및 파서 전수 비교는 반복 요구하지 않는다. 동일 배포 자료일 때만 20261209/16시도/6,428,191건 기준 사용. 운영 설치는 사용자가 승인한 정상 운영 절차에 한하며 개발 환경의 운영 DB 접근/조작 및 추가 빌드 없음. 사용자 완료 보고/시스템 화면 및 조회 결과로 기존 조건 수용 확인 가능; 실제 운영 설치 완료 기록 아직 없음.
+- 종결 차단 2건: 실제 정기 예약 실행 성공 증거, 기존 운영 실행본 설치 수용 증거. ADDR-01 PARTIAL 및 전체 CLOSED 8/9(88.9%) 유지. 실제 잔여 결함 확인 0, 운영 소스 수정 0. 268차 성능 개선 개입, 종결 8개 업무 재검사, 신규 검증 업무, 추가 빌드, 수동 CI, Work 없음. 주소 추적표만 [skip ci] 갱신(기존 exact-SHA 보안 자동 등록 정책 유지). 기존 별도 verification-ledger의 PARTIAL 상태 보존.
