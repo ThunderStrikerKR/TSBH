@@ -308,7 +308,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
 | CI-D04 | Cargo 반복 호출 | PATCH / 동일 Step 목록 재사용 반영 |
-| CI-D05 | 영향 범위 분류 | DESIGN DONE / workbook 무관 경로 분류 승인 대기 |
+| CI-D05 | 영향 범위 분류 | PATCH / workbook 무관 경로 분류 반영 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
 
 CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
@@ -499,8 +499,14 @@ CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후
 |---|---|---|
 | CI-D05-A | 자동 22개 이벤트 및 path/의존성 대조 | DESIGN DONE |
 | CI-D05-B | precision 분류와 기존 비용/보안 계약 대조 | DESIGN DONE |
-| CI-D05-C | workbook의 명시적 무관 혼합 경로 분류만 개선 | PROPOSED / 승인 대기 |
-| CI-D05-D | 기존 자동 CI의 무관/관련 분류와 정상 검사 결과 | BLOCKED / 미구현 |
+| CI-D05-C | workbook의 명시적 무관 혼합 경로 분류만 개선 | PATCH / 소스 반영 |
+| CI-D05-D | 기존 자동 CI의 무관/관련 분류와 정상 검사 결과 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D05-E | 전역 trigger/Job 축소 및 의존 경로 비대칭 | 보류 / 기존 의무 보존 근거 부족 |
 
 CI-D01~04 PATCH/PARTIAL, D03-E/D04-E 보류, CI-00~06 기존 판정 유지, D06 후보. 이번은 설계 문서만 [skip ci]로 기록; 이 SHA의 exact-SHA 보안 PASS 부재 시 기존 배포 게이트 차단. 신규 검증/추가 빌드/기존 완료 로그 재조회/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
+
+### 273차 CI-D05-C — 승인된 workbook 무관 경로 분류 반영 (2026-12-11)
+
+기준 MAIN e496a91ff89c0252a9095c2687729a7492e47999, 기존 scope blob 2073b07943bf58b15c870954f4d862211fa68fb6. 기존 파일별 분류 반복문에 workbook AND push AND main AND boundary_full=false일 때만 적용되는 명시 case 추가. 승인된 UI 4개: egui-app/src/theme.rs, egui-app/src/typography.rs, egui-app/src/layout.rs, egui-app/src/ui_primitives.rs. 독립 CI 12개: .github/workflows/egui-manual-classification-check.yml, .github/workflows/migration-output.yml, .github/workflows/workflow-performance.yml, .github/workflows/freight-sqlite-verify.yml, .github/workflows/egui-compile-gate.yml, .github/workflows/client-name-migration-safety.yml, .github/workflows/egui-unused-code.yml, .github/workflows/cell-navigation-contract.yml, .github/workflows/security-dependency-audit.yml, .github/workflows/security-gitleaks.yml, .github/workflows/ui-terminology.yml, .github/workflows/verify-tauri.yml. 기존 분류는 그대로 통과하며 신규 허용 경로만 continue; 관련/unknown 경로가 하나라도 있으면 기존 full. 자체 native-workbook-boundary.yml 및 scripts/ci-precision-scope.sh는 추가 허용하지 않음; 이 구현 커밋 자체도 기존 full 경계. 기존 PR/명시 실행/비MAIN/불명확 base/fixture/config/manifest/lock/DB/업무 엔진 처리, recognition_owner/full/boundary_full 출력, 인식·학습 분류 불변. 기존 XLSX 정상 8개 명령 및 정밀 benchmark2의 실행 조건/명령, 모든 Workflow paths/Job/cache/profile 및 exact-SHA 보안 승인 계약 불변. 추가 블록만 제거 시 기존 스크립트 전체 원문과 일치. 실행 기반 검증은 수행하지 않음.
+
+스크립트와 공식 추적표 단일 정상 커밋, 기존 자동 CI만 발동하도록 함. D05-C PATCH, D05-D PARTIAL: 실제 무관 혼합 변경에서 benchmark 제외 및 관련 변경에서 정상 실행 증거 미확인; 이번 scope 변경의 full 실행은 유지해야 하며 무관 분류 실증으로 간주하지 않음. D05-E 보류 유지. D01~04 및 CI-00~06 기존 판정, D03-E/D04-E 보류, D06 후보 유지. 기존 비용 46.49/72.95초는 과거 정밀 실행의 규모이지 이번 절감 실측이 아님. 신규 분류 엔진/Job 생략/paths 변경/운영 소스 변경/신규 검증/추가 빌드/기존 검사 반복/완료 로그 재조회/수동 CI/Work 모드 없음.

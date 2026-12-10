@@ -63,6 +63,14 @@ while IFS= read -r -d '' path; do
       .github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|.github/workflows/cell-navigation-contract.yml|.github/workflows/security-dependency-audit.yml|.github/workflows/security-gitleaks.yml|.github/workflows/ui-terminology.yml|.github/workflows/verify-tauri.yml|scripts/ci-precision-scope.sh|docs/*) continue ;;
     esac
   fi
+  # Only ordinary MAIN workbook runs may ignore these independent paths.
+  # The workbook workflow and this classifier remain full boundaries.
+  if [[ "$mode" == workbook && "$GITHUB_EVENT_NAME" == push && "${GITHUB_REF_NAME:-}" == main && "$boundary_full" == false ]]; then
+    case "$path" in
+      egui-app/src/theme.rs|egui-app/src/typography.rs|egui-app/src/layout.rs|egui-app/src/ui_primitives.rs|\
+      .github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|.github/workflows/cell-navigation-contract.yml|.github/workflows/security-dependency-audit.yml|.github/workflows/security-gitleaks.yml|.github/workflows/ui-terminology.yml|.github/workflows/verify-tauri.yml) continue ;;
+    esac
+  fi
   case "$mode:$path" in
     # Only inspected presentation-only modules are independent of the
     # native learning worker, frozen replay, catalog and SQLite ledger.
