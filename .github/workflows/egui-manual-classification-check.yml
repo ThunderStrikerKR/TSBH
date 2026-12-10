@@ -403,6 +403,7 @@ jobs:
         env:
           LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' || steps.learning_precision.outputs.boundary_full != 'false' }}
           BOUNDARY_FULL: ${{ steps.learning_precision.outputs.boundary_full }}
+          LEARNING_SCOPE: ${{ steps.learning_precision.outputs.full }}
         run: |
           level=1
           if [[ "$LEARNING_FULL" == false ]]; then level=0; fi
@@ -415,6 +416,14 @@ jobs:
             echo "Windows test debug information: 1"
           fi
           echo "TEST_DEBUG_CACHE_SUFFIX=$debug_cache_suffix" >> "$GITHUB_ENV"
+          # Only the independent DA harness needs this override; keep egui and
+          # external dependencies on their existing test profile.
+          da_test_profile_args=
+          if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main && "$BOUNDARY_FULL" == false && "$LEARNING_SCOPE" == true && "$level" == 1 ]]; then
+            da_test_profile_args='--config profile.test.package.bando-data-access.opt-level=0'
+            echo "Independent Data Access test package optimization level: 0"
+          fi
+          echo "DA_TEST_PROFILE_ARGS=$da_test_profile_args" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -496,18 +505,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify authoritative replay of document review decisions
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals -- --nocapture
+        run: cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals -- --nocapture
       - name: Verify H05 historical order display, editing and SQLite backup restoration
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui order_history_detail::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui order_history_manager::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::history::tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::history::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::order_edit::tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::order_edit::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui date_navigation_segmented_control_tests -- --nocapture
@@ -584,20 +593,20 @@ jobs:
         shell: pwsh
         run: |
           $filter = 'archive_product_detaches_model_group'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
+          $listed = cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $count = @($listed | Where-Object { $_ -like '*archive_product_detaches_model_group*: test' }).Count
           if ($count -ne 2) { throw "Expected two archive and model-group regressions; found $count" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify archived product reference rules
         shell: pwsh
         run: |
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib -- --list
+          $listed = cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($filter in @('archival_keeps_history_and_is_not_a_physical_delete','archived_product_combination_is_not_current_on_any_read_path','archived_product_notice_cannot_be_added_or_edited','applying_recommendation_rechecks_current_sale_status')) {
             if (-not ($listed | Where-Object { $_ -clike "*${filter}: test" })) { throw "Missing regression $filter" }
-            cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
+            cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Brand modal lifecycle
@@ -727,25 +736,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui workflow_freight_edit_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml client_entity_cas_tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml client_entity_cas_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml management_scope_cas_tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml management_scope_cas_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml workbook_exact_delta_tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml workbook_exact_delta_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui unified_v2_roundtrip_keeps_identity_and_prices -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml freight_billing_reasons_distinguish_exempt_missing_collect_and_zero -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml freight_billing_reasons_distinguish_exempt_missing_collect_and_zero -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml missing_prepaid_freight_is_a_structured_stage_two_issue -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml missing_prepaid_freight_is_a_structured_stage_two_issue -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml shared_vat_rule_matches_reported_order_and_preserves_explicit_overrides -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml shared_vat_rule_matches_reported_order_and_preserves_explicit_overrides -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml dealer_vat_default_is_shared_by_cached_and_full_reception -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml dealer_vat_default_is_shared_by_cached_and_full_reception -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui title_ambiguity_regressions -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml undo_approval_history_tests -- --nocapture
+          cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml undo_approval_history_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui automatic_preview_cache_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
