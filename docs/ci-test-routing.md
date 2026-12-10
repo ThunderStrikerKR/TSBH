@@ -620,8 +620,8 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-A 262차 전후 운영 소유권 및 기존 CI 대조 | DESIGN DONE |
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
-| MC-01-D 테스트 소유권/DA profile 분리 | PATCH / DA 독립 호출 패키지 opt0 반영·정적 재감사 PASS, 실제 혼합 실행·순효과 미입증; 소유권 변경 보류 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 관련 warm 추가2 PASS, 일반 warm·full·Error/Warning0 및 시간목표 미충족 |
+| MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 관련 warm 및 혼합 프로파일 성공·순절감 관측 추가, 일반 warm·full·Error/Warning0 및 시간목표 기존 미종결 유지 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -817,3 +817,31 @@ Cargo Finished는 명령 단위 컴파일·링크 등 준비 비용이며 순수
 **미종결 및 다음 증거:** MC-01-D PATCH(구현 반영·정적 재감사 완료), MC-01-E PARTIAL. 실제 혼합 프로파일의 적격 기존 자동 완료, DA52 합산 pass/backup13/0 fail, egui 관련 학습19 및 실제 Worker 검증 유지, 실제 DA 컴파일 비용·추가 의존성 재컴파일 및 전체 Job 순절감 증거 필요. 일반 opt0의 CI 설정만 변경한 push는 혼합 프로파일 효과 증거가 아님. 이전 b5a9dcd4 DA177s/검사 약4.10s, egui442s/학습212.12s 및 기존 여러 관련 warm 기록 재사용; 서로 다른 SHA/runner/작업량에 대한 단독 인과 확정 금지. 일반 warm 및 정식 전체 검사의 기존 미종결 증거, D05 적격 무관 workbook 및 Error/Warning0, 일반3분/관련5분 목표 모두 이번 문서 기록으로 종결하지 않음. 기존 CI-00~06 및 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지, MC-01-C PATCH, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL 유지. 새 증거 없으면 보류, 이미 입증된 캐시 적중/opt1 성공 반복 수집 금지, 별도 시험용 commit/빌드/수동 CI/운영 구조 재설계 금지.
 
 이번 갱신은 기존 docs/ci-test-routing.md 상태표 MC-01-D 한 행 갱신 및 본 절 추가만 수행. 과거 보류 및 실행 증거 기록 보존, 운영/CI 설정 변경0, 신규 검사/빌드/수동 CI/Work 없음. 최신 HEAD의 기존 blob/tree/commit과 expected_sha CAS(force=false) 사용, [skip ci] 문서 전용 반영. 기존 SHA의 exact 보안/배포 승인 승계 금지.
+
+
+### 277차 MC-01-D 혼합 프로파일 실행 증거 및 종결 (2026-12-11)
+
+사용자 승인: 실제 혼합 프로파일 성공 및 DA 컴파일177s→40.06s 증거를 공식 추적표에 반영하고 MC-01-D 종결, MC-01-E PARTIAL 유지. 앞선 baf7ca83 구현·정적 재감사와 5f7f7422 기록 재사용. 과거 보류/PATCH 판정은 당시 이력으로 보존; 본 절 및 MC-01 상태표 D/E행이 최신 판정. CLOSED는 승인된 독립 DA 호출 패키지 opt0 개선 범위에 한정하며 미승인 테스트 소유권 변경/엔진 재설계까지 완료했다는 뜻 아님.
+
+**신규 적격 완료 증거:** e9d6a51d2ec5515c760b781801237e1900fd03a3(278차 기존 관련 소스 변경), 자동 push run48654354786 SUCCESS, Windows manual-classification Job149537975829 SUCCESS / Linux recognition-core149537976369 SUCCESS(메타데이터). Windows 실제 scope true(related-or-unknown), boundary_full=false, Windows test optimization level1, debug information1, Independent Data Access test package optimization level0. 실제 실행 스크립트에서 cargo --config profile.test.package.bando-data-access.opt-level=0 test --locked ... 전달 16개 정적 호출 확인, DA 바이너리 호출19회(발견2/실행17) 모두 동일 실행 파일, DA52/0/0, 백업13/13, 기존 필터 및 목록 확인 성공. 개별 rustc -C opt-level 인수 직접 출력은 없으므로 명령 전달 및 성공 증거와 기계어 수준 직접 계측을 구분. 기존 Cargo 패키지 override 계약과 실제 실행을 근거로 승인 범위 종결; 추가 verbose 빌드 금지. 전체 Cargo Finished의 optimized 표시는 전체 profile이며 DA override 실패 근거가 아님.
+
+DA 검사 결과: 문서 승인 재현1, history7, order_edit6, backup13, 상품 보존/모델 그룹2, 보존 상품 참조4, client CAS3, management CAS8, workbook delta3, 운임2, VAT2, undo1. 총52 pass/0 fail/0 ignored. Windows 전체 결과행125/합산517 pass/0 fail/0 ignored(고유 함수 개수 아님). 관련 핵심 학습19/0/0 173.03s. 실제 Worker start orders62/contexts2/prior_general_consumed20; finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. 기존 학습·업무·SQLite 검사 책임 보존.
+
+| 측정 항목 | 기존 b5a9dcd4 / 149503440344 opt1 | 신규 e9d6a51d / 149537975829 혼합 | 관측 감소 |
+|---|---:|---:|---:|
+| egui 및 DA 의존성 Cargo Finished | 442s | 361s | 81s / 18.33% |
+| DA 독립 Cargo Finished | 177s | 40.06s | 136.94s / 77.37% |
+| 주요 컴파일 합 | 619s | 401.06s | 217.94s / 35.21% |
+| DA 검사 결과 표시 시간 합 | 약4.10s | 약3.85s | 약0.25s |
+| DA 컴파일+검사 표시 시간 합 | 약181.10s | 약43.91s | 약137.19s / 75.75% |
+| 백업13 검사 | 4.08s | 3.84s | 0.24s |
+| 핵심 학습19 | 212.12s | 173.03s | 39.09s / 18.43% |
+| 주요 컴파일+핵심 학습 합 | 831.12s | 574.09s | 257.03s / 30.93% |
+
+신규 compile행3(egui1/DA lib1/DA lib test1), 외부 의존성 추가 Compiling 행0, 이후 동일 DA 실행 파일 재사용19회. 신규 DA 실행 비용 증가나 추가 독립 harness 컴파일 관측 없음. Cargo Finished는 명령 준비/컴파일/링크 포함 구간, 결과행 시간은 반올림 표시 합으로 전체 Job 시간과 다름. Windows 로그 시작21:42:36.444Z~마지막 경고21:54:07.623Z 약691.18s(11m31s), 이전 약964.32s(16m04s) 대비 약273.14s/28.33% 관측 감소(정식 job duration 또는 전체 workflow wall clock 아님). 전체 workflow 생성21:42:24Z~종료21:54:09Z 705s(대기 포함). SHA/Runner/변경 소스가 다른 단일 비교이며 MC-01-D 단독 인과·고정 절감률·반복 안정성 확정 금지. egui361s 및 학습173.03s 변화는 MC-01-D 직접 변경 효과로 귀속하지 않음. 기존 기준 기록 재사용, 캐시 적중 재검증 없음.
+
+구현 커밋 baf7ca83의 자동 run48652681586 SUCCESS(기존 CI-only 변경, 혼합 효과 비적격), 동일 e9d6a51d의 별도 run48654412900 cancelled/jobs[]로 성능·PASS 증거 제외. 신규 egui test27 warnings, DA lib test8 warnings, DA lib2 warnings, Node20 deprecation 관측. 반복 warning 출력 합산 금지; 다른 차수 소스 변경 포함으로 MC-01-D 신규 경고 인과 미입증. 이 관련 test 성공으로 production compile/security/XLSX/일반 warm/정식 full 경계 성공을 확대 판정하지 않음.
+
+**최종 판정:** MC-01-D CLOSED(승인된 구현/정적 감사/실제 혼합 명령 실행·검사 보존·관측 순절감 확인), 추가 구조 수정 불필요. MC-01-E PARTIAL 유지: 일반3분/관련5분 목표 미달, 일반 warm 및 정식 전체20/PR/full 경계 적격 증거와 전체 Error/Warning0 기존 미종결 조건 유지; 반복 재현성/동일 조건의 인과 분리 계측 없음. 새 검증이나 수동 CI로 이를 강제 충족하지 않음. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-C PATCH, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL 및 기존 CI-00~06 별도 상태 유지. 277차 이번 종결은 MC-01-D만 해당, 다른 차수 결함 및 배포 승인 승계 없음.
+
+이번 갱신은 docs/ci-test-routing.md MC-01 상태표 D/E 두 행 갱신 및 본 절 추가만 수행. 과거 기록 보존, 운영/CI 설정 변경0, 추가 빌드/검사/수동 CI/Work 없음. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci] 문서 전용 반영. 이전 SHA exact 보안 및 배포 승인 승계 금지.
