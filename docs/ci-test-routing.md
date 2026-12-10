@@ -41,8 +41,8 @@
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
 | CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PATCH: c5f7548f 캐시/프로파일/target 수정, 핵심 Windows 완료 로그 미확보 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 완료 5 jobs PASS, 컴파일 성능·검사 보존 최종 실증 대기 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: c5f7548f Windows 4 cold jobs PASS, cache hit 후속 효과 및 학습 Windows 미확정 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 신규 완료 5 jobs PASS, 전체 시간 목표 미달·warm 성능 미실증 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -246,3 +246,21 @@ CI-03 CLOSED: 완료 dispatcher 두 실행의 31+581+55 및 독립 recognition f
 - compile gate 48531397940 / category-assignment-contract 149099446630 SUCCESS 6.262s, design-ownership 149099447131 SUCCESS 9.056s. 두 job 완료 원본 회수. retired integration-release-build 149099448775 skipped(기존 정책). compile job 149099447295 in_progress.
 
 미완료: freight48531397764/149099446254, client48531397603/149099446077, XLSX48531397878/149099445598 모두 in_progress; cache action step success만 확인했으며 exact hit/miss, 컴파일 횟수, 테스트 성공, cache save, 전체 시간은 아직 판정 불가. interaction48531397693 pending, job0으로 일반 opt0, 정밀 opt1, --bin 필터 보존 및 실제 scope 결과 미확인. 총 8 workflows 중 2 SUCCESS, 5 in_progress, 1 pending(조회 시점); 완료 job5개 SUCCESS. 기존 검사 보존 중 완료한 보안/용어/category/ownership만 실증. target 중복 정리 제거 효과·opt0/opt1·정확 binary 선택 효과·최초 및 후속 cache 성능·전체3/5분 목표 미확정. 이번 완료 로그에서 실제 실패 결함 없음, 미완료를 PASS 또는 무결함으로 승계하지 않는다. 신규 최적화/검증/추가 빌드/수동 CI/운영 및 CI 설정 수정 없음. CI-00/03 CLOSED 유지, CI-05 PATCH 및 CI-06 PARTIAL 유지. 기록만 1회 갱신하며 기존 exact-SHA 보안 자동 실행은 문서 변경에도 발동 가능.
+
+### CI-06 c5f7548f 컴파일 병목 수정 잔여 완료 결과 (2026-12-10)
+
+대상 c5f7548f4f338737c51959cd39964a7b1d07f56a, 기록 기준 MAIN 0450fb119143a917ad9d7d65daf308bff434d9cd. 기존 완료 5 jobs 원본(149099445874/149099446037/149099497770/149099446630/149099447131)은 재조회하지 않고 이전 PASS 기록 재사용. 이번 지정 범위의 신규 완료 5 jobs 원본만 회수. dependency audit 나머지 job은 이번 요청 범위 제외. 신규 실행 없음.
+
+| run / job | 캐시 / compile lines | 주요 compile / Job 실행시간 | 검증 결과 |
+|---|---|---|---|
+| 48531397940 / 149099447295 compile | No cache found / 575 | 60+72+64+179=375s (로그상 주요 4 compile만 합산, 전체 compile 비용 아님) / 612.274s (10m12s) | SUCCESS. packager39, 기존 egui/DA/portable OCR/검사 발견 계약 유지. category/design 이전 PASS, retired release skipped. |
+| 48531397764 / 149099446254 freight | No cache found / 622 | 95+208+198=501s / 613.269s (10m13s) | SUCCESS, 기존 shared/SQLite/fixture/gateway 16개 실행 묶음 PASS(합계 26개). |
+| 48531397603 / 149099446077 client | No cache found / 622 | 107+250+249=606s / 682.013s (11m22s) | SUCCESS, 기존 3+5+6 PASS, egui bin 검사 유지. |
+| 48531397878 / 149099445598 XLSX | No cache found / 284 | 215+71+115=401s / 595.846s (9m56s) | SUCCESS, 24+1+8+18+14+24+1+1 및 기존 benchmark2 PASS(51.49/21.46s), 기존 ignored 유지. workbook scope true/boundary false. |
+| 48531397693 / 149103643240 recognition-core | exact cache hit 33MB / 1 | 109s / 173.502s (2m53.5s) | SUCCESS, scope false/boundary false/quick, 362 PASS/3 ignored/5 filtered 11.49s, 독립 truth 유지, grid 및 반복 timing 제외. 기존 Linux opt1 유지. |
+
+비교: 이전 warm freight/client 각각 285 compile lines, 주요 compile502/504s, job582.747/553.737s. 새 cold 각각622 lines, 주요 compile501/606s, job613.269/682.013s. 이전 warm compile gate159 lines/518.999s 대비 새 cold575/612.274s. 이전 warm XLSX137 lines/327.017s 대비 새 cold284/595.846s. 새 key 최초 miss와 기존 warm을 직접 개선율로 사용 금지. target별 정리 중복 제거 설정 반영 및 기존 검사 통과는 확인, 후속 동일 key cache hit의 저장된 artifact 보존 및 실제 절감 효과 미실증. cargo compile lines는 고유 crate 수가 아니라 로그 발생 횟수. cache post step success 확인, 실제 저장 용량 및 후속 restore 미확정.
+
+수동 분류 Windows 149103644126은 조회 시점 in_progress, scope/profile 선택/cache step success 및 학습 단계 in_progress. 완료 원본 없음. 따라서 이전 137 lines/17m16s/13m21s와 비교할 최신 Windows 학습 비용, opt0/opt1 실제 선택, 전체 78개 --bin 변경의 실행 검증, 전체 workflow 시간 미확정. Linux quick에서는 CI-only 경로가 정상적으로 분류된 실행 증거 확보(이번 diff는 c5f7548f 자체이며 92ca2dcb의 5개 경로 각각에 대한 재현 증거 아님). XLSX는 기존 workbook 보수 분류에 따라 full benchmark 실행 유지. 새 최적화는 적용하지 않음.
+
+CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 유지, CI-05 PARTIAL/CI-06 PARTIAL. 완료 5 jobs 실패0, 추가 수정할 실제 결함 없음. 일반 전체 3분/관련5분 성능 목표는 아직 충족하지 않음. 신규 최적화/검증/기존 검사 반복/수동 CI/추가 빌드/운영 및 CI 설정 변경 없음. 기록만 갱신. 이후 기존 자동 실행에서 미회수 완료 Windows 학습 및 실제 후속 cache hit 결과가 확보되는 경우에만 증분 회수; 새 검증 업무 생성 금지.
