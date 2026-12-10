@@ -165,7 +165,7 @@ pub(crate) fn directory_context<'a>(
 
 /// Outer Some means directory policy applies; missing account must not
 /// silently borrow an unrelated legacy brand account.
-pub(crate) fn directory_account<'a>(
+pub fn directory_account<'a>(
     state:&'a Value,order:&Value,client:&Value
 )->Option<Option<&'a Value>>{
     let (business,channel)=directory_context(state,order,client)?;

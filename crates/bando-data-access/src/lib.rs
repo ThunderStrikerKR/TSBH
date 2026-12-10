@@ -53,7 +53,7 @@ pub mod native_rules {
         ReceptionEditQuoteCache, vat_applies, sender_for_export,
         refresh_pending_freight_preview, install_document_review,
         refresh_material_states_display, is_direct_shipment, direct_shipment_party,
-        workflow_party, quantity_user_approved, scope_recognition_rows_for_order,
+        workflow_party, directory_account, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone,
     };
