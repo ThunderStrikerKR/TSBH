@@ -132,6 +132,9 @@ impl BoardUi{
             _=>None,
         }
     }
+    pub(crate) fn card_position(&self,group:&str)->Option<usize>{
+        self.card_order.iter().position(|id|id==group)
+    }
     pub fn pending_preview(&self)->Option<&PendingTarget>{
         self.pending_stage_target.as_ref().or(self.pending_visible.as_ref())
     }

@@ -57,3 +57,179 @@ pub(crate) fn disclosure_body(ui:&mut egui::Ui,id:egui::Id,open:bool,preview:boo
     state.set_open(open);
     let _=state.show_body_unindented(ui,render);
 }
+
+/// Fixed-viewport recipient transition. The previous page is a paint-only
+/// snapshot, never a second executable worksheet or editable model.
+const RECIPIENT_SLIDE_SECONDS:f64=0.22;
+#[derive(Clone)]
+pub(crate) struct SlideTarget{
+    pub group:String,
+    pub recipient:String,
+    pub index:usize,
+    pub card_index:Option<usize>,
+    pub preview:bool,
+    pub linked:bool,
+}
+#[derive(Clone,Copy)]
+struct SlideMotion{started:f64,direction:f32}
+#[derive(Clone,Default)]
+struct RecipientSlide{
+    target:Option<SlideTarget>,
+    motion:Option<SlideMotion>,
+    generation:u64,
+    navigate:bool,
+    captured:bool,
+}
+#[derive(Clone,Copy)]
+pub(crate) struct SlideFrame{
+    generation:u64,
+    direction:f32,
+    progress:f32,
+    capture:bool,
+}
+impl SlideFrame{
+    fn active(self)->bool{self.capture&&self.progress<1.0}
+    pub(crate) fn lock_input(self,ui:&mut egui::Ui){
+        if self.active(){
+            ui.visuals_mut().disabled_alpha=1.0;
+            ui.disable();
+        }
+    }
+}
+#[derive(Clone,Copy,Hash)]
+pub(crate) enum SlidePane{Recipient,Goods}
+#[derive(Clone)]
+struct PaintSnapshot{
+    rect:egui::Rect,
+    scale:f32,
+    shapes:std::sync::Arc<[egui::epaint::ClippedShape]>,
+}
+#[derive(Clone,Default)]
+struct SlidePaint{
+    generation:u64,
+    current:Option<PaintSnapshot>,
+    outgoing:Option<PaintSnapshot>,
+}
+fn slide_id()->egui::Id{egui::Id::new("reception-recipient-slide")}
+fn pane_id(pane:SlidePane)->egui::Id{slide_id().with(pane)}
+pub(crate) fn reset_recipient_slide(ctx:&Context){
+    ctx.data_mut(|data|{
+        data.remove::<RecipientSlide>(slide_id());
+        for pane in [SlidePane::Recipient,SlidePane::Goods]{
+            data.remove::<SlidePaint>(pane_id(pane));
+        }
+    });
+}
+pub(crate) fn mark_recipient_navigation(ctx:&Context){
+    ctx.data_mut(|data|data.get_temp_mut_or_default::<RecipientSlide>(slide_id()).navigate=true);
+    ctx.request_repaint();
+}
+/// Called once for the resolved visible target, shared by both detail panes.
+/// No transition for first display, direct evidence hover, or an active editor.
+pub(crate) fn begin_recipient_slide(ctx:&Context,target:Option<SlideTarget>,allowed:bool)->SlideFrame{
+    let now=ctx.input(|i|i.time);
+    let capture=allowed&&target.is_some();
+    let frame=ctx.data_mut(|data|{
+        let state=data.get_temp_mut_or_default::<RecipientSlide>(slide_id());
+        let navigation=std::mem::take(&mut state.navigate);
+        let changed=match (&state.target,&target){
+            (Some(old),Some(next))=>old.group!=next.group||old.recipient!=next.recipient,
+            (None,None)=>false,
+            _=>true,
+        };
+        if changed{
+            state.generation=state.generation.wrapping_add(1);
+            state.motion=match (&state.target,&target){
+                (Some(old),Some(next)) if capture && state.captured &&
+                    (navigation||(!old.linked&&!next.linked)) &&
+                    (old.group==next.group||old.preview||next.preview||navigation)=>{
+                    let direction=if old.group==next.group{
+                        if next.index>=old.index{1.0}else{-1.0}
+                    }else if let (Some(a),Some(b))=(old.card_index,next.card_index){
+                        if b>=a{1.0}else{-1.0}
+                    }else if next.preview{1.0}else{-1.0};
+                    Some(SlideMotion{started:now,direction})
+                }
+                _=>None,
+            };
+        }
+        state.target=target;
+        state.captured=capture;
+        if !capture{state.motion=None;}
+        let (direction,progress)=if let Some(motion)=state.motion{
+            let t=progress(now,motion.started,RECIPIENT_SLIDE_SECONDS);
+            if t>=1.0{state.motion=None;}
+            (motion.direction,ease_out_cubic(t))
+        }else{(1.0,1.0)};
+        SlideFrame{generation:state.generation,direction,progress,capture}
+    });
+    if frame.active(){ctx.request_repaint();}
+    frame
+}
+fn same_view(snapshot:&PaintSnapshot,rect:egui::Rect,scale:f32)->bool{
+    snapshot.rect==rect&&snapshot.scale==scale
+}
+/// Render the actual worksheet once at its unchanged layout and hit rectangles.
+/// During motion it is noninteractive. Only paint primitives are translated,
+/// and each translated clip is intersected with the original body viewport.
+pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlidePane,
+    render:impl FnOnce(&mut egui::Ui)){
+    let ctx=ui.ctx().clone();
+    let id=pane_id(pane);
+    if !frame.capture{
+        ctx.data_mut(|data|data.remove::<SlidePaint>(id));
+        render(ui);
+        return;
+    }
+    let rect=ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    let scale=ui.pixels_per_point();
+    let layer=ui.layer_id();
+    let outgoing=ctx.data_mut(|data|{
+        let history=data.get_temp_mut_or_default::<SlidePaint>(id);
+        if history.generation!=frame.generation{
+            history.generation=frame.generation;
+            history.outgoing=if frame.active(){
+                history.current.take().filter(|s|same_view(s,rect,scale))
+            }else{None};
+        }
+        if !frame.active()||history.outgoing.as_ref().is_some_and(|s|!same_view(s,rect,scale)){
+            history.outgoing=None;
+        }
+        history.outgoing.clone()
+    });
+    frame.lock_input(ui);
+    let start=ctx.graphics_mut(|g|g.entry(layer).next_idx());
+    render(ui);
+    let (end,shapes)=ctx.graphics(|g|{
+        let list=g.get(layer);
+        let end=list.map_or(start,|l|l.next_idx());
+        let shapes:std::sync::Arc<[egui::epaint::ClippedShape]>=list.map(|l|
+            l.all_entries().skip(start.0).take(end.0-start.0).cloned().collect::<Vec<_>>().into()
+        ).unwrap_or_else(||Vec::new().into());
+        (end,shapes)
+    });
+    ctx.data_mut(|data|{
+        data.get_temp_mut_or_default::<SlidePaint>(id).current=Some(PaintSnapshot{rect,scale,shapes});
+    });
+    let Some(old)=outgoing else{return;};
+    let width=rect.width().max(0.0);
+    let incoming=egui::vec2(frame.direction*width*(1.0-frame.progress),0.0);
+    let leaving=egui::vec2(-frame.direction*width*frame.progress,0.0);
+    ctx.graphics_mut(|g|{
+        let list=g.entry(layer);
+        for index in start.0..end.0{
+            list.mutate_shape(egui::layers::ShapeIdx(index),|entry|{
+                entry.shape.translate(incoming);
+                entry.clip_rect=entry.clip_rect.intersect(rect).translate(incoming).intersect(rect);
+            });
+        }
+        for entry in old.shapes.iter(){
+            let clip=entry.clip_rect.intersect(rect).translate(leaving).intersect(rect);
+            if clip.is_positive(){
+                let mut shape=entry.shape.clone();
+                shape.translate(leaving);
+                list.add(clip,shape);
+            }
+        }
+    });
+}

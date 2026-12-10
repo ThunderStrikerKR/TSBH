@@ -6506,6 +6506,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         );
     }
 
+    fn section_with_recipient_slide(
+        ui:&mut Ui,title:&str,height:f32,slide:ui_effects::SlideFrame,slot:ui_effects::SlidePane,
+        header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui)
+    ){
+        Self::section_with_header(ui,title,height,|header|{
+            slide.lock_input(header);
+            header_right(header);
+        },|body|ui_effects::recipient_slide_body(body,slide,slot,content));
+    }
+
     fn kakao_pane(&mut self, ui: &mut Ui) {
         // React HubShell owns a FULL Kakao slot, with only a one-point
         // border. The former docked_pane_frame() added 16pt on all sides and
@@ -8015,9 +8025,19 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }
 
+        let slide_allowed=self.inline_editor.is_none()&&self.inline_change.is_none()
+            &&self.confirmed_cell.is_none()&&self.confirmed_modal_target.is_none()
+            &&self.workflow_freight_editor.is_none()&&!self.reception_modal_open()
+            &&self.dragging_detail.is_none();
         if let Some((board,group_index,ship_index))=self.visible_workflow_group(){
             let group=&board.groups[group_index];
             let ship=&group.shipments[ship_index];
+            let slide=ui_effects::begin_recipient_slide(ui.ctx(),Some(ui_effects::SlideTarget{
+                group:group.id.clone(),recipient:ship.id.clone(),index:ship_index,
+                card_index:self.workflow_ui.card_position(&group.id),
+                preview:self.workflow_ui.active_preview().is_some(),
+                linked:self.link_hover.active_for(&ship.order_id).is_some(),
+            }),slide_allowed);
             let required=review_panel::RequiredFields::from_issues(&group.issues,&ship.order_id,&ship.recipient_id);
             let hover_stage=if self.workflow_ui.active_stage_preview()==Some(group.id.as_str()) && self.workflow_freight_editor.is_none() && !(group.is_direct_shipment() && group.step>=2){one_touch::Stage::from_step(group.step)}else{one_touch::Stage::None};
             let remote=ship.remote.as_ref().and_then(|r|r["status"].as_str()).is_some_and(|s|matches!(s,"auto"|"review"));
@@ -8234,8 +8254,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let index=group.shipments.iter()
                         .position(|item|item.id==ship.id).unwrap_or(0);
                     let name=reception_service::text(&ship.recipient,"name");
-                    Self::section_with_header(
-                        pane,"수취인별 주문 정보",recipient_height,
+                    Self::section_with_recipient_slide(
+                        pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                         |header|{
                             next_ship=crate::navigation::reception_recipient_navigator(
                                 header,name,index,count,confirmed_cell_idle
@@ -8287,6 +8307,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                     );
                     if let Some(next_index)=next_ship{
+                        ui_effects::mark_recipient_navigation(pane.ctx());
                         self.workflow_freight_guidance=None;
                         if let Some(target)=group.shipments.get(next_index){
                             let selection=workflow_board_ui::Selection{
@@ -8322,7 +8343,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.restrict_shared_clip(bottom_rect);
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
-                    Self::section_with_header(pane,"품목 및 운임",bottom_rect.height(),
+                    Self::section_with_recipient_slide(pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,
                         |header|{
                             confirmed_add=crate::button::reception_item_header_action(
                                 header,false,confirmed_editable && confirmed_controls_idle).clicked();
@@ -8733,6 +8754,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let recipients=reception_service::recipients(&recognition);
             let recipient=recipients.get(index);
             let target=recipient.map(|row|reception_service::text(row,"id")).unwrap_or("");
+            let group=format!("group:{}",draft.id);
+            let slide=ui_effects::begin_recipient_slide(ui.ctx(),(!target.is_empty()).then(||ui_effects::SlideTarget{
+                card_index:self.workflow_ui.card_position(&group),group,
+                recipient:target.to_owned(),index,preview:true,
+                linked:self.link_hover.active_for(&draft.id).is_some(),
+            }),slide_allowed);
             one_touch::prepare_reveal(ui.ctx(),hover_stage,&draft.id,target);
             let preview=draft.pricing_preview.as_ref()
                 .filter(|quote|quote["sourceRaw"].as_str()==Some(draft.raw.as_str()));
@@ -8770,8 +8797,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.restrict_shared_clip(recipient_rect);
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
-                    Self::section_with_header(
-                        pane,"수취인별 주문 정보",recipient_height,
+                    Self::section_with_recipient_slide(
+                        pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                         |header|{
                             if !recipients.is_empty(){
                                 let name=recipient.map(|row|
@@ -8821,8 +8848,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.restrict_shared_clip(bottom_rect);
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
-                    Self::section_with_header(
-                        pane,"품목 및 운임",bottom_rect.height(),
+                    Self::section_with_recipient_slide(
+                        pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,
                         |header|{
                             crate::button::reception_item_header_action(header,false,false);
                         },|ui|{
@@ -8921,6 +8948,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
             );
             if let Some(target)=next_target{
+                ui_effects::mark_recipient_navigation(ui.ctx());
                 self.workflow_ui.stop_preview();
                 self.workflow_ui.selection=None;
                 self.link_hover.clear();
@@ -8942,6 +8970,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let target=self.analysis.as_ref()
             .and_then(|analysis|reception_service::recipients(analysis).get(visible_index))
             .map(|row|reception_service::text(row,"id")).unwrap_or("");
+        let slide=ui_effects::begin_recipient_slide(ui.ctx(),self.active_id.as_deref()
+            .filter(|_|!target.is_empty()).map(|id|{
+                let group=format!("group:{id}");
+                ui_effects::SlideTarget{card_index:self.workflow_ui.card_position(&group),group,
+                    recipient:target.to_owned(),index:visible_index,
+                    preview:self.workflow_ui.pending_preview().is_some(),
+                    linked:self.link_hover.active_for(id).is_some()}
+            }),slide_allowed);
         one_touch::prepare_reveal(ui.ctx(),hover_stage,self.active_id.as_deref().unwrap_or(""),target);
         let required=self.active_id.as_deref()
             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
@@ -9056,8 +9092,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.restrict_shared_clip(recipient_rect);
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
-                Self::section_with_header(
-                    pane,"수취인별 주문 정보",recipient_height,
+                Self::section_with_recipient_slide(
+                    pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                     |header|{
                         // Actual recipient inputs are directly editable;
                         // separate Edit/History header controls are redundant.
@@ -9159,6 +9195,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             },
         );
         if let Some(index) = next_recipient {
+            ui_effects::mark_recipient_navigation(ui.ctx());
             self.selected_recipient = index;
             self.workflow_ui.stop_preview();
             self.link_hover.clear();
@@ -9178,7 +9215,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
                 let mut header_add_item=false;
-                Self::section_with_header(pane,"품목 및 운임",remaining,
+                Self::section_with_recipient_slide(pane,"품목 및 운임",remaining,slide,ui_effects::SlidePane::Goods,
                     |header|{
                         let required_add=selected.is_some_and(|row|required.contains(reception_service::text(row,"id"),"addItem"));
                         let response=crate::button::reception_item_header_action(
@@ -11066,6 +11103,7 @@ impl eframe::App for BandoEgui {
         self.window_state.update(ctx);
         overlay::begin_frame(ctx);
         if overlay::begin_page(ctx,self.page.label()){
+            ui_effects::reset_recipient_slide(ctx);
             self.workflow_ui.stop_preview();
         }
         floating_notice::begin_page(ctx,self.page.label());
@@ -11095,6 +11133,7 @@ impl eframe::App for BandoEgui {
             }
         }
         if overlay::begin_page(ctx,self.page.label()){
+            ui_effects::reset_recipient_slide(ctx);
             floating_notice::begin_page(ctx,self.page.label());
             self.workflow_ui.stop_preview();
         }
@@ -11191,6 +11230,7 @@ impl eframe::App for BandoEgui {
         self.top_bar(ctx);
         self.sync_navigation_snapshot(ctx,Instant::now());
         if overlay::begin_page(ctx,self.page.label()){
+            ui_effects::reset_recipient_slide(ctx);
             floating_notice::begin_page(ctx,self.page.label());
             self.workflow_ui.stop_preview();
         }
@@ -11300,6 +11340,7 @@ impl eframe::App for BandoEgui {
             if self.page==Page::Reception{self.workflow_read_error.as_deref()}else{None});
         self.sync_navigation_snapshot(ctx,Instant::now());
         if overlay::begin_page(ctx,self.page.label()){
+            ui_effects::reset_recipient_slide(ctx);
             floating_notice::begin_page(ctx,self.page.label());
             self.workflow_ui.stop_preview();
         }
