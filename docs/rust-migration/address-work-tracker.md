@@ -18,7 +18,7 @@
 | ADDR-05 | 매장·공장 엑셀 주소 연계 | CLOSED — 기존 구현·증거 재사용 | 확정 수취인 주소·우편번호·공식 검증 근거의 배송/출력 스냅샷 보존. 기존 승인 로젠 B/F/G/J 공란, M 송하인 우편번호, 16열 문자열 출력 유지. 코드 수정 없음. |
 | ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
 | ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
-| ADDR-08 | 기존 거래처 주소 일괄 정리 | 구현 연결 / CI 부분 통과·레이아웃 수정 후 종결 보류 | 6be78c05 자동 CI 4/13 PASS, 1 실패, 8 진행 중. 레이아웃 b4f9645f 최소 수정, 후속 결과 미확인. 기존 Excel 검토·백업·revision CAS 및 원문 보호 유지. |
+| ADDR-08 | 기존 거래처 주소 일괄 정리 | 구현 연결 / 검사 책임 12/13 충족·종결 보류 | b4f9645f 레이아웃·Windows compile·보안·XLSX PASS, 기존 6be78c05 추가 4개 PASS. interaction recognition-core PASS, manual-classification 미완료. 기존 Excel 검토·백업·revision CAS 및 원문 보호 유지. |
 | ADDR-09 | 학습 엔진 연계 | 대기 | 동일. |
 
 ## ADDR-03 — 269차 착수
@@ -177,3 +177,10 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 실패 원본: product_excel_ui.rs:297 show_review, “new modal region must reserve its body through a shared fixed layout”. 기존 scroll_region의 auto_shrink=[false,true]는 본문을 고정하지 않으며 변경된 검토 문구로 기존 grandfathered region signature가 달라짐. shared UI audit failures=0. 검사 스크립트·실패 정책 변경 없음.
 - b4f9645ff0336fcda6f634d7fadf536ac08eeb8b: 해당 모달 본문 한 곳을 기존 modal_flow_workspace.body_region + ui_layout::fixed_result_viewport로 연결. 기존 스크롤 ID/높이 제한·본문 렌더·헤더/푸터 및 승인/백업/저장 정책 보존. 별도 스크롤 중첩/신규 UI 엔진 없음. 공통 고정 viewport의 기존 함수 계약을 사용하므로 내용에 따라 본문이 줄어드는 기존 동작은 고정 높이로 변경된다. 후속 자동 CI 결과 및 실제 렌더 확인은 미확인.
 - 공식 CLOSED 3/9(33.3%) 유지. ADDR-08 종결 보류. 다음 회수는 b4f9645f 후속 기존 자동 CI의 레이아웃 및 8개 미종결 책임의 유효한 완료 증거만, 이미 확보한 성공은 반복하지 않는다. 실제 실패만 수정. 실제 거래처 DB 조회·변경, 신규 검증, 추가 빌드, 수동 CI, 과잉설계, Work 없음. 추적표만 [skip ci] 갱신하며 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 ADDR-08 후속 종결 심사 (2026-12-11)
+- 이전 성공 4개 workflow(terminology 48606804906, secret 48606804783, unused 48606804850, performance/projection 48606804962) 기록 재사용. 기존 성공 원본 로그/검사 반복 없음.
+- 수정 b4f9645ff0336fcda6f634d7fadf536ac08eeb8b의 기존 push 완료 SUCCESS: conditional layout 48607555671(이전 48606805317 실패의 수정 성공), Windows compile 48607553760, dependency 48607553581, XLSX 48607553762. compile job 149370648474의 실제 Windows egui compile, packager, CMD, security, image, popup geometry, shared design, business 및 필수 계약 steps SUCCESS; design-ownership 149370648749 및 category-assignment-contract 149370649123 SUCCESS. retired integration-release-build 149370651248 skipped는 통과로 집계하지 않는다.
+- 6be78c0539bebfcdf47406e02232cff4e91f50c4의 기존 미종결 중 신규 완료 SUCCESS: client 48606805000, dispatcher 48606804875, reception/SQLite 48606804905, freight 48606805030, XLSX 48606805108(동일 책임의 b4f9645f 성공과 중복 집계하지 않음). 원래 dependency 48606805021 및 Windows 48606805248은 취소되었으며 b4f9645f 승계 성공만 인정. b4f9645f는 해당 운영 업무/의존성 수정 없이 공통 검토 UI 고정 viewport만 연결한 후속 수정.
+- 유일 잔여 interaction: 6be78c05 run 48606805026 recognition-core job 149368293472 SUCCESS, manual-classification 149368294649 in_progress. b4f9645f run 48607553622 cancelled, job 없음. 후속 7909eda69 run 48609594645 pending. 취소/미완료는 PASS 아님. 이후 기존 manual-classification/interaction의 신규 완료 근거만 회수하고 수정된 UI 및 기존 업무 검사 의무 승계 여부를 대조한다. 기존 성공은 반복하지 않는다.
+- 검사 책임 12/13(92.3%) 증거 충족, 이전 레이아웃 실패 해소, 신규 완료 실패 0. 실제 잔여 결함 확인 없음으로 운영 코드 수정 0. 실운영 주소 DB 및 실제 렌더 검증은 수행하지 않았으며 CI 결과를 실사용 입증으로 해석하지 않는다. 공식 ADDR-08 CLOSED 보류, 전체 CLOSED 3/9(33.3%) 유지. ADDR-04/06/07 별도 회수 및 268차 제외, 신규 검증/추가 빌드/수동 CI/Work 없음. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
