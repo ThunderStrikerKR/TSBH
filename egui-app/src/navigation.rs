@@ -1,5 +1,4 @@
 //! Shared date selection, segmented navigation and recipient/count traversal.
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use chrono::{Datelike,Duration as Days,Months,NaiveDate};
@@ -8,8 +7,8 @@ use eframe::egui::{self,Align,Color32,Layout,Rect,Response,Sense,Stroke,Ui,Vec2}
 #[cfg(test)]
 use eframe::egui::UiBuilder;
 use crate::{theme,typography};
-use crate::ui_primitives::{date_navigation_segmented_surface,navigation_segment_child,ManagementChevronDirection,paint_management_chevron_with_color,truncated_label_for_explicit_tooltip,overflow_tooltip};
-use crate::button::{date_navigation_segment_button,date_navigation_button_surface,DateNavigationSegmentGlyph};
+use crate::ui_primitives::{date_navigation_segmented_surface,navigation_segment_child,ManagementChevronDirection,truncated_label_for_explicit_tooltip,overflow_tooltip};
+use crate::button::{date_navigation_segment_button,DateNavigationSegmentGlyph};
 use crate::input::management_date_text_field_impl;
 
 // Private calendar geometry; shared date arrow width remains canonical.
@@ -325,16 +324,32 @@ pub fn date_navigation_count_control(
     }
 }
 
-/// Shared calendar navigation: identical 28pt hit targets, border, radius,
-/// and vector chevrons for year/month movement in either direction.
-fn calendar_nav_button(
-    ui:&mut Ui,direction:ManagementChevronDirection)->bool{
-    let (response,ink)=date_navigation_button_surface(ui,true);
-    let painter=ui.painter().with_shared_clip(response.rect);
-    paint_management_chevron_with_color(
-        &painter,response.rect.center(),direction,ink
-    );
-    response.clicked()
+/// Shared calendar navigation: one frame around the two arrows and title.
+fn calendar_nav_group(
+    ui:&mut Ui,id:&'static str,width:f32,title:egui::RichText
+)->i32{
+    let arrow_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
+    date_navigation_segmented_surface(
+        ui,id,Vec2::new(width,theme::INPUT_HEIGHT),|segments,inner|{
+            let title_width=inner.width()-2.0*arrow_width;
+            let previous=date_navigation_segment_button(
+                segments,arrow_width,true,
+                DateNavigationSegmentGlyph::Chevron(ManagementChevronDirection::Left)
+            ).clicked();
+            segments.shared_add_sized(
+                Vec2::new(title_width,inner.height()),
+                egui::Label::new(title).halign(Align::Center)
+            );
+            let next=date_navigation_segment_button(
+                segments,arrow_width,true,
+                DateNavigationSegmentGlyph::Chevron(ManagementChevronDirection::Right)
+            ).clicked();
+            paint_navigation_vertical_rules(segments,inner,[
+                inner.left()+arrow_width,inner.right()-arrow_width
+            ],theme::border_ink(theme::BorderRole::Divider));
+            i32::from(next)-i32::from(previous)
+        }
+    ).1
 }
 
 /// A single popup for Order History and Excel export history. The header
@@ -354,44 +369,30 @@ pub fn date_calendar(
             calendar.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,CALENDAR_GRID_WIDTH);
             let holidays=crate::holiday_calendar::snapshot(calendar.ctx());
             calendar.horizontal(|nav|{
-                let group_gap=theme::SPACE_12;
                 let arrow_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
-                let label_budget=CALENDAR_GRID_WIDTH-group_gap
-                    -4.0*arrow_width-4.0*CALENDAR_GRID_GAP;
-                // Keep the rarely changed year compact; give the month the remaining width.
-                let year_width=84.0_f32.min(label_budget);
-                let month_width=label_budget-year_width;
-                nav.spacing_mut().item_spacing.x=group_gap;
-                nav.horizontal(|year|{
-                    year.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
-                    if calendar_nav_button(year,ManagementChevronDirection::Left){
-                        *month=shift_calendar_month(*month,-12);
-                    }
-                    year.shared_add_sized(
-                        egui::vec2(year_width,arrow_width),
-                        egui::Label::new(typography::subsection_heading(
-                            &format!("{}년",month.year())
-                        )).halign(Align::Center)
-                    );
-                    if calendar_nav_button(year,ManagementChevronDirection::Right){
-                        *month=shift_calendar_month(*month,12);
-                    }
-                });
-                nav.horizontal(|month_nav|{
-                    month_nav.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
-                    if calendar_nav_button(month_nav,ManagementChevronDirection::Left){
-                        *month=shift_calendar_month(*month,-1);
-                    }
-                    month_nav.shared_add_sized(
-                        egui::vec2(month_width,arrow_width),
-                        egui::Label::new(typography::section_heading(
-                            &format!("{}월 ({})",month.month(),month.format("%b"))
-                        )).halign(Align::Center)
-                    );
-                    if calendar_nav_button(month_nav,ManagementChevronDirection::Right){
-                        *month=shift_calendar_month(*month,1);
-                    }
-                });
+                let frame_width=2.0*theme::FRAME_STROKE_WIDTH;
+                let year_width=84.0+2.0*arrow_width+frame_width;
+                let month_width=122.0+2.0*arrow_width+frame_width;
+                // The month group is centered on the whole seven-column calendar,
+                // not on the area remaining after the compact year control.
+                nav.spacing_mut().item_spacing.x=
+                    (CALENDAR_GRID_WIDTH-month_width)/2.0-year_width;
+                let year_delta=calendar_nav_group(
+                    nav,"calendar-year",year_width,
+                    typography::subsection_heading(&format!("{}년",month.year()))
+                );
+                if year_delta!=0{
+                    *month=shift_calendar_month(*month,year_delta*12);
+                }
+                let month_delta=calendar_nav_group(
+                    nav,"calendar-month",month_width,
+                    typography::section_heading(
+                        &format!("{}월 ({})",month.month(),month.format("%b"))
+                    )
+                );
+                if month_delta!=0{
+                    *month=shift_calendar_month(*month,month_delta);
+                }
             });
             if !crate::holiday_calendar::has_year(&holidays,month.year()){
                 calendar.shared_add_sized(

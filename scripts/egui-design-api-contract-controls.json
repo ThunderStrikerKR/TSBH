@@ -56,7 +56,6 @@
     "module | pub ( crate ) fn action_with_min_width ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool , min_width : f32 , ) -> Response {",
     "module | pub ( crate ) fn calendar_day ( grid : & mut Ui , day : & str , size : Vec2 , selected : bool , today : bool , in_month : bool , holiday : Option < & str > , ink : Color32 ) -> Response {",
     "module | pub ( crate ) fn collapsing_header ( title : impl Into < egui :: WidgetText > ) -> egui :: CollapsingHeader {",
-    "module | pub ( crate ) fn date_navigation_button_surface ( ui : & mut Ui , enabled : bool ) -> ( Response , Color32 ) {",
     "module | pub ( crate ) fn date_navigation_segment_button ( ui : & mut Ui , width : f32 , enabled : bool , glyph : DateNavigationSegmentGlyph ) -> Response {",
     "module | pub ( crate ) fn disclosure_at ( ui : & Ui , hit : Rect , id : egui :: Id , center : egui :: Pos2 , arrow_clip : Option < Rect > , open : bool , overflow : bool , full : & str , geometry : crate :: highlight :: Geometry ) -> Response {",
     "module | pub ( crate ) fn dispatch_origin ( right : & mut Ui , label : & str , selected : bool , editable : bool , emphasis : Option < crate :: highlight :: Role > ) -> Response {",

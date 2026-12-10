@@ -572,32 +572,6 @@ pub(crate) fn date_navigation_segment_button_with_fill(
     response
 }
 
-pub(crate) fn date_navigation_button_surface(
-    ui:&mut Ui,enabled:bool
-)->(Response,Color32){
-    let effective_enabled=enabled && ui.is_enabled();
-    let (fill,ink,stroke)=crate::button::field_action_palette(effective_enabled,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-    let response=ui.scope(|ui|{
-        let mut button=egui::Button::new("").corner_radius(crate::highlight::Geometry::Control.corners());
-        if effective_enabled{
-            crate::highlight::action_widget(ui,fill,stroke,false);
-        }else{button=button.fill(fill).stroke(stroke);}
-        navigation_native_button(ui,Vec2::splat(theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH),button,Some(effective_enabled))
-    }).inner;
-    #[cfg(test)]
-    crate::ui_test_support::record_highlight_target("date navigation",response.rect,ui.clip_rect());
-    #[cfg(test)]
-    crate::ui_test_support::record_control_response("date navigation",&response,ui.clip_rect(),None);
-    let ink=if effective_enabled && response.hovered(){
-        theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
-    }else{ink};
-    if effective_enabled{
-        crate::floating_notice::remember_response(ui.ctx(),&response);
-    }
-    (response,ink)
-}
-
-
 /// Calendar cells use the shared action hover policy without changing grid geometry.
 pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:bool,in_month:bool,holiday:Option<&str>,ink:Color32)->Response{
     let response=grid.scope(|ui|{

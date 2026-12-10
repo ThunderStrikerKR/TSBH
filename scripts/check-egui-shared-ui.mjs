@@ -204,7 +204,7 @@ const extractedControlOwners = new Map([
   ["Button :: new (",new Set([
     "button/mod.rs:action_with_palette","button/mod.rs:window_control",
     "button/mod.rs:management_date_segment",
-    "button/mod.rs:date_navigation_segment_button_with_fill","button/mod.rs:date_navigation_button_surface",
+    "button/mod.rs:date_navigation_segment_button_with_fill",
     "button/mod.rs:calendar_day","button/mod.rs:dispatch_origin","dropdown/mod.rs:management_dropdown_trigger_inner"
   ])],
   ["Button :: selectable (",new Set(["dropdown/mod.rs:management_dropdown_option_inner"])],
@@ -1482,7 +1482,6 @@ const highlightContracts = {
     "management_subtabs":{"highlight :: paint_stripe (":1},
     "action_with_palette":{"highlight :: action_widget (":1,"highlight :: button_geometry (":1},
     "workflow_fixed_action":{"highlight :: fixed_action_surface (":1},
-    "date_navigation_button_surface":{"highlight :: action_widget (":1},
     "dispatch_origin":{"highlight :: action_widget (":1},
     "calendar_day":{"highlight :: calendar_widget (":1}},
   "table/mod.rs":{
@@ -1589,7 +1588,7 @@ export function auditHighlight(source,file,requireCalls=false){
        (matchAt(i,"one_touch :: mark (")||matchAt(i,"input :: paint_required_input ("))){
       flag(i,"post-render highlight overlay; supply semantic state before rendering");continue;
     }
-    const singleFrame=(file==="button/mod.rs"&&["action_with_palette","workflow_fixed_action","date_navigation_button_surface","dispatch_origin","calendar_day"].includes(fn))||
+    const singleFrame=(file==="button/mod.rs"&&["action_with_palette","workflow_fixed_action","dispatch_origin","calendar_day"].includes(fn))||
       (file==="dropdown/mod.rs"&&fn==="management_dropdown_trigger_inner");
     if(singleFrame&&v[i+1]==="("&&
        ["paint_button_hover","paint_button_hover_corners","paint_action_hover_corners","paint_action_hover_surface","action_hover","rect_filled","rect_stroke"].includes(v[i])){
