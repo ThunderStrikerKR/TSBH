@@ -1572,7 +1572,6 @@ mod tests{
     #[test]
     fn independent_discovery_does_not_invent_a_before_fact_or_vote(){
         let raw="709 2개";
-        let units=raw.encode_utf16().collect::<Vec<_>>();
         let first=json!({"recipients":[],"candidates":[],"documentStructure":{
             "learningSourceEvidence":{"version":super::super::features::LEARNING_SOURCE_EVIDENCE_VERSION,
                 "occurrences":[{"start":0,"end":3,"kind":"registered"},{"start":4,"end":6,"kind":"quantity"}],

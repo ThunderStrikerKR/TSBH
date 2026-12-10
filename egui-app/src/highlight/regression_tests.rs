@@ -78,7 +78,7 @@ fn detector_rejects_duplicate_and_clipped_actual_shapes(){
     assert_outline(&good,rect,p,Geometry::Control);
     let duplicate=frame(&ctx,600.0,vec![],|ui|{
         ui.painter().rect_stroke(rect.shrink(0.5),Geometry::Control.corners(),
-            Stroke::new(1.0,theme::border_ink(theme::BorderRole::Standard)),egui::StrokeKind::Inside);
+            Stroke::new(1.0_f32,theme::border_ink(theme::BorderRole::Standard)),egui::StrokeKind::Inside);
         paint(ui,rect,Geometry::Control,Role::Hover);
     });
     assert!(inspect(&duplicate,rect,p,Geometry::Control).unwrap_err().contains("duplicate"));

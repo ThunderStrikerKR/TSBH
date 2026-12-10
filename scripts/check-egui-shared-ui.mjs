@@ -203,8 +203,8 @@ const extractedControlOwners = new Map([
   ["ScrollStyle :: floating (",new Set()],
   ["Button :: new (",new Set([
     "button/mod.rs:action_with_palette","button/mod.rs:window_control",
-    "button/mod.rs:icon_action_button","button/mod.rs:management_date_segment",
-    "button/mod.rs:date_navigation_segment_button","button/mod.rs:date_navigation_button_surface",
+    "button/mod.rs:management_date_segment",
+    "button/mod.rs:date_navigation_segment_button_with_fill","button/mod.rs:date_navigation_button_surface",
     "button/mod.rs:calendar_day","button/mod.rs:dispatch_origin","dropdown/mod.rs:management_dropdown_trigger_inner"
   ])],
   ["Button :: selectable (",new Set(["dropdown/mod.rs:management_dropdown_option_inner"])],
@@ -1113,7 +1113,7 @@ function selfTest(){
     ["dropdown/mod.rs","fn other(){egui::Button::new(label);}",1],
     ["button/mod.rs","fn action_with_palette(){egui::Button::new(label);}",0],
     ["button/mod.rs","fn window_control(){egui::Button::new(label);}",0],
-    ["button/mod.rs","fn icon_action_button(){egui::Button::new(label);}",0],
+    ["button/mod.rs","fn date_navigation_segment_button_with_fill(){egui::Button::new(label);}",0],
     ["button/mod.rs","fn other(){egui::Button::new(label);}",1],
     ["button/mod.rs","fn calendar_day(){egui::Button::new(label);}",0],
     ["button/mod.rs","fn dispatch_origin(){egui::Button::new(label);}",0],

@@ -381,7 +381,7 @@ mod tests {
             key:Key::ArrowUp,physical_key:None,pressed:true,
             repeat:false,modifiers:Modifiers::NONE
         };
-        ctx.run(RawInput{events:vec![arrow.clone()],..Default::default()},|ctx|{
+        let _=ctx.run(RawInput{events:vec![arrow.clone()],..Default::default()},|ctx|{
             assert_eq!(consume_worksheet_navigation_before_editor(
                 ctx,slot
             ),None,"unfocused inputs are not intercepted");
@@ -389,7 +389,7 @@ mod tests {
         });
         remember_worksheet_editor(&ctx,slot,editor_id);
         ctx.memory_mut(|memory|memory.request_focus(editor_id));
-        ctx.run(RawInput{events:vec![arrow],..Default::default()},|ctx|{
+        let _=ctx.run(RawInput{events:vec![arrow],..Default::default()},|ctx|{
             assert_eq!(consume_worksheet_navigation_before_editor(
                 ctx,slot
             ),Some(CellNavigationKey::Up));

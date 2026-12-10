@@ -160,7 +160,7 @@ fn order_delta_interval(values:&[f64],alpha:f64)->Value{
 // Exact binomial tail evaluated in log space, including n=250.
 #[cfg(test)]
 fn binomial_tail(n:usize,k:usize,p:f64,upper:bool)->f64{
-    if p<=0.0{return if if upper{0>=k}else{0<=k}{1.0}else{0.0};}
+    if p<=0.0{return if !upper||k==0{1.0}else{0.0};}
     if p>=1.0{return if if upper{n>=k}else{n<=k}{1.0}else{0.0};}
     let mut log_choose=0.0;let mut sum=0.0;
     let log_p=p.ln();let log_q=(-p).ln_1p();

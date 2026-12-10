@@ -193,7 +193,7 @@ mod management_search_caret_tests {
         let ctx=egui::Context::default();
         let mut value="보면대709".to_owned();
         let mut id=None;
-        ctx.run(egui::RawInput::default(),|ctx|{
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 id=Some(management_search_field(
                     ui,&mut value,240.0,"검색"

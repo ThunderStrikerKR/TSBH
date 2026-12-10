@@ -592,17 +592,17 @@ mod shared_component_screen_trace_tests{
                 if mode=="stroke-cover"||mode=="stroke-outside"{
                     let y=if mode=="stroke-cover"{ink.center().y}else{widget.bottom()+5.0};
                     painter.line_segment([egui::pos2(ink.left(),y),egui::pos2(ink.right(),y)],
-                        egui::Stroke::new(6.0,egui::Color32::BLACK));
+                        egui::Stroke::new(6.0_f32,egui::Color32::BLACK));
                 }
                 if mode=="border-cover"{
                     painter.rect_stroke(Rect::from_min_max(ink.min,egui::pos2(ink.center().x,ink.bottom())),
-                        0.0,egui::Stroke::new(6.0,egui::Color32::BLACK),egui::StrokeKind::Middle);
+                        0.0,egui::Stroke::new(6.0_f32,egui::Color32::BLACK),egui::StrokeKind::Middle);
                 }
                 if mode=="curve-cover"{
                     let p=ink.center();
                     painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
                         [p+egui::vec2(-18.0,0.0),p+egui::vec2(0.0,-5.0),p+egui::vec2(18.0,0.0)],
-                        false,egui::Color32::TRANSPARENT,egui::Stroke::new(6.0,egui::Color32::BLACK)));
+                        false,egui::Color32::TRANSPARENT,egui::Stroke::new(6.0_f32,egui::Color32::BLACK)));
                 }
                 if mode=="other-text"{
                     painter.text(ink.center(),egui::Align2::CENTER_CENTER,"OVERLAP",
@@ -776,8 +776,8 @@ impl crate::gateway::BandoGateway for PopupGeometryGateway{
     fn excel_write_enabled(&self)->bool{self.writable}
 }
 
-/// A separate trace for nonstandard hit rectangles. Existing component traces
-/// retain their original contract and no production code allocates a trace.
+// A separate trace for nonstandard hit rectangles. Existing component traces
+// retain their original contract and no production code allocates a trace.
 thread_local!{
     static HIGHLIGHT_TARGETS:RefCell<Option<Vec<(&'static str,Rect,Rect)>>>=RefCell::new(None);
 }
@@ -971,7 +971,7 @@ mod highlight_invariance_detector_tests{
         let draw=|shift:f32|highlight_frame(&ctx,screen,None,|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.painter().line_segment([egui::pos2(50.0+shift,50.0),egui::pos2(56.0+shift,56.0)],
-                    egui::Stroke::new(1.0,egui::Color32::WHITE));
+                    egui::Stroke::new(1.0_f32,egui::Color32::WHITE));
             });
         });
         draw(0.0).assert_icon_invariant(&draw(2.0),"deliberate vector shift");

@@ -308,35 +308,6 @@ mod notification_button_geometry_tests{
     }
 }
 
-/// Shared zero-padding allocation for compact action roles.
-fn compact_action_surface(ui:&mut Ui,enabled:bool,button:egui::Button<'_>)->Response{
-    ui.scope(|slot|{
-        slot.spacing_mut().button_padding=Vec2::ZERO;
-        slot.add_enabled(enabled,button)
-    }).inner
-}
-
-/// Shared compact icon-only action. Its 28pt hit target follows the
-/// management date-navigation control; glyph and enabled state are
-/// supplied by the caller while hover paint stays in the common layer.
-pub(crate) fn icon_action_button(
-    ui:&mut Ui,label:&str,enabled:bool
-)->Response{
-    let response=compact_action_surface(ui,enabled,egui::Button::new(label)
-        .frame(false)
-        .min_size(Vec2::splat(theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH)));
-    #[cfg(test)]
-    crate::ui_test_support::record_highlight_target("icon action",response.rect,ui.clip_rect());
-    #[cfg(test)]
-    crate::ui_test_support::record_control_response("icon action",&response,ui.clip_rect(),None);
-    if enabled{
-        crate::button::paint_button_hover(
-            ui,&response,crate::highlight::Geometry::Control
-        );
-    }
-    response
-}
-
 /// Native navigation buttons retain their existing optional permission
 /// scope. Fixed-rectangle step buttons deliberately use interact instead.
 fn navigation_native_button(
@@ -692,9 +663,9 @@ mod shared_action_style_tests{
     #[test]
     fn special_review_and_field_roles_retain_their_own_appearance(){
         let (_,fill,ink,stroke)=action_style(ButtonRole::Standard,true,true);
-        assert_eq!((fill,ink,stroke),(Color32::WHITE,Color32::from_gray(23),Stroke::new(1.0,Color32::from_gray(80))));
+        assert_eq!((fill,ink,stroke),(Color32::WHITE,Color32::from_gray(23),Stroke::new(1.0_f32,Color32::from_gray(80))));
         let (_,fill,ink,stroke)=action_style(ButtonRole::Standard,false,true);
-        assert_eq!((fill,ink,stroke),(Color32::from_gray(30),Color32::from_gray(124),Stroke::new(1.0,Color32::from_gray(80))));
+        assert_eq!((fill,ink,stroke),(Color32::from_gray(30),Color32::from_gray(124),Stroke::new(1.0_f32,Color32::from_gray(80))));
         let (_,fill,ink,stroke)=action_style(ButtonRole::Ghost,false,false);
         assert_eq!((fill,ink,stroke),(Color32::TRANSPARENT,Color32::from_gray(124),Stroke::NONE));
         for ink in [Color32::from_gray(237),Color32::from_gray(185)]{

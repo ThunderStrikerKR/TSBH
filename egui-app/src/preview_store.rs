@@ -1855,7 +1855,7 @@ impl<'a> LearningOrder<'a>{
         let events=self.event_ids()?;
         Some(json!({"shipments":shipments,"events":events.keys().collect::<Vec<_>>()}))
     }
-    pub(super) fn approval_state(&self,boundary:&Value)->recognition_learning_store::ApprovalEvidence{
+    fn approval_state(&self,boundary:&Value)->recognition_learning_store::ApprovalEvidence{
         use recognition_learning_store::ApprovalEvidence::{Valid,Held,Invalid};
         if !self.workflow_complete{return Held;}
         if self.order["deletedAt"].as_str().is_some_and(|v|!v.is_empty())||

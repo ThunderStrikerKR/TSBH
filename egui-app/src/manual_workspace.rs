@@ -3665,7 +3665,7 @@ mod manual_workspace_modal_routing_tests {
         );
         let ctx=egui::Context::default();
         let mut consumed=false;
-        ctx.run(egui::RawInput{
+        let _=ctx.run(egui::RawInput{
             events:vec![event],..Default::default()
         },|ctx|{
             let key=ctx.input(|input|

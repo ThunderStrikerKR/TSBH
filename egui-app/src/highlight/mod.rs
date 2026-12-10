@@ -335,7 +335,7 @@ mod tests{
     #[test]
     fn action_surface_replaces_instead_of_stacking_borders(){
         let rest=theme::primary_action_colors().0;
-        let border=Stroke::new(1.0,theme::border_ink(theme::BorderRole::Divider));
+        let border=Stroke::new(1.0_f32,theme::border_ink(theme::BorderRole::Divider));
         assert_eq!(action_surface(rest,border,true,false,false),(rest,border));
         assert_eq!(action_surface(rest,border,true,true,false),(theme::hover_palette().light_fill,palette(Role::LightHover).stroke.unwrap()));
         assert_eq!(action_surface(rest,border,true,false,true),(rest,palette(Role::LightHover).stroke.unwrap()));
