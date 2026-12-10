@@ -19,7 +19,7 @@
 | GEN-02 | 복수 사업자·계좌·송하인·판매처 등록 | 소스 반영 | 2-01~2-04, 실제 업무 연결은 GEN-05 |
 | GEN-03 | 가격 등급 범용화 | 소스 반영 | 2-07 |
 | GEN-04 | 독립 출고지 및 배송 업무 범용화 | 소스 구현 종결 | 265~267차, 2-08~2-11, 2b73a53b; 전체 CI 최종 통과로 간주하지 않음 |
-| GEN-05 | 사업자·판매처별 업무 통합 및 기존 데이터 호환 | 소스 반영 | 5/5 소스 반영, 423c0891 원래 CI 8 성공 / 4 취소. 후속 출력·디스패처의 GEN-05 관련 책임 성공 1개 회수(인식 분리 범위 별도). 최종 종결 보류 |
+| GEN-05 | 사업자·판매처별 업무 통합 및 기존 데이터 호환 | 소스 반영 | 5/5 소스 반영 및 GEN-05 관련 CI 책임 12/12 증거 확보. 기존 실사용 조건 미확정으로 최종 종결 보류 |
 | CAFE24 | 인증·복수 쇼핑몰 및 주문·상품·배송 통합 | 사용자 보류 | docs/cafe24/README.md 연구 결과 유지, 운영 코드 통합 금지 |
 
 ## GEN-05 세부 업무
@@ -57,4 +57,7 @@
 - 분리 인식 책임 증거 승계(기존 docs/rust-migration/recognition-work-tracker.md 및 docs/ci-test-routing.md): 268차 48494371145(8be00a6c) recognition-core 전체 성공, manual-classification 57/57 성공의 당시 범위 보존. 270차 48508201212(0a5ec030) 원본 로그 기존 기록의 Hongcheon 1, reception 20, recipient 4, baseline experiment 1 성공 및 grid 취소/institution 미실행 구분 재사용(종료 실행 재조회 없음). 기존 48506918340(5c451d75)의 앞서 확인한 recognition-core 17/17 단계 성공 역시 해당 범위 보존. 5c451d75→423c0891 recognition 파일 자체 변경 없음, 단 rules/output/egui 변경 존재; 423c0891→56c86d67 recognition 소스 변경은 이미 대조됨. 이전 성공을 최신 전체 인식/업무 CI PASS로 확대하지 않는다. 분리 연구·인식 잔여 책임은 268/270차 및 주소 담당의 기존 판정 유지, GEN-05에서 신규 업무로 중복 생성하지 않는다.
 - GEN-05 관련 CI 책임 증거 9/12 유지(원래 CI 8/12), Windows/egui/보안 3종 성공 미확보 및 기존 실사용 조건 미확정. 실제 실패/수정 대상 없음. 운영 코드/DB/검사 정책 변경 없음. 신규 빌드·수동 CI·신규 검사 없음.
 - 271차 추가 완료 증거 회수: 기존 main push 완료 목록(423c0891 실행 시각 이후)에서 신규 대상은 의존성 보안 48510350292(cb1c12de) 취소 1개뿐. Windows/egui 신규 완료 없음, 성공/실패 추가 0. 기존 종료 ID와 성공 검사 개별 재조회 없음. 268·270차 증거 및 기존 소스 동일성 대조 유지; 신규 성공 후보가 없어 추가 소스 대조·실패 로그 회수·운영 수정 없음. GEN-05 관련 증거 9/12, 기존 원본 CI 8/12, 3종 및 실사용 조건 미확정으로 최종 종결 보류.
-- 다음 작업: 위 종료 ID의 반복 회수는 하지 않는다. 기존 후속 자동 CI 중 Windows/egui/보안 성공 또는 실제 실패가 완료된 경우 해당 변경 범위의 증거만 재사용한다. GEN-01/CAFE24 사용자 보류 유지.
+- 271차 최종 자동 CI 증거 회수: Windows 48511688142(a6256a94) success — category-assignment-contract 5/5, compile 23/23, design-ownership 10/10 단계 성공; integration-release-build skipped(별도 성공으로 간주하지 않음). egui 48510350193(cb1c12de) success — Windows manual-classification 57/57, recognition-core 18/18 단계 성공(고정 기준선 및 일반 인식 회귀 포함). dependency 48511688055(a6256a94) success — Python, 3 Rust lockfile audit, XLSX 자원 5 Job 성공; 조건부 lock mismatch 진단 skipped. 신규 완료 취소 48511234977/48510832117(보안), 48510831994(egui), 48510831941(Windows)는 PASS 아님. 신규 실패 없음. 기존 성공/종료 ID 개별 재조회·재실행 없음.
+- 423c0891→cb1c12de/a6256a94 compare ahead: GEN-05 business_scope/rules history/output settlement/두 조회 manager 구현 파일 및 의존성 파일 동일. 별도 주소·인식/gateway/main/reception_service/review_panel/issues/manual_classification 및 CI·문서 변경 존재. Windows workflow 변경은 동일 검사 명령의 target/cache 재사용, egui Windows는 target/cache 재사용, recognition-core는 기존 270차 분리 조건; 이번 실제 recognition-core 전 18단계 success 및 Windows 57단계 success 확보. 보안 workflow 동일. 앞서 48509125388(56c86d67) 출력/통합 성공과 분리 recognition-core의 동일 recognition 모듈 소스(cb1c12de는 CI/cache 변경) 완료 증거를 GEN-05 관련 책임에 승계. 기존 연구 실험 및 별도 주소/인식 책임의 완료 판정은 담당 원장 유지. 전 커밋 전체 CI PASS나 최신 HEAD 전체 PASS로 확대 금지.
+- GEN-05-01~05 소스 구현 5/5 및 관련 자동 CI 책임 12/12 증거 확보(원래 423c0891 실행 8 성공/4 취소 불변, 후속 4 책임 대체). 자동 CI 증거 회수 업무 종결, 신규 실패 원본 로그/수정 대상 없음. 기존 실제 Windows 화면(사업자·판매처 선택/조회) 및 실사용 결산 귀속 증거 미확보 상태는 유지. 공식 최종 종결은 기존 실사용 조건 확인 전 보류하며 신규 개발/검증 업무 생성·검사 기준 완화 없음.
+- 다음 작업: 동일 CI 및 기존 성공 검사 재회수 금지. 기존 실사용 완료 증거가 확보된 경우 해당 범위만 종결 판정한다. 기존 사용자 승인/별도 배포 조건 유지. GEN-01/CAFE24 사용자 보류 유지.
