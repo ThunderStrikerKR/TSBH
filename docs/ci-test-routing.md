@@ -721,7 +721,7 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
 | CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
 | CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
-| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 후속 다중파일 반영 관측, 실제 절감 비교 근거 없음 |
+| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 후속 다중파일 반영 및 취소 Job8 실제 경과705 runner-seconds 확인, 순절감 비교 근거 없음 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
 
@@ -912,3 +912,32 @@ DA 검사 결과: 문서 승인 재현1, history7, order_edit6, backup13, 상품
 **D05 / CT-01-E / CI-06:** UI-16F 공유 DA 변경은 무관 혼합 비적격이므로 XLSX 성공 metadata만 추가, 관련 성공 원본 반복 회수 없음. 정상8 PASS+정밀2 skip 신규 증거0. UI-16F 단일 업무 반영의 실제 자동 결과12개 success10/failure2 확정, 이전 동일 업무 반영 횟수/비교 가능한 실제 CI 비용 부재로 절감효과 미확인. CI-01 PARTIAL, CI-04 PATCH(ordinary owner handoff 기존 증거 유지), D05/MC-01-E/CT-01-E/CI-06 PARTIAL. CI-00/03, D01~04, MC-01-D, CT-01-C CLOSED 및 보류 구조 개선 유지. 신규 확정 최적화 결함 없음. 최신 전체 성공 및 Error/Warning0 미달, exact-SHA 보안/배포 승인 승계 없음.
 
 이번 갱신은 docs/ci-test-routing.md MC-01-E 상태표 설명1행 및 본 절만 추가, 기존 이력 보존. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci]. 운영/CI 설정 수정, 검사 재실행, 추가 빌드, 수동 CI, 시험용 커밋, 신규 검증 시스템, 타 차수 수정 및 Work 없음.
+
+
+### 279차 후속 — CT-01-E 신규 자동 취소 비용 증거 (2026-12-11)
+
+직전 증거 커밋69a3b6b2 이후 실제 MAIN 순서 89666687ef4cf6ef128277b8c495cc62089523fe(UI-16G, 7파일, 23:42:11Z 자동 run 생성), 247ddd88f235fc140775e0e35b6d0240108e52db(UI-16H 일괄 연결/해제, 7파일, 23:50:45Z), 74143b4de51c51ebfb3af055d232c766f8a5d2eb(UI-16H 보완, 3파일, 23:52:06Z). 각 SHA별 push workflow metadata 조회 결과(시점 스냅샷, UTC):
+
+| SHA | 실행 | success | failure | cancelled | pending/in_progress |
+|---|---:|---:|---:|---:|---:|
+| 89666687 | 13 | 11 | 1 | 0 | 1 |
+| 247ddd88 | 13 | 4 | 1 | 6 | 2 |
+| 74143b4d | 9 | 5 | 0 | 0 | 4 |
+
+**CT-01-E:** UI-16H 두 실제 push의 run 생성 간격81s. 앞선 247ddd88 취소 workflow6개의 jobs metadata에서 runner 배정 및 cancelled 결론의 실제 start~completed 경과를 집계(과금 또는 CPU 시간 아님).
+
+| Workflow / run | 취소 Job ID | 경과초 |
+|---|---|---:|
+| unused / 48676219731 | 149614834447 | 76 |
+| interaction / 48676219639 | jobs[] | 미확인(합계 제외) |
+| cell navigation / 48676219747 | 149614833691 | 95 |
+| compile / 48676219806 | 149614834990 | 73 |
+| release projection / 48676219902 | 149614834521 | 95 |
+| dependency / 48676219775 | 149614833997,149614834455,149614834522,149614834531 | 95+94+82+95 |
+| 취소 Job8 합 | | 705 |
+
+추가로 취소 workflow 내 이미 성공한 Job3(8+14+14=36s), 실패 Job1(unused Ubuntu149614833935,66s)은 취소 비용705s와 분리. skipped 및 runner 미배정 제외. 취소 원인과 비용 회피 가능성/같은 업무의 단일 반영 대안 비용은 입증하지 않음. 기존 5116be66 취소223 runner-seconds는 과거 별도 관측으로 재사용하되 직접 비교/절감률 산정 금지. 실제 원자적 업무 반영 규율의 순절감 효과 미확인, CT-01-E PARTIAL. CT-01-C CLOSED, CT-01-D BLOCKED 유지. 타 차수 반영 방식 자체를 결함으로 확정하지 않음.
+
+**나머지:** 89666687/247ddd88은 공유 DA 및 업무 변경으로 D05 무관 혼합 비적격. 89666687 XLSX48674893723 SUCCESS와 247ddd88 XLSX48676219762 FAILURE는 metadata만, 원본 미회수; 최신74143b4d에서는 XLSX run 없음. 신규 일반/관련 성공 실측 원본은 interaction48674893655 in_progress, 48676219639 cancelled, 48676428952 pending으로 미확보. 최신 compile48676428973 in_progress, 이전89666687 compile48674893793 failure. 최신 정식 full/PR/dispatch 신규 없음. 이전 layout 실패와 다른 SHA의 success를 동일 SHA 복구나 배포 승인으로 승계하지 않음. 기존 211.28s/570.36s/DA31.67s 유지. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 종결/보류 유지. 신규 확정 최적화 결함 없음; 타 차수 실패 원본/수정 범위 제외.
+
+docs/ci-test-routing.md CT-01-E 설명1행 및 본 절만 갱신, 기존 이력 유지. 기존 blob/tree/commit, expected_sha CAS(force=false), [skip ci]. 신규 검사/빌드/수동 CI/시험용 커밋/기존 성공 원본 반복/운영 및 CI 변경/Work 없음.
