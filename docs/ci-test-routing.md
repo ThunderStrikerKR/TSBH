@@ -306,7 +306,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
-| CI-D03 | 교차 workflow 중복 검사 책임 | DESIGN DONE / 교차 삭제 0, 동일 Job 2개 제외 승인 대기 |
+| CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
 | CI-D04 | Cargo 반복 호출 | 후보 |
 | CI-D05 | 영향 범위 분류 | 후보 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
@@ -399,8 +399,17 @@ CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일
 |---|---|---|
 | CI-D03-A | 36 workflow 이벤트/실행 책임 조사 | DESIGN DONE |
 | CI-D03-B | 교차 동일 테스트 및 독립 계약 대조 | DESIGN DONE / 추가 교차 삭제 0 |
-| CI-D03-C | 동일 Job 내 9개 중복 중 안전한 2개 제외 | PROPOSED / 승인 대기 |
-| CI-D03-D | 기존 자동 CI 결과 판정 | BLOCKED / 미구현 |
+| CI-D03-C | 동일 Job 내 9개 중복 중 안전한 2개 제외 | PATCH / 소스 반영 |
+| CI-D03-D | 기존 자동 CI 결과 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D03-E | 나머지 7개 개별 selector 유일성 | 보류 / 기존 증거만 사용, 신규 검증 금지 |
 
 CI-D01/02 PATCH/PARTIAL, CI-00~06 기존 상태 유지, CI-D04~06 후보 유지. 전체 비용 3/5분 목표 달성 미입증. 설계 문서만 [skip ci]로 갱신, 이 SHA의 exact-SHA 보안 성공 부재 시 기존 배포 차단 유지. 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
+
+### 273차 CI-D03-C — 승인된 동일 Job 중복 실행 2개 제외 (2026-12-11)
+
+기준 MAIN dcb68ee67b6269673a507f2c9ef228408a3bf96e, workflow blob baf8929719659c472f980c613a204efb78338d5b. 기존 manual-classification Windows Job의 manual_workspace_modal_routing_tests 그룹 명령 한 줄에 아래 두 전체 테스트 경로만 --skip으로 추가.
+
+- manual_workspace::manual_workspace_modal_routing_tests::shipment_count_is_one_date_selector_segmented_control
+- manual_workspace::manual_workspace_modal_routing_tests::manual_cards_reuse_the_real_reception_renderers
+
+기존 최초 개별 실행(509/513행), 그룹 실행(534행), 나머지 테스트 및 7개 보류 후보, 기본 success() / 종료 코드, 실행 순서, opt0/opt1 선택, manifest/bin/target/cache, Windows fixture, 기존 Workflow/Job 이름 및 trigger/concurrency, 모든 보안 및 exact-SHA 승인 의무 유지. 기존 최초 개별 실행 실패 시 후속 그룹 미실행 계약 유지. 작성한 명령에서 두 --skip 옵션만 역변환하면 기존 workflow 전체 원문과 일치. 운영 소스/다른 Workflow/테스트 함수 변경 없음. 새로운 검사, 기존 검사 실행 또는 기존 완료 로그 재조회, 추가 빌드, 수동 CI, Work 모드 없음. 설정과 추적표를 하나의 정상 커밋으로 반영하여 기존 자동 CI만 발동하도록 함. D03-C PATCH, D03-D PARTIAL: 실행 결과 미확인. D03-E 보류 유지(7개 short filter의 다른 선택 대상 부재를 확인할 기존 증거 부족). 중복 함수 실행 2개 제거 설계 반영이며 Cargo 호출/독립 컴파일 감소나 전체 시간 절감량, 3/5분 목표 달성을 선언하지 않음. CI-D01/02 및 CI-00~06 기존 판정, D04~06 후보 유지.
