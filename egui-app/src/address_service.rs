@@ -24,10 +24,13 @@ CREATE INDEX IF NOT EXISTS related_jibun ON related_lots(jibun,active);";
 fn db_error(_:rusqlite::Error)->String{"주소 DB 처리에 실패했습니다. 기존 정상 데이터는 유지됩니다.".into()}
 fn io_error(_:std::io::Error)->String{"공식 주소 자료를 읽거나 저장하지 못했습니다.".into()}
 fn path()->Result<PathBuf,String>{
-    if cfg!(test)||crate::business_state::test_launch(){return Err("격리 검증 환경에서는 운영 주소 DB를 사용하지 않습니다.".into());}
+    if cfg!(test){return Err("자동 테스트에서는 실제 주소 DB를 사용하지 않습니다.".into());}
     let root=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         .ok_or("주소 DB 저장 경로를 확인할 수 없습니다.")?;
-    let dir=crate::private_storage::private_directory(&root.join("BANDO-HUB-address-data"))?;
+    // Interactive developer launches use a separate public reference database.
+    // Never access the operating address DB from the isolated workspace.
+    let name=if crate::business_state::test_launch(){"BANDO-HUB-address-data-developer-test"}else{"BANDO-HUB-address-data"};
+    let dir=crate::private_storage::private_directory(&root.join(name))?;
     let path=dir.join("address.sqlite3");
     if path.exists(){crate::private_storage::protect_file(&path)?;}
     Ok(path)
@@ -423,7 +426,7 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
 }
 pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
     let _guard=SYNC_LOCK.try_lock().map_err(|_|"주소 데이터 작업이 이미 진행 중입니다.")?;
-    if cfg!(test)||crate::business_state::test_launch(){return Err("격리 검증 환경에서는 운영 주소 DB를 사용하지 않습니다.".into());}
+    if cfg!(test){return Err("자동 테스트에서는 실제 주소 DB를 사용하지 않습니다.".into());}
     show_status("주소 데이터 배포 상태 확인 중".into());
     let result=synchronize_inner(allow_install);
     let local=status().unwrap_or_else(|_|"정상 설치된 주소 데이터 없음".into());
@@ -433,7 +436,7 @@ pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
     }
 }
 pub(crate) fn initialize(ctx:&eframe::egui::Context){
-    if cfg!(test)||!cfg!(windows)||crate::business_state::test_launch(){return;}
+    if cfg!(test)||!cfg!(windows){return;}
     let ctx=ctx.clone();
     std::thread::spawn(move||{
         show_status(status().unwrap_or_else(|_|"주소 데이터 미설치 또는 읽기 오류".into()));
