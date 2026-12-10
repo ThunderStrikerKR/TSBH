@@ -247,9 +247,8 @@ pub(super) fn account_for<'a>(state: &'a Value,group:&Value,order:&Value,client:
         let product=find_by_id(field(state,"products"),str_field(i,"productId"));
         product.is_some_and(|p|str_field(p,"catalog")=="BANDOMALL")
     });
-    let id=if only_mall {str_field(field(settings,"brandAccounts"),"BANDOMALL")}
-        else {str_field(field(settings,"brandAccounts"),"BANDOSTAND")};
-    find_by_id(accounts,if id.is_empty() {str_field(settings,"defaultAccountId")} else {id})
+    let id=super::settings_accounts::legacy_account_id(settings,if only_mall{"BANDOMALL"}else{"BANDOSTAND"},true);
+    find_by_id(accounts,id)
 }
 /// A freight configuration can change without changing the actual approved
 /// shipping result (e.g. AUTO -> MANUAL at the same price).

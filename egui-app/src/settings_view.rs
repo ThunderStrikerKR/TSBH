@@ -94,6 +94,14 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         changes.insert(key.to_owned(),after);
         expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
     }
+    if changes.contains_key("businessProfiles")&&edited["businessProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|
+        r.get("legacyAccountKey").is_some()&&!saved["businessProfiles"].as_array().is_some_and(|old|old.iter().any(|b|
+            b["id"]==r["id"]&&b["legacyAccountKey"]==r["legacyAccountKey"])))){
+        for key in ["brandAccounts","defaultAccountId"]{
+            changes.insert(key.into(),canonical(key,edited.get(key)));
+            expected.insert(key.into(),saved.get(key).cloned().unwrap_or(Value::Null));
+        }
+    }
     if changes.contains_key("senderAddress")||changes.contains_key("senderPostcode")||changes.get("senderOfficialAddress").is_some_and(Value::is_object){
         for key in ["senderAddress","senderPostcode","senderOfficialAddress"]{
             changes.insert(key.to_owned(),canonical(key,edited.get(key)));
@@ -217,40 +225,6 @@ fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
 }
 fn account_display(account:&Value)->String{
     format!("{} {} {}",field(account,"bank"),field(account,"number"),field(account,"holder"))
-}
-/// Both brand recommendation selectors share the same account master
-/// and are stacked vertically for consistent settings-form flow.
-fn recommendation_picker(ui:&mut Ui,draft:&mut Value,key:&str,label:&str){
-    let mut selected=draft.pointer(&format!("/brandAccounts/{key}"))
-        .and_then(Value::as_str).unwrap_or("").to_owned();
-    let options=draft.get("accounts").and_then(Value::as_array)
-        .cloned().unwrap_or_default();
-    let preview=options.iter().find(|account|field(account,"id")==selected)
-        .map(account_display).unwrap_or_else(||"계좌 선택".to_owned());
-    crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-    crate::dropdown::management_dropdown(
-        line,crate::dropdown::DropdownCaption::new(&preview,
-            selected.is_empty()||!options.iter().any(|account|field(account,"id")==selected)),
-        line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH),
-        true,|choices|{
-            crate::dropdown::management_dropdown_option(
-                choices,&mut selected,String::new(),"계좌 선택"
-            );
-            for account in &options{
-                if account_complete(account){
-                    crate::dropdown::management_dropdown_option(
-                        choices,&mut selected,field(account,"id"),
-                        &account_display(account)
-                    );
-                }
-            }
-        }
-    );
-    });
-    if !draft.get("brandAccounts").is_some_and(Value::is_object){
-        draft["brandAccounts"]=json!({"BANDOSTAND":"","BANDOMALL":""});
-    }
-    draft["brandAccounts"][key]=json!(selected);
 }
 fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Value],account:bool){
     let mut selected=field(row,key);
@@ -610,6 +584,7 @@ impl SettingsView{
                     match self.tab{
                         SettingsTab::Business=>{
                             self.show_legacy_import(scroll,editable);
+                            self.show_legacy_account_review(scroll,editable);
                             self.show_directory(scroll,editable,"businessProfiles","사업자 정보");
                         },
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
@@ -662,6 +637,69 @@ impl SettingsView{
                 }
             }
         });
+        ui.add_space(theme::SPACE_12);
+    }
+
+    /// Existing settings are reviewed in their new owner screen, never changed
+    /// during load. A stable imported ID or a unique exact name is proposed;
+    /// clicking an action and saving establishes the explicit durable binding.
+    fn show_legacy_account_review(&mut self,ui:&mut Ui,editable:bool){
+        if !bando_data_access::has_unresolved_legacy_accounts(&self.draft){return;}
+        let mut chosen:Option<(String,String,String)>=None;
+        card(ui,"기존 추천 계좌 정리",|form|{
+            form.label(typography::body("사업자 주 사용 계좌로 기존 추천 설정을 정리합니다. 선택 후 저장해야 적용됩니다."));
+            let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let profiles=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let account_label=|id:&str|accounts.iter().find(|a|a["id"].as_str()==Some(id))
+                .map(account_display).unwrap_or_else(||if id.is_empty(){"미지정".into()}else{format!("등록 정보 없음 ({id})")});
+            for (key,legacy_id,name) in [("BANDOSTAND","legacy-bandostand","반도스탠드"),("BANDOMALL","legacy-bandomall","반도몰")]{
+                if bando_data_access::legacy_account_business(&self.draft,key).is_some(){continue;}
+                let brand=field(&self.draft["brandAccounts"],key);
+                let default=field(&self.draft,"defaultAccountId");
+                if brand.is_empty()&&default.is_empty(){continue;}
+                let legacy=if brand.is_empty(){default}else{brand.clone()};
+                let exact:Vec<&Value>=profiles.iter().filter(|r|field(r,"id")==legacy_id).collect();
+                let candidates:Vec<&Value>=if exact.is_empty(){
+                    profiles.iter().filter(|r|field(r,"name").trim()==name).collect()
+                }else{exact};
+                form.label(typography::body(name));
+                form.label(typography::body(&format!("기존 추천: {}",account_label(&legacy))));
+                if key=="BANDOMALL"&&brand.is_empty(){
+                    form.label(typography::body("기존 정산 기본 계좌와 자동 안내의 미지정 상태가 다릅니다. 사용할 계좌를 직접 확인하세요."));
+                }
+                if candidates.len()!=1{
+                    form.label(typography::body("대응 사업자를 하나로 확인할 수 없습니다. 사업자 등록 정보를 확인하세요."));
+                    continue;
+                }
+                let row=candidates[0];let id=field(row,"id");let current=field(row,"accountId");
+                if row["active"].as_bool()==Some(false)||row.get("legacyAccountKey").is_some(){
+                    form.label(typography::body("사용 중인 미연결 사업자를 확인하세요."));
+                    continue;
+                }
+                form.label(typography::body(&format!("{} 주 사용 계좌: {}",field(row,"name"),account_label(&current))));
+                let valid=|id:&str|accounts.iter().any(|a|a["id"].as_str()==Some(id)&&account_complete(a));
+                form.horizontal(|actions|{
+                    if crate::button::action(actions,if current==legacy{"연결 유지"}else{"기존 추천 계좌 사용"},
+                        ButtonRole::Standard,editable&&valid(&legacy)).clicked(){
+                        chosen=Some((key.into(),id.clone(),legacy.clone()));
+                    }
+                    if current!=legacy&&crate::button::action(actions,"사업자 계좌 사용",ButtonRole::Standard,
+                        editable&&valid(&current)).clicked(){
+                        chosen=Some((key.into(),id.clone(),current.clone()));
+                    }
+                });
+            }
+        });
+        if let Some((key,id,account))=chosen{
+            let mut next=self.draft.clone();
+            if let Some(row)=next["businessProfiles"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str()))){
+                row["accountId"]=json!(account);row["legacyAccountKey"]=json!(key);
+                match bando_data_access::project_legacy_accounts(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
+                    Ok(())=>{self.draft=next;self.error=None;self.notice=Some("추천 계좌 연결을 확인하고 저장하세요.".into());}
+                    Err(error)=>self.error=Some(error),
+                }
+            }
+        }
         ui.add_space(theme::SPACE_12);
     }
     fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool){
@@ -890,17 +928,7 @@ impl SettingsView{
                 crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway));
-                // Registry rows end with zero implicit vertical spacing.
-                // Restoring the form style does not advance its cursor.
-                let _=crate::ui_primitives::section_divider_with_top_gap(
-                    form,theme::SECTION_DIVIDER_GAP
-                );
-                for (key,label) in [
-                    ("BANDOSTAND","기존 반도스탠드 추천 계좌"),
-                    ("BANDOMALL","기존 반도몰 추천 계좌")
-                ]{
-                    recommendation_picker(form,&mut self.draft,key,label);
-                }
+
             });
         });
     }
@@ -921,6 +949,7 @@ impl SettingsView{
                 ids.iter().any(|value|value.as_str()==Some(id))){
                 references.push("거래처");
             }
+            if bando_data_access::unresolved_legacy_account_count(&self.draft,id)>0{references.push("미정리 기존 추천 설정");}
             (!references.is_empty()).then(||format!(
                 "{}에서 사용하는 계좌입니다. 해당 계좌 연결을 변경한 후 삭제하세요.",
                 references.join(", ")
@@ -957,9 +986,7 @@ impl SettingsView{
                     }else if response.clicked(){
                         delete=Some(index);
                     }
-                    let legacy=self.draft["defaultAccountId"].as_str()==Some(id.as_str())||
-                        ["BANDOSTAND","BANDOMALL"].iter().any(|key|self.draft["brandAccounts"][*key].as_str()==Some(id.as_str()));
-                    let linked=deletion_reason(&id).is_some()||legacy;
+                    let linked=deletion_reason(&id).is_some();
                     let action=crate::button::action(actions,"이관",ButtonRole::Standard,linked&&clean);
                     if action.clicked(){transfer=Some(id.clone());}
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이관하세요."}else{"이관할 계좌 연결이 없습니다."});}
@@ -1115,19 +1142,22 @@ impl SettingsView{
                                         if crate::checkbox::checkbox(content,&mut all,"전체 선택",counts.iter().any(|n|*n>0)).changed(){
                                             transfer.selected=counts.map(|n|all&&n>0);
                                         }
-                                        for (i,label) in ["사업자","판매 경로","거래처","기존 추천 계좌"].into_iter().enumerate(){
+                                        for (i,label) in ["사업자","판매 경로","거래처","미정리 기존 추천 계좌"].into_iter().enumerate(){
+                                            if i==3&&!bando_data_access::has_unresolved_legacy_accounts(&self.draft){continue;}
                                             content.horizontal(|line|{
                                                 let text=format!("{label}  {}개",counts[i]);
                                                 crate::checkbox::checkbox(line,&mut transfer.selected[i],&text,counts[i]>0);
                                             });
                                         }
+                                        let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
+                                        content.label(typography::body(&format!("총 이관 대상  {total}개")));
                                     });
                                     form.label(typography::body("기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다."));
                                     if (valid_new||valid_existing)&&transfer.selected.iter().any(|v|*v){
                                         let mut request=json!({"sourceId":transfer.source,"revision":transfer.revision,
                                             "counts":transfer.counts,"selected":transfer.selected});
                                         if valid_existing{request["existingId"]=existing.unwrap()["id"].clone();}
-                                        else{let mut row=transfer.input.clone();row["id"]=json!(settings_store::new_account_id());request["newAccount"]=row;}
+                                        else{request["newAccount"]=transfer.input.clone();}
                                         apply=Some(request);
                                     }
                                 });
@@ -1147,7 +1177,8 @@ impl SettingsView{
                 cancel|=close;
             });
         if cancel&&!busy{return;}
-        if let Some(request)=apply.filter(|_|!busy){
+        if let Some(mut request)=apply.filter(|_|!busy){
+            if request["newAccount"].is_object(){request["newAccount"]["id"]=json!(settings_store::new_account_id());}
             let (tx,rx)=mpsc::channel();
             let ctx=ctx.clone();transfer.error=None;transfer.pending=Some(rx);
             thread::spawn(move||{let result=gateway.transfer_account(request);let _=tx.send(result);ctx.request_repaint();});

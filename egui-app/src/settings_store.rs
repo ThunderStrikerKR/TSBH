@@ -174,6 +174,9 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         if value.is_null(){entries.remove(key);}
         else{entries.insert(key.clone(),value.clone());}
     }
+    let projected=if ["businessProfiles","brandAccounts","defaultAccountId"].iter().any(|key|changes.contains_key(*key)){
+        bando_data_access::project_legacy_accounts(&mut settings)?
+    }else{false};
     bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
     // Isolated preview writes must use the SAME compiled Rust validators as
     // business settings. Operating v2 writes validate again inside the
@@ -200,7 +203,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     // Account IDs and client references are not a UI-only decision.
     // Exactly like Tauri settings_patch: an unrelated sender/scale edit
     // must not be blocked by untouched historical account records.
-    if account_changed{
+    if account_changed||projected{
         native_settings_accounts::validate(&json!({
             "settings":&settings,
             "clients":[]

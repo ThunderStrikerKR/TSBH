@@ -122,6 +122,16 @@ pub fn apply_settings_changes(
             return Err(crate::terminology::settings_changed(field));
         }
     }
+    if let Some(profiles)=changes.get("businessProfiles"){
+        for key in ["BANDOSTAND","BANDOMALL"]{
+            if let Some(old)=crate::legacy_account_business(&state["settings"],key){
+                if !profiles.as_array().is_some_and(|rows|rows.iter().any(|row|
+                    row["id"]==old["id"]&&row["legacyAccountKey"].as_str()==Some(key))){
+                    return Err("기존 추천 계좌에 연결된 사업자는 유지해야 합니다.".into());
+                }
+            }
+        }
+    }
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
     {
@@ -131,6 +141,9 @@ pub fn apply_settings_changes(
             else{settings.insert(field.clone(),updated.clone());}
         }
     }
+    let projected=if ["businessProfiles","brandAccounts","defaultAccountId"].iter().any(|key|changes.contains_key(*key)){
+        crate::project_legacy_accounts(&mut state["settings"])?
+    }else{false};
     reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
     if changes.contains_key("colorGuidanceGroups"){
         // Reuse the exact Rust SKU/model-family validator.
@@ -143,7 +156,7 @@ pub fn apply_settings_changes(
         let before=serde_json::json!({"settings":{"provisionalProductNotices":prior_notices}});
         crate::validate_provisional_notice_transition(&before,&state)?;
     }
-    if ["accounts","defaultAccountId","brandAccounts"]
+    if projected||["accounts","defaultAccountId","brandAccounts"]
         .iter().any(|key|changes.contains_key(*key)){
         crate::validation::validate_accounts(&state)?;
     }
@@ -208,8 +221,7 @@ fn account_references(state:&Value,id:&str)->[usize;4]{
     let clients=state["clients"].as_array().into_iter().flatten().filter(|r|
         r["deletedAt"].is_null()&&(r["preferredAccountId"].as_str()==Some(id)||
             r["businessAccountIds"].as_object().is_some_and(|m|m.values().any(|v|v.as_str()==Some(id))))).count();
-    let legacy=usize::from(settings["defaultAccountId"].as_str()==Some(id))+
-        ["BANDOSTAND","BANDOMALL"].iter().filter(|key|settings["brandAccounts"][**key].as_str()==Some(id)).count();
+    let legacy=crate::unresolved_legacy_account_count(settings,id);
     [count("businessProfiles"),count("salesChannels"),clients,legacy]
 }
 pub fn preview_account_transfer(state:&Value,revision:u64,source:&str)->Result<Value,String>{
@@ -281,7 +293,9 @@ pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<
     if selected[3]{
         if settings["defaultAccountId"].as_str()==Some(source){settings["defaultAccountId"]=serde_json::json!(target);}
         for key in ["BANDOSTAND","BANDOMALL"]{
-            if settings["brandAccounts"][key].as_str()==Some(source){settings["brandAccounts"][key]=serde_json::json!(target);}
+            if crate::legacy_account_business(&settings,key).is_none()&&settings["brandAccounts"][key].as_str()==Some(source){
+                settings["brandAccounts"][key]=serde_json::json!(target);
+            }
         }
     }
     let mut changes=Map::new();let mut expected=Map::new();
