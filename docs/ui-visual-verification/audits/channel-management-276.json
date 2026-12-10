@@ -7,6 +7,6 @@
     "egui-app/src/main.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "고정 목록 및 팝업, 플랫폼 선택, 기본 출고지·계좌 지정 및 삭제 보호의 Windows 1920×1080 및 1500px 이하 화면 미확인. 접수 자동 적용 미완료.",
+  "reason": "고정 목록 및 팝업, 플랫폼 선택, 기본 출고지·계좌 지정 및 삭제 보호의 Windows 1920×1080 및 1500px 이하 화면 미확인. 접수 자동 적용 미완료. 278차 UI-16F B2B 접수 플랫폼 추가, 기타 선택 시 직접 입력, 쇼핑몰 식별 입력 제거 및 기존 고정 팝업/저장 경계 유지 후 Windows 실화면 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

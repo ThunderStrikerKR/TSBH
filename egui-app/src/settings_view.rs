@@ -1228,7 +1228,7 @@ impl SettingsView{
                         if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
                         if crate::button::action(actions,"수정",ButtonRole::Standard,editable).clicked(){
                             let platform=bando_data_access::sales_channel_platform_key(row);
-                            open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None});
+                            open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None});
                         }
                     });
                 });
@@ -1264,7 +1264,7 @@ impl SettingsView{
                                     crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭")
                                 });
                                 if response.changed(){modal.row["name"]=json!(name);}
-                                let choices=[("offline","오프라인"),("kakao","카카오톡"),("cafe24","카페24"),("smartstore","네이버 스마트스토어"),("coupang","쿠팡"),("other","기타")];
+                                let choices=[("b2b","B2B 접수"),("offline","오프라인"),("kakao","카카오톡"),("cafe24","카페24"),("smartstore","네이버 스마트스토어"),("coupang","쿠팡"),("other","기타")];
                                 let current=bando_data_access::sales_channel_platform_key(&modal.row);
                                 let mut selected=if modal.other_platform{"other".to_owned()}else{current};
                                 let previous=selected.clone();
@@ -1279,19 +1279,14 @@ impl SettingsView{
                                     modal.other_platform=selected=="other";
                                     modal.row["platform"]=json!(if modal.other_platform{String::new()}else{choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|(*label).to_owned()).unwrap_or_default()});
                                 }
-                                ui.add_enabled_ui(modal.other_platform,|ui|{
-                                    let mut custom=if modal.other_platform{field(&modal.row,"platform")}else{String::new()};
+                                if modal.other_platform{
+                                    let mut custom=field(&modal.row,"platform");
                                     let response=crate::popup::modal_labeled_row(ui,"기타 플랫폼",|line|{
                                         let width=line.available_width();
                                         crate::input::flexible_text_field(line,&mut custom,width,"")
                                     });
-                                    if response.changed()&&modal.other_platform{modal.row["platform"]=json!(custom);}
-                                });
-                                let cafe24=bando_data_access::sales_channel_platform_key(&modal.row)=="cafe24"&&!modal.other_platform;
-                                ui.add_enabled_ui(cafe24,|ui|{
-                                    edit_input_width(ui,&mut modal.row,"mallId","쇼핑몰 아이디",f32::INFINITY);
-                                    edit_input_width(ui,&mut modal.row,"shopNo","멀티쇼핑몰 번호",f32::INFINITY);
-                                });
+                                    if response.changed(){modal.row["platform"]=json!(custom);}
+                                }
                             });
                             section(body,"기본 업무 설정",|ui|{
                                 ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false);});

@@ -687,6 +687,7 @@ pub fn business_profile_usage(state:&Value)->Value{
 pub fn sales_channel_platform_key(row:&Value)->String{
     let value=dispatch_text(row,"platform").trim().to_lowercase();
     match value.as_str(){
+        "b2b 접수"|"b2b"=>"b2b".into(),
         "카페24"|"cafe24"=>"cafe24".into(),
         "오프라인"|"offline"=>"offline".into(),
         "카카오톡"|"kakao"=>"kakao".into(),
@@ -777,8 +778,13 @@ pub fn validate_sales_channel_transition(state:&Value,settings:&Value)->Result<(
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
         let removed=after.is_none();
         let changed=after.is_some_and(|r|(r["active"]==false&&row["active"]!=false)||r["businessId"]!=row["businessId"]);
-        if removed||changed{
+        let b2b_changed=after.is_some_and(|r|
+            (sales_channel_platform_key(row)=="b2b")!=(sales_channel_platform_key(r)=="b2b"));
+        if removed||changed||b2b_changed{
             let counts=channel_usage_counts(state,id);
+            if b2b_changed&&counts.iter().any(|n|*n>0){
+                return Err("연결된 주문 또는 기존 업무 기록이 있어 B2B 접수 유형을 변경할 수 없습니다.".into());
+            }
             if (removed&&counts.iter().any(|n|*n>0))||(changed&&counts[0]>0){
                 return Err("연결된 주문 또는 기존 업무 기록이 있습니다.".into());
             }
