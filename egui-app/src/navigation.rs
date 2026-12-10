@@ -86,8 +86,24 @@ mod reception_recipient_navigation_state_tests{
 pub fn reception_recipient_navigator(
     ui:&mut Ui,name:&str,index:usize,total:usize,navigation_enabled:bool
 )->Option<usize>{
+    reception_recipient_navigator_with_feedback(ui,name,index,total,navigation_enabled,None)
+}
+
+/// The manual worksheet opts into single-delivery suppression and a transient
+/// background tint. Other callers retain the original navigation presentation.
+pub(crate) fn reception_recipient_navigator_with_feedback(
+    ui:&mut Ui,name:&str,index:usize,total:usize,navigation_enabled:bool,
+    manual_feedback:Option<f32>
+)->Option<usize>{
     let (current,previous_enabled,next_enabled)=
         reception_recipient_navigation_state(index,total,navigation_enabled)?;
+    let show_controls=manual_feedback.is_none() || total>=2;
+    let feedback=manual_feedback.filter(|strength|show_controls && *strength>0.0)
+        .map(|strength|{
+            let rest=theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill;
+            let accent=theme::linked_preview_palette().fill;
+            Color32::from(egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent),strength))
+        });
     let wanted=theme::RECEPTION_RECIPIENT_NAV_WIDTH;
     let width=ui.available_width().min(wanted).max(0.0);
     if width<2.0*theme::RECEPTION_RECIPIENT_NAV_ARROW_WIDTH
@@ -107,13 +123,22 @@ pub fn reception_recipient_navigator(
             crate::ui_layout::geometry::set_fixed_height(segments,inner.height());
             segments.spacing_mut().item_spacing=Vec2::ZERO;
 
-            let previous=date_navigation_segment_button(
-                segments,arrow_width,previous_enabled,
-                DateNavigationSegmentGlyph::Chevron(
-                    ManagementChevronDirection::Left
-                )
-            );
-            if previous.clicked(){selected=Some(current-1);}
+            if let Some(fill)=feedback{
+                crate::highlight::paint_parts(segments.painter(),inner,
+                    crate::highlight::Geometry::Control,Some(fill),None);
+            }
+            if show_controls{
+                let previous=crate::button::date_navigation_segment_button_with_fill(
+                    segments,arrow_width,previous_enabled,
+                    DateNavigationSegmentGlyph::Chevron(
+                        ManagementChevronDirection::Left
+                    ),feedback
+                );
+                if previous.clicked(){selected=Some(current-1);}
+            }else{
+                // Reserve the original segment without drawing a button.
+                segments.shared_allocate_exact_size(Vec2::new(arrow_width,inner.height()),Sense::hover());
+            }
 
             let fallback=format!("수취인 {}",current+1);
             let display=if name.trim().is_empty(){fallback.as_str()}else{name};
@@ -140,25 +165,29 @@ pub fn reception_recipient_navigator(
                     });
             }
 
-            let next=date_navigation_segment_button(
-                segments,arrow_width,next_enabled,
-                DateNavigationSegmentGlyph::Chevron(
-                    ManagementChevronDirection::Right
-                )
-            );
-            if next.clicked(){selected=Some(current+1);}
+            if show_controls{
+                let next=crate::button::date_navigation_segment_button_with_fill(
+                    segments,arrow_width,next_enabled,
+                    DateNavigationSegmentGlyph::Chevron(
+                        ManagementChevronDirection::Right
+                    ),feedback
+                );
+                if next.clicked(){selected=Some(current+1);}
 
-            segments.shared_add_sized(
-                Vec2::new(count_width,inner.height()),
-                egui::Label::new(typography::field_label(
-                    &format!("{}/{}",current+1,total)
-                )).halign(Align::Center)
-            );
-            paint_navigation_vertical_rules(segments,inner,[
-                inner.left()+arrow_width,
-                inner.left()+arrow_width+name_width,
-                inner.left()+2.0*arrow_width+name_width
-            ],theme::border_ink(theme::BorderRole::Divider));
+                segments.shared_add_sized(
+                    Vec2::new(count_width,inner.height()),
+                    egui::Label::new(typography::field_label(
+                        &format!("{}/{}",current+1,total)
+                    )).halign(Align::Center)
+                );
+                paint_navigation_vertical_rules(segments,inner,[
+                    inner.left()+arrow_width,
+                    inner.left()+arrow_width+name_width,
+                    inner.left()+2.0*arrow_width+name_width
+                ],theme::border_ink(theme::BorderRole::Divider));
+            }else{
+                segments.shared_allocate_exact_size(Vec2::new(arrow_width+count_width,inner.height()),Sense::hover());
+            }
             selected
         }
     );

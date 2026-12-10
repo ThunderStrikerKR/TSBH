@@ -1173,6 +1173,7 @@ pub struct ManualWorkspace {
     editor_click_at:Option<egui::Pos2>,
     pending_click_at:Option<egui::Pos2>,
     row_count_text:String,
+    shipment_navigation_highlight_until:Option<f64>,
     history:Vec<ManualHistoryFrame>,
     pending_select_after_apply:Option<ManualCellTarget>,
     advance_after_apply:Option<CellNavigationKey>,
@@ -1336,6 +1337,7 @@ impl ManualWorkspace {
             edit_text:String::new(),focus_editor:false,active_editor_id:None,
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
+            shipment_navigation_highlight_until:None,
             history:Vec::new(),pending_select_after_apply:None,
             advance_after_apply:None,last_action:None,action_pending:false,
             confirm_discard:false,confirm_apply:false,
@@ -1990,6 +1992,7 @@ impl ManualWorkspace {
         link_hover:&mut source_highlight::HoverState,
         source_hover:&mut Option<source_highlight::LinkKey>,
     )->Option<Event> {
+        let previous_shipment_count=self.model.as_ref().map(|model|list(model,"rows").len());
         self.poll();
         if !self.busy(){
             if let Some((rid,iid))=self.pending_item_detail.take(){
@@ -2003,6 +2006,23 @@ impl ManualWorkspace {
             self.assignment_gesture.clear();
             self.undo();
         }
+        // Observe accepted model changes, not a typed count or a pending request.
+        // Initial load and unchanged counts must not trigger the one-shot feedback.
+        let shipment_navigation_highlight=if !self.direct_input{
+            const DURATION:f64=0.7;
+            let count=self.model.as_ref().map(|model|list(model,"rows").len()).unwrap_or(0);
+            let now=ctx.input(|input|input.time);
+            if count<2 || previous_shipment_count.is_some_and(|previous|count<previous){
+                self.shipment_navigation_highlight_until=None;
+            }else if previous_shipment_count.is_some_and(|previous|count>previous){
+                self.shipment_navigation_highlight_until=Some(now+DURATION);
+            }
+            let remaining=self.shipment_navigation_highlight_until
+                .map(|until|((until-now)/DURATION).clamp(0.0,1.0) as f32).unwrap_or(0.0);
+            if remaining>0.0{ctx.request_repaint();}
+            else{self.shipment_navigation_highlight_until=None;}
+            remaining*remaining
+        }else{0.0};
         if let Some((order,quote,quote_error))=self.applied.take() {
             if order.get("id").and_then(Value::as_str)!=Some(self.order_id.as_str()) ||
                order.get("raw").and_then(Value::as_str)!=Some(self.raw.as_str()) {
@@ -2339,12 +2359,12 @@ impl ManualWorkspace {
                                                         sheet,"수취인별 주문 정보",0.0,
                                                         |header|{
                                                             let name=text(row,"name");
-                                                            // Keep name and 1/N visible even
-                                                            // while navigation is locked; only
-                                                            // the arrow segments become disabled.
+                                                            // Manual classification hides redundant single-delivery controls.
+                                                            // Direct input keeps the existing shared navigator behavior.
                                                             next_recipient=
-                                                                crate::navigation::reception_recipient_navigator(
-                                                                    header,name,index,rows.len(),can_switch
+                                                                crate::navigation::reception_recipient_navigator_with_feedback(
+                                                                    header,name,index,rows.len(),can_switch,
+                                                                    (!self.direct_input).then_some(shipment_navigation_highlight)
                                                                 );
                                                         },|fields|{
                                                             // The five master inputs are
@@ -3839,7 +3859,7 @@ mod manual_workspace_modal_routing_tests {
             "reception_item_header_action(",
             "reception_freight_row_controls(",
             "reception_origin_and_quick(",
-            "reception_recipient_navigator("
+            "reception_recipient_navigator_with_feedback("
         ] {
             assert!(render.contains(common),"{common} is not reused");
         }
@@ -3879,10 +3899,11 @@ mod manual_workspace_modal_routing_tests {
             "direct edits must overlay the shared input cell");
         let navigator=render.split("let mut next_recipient=None;").nth(1).unwrap()
             .split("},|fields|{").next().unwrap();
-        assert!(navigator.contains("reception_recipient_navigator("));
+        assert!(navigator.contains("reception_recipient_navigator_with_feedback("));
+        assert!(navigator.contains("(!self.direct_input).then_some(shipment_navigation_highlight)"));
         assert!(navigator.contains("rows.len(),can_switch"));
         assert!(!navigator.contains("add_enabled_ui("),
-            "only arrow segments may be disabled; name and 1/N stay visible");
+            "only arrow segments may be disabled; the multi-delivery name and count stay visible");
     }
 
     #[test]
@@ -3975,6 +3996,7 @@ mod manual_workspace_modal_routing_tests {
             edit_text:String::new(),focus_editor:false,active_editor_id:None,
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
+            shipment_navigation_highlight_until:None,
             history:Vec::new(),pending_select_after_apply:None,
             advance_after_apply:None,last_action:None,action_pending:false,
             confirm_discard:false,confirm_apply:false,

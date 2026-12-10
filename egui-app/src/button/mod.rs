@@ -512,10 +512,19 @@ pub(crate) fn date_navigation_segment_button(
     ui:&mut Ui,width:f32,enabled:bool,
     glyph:DateNavigationSegmentGlyph
 )->Response{
+    date_navigation_segment_button_with_fill(ui,width,enabled,glyph,None)
+}
+
+pub(crate) fn date_navigation_segment_button_with_fill(
+    ui:&mut Ui,width:f32,enabled:bool,
+    glyph:DateNavigationSegmentGlyph,feedback_fill:Option<Color32>
+)->Response{
     let enabled=enabled && ui.is_enabled();
     if let DateNavigationSegmentGlyph::Chevron(direction)=glyph{
         let height=ui.available_height();
-        let fill=theme::surface_palette(theme::SurfaceRole::NavigationSegment,theme::VisualState::enabled(enabled)).fill;
+        let normal_fill=theme::surface_palette(theme::SurfaceRole::NavigationSegment,theme::VisualState::enabled(enabled)).fill;
+        // Disabled endpoints retain their established contrast and behavior.
+        let fill=if enabled{feedback_fill.unwrap_or(normal_fill)}else{normal_fill};
         let response=navigation_native_button(
             ui,Vec2::new(width,height),
             egui::Button::new("").fill(fill).stroke(Stroke::NONE).corner_radius(crate::highlight::Geometry::DateMiddle.corners()),

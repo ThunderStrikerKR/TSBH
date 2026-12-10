@@ -4,6 +4,7 @@
   "screen": "접수 / 수동 분류",
   "files": [
     "egui-app/src/manual_workspace.rs",
+    "egui-app/src/navigation.rs",
     "egui-app/src/components.rs",
     "egui-app/src/manual_source_view.rs",
     "egui-app/src/main.rs",
@@ -466,6 +467,20 @@
       "egui-app/src/main.rs": "498a9da8ac3af52183c2037dc466d0270515e62e"
     },
     "scope": "Return existing splitter active state from pointer owner; paint at existing main.rs callers. Remove only upward dependency on ui_layout; preserve gesture behavior, geometry, IDs, persistence and validator rules.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "manualShipmentNavigationFeedback": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "1769686e65ee98d51b10af10c59dab401df2bcf8",
+    "files": {
+      "egui-app/src/manual_workspace.rs": "79aa8ee820e0c91ae4c8b7c4e28d59de080b45ed",
+      "egui-app/src/navigation.rs": "4946b5c119944cf22966c7035e60e437c3a7848d",
+      "egui-app/src/button/mod.rs": "db3ef39dfec633a7aa9f3012d336ac70c46465be"
+    },
+    "scope": "Manual classification only: hide single-delivery previous/next segments and 1/N while reserving the existing header geometry and recipient name. On an accepted delivery count increase, fade the existing blue linked-preview palette into the normal navigation background over 700 ms using the egui frame clock and repaint. Preserve disabled endpoints, direct input, reception, selection, resize, and business state. No new validation workflow.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
