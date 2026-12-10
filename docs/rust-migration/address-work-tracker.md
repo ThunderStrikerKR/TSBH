@@ -11,7 +11,7 @@
 ## 최초 설계 책임
 | ID | 책임 | 상태 | 근거 및 다음 업무 |
 |---|---|---|---|
-| ADDR-01 | 공통 주소 API·설정 | PARTIAL — 수집 안정성 설계 완료 / 구현 승인 대기 | 기존 배포·전수 대조·개발 앱 PASS 재사용. 수동 #1 전일 자료 미공개 실패 원인 확인. 연속 prefix·다중 예약·중복 방지·실제 오류 분리 설계. 정기 성공 및 운영 설치 미확보. 268차 제외. |
+| ADDR-01 | 공통 주소 API·설정 | PARTIAL — S1~S5 구현 반영 / 자동 수집·운영 수용 미확인 | 기존 배포·전수 대조·개발 앱 PASS 재사용. 연속 prefix, 정상 대기, 영수증 재사용, 다중 예약 연결. 기존 실제 예약 결과 회수 대기. 268차 제외. |
 | ADDR-02 | 저장·DB 연계 | CLOSED | 02A~02E 종결, 구현 8be00a6c, 설정 수정 852a6be8, 후속 747ce8d5 CI 48502130971 Windows compile 및 필수 UI 계약 PASS. 268차 성능 개선 제외. |
 | ADDR-03 | 발주서 분석·우편번호 자동입력 | CLOSED — 명시된 안전 범위 | c24855db 구현, 기존 수동 분류 PASS, 직접 자동 CI 9/10 PASS 및 92ca2dcb 승계 의존성 보안 PASS. 인접 2행 기본주소는 조회·문서 검토 전용. 3행 이상/불명확한 경계는 기존 인식 유지. 아래 최종 종결 심사 참조. |
 | ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | CLOSED — 기존 CI 승계 | 4cb5fe5b 6/11 PASS, 5 취소. cabc3036 후속 성공으로 11개 검사 책임 충족. 수동 원문/상세주소 보호 및 기존 검토 연결 유지. 별도 검색 UI·팝업 제외. |
@@ -253,3 +253,11 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - S4 예약: 기존 단일 workflow, 05:07/09:07/13:17/18:07/23:07 KST(UTC cron 7 20,7 0,17 4,7 9,7 14 각각 * * *). 23:07만 기존 전체 원본 재대조 모드 선택(예약 이벤트/cron 분기; 수동 기존 실행은 보수적 전체 경로, 실제 수동 실행 금지). 기존 permissions contents:write, checkout pin, timeout 30분, concurrency juso-address-publish cancel-in-progress:false 유지. 추가 workflow/CI 검사/상시 Runner/반복 sleep/즉시 retry loop 없음. 예약 지연/누락은 후속 예약으로 완화하며 보장하지 않음.
 - S5 배포 보호: 기존 prepare-juso-release.py 및 schemaVersion=1, SHA-256 이름 불변 ZIP, 실제 원본/normalized ZIP 영수증, 전국 full/일변동 pair/CP949/CRC/크기/행 수/날짜/400일 제한, 순서 및 후퇴 거부, 기존 asset size guard, manifest 마지막 게시 유지. 모든 새 prefix 검증 완료 전 공개 변경 금지. 공식 정정은 명확한 공식 단일 권위 자료 및 날짜순 재구성으로만 수용; 충돌/정정 순서 불명은 중단. 기존 publish의 source-receipt.json/manifest.json --clobber는 원자적 교체가 아니므로 게시 도중 중단 시 일시적 불가/영수증 불일치 가능성을 숨기지 않는다. 이번 최소 설계에서 새 배포 프로토콜을 만들지 않고 기존 보호를 유지, 영수증 불일치 시 full 검증 fallback, 실제 공개 manifest 교체 실패는 FAILED 및 기존 배포 복구 필요 상태로 보고(기존 정상 ZIP/클라이언트 로컬 DB 삭제 없음). 현재 구현이 원격 manifest 항상 보존을 보장한다는 주장 금지.
 - 승인 후 수정 대상 운영 파일은 collector와 기존 workflow 두 개, 추적표 갱신. prepare 모듈/앱/SQLite/학습/268차 변경 없음. 설계만 승인 대기, 추가 구현 0, 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음. 실제 신규 예약 결과는 이후 기존 자동 실행만 회수. ADDR-01 PARTIAL 및 기존 종결 8개/9(88.9%) 유지. 추적표만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 ADDR-01 S1~S5 안정성 승인 구현 (2026-12-11)
+- 기준 MAIN bcbe0aa39abcb6da640323a4a3f113e69c7ffca0, 승인 설계 39609b58. collector와 기존 workflow만 운영 수정, 이 추적표 동시 기록. S1: 월별 목록 단일 조회 재사용, 최신 공식 full 및 이전 배포 full의 월 목록 보완, 공식 Y 날짜의 최대 연속 prefix만 선정. 최초 누락에서 중단, 기존 full/latest 후퇴 시 정상 대기(기존 공개 asset이 빠졌다면 실제 오류). 공식 No Data는 기존 normalize_daily/package 검증을 통과해야 반영. full/일변동 상충·날짜·400일 경계 오류 유지.
+- S2: 기존 stdout에 구조화 status/through/firstMissing/waiting/downloaded/reused 기록. UPDATED/UP_TO_DATE/WAITING_SOURCE/WAITING_GAP 정상 종료, 비게시 실제 생성 PREPARED, 통신/공식 규격/검증/배포 오류 FAILED 및 예외 재발생(nonzero). 진전과 다음 자료 대기 동시 기록. 대기 성공을 배포 성공으로 간주 금지.
+- S3: release_state에서 기존 release/manifest/source-receipt/asset 이름·크기 확인. 기존 manifest schema1의 날짜순·SHA256 이름/크기/400일 계약 확인, canonical manifest SHA256과 기존 영수증의 공식 full/daily 목록 행 전체를 결합. 행 전체 비교는 명시 수정 정보 누락을 방지하는 보수적 선택(비본질 행 속성 변경 시 재다운로드 가능). legacy/누락/불일치/신규/변경 및 --refresh는 기존 전체 선정 prefix의 download/normalize_daily/prepare.package 수행; 일반 예약의 동일 prefix/영수증/asset 일치만 다운로드 생략. 기존 receipt JSON 손상은 재구성, 접근 오류는 실제 실패. 비게시 --out은 실제 생성 유지. 동일 체인의 ZIP 및 manifest 덮어쓰기 없음, 누락 asset은 재구성 성공 후 기존 이름으로 보충, 변경 영수증만 게시. 기존 일일 전체 재대조로 동일 목록 내부 정정을 완화하되 완전 탐지 보장 아님.
+- S4: 단일 기존 workflow의 KST 05:07/09:07/13:17/18:07/23:07 cron, 마지막 예약 및 기존 수동 이벤트에만 --refresh. 기존 permissions/checkout pin/timeout 30분/concurrency 보호 그대로. 수동 실행 없음.
+- S5: prepare-juso-release.py, 원본 ZIP/CRC/CP949/행 수/날짜 검증 경로, schema1, 불변 SHA256 ZIP, 원본 영수증 유지. 배포 직전 기존 release 재조회로 hard regression guard 및 asset 크기 재대조, 모든 후보 검증 이후 영수증/manifest 마지막 순서 게시. 기존 clobber 비원자성 한계 유지, manifest 접근/교체 오류 FAILED(자동으로 새 release 취급하지 않음). 새 캐시/저장소/엔진 없음. 공개된 과거 ZIP과 운영 DB 수정/삭제 없음.
+- 구현만 반영, 실행 기반 검증 미확인. 기존 예약 결과 및 운영 설치 수용 증거 필요, 전체 CLOSED 8/9(88.9%) 유지. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/268차 개입/Work 없음. 기존 exact-SHA 보안 자동 등록 정책 유지.

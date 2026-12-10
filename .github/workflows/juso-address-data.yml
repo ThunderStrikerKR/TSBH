@@ -2,6 +2,10 @@ name: Official Korean address data
 on:
   schedule:
     - cron: '7 20 * * *'
+    - cron: '7 0 * * *'
+    - cron: '17 4 * * *'
+    - cron: '7 9 * * *'
+    - cron: '7 14 * * *'
   workflow_dispatch:
 permissions:
   contents: write
@@ -20,4 +24,11 @@ jobs:
       - name: Collect public full and daily ZIPs and publish manifest last
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --publish
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          args=()
+          if [[ "$EVENT_NAME" != "schedule" || "$EVENT_SCHEDULE" == "7 14 * * *" ]]; then
+            args+=(--refresh)
+          fi
+          python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --publish "${args[@]}"
