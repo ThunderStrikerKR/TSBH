@@ -522,6 +522,20 @@ pub(super) fn pending_fit_reviews(conn:&Connection,scope:&str)->Result<Vec<(Stri
         .map_err(|e|e.to_string())?;
     rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
+// Preserve consumption across client, pattern and feature versions in
+// the same authorized business database. No new storage or source values.
+pub(super) fn consumed_holdouts(conn:&Connection,scope:&str)->Result<BTreeSet<String>,String>{
+    let mut stmt=conn.prepare("SELECT used_holdout FROM recognition_learning_fit_review WHERE scope=?1")
+        .map_err(|e|e.to_string())?;
+    let rows=stmt.query_map([scope],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?;
+    let mut used=BTreeSet::new();
+    for row in rows{
+        let encoded=row.map_err(|e|e.to_string())?;
+        let hashes:BTreeSet<String>=serde_json::from_str(&encoded).map_err(|_|"검증 소비 기록 손상")?;
+        used.extend(hashes);
+    }
+    Ok(used)
+}
 fn holdout_digest(holdout:&BTreeSet<String>)->Result<String,String>{
     Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(holdout).map_err(|e|e.to_string())?)))
 }
@@ -546,7 +560,7 @@ pub(super) fn reserve_fit_review(tx:&Transaction<'_>,scope:&str,key:&str,generat
         if !consume&&holdout.is_empty(){return Ok(true);}
         return Ok(prior==holdout_digest(holdout)?&&holdout.is_subset(&used));
     }
-    if holdout.iter().any(|id|used.contains(id)){return Ok(false);}
+    if !holdout.is_empty()&&!holdout.is_disjoint(&consumed_holdouts(tx,scope)?){return Ok(false);}
     if !consume{return Ok(true);}
     let digest=holdout_digest(holdout)?;
     used.extend(holdout.iter().cloned());

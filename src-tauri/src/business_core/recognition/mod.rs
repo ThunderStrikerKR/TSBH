@@ -305,11 +305,12 @@ pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
 }
 pub fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
     review:Option<&mut InitialFitReview<'src>>,query:&'q Value,consume:bool,
+    consumed_holdouts:&std::collections::BTreeSet<String>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>,
     load_current:impl FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>)
     ->Result<BoundFitReview,String> where 'src:'q{
-    learning_profile::fit_native_review_bound(payload,review,query,consume,read_facts,reserve,load_current)
+    learning_profile::fit_native_review_bound(payload,review,query,consume,consumed_holdouts,read_facts,reserve,load_current)
 }
 // Native-only stored profile loader. The public execute operation never
 // reads a learned policy from its JSON request.

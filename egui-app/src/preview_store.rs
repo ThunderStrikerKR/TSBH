@@ -1312,6 +1312,10 @@ impl PreviewStore {
         file.lock().map_err(|e|e.to_string())?;
         Ok(file)
     }
+    pub(crate) fn consumed_fit_holdouts(conn:&Connection,scope:&str)
+        ->Result<std::collections::BTreeSet<String>,String>{
+        recognition_learning_store::consumed_holdouts(conn,scope)
+    }
     pub(crate) fn pending_fit_reviews()->Result<(Connection,PathBuf,String,fs::File,Vec<(String,i64)>),String>{
         let (conn,business,scope)=Self::learning_connection()?;
         let lock=Self::fit_review_lock(&Self::directory()?.join(format!("recognition-fit-{scope}.lock")))?;
@@ -3089,6 +3093,7 @@ mod pattern_learning_lifecycle_tests{
         // Reuse the same actual native contributions, not copied observations.
         let mixed_scope="test-mixed-impact";
         let replacement_scope="test-independent-policy-change";
+        let client_policy_scope="test-independent-client-policy";
         let mut replacement_entries=Vec::new();
         let mut replacement_later_prepared=Vec::new();
         let alternate_scope="test-distinct-positive-pattern";
@@ -3337,6 +3342,7 @@ mod pattern_learning_lifecycle_tests{
                 if index<112{
                     let tx=conn.transaction().unwrap();
                     recognition_learning_store::apply(&tx,replacement_scope,&prepared).unwrap();
+                    recognition_learning_store::apply(&tx,client_policy_scope,&prepared).unwrap();
                     tx.commit().unwrap();
                 }else{replacement_later_prepared.push(prepared);}
                 replacement_entries.push(json!({"analysisAt":analysis_at,"sourceOrder":input,"frozenState":analysis_catalog}));
@@ -3369,6 +3375,7 @@ mod pattern_learning_lifecycle_tests{
             let tx=conn.transaction().unwrap();
             recognition_learning_store::mark_pending(&tx,scope,&source.id).unwrap();
             recognition_learning_store::apply(&tx,scope,&prepared).unwrap();
+            recognition_learning_store::apply(&tx,client_policy_scope,&prepared).unwrap();
             let key=json!({"pattern":pattern,"task":"type","feature":null,"client":null});
             let sealed=verified_candidate_orders_in(&tx,scope,&[&input],&key).unwrap();
             assert_eq!(sealed[&source.id]["explicitPositiveCandidateOrders"][role],1);
@@ -3572,7 +3579,7 @@ mod pattern_learning_lifecycle_tests{
         approval_replay_counts_for_test(true);
         let mut ledger_verified=false;
         let mut reserved_holdout=None;
-        let mut review=crate::gateway::fit_confirmed_profiles_bound(&request,None,&query,true,
+        let mut review=crate::gateway::fit_confirmed_profiles_bound(&request,None,&query,true,&std::collections::BTreeSet::new(),
             |orders,key|{
                 let (conn,binding)=&mut *calls.borrow_mut();
                 let rows=binding.read(conn,orders,key)?;
@@ -3740,7 +3747,7 @@ mod pattern_learning_lifecycle_tests{
             let mut consume_calls=0;
             let mut preflight_calls=0;
             approval_replay_counts_for_test(true);
-            let rejected=crate::gateway::fit_confirmed_profiles_bound(&full_request,None,&query,true,
+            let rejected=crate::gateway::fit_confirmed_profiles_bound(&full_request,None,&query,true,&std::collections::BTreeSet::new(),
                 |orders,key|{
                     let (conn,binding)=&mut *calls.borrow_mut();
                     binding.read(conn,orders,key)
@@ -3802,7 +3809,7 @@ mod pattern_learning_lifecycle_tests{
         later.begin(&conn,None).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut later));
         let mut later_holdout=None;
-        let mut next=crate::gateway::fit_confirmed_profiles_bound(&later_request,None,&query,true,
+        let mut next=crate::gateway::fit_confirmed_profiles_bound(&later_request,None,&query,true,&std::collections::BTreeSet::new(),
             |orders,key|{
                 let (conn,binding)=&mut *calls.borrow_mut();
                 binding.read(conn,orders,key)
@@ -3877,21 +3884,7 @@ mod pattern_learning_lifecycle_tests{
             assert!(confirmation_time(entry)<analysis_time(next));
         }
         assert_eq!(worker_entries.map(|entry|order_hash(entry)).collect::<BTreeSet<_>>().len(),62);
-        // Fixed 62-order fixture: the final 13 start at index 49.
-        // The last two have explicit recipient boundaries, unlike the
-        // preceding eleven requested name/product competition orders.
-        let worker_validation_start=analysis_time(&full_orders[49]);
-        let worker_expected_validation=full_orders[49..].iter().chain(unaffected_entries.iter())
-            .map(|entry|order_hash(entry)).collect::<BTreeSet<_>>();
-        let worker_expected_selected=full_orders[49..].iter()
-            .map(|entry|order_hash(entry)).collect::<BTreeSet<_>>();
-        let worker_expected_unaffected=BTreeSet::from([previous_unaffected.clone(),fresh_unaffected.clone()]);
-        assert_eq!(worker_expected_validation.len(),13);
-        assert_eq!(worker_expected_selected.len(),11);
-        assert_eq!(worker_expected_unaffected.len(),2);
-        assert!(worker_expected_selected.is_disjoint(&worker_expected_unaffected));
-        assert_eq!(worker_expected_validation,
-            worker_expected_selected.union(&worker_expected_unaffected).cloned().collect());
+        // The real worker must exclude previously consumed orders across contexts.
         let generation=recognition_learning_store::pending_fit_reviews(&conn,mixed_scope).unwrap()
             .into_iter().find(|(k,_)|k==&key).unwrap().1;
         let mut shortage_orders=request["orders"].as_array().unwrap()[..40].to_vec();
@@ -3906,7 +3899,7 @@ mod pattern_learning_lifecycle_tests{
         let calls=std::cell::RefCell::new((&mut conn,&mut shortage));
         let mut preflight=0;
         approval_replay_counts_for_test(true);
-        let rejected=crate::gateway::fit_confirmed_profiles_bound(&shortage_request,None,&query,true,
+        let rejected=crate::gateway::fit_confirmed_profiles_bound(&shortage_request,None,&query,true,&std::collections::BTreeSet::new(),
             |orders,key|{
                 let (conn,binding)=&mut *calls.borrow_mut();
                 binding.read(conn,orders,key)
@@ -3963,7 +3956,7 @@ mod pattern_learning_lifecycle_tests{
         let calls=std::cell::RefCell::new((&mut conn,&mut mixed));
         let mut consuming_calls=0;
         approval_replay_counts_for_test(true);
-        let mut accepted=crate::gateway::fit_confirmed_profiles_bound(&mixed_request,None,&query,true,
+        let mut accepted=crate::gateway::fit_confirmed_profiles_bound(&mixed_request,None,&query,true,&std::collections::BTreeSet::new(),
             |orders,key|{
                 let (conn,binding)=&mut *calls.borrow_mut();
                 binding.read(conn,orders,key)
@@ -4081,30 +4074,20 @@ mod pattern_learning_lifecycle_tests{
         // the previous genuine diagnostic and permanent reservation.
         assert_eq!((&after.2,&after.3,&after.4,&after.5,&after.6),
             (&before.2,&before.3,&before.4,&before.5,&before.6));
-        let (client_used,client_diagnostic):(String,String)=conn.query_row(
+        let (client_used,worker_client_diagnostic):(String,String)=conn.query_row(
             "SELECT used_holdout,diagnostic FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",
             params![scope,&client_key],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         let client_used:BTreeSet<String>=serde_json::from_str(&client_used).unwrap();
-        let diagnostic:Value=serde_json::from_str(&client_diagnostic).unwrap();
-        assert_eq!(diagnostic["inputCoverage"]["matchedOrders"],62);
-        assert_eq!(diagnostic["inputCoverage"]["businessRevision"],2);
-        assert_eq!(diagnostic["ledgerCoverage"]["verifiedContextOrders"],62);
-        assert_eq!(diagnostic["initialReview"]["eligibleOrders"],62);
-        assert_eq!(diagnostic["initialReview"]["validationOrders"],13);
-        assert_eq!(chrono::DateTime::parse_from_rfc3339(
-            diagnostic["initialReview"]["validationFrom"].as_str().unwrap()).unwrap(),worker_validation_start);
-        let candidate=&diagnostic["probability"]["approvalReview"]["frozenCandidate"];
-        let selected_hashes=candidate["cohortOrderHashes"]["validation"].as_array().unwrap();
-        assert_eq!(selected_hashes.len(),11);
-        let selected=selected_hashes.iter()
-            .map(|v|v.as_str().unwrap().to_owned()).collect::<BTreeSet<_>>();
-        assert_eq!(selected,worker_expected_selected);
-        assert_eq!(client_used,worker_expected_selected);
-        assert!(selected.is_disjoint(&worker_expected_unaffected));
-        assert!(client_used.is_disjoint(&worker_expected_unaffected));
-        assert_eq!(diagnostic["probability"]["approved"],false);
-        assert_eq!(diagnostic["probability"]["activeBlendWeight"],0.0);
-        assert_eq!(diagnostic["probability"]["eligibleForAutomaticDecision"],false);
+        let worker_diagnostic:Value=serde_json::from_str(&worker_client_diagnostic).unwrap();
+        assert_eq!(worker_diagnostic["inputCoverage"]["matchedOrders"],62);
+        assert_eq!(worker_diagnostic["inputCoverage"]["businessRevision"],2);
+        assert_eq!(worker_diagnostic["ledgerCoverage"]["excludedPreviouslyConsumedHoldout"],20);
+        assert_eq!(worker_diagnostic["initialReview"]["ready"],false);
+        assert!(worker_diagnostic["probability"]["approvalReview"]["frozenCandidate"].is_null());
+        assert!(client_used.is_empty());
+        assert_eq!(worker_diagnostic["probability"]["approved"],false);
+        assert_eq!(worker_diagnostic["probability"]["activeBlendWeight"],0.0);
+        assert_eq!(worker_diagnostic["probability"]["eligibleForAutomaticDecision"],false);
         let tx=conn.transaction().unwrap();
         assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
         tx.commit().unwrap();
@@ -4163,7 +4146,7 @@ mod pattern_learning_lifecycle_tests{
             let calls=std::cell::RefCell::new((&mut conn,&mut binding));
             approval_replay_counts_for_test(true);
             let mut reservation_count=0;
-            let mut candidate_review=crate::gateway::fit_confirmed_profiles_bound(&comparison_request,None,&query,true,
+            let mut candidate_review=crate::gateway::fit_confirmed_profiles_bound(&comparison_request,None,&query,true,&std::collections::BTreeSet::new(),
                 |orders,key|{
                     let (conn,binding)=&mut *calls.borrow_mut();
                     binding.read(conn,orders,key)
@@ -4237,10 +4220,33 @@ mod pattern_learning_lifecycle_tests{
             assert!(!recognition_learning_store::approval_storage_exists(&tx).unwrap());
             tx.commit().unwrap();
         }
-        // Same-pattern client isolation: the real worker already fitted c.
-        // Reuse d's existing opposite-policy audited orders and fit only its
-        // exact context once, in a mixed request. Never refit c or synthesize
-        // a client policy by changing a general candidate's context.
+        // Preserve the existing positive c/d comparison in an isolated
+        // unconsumed fixture scope. Each exact client is fitted once.
+        let cq=json!({"task":"type","clientId":"c"});
+        let cg=recognition_learning_store::pending_fit_reviews(&conn,client_policy_scope).unwrap()
+            .into_iter().find(|(k,_)|k==&client_key).unwrap().1;
+        let cr=json!({"pattern":pattern,"task":"type","initialReview":true,"orders":entries});
+        let mut cbinding=FitReviewInputs::new(&cr,client_policy_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+            [Some("c".to_owned())].into_iter().collect(),Default::default());
+        cbinding.begin(&conn,Some("c")).unwrap();
+        let consumed=recognition_learning_store::consumed_holdouts(&conn,client_policy_scope).unwrap();
+        let calls=std::cell::RefCell::new((&mut conn,&mut cbinding));
+        let mut creview=crate::gateway::fit_confirmed_profiles_bound(&cr,None,&cq,true,&consumed,
+            |orders,key|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.read(conn,orders,key)
+            },
+            |input,selected,consume|{
+                let (conn,binding)=&mut *calls.borrow_mut();
+                binding.reserve(conn,&client_key,cg,input,selected,consume)
+            },|_,_|Ok(Vec::new())).unwrap();
+        drop(calls);
+        creview.report["inputCoverage"]=json!({"businessRevision":2});
+        cbinding.finish_bound_business_inner(&mut conn,&business,&client_key,cg,&creview.report,Some(&creview)).unwrap();
+        let client_diagnostic:String=conn.query_row(
+            "SELECT diagnostic FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",
+            params![client_policy_scope,&client_key],|r|r.get(0)).unwrap();
+        let diagnostic:Value=serde_json::from_str(&client_diagnostic).unwrap();
         let cp=&diagnostic["probability"];
         let cc=&cp["approvalReview"]["frozenCandidate"];
         let ci=diagnostic["automaticReviewInput"].as_str().unwrap();
@@ -4249,19 +4255,20 @@ mod pattern_learning_lifecycle_tests{
         assert_eq!(cp["probabilityEvaluationStatus"],"selected_local_policy_applied");
         let dq=json!({"task":"type","clientId":"d"});
         let dk=json!({"pattern":pattern,"task":"type","feature":null,"client":"d"}).to_string();
-        let dg=recognition_learning_store::pending_fit_reviews(&conn,replacement_scope).unwrap()
+        let dg=recognition_learning_store::pending_fit_reviews(&conn,client_policy_scope).unwrap()
             .into_iter().find(|(k,_)|k==&dk).unwrap().1;
         let d_orders=&replacement_entries[..50];
         let expected_d=hashes(d_orders);
         let dr=json!({"pattern":pattern,"task":"type","initialReview":true,
             "orders":entries.iter().chain(d_orders.iter()).collect::<Vec<_>>()});
-        let mut dbind=FitReviewInputs::new(&dr,replacement_scope,PreviewStore::fit_source_version(&conn).unwrap(),
+        let mut dbind=FitReviewInputs::new(&dr,client_policy_scope,PreviewStore::fit_source_version(&conn).unwrap(),
             [Some("d".to_owned())].into_iter().collect(),Default::default());
         dbind.begin(&conn,Some("d")).unwrap();
+        let consumed=recognition_learning_store::consumed_holdouts(&conn,client_policy_scope).unwrap();
         let calls=std::cell::RefCell::new((&mut conn,&mut dbind));
         approval_replay_counts_for_test(true);
         let mut d_reserved=0;
-        let dreview=crate::gateway::fit_confirmed_profiles_bound(&dr,None,&dq,true,
+        let dreview=crate::gateway::fit_confirmed_profiles_bound(&dr,None,&dq,true,&consumed,
             |orders,key|{
                 assert_eq!(key,&json!({"pattern":pattern,"task":"type","feature":null,"client":"d"}));
                 assert_eq!(orders.len(),50);
@@ -4335,7 +4342,7 @@ mod pattern_learning_lifecycle_tests{
         }
         let client_diagnostic_after:String=conn.query_row(
             "SELECT diagnostic FROM recognition_learning_fit_review WHERE scope=?1 AND context_key=?2",
-            params![scope,&client_key],|r|r.get(0)).unwrap();
+            params![client_policy_scope,&client_key],|r|r.get(0)).unwrap();
         assert_eq!(client_diagnostic_after,client_diagnostic);
         println!("same-pattern-client isolation c_blend={} d_blend={} d_sources=50 mixed_sources=100 c_diagnostic_unchanged=true approved=false",
             cp["proposal"]["candidateBlendWeight"],dp["proposal"]["candidateBlendWeight"]);
@@ -4361,7 +4368,7 @@ mod pattern_learning_lifecycle_tests{
         let calls=std::cell::RefCell::new((&mut conn,&mut a_binding));
         approval_replay_counts_for_test(true);
         let mut a_reserved=0;
-        let a_review=crate::gateway::fit_confirmed_profiles_bound(&a_request,None,&query,true,
+        let a_review=crate::gateway::fit_confirmed_profiles_bound(&a_request,None,&query,true,&std::collections::BTreeSet::new(),
             |orders,key|{
                 assert_eq!(key["pattern"],a_pattern);
                 let (conn,binding)=&mut *calls.borrow_mut();

@@ -901,7 +901,7 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
     query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
-    Ok(fit_native_review_bound(payload,review,query,consume,read_facts,reserve,|_,_|Ok(Vec::new()))?.report)
+    Ok(fit_native_review_bound(payload,review,query,consume,&BTreeSet::new(),read_facts,reserve,|_,_|Ok(Vec::new()))?.report)
 }
 // Internal result, not a caller-supplied candidate JSON. The membership is
 // from the actual final split; the native writer can consume it directly.
@@ -915,13 +915,13 @@ pub struct BoundFitReview{
     pub current_inputs:Vec<(Option<String>,String)>,
 }
 pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
-    query:&'q Value,consume:bool,
+    query:&'q Value,consume:bool,consumed_holdouts:&BTreeSet<String>,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     mut reserve:impl FnMut(&str,&BTreeSet<String>,bool)->Result<bool,String>,
     mut load_current:impl FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>)
     ->Result<BoundFitReview,String> where 'src:'q{
     if query["task"]!="type"{return Err("자동 적합은 초기 검토만 지원합니다.".into());}
-    let (prepared,as_of)=if let Some(review)=review{
+    let (mut prepared,as_of)=if let Some(review)=review{
         {
             let as_of=review.as_of.clone();
             (select_orders(&mut review.common,query,consume,true)?,as_of)
@@ -930,9 +930,24 @@ pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option
         let as_of=native_initial_time(payload)?.ok_or("자동 적합은 초기 검토만 지원합니다.")?;
         (prepare_orders_for(payload,query,true,Some(&as_of),true)?,as_of)
     };
+    // Previously consumed validation orders cannot enter any new cohort.
+    // Apply before ledger access and the unchanged chronological split.
+    let before=prepared.orders.len();
+    if !consumed_holdouts.is_empty(){
+        prepared.orders.retain(|order|{
+            let id=order.entry["sourceOrder"]["id"].as_str().expect("verified order ID");
+            !consumed_holdouts.contains(&format!("{:x}",Sha256::digest(id.as_bytes())))
+        });
+    }
+    let excluded=before-prepared.orders.len();
+    if excluded>0{
+        prepared.excluded+=excluded;
+        *prepared.exclusion_reasons.entry("previously_consumed_holdout".into()).or_default()+=excluded;
+    }
     let mut members=None;
     let mut current_inputs=Vec::new();
-    let report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members,Some(&mut load_current),&mut current_inputs)?;
+    let mut report=fit_native_prepared(prepared,Some(as_of),read_facts,Some(&mut reserve),&mut members,Some(&mut load_current),&mut current_inputs)?;
+    if excluded>0{report["ledgerCoverage"]["excludedPreviouslyConsumedHoldout"]=json!(excluded);}
     Ok(BoundFitReview{report,members,current_inputs})
 }
 fn fit_native_prepared(mut prepared:PreparedOrders<'_>,initial_as_of:Option<Date>,

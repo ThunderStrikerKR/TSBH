@@ -1422,12 +1422,14 @@ fn request_learning_review(){
                     let client=context["client"].as_str();
                     let result=(||->Result<(),String>{
                         verify_learning_revision(&business,revision)?;
-                        {
+                        let consumed_holdouts={
                             let (conn,source)=&mut *inputs.borrow_mut();
                             source.begin(conn,client)?;
-                        }
+                            // Include reservations written by preceding contexts.
+                            PreviewStore::consumed_fit_holdouts(conn,&scope)?
+                        };
                         let query=serde_json::json!({"task":"type","clientId":context["client"]});
-                        let mut review=recognition::fit_confirmed_profiles_bound(&request,shared.as_mut(),&query,index+1==count,
+                        let mut review=recognition::fit_confirmed_profiles_bound(&request,shared.as_mut(),&query,index+1==count,&consumed_holdouts,
                             |orders,key|{
                                 let (conn,source)=&mut *inputs.borrow_mut();
                                 source.read(conn,orders,key)
