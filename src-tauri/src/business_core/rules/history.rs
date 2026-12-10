@@ -337,10 +337,12 @@ fn enrich_view(
                 }));
             }
         }
-        let text=tracking_message(state,&order_id,tracking_order);
+        let (text,copy_label,copy_ready)=tracking_message(state,&order_id,tracking_order);
         let approval=employee_payment_confirmation(state,&shipment_ids);
         row["display"]=json!({
             "trackingMessage":text,
+            "trackingCopyLabel":copy_label,
+            "trackingCopyReady":copy_ready,
             "paymentEvidenceMissing":evidence_missing,
             "employeePaymentConfirmation":approval,
             "references":links,
@@ -374,36 +376,66 @@ fn historical_link(state:&Value,item:&Value)->Value {
     }
     Value::Null
 }
-fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->String {
+fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->(String,&'static str,bool) {
     let mut lines=Vec::<String>::new();
+    let mut has_quick=false;
+    let mut has_parcel=false;
+    let mut ready=false;
     let order=find_by_id(field(state,"orders"),order_id);
-    for ship in rows(field(field(state,"workflow"),"shipments")) {
-        if str_field(ship,"orderId")!=order_id{continue}
+    let ships=active_shipments(state,order_id);
+    for ship in ships {
         let recipient=order.and_then(|o|rows(field(o,"recipients")).iter()
             .find(|r|str_field(r,"id")==str_field(ship,"recipientId")));
-        if flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") || recipient.is_some_and(|r|flag(r,"quickDelivery")){continue;}
-        let recipient_name=recipient
-            .map(|r|str_field(r,"name")).unwrap_or("수취인");
+        let recipient_name=field(ship,"recipientSnapshot").get("name")
+            .and_then(Value::as_str).filter(|name|!name.trim().is_empty())
+            .or_else(||recipient.map(|r|str_field(r,"name")).filter(|name|!name.trim().is_empty()))
+            .unwrap_or("수취인");
+        let quick=flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") ||
+            recipient.is_some_and(|r|flag(r,"quickDelivery"));
+        if quick{
+            has_quick=true;
+            let phone=str_field(ship,"quickDriverPhone").trim();
+            ready|=!phone.is_empty();
+            let contact=if phone.is_empty(){"기사 미등록"}else{phone};
+            lines.push(format!("{recipient_name} 퀵배송 {contact}"));
+            continue;
+        }
+        has_parcel=true;
         let tracking=field(ship,"tracking");
         let requested=rows(tracking_order).iter()
             .find(|entry|str_field(entry,"shipmentId")==str_field(ship,"id"))
             .and_then(|entry|field(entry,"keys").as_array());
-        // JavaScript Object.values historically preserves insertion order;
-        // serde_json::Value's default map is lexicographically sorted.
-        // The UI sends *only key order* as transport metadata so Rust can
-        // reproduce original copied text without running TS business logic.
+        // Preserve the existing origin/key order and one line per tracking number.
+        let before=lines.len();
         if let Some(keys)=requested {
             for key in keys.iter().filter_map(Value::as_str) {
                 let val=str_field(tracking,key);
-                if !val.is_empty(){lines.push(format!("{recipient_name} {val}"))}
+                if !val.trim().is_empty(){lines.push(format!("{recipient_name} {val}"))}
             }
         } else if let Some(map)=tracking.as_object(){
             for value in map.values().filter_map(Value::as_str) {
-                if !value.is_empty(){lines.push(format!("{recipient_name} {value}"))}
+                if !value.trim().is_empty(){lines.push(format!("{recipient_name} {value}"))}
+            }
+        }
+        if lines.len()==before{
+            lines.push(format!("{recipient_name} 운송장 미등록"));
+        }else{ready=true;}
+    }
+    // Before shipment creation, retain the intended delivery label but do
+    // not enable copying until actual logistics information exists.
+    if !has_quick&&!has_parcel{
+        if let Some(order)=order{
+            for recipient in rows(field(order,"recipients")){
+                if flag(recipient,"quickDelivery"){has_quick=true;}else{has_parcel=true;}
             }
         }
     }
-    lines.join("\n")
+    let label=match (has_quick,has_parcel){
+        (true,true)=>"배송 정보 복사",
+        (true,false)=>"퀵배송 복사",
+        _=>"운송장 복사",
+    };
+    (lines.join("\n"),label,ready)
 }
 
 #[cfg(test)]
@@ -425,14 +457,22 @@ mod tests {
         assert_eq!(status(&state,"o"),"퀵 발송 대기");
         state["workflow"]["shipments"][0]["quickDriverPhone"]=json!("010-0000-0000");
         assert_eq!(status(&state,"o"),"퀵 발송 완료");
-        assert!(tracking_message(&state,"o",&json!([])).is_empty());
+        assert_eq!(tracking_message(&state,"o",&json!([])),
+            ("수취인 퀵배송 010-0000-0000".to_owned(),"퀵배송 복사",true));
         state["orders"][0]["recipients"].as_array_mut().unwrap().push(json!({"id":"r2"}));
         state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({"id":"s2","orderId":"o","recipientId":"r2","transferred":true,"tracking":{"STORE":"123456789"}}));
         state["workflow"]["queue"]=json!([{"shipmentId":"s2","origin":"STORE","status":"QUEUED"}]);
         assert_eq!(status(&state,"o"),"엑셀 추출 대기");
         state["workflow"]["queue"][0]["status"]=json!("STORE_SENT");
         assert_eq!(status(&state,"o"),"엑셀 추출 완료");
-        assert!(tracking_message(&state,"o",&json!([])).contains("123456789"));
+        assert_eq!(tracking_message(&state,"o",&json!([])),
+            ("수취인 퀵배송 010-0000-0000\n수취인 123456789".to_owned(),"배송 정보 복사",true));
+        state["workflow"]["shipments"][0]["quickDriverPhone"]=json!("");
+        assert_eq!(tracking_message(&state,"o",&json!([])),
+            ("수취인 퀵배송 기사 미등록\n수취인 123456789".to_owned(),"배송 정보 복사",true));
+        state["workflow"]["shipments"][1]["tracking"]=json!({});
+        assert_eq!(tracking_message(&state,"o",&json!([])),
+            ("수취인 퀵배송 기사 미등록\n수취인 운송장 미등록".to_owned(),"배송 정보 복사",false));
     }
     #[test] fn factory_reply_completes_only_with_applied_matching_tracking(){
         let state=json!({"orders":[{"id":"o1","clientId":"c1","raw":"709","createdAt":"2026-11-13",

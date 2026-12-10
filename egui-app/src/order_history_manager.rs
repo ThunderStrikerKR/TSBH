@@ -649,10 +649,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 ui.make_persistent_id(("history-payment-time",id)),
                 history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
             let message=field(&row["display"],"trackingMessage");
-            // Driver contact belongs to a shipment, not to the whole order.
-            // Keep the aggregate tracking copy for parcel and mixed orders.
-            let recipients=rows(&row["recipients"]);
-            let all_quick=!recipients.is_empty() && recipients.iter().all(|r|r["quickDelivery"]==true);
+            // The native history projection owns the aggregate delivery text
+            // and availability; individual shipment actions stay independent.
+            let copy_label=field(&row["display"],"trackingCopyLabel");
+            let copy_ready=row["display"]["trackingCopyReady"]==true;
             // Two independent compact action slots; the data-row click
             // region ends before this cell.
             let control=columns[6].shrink2(
@@ -669,13 +669,11 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     #[cfg(test)]
                     crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
-                    if !all_quick{
-                        let copy=crate::button::action_with_min_width(actions,"운송장 복사",
-                            theme::ButtonRole::Standard,!message.is_empty(),copy_width);
-                        #[cfg(test)]
-                        crate::ui_test_support::record("history order copy action",copy.rect);
-                        if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
-                    }
+                    let copy=crate::button::action_with_min_width(actions,copy_label,
+                        theme::ButtonRole::Standard,copy_ready&&!message.is_empty(),copy_width);
+                    #[cfg(test)]
+                    crate::ui_test_support::record("history order copy action",copy.rect);
+                    if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
                 });
         },
         HistoryLine::Recipient(_,recipient_index,shipment_index)=>{
@@ -1660,7 +1658,7 @@ mod tests{
             state:json!({"workflow":{"shipments":[]}}),
             rows:vec![json!({"order":{"id":"o1","createdAt":"2026-12-02T09:00:00+09:00"},
                 "client":{"name":"합성 거래처"},"recipients":[],
-                "display":{"trackingMessage":"synthetic-tracking","employeePaymentConfirmation":{"dateTime":"2026-12-02 09:00"}},
+                "display":{"trackingMessage":"synthetic-tracking","trackingCopyLabel":"운송장 복사","trackingCopyReady":true,"employeePaymentConfirmation":{"dateTime":"2026-12-02 09:00"}},
                 "total":10000,"status":"처리 중"})]
         };
         let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(1500.0,400.0));
