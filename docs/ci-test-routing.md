@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 일반 학습18 및 전체20 opt1 PASS, Linux quick/deep PASS; 관련19 분리 및 최신 분류 미실증 |
-| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 기존 전체20/Linux quick·deep PASS, 일반18 opt0/debug1 cold·warm 및 관련19 opt1/debug1·혼합 PASS; 최신 정식 전체 경계 증거 잔여 |
+| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: 기존 관련/full 정상8+정밀2 PASS, D05 무관 혼합 정상8 PASS+정밀2 제외 증거 잔여 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: c5f7548f Windows cold 5 jobs PASS, 일반 opt0·학습18 PASS; Windows warm 및 관련 opt1 실측 미확보 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 대상 Windows·인식 완료, 전체 3/5분 목표 미달·warm 성능 미실증 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 기존 CI-only 경로 수정 및 일반18/관련19 실행 실증; 최신 정식 full·dispatcher owner handoff·D05 무관 혼합 증거 잔여 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 기존 cold/warm 및 일반 opt0/debug1 warm211.28s, 관련 opt1/debug1·혼합 PASS, MC-01-D CLOSED; 전체 시간목표 및 최신 full·Error/Warning0 잔여 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 일반/관련 warm 및 혼합 실행 실증, 전체3/5분 목표 미달; D05·최신 full·Error/Warning0·CT-01-E 미종결 유지 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -619,9 +619,9 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 |---|---|
 | MC-01-A 262차 전후 운영 소유권 및 기존 CI 대조 | DESIGN DONE |
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
-| MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
+| MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 관련 warm 및 혼합 프로파일 성공·순절감 관측 추가, 일반 warm·full·Error/Warning0 및 시간목표 기존 미종결 유지 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s 신규 PASS, 관련 warm·혼합 PASS 재사용; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -845,3 +845,31 @@ DA 검사 결과: 문서 승인 재현1, history7, order_edit6, backup13, 상품
 **최종 판정:** MC-01-D CLOSED(승인된 구현/정적 감사/실제 혼합 명령 실행·검사 보존·관측 순절감 확인), 추가 구조 수정 불필요. MC-01-E PARTIAL 유지: 일반3분/관련5분 목표 미달, 일반 warm 및 정식 전체20/PR/full 경계 적격 증거와 전체 Error/Warning0 기존 미종결 조건 유지; 반복 재현성/동일 조건의 인과 분리 계측 없음. 새 검증이나 수동 CI로 이를 강제 충족하지 않음. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-C PATCH, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL 및 기존 CI-00~06 별도 상태 유지. 277차 이번 종결은 MC-01-D만 해당, 다른 차수 결함 및 배포 승인 승계 없음.
 
 이번 갱신은 docs/ci-test-routing.md MC-01 상태표 D/E 두 행 갱신 및 본 절 추가만 수행. 과거 기록 보존, 운영/CI 설정 변경0, 추가 빌드/검사/수동 CI/Work 없음. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci] 문서 전용 반영. 이전 SHA exact 보안 및 배포 승인 승계 금지.
+
+
+### 277차 통합 종결 심사 — 일반 debug1 warm 신규 증거 (2026-12-11)
+
+사용자 승인: 일반 opt0/debug1 warm211.28s 성공 및 통합 종결 심사 결과 기록, 이미 입증된 항목의 오래된 상태 설명만 최신화, 기존 이력 보존, 문서-only [skip ci]. 심사 증거 기준 MAIN59f8873a122861bb9c63f35fe8a857503a76cd57. 앞선 MC-01-D CLOSED와 기존 D01~04/CT-01-C 종결 근거 재사용, 새 검사/빌드/수동 CI 금지. CI-00~06 상위 표와 MC-01-C/E의 현재 설명만 갱신(상태 등급 변경 없음); 과거 미확보 판정은 당시 이력. 기존 dispatcher 관련 push owner handoff 실행 증거 등 이번 심사에서 확인하지 않은 조건은 그대로 보류.
+
+**MC-01-E 신규 일반 warm:** 기존 자동 push baf7ca8303b2d0a362215e34a94d5fba9c07851d / run48652681586 / Windows manual-classification149532867471 SUCCESS, Linux recognition149532868134 SUCCESS metadata. 이전에는 혼합 효과 비적격으로 분류했으나 일반 warm 미확보 증거에는 적격. 실제 Windows scope false(only-known-unrelated-paths), boundary_full=false, opt0/debug1, exact cache hit v0-rust-test-opt0-single-root-v2-debug1-manual-classification-Windows_NT-x64-b7e769fd-85961968. 기존 DA override 전달0, test profile unoptimized + debuginfo. compile행3, Cargo Finished87+29.89=116.89s, 일반 학습18/0/0 5.09s, 전체124 결과행/합산515 pass/0 fail/0 ignored(고유 함수 수 아님). 로그 시작21:34:48.1517303Z~마지막 경고21:38:19.4271290Z=211.2753987s(211.28s, 정식 job duration 아님). 기존 성공 단계 보존. 일반 warm 증거 조건 충족, 이미 입증된 관련 warm·MC-01-D 혼합 결과 및 다른 캐시 성공 원본 반복 회수 없음.
+
+| 일반 Windows debug1 | 기존 cold 3c578935 / 149461185457 | 신규 warm baf7ca83 / 149532867471 |
+|---|---:|---:|
+| egui 및 DA 의존성 Cargo Finished | 156s | 87s |
+| DA 독립 Cargo Finished | 38.67s | 29.89s |
+| 주요 컴파일 합 | 194.67s | 116.89s |
+| 일반 학습18 | 5.27s | 5.09s |
+| 전체 합산 pass | 515 | 515 |
+| Runner 로그 구간 | 301.036s | 211.28s |
+
+일반 cold→warm 로그 구간 관측 감소 약89.76s/29.8%, 일반180s 목표 초과31.28s. 서로 다른 SHA/runner이므로 단독 캐시 효과 또는 고정 절감률 아님. 관련 혼합 e9d6a51d 기존 로그691.18s/관련300s 목표 초과391.18s 및 DA177→40.06s 기존 공식 증거 재사용. 일반/관련 모두 시간목표 미달. 신규 일반 Rust warning: egui test27/DA lib test9/DA lib3, Node20 deprecation; 전체 Error/Warning0 미충족. 반복 출력 합산 금지, MC-01-D 원인으로 귀속 금지. 해당 run SUCCESS를 production/security PASS로 승계 금지. baf7ca83 dependency48652680517 FAILURE metadata, edfee279 compile48655564601 FAILURE metadata; 이번 범위에서 실패 원본 재조사/타 차수 수정 없음. 기존 적격 full/PR/dispatch 신규 증거 미발견(조회한 자동 push/PR/dispatch 이력 기준). 일반/관련 cold·warm 성공과 최신 정식 full/전체20 경계 실증 구분, 이전 full 성공 이력 보존.
+
+**D05:** 후속 변경 228fd4d2/4f64bfb9/67ad62a5/1da3aa32/e9d6a51d/edfee279 실제 파일 경로에 공통 DA·업무 규칙·앱 관련 변경 포함, 기존 분류상 적격 무관 혼합 아님; baf7ca83 CI-only XLSX run 없음. 관련 XLSX e9d6a51d run48654413349 및48654354592 SUCCESS, edfee279 run48655564493 SUCCESS metadata. 관련 성공은 기존 정상8+정밀2 PASS 증거 재사용, 새 원본 반복 회수 없음. 무관 혼합 scope false+정상8 PASS+정밀2 skip 신규 적격 증거0, PARTIAL 유지. 기존 workflow/path/검사 경계 유지.
+
+**CT-01-E:** 실제 후속 MAIN 업무 단위 커밋 4f64bfb9(판매 경로8파일),67ad62a5(기본 출고지17파일),1da3aa32(참조·견적6파일),baf7ca83(MC-01-D1파일),e9d6a51d(공통 규칙·UI5파일),edfee279(A01~A04 통합7파일) 확인. 단일 커밋에 복수 파일/결함 반영 사실은 관측, 같은 업무의 기존 반영 횟수/감소된 실제 CI 요청 및 Runner 비용/타 차수 규율 채택의 비교 근거는 없음. 동일 e9d6a51d 복수 자동 run과 취소(48654412900 cancelled/jobs[] 포함) 관측, commit 수와 CI 실행 수를 동일시하지 않음. CT-01-C CLOSED / D BLOCKED(누적 검사 계약 미확립) / E PARTIAL 유지. 추가 실험용 커밋/trigger 축소/새 시스템 금지.
+
+**추가 최적화 적격성:** egui Codegen Units32는 기존 Windows egui manifest 정적 Cargo test 명령92곳(직접89/변수3, 모두 동일 --bin 대상) 및 발견/실행 일관성 유지 시 기술적으로 가능하나, LLVM/링크 단계별 병목·CPU 사용률·순절감 미계측, 실제 Worker600s 완료 계약과 current_exe 실행 성능 위험. 현 근거에서는 구현 보류, 신규 공식 업무 ID 없음. MC-01-D CLOSED 재개방 금지.
+
+**통합 판정:** CI-00/03 CLOSED, CI-01/02/05/06 PARTIAL, CI-04 PATCH. D01~04 CLOSED(4/5,80%), D05 PARTIAL, D06 보안 유지. MC-01-A/B DESIGN DONE, C PATCH, D CLOSED, E PARTIAL(일반 warm 미입증 조건 해소; 최신 full·전체 Error/Warning0·일반3분/관련5분 목표 잔여). CT-01-C CLOSED/D BLOCKED/E PARTIAL. 추가 구현이 필요한 확정 최적화 결함0(전체 운영 무결함 아님). 277차 승인 구현은 마감 가능, 전체 CI 최적화 종결 보류. 기존 성공 반복 수집 금지, 다음 적격 완료 증거만 회수; 실제 결함 근거 없으면 수정하지 않음. 현재 기록은 차수 마감 자체를 실행하거나 다른 차수의 업무/보안 승인까지 종결하는 것이 아님.
+
+이번 갱신은 docs/ci-test-routing.md 상위 CI-01/02/04/05/06 및 MC-01-C/E 상태표 설명7행 교체와 본 절 추가만 수행, 기존 상세 이력 보존. 운영/CI 설정 변경0, 기존 검사 반복 실행/신규 검증/추가 빌드/수동 CI/Work 없음. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci] 문서 전용 반영. 이전 SHA의 exact 보안·배포 승인 승계 금지.
