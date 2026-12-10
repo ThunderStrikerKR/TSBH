@@ -39,6 +39,40 @@ fn configured(conn:&Connection)->Result<Option<PathBuf>,String>{
     let raw:Option<String>=conn.query_row("SELECT json_extract(payload,'$.settings.factoryReplyDirectory') FROM app_state WHERE id=1",[],|r|r.get(0)).map_err(|e|e.to_string())?;
     directory(raw.as_deref().unwrap_or(""))
 }
+fn source_directory(root:&Path,origin:&str,create:bool)->Result<PathBuf,String>{
+    if origin=="FACTORY"{return Ok(root.to_owned());}
+    let key=bando_data_access::excel_aggregate_jobs::reply_job_origin(origin)?;
+    let (category,_)=bando_data_access::excel_aggregate_jobs::reply_archive_parts(&key)?;
+    let path=root.join(category);
+    if create{
+        match fs::create_dir(&path){
+            Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e.to_string()),
+        }
+    }
+    let metadata=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
+    if !metadata.file_type().is_dir()||path.canonicalize().map_err(|e|e.to_string())?!=path{
+        return Err("출고지 회신 폴더 리디렉션 금지".into());
+    }
+    Ok(path)
+}
+fn inbox_origins(conn:&Connection)->Result<Vec<String>,String>{
+    // Only the registry and frozen exported request queue are read.
+    let mut stmt=conn.prepare("SELECT DISTINCT origin FROM (
+        SELECT json_extract(l.value,'$.id') AS origin
+        FROM app_state a,json_each(a.payload,'$.settings.dispatchLocations') l
+        WHERE a.id=1 AND l.type='object' AND json_extract(l.value,'$.mode')='REQUEST'
+        AND COALESCE(json_extract(l.value,'$.active'),1)<>0
+        UNION
+        SELECT json_extract(q.value,'$.origin') AS origin
+        FROM app_state a,json_each(a.payload,'$.workflow.queue') q
+        WHERE a.id=1 AND q.type='object' AND json_extract(q.value,'$.status')='EXPORTED'
+        AND json_extract(q.value,'$.snapshot.dispatchMode')='REQUEST')
+        WHERE typeof(origin)='text' AND origin<>'' AND origin NOT IN ('FACTORY','STORE')
+        ORDER BY origin").map_err(|e|e.to_string())?;
+    let ids=stmt.query_map([],|row|row.get::<_,String>(0)).map_err(|e|e.to_string())?
+        .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+    let mut result=vec!["FACTORY".to_owned()];result.extend(ids);Ok(result)
+}
 fn stamp(path:&Path)->Result<(u64,SystemTime),String>{
     let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
     if !m.file_type().is_file()||m.len()==0||m.len()>MAX_BYTES{return Err("회신 파일 크기 또는 형식 오류".into())}
@@ -127,38 +161,51 @@ fn check_source_path(dir:&Path,path:&Path)->Result<(),String>{
 /// Check durable content identity before opening or decompressing the XLSX.
 /// Carry the same revision into the authoritative transaction; a concurrent
 /// writer forces a retry rather than accepting stale metadata.
-fn preflight(conn:&Connection,dir:&Path,path:&Path,file_id:&str)->Result<(u64,bool),String>{
+fn preflight(conn:&Connection,dir:&Path,path:&Path,file_id:&str,origin:&str)->Result<(u64,bool),String>{
     check_source_path(dir,path)?;
-    import_metadata(conn,file_id)
+    let result=import_metadata(conn,file_id)?;
+    if result.1{
+        let saved:String=conn.query_row("SELECT CASE WHEN json_type(e.value,'$.origin') IS NULL
+            THEN 'FACTORY' ELSE COALESCE(json_extract(e.value,'$.origin'),'') END
+            FROM app_state a,json_each(a.payload,'$.factoryReplies') e
+            WHERE a.id=1 AND e.type='object' AND json_extract(e.value,'$.id')=?1 LIMIT 1",
+            [file_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if saved!=origin{return Err("동일 회신 원본이 다른 출고지에 이미 등록되어 있습니다.".into());}
+    }
+    Ok(result)
 }
 /// Stable bytes have already been parsed by the scanner. The only hydrated
 /// before-image is the CAS transaction's authoritative state.
-fn aggregate_target(conn:&Connection,date:&str)->Result<Option<String>,String>{
+fn aggregate_target(conn:&Connection,date:&str,origin:&str)->Result<Option<String>,String>{
     let setting=bando_data_access::excel_aggregate_jobs::archive_directory_v2(conn)?.unwrap_or_default();
     let raw=setting.trim();
     if raw.is_empty(){return Ok(None)}
     let path=PathBuf::from(raw);
     if !path.is_absolute(){return Ok(None)}
     let root=path.canonicalize().unwrap_or(path);
-    let target=bando_data_access::excel_aggregate_jobs::target(&root,date,"REPLY")?;
+    let key=bando_data_access::excel_aggregate_jobs::reply_job_origin(origin)?;
+    let target=bando_data_access::excel_aggregate_jobs::target(&root,date,&key)?;
     Ok(Some(target.to_str().ok_or("취합 경로 인코딩 오류")?.to_owned()))
 }
 fn import(conn:&mut Connection,base:&Path,dir:&Path,path:&Path,bytes:&[u8],rev:u64,mut source:Value)->Result<Value,String>{
     check_source_path(dir,path)?;
-    if configured(conn)?.as_deref()!=Some(dir){
+    let origin=source.get("origin").and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
+    let root=configured(conn)?.ok_or("회신 수신 폴더 설정이 변경됐습니다.")?;
+    if source_directory(&root,&origin,false)?!=dir{
         return Err("회신 수신 폴더 설정이 변경됐습니다.".into())
     }
     let at=Utc::now().to_rfc3339();
     let n=source["sourceRows"].as_array().map(Vec::len).unwrap_or(0);
     let day=today();
     source["businessDate"]=json!(day);
-    if let Some(path)=aggregate_target(conn,&day)?{source["aggregateTargetPath"]=json!(path);}
+    if let Some(path)=aggregate_target(conn,&day,&origin)?{source["aggregateTargetPath"]=json!(path);}
     source["at"]=json!(at);
     source["freightAt"]=json!(at);
     source["freightEventIds"]=json!(ids(n));
     source["replyEventIds"]=json!(ids(n));
     let result=bando_data_access::update_v2_factory_reply_snapshot(conn,rev,&source,|before|{
-        if directory(text(&before["settings"],"factoryReplyDirectory"))?.as_deref()!=Some(dir){
+        let root=directory(text(&before["settings"],"factoryReplyDirectory"))?.ok_or("회신 폴더 설정 변경")?;
+        if source_directory(&root,&origin,false)?!=dir{
             return Err("회신 폴더 설정 변경".into())
         }
         // Only a semantically valid candidate is archived. Check the live
@@ -184,10 +231,11 @@ fn database_temporarily_busy(error:&str)->bool{
 fn import_with_retry(conn:&mut Connection,base:&Path,dir:&Path,path:&Path,bytes:&[u8],
     expected_stamp:(u64,SystemTime),mut rev:u64,source:Value)->Result<Option<Value>,String>{
     let file_id=id(bytes);
+    let origin=source.get("origin").and_then(Value::as_str).unwrap_or("FACTORY");
     for attempt in 0..3{
         if attempt>0{
             if stamp(path).ok()!=Some(expected_stamp){return Ok(None)}
-            match preflight(conn,dir,path,&file_id){
+            match preflight(conn,dir,path,&file_id,origin){
                 Ok((_,true))=>return Ok(Some(json!({"duplicate":true}))),
                 Ok((latest,false))=>rev=latest,
                 Err(error) if database_temporarily_busy(&error)=>return Ok(None),
@@ -233,8 +281,12 @@ fn scan(cache:&mut Scan)->Result<Outcome,String>{
 fn scan_with_db(cache:&mut Scan,conn:&mut Connection,base:&Path)->Result<Outcome,String>{
     let dir=configured(conn)?;
     if cache.directory!=dir{cache.seen.clear();cache.directory=dir.clone();}
-    let Some(dir)=dir else{return Ok(Outcome::default())};
+    let Some(root)=dir else{return Ok(Outcome::default())};
     let mut outcome=Outcome::default();let mut active=HashSet::new();
+    for origin in inbox_origins(conn)?{
+    let dir=match source_directory(&root,&origin,true){
+        Ok(dir)=>dir,Err(error)=>{outcome.error=Some(error);continue}
+    };
     let mut entries=fs::read_dir(&dir).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
     entries.sort_by_key(|e|e.file_name());
     for entry in entries{
@@ -253,14 +305,14 @@ fn scan_with_db(cache:&mut Scan,conn:&mut Connection,base:&Path)->Result<Outcome
         let bytes=match read_bounded(&path){Ok(b)=>b,Err(e)=>{outcome.error=Some(e);continue}};
         if stamp(&path).ok()!=Some(current)||bytes.len() as u64!=current.0{continue}
         let file_id=id(&bytes);
-        let rev=match preflight(conn,&dir,&path,&file_id){
+        let rev=match preflight(conn,&dir,&path,&file_id,&origin){
             Ok((_,true))=>{seen.done=true;continue},
             Ok((rev,false))=>rev,
             Err(e) if database_temporarily_busy(&e)=>continue,
             Err(e)=>{outcome.error=Some(e);continue}
         };
         // Invalid binary files are reported once until the file changes.
-        let source=match native_workbooks::read_factory_reply(name.to_str().unwrap_or(""),&bytes){
+        let mut source=match native_workbooks::read_factory_reply(name.to_str().unwrap_or(""),&bytes){
             Ok(source)=>source,
             Err(e)=>{
                 let detail=format!("회신 파일 검토 필요: {e}");
@@ -274,6 +326,7 @@ fn scan_with_db(cache:&mut Scan,conn:&mut Connection,base:&Path)->Result<Outcome
         if text(&source,"id")!=file_id{
             outcome.error=Some("회신 원본 ID 불일치".into());continue
         }
+        if origin!="FACTORY"{source["origin"]=json!(origin);}
         match import_with_retry(conn,base,&dir,&path,&bytes,current,rev,source){
             Ok(None)=>continue,
             Ok(Some(result))=>{
@@ -291,6 +344,7 @@ fn scan_with_db(cache:&mut Scan,conn:&mut Connection,base:&Path)->Result<Outcome
                 }else{outcome.error=Some(e);}
             },
         }
+    }
     }
     cache.seen.retain(|p,_|active.contains(p));Ok(outcome)
 }

@@ -9,7 +9,7 @@ fn s<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn rows<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
 const CREATE_JOBS:&str="CREATE TABLE IF NOT EXISTS excel_aggregate_jobs(
     business_date TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('FACTORY','STORE','REPLY')
-        OR (substr(origin,1,9)='DISPATCH:' AND length(origin) BETWEEN 11 AND 209
+        OR (substr(origin,1,9) IN ('DISPATCH:','REPLYLOC:') AND length(origin) BETWEEN 11 AND 209
         AND (length(origin)-9)%2=0 AND substr(origin,10) NOT GLOB '*[^0-9a-f]*')),
     target_path TEXT NOT NULL, desired_revision INTEGER NOT NULL CHECK(desired_revision>=0),
     saved_revision INTEGER NOT NULL DEFAULT 0 CHECK(saved_revision>=0),
@@ -24,7 +24,7 @@ pub fn initialize(conn:&Connection)->Result<(),String>{
         EXISTS(SELECT 1 FROM pragma_table_info('excel_aggregate_jobs') WHERE name='legacy_reply_ids')
         AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_excel_aggregate_pending')
         AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='excel_aggregate_jobs'
-            AND instr(sql,'DISPATCH:')>0)",[],|r|r.get(0)).map_err(err)?;
+            AND instr(sql,'REPLYLOC:')>0)",[],|r|r.get(0)).map_err(err)?;
     if ready{return Ok(())}
     // A savepoint also works when the caller already owns the business transaction.
     conn.execute_batch("SAVEPOINT dispatch_aggregate_schema").map_err(err)?;
@@ -32,7 +32,7 @@ pub fn initialize(conn:&Connection)->Result<(),String>{
         conn.execute_batch(CREATE_JOBS).map_err(err)?;
         let has:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('excel_aggregate_jobs') WHERE name='legacy_reply_ids')",[],|r|r.get(0)).map_err(err)?;
         if !has{conn.execute_batch("ALTER TABLE excel_aggregate_jobs ADD COLUMN legacy_reply_ids TEXT NOT NULL DEFAULT '[]';").map_err(err)?;}
-        let current:bool=conn.query_row("SELECT instr(sql,'DISPATCH:')>0 FROM sqlite_master
+        let current:bool=conn.query_row("SELECT instr(sql,'REPLYLOC:')>0 FROM sqlite_master
             WHERE type='table' AND name='excel_aggregate_jobs'",[],|r|r.get(0)).map_err(err)?;
         if !current{
             conn.execute_batch("DROP INDEX IF EXISTS idx_excel_aggregate_pending;
@@ -62,6 +62,23 @@ pub fn export_job_origin(origin:&str)->Result<String,String>{
     Ok(format!("DISPATCH:{encoded}"))
 }
 
+pub fn reply_job_origin(origin:&str)->Result<String,String>{
+    if origin=="FACTORY"{return Ok("REPLY".into())}
+    if origin=="STORE"{return Err("직접 출고는 외부 회신 대상이 아닙니다.".into())}
+    let key=export_job_origin(origin)?;
+    Ok(format!("REPLYLOC:{}",key.strip_prefix("DISPATCH:").ok_or("회신 출고지 오류")?))
+}
+pub fn is_reply_job(origin:&str)->bool{origin=="REPLY"||origin.starts_with("REPLYLOC:")}
+pub fn reply_archive_parts(origin:&str)->Result<(String,&'static str),String>{
+    if origin=="REPLY"{return Ok(("공장 회신".into(),"공장회신"))}
+    let id=origin.strip_prefix("REPLYLOC:").ok_or("회신 취합 유형 오류")?;
+    let (category,_)=export_archive_parts(&format!("DISPATCH:{id}"))?;
+    Ok((format!("{category}-회신"),"출고회신"))
+}
+fn reply_binding(record:&Value)->Result<String,String>{
+    reply_job_origin(crate::rules::factory_reply::reply_origin(record))
+}
+
 /// Shared by the individual file writer and the aggregate/recovery paths.
 pub fn export_archive_parts(origin:&str)->Result<(String,&'static str),String>{
     match origin{
@@ -78,7 +95,7 @@ pub fn export_archive_parts(origin:&str)->Result<(String,&'static str),String>{
 }
 pub fn target(root:&Path,date:&str,origin:&str)->Result<PathBuf,String>{
     let day=NaiveDate::parse_from_str(date,"%Y-%m-%d").map_err(err)?;
-    let category=if origin=="REPLY"{"공장 회신".to_owned()}else{export_archive_parts(origin)?.0};
+    let category=if is_reply_job(origin){reply_archive_parts(origin)?.0}else{export_archive_parts(origin)?.0};
     if !root.is_absolute(){return Err("취합 보관함은 절대 경로여야 합니다.".into())}
     Ok(root.join(category).join(day.format("%Y년").to_string())
         .join(day.format("%m월").to_string()).join(day.format("%d일").to_string())
@@ -211,8 +228,8 @@ fn read_history(conn:&Connection,origin:Option<&str>)->Result<Value,String>{
         'exports',CASE WHEN ?4 THEN json_extract(payload,?2) ELSE NULL END,
         'factoryReplies',CASE WHEN ?5 THEN json_extract(payload,?3) ELSE NULL END)
         FROM app_state WHERE id=1",
-        params![path("revision"),path("exports"),path("factoryReplies"),origin!=Some("REPLY"),
-            origin.is_none()||origin==Some("REPLY")],|r|r.get(0)).map_err(err)?;
+        params![path("revision"),path("exports"),path("factoryReplies"),!origin.is_some_and(is_reply_job),
+            origin.is_none()||origin.is_some_and(is_reply_job)],|r|r.get(0)).map_err(err)?;
     serde_json::from_str(&raw).map_err(err)
 }
 /// v2 native settings lookup: no trade partner, export or workflow hydration.
@@ -248,30 +265,31 @@ pub fn recover_history(conn:&Connection,configured_root:Option<&Path>)->Result<(
     }
     let mut assigned=HashSet::new();
     // Fetch all legacy bindings in one query, rather than one per past day.
-    let mut stmt=conn.prepare("SELECT legacy_reply_ids FROM excel_aggregate_jobs WHERE origin='REPLY'").map_err(err)?;
+    let mut stmt=conn.prepare("SELECT legacy_reply_ids FROM excel_aggregate_jobs WHERE origin='REPLY' OR origin LIKE 'REPLYLOC:%'").map_err(err)?;
     for raw in stmt.query_map([],|r|r.get::<_,String>(0)).map_err(err)?{
         assigned.extend(serde_json::from_str::<Vec<String>>(&raw.map_err(err)?).map_err(err)?);
     }
     drop(stmt);
-    let mut groups:HashMap<(String,String),Vec<String>>=HashMap::new();
+    let mut groups:HashMap<(String,String,String),Vec<String>>=HashMap::new();
     for r in rows(&state,"factoryReplies"){
         if !rows(r,"rows").iter().any(|row|row["applied"]==true){continue}
         let Some(date)=reply_date(r)else{continue};
+        let origin=reply_binding(r)?;
         let explicit=s(r,"aggregateTargetPath");
         if !explicit.is_empty(){
-            if keys.insert((date.clone(),"REPLY".into(),explicit.into())){enqueue_initialized(conn,&date,"REPLY",explicit,revision)?;}
+            if keys.insert((date.clone(),origin.clone(),explicit.into())){enqueue_initialized(conn,&date,&origin,explicit,revision)?;}
             continue
         }
         let id=s(r,"id");
         if id.is_empty()||assigned.contains(id){continue}
         let Some(root)=configured_root else{continue};
-        let path=target(root,&date,"REPLY")?.to_str().ok_or("취합 경로 인코딩 오류")?.to_owned();
-        groups.entry((date,path)).or_default().push(id.to_owned());
+        let path=target(root,&date,&origin)?.to_str().ok_or("취합 경로 인코딩 오류")?.to_owned();
+        groups.entry((date,origin,path)).or_default().push(id.to_owned());
         assigned.insert(id.to_owned());
     }
-    for ((date,path),ids) in groups{
-        enqueue_initialized(conn,&date,"REPLY",&path,revision)?;
-        let j=Job{date,origin:"REPLY".into(),path,desired:0,saved:0,retries:0,hash:None};
+    for ((date,origin,path),ids) in groups{
+        enqueue_initialized(conn,&date,&origin,&path,revision)?;
+        let j=Job{date,origin,path,desired:0,saved:0,retries:0,hash:None};
         let mut all=legacy_ids(conn,&j)?;all.extend(ids);
         // Invalidate even if the legacy binding is discovered at the same
         // business revision as an already published explicit reply.
@@ -304,10 +322,10 @@ pub(crate) fn enqueue_deleted_orders(conn:&Connection,before:&Value,next:&Value)
         for record in &replies{
             if let Some(day)=reply_date(record){
                 let path=s(record,"aggregateTargetPath");
-                if !path.is_empty(){affected.insert((day,"REPLY".to_owned(),path.to_owned()));}
+                if !path.is_empty(){affected.insert((day,reply_binding(record)?,path.to_owned()));}
             }
         }
-        for job in all_initialized(conn)?.into_iter().filter(|j|j.origin=="REPLY"){
+        for job in all_initialized(conn)?.into_iter().filter(|j|is_reply_job(&j.origin)){
             let bound=legacy_ids(conn,&job)?;
             if replies.iter().any(|r|bound.iter().any(|id|id==s(r,"id"))){
                 affected.insert((job.date,job.origin,job.path));
@@ -341,7 +359,7 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
 fn read_daily_history(conn:&Connection,j:&Job,ids:&[String])->Result<Value,String>{
     let prefix=history_prefix(conn)?;
     let mut state=serde_json::Map::new();
-    if j.origin!="REPLY"{
+    if !is_reply_job(&j.origin){
         let path=format!("{prefix}.exports");
         let day=NaiveDate::parse_from_str(&j.date,"%Y-%m-%d").map_err(err)?.format("%Y%m%d").to_string();
         // The required filename date is a conservative prefilter, including
@@ -435,7 +453,7 @@ fn export_records<'a>(state:&Value,e:&'a Value)->Result<&'a [Value],String>{
 pub struct IndividualRewrite{pub path:PathBuf,pub original:Vec<Vec<String>>,pub kept:Vec<Vec<String>>}
 /// Use the exact output ledger to identify individual generated workbooks.
 pub fn individual_rewrites(conn:&Connection,j:&Job)->Result<Vec<IndividualRewrite>,String>{
-    if j.origin=="REPLY"{return Ok(Vec::new())}
+    if is_reply_job(&j.origin){return Ok(Vec::new())}
     let state=read_daily_history(conn,j,&[])?;
     if rows(&state,"_deletedOrderIds").is_empty(){return Ok(Vec::new())}
     let mut result=Vec::new();let mut seen=HashSet::new();
@@ -474,7 +492,7 @@ fn project(state:&Value,j:&Job)->Result<Vec<Vec<String>>,String>{
 fn project_with<F>(state:&Value,j:&Job,legacy_ids:&[String],mut legacy:F)->Result<Vec<Vec<String>>,String>
 where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
     let mut out=Vec::new();
-    if j.origin!="REPLY"{
+    if !is_reply_job(&j.origin){
         let mut seen=HashSet::new();
         for e in rows(state,"exports"){
             let p=Path::new(s(e,"savedPath"));
@@ -491,7 +509,7 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
         let mut selected:HashMap<&str,((usize,usize),usize,&Value,&Value)>=HashMap::new();
         for (i,r) in history.iter().enumerate(){
             let bound=s(r,"aggregateTargetPath")==j.path || (s(r,"aggregateTargetPath").is_empty()&&legacy_ids.contains(s(r,"id")));
-            if !bound||reply_date(r).as_deref()!=Some(j.date.as_str()){continue}
+            if !bound||reply_binding(r)?!=j.origin||reply_date(r).as_deref()!=Some(j.date.as_str()){continue}
             let sequence=positions.get(s(&r["resolves"],"id")).copied().unwrap_or(i);
             for (row_index,row) in rows(r,"rows").iter().enumerate(){
                 let shipment=s(row,"shipmentId");
@@ -508,6 +526,7 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
         for (_,(_,_,record,row)) in ordered{
             let mut v=if row.get("aggregateValues").is_some(){values(&row["aggregateValues"],17)?}else{
                 let original=positions.get(s(&record["resolves"],"id")).map(|i|&history[*i]).unwrap_or(record);
+                if reply_binding(original)?!=j.origin{return Err("회신 원본 출고지 불일치".into())}
                 legacy(original,row)?
             };
             if v.len()!=17{return Err("회신 원본 열 수 오류".into())}

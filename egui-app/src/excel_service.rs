@@ -21,7 +21,10 @@ fn kind(origin:&str)->Result<(&'static str,String,&'static str),String>{
     match origin {
         "PRODUCT"=>Ok(("","상품 관리".into(),"상품전체")),
         "CLIENT"=>Ok(("","거래처 관리".into(),"거래처전체")),
-        "REPLY"=>Ok(("","공장 회신".into(),"공장회신")),
+        origin if bando_data_access::excel_aggregate_jobs::is_reply_job(origin)=>{
+            let (category,stem)=bando_data_access::excel_aggregate_jobs::reply_archive_parts(origin)?;
+            Ok(("",category,stem))
+        },
         _=>{
             let (category,stem)=bando_data_access::excel_aggregate_jobs::export_archive_parts(origin)?;
             let operation=match origin{
@@ -54,7 +57,7 @@ fn archive_day_at(root:&Path,origin:&str,now:chrono::NaiveDate)->Result<PathBuf,
     fs::create_dir_all(&dir).map_err(|_|"Excel 날짜 폴더 생성 실패")?;
     let canonical=dir.canonicalize().map_err(|_|"Excel 날짜 폴더 확인 실패")?;
     if !canonical.starts_with(root)||!canonical.is_dir()||
-        (origin.starts_with("DISPATCH:")&&canonical!=dir){
+        ((origin.starts_with("DISPATCH:")||origin.starts_with("REPLYLOC:"))&&canonical!=dir){
         return Err("설정한 Excel 보관함의 외부 경로는 사용할 수 없습니다.".into())
     }
     Ok(canonical)
@@ -138,7 +141,10 @@ pub fn archive_client_workbook(state:&Value,bytes:&[u8])->Result<PathBuf,String>
 }
 
 pub(crate) fn archive_reply_workbook(state:&Value,bytes:&[u8])->Result<PathBuf,String>{
-    save(&archive_root(state)?,"REPLY",bytes)
+    let record=state["factoryReplies"].as_array().and_then(|r|r.last());
+    let origin=record.and_then(|r|r.get("origin")).and_then(Value::as_str).unwrap_or("FACTORY");
+    let key=bando_data_access::excel_aggregate_jobs::reply_job_origin(origin)?;
+    save(&archive_root(state)?,&key,bytes)
 }
 
 pub fn writable()->bool{

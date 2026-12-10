@@ -203,7 +203,7 @@ where F:FnMut(&str)->Result<(),String>{
     #[cfg(test)]
     crash_checkpoint("after_db_commit");
     checkpoint("after_projection")?;
-    let bytes=encode(&rows,j.origin=="REPLY")?;
+    let bytes=encode(&rows,jobs::is_reply_job(&j.origin))?;
     checkpoint("before_target")?;
     let target=checked_target(&j)?;
     let dir=target.parent().ok_or("취합 저장 폴더 누락")?;

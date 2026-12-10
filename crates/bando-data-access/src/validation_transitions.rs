@@ -243,12 +243,17 @@ pub(super) fn factory_reply(before:&Value,next:&Value)->CheckResult{
     crate::storage::validate_factory_scope(before,next)?;
     crate::rules::factory_reply::ensure_customer_payment_unchanged(before,next)?;
     for record in added{
+        let dispatch_origin=crate::rules::factory_reply::reply_origin(record);
+        if dispatch_origin.is_empty()||dispatch_origin=="STORE"{
+            return Err("회신 출고지 오류".into());
+        }
         if !matches!(text(record,"status"),"APPLIED"|"PARTIAL"|"REVIEW")||!record["rows"].is_array(){
             return Err("공장 회신 상태 또는 행 목록 오류".into());
         }
         if !record["resolves"].is_null(){
             let origin=find(a,text(&record["resolves"],"id")).ok_or("원본 공장 회신 누락")?;
-            if !list(&origin["rows"]).iter().any(|r|r["row"]==record["resolves"]["row"]){
+            if crate::rules::factory_reply::reply_origin(origin)!=dispatch_origin||
+                !list(&origin["rows"]).iter().any(|r|r["row"]==record["resolves"]["row"]){
                 return Err("원본 공장 회신 행 누락".into());
             }
         }
@@ -262,8 +267,15 @@ pub(super) fn factory_reply(before:&Value,next:&Value)->CheckResult{
                 return Err("반영된 공장 회신 행의 배송/송장/운임 오류".into());
             }
             let target=find(&next["workflow"]["shipments"],ship).ok_or("공장 회신 배송 연결 오류")?;
-            if target["orderId"]!=row["orderId"]||target["tracking"]["FACTORY"]!=row["tracking"]||
-                target["actualFreight"]["FACTORY"]!=row["actual"]{
+            if dispatch_origin!="FACTORY"&&(
+                crate::rules::factory_reply::reply_origin(row)!=dispatch_origin||
+                !list(&before["workflow"]["queue"]).iter().any(|q|
+                    text(q,"shipmentId")==ship&&text(q,"origin")==dispatch_origin&&
+                    text(q,"status")=="EXPORTED"&&crate::rules::queue_dispatch_mode(q)==Some("REQUEST"))){
+                return Err("회신 배송 건의 확정 출고지 또는 출고 방식 불일치".into());
+            }
+            if target["orderId"]!=row["orderId"]||target["tracking"][dispatch_origin]!=row["tracking"]||
+                target["actualFreight"][dispatch_origin]!=row["actual"]{
                 return Err("공장 회신 반영값과 배송 기록 불일치".into());
             }
         }

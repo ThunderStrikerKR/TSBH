@@ -15,7 +15,7 @@ pub(super) fn dispatch_state(state: &Value, order_id: &str) -> Result<Value,Stri
         row_origins(row).iter().all(|origin| {
             let tracking=str_field(field(ship,"tracking"),origin);
             let actual=field(ship,"actualFreight").get(*origin)
-                .unwrap_or_else(||field(row,"actualFreight"));
+                .unwrap_or_else(||if matches!(*origin,"FACTORY"|"STORE"){field(row,"actualFreight")}else{&Value::Null});
             !tracking.is_empty() && !actual.is_null()
         })
     });
@@ -81,7 +81,7 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
         }
         for origin in origins {
             let value=field(ship,"actualFreight").get(origin).cloned()
-                .unwrap_or_else(||field(recipient,"actualFreight").clone());
+                .unwrap_or_else(||if matches!(origin,"FACTORY"|"STORE"){field(recipient,"actualFreight").clone()}else{Value::Null});
             freight.insert(origin.to_string(),value);
         }
         Some(json!({
@@ -647,9 +647,9 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     let group_id=str_field(ship,"groupId").to_string();
     let before=if ship.get("actualFreight").and_then(|v|v.get(origin)).is_some() {
         field(field(ship,"actualFreight"),origin).clone()
-    } else {
+    } else if matches!(origin,"FACTORY"|"STORE") {
         field(&state["orders"][oi]["recipients"][ri],"actualFreight").clone()
-    };
+    } else {Value::Null};
     if before==*value && (!explicit || ship.get("actualFreight").and_then(|v|v.get(origin)).is_some()){return Ok(false);}
     if !state["workflow"]["shipments"][si]["actualFreight"].is_object() {
         set(&mut state["workflow"]["shipments"][si],"actualFreight",json!({}))?;

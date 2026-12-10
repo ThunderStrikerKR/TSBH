@@ -18,6 +18,20 @@ fn s<'a>(v:&'a Value,k:&str)->&'a str { field(v,k).as_str().unwrap_or("") }
 fn rows<'a>(v:&'a Value,k:&str)->&'a [Value] {
     field(v,k).as_array().map(Vec::as_slice).unwrap_or(&[])
 }
+// Old records are factory replies; explicit identities never fall back.
+pub fn reply_origin(record:&Value)->&str{
+    match record.get("origin"){
+        None=>"FACTORY",
+        Some(value)=>value.as_str().unwrap_or(""),
+    }
+}
+fn checked_origin(record:&Value)->Result<&str,String>{
+    let origin=reply_origin(record);
+    if origin.trim().is_empty()||origin=="STORE"{
+        return Err("외부 출고 회신의 출고지를 확인하세요.".into());
+    }
+    Ok(origin)
+}
 fn is_duplicate(state:&Value,id:&str)->bool {
     rows(state,"factoryReplies").iter().any(|record|s(record,"id")==id)
 }
@@ -75,14 +89,19 @@ fn business_day(value:&str)->Option<chrono::NaiveDate>{
         .map(|at|at.with_timezone(&chrono::FixedOffset::east_opt(9*3600).unwrap()).date_naive())
         .or_else(||chrono::NaiveDate::parse_from_str(value,"%Y-%m-%d").ok())
 }
+#[cfg(test)]
 fn queue_match_index(state:&Value)->QueueMatchIndex<'_>{
+    queue_match_index_for(state,"FACTORY")
+}
+fn queue_match_index_for<'a>(state:&'a Value,origin:&str)->QueueMatchIndex<'a>{
     let export_days:HashMap<&str,Option<chrono::NaiveDate>>=rows(state,"exports").iter()
         .map(|e|(s(e,"id"),business_day(s(e,"at")))).collect();
     let ships:HashMap<&str,&Value>=rows(field(state,"workflow"),"shipments").iter()
         .map(|ship|(s(ship,"id"),ship)).collect();
     let mut index=HashMap::new();
     for queue in rows(field(state,"workflow"),"queue").iter().filter(|q|
-        s(q,"origin")=="FACTORY" && s(q,"status")=="EXPORTED"
+        s(q,"origin")==origin && super::shipping::queue_dispatch_mode(q)==Some("REQUEST")
+        && s(q,"status")=="EXPORTED"
         && !field(q,"snapshot").is_null()){
         let key=match_key(field(field(queue,"snapshot"),"recipient"));
         if key.is_empty(){continue;}
@@ -90,9 +109,9 @@ fn queue_match_index(state:&Value)->QueueMatchIndex<'_>{
             .or_else(||export_days.get(s(queue,"exportId")).copied().flatten());
         let ship=ships.get(s(queue,"shipmentId")).copied();
         if ship.is_some_and(|s|field(s,"legacyArchived")==true){continue;}
-        let tracking=ship.map(|s|self::s(field(s,"tracking"),"FACTORY")).unwrap_or("");
+        let tracking=ship.map(|s|self::s(field(s,"tracking"),origin)).unwrap_or("");
         let pending=tracking.is_empty()||ship.is_none_or(|s|
-            actual(s,field(field(queue,"snapshot"),"recipient")).is_null());
+            actual(s,field(field(queue,"snapshot"),"recipient"),origin).is_null());
         index.entry(key).or_insert_with(Vec::new).push(QueueCandidate{day,queue,tracking,pending});
     }
     index
@@ -104,7 +123,7 @@ fn goods_key(value:&str)->Vec<String>{
 }
 fn queue_goods(queue:&Value)->Vec<String>{
     let recipient=field(field(queue,"snapshot"),"recipient");
-    let goods=rows(recipient,"items").iter().filter(|i|s(i,"origin")=="FACTORY")
+    let goods=rows(recipient,"items").iter().filter(|i|s(i,"origin")==s(queue,"origin"))
         .filter_map(|i|field(i,"quantity").as_i64().map(|qty|
             format!("◆ {} {}개",s(i,"name").trim(),qty))).collect::<Vec<_>>().join(" ");
     goods_key(&goods)
@@ -138,7 +157,7 @@ fn matching_queues<'a>(index:&QueueMatchIndex<'a>,row:&Value)->Vec<&'a Value>{
 }
 /// The legacy Tauri write guard must use exactly the same business matcher.
 pub fn factory_reply_matches_shipment(state:&Value,row:&Value,id:&str)->bool{
-    let index=queue_match_index(state);
+    let index=queue_match_index_for(state,reply_origin(row));
     let ids=matching_queues(&index,row).into_iter()
         .map(|q|s(q,"shipmentId")).collect::<HashSet<_>>();
     ids.len()==1&&ids.contains(id)
@@ -156,13 +175,15 @@ struct ShipmentIndex<'a>{
     owners:HashMap<String,HashSet<usize>>,
 }
 impl<'a> ShipmentIndex<'a>{
-    fn new(state:&'a Value)->Self{
+    #[cfg(test)]
+    fn new(state:&'a Value)->Self{Self::for_origin(state,"FACTORY")}
+    fn for_origin(state:&'a Value,origin:&str)->Self{
         let shipments=rows(field(state,"workflow"),"shipments");
         let mut first=HashMap::new();
         let mut owners:HashMap<String,HashSet<usize>>=HashMap::new();
         for (pos,ship) in shipments.iter().enumerate(){
             first.entry(s(ship,"id")).or_insert(pos);
-            let tracking=s(field(ship,"tracking"),"FACTORY");
+            let tracking=s(field(ship,"tracking"),origin);
             if !tracking.is_empty(){owners.entry(tracking.to_owned()).or_default().insert(pos);}
         }
         Self{shipments,first,owners}
@@ -178,10 +199,11 @@ impl<'a> ShipmentIndex<'a>{
         if !new.is_empty(){self.owners.entry(new.to_owned()).or_default().insert(pos);}
     }
 }
-fn actual(ship:&Value,recipient:&Value)->Value {
-    match field(ship,"actualFreight").as_object().and_then(|m|m.get("FACTORY")){
+fn actual(ship:&Value,recipient:&Value,origin:&str)->Value {
+    match field(ship,"actualFreight").as_object().and_then(|m|m.get(origin)){
         Some(value)=>value.clone(),
-        None=>field(recipient,"actualFreight").clone(),
+        None if origin=="FACTORY"=>field(recipient,"actualFreight").clone(),
+        None=>Value::Null,
     }
 }
 fn actor(state:&Value)->String {
@@ -198,8 +220,13 @@ fn audit_id(payload:&Value,key:&str,index:usize)->String {
         .unwrap_or("preview-only").to_string()
 }
 fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value,String>{
-    if source.get("origin").is_some()&&s(source,"origin")!="FACTORY"{
-        return Err("기존 공장 회신 경로에 다른 출고지 회신을 연결할 수 없습니다.".into());
+    let origin=checked_origin(source)?;
+    // The immutable exported queue, not mutable registry settings, owns
+    // request-mode eligibility. Unknown origins cannot create reply records.
+    if origin!="FACTORY"&&!rows(field(input,"workflow"),"queue").iter().any(|q|
+        s(q,"origin")==origin&&s(q,"status")=="EXPORTED"&&
+        super::shipping::queue_dispatch_mode(q)==Some("REQUEST")){
+        return Err("확정된 외부 출고 요청 이력이 없습니다.".into());
     }
     let reply_id=s(source,"id");
     if is_duplicate(input,reply_id){
@@ -211,10 +238,14 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
     let mut claimed=HashSet::<String>::new();
     // The reducer only mutates shipments, events and reply history.
     // Borrow the immutable input queue and preserve its original order.
-    let queue_index=queue_match_index(input);
-    let mut shipment_index=ShipmentIndex::new(input);
+    let queue_index=queue_match_index_for(input,origin);
+    let mut shipment_index=ShipmentIndex::for_origin(input,origin);
     for index in 0..count {
         let current=reply["rows"][index].clone();
+        if current.get("origin").is_some()&&reply_origin(&current)!=origin{
+            return Err("회신 행의 출고지 연결 불일치".into());
+        }
+        if origin!="FACTORY"{reply["rows"][index]["origin"]=json!(origin);}
         if !s(&current,"issue").is_empty(){continue}
         let invalid=if match_key(&current).is_empty(){
             Some((ReplyHold::NoMatch,"수하인 이름 누락"))
@@ -270,12 +301,12 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
         if shipment_index.conflicts(&shipment_id,s(&current,"tracking")){
             ReplyHold::DuplicateTracking.set(&mut reply["rows"][index],"운송장번호가 다른 배송 건에 이미 연결되어 있습니다.");
             if let Some(owner)=shipment_index.shipments.iter().find(|ship|
-                s(ship,"id")!=shipment_id&&s(field(ship,"tracking"),"FACTORY")==s(&current,"tracking")){
+                s(ship,"id")!=shipment_id&&s(field(ship,"tracking"),origin)==s(&current,"tracking")){
                 reply["rows"][index]["existingShipmentId"]=field(owner,"id").clone();
             }
             continue
         }
-        let prev_tracking=s(field(&ship,"tracking"),"FACTORY");
+        let prev_tracking=s(field(&ship,"tracking"),origin);
         let wanted=field(&current,"actual");
         // A uniquely matched valid reply updates the two cost-side fields.
         // A differing prior value is audit evidence, not an approval gate.
@@ -284,13 +315,13 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
         let recipient=rows(&next,"orders").iter()
             .find(|o|s(o,"id")==s(&ship,"orderId"))
             .and_then(|order|rows(order,"recipients").iter().find(|r|s(r,"id")==s(&ship,"recipientId")))
-            .filter(|r|rows(r,"items").iter().any(|i|s(i,"origin")=="FACTORY"));
+            .filter(|r|rows(r,"items").iter().any(|i|s(i,"origin")==origin));
         let Some(original_recipient)=recipient else{
             ReplyHold::NoMatch.set(&mut reply["rows"][index],"연결된 공장 발송 배송 건을 찾지 못했습니다.");
             continue;
         };
         // Read the current effective cost, never the frozen export note.
-        let order_actual=actual(&ship,original_recipient);
+        let order_actual=actual(&ship,original_recipient,origin);
         let prev_actual=order_actual.clone();
         // Notification evidence never participates in selecting the shipment
         // or overwriting the recipient. Group all differences into one row.
@@ -328,7 +359,7 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
                 "id":audit_id(context,"freightEventIds",index),
                 "at":at,"actor":freight_actor,"action":"실제 출고 운임 입력",
                 "shipmentIds":[shipment_id],"before":order_actual,
-                "after":{"origin":"FACTORY","amount":wanted}
+                "after":{"origin":origin,"amount":wanted}
             }))?;
         }
         let shipment=next["workflow"]["shipments"].as_array_mut()
@@ -338,26 +369,28 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
             if !field(shipment,"actualFreight").is_object(){
                 shipment["actualFreight"]=json!({});
             }
-            shipment["actualFreight"]["FACTORY"]=wanted.clone();
+            shipment["actualFreight"][origin]=wanted.clone();
         }
         if !field(shipment,"tracking").is_object(){
             shipment["tracking"]=json!({});
         }
-        shipment["tracking"]["FACTORY"]=field(&current,"tracking").clone();
+        shipment["tracking"][origin]=field(&current,"tracking").clone();
         shipment_index.replace(shipment_pos,prev_tracking,s(&current,"tracking"));
         let reply_action=if approve || (!prev_tracking.is_empty() && prev_tracking!=s(&current,"tracking"))
             || (!prev_actual.is_null()&&&prev_actual!=wanted) {
             "공장 송장 / 운임 정정"
         }else{"공장 회신 반영"};
-        add_event(&mut next,json!({
+        let mut event=json!({
             "id":audit_id(context,"replyEventIds",index),
             "at":field(&reply,"at"),
             "actor":if s(&reply,"actor").is_empty(){"공장 회신 Excel"}else{s(&reply,"actor")},
             "action":reply_action,"shipmentIds":[shipment_id],
-            "before":{"tracking":field(field(&ship,"tracking"),"FACTORY"),
+            "before":{"tracking":field(field(&ship,"tracking"),origin),
                       "actual":prev_actual},
             "after":{"tracking":field(&current,"tracking"),"actual":wanted,"fileId":reply_id}
-        }))?;
+        });
+        if origin!="FACTORY"{event["after"]["origin"]=json!(origin);}
+        add_event(&mut next,event)?;
         reply["rows"][index]["applied"]=json!(true);
     }
     let rows=rows(&reply,"rows");
@@ -377,6 +410,19 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
 pub(crate) fn ensure_customer_payment_unchanged(before:&Value,next:&Value)->Result<(),String>{
     let old=field(before,"workflow");
     let new=field(next,"workflow");
+    let old_count=rows(before,"factoryReplies").len();
+    let appended=rows(next,"factoryReplies").get(old_count..).ok_or("회신 이력 변경 오류")?;
+    let origin=appended.first().map(reply_origin).unwrap_or("FACTORY");
+    if origin.is_empty()||origin=="STORE"||appended.iter().any(|r|reply_origin(r)!=origin){
+        return Err("출고지가 다른 회신은 별도로 처리하세요.".into());
+    }
+    let same_other_origins=|a:&Value,b:&Value,key:&str|{
+        let filtered=|v:&Value|->Vec<(String,Value)>{
+            field(v,key).as_object().into_iter().flat_map(|m|m.iter())
+                .filter(|(k,_)|k.as_str()!=origin).map(|(k,v)|(k.clone(),v.clone())).collect()
+        };
+        filtered(a)==filtered(b)
+    };
     let old_ships=rows(old,"shipments");
     let new_ships=rows(new,"shipments");
     if field(old,"payments")!=field(new,"payments") ||
@@ -385,8 +431,8 @@ pub(crate) fn ensure_customer_payment_unchanged(before:&Value,next:&Value)->Resu
         old_ships.iter().zip(new_ships).any(|(a,b)|
             field(a,"id")!=field(b,"id") ||
             field(a,"charges")!=field(b,"charges") ||
-            field(field(a,"actualFreight"),"STORE")!=field(field(b,"actualFreight"),"STORE") ||
-            field(field(a,"tracking"),"STORE")!=field(field(b,"tracking"),"STORE")) {
+            !same_other_origins(a,b,"actualFreight") ||
+            !same_other_origins(a,b,"tracking")) {
         return Err("공장 회신으로 고객 청구 운임, 입금 기록 또는 매장 출고 기록을 변경할 수 없습니다.".into());
     }
     Ok(())
@@ -408,10 +454,7 @@ fn preview(state:&Value,reply:&Value)->Result<Value,String>{
     }))
 }
 fn parse_reply(payload:&Value)->Result<Value,String>{
-    // The legacy inbox has no per-location source binding.
-    if payload.get("origin").is_some() && s(payload,"origin")!="FACTORY"{
-        return Err("신규 출고지 회신은 출고지 지정 연결 후 처리할 수 있습니다.".into());
-    }
+    let origin=checked_origin(payload)?;
     let count=field(payload,"sourceRowCount").as_i64()
         .ok_or("공장 회신 Excel 행 수가 없습니다.")?;
     if count>10_000{return Err("공장 회신은 한 번에 최대 10,000행을 처리합니다.".into())}
@@ -479,7 +522,7 @@ fn parse_reply(payload:&Value)->Result<Value,String>{
             ReplyHold::AmbiguousTarget.set(row,"같은 회신 파일에 운송장번호가 중복됩니다.");
         }
     }
-    let reply=json!({
+    let mut reply=json!({
         "id":field(payload,"id"),
         "filename":field(payload,"filename"),
         "businessDate":field(payload,"businessDate"),
@@ -487,6 +530,7 @@ fn parse_reply(payload:&Value)->Result<Value,String>{
         "actor":field(payload,"actor"),
         "status":"REVIEW","rows":parsed
     });
+    if origin!="FACTORY"{reply["origin"]=json!(origin);}
     Ok(reply)
 }
 fn analyze(payload:&Value)->Result<Value,String>{
@@ -508,7 +552,7 @@ pub(crate) fn prepare_automatic_factory_reply(state:&Value,payload:&Value)
     for ship in rows(workflow,"shipments"){
         shipments.entry(s(ship,"id")).or_insert(ship);
     }
-    let index=queue_match_index(state);
+    let index=queue_match_index_for(state,checked_origin(&reply)?);
     let mut orders=std::collections::BTreeSet::new();
     for row in rows(&reply,"rows").iter().filter(|row|s(row,"issue").is_empty()){
         for queue in matching_queues(&index,row){
@@ -554,6 +598,7 @@ fn resolved_row(state:&Value,record:&Value,row:&Value)->bool{
     let tracking=s(row,"tracking");
     let name=match_key(row);
     records[position+1..].iter().any(|later|{
+        if reply_origin(later)!=reply_origin(record){return false;}
         let explicit=s(field(later,"resolves"),"id")==s(record,"id") &&
             field(field(later,"resolves"),"row")==field(row,"row");
         rows(later,"rows").iter().any(|r|field(r,"applied")==true && (explicit ||
@@ -586,6 +631,7 @@ fn held_row<'a>(state:&'a Value,payload:&Value)->Result<(&'a Value,&'a Value),St
 }
 fn reply_row_with_date(record:&Value,row:&Value)->Value{
     let mut row=row.clone();
+    if reply_origin(record)!="FACTORY"{row["origin"]=json!(reply_origin(record));}
     if business_day(s(&row,"matchDate")).is_none(){
         row["matchDate"]=field(record,"businessDate").clone();
     }
@@ -593,8 +639,9 @@ fn reply_row_with_date(record:&Value,row:&Value)->Value{
 }
 fn ambiguity_candidates(state:&Value,row:&Value)->Vec<Value>{
     if !ambiguous(row){return Vec::new();}
-    let index=queue_match_index(state);
-    let ships=ShipmentIndex::new(state);
+    let origin=reply_origin(row);
+    let index=queue_match_index_for(state,origin);
+    let ships=ShipmentIndex::for_origin(state,origin);
     let mut seen=HashSet::new();
     let mut result=Vec::new();
     for q in matching_queues(&index,row){
@@ -603,8 +650,8 @@ fn ambiguity_candidates(state:&Value,row:&Value)->Vec<Value>{
         let Some(pos)=ships.position(id) else{continue;};
         let ship=ships.shipments[pos].clone();
         let recipient=field(field(q,"snapshot"),"recipient");
-        let tracking=s(field(&ship,"tracking"),"FACTORY");
-        let old=actual(&ship,recipient);
+        let tracking=s(field(&ship,"tracking"),origin);
+        let old=actual(&ship,recipient,origin);
         // Exported factory queue membership already establishes eligibility.
         // Selecting the target resolves ambiguity, not a second fee approval.
         let eligible=!ships.conflicts(id,s(row,"tracking"))
@@ -685,8 +732,9 @@ fn conflict_confirmation_for_state(state:&Value,payload:&Value)->Result<Value,St
         .and_then(|o|rows(o,"recipients").iter()
             .find(|r|s(r,"id")==s(ship,"recipientId")))
         .ok_or("원본 배송 건을 찾지 못했습니다.")?;
-    let old=actual(ship,recipient);
-    let current=s(field(ship,"tracking"),"FACTORY");
+    let origin=record.map(reply_origin).unwrap_or("FACTORY");
+    let old=actual(ship,recipient,origin);
+    let current=s(field(ship,"tracking"),origin);
     let current=if current.is_empty(){"미등록"}else{current};
     let message=factory_conflict_message(
         &row_num.to_string(),s(row,"name"),current,&grouped_amount(&old),
@@ -737,7 +785,9 @@ pub(crate) fn approve_factory_conflict_for_state(state:&Value,payload:&Value)->R
     let history=rows(state,"factoryReplies");
     let original_pos=history.iter().position(|r|s(r,"id")==s(original,"id")).ok_or("원본 회신 순서 누락")?;
     let positions:HashMap<&str,usize>=history.iter().enumerate().map(|(i,r)|(s(r,"id"),i)).collect();
+    let origin=checked_origin(original)?;
     let latest=history.iter().enumerate().filter_map(|(i,record)|{
+        if reply_origin(record)!=origin{return None;}
         let pos=positions.get(s(field(record,"resolves"),"id")).copied().unwrap_or(i);
         rows(record,"rows").iter().find(|r|r["applied"]==true && s(r,"shipmentId")==target)
             .map(|r|(pos,s(r,"tracking")))
@@ -749,10 +799,11 @@ pub(crate) fn approve_factory_conflict_for_state(state:&Value,payload:&Value)->R
     for k in ["issue","issueCode","applied","shipmentId","orderId"]{
         clean.as_object_mut().ok_or("회신 행 형식 오류")?.remove(k);
     }
-    let reply=json!({"id":correction,"filename":original["filename"],
+    let mut reply=json!({"id":correction,"filename":original["filename"],
         "businessDate":payload["businessDate"],"at":payload["freightAt"],"actor":actor(state),
         "archivedPath":original["archivedPath"],"resolves":{"id":original["id"],"row":source["row"]},
         "status":"REVIEW","rows":[clean]});
+    if origin!="FACTORY"{reply["origin"]=json!(origin);}
     let mut context=payload.clone();
     context["selectedShipmentId"]=json!(target);
     let next=connect(state,&reply,!selection,&context)?;

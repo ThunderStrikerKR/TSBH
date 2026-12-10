@@ -199,7 +199,8 @@ fn reserve_reply_aggregate(tx:&Transaction<'_>,state:&Value)->Result<(),String>{
     let record=state["factoryReplies"].as_array().and_then(|r|r.last()).ok_or("회신 이력 누락")?;
     if let Some(path)=record["aggregateTargetPath"].as_str(){
         if record["rows"].as_array().is_some_and(|r|r.iter().any(|v|v["applied"]==true)){
-            crate::excel_aggregate_jobs::enqueue(tx,record["businessDate"].as_str().ok_or("회신 날짜 누락")?,"REPLY",path,state["revision"].as_u64().ok_or("회신 revision 누락")?)?;
+            let origin=crate::excel_aggregate_jobs::reply_job_origin(crate::rules::factory_reply::reply_origin(record))?;
+            crate::excel_aggregate_jobs::enqueue(tx,record["businessDate"].as_str().ok_or("회신 날짜 누락")?,&origin,path,state["revision"].as_u64().ok_or("회신 revision 누락")?)?;
         }
     }
     Ok(())
