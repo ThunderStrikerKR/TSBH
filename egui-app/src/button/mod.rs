@@ -613,7 +613,7 @@ pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:b
             response.rect.top()+theme::SPACE_6-galley.rect.top());
         ui.painter().with_shared_clip(response.rect.shrink(theme::FRAME_STROKE_WIDTH))
             .galley(origin,galley,ink);
-        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),accessible_label));
+        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),accessible_label.as_str()));
         response
     }).inner;
     #[cfg(test)]
