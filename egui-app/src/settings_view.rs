@@ -904,6 +904,23 @@ impl SettingsView{
     fn show_account_rows(&mut self,ui:&mut Ui,visible:usize){
         let mut accounts=self.draft.get("accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
+        let deletion_reason=|id:&str|->Option<String>{
+            let mut references=Vec::new();
+            for (key,label) in [("businessProfiles","사업자"),("salesChannels","판매 경로")]{
+                if self.draft[key].as_array().is_some_and(|rows|
+                    rows.iter().any(|row|row["accountId"].as_str()==Some(id))){
+                    references.push(label);
+                }
+            }
+            if self.source["usedAccounts"].as_array().is_some_and(|ids|
+                ids.iter().any(|value|value.as_str()==Some(id))){
+                references.push("거래처");
+            }
+            (!references.is_empty()).then(||format!(
+                "{}에서 사용하는 계좌입니다. 해당 계좌 연결을 변경한 후 삭제하세요.",
+                references.join(", ")
+            ))
+        };
         let mut delete=None;
         let count=accounts.len();
         let _account_viewport=crate::table::registry_table_min_rows(
@@ -926,7 +943,11 @@ impl SettingsView{
                     if response.changed(){account[key]=json!(current);}
                 }
                 crate::table::registry_actions(row,cells[3],|actions|{
-                    if crate::button::action(actions,"계좌 삭제",ButtonRole::Danger,true).clicked(){
+                    let reason=deletion_reason(&id);
+                    let response=crate::button::action(actions,"계좌 삭제",ButtonRole::Danger,reason.is_none());
+                    if let Some(reason)=reason{
+                        let _=response.on_disabled_hover_text(reason);
+                    }else if response.clicked(){
                         delete=Some(index);
                     }
                 });
@@ -935,17 +956,8 @@ impl SettingsView{
         crate::ui_test_support::record("account viewport",_account_viewport);
         if let Some(index)=delete{
             let id=field(&accounts[index],"id");
-            let used=self.source.get("usedAccounts")
-                .and_then(Value::as_array)
-                .is_some_and(|ids|ids.iter().any(|v|v.as_str()==Some(id.as_str())));
-            let linked=["businessProfiles","salesChannels"].iter().any(|key|
-                self.draft[*key].as_array().is_some_and(|rows|rows.iter().any(|row|field(row,"accountId")==id)));
-            if linked{
-                self.error=Some("사업자 또는 판매 경로에서 사용하는 계좌입니다. 연결을 변경한 후 삭제하세요.".into());
-            }else if used{
-                self.error=Some(
-                    "이 계좌를 사용하는 거래처가 있습니다. 거래처 설정을 변경한 후 삭제하세요.".into()
-                );
+            if let Some(reason)=deletion_reason(&id){
+                self.error=Some(reason);
             }else{
                 accounts.remove(index);
                 let brand=self.draft.get_mut("brandAccounts");
