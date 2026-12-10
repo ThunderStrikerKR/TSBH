@@ -11044,6 +11044,7 @@ impl eframe::App for BandoEgui {
                 "자동 백업을 완료하지 못했습니다. 백업 폴더와 저장 공간을 확인하세요.");
         }
         floating_notice::show(ctx);
+        theme::paint_main_window_outline(ctx);
         // Developer console only; never expose performance diagnostics as
         // product notifications or include any order/customer data.
         if cfg!(debug_assertions) && frame_started.elapsed()>Duration::from_millis(100){

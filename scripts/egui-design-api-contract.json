@@ -67,6 +67,7 @@
     "module | pub ( crate ) fn checkbox_palette ( checked : bool , state : VisualState ) -> Option < CheckboxPalette > {",
     "module | pub ( crate ) fn field_visual ( state : VisualState , enabled_ink : Color32 ) -> ( Color32 , Color32 , Stroke ) {",
     "module | pub ( crate ) fn paint_bordered_surface ( painter : & egui :: Painter , rect : egui :: Rect , radius : impl Into < CornerRadius > , fill : Color32 , border : Color32 ) {",
+    "module | pub ( crate ) fn paint_main_window_outline ( ctx : & egui :: Context ) {",
     "module | pub ( crate ) fn paint_soft_rule ( painter : & egui :: Painter , rect : egui :: Rect ) {",
     "module | pub ( crate ) fn paint_surface_outline ( painter : & egui :: Painter , rect : egui :: Rect , radius : impl Into < CornerRadius > , border : Color32 ) {",
     "module | pub ( crate ) fn role_surface_frame ( role : SurfaceRole , state : VisualState , radius : u8 ) -> Frame {",

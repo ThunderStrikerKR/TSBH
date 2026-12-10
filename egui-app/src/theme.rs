@@ -907,7 +907,17 @@ pub(crate) const fn icon_ink(role:IconRole,state:VisualState)->Color32{
 
 pub(crate) fn role_surface_frame(role:SurfaceRole,state:VisualState,radius:u8)->Frame{
     let palette=surface_palette(role,state);
-    bordered_surface(palette.fill,palette.border,radius)
+    let frame=bordered_surface(palette.fill,palette.border,radius);
+    // Only independent modal surfaces receive elevation. Cards and nested
+    // inset frames keep their existing flat geometry and palette.
+    if role==SurfaceRole::Modal{
+        frame.shadow(egui::epaint::Shadow{
+            offset:[0,SPACE_4 as i8],
+            blur:SPACE_12 as u8,
+            spread:0,
+            color:shadow_ink(112),
+        })
+    }else{frame}
 }
 
 pub(crate) fn button_visual(
@@ -1100,6 +1110,22 @@ pub(crate) fn paint_bordered_surface(
     fill:Color32,border:Color32
 ){
     painter.rect(rect,radius,fill,surface_stroke(border),egui::StrokeKind::Inside);
+}
+
+/// Main window chrome shares the modal border palette, but is painted
+/// inside the native viewport without allocating layout or a hit region.
+/// One physical pixel keeps the frameless edge crisp at fractional DPI.
+pub(crate) fn paint_main_window_outline(ctx:&egui::Context){
+    if ctx.input(|input|{
+        let viewport=input.viewport();
+        viewport.maximized.unwrap_or(false)||viewport.fullscreen.unwrap_or(false)
+    }){return;}
+    let rect=ctx.viewport_rect();
+    let mut stroke=surface_stroke(surface_palette(SurfaceRole::Modal,VisualState::Normal).border);
+    stroke.width/=ctx.pixels_per_point();
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,
+        egui::Id::new("main-window-outline")))
+        .rect_stroke(rect,CornerRadius::same(0),stroke,egui::StrokeKind::Inside);
 }
 
 /// Finish a surface after painting its image or composite content.

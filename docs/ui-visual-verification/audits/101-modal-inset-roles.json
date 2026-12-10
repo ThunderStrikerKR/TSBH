@@ -5,8 +5,23 @@
   "files": [
     "egui-app/src/theme.rs",
     "egui-app/src/components.rs",
-    "egui-app/src/main.rs"
+    "egui-app/src/main.rs",
+    "egui-app/src/window_state.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Preserved original role-specific margins and surface attributes in the shared theme, with a regression test. Human-reviewed Windows screenshots for the changed blobs at two viewport sizes are not available."
+  "reason": "Preserved original role-specific margins and surface attributes in the shared theme, with a regression test. Human-reviewed Windows screenshots for the changed blobs at two viewport sizes are not available.",
+  "windowOuterChrome": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "8cdb846c1d66ecc4a7b9b2e6f338b1710899f38a",
+    "files": {
+      "egui-app/src/theme.rs": "526ea4c533d5ff70df899861d4a8fa3775178fb8",
+      "egui-app/src/window_state.rs": "c6160ac6be99004b60073bb89be3fbba35e4620e",
+      "egui-app/src/main.rs": "5ae550e73d7d2fc1e61907c81f7de40ecdfb672e"
+    },
+    "scope": "Shared modal palette and frame stroke; add paint-only 1 physical pixel square main viewport outline in restored state and 0/4pt offset, 12pt blur, black alpha 112 egui modal shadow. Windows DWM composition request via existing cached HWND tracker on normal/maximize transition, no native style or size change; native shadow and fractional DPI require actual Windows review. Existing modal radius, dim, layout, internal cards, docking and placement unchanged.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  }
 }

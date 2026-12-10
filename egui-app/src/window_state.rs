@@ -73,6 +73,33 @@ mod native{
         fn MonitorFromRect(rect:*const Rect,flags:u32)->isize;
         fn GetMonitorInfoW(monitor:isize,info:*mut MonitorInfo)->i32;
     }
+    // DWM draws outside the existing native window. Never modify HWND
+    // styles, placement, size or the custom resize hit regions for elevation.
+    #[repr(C)]
+    struct DwmMargins{left:i32,right:i32,top:i32,bottom:i32}
+    const DWMWA_NCRENDERING_POLICY:u32=2;
+    const DWMNCRP_DISABLED:i32=1;
+    const DWMNCRP_ENABLED:i32=2;
+    #[link(name="dwmapi")]
+    unsafe extern "system"{
+        fn DwmSetWindowAttribute(hwnd:Hwnd,attribute:u32,value:*const std::ffi::c_void,size:u32)->i32;
+        fn DwmExtendFrameIntoClientArea(hwnd:Hwnd,margins:*const DwmMargins)->i32;
+    }
+    fn update_native_shadow(hwnd:Hwnd,enabled:bool){
+        let policy=if enabled{DWMNCRP_ENABLED}else{DWMNCRP_DISABLED};
+        // A one-pixel top extension requests native composition on the
+        // borderless window; zero margins release it on maximize.
+        let margins=DwmMargins{left:0,right:0,top:if enabled{1}else{0},bottom:0};
+        let (policy_result,frame_result)=unsafe{
+            let policy_result=DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,
+                (&policy as *const i32).cast(),std::mem::size_of::<i32>() as u32);
+            let frame_result=DwmExtendFrameIntoClientArea(hwnd,&margins);
+            (policy_result,frame_result)
+        };
+        if policy_result<0||frame_result<0{
+            eprintln!("[BANDO HUB] 네이티브 창 그림자 적용 실패: policy={policy_result:#010x}, frame={frame_result:#010x}");
+        }
+    }
     fn hub()->Option<Hwnd>{
         unsafe extern "system" fn find(hwnd:Hwnd,param:isize)->i32{
             let mut pid=0u32;
@@ -148,6 +175,7 @@ mod native{
         pub(super) minimum_scale:Option<(Option<f32>,f32)>,
         initialized:bool,
         hwnd:Option<Hwnd>,
+        shadow_state:Option<(Hwnd,bool)>,
         last_write:Option<Instant>,
         last_observed:Option<Saved>,
         last_saved:Option<Saved>,
@@ -161,8 +189,17 @@ mod native{
                     return Some(hwnd);
                 }
             }
+            self.shadow_state=None;
             self.hwnd=hub();
             self.hwnd
+        }
+        fn sync_shadow(&mut self,hwnd:Hwnd){
+            if unsafe{IsIconic(hwnd)}!=0{return;}
+            let enabled=unsafe{IsZoomed(hwnd)}==0;
+            let state=(hwnd,enabled);
+            if self.shadow_state==Some(state){return;}
+            update_native_shadow(hwnd,enabled);
+            self.shadow_state=Some(state);
         }
         pub fn update(&mut self,ctx:&eframe::egui::Context){
             let Some(hwnd)=self.handle() else{
@@ -180,9 +217,11 @@ mod native{
                         eprintln!("[BANDO HUB] 창 상태 복원 실패: {error}");
                     }
                 }
+                self.sync_shadow(hwnd);
                 ctx.request_repaint_after(Duration::from_millis(100));
                 return;
             }
+            self.sync_shadow(hwnd);
             // Observe before every UI action (including auto-minimize), but
             // throttle actual disk writes. Native HWND lookup is cached.
             self.observe(hwnd);
