@@ -486,11 +486,6 @@ fn field_state(units:&[u16],rs:&Value,s:Span,task:&str)->Option<String>{
     }
 }
 
-// Compare a common-engine replay to a human-verified frozen observation.
-// Missing or ambiguous links remain in the denominator.
-pub(super) fn replay_agreement(raw:&str,result:&Value,o:&Value)->bool{
-    replay_resolution(&raw.encode_utf16().collect::<Vec<_>>(),result,o)==Some(true)
-}
 // Compare the exact selected source relationship, not only correctness.
 // A different incorrect target must not masquerade as baseline fallback.
 pub(super) fn replay_relationship_target(units:&[u16],result:&Value,o:&Value)->Option<Span>{

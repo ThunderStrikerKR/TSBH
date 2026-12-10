@@ -558,6 +558,7 @@ fn configuration_compatible(p:&Value,proof:&HashSet<String>,verified:&HashSet<St
         proof.iter().all(|q|named.contains(q)||option.contains(q))
     })
 }
+#[cfg(test)]
 fn qualifies(p:&Value,proof:&HashSet<String>,verified:&HashSet<String>)->bool{
     configuration_compatible(p,proof,verified,None)
 }

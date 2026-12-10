@@ -140,6 +140,7 @@ pub(super) struct Repeat{
     pub(super) remainder:usize,
     pub(super) span:DocumentSpan,
 }
+#[cfg(test)]
 #[derive(Debug,PartialEq,Eq)]
 pub(super) struct LocalStructure{
     pub(super) paragraph:usize,
@@ -162,6 +163,7 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
     structural:Vec<Token>,
     structural_sources:Vec<StructuralSourceSlot>,
     pub(super) repeats:Vec<Repeat>,
+    #[cfg(test)]
     pub(super) local:Vec<LocalStructure>,
     pub(super) pattern:PatternIdentity,
     // The same document-wide layout hypotheses supply direction evidence
@@ -169,6 +171,7 @@ pub(super) struct DocumentFeatures<'g,'a,'s>{
     delivery_patterns:Vec<Vec<u16>>,
     // Compact directed adjacency. Arbitrary candidate pairs are queried
     // on demand instead of materializing the Cartesian product.
+    #[cfg(test)]
     pub(super) next_same_role:Vec<Vec<usize>>,
 }
 fn delta(from:usize,to:usize)->i64{to as i64-from as i64}
@@ -219,6 +222,8 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
         let grouped=group_delivery_roles(&structural,occurrences);
         let delivery_patterns=compatible_delivery_hypotheses(&grouped);
         let pattern=normalized_pattern(&grouped);
+        #[cfg(test)]
+        let local={
         let mut local=Vec::new();
         let mut start=0;
         while start<slots.len(){
@@ -230,6 +235,10 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
                 roles:structural[first..last].iter().map(|t|t.roles).collect()});
             start=end;
         }
+        local
+        };
+        #[cfg(test)]
+        let next_same_role={
         let mut next_same_role=vec![Vec::new();slots.len()];
         let mut last:[Option<usize>;8]=[None;8];
         for (i,slot) in slots.iter().enumerate(){
@@ -241,7 +250,13 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
             }
         }
         for edges in &mut next_same_role{edges.sort_unstable();edges.dedup();}
-        Some(Self{geometry,document,occurrences,slots,structural,structural_sources,repeats,local,pattern,delivery_patterns,next_same_role})
+        next_same_role
+        };
+        Some(Self{geometry,document,occurrences,slots,structural,structural_sources,repeats,
+            #[cfg(test)] local,
+            pattern,delivery_patterns,
+            #[cfg(test)] next_same_role,
+        })
     }
     // Derive delivery cycles once from the existing role sequence and
     // repeat detector. A name is an optional field, not a cycle delimiter.
@@ -374,7 +389,9 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     }
     /// The full and partial orders are views of the same slots; gaps and
     /// competing same-start roles stay visible, never resolved by this module.
+    #[cfg(test)]
     pub(super) fn sequence(&self)->impl Iterator<Item=&FeatureSlot>{self.slots.iter()}
+    #[cfg(test)]
     pub(super) fn partial_order(&self,from:usize,to:usize)->Option<Relation>{
         let a=self.slots.get(from)?;
         let b=self.slots.get(to)?;
@@ -403,11 +420,6 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     }
     pub(super) fn same_repeat_cycle(&self,a:usize,b:usize)->Option<bool>{
         self.repeat_relation(a,b).map(|(_,a,b)|a==b)
-    }
-    // Identify the actual observed cycle rather than treating all
-    // positive repeat flags as the same fact across overlapping repeats.
-    pub(super) fn shared_cycle_identity(&self,a:usize,b:usize)->Option<(usize,usize)>{
-        self.repeat_relation(a,b).and_then(|(id,a,b)|(a==b).then_some((id,a)))
     }
     // Infer written order from the existing structural cycles and
     // single-name paragraphs, before any individual ownership decision.
@@ -480,6 +492,7 @@ impl<'g,'a,'s> DocumentFeatures<'g,'a,'s>{
     }
     /// Signed distance between the nearest edges of independent source
     /// ranges. Overlapping competing candidates have zero gap.
+    #[cfg(test)]
     pub(super) fn candidate_gap(&self,from:usize,to:usize)->Option<(i64,i64)>{
         let a=self.occurrences.get(from)?.span;
         let b=self.occurrences.get(to)?.span;

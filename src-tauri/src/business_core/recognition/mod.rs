@@ -2633,9 +2633,6 @@ fn recipient_composition_anchors(events:&[Evidence],names:Vec<usize>,
     compositions.sort_by_key(|(a,_)|events[*a].start);
     compositions.into_iter().unzip()
 }
-fn owner_index(anchors: &[usize], events: &[Evidence], offset: usize) -> usize {
-    anchors.partition_point(|&i|events[i].start<=offset).saturating_sub(1)
-}
 // Use the same structural relation features for direct ownership and
 // independent address/contact corroboration. These are evidence scores,
 // not probabilities or eligibility boundaries.
@@ -5295,9 +5292,11 @@ fn validate_assignment_graph(raw:&str,events:&[Evidence],recipients:&[Value])->R
     }
     Ok(())
 }
+#[cfg(test)]
 fn analyze(raw: &str, state: &Value, client: Option<&Value>) -> Result<Value, String> {
     analyze_with_trace(raw,state,client,false)
 }
+#[cfg(test)]
 fn analyze_with_trace(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool)->Result<Value,String>{
     analyze_with_profile(raw,state,client,include_trace,weights::BASELINE,false)
 }
@@ -5489,6 +5488,7 @@ fn prepare_sender(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool
             "disposition":"isolated_sender"})).collect()}else{Vec::new()};
     SenderPreparation{groups,spans,headings,fields,context:sender_context,audit}
 }
+#[cfg(test)]
 fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool)->Result<Value,String>{
     analyze_with_sender_review(raw,state,client,include_trace,profile,experiment,None)
@@ -6489,6 +6489,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
 }
 // Freeze the isolated input for profile replay; a different sender
 // extent is a different evidence set, not a comparable weight trial.
+#[cfg(test)]
 fn replay_common_profiles(raw:&str,state:&Value,client:Option<&Value>,
     profiles:&[weights::Profile],observe:impl FnMut(usize,&Value))->Result<(),String>{
     let mut observe=observe;

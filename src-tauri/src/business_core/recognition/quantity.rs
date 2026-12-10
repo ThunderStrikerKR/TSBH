@@ -81,6 +81,7 @@ pub(crate) fn extract(text: &str) -> Vec<Quantity> {
 }
 
 /// Rows transcribed from an order table may use a bare numeric quantity column.
+#[cfg(test)]
 pub(crate) fn for_product(text: &str, allow_table: bool, allow_trailing: bool) -> Vec<Quantity> {
     for_product_with_explicit(text,allow_table,allow_trailing,extract(text))
 }
