@@ -5326,5 +5326,58 @@
         "Final approval conditions remain open"
       ]
     }
+  },
+  "addressDataCollection20261210": {
+    "id": "ADDR-01F",
+    "status": "PARTIAL",
+    "centralCollectionStatus": "LIVE_PUBLISHED",
+    "clientAcceptanceStatus": "NOT_VERIFIED",
+    "baseline": "dd365cc0eba4cbea00daefb11acef7ab80576940; address client bb1f395c; packaging 36a05667",
+    "scope": "공식 공개 주소자료 자동 수집 및 기존 address-data-v1 배포 경로 연결. 사용자 수동 다운로드 금지. 운영 UI/DB 변경 및 신규 검증 업무/불필요한 CI 없음.",
+    "officialContract": {
+      "page": "https://business.juso.go.kr/jst/jstAddressDownload?menu=1",
+      "product": "도로명주소 한글 / rtlDtaDtlSn=1",
+      "listing": "POST /api/jst/selectAttrbDBDwldList; application/json; {rtlDtaDtlSn:1,year:2026,month:12,expand:Y}",
+      "download": "GET /api/jst/download; regYmd,reqType,stdde,fileName,realFileName,intFileNo,intNum; 전체분만 ctprvnCd=00 추가",
+      "full": "allMonthFileList; reqType=ALLRNADR_KOR; stdde=202611; realFileName=RNADDR_KOR_2611.zip; intFileNo=0,intNum=0",
+      "daily": "dayFileList 및 possibleDataList의 APLY_DTA_SE_CD=22; reqType=JUSUKRDAY. dayFileList.fileTypeNm=DCE를 reqType에 복사하지 않음. 20261209: intFileNo=150987,intNum=1653",
+      "sourceJs": "https://business.juso.go.kr/assets/JstAddressDownload-5dfa9a31.js",
+      "auth": "공개 POST/GET은 승인키/쿠키 없이 성공. JUSO_UPDATE_APP_KEY 읽기/복사/출력/변경 없음. 기존 GitHub Secrets에 보존.",
+      "stability": "공식 사이트가 사용하는 공개 웹 요청 규격이며 별도 버전 보장 API가 아님. 상품·파일·날짜·행 수 불일치 시 배포 중단 및 기존 자료 보존."
+    },
+    "implementation": {
+      "collector": "scripts/collect-juso-public.py: 최신 월말 전체분 및 다음 날부터 어제까지 연속 일변동분 수집. 기존 prepare.package 검증/해시/이름/제한을 재사용.",
+      "normalization": "목록의 유효일로 일변동 TXT 이름만 정규화(실제 내부 이름은 익일 생성일). CP949 내용 바이트 보존. 정확한 No Data 표기는 빈 TXT로 변환. 원본 SHA-256·요청·이름 대응은 source-receipt.json에 보존. 목록 dtaVl과 두 TXT 실제 합계 행 수 대조.",
+      "publication": "기존 egui 주소 클라이언트의 address-data-v1 URL 재사용. SHA-256 이름 ZIP 덮어쓰기 금지, manifest 마지막 게시, 이전 기준일로 회귀 금지. 원본 정정으로 체인이 바뀌면 기존 클라이언트가 재설치 처리.",
+      "schedule": ".github/workflows/juso-address-data.yml: 매일 13:17 KST, schedule 및 workflow_dispatch만 사용. push/PR CI 트리거 없음. 앱 설치/갱신/검색 엔진 변경 없음.",
+      "removed": "실제 공개 HTTP 수신 확인 후 미사용 CollectJusoDaily.java 제거. Java SDK 및 승인키를 배포/앱에 포함하지 않음.",
+      "run": "python scripts/collect-juso-public.py --out NEW_DIRECTORY --publish"
+    },
+    "evidence": {
+      "STATIC": "Python 구문 검사 및 git diff --check 통과. Rust/UI/업무 DB 수정 없음.",
+      "ACTION": "실제 공식 HTTP로 전국 전체분 1개 및 20261201~20261209 일변동분 9개 수집·CRC·패키지 생성 성공. 20261210 자료는 공식 목록 isExist=N이므로 포함하지 않음.",
+      "BROWSER": "공식 UI의 전체/변동·월별/일별 선택 및 기존 Edge HEAD 요청 확인. 브라우저 GET으로 전체분과 20261209 ZIP 실제 저장 후 HTTP 수집본과 SHA-256 일치 확인. 전체분 다운로드 이벤트 대기는 20초 초과했지만 저장 파일을 별도로 확인.",
+      "FULL": {
+        "bytes": 92218998,
+        "sha256": "7f17e1240f70b9d25d540833095d3c819ffced45eef9ef41c258cfd4e4b2bee6",
+        "txtPairs": 16,
+        "roadRows": 6427851,
+        "relatedLotRows": 1773031,
+        "provinces": 16,
+        "encoding": "CP949 전체 행 디코딩 성공; 도로명 24/관련지번 14필드",
+        "latestAnnouncementDate": "20261130",
+        "fullReasonCodes": "6427851건 모두 공란"
+      },
+      "DAILY": "20261209 원본 29349 bytes, SHA-256=1189399bf959ccaf79035f96aa2774334010bc732af9624ccf425ce37e784030. 내부 생성일 20261210; MST 582행/LNBR 374행=목록 dtaVl 956. 20261206 원본 402 bytes, 두 TXT 각각 7바이트 No Data; 목록 dtaVl=0.",
+      "NORMALIZATION": "실제 20261206 및 20261209 원본 재변환 시 최초 패키지와 해시 일치. dtaVl 불일치 입력 거부 확인. 신규 테스트 파일/검증 업무는 생성하지 않음.",
+      "PACKAGE": "schemaVersion=1/source=MOIS-JUSO-RNADDRKOR, full 20261130 + daily 20261201~20261209. 기존 클라이언트 규격 그대로 사용.",
+      "RELEASE": "https://github.com/ThunderStrikerKR/TSBH/releases/tag/address-data-v1 최초 공개 게시 완료. 공개 manifest HTTP 200 및 원본 JSON 일치. 공개 full/daily ZIP 10개 전부 재다운로드하여 크기 및 SHA-256 일치. 동일 manifest 재게시 호출 시 no upload 확인.",
+      "CI": "수동 실행 없음. 데이터 수집용 정기 workflow 추가; 최초 호스팅 실행은 미검증.",
+      "WINDOWS": "실제 최신 EXE에서 설치 버튼→SQLite 구축→검색·갱신은 미검증. 운영 DB와 실행 중인 앱에는 접근/쓰기하지 않음."
+    },
+    "remaining": [
+      "실제 정기 수집 예약 실행은 다음 회차 관측 필요; 수동 CI/dispatch는 실행하지 않음",
+      "기존 최신 클라이언트의 실제 설치·검색·갱신 완료를 이번 수집 검증으로 대체하지 않음"
+    ]
   }
 }

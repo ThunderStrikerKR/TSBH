@@ -2,7 +2,9 @@
 
 Developer-side only; the desktop program does not request a source folder.
 No network, secrets, or release publication in this preparation step.
-Source: https://business.juso.go.kr/jst/jstAddressDownload
+Source: https://business.juso.go.kr/jst/jstAddressDownload?menu=1
+collect-juso-public.py supplies public archives, normalizing daily generation
+filenames and the official No Data marker before calling this module.
 The supplying process must establish the actual full cutoff date and provenance.
 A correction must be resolved upstream in official application order, never
 silently treated as a normal daily file. Do not pass unresolved corrections.
