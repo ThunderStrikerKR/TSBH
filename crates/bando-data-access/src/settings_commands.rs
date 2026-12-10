@@ -389,24 +389,37 @@ fn dispatch_rows(settings:&Value)->Vec<Value>{
 fn dispatch_text<'a>(row:&'a Value,key:&str)->&'a str{row[key].as_str().unwrap_or("")}
 fn dispatch_list(value:&Value)->&[Value]{value.as_array().map(Vec::as_slice).unwrap_or(&[])}
 fn dispatch_name(row:&Value)->String{dispatch_text(row,"name").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()}
-fn dispatch_product<'a>(state:&'a Value,id:&str)->Option<&'a Value>{
-    dispatch_list(&state["products"]).iter().find(|row|dispatch_text(row,"id")==id&&!crate::archived_product(row))
+struct DispatchCatalogRefs<'a>{
+    products:std::collections::HashMap<&'a str,&'a Value>,
+    group_origins:std::collections::HashMap<&'a str,Option<&'a str>>,
 }
-fn dispatch_rule_owner(state:&Value,id:&str,rule:&Value,source:&str)->bool{
-    dispatch_product(state,id).is_some_and(|p|{
+impl<'a> DispatchCatalogRefs<'a>{
+    fn new(state:&'a Value)->Self{
+        let mut products=std::collections::HashMap::new();
+        let mut group_origins=std::collections::HashMap::new();
+        for row in dispatch_list(&state["products"]).iter().filter(|p|!crate::archived_product(p)){
+            products.insert(dispatch_text(row,"id"),row);
+            let group=dispatch_text(row,"shippingGroupId");
+            if group.is_empty(){continue;}
+            let origin=dispatch_text(row,"origin");
+            let entry=group_origins.entry(group).or_insert(Some(origin));
+            if *entry!=Some(origin){*entry=None;}
+        }
+        Self{products,group_origins}
+    }
+}
+fn dispatch_rule_owner(catalog:&DispatchCatalogRefs<'_>,id:&str,rule:&Value,source:&str)->bool{
+    catalog.products.get(id).is_some_and(|p|{
         let scope=dispatch_text(rule,"dispatchLocationId");
         scope==source||(scope.is_empty()&&dispatch_text(p,"origin")==source&&crate::dispatch_tariff_matches(rule,source))
     })
 }
-fn dispatch_group_owner(state:&Value,group:&Value,source:&str)->bool{
+fn dispatch_group_owner(catalog:&DispatchCatalogRefs<'_>,group:&Value,source:&str)->bool{
     if !group["deletedAt"].is_null(){return false;}
     let scope=dispatch_text(group,"dispatchLocationId");
     if !scope.is_empty(){return scope==source;}
     let id=dispatch_text(group,"id");
-    let mut members=dispatch_list(&state["products"]).iter().filter(|p|
-        !crate::archived_product(p)&&dispatch_text(p,"shippingGroupId")==id);
-    members.next().is_some_and(|p|dispatch_text(p,"origin")==source)&&members.all(|p|dispatch_text(p,"origin")==source)
-        &&crate::dispatch_tariff_matches(group,source)
+    catalog.group_origins.get(id).copied().flatten()==Some(source)&&crate::dispatch_tariff_matches(group,source)
 }
 // Historical references are checked without editing or rebasing any recorded snapshot.
 fn dispatch_history_reference(value:&Value,id:&str)->bool{
@@ -420,20 +433,21 @@ fn dispatch_history_reference(value:&Value,id:&str)->bool{
         _=>false
     }
 }
-fn dispatch_counts(state:&Value,location:&Value)->[usize;5]{
+fn dispatch_counts(state:&Value,catalog:&DispatchCatalogRefs<'_>,location:&Value)->[usize;5]{
     let id=dispatch_text(location,"id");
     let shipping=&state["shipping"];
     let products=dispatch_list(&state["products"]);
     let rules=shipping["productRules"].as_object();
     let groups=dispatch_list(&shipping["groups"]);
     let product_count=products.iter().filter(|p|!crate::archived_product(p)&&dispatch_text(p,"origin")==id).count();
-    let rule_count=rules.into_iter().flatten().filter(|(pid,rule)|dispatch_rule_owner(state,pid,rule,id)).count();
-    let group_count=groups.iter().filter(|g|dispatch_group_owner(state,g,id)).count();
+    let rule_count=rules.into_iter().flatten().filter(|(pid,rule)|dispatch_rule_owner(catalog,pid,rule,id)).count();
+    let group_count=groups.iter().filter(|g|dispatch_group_owner(catalog,g,id)).count();
     let historical=products.iter().filter(|p|crate::archived_product(p)&&dispatch_text(p,"origin")==id).count()
         +groups.iter().filter(|g|!g["deletedAt"].is_null()&&dispatch_text(g,"dispatchLocationId")==id).count()
-        +rules.into_iter().flatten().filter(|(pid,rule)|dispatch_text(rule,"dispatchLocationId")==id&&!dispatch_rule_owner(state,pid,rule,id)).count()
+        +rules.into_iter().flatten().filter(|(pid,rule)|dispatch_text(rule,"dispatchLocationId")==id&&!dispatch_rule_owner(catalog,pid,rule,id)).count()
         +dispatch_list(&shipping["combinations"]).iter().filter(|r|dispatch_text(r,"key").split('|').next()==Some(id)).count()
         +usize::from(dispatch_history_reference(&shipping["productHistory"],id))
+        +groups.iter().filter(|g|dispatch_history_reference(&g["history"],id)).count()
         +["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
             .filter(|key|dispatch_history_reference(&state[**key],id)).count();
     [product_count,rule_count,group_count,usize::from(!dispatch_text(location,"senderId").is_empty()),historical]
@@ -441,8 +455,9 @@ fn dispatch_counts(state:&Value,location:&Value)->[usize;5]{
 pub fn dispatch_location_usage(state:&Value,revision:u64)->Result<Value,String>{
     if state["revision"].as_u64()!=Some(revision){return Err("업무 정보가 변경되었습니다. 저장된 설정을 다시 불러오세요.".into());}
     let mut counts=Map::new();
+    let catalog=DispatchCatalogRefs::new(state);
     for location in dispatch_rows(&state["settings"]){
-        counts.insert(dispatch_text(&location,"id").into(),serde_json::json!(dispatch_counts(state,&location)));
+        counts.insert(dispatch_text(&location,"id").into(),serde_json::json!(dispatch_counts(state,&catalog,&location)));
     }
     Ok(serde_json::json!({"revision":revision,"locations":counts}))
 }
@@ -458,12 +473,13 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
             return Err("동일한 출고지 명칭이 등록되어 있습니다.".into());
         }
     }
+    let mut catalog=None;
     for row in &old{
         let id=dispatch_text(row,"id");
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
         if after.is_none_or(|r|(row["active"]!=false&&r["active"]==false)||r["mode"]!=row["mode"]){
             if matches!(id,"STORE"|"FACTORY"){return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());}
-            if dispatch_counts(state,row).iter().any(|n|*n>0){
+            if dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
                 return Err(format!("{} 출고지에 연결된 업무 정보가 있어 삭제·중지 또는 출고 방식 변경을 할 수 없습니다.",dispatch_text(row,"name")));
             }
         }
@@ -491,10 +507,11 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
             if !crate::archived_product(p)&&dispatch_text(p,"origin")==source{p["origin"]=serde_json::json!(target);}
         }
     }
+    let catalog=DispatchCatalogRefs::new(state);
     let now=chrono::Utc::now().to_rfc3339();
     if selected[1]{
         let ids=state["shipping"]["productRules"].as_object().into_iter().flatten()
-            .filter(|(id,rule)|dispatch_rule_owner(state,id,rule,source)).map(|(id,_)|id.clone()).collect::<Vec<_>>();
+            .filter(|(id,rule)|dispatch_rule_owner(&catalog,id,rule,source)).map(|(id,_)|id.clone()).collect::<Vec<_>>();
         for id in ids{
             let old=state["shipping"]["productRules"][&id].clone();
             if next["shipping"]["productHistory"].is_null(){next["shipping"]["productHistory"]=serde_json::json!({});}
@@ -510,7 +527,7 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
     if selected[2]{
         let groups=next["shipping"]["groups"].as_array_mut().ok_or("배송 그룹 목록 오류")?;
         for group in groups{
-            if !dispatch_group_owner(state,group,source){continue;}
+            if !dispatch_group_owner(&catalog,group,source){continue;}
             let id=dispatch_text(group,"id").to_owned();
             let old=group["current"].clone();
             if !old.is_object(){return Err("배송 그룹 운임 기준 오류".into());}
@@ -527,13 +544,18 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
     // activate a dormant tariff on an unrelated product, or move a scoped rate
     // to a different origin than its active product. Shared legacy groups are
     // not rewritten merely because one member changes location.
+    let new_catalog=DispatchCatalogRefs::new(&next);
+    let old_groups:std::collections::HashMap<_,_>=dispatch_list(&state["shipping"]["groups"]).iter()
+        .filter(|g|g["deletedAt"].is_null()).map(|g|(dispatch_text(g,"id"),g)).collect();
+    let new_groups:std::collections::HashMap<_,_>=dispatch_list(&next["shipping"]["groups"]).iter()
+        .filter(|g|g["deletedAt"].is_null()).map(|g|(dispatch_text(g,"id"),g)).collect();
     for old in dispatch_list(&state["products"]).iter().filter(|p|!crate::archived_product(p)){
         let id=dispatch_text(old,"id");
-        let Some(new)=dispatch_product(&next,id)else{continue;};
+        let Some(new)=new_catalog.products.get(id)else{continue;};
         let before_origin=dispatch_text(old,"origin");let after_origin=dispatch_text(new,"origin");
         let group_id=dispatch_text(old,"shippingGroupId");
-        let group_before=dispatch_list(&state["shipping"]["groups"]).iter().find(|g|dispatch_text(g,"id")==group_id&&g["deletedAt"].is_null());
-        let group_after=dispatch_list(&next["shipping"]["groups"]).iter().find(|g|dispatch_text(g,"id")==group_id&&g["deletedAt"].is_null());
+        let group_before=old_groups.get(group_id).copied();
+        let group_after=new_groups.get(group_id).copied();
         let gb=group_before.is_some_and(|g|crate::dispatch_tariff_matches(g,before_origin));
         let ga=group_after.is_some_and(|g|crate::dispatch_tariff_matches(g,after_origin));
         let rb=&state["shipping"]["productRules"][id];

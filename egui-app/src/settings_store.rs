@@ -163,7 +163,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
     if let Some(locations)=changes.get("dispatchLocations"){
-        let catalog=PreviewStore::initialize()?.load_catalog()?;
+        let catalog=PreviewStore::read_catalog(&tx)?;
         bando_data_access::validate_dispatch_location_transition(&json!({"settings":&settings,"products":catalog["products"],"shipping":catalog["shipping"]}),locations)?;
     }
     let prior_address=settings.get("senderAddress").cloned().unwrap_or(Value::Null);

@@ -7,6 +7,6 @@
     "egui-app/src/main.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "목록 10행, 고정 모달, 출고지 연결 상태, 긴 주소 및 명칭, 삭제 보호, 이관 선택 및 오류, Windows 1920×1080/1500px 이하 화면 미확인.",
+  "reason": "공통 목록·고정 팝업·삭제 보호·이관 선택 및 오류의 Windows 화면 미확인. 사용 정보 재조회와 동일 이름 기존 자료 호환 경로 보완 후 컴파일 및 실환경 동작 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

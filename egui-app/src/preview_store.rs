@@ -751,6 +751,9 @@ impl PreviewStore {
 
     pub fn load_catalog(&self) -> Result<Value, String> {
         let conn = self.open_connection()?;
+        Self::read_catalog(&conn)
+    }
+    pub(crate) fn read_catalog(conn:&Connection)->Result<Value,String>{
         let serialized: String = conn.query_row(
             "SELECT payload FROM catalog_snapshot WHERE id=1", [], |r| r.get(0)
         ).map_err(|e| format!("egui 카탈로그를 읽지 못했습니다: {e}"))?;

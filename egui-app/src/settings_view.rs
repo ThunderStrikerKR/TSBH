@@ -82,6 +82,11 @@ struct DispatchModal{
 fn dispatch_name_key(row:&Value)->String{
     field(row,"name").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
+fn dispatch_duplicate(rows:&[Value],row:&Value)->bool{
+    let name=dispatch_name_key(row);
+    if rows.iter().any(|r|r["id"]==row["id"]&&dispatch_name_key(r)==name){return false;}
+    rows.iter().any(|r|r["id"]!=row["id"]&&dispatch_name_key(r)==name)
+}
 fn dispatch_mode_label(row:&Value)->&'static str{
     if row["mode"]=="REQUEST"{"외부 출고 요청"}else{"직접 출고"}
 }
@@ -413,6 +418,7 @@ impl SettingsView{
             Some(Ok(state))=>{
                 self.draft=settings(&state).clone();
                 self.source=state;
+                self.dispatch_usage_job.invalidate();self.dispatch_usage_revision=None;self.dispatch_usage=Value::Null;
                 self.loading.verified();
                 self.loaded=true;self.error=None;
                 self.apply_scale(ctx);
@@ -949,8 +955,7 @@ impl SettingsView{
                                     });
                                 }
                             });
-                            let duplicate=modal.transfer.is_none()&&rows.iter().any(|r|
-                                r["id"]!=modal.row["id"]&&dispatch_name_key(r)==dispatch_name_key(&modal.row));
+                            let duplicate=modal.transfer.is_none()&&dispatch_duplicate(&rows,&modal.row);
                             let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
                             let status_width=body.available_width();
                             let _=crate::ui_layout::fixed_status_slot(body,status_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
@@ -962,7 +967,7 @@ impl SettingsView{
                     },|right|{
                         let valid=if modal.transfer.is_some(){request.is_some()}else{
                             !field(&modal.row,"name").trim().is_empty()&&matches!(modal.row["mode"].as_str(),Some("DIRECT"|"REQUEST"))&&
-                            !rows.iter().any(|r|r["id"]!=modal.row["id"]&&dispatch_name_key(r)==dispatch_name_key(&modal.row))
+                            !dispatch_duplicate(&rows,&modal.row)
                         };
                         apply=crate::button::action(right,if modal.transfer.is_some(){"이관 적용"}else{"적용"},ButtonRole::Primary,
                             valid&&!busy&&modal.pending.is_none()).clicked();
