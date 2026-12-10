@@ -26,6 +26,7 @@ pub fn validate_client(state:&Value,client:&Value)->Result<(),String> {
     {
         return Err("설정에 등록된 입금 계좌를 선택하세요.".into());
     }
+    bando_data_access::validate_client_directory(&state["settings"],client)?;
     Ok(())
 }
 pub fn upsert(

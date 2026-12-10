@@ -17,7 +17,7 @@ fn displayed_phone(client:&Value)->&str {
     if phone.trim().is_empty(){field(client,"mobile")}else{phone}
 }
 
-const CLIENT_ACCOUNT_EMPTY_LABEL:&str="미지정 (상품군 추천 계좌 사용)";
+const CLIENT_ACCOUNT_EMPTY_LABEL:&str="미지정 (기본 추천 계좌 사용)";
 
 /// Settings accounts are stored as {id, bank, number, holder}; they do not
 /// have a "name" field. Keep only complete, identifiable accounts selectable.
@@ -52,6 +52,23 @@ fn client_account_choices(accounts:&[Value])->Vec<(String,String)>{
 fn client_form_row<R>(ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R)->R{
     crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,control)
 }
+fn client_reference_picker(ui:&mut Ui,label:&str,selected:&str,choices:&[(String,String)])->String{
+    let mut next=selected.to_owned();
+    let caption=choices.iter().find(|(id,_)|id==selected)
+        .map(|(_,label)|label.as_str()).unwrap_or("등록 정보 확인 필요");
+    client_form_row(ui,label,|value|{
+        let width=value.available_width();
+        crate::dropdown::management_dropdown(value,
+            crate::dropdown::DropdownCaption::new(caption,selected.is_empty()||
+                !choices.iter().any(|(id,_)|id==selected)),width,true,|menu|{
+                for (id,label) in choices{
+                    crate::dropdown::management_dropdown_option(menu,&mut next,id.clone(),label);
+                }
+            });
+    });
+    next
+}
+
 fn client_form_pair(ui:&mut Ui,draft:&mut Value,left:impl FnOnce(&mut Ui,&mut Value),right:impl FnOnce(&mut Ui,&mut Value)){
     crate::popup::modal_form_pair(ui,draft,theme::MODAL_FORM_WIDE_LABEL_WIDTH,left,right);
 }
@@ -655,6 +672,38 @@ impl ClientManager {
         if next_selected!=selected {
             draft["preferredAccountId"]=if next_selected.is_empty(){Value::Null}
                 else{json!(next_selected)};
+        }
+        let businesses=self.state.pointer("/settings/businessProfiles")
+            .and_then(Value::as_array).cloned().unwrap_or_default();
+        if !businesses.is_empty(){
+            let mut business_choices=vec![(String::new(),"미지정 (프로그램 기본 사업자)".to_owned())];
+            for business in &businesses{
+                let id=field(business,"id");
+                if !id.is_empty()&&business["active"].as_bool()!=Some(false){
+                    business_choices.push((id.to_owned(),field(business,"name").to_owned()));
+                }
+            }
+            let selected=field(draft,"defaultBusinessId");
+            let next=client_reference_picker(ui,"기본 사업자",selected,&business_choices);
+            if next!=selected{draft["defaultBusinessId"]=json!(next);}
+            crate::ui_primitives::section_divider(ui);
+            ui.label(typography::section_heading("사업자별 추천 계좌"));
+            let mut overrides=draft["businessAccountIds"].as_object().cloned().unwrap_or_default();
+            for business in &businesses{
+                let id=field(business,"id");
+                if id.is_empty(){continue;}
+                if business["active"].as_bool()==Some(false)&&!overrides.contains_key(id){continue;}
+                let selected=overrides.get(id).and_then(Value::as_str).unwrap_or("");
+                let next=ui.push_id(("business-account",id),|ui|
+                    client_reference_picker(ui,field(business,"name"),selected,&choices)).inner;
+                if next!=selected{
+                    if next.is_empty(){overrides.remove(id);}
+                    else{overrides.insert(id.to_owned(),json!(next));}
+                }
+            }
+            if draft["businessAccountIds"].is_object()||!overrides.is_empty(){
+                draft["businessAccountIds"]=Value::Object(overrides);
+            }
         }
         client_form_row(ui,"",|value|{
             value.horizontal_wrapped(|flags|{

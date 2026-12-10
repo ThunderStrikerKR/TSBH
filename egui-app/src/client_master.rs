@@ -45,7 +45,8 @@ pub fn load()->Result<Value,String>{
             "products":state.get("products").cloned().unwrap_or_else(||json!([])),
             "aliases":state.get("aliases").cloned().unwrap_or_else(||json!([])),
             "settings":{"accounts":state.pointer("/settings/accounts").cloned()
-                .unwrap_or_else(||json!([]))},
+                .unwrap_or_else(||json!([])),
+                "businessProfiles":state.pointer("/settings/businessProfiles").cloned().unwrap_or_else(||json!([]))},
             "readOnly":!editable(),
         }));
     }
@@ -84,7 +85,8 @@ pub fn mutate(expected:Value,action:&str,client:Value)->Result<Value,String>{
         "clients":committed["clients"].as_array().into_iter().flatten()
             .map(bando_data_access::client_names::normalized).collect::<Vec<_>>(),
         "products":committed["products"],"aliases":committed["aliases"],
-        "settings":{"accounts":committed.pointer("/settings/accounts").cloned().unwrap_or_else(||json!([]))},
+        "settings":{"accounts":committed.pointer("/settings/accounts").cloned().unwrap_or_else(||json!([])),
+            "businessProfiles":committed.pointer("/settings/businessProfiles").cloned().unwrap_or_else(||json!([]))},
         "readOnly":!editable()
     });
     let id=client["id"].as_str().ok_or("거래처 ID가 없습니다.")?;

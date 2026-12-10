@@ -8,6 +8,31 @@ pub fn validate(state: &Value) -> Result<(), String> {
     diagnostics(state).into_iter().next().map_or(Ok(()),|(_,_,message)|Err(message))
 }
 
+/// Optional client directory links use the existing independent registries.
+pub fn validate_client_directory(settings:&Value,client:&Value)->Result<(),String>{
+    let exists=|key:&str,id:&str|settings[key].as_array().is_some_and(|rows|
+        rows.iter().any(|row|row["id"].as_str()==Some(id)));
+    if let Some(value)=client.get("defaultBusinessId").filter(|v|!v.is_null()){
+        let id=value.as_str().ok_or("거래처 기본 사업자 형식 오류")?;
+        if !id.is_empty()&&!exists("businessProfiles",id){
+            return Err("거래처의 기본 사업자가 등록되어 있지 않습니다.".into());
+        }
+    }
+    if let Some(value)=client.get("businessAccountIds").filter(|v|!v.is_null()){
+        let map=value.as_object().ok_or("사업자별 추천 계좌 형식 오류")?;
+        for (business,account) in map{
+            let id=account.as_str().filter(|id|!id.is_empty()).ok_or("사업자별 추천 계좌 ID 오류")?;
+            if business.is_empty()||!exists("businessProfiles",business){
+                return Err("거래처의 추천 계좌에 연결된 사업자가 등록되어 있지 않습니다.".into());
+            }
+            if !exists("accounts",id){
+                return Err("거래처의 사업자별 추천 계좌가 등록되어 있지 않습니다.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Complete findings. Unidentifiable and duplicate IDs cannot be exempted.
 pub(crate) fn diagnostics(state:&Value)->Vec<Finding>{
     let mut out=Vec::new();
@@ -62,6 +87,13 @@ pub(crate) fn diagnostics(state:&Value)->Vec<Finding>{
         let key=client["id"].as_str().filter(|id|!id.is_empty()&&client_counts.get(id)==Some(&1))
             .map(|id|vec!["client-account".into(),id.into()]).unwrap_or_default();
         check_id(key,&client["preferredAccountId"],"거래처에서 사용하는 입금 계좌는 삭제할 수 없습니다. 거래처의 주 사용 계좌부터 변경하세요.");
+        if let Some(map)=client["businessAccountIds"].as_object(){
+            for (business,account) in map{
+                let key=client["id"].as_str().filter(|id|!id.is_empty()&&client_counts.get(id)==Some(&1))
+                    .map(|id|vec!["client-business-account".into(),id.into(),business.clone()]).unwrap_or_default();
+                check_id(key,account,"거래처에서 사용하는 사업자별 추천 계좌는 삭제할 수 없습니다.");
+            }
+        }
     }
     out
 }

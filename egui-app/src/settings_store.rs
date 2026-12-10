@@ -53,8 +53,9 @@ fn used_accounts(clients:&Value)->Vec<String>{
     let mut refs=Vec::new();
     for client in clients.as_array().into_iter().flatten(){
         if client.get("deletedAt").is_some_and(|deleted|!deleted.is_null()){continue;}
-        if let Some(id)=client.get("preferredAccountId")
-            .and_then(Value::as_str).filter(|id|!id.is_empty()){
+        let common=client.get("preferredAccountId").into_iter();
+        let specific=client["businessAccountIds"].as_object().into_iter().flat_map(|map|map.values());
+        for id in common.chain(specific).filter_map(Value::as_str).filter(|id|!id.is_empty()){
             if !refs.iter().any(|existing|existing==id){refs.push(id.to_owned());}
         }
     }

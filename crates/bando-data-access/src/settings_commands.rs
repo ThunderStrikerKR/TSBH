@@ -133,6 +133,13 @@ pub fn apply_settings_changes(
     if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId"]
         .iter().any(|key|changes.contains_key(*key)){
         validate_business_directory(&state["settings"])?;
+        if changes.contains_key("businessProfiles")||changes.contains_key("accounts"){
+            for client in state["clients"].as_array().into_iter().flatten(){
+                if client["deletedAt"].is_null(){
+                    crate::validate_client_directory(&state["settings"],client)?;
+                }
+            }
+        }
     }
     Ok(state)
 }

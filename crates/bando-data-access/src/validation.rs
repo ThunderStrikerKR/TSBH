@@ -99,6 +99,7 @@ pub fn validate_clients(before: &Value, next: &Value) -> Result<(), String> {
         if ["phone", "mobile"].iter().all(|k| client[*k].as_str().unwrap_or("").trim().is_empty()) {
             return Err("거래처 전화번호 또는 휴대폰 번호를 입력하세요.".into());
         }
+        settings_accounts::validate_client_directory(&next["settings"],client)?;
         if let Some(preferred) = client["preferredAccountId"].as_str().filter(|s| !s.is_empty()) {
             if !accounts.iter().any(|a| a["id"].as_str() == Some(preferred)) {
                 return Err("거래처 주 사용 계좌가 등록된 입금 계좌 목록에 없습니다.".into());
