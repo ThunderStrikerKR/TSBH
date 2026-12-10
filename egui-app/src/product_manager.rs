@@ -2236,6 +2236,12 @@ impl ProductManager {
         let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
         let store_label=crate::display_format::dispatch_location_label(origin_settings,"STORE");
         let factory_label=crate::display_format::dispatch_location_label(origin_settings,"FACTORY");
+        let origin_options=origin_settings["dispatchLocations"].as_array().into_iter().flatten()
+            .filter(|row|row["active"]!=false)
+            .filter_map(|row|{
+                let id=row["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY"))?;
+                Some((id.to_owned(),crate::display_format::dispatch_location_label(origin_settings,id)))
+            }).collect::<Vec<_>>();
         let mut prices=self.detail_prices.clone();
         let mut request_close=false;
         let mut request_save=false;
@@ -2358,7 +2364,9 @@ impl ProductManager {
                                         origin_ui.add_enabled_ui(editable&&!busy,|input|{
                                             let width=input.available_width().max(1.0);
                                             crate::dropdown::management_dropdown(
-                                                input,if origin.is_empty(){"판매 경로 기본 출고지"}else if origin=="STORE"{store_label.as_str()}else if origin=="FACTORY"{factory_label.as_str()}else{before.as_str()},
+                                                input,if origin.is_empty(){"판매 경로 기본 출고지"}else if origin=="STORE"{store_label.as_str()}else if origin=="FACTORY"{factory_label.as_str()}else{
+                                                    origin_options.iter().find(|(id,_)|id==&before).map(|(_,label)|label.as_str()).unwrap_or(before.as_str())
+                                                },
                                                 width,true,|options|{
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,String::new(),"판매 경로 기본 출고지");
@@ -2368,12 +2376,8 @@ impl ProductManager {
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,
                                                         "STORE".into(),&store_label);
-                                                    for location in origin_settings["dispatchLocations"].as_array().into_iter().flatten(){
-                                                        if location["active"]==false{continue;}
-                                                        if let Some(id)=location["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY")){
-                                                            let label=crate::display_format::dispatch_location_label(origin_settings,id);
-                                                            crate::dropdown::management_dropdown_option(options,&mut origin,id.to_owned(),&label);
-                                                        }
+                                                    for (id,label) in &origin_options{
+                                                        crate::dropdown::management_dropdown_option(options,&mut origin,id.clone(),label);
                                                     }
                                                 });
                                         });

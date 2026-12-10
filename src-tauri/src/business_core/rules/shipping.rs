@@ -237,9 +237,6 @@ pub fn reception_dispatch_basis(state:&Value,order:&Value)->Value{
         let origin=str_field(row,"dispatchOrigin");if !origin.is_empty(){origins.insert(origin);}
         for item in rows(field(row,"items")){
             let origin=str_field(item,"origin");if !origin.is_empty(){origins.insert(origin);}
-            if let Some(product)=find_by_id(field(state,"products"),str_field(item,"productId")){
-                let origin=str_field(product,"origin");if !origin.is_empty(){origins.insert(origin);}
-            }
         }
     }
     json!({"channelId":id,"active":channel.map(|r|field(r,"active")),

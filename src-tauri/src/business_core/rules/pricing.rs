@@ -373,11 +373,17 @@ impl ReceptionEditQuoteCache{
             }){
             return reception_quote(payload);
         }
-        let master=json!({"products":field(state,"products"),
-            "shipping":field(state,"shipping"),"client":client,
-            "dispatch":super::shipping::reception_dispatch_basis(state,original)});
         let mut header=original.clone();
         header.as_object_mut().ok_or("발주서 형식 오류")?.remove("recipients");
+        // Recipient edits must not invalidate all other recipient cache
+        // entries. Only the channel default and location eligibility are
+        // shared dependencies; each recipient remains its own cache key.
+        let dispatch_locations=rows(field(field(state,"settings"),"dispatchLocations")).iter()
+            .map(|r|json!({"id":field(r,"id"),"active":field(r,"active"),"mode":field(r,"mode")})).collect::<Vec<_>>();
+        let master=json!({"products":field(state,"products"),
+            "shipping":field(state,"shipping"),"client":client,
+            "dispatch":super::shipping::reception_dispatch_basis(state,&header),
+            "dispatchLocations":dispatch_locations});
         // These two derived fields are overwritten by every native quote.
         if let Some(map)=header.as_object_mut(){
             map.remove("shippingFee");

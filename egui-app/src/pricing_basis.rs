@@ -51,31 +51,24 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     let mut combination_keys=BTreeSet::<String>::new();
     let mut catalog_priced=BTreeSet::<(String,String)>::new();
     for recipient in list(order,"recipients"){
-        let origins=list(recipient,"items").iter().map(|i|text(i,"origin")).collect::<BTreeSet<_>>();
-        for origin in origins{
-            let mut grouped=BTreeMap::<String,i64>::new();
-            for item in list(recipient,"items"){
-                let pid=text(item,"productId");
-                let vid=text(item,"variantId");
-                if pid.is_empty() || vid.is_empty(){continue;}
-                used.entry(pid.to_owned()).or_default().insert(vid.to_owned());
-                if !matches!(crate::gateway::rules::manual_amount(value(item,"manualUnitPrice")),Ok(Some(_))){
-                    catalog_priced.insert((pid.into(),vid.into()));
-                }
-                if text(item,"origin")!=origin{continue;}
-                let key=format!("{pid}@{vid}");
-                let count=item.get("quantity").and_then(Value::as_i64).unwrap_or(0);
-                // Actual invalid/overflow quantities are rejected by native
-                // pricing; a missing key here only forces a later refresh.
-                let next=grouped.get(&key).copied().unwrap_or(0)
-                    .saturating_add(count);
-                grouped.insert(key,next);
+        let mut by_origin=BTreeMap::<&str,BTreeMap<String,i64>>::new();
+        for item in list(recipient,"items"){
+            let pid=text(item,"productId");
+            let vid=text(item,"variantId");
+            if pid.is_empty()||vid.is_empty(){continue;}
+            used.entry(pid.to_owned()).or_default().insert(vid.to_owned());
+            if !matches!(crate::gateway::rules::manual_amount(value(item,"manualUnitPrice")),Ok(Some(_))){
+                catalog_priced.insert((pid.into(),vid.into()));
             }
-            if !origin.is_empty()&&!grouped.is_empty(){
-                combination_keys.insert(format!("{}|{}",origin,grouped.iter()
-                    .map(|(key,count)|format!("{key}:{count}"))
-                    .collect::<Vec<_>>().join("|")));
-            }
+            let origin=text(item,"origin");
+            if origin.is_empty(){continue;}
+            let count=item.get("quantity").and_then(Value::as_i64).unwrap_or(0);
+            let total=by_origin.entry(origin).or_default().entry(format!("{pid}@{vid}")).or_default();
+            *total=total.saturating_add(count);
+        }
+        for (origin,grouped) in by_origin{
+            combination_keys.insert(format!("{}|{}",origin,grouped.iter()
+                .map(|(key,count)|format!("{key}:{count}")).collect::<Vec<_>>().join("|")));
         }
     }
     let mut chosen_groups=BTreeSet::<String>::new();
@@ -120,7 +113,8 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
         }
         let group_is_active=list(shipping,"groups").iter().any(|record|
             text(record,"id")==group &&
-            record.get("deletedAt").is_none_or(Value::is_null)
+            record.get("deletedAt").is_none_or(Value::is_null)&&
+            bando_data_access::dispatch_tariff_matches(record,origin.as_str().unwrap_or(""))
         );
         let standalone_rule=if !group_is_active||origin.as_str().is_none_or(str::is_empty){
             value(value(shipping,"productRules"),&pid)
