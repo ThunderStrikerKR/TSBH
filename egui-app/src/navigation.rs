@@ -328,22 +328,12 @@ pub fn date_navigation_count_control(
 /// Shared calendar navigation: identical 28pt hit targets, border, radius,
 /// and vector chevrons for year/month movement in either direction.
 fn calendar_nav_button(
-    ui:&mut Ui,direction:ManagementChevronDirection,
-    year:bool)->bool{
+    ui:&mut Ui,direction:ManagementChevronDirection)->bool{
     let (response,ink)=date_navigation_button_surface(ui,true);
     let painter=ui.painter().with_shared_clip(response.rect);
-    if year{
-        for offset in [-3.8,3.8]{
-            paint_management_chevron_with_color(
-                &painter,response.rect.center()+egui::vec2(offset,0.0),
-                direction,ink
-            );
-        }
-    }else{
-        paint_management_chevron_with_color(
-            &painter,response.rect.center(),direction,ink
-        );
-    }
+    paint_management_chevron_with_color(
+        &painter,response.rect.center(),direction,ink
+    );
     response.clicked()
 }
 
@@ -364,34 +354,50 @@ pub fn date_calendar(
             calendar.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,CALENDAR_GRID_WIDTH);
             let holidays=crate::holiday_calendar::snapshot(calendar.ctx());
             calendar.horizontal(|nav|{
-                nav.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
-                if calendar_nav_button(
-                    nav,ManagementChevronDirection::Left,true){
-                    *month=shift_calendar_month(*month,-12);
-                }
-                if calendar_nav_button(
-                    nav,ManagementChevronDirection::Left,false){
-                    *month=shift_calendar_month(*month,-1);
-                }
-                let title_width=CALENDAR_GRID_WIDTH
-                    -4.0*theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH
-                    -4.0*CALENDAR_GRID_GAP;
-                nav.shared_add_sized(
-                    egui::vec2(title_width,theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH),
-                    egui::Label::new(typography::subsection_heading(&format!(
-                        "{}년 {}월{}",month.year(),month.month(),
-                        if crate::holiday_calendar::has_year(&holidays,month.year()){""}else{" · 공휴일 정보 미수신"}
-                    ))).halign(Align::Center)
-                );
-                if calendar_nav_button(
-                    nav,ManagementChevronDirection::Right,false){
-                    *month=shift_calendar_month(*month,1);
-                }
-                if calendar_nav_button(
-                    nav,ManagementChevronDirection::Right,true){
-                    *month=shift_calendar_month(*month,12);
-                }
+                let group_gap=theme::SPACE_12;
+                let arrow_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
+                let label_budget=CALENDAR_GRID_WIDTH-group_gap
+                    -4.0*arrow_width-4.0*CALENDAR_GRID_GAP;
+                let year_width=label_budget*0.48;
+                let month_width=label_budget-year_width;
+                nav.spacing_mut().item_spacing.x=group_gap;
+                nav.horizontal(|year|{
+                    year.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
+                    if calendar_nav_button(year,ManagementChevronDirection::Left){
+                        *month=shift_calendar_month(*month,-12);
+                    }
+                    year.shared_add_sized(
+                        egui::vec2(year_width,arrow_width),
+                        egui::Label::new(typography::subsection_heading(
+                            &format!("{}년",month.year())
+                        )).halign(Align::Center)
+                    );
+                    if calendar_nav_button(year,ManagementChevronDirection::Right){
+                        *month=shift_calendar_month(*month,12);
+                    }
+                });
+                nav.horizontal(|month_nav|{
+                    month_nav.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
+                    if calendar_nav_button(month_nav,ManagementChevronDirection::Left){
+                        *month=shift_calendar_month(*month,-1);
+                    }
+                    month_nav.shared_add_sized(
+                        egui::vec2(month_width,arrow_width),
+                        egui::Label::new(typography::subsection_heading(
+                            &format!("{}월 ({})",month.month(),month.format("%b"))
+                        )).halign(Align::Center)
+                    );
+                    if calendar_nav_button(month_nav,ManagementChevronDirection::Right){
+                        *month=shift_calendar_month(*month,1);
+                    }
+                });
             });
+            if !crate::holiday_calendar::has_year(&holidays,month.year()){
+                calendar.shared_add_sized(
+                    egui::vec2(CALENDAR_GRID_WIDTH,theme::ACTION_STANDARD_HEIGHT),
+                    egui::Label::new(typography::caption("공휴일 정보 미수신")).halign(Align::Center)
+                );
+            }
             calendar.add_space(theme::SPACE_8);
             crate::ui_primitives::soft_divider(calendar);
             calendar.add_space(theme::SPACE_4);
