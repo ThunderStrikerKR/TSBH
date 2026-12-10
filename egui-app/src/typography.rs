@@ -433,7 +433,11 @@ pub(crate) fn calendar_day_label(day:&str,today:bool,holiday:Option<&str>,ink:Co
         font_id:FontId::proportional(11.0),color:ink,line_height:Some(14.0),
         ..Default::default()
     };
-    if today{job.append("\n오늘",0.0,caption.clone());}
+    if today{
+        let mut today_caption=caption.clone();
+        today_caption.color=text_ink(TextRole::Metadata,TextState::Complete);
+        job.append("\n오늘",0.0,today_caption);
+    }
     if let Some(name)=holiday{
         job.append("\n",0.0,caption.clone());
         job.append(name,0.0,caption);
