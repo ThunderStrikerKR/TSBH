@@ -4,7 +4,34 @@
 //! transaction. Per-field CAS preserves unrelated settings edits.
 
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Map,Value};
+
+/// Keep optional official evidence bound to the exact persisted address/postcode.
+/// A manual change must not leave a previous address's postal code or evidence.
+pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String,Value>,prior_address:&Value)->Result<(),String>{
+    if !["senderAddress","senderPostcode","senderOfficialAddress"].iter().any(|key|changes.contains_key(*key)){
+        return Ok(());
+    }
+    if changes.contains_key("senderAddress")&&settings["senderAddress"]!=*prior_address&&!changes.contains_key("senderPostcode"){
+        settings["senderPostcode"]=Value::String(String::new());
+    }
+    let info=settings.get("senderOfficialAddress").filter(|v|!v.is_null());
+    if let Some(info)=info{
+        let code=settings["senderPostcode"].as_str().unwrap_or("");
+        let address=settings["senderAddress"].as_str().unwrap_or("");
+        let valid=info.is_object()&&!address.is_empty()&&code.len()==5&&code.bytes().all(|b|b.is_ascii_digit())&&
+            info["verifiedAddress"].as_str()==Some(address)&&info["postcode"].as_str()==Some(code)&&
+            ["roadAddress","buildingManagementNo","verifiedAt"].iter().all(|key|
+                info[*key].as_str().is_some_and(|v|!v.trim().is_empty()));
+        if !valid{
+            if changes.get("senderOfficialAddress").is_some_and(|v|!v.is_null()){
+                return Err("공식 주소 정보와 현재 주소 또는 우편번호가 일치하지 않습니다.".into());
+            }
+            settings.as_object_mut().ok_or("설정 데이터 오류")?.remove("senderOfficialAddress");
+        }
+    }
+    Ok(())
+}
 
 /// Apply the original Tauri settings_patch rules to an authoritative snapshot.
 /// Also used for legacy Tauri snapshots so no second host-owned rule remains.
@@ -19,7 +46,7 @@ pub fn apply_settings_changes(
         return Err("격리 작업공간의 Excel 보관 경로는 변경할 수 없습니다.".into());
     }
     let allowed=[
-        "senderPostcode","excelDirectory","factoryReplyDirectory",
+        "senderPostcode","senderOfficialAddress","excelDirectory","factoryReplyDirectory",
         "orderImageInboxDirectory","colorGuidanceGroups",
         "automaticMessageTemplates","provisionalProductNotices",
         "kakaoTitleMappings","kakaoTitleEnabled","panelRatios",
@@ -36,6 +63,7 @@ pub fn apply_settings_changes(
             return Err(crate::terminology::settings_changed(field));
         }
     }
+    let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
     {
         let settings=state["settings"].as_object_mut().ok_or("설정 데이터 오류")?;
@@ -44,6 +72,7 @@ pub fn apply_settings_changes(
             else{settings.insert(field.clone(),updated.clone());}
         }
     }
+    reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
     if changes.contains_key("colorGuidanceGroups"){
         // Reuse the exact Rust SKU/model-family validator.
         crate::validate_native_model_groups(&state)?;

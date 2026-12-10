@@ -23,6 +23,7 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
+enum AddressReply{KeyRegistered,KeyChecked,KeyRemoved,Sender{address:String,postcode:String,result:Value}}
 
 pub struct SettingsView{
     tab:SettingsTab,
@@ -38,6 +39,9 @@ pub struct SettingsView{
     reload_confirmation:bool,
     pub error:Option<String>,
     notice:Option<String>,
+    address_key:String,
+    address_query:String,
+    address_job:crate::latest_job::LatestJob<AddressReply>,
 }
 fn settings(state:&Value)->&Value{
     state.get("settings").unwrap_or(&Value::Null)
@@ -48,6 +52,7 @@ fn field(value:&Value,key:&str)->String{
 fn canonical(key:&str,value:Option<&Value>)->Value{
     match key{
         "uiScale"=>json!(value.and_then(Value::as_u64).unwrap_or(100)),
+        "senderOfficialAddress"=>value.filter(|v|v.is_object()).cloned().unwrap_or(Value::Null),
         "accounts"=>value.filter(|v|v.is_array())
             .cloned().unwrap_or_else(||json!([])),
         "brandAccounts"=>json!({
@@ -64,9 +69,9 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;13]=[
+const EDIT_KEYS:[&str;14]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
-    "senderPhone","senderMobile","accounts","defaultAccountId","brandAccounts",
+    "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId","brandAccounts",
     "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory"
 ];
 fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
@@ -79,6 +84,12 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         if before==after{continue;}
         changes.insert(key.to_owned(),after);
         expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
+    }
+    if changes.contains_key("senderAddress")||changes.get("senderOfficialAddress").is_some_and(Value::is_object){
+        for key in ["senderAddress","senderPostcode"]{
+            changes.insert(key.to_owned(),canonical(key,edited.get(key)));
+            expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
+        }
     }
     (Value::Object(changes),Value::Object(expected))
 }
@@ -105,7 +116,15 @@ fn edit_input_width(
             crate::input::phone_field(line,&mut current,width,None)
         }else{crate::input::flexible_text_field(line,&mut current,width,"")}
     });
-    if response.changed(){draft[key]=json!(current);}
+    if response.changed(){
+        if key=="senderAddress"&&field(draft,key)!=current{
+            draft["senderPostcode"]=json!("");
+            draft["senderOfficialAddress"]=Value::Null;
+        }else if key=="senderPostcode"&&field(draft,key)!=current{
+            draft["senderOfficialAddress"]=Value::Null;
+        }
+        draft[key]=json!(current);
+    }
 }
 // Reserve the same gap and action geometry that the actual footer uses.
 fn settings_save_reserve()->f32{
@@ -213,10 +232,11 @@ impl SettingsView{
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
-            error:None,notice:None
+            error:None,notice:None,address_key:String::new(),address_query:String::new(),
+            address_job:crate::latest_job::LatestJob::default()
         }
     }
-    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
+    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.address_key.clear();self.tab_snapshots.suspend(now);}
     fn sync_tab_navigation(&mut self){
         self.tab_snapshots.visit(self.tab as usize,std::time::Instant::now());
     }
@@ -229,13 +249,14 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()
+            self.folder_picker.is_some()||self.address_job.pending()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
     }
     pub fn discard(&mut self){
         self.draft=settings(&self.source).clone();
+        self.address_key.clear();self.address_query.clear();
         self.error=None;
         self.requested_tab=None;
         self.switch_after_save=false;
@@ -245,6 +266,21 @@ impl SettingsView{
         self.loading.submit_required(ctx,move||gateway.load_settings());
     }
     pub fn poll(&mut self,ctx:&Context){
+        if let Some(answer)=self.address_job.poll(){
+            match answer{
+                Ok(AddressReply::KeyRegistered)=>self.notice=Some("공식 주소 API 인증키를 등록했습니다.".into()),
+                Ok(AddressReply::KeyChecked)=>self.notice=Some("공식 주소 API 연결 정상".into()),
+                Ok(AddressReply::KeyRemoved)=>self.notice=Some("공식 주소 API 인증키를 삭제했습니다.".into()),
+                Ok(AddressReply::Sender{address,postcode,result})=>{
+                    if field(&self.draft,"senderAddress")==address&&field(&self.draft,"senderPostcode")==postcode{
+                        self.draft["senderPostcode"]=result["postcode"].clone();
+                        self.draft["senderOfficialAddress"]=result["officialAddress"].clone();
+                        self.notice=Some("공식 우편번호를 확인했습니다. 설정을 저장하세요.".into());
+                    }
+                },
+                Err(error)=>self.error=Some(error),
+            }
+        }
         match self.loading.poll(){
             Some(Ok(state))=>{
                 self.draft=settings(&state).clone();
@@ -342,6 +378,7 @@ impl SettingsView{
     }
     pub fn request_tab(&mut self,next:SettingsTab){
         if self.tab==next || self.busy(){return;}
+        self.address_key.clear();
         if self.dirty(){self.requested_tab=Some(next);}
         else{self.tab=next;}
     }
@@ -567,9 +604,32 @@ impl SettingsView{
                     ]{
                         edit_input_width(content,&mut self.draft,key,label,width);
                     }
+                    self.show_sender_address_lookup(content,editable);
                 });
             });
         });
+    }
+    fn begin_address_job(&mut self,ctx:&Context,work:impl FnOnce()->Result<AddressReply,String>+Send+'static){
+        self.error=None;self.notice=None;
+        crate::floating_notice::dispatch_pointer(ctx,"settings.action");
+        self.address_job.submit(ctx.clone(),work);
+    }
+    fn show_sender_address_lookup(&mut self,ui:&mut Ui,editable:bool){
+        let enabled=editable&&cfg!(windows)&&!self.address_job.pending();
+        crate::popup::modal_labeled_row(ui,"기본 주소 검색",|line|{
+            let width=line.available_width();
+            crate::input::flexible_text_field(line,&mut self.address_query,width,"동·호·층 제외");
+        });
+        if crate::button::action(ui,"공식 우편번호 조회",ButtonRole::Standard,
+            enabled&&!self.address_query.trim().is_empty()&&!field(&self.draft,"senderAddress").trim().is_empty()).clicked(){
+            let keyword=std::mem::take(&mut self.address_query);
+            let address=field(&self.draft,"senderAddress");
+            let postcode=field(&self.draft,"senderPostcode");
+            self.begin_address_job(ui.ctx(),move||{
+                let result=crate::address_service::lookup_exact_address(&keyword,&address,&postcode)?;
+                Ok(AddressReply::Sender{address,postcode,result})
+            });
+        }
     }
     fn scale_selector(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>){
         let mut scale=self.draft.get("uiScale").and_then(Value::as_u64)
@@ -823,6 +883,39 @@ impl SettingsView{
         }
     }
     fn show_system(&mut self,ui:&mut Ui){
+        card(ui,"공식 주소 API",|area|{
+            let enabled=cfg!(windows)&&!self.busy();
+            area.label(typography::body("검색용 인증키는 Windows 자격 증명에만 저장됩니다."));
+            area.add_enabled_ui(enabled,|form|{
+                crate::popup::modal_labeled_row(form,"검색용 인증키",|line|{
+                    let width=line.available_width();
+                    crate::input::password_field(line,&mut self.address_key,width);
+                });
+            });
+            area.horizontal(|actions|{
+                if crate::button::action(actions,"키 등록",ButtonRole::Primary,
+                    enabled&&!self.address_key.trim().is_empty()).clicked(){
+                    let key=std::mem::take(&mut self.address_key);
+                    self.begin_address_job(actions.ctx(),move||{
+                        crate::address_service::register_key(&key)?;
+                        Ok(AddressReply::KeyRegistered)
+                    });
+                }
+                if crate::button::action(actions,"연결 확인",ButtonRole::Standard,enabled).clicked(){
+                    self.begin_address_job(actions.ctx(),||{
+                        crate::address_service::check_connection()?;
+                        Ok(AddressReply::KeyChecked)
+                    });
+                }
+                if crate::button::action(actions,"키 삭제",ButtonRole::Standard,enabled).clicked(){
+                    self.address_key.clear();
+                    self.begin_address_job(actions.ctx(),||{
+                        crate::address_service::remove_key()?;
+                        Ok(AddressReply::KeyRemoved)
+                    });
+                }
+            });
+        });
         card(ui,"프로그램 정보",|area|{
             let version=env!("CARGO_PKG_VERSION");
             crate::popup::modal_form_row_spacing(area);

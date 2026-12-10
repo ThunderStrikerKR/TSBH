@@ -266,6 +266,12 @@ fn apply(payload:&Value)->Result<Value,String>{
                 recipient.as_object_mut().ok_or("수취인 데이터 오류")?.remove("postcode");
             }
             clone_field(recipient,prior,"addressStatus")?;
+            if prior.get("officialAddress").is_some_and(|info|
+                info.is_object()&&info["verifiedAddress"].as_str().is_some_and(|address|!address.is_empty())&&
+                info["postcode"].as_str().is_some_and(|code|code.len()==5&&code.bytes().all(|b|b.is_ascii_digit()))&&
+                info["verifiedAddress"]==recipient["address"]&&info["postcode"]==recipient["postcode"]){
+                clone_field(recipient,prior,"officialAddress")?;
+            }else{recipient.as_object_mut().ok_or("수취인 데이터 오류")?.remove("officialAddress");}
             if !field(prior,"addressParts").is_null(){
                 clone_field(recipient,prior,"addressParts")?;
             }else{

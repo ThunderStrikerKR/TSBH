@@ -221,6 +221,7 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         if field_name=="address" {
             let (address,code)=postcode::manual_address(value);
             let changed=str_field(row,"address")!=address;
+            let postcode_changed=code.is_some_and(|code|str_field(row,"postcode")!=code);
             set(row,field_name,json!(address))?;
             if let Some(code)=code{
                 set(row,"postcode",json!(code))?;
@@ -231,6 +232,7 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             set(row,"addressParts",manual_address_parts(address))?;
             let fields=row.as_object_mut().ok_or("수취인 데이터 오류")?;
             fields.remove("addressStatus");
+            if changed||postcode_changed{fields.remove("officialAddress");}
             // A manual remote-delivery decision belongs to the exact
             // address. The previous checkbox must never survive a new one.
             fields.remove("remoteDelivery");

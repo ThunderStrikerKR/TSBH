@@ -114,7 +114,7 @@ pub use product_commands::{patch_product_v2,patch_model_groups_v2,apply_product_
     preview_unified_product_workbook,management_scope_token};
 pub use storage::{update_v2_entity_if_changed,write_v2_export_with_aggregate,is_factory_reply_revision_conflict};
 pub(crate) use product_commands::validate_native_model_groups;
-pub use settings_commands::{apply_settings_changes,patch_settings_v2};
+pub use settings_commands::{apply_settings_changes,patch_settings_v2,reconcile_sender_address_metadata};
 pub use reception_commands::commit_reception_v2;
 
 

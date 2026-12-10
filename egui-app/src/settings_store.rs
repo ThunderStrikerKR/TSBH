@@ -14,9 +14,9 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH},path::PathBuf};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;16]=[
+const EDIT_FIELDS:[&str;17]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
-    "senderPhone","senderMobile","accounts","defaultAccountId",
+    "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId",
     "brandAccounts","excelDirectory","factoryReplyDirectory",
     "orderImageInboxDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
@@ -126,6 +126,8 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
             }
         }else if key=="accounts"{
             if !value.is_array(){return Err("입금 계좌는 목록이어야 합니다.".into());}
+        }else if key=="senderOfficialAddress"{
+            if !value.is_object()&&!value.is_null(){return Err("공식 주소 정보 형식 오류".into());}
         }else if key=="colorGuidanceGroups"{
             if !value.is_object() && !value.is_null(){
                 return Err("모델군 설정은 객체여야 합니다.".into());
@@ -155,6 +157,7 @@ fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
     let (revision,mut settings)=read_local(&tx)?;
+    let prior_address=settings.get("senderAddress").cloned().unwrap_or(Value::Null);
     let entries=settings.as_object_mut().ok_or("설정 구조 오류")?;
     for (key,value) in changes{
         let before=entries.get(key).unwrap_or(&Value::Null);
@@ -167,6 +170,7 @@ fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
         if value.is_null(){entries.remove(key);}
         else{entries.insert(key.clone(),value.clone());}
     }
+    bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
     // Isolated preview writes must use the SAME compiled Rust validators as
     // business settings. Operating v2 writes validate again inside the
     // authoritative settings_patch transaction.

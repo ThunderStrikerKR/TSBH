@@ -8589,6 +8589,12 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
                     if let Some(v)=old_row.get("postcode"){row["postcode"]=v.clone();}
                     else if !same_address{row.as_object_mut().unwrap().remove("postcode");}
                     if let Some(v)=old_row.get("addressStatus"){row["addressStatus"]=v.clone();}
+                    if let Some(info)=old_row.get("officialAddress").filter(|info|
+                        info.is_object()&&info["verifiedAddress"].as_str().is_some_and(|address|!address.is_empty())&&
+                        info["postcode"].as_str().is_some_and(|code|code.len()==5&&code.bytes().all(|b|b.is_ascii_digit()))&&
+                        info["verifiedAddress"]==row["address"]&&info["postcode"]==row["postcode"]){
+                        row["officialAddress"]=info.clone();
+                    }else if let Some(object)=row.as_object_mut(){object.remove("officialAddress");}
                     if let Some(v)=old_row.get("addressParts"){row["addressParts"]=v.clone();}
                 }
             }

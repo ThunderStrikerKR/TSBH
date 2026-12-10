@@ -12,6 +12,7 @@ mod layout;
 mod ui_layout;
 mod navigation;
 mod holiday_calendar;
+mod address_service;
 mod composite_workflow;
 mod composite_client;
 mod composite_reception;
