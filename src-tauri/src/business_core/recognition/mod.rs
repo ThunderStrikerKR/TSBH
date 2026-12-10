@@ -8330,6 +8330,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             });
             // An absent TypeScript optional property is not JSON null.
             if !reason.is_null() {item["recognitionReason"]=reason;}
+            if let Some(conflict)=hit.decision.get("reviewConflict"){
+                item["reviewConflict"]=conflict.clone();
+            }
             if let Some(warning)=hit.decision.get("aliasRegistrationWarning"){
                 item["aliasRegistrationWarning"]=warning.clone();
             }

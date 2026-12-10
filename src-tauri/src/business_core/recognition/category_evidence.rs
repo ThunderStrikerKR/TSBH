@@ -6,7 +6,7 @@ use std::collections::{HashMap,HashSet};
 fn text<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn rows<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
 fn key(s:&str)->String{s.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()}
-struct Category{label:String,parent:String}
+struct Category{label:String,display:String,parent:String}
 pub struct CategoryEvidence{
     nodes:HashMap<String,Category>,
     legacy:bool,
@@ -23,7 +23,7 @@ impl CategoryEvidence{
             let id=text(row,"id");
             let label=key(text(row,"name"));
             if !id.is_empty()&&!label.is_empty(){
-                nodes.insert(id.to_owned(),Category{label,parent:text(row,"parentId").to_owned()});
+                nodes.insert(id.to_owned(),Category{label,display:text(row,"name").to_owned(),parent:text(row,"parentId").to_owned()});
             }
         }
         // Old parser inputs without a structured category array can carry
@@ -33,7 +33,7 @@ impl CategoryEvidence{
                 let mut parent=String::new();
                 for part in text(p,"category").split('>').map(key).filter(|s|!s.is_empty()){
                     let id=if parent.is_empty(){part.clone()}else{format!("{parent}>{part}")};
-                    nodes.entry(id.clone()).or_insert(Category{label:part,parent});
+                    nodes.entry(id.clone()).or_insert(Category{display:part.clone(),label:part,parent});
                     parent=id;
                 }
             }
@@ -58,6 +58,11 @@ impl CategoryEvidence{
             cursor=&node.parent;
         }
         seen
+    }
+    pub(super) fn labels<'a>(&self,ids:impl Iterator<Item=&'a str>)->Vec<String>{
+        let mut names=ids.filter_map(|id|self.nodes.get(id).map(|node|node.display.clone()))
+            .collect::<Vec<_>>();
+        names.sort();names.dedup();names
     }
     pub fn product_ids(&self,p:&Value)->HashSet<String>{
         let mut result=HashSet::new();

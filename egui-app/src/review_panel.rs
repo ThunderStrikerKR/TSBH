@@ -335,7 +335,7 @@ impl ReviewPanel {
         if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
             if let Some(viewport)=review_empty_overlay_rect(body){
                 crate::status_notice::management_body_state_overlay(
-                    ui,viewport,Some("필수 확인 사항 없음")
+                    ui,viewport,Some("확인할 내용 없음")
                 );
             }
         }
@@ -350,13 +350,15 @@ impl ReviewPanel {
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
                 content.add(egui::Label::new(typography::review_title(
-                    if released{"송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
+                    if released{"송하인 분류 해제"}else{"송하인 자동 분류"},tone)).wrap());
+                content.add(egui::Label::new(typography::review_detail(
+                    if released{"다음 정보의 송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
                 if !released&&sender["orderType"]=="AGENCY"{
                     let dispatch=&sender["dispatch"];
                     let detail=if dispatch["status"]=="ambiguous"{
-                        Some("명시적 송하인이 여러 명입니다. 발주원문에서 사용할 송하인을 확인해 주세요. 송하인 정보는 합치지 않습니다.")
+                        Some("발주서에서 여러 송하인을 인식했습니다. 서로 다른 송하인의 정보는 합치지 않았습니다. 사용할 송하인을 확인해 주세요.")
                     }else if dispatch["status"]=="explicit"&&dispatch["sameDealer"]!=true{
-                        Some("등록 거래처와 동일한 송하인으로 확인되지 않았습니다. 발주서에 기재된 송하인 정보만 사용합니다.")
+                        Some("발주서에 기재된 송하인을 등록 거래처와 동일한 곳으로 확인하지 못했습니다. 발주서의 송하인 정보만 사용합니다.")
                     }else{None};
                     if let Some(detail)=detail{
                         content.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());
@@ -386,9 +388,9 @@ impl ReviewPanel {
                         if text(remote,"status")=="auto"{"도서·산간 지역 자동 판정"}else{"도서·산간 지역 확인 필요"},tone)).wrap());
                     content.add(egui::Label::new(typography::review_detail(
                         if text(remote,"status")=="auto" {
-                            "주소가 도서·산간 지역으로 판정되었습니다. 주소와 도서/산간 체크 상태를 확인하세요."
+                            "배송주소가 도서·산간 지역으로 확인되었습니다. 도서/산간 체크 상태를 확인해 주세요."
                         }else{
-                            "도서·산간 지역 여부가 불명확합니다. 주소를 확인하고 해당하면 도서/산간을 체크하세요."
+                            "배송주소가 도서·산간 지역에 해당하는지 판단하지 못했습니다. 해당하는 경우 도서/산간을 체크해 주세요."
                         },tone
                 )).wrap());
                 });
@@ -396,10 +398,12 @@ impl ReviewPanel {
         for (caption,indices) in inherited_message_groups(
             &self.issues,inherited,&analysis.recognition
         ){
-            crate::button::collapsing_header(caption).show(ui,|details|{
-                for index in indices {
-                    issue_card(details,&self.issues[index],analysis,interactive,&mut selected);
-                }
+            crate::card::review_issue_card(ui,ReviewTone::Info,|content|{
+                crate::button::collapsing_header(typography::review_title(&caption,ReviewTone::Info)).show(content,|details|{
+                    for index in indices {
+                        issue_card(details,&self.issues[index],analysis,interactive,&mut selected);
+                    }
+                });
             });
         }
         for &index in facts {
@@ -563,9 +567,17 @@ fn issue_card(
     let tone=issue_tone(issue);
     let product_caption=unidentified_product_caption(issue,&analysis.recognition);
     let caption=review_caption(issue,&analysis.recognition);
+    let presentation=notice::review_card_message(issue,&analysis.recognition);
     crate::card::review_issue_card(ui,tone,|cell|{
             if text(issue,"resolution")=="USER_APPROVED"{
-                cell.add(egui::Label::new(typography::review_title(detail,tone)).wrap());
+                if let Some((heading,lines))=presentation.as_ref(){
+                    cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
+                    for line in lines{
+                        cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                    }
+                }else{
+                    cell.add(egui::Label::new(typography::review_title(detail,tone)).wrap());
+                }
                 if let Some(cancel)=show_validation_approval_action(cell,issue,enabled){
                     *selected=Some(Action::ValidationApproval{recipient_id:rid.to_owned(),
                         request:validation_approval_request(issue),cancel});
@@ -573,26 +585,37 @@ fn issue_card(
                 return;
             }
             if kind=="CLIENT_MATCH_EVIDENCE" && severity=="INFO"{
-                cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
+                if let Some((heading,lines))=presentation.as_ref(){
+                    cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
+                    for line in lines{
+                        cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                    }
+                }else{
+                    cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
+                }
                 return;
             }
-            cell.add(egui::Label::new(typography::review_title(
-                product_caption.as_deref().unwrap_or(caption.as_ref()),tone
-            )).wrap());
             let model_action=model_resolution_kind(kind)&&severity!="INFO"&&!rid.is_empty()&&iid.is_some_and(|id|!id.is_empty());
-            if product_caption.is_none() && !detail.is_empty() && detail!=title {
-                // Native recipient-only details repeat the old title; keep
-                // identity and actual matching evidence without repeating it.
-                let shown=if caption.as_ref()!=title {
-                    detail.strip_suffix(title).and_then(|prefix|prefix.strip_suffix(" / "))
-                        .unwrap_or(detail)
-                }else{detail};
-                if !shown.is_empty(){
-                    cell.add(egui::Label::new(typography::review_detail(shown,tone)).wrap());
+            if let Some((heading,lines))=presentation.as_ref(){
+                cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
+                for line in lines{
+                    cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
                 }
-            }
-            if let Some(instruction)=issue_instruction(issue){
-                cell.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
+            }else{
+                cell.add(egui::Label::new(typography::review_title(
+                    product_caption.as_deref().unwrap_or(caption.as_ref()),tone
+                )).wrap());
+                if product_caption.is_none()&&!detail.is_empty()&&detail!=title{
+                    let shown=if caption.as_ref()!=title{
+                        detail.strip_suffix(title).and_then(|prefix|prefix.strip_suffix(" / ")).unwrap_or(detail)
+                    }else{detail};
+                    if !shown.is_empty(){
+                        cell.add(egui::Label::new(typography::review_detail(shown,tone)).wrap());
+                    }
+                }
+                if let Some(instruction)=issue_instruction(issue){
+                    cell.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
+                }
             }
             if issue["inquiryRequested"]==true{
                 cell.add(egui::Label::new(typography::review_detail(
@@ -606,7 +629,7 @@ fn issue_card(
             if kind=="QUANTITY_MISSING"
                 &&text(issue,"resolution")=="PROVISIONALLY_APPROVED"{
                 cell.add(egui::Label::new(typography::review_detail(
-                    "1개 발송 예정 안내가 복사용 메시지에 포함됩니다. 수량을 확인한 후 수량을 수정하세요.",tone
+                    "복사용 메시지에 1개 발송 예정 안내가 포함됩니다.",tone
                 )).wrap());
             }
             let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");

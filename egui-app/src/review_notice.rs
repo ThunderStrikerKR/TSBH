@@ -380,6 +380,244 @@ pub(crate) fn review_instruction(kind:&str)->Option<&'static str>{
         _=>None
     }
 }
+// UI-only message projection. The native issue remains the source of all
+// decisions, approvals, routing and stage blockers; never synthesize an issue.
+pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(String,Vec<String>)>{
+    let kind=text(issue,"kind");
+    let title=text(issue,"title");
+    let detail=text(issue,"detail");
+    let rid=text(issue,"recipientId");
+    let row=recognition["recipients"].as_array().into_iter().flatten()
+        .find(|r|!rid.is_empty()&&text(r,"id")==rid);
+    let item=review_item_context(issue,recognition).map(|(_,item)|item);
+    let name=row.map(|r|text(r,"name")).filter(|s|!s.trim().is_empty());
+    let owner=name.map(|s|format!("{s}님의")).unwrap_or_else(||"해당 배송 건의".into());
+    let product=item.map(|i|text(i,"name").split('/').next().unwrap_or("").trim())
+        .filter(|s|!s.is_empty());
+    let raw=item.map(|i|text(i,"raw").trim()).filter(|s|!s.is_empty());
+    let term=item.map(|i|text(&i["match"],"term").trim()).filter(|s|!s.is_empty()).or(raw);
+    let quoted=|s:&str|format!("'{s}'{}",if final_consonant(s).unwrap_or(0)==0{"를"}else{"을"});
+    let item_subject=product.or(raw).map(|s|format!("{owner} 주문 상품 '{s}'"))
+        .unwrap_or_else(||format!("{owner} 주문 상품"));
+    let card=|t:&str,d:String|Some((t.to_owned(),if d.is_empty(){vec![]}else{vec![d]}));
+    if text(issue,"resolution")=="USER_APPROVED"{
+        return if kind=="DOCUMENT_UNASSIGNED"{
+            let raw=detail.strip_prefix("주문 정보 아님 — ").unwrap_or(detail);
+            card("주문 정보 제외 완료",format!("{} 주문 정보가 아닌 것으로 확인하여 분류 대상에서 제외했습니다.",quoted(raw)))
+        }else if kind=="ANALYSIS_INCOMPLETE"{
+            card("발주서 검토 완료","발주서 전체 검토를 완료했습니다.".into())
+        }else if kind=="NOTICE"{
+            card("금액·계좌 재안내 승인 완료","변경된 금액 또는 계좌의 재안내 여부를 승인했습니다.".into())
+        }else{
+            let caption=detail.strip_suffix(" 사용자 승인").map(|v|format!("{v} 승인 완료"))
+                .unwrap_or_else(||detail.to_owned());
+            card(&caption,String::new())
+        };
+    }
+    if kind=="DOCUMENT_UNASSIGNED"{
+        let field=title.strip_prefix("연결되지 않은 ").unwrap_or("");
+        if field.is_empty()||detail.is_empty(){return None;}
+        let direction=if matches!(final_consonant(field),None|Some(0|8)){"로"}else{"으로"};
+        return card(&format!("{field} 분류 필요"),
+            format!("{} {field}{direction} 인식했으나 분류하지 못했습니다.",quoted(detail)));
+    }
+    if kind=="ANALYSIS_INCOMPLETE"{
+        return card("발주서 검토 필요","발주서 전체 검토가 완료되지 않았습니다. 누락된 배송 정보나 상품이 있을 수 있습니다.".into());
+    }
+    if issue["internalReviewFirst"]==true{
+        let field=match kind{"NAME"=>"수취인명","ADDRESS"=>"배송주소","CONTACT"=>"연락처","ITEM"=>"상품",_=>""};
+        if !field.is_empty(){
+            return card(&format!("{field} 분류 필요"),
+                format!("{field}으로 추정되는 정보를 {owner} 정보로 분류하지 못했습니다.").replace("배송주소으로","배송주소로").replace("연락처으로","연락처로"));
+        }
+    }
+    if kind=="CLIENT_MATCH_EVIDENCE"{
+        let selected=title.strip_prefix("거래처 자동선택 (").and_then(|v|v.strip_suffix(')'));
+        return card("거래처 자동 적용",selected.map(|s|format!("{} 거래처로 확인하여 적용했습니다.",quoted(s)))
+            .unwrap_or_default());
+    }
+    if kind=="APPLIED"{
+        let caption=match title{"거래처 별칭 적용"=>"거래처별 별칭 자동 적용","공통 별칭 적용"=>"공통 별칭 자동 적용",_=>"공통 상품 자동 적용"};
+        let description=match (term,product){
+            (Some(t),Some(p)) if title!="공통 상품 자동 적용"=>
+                format!("{} {}으로 확인하여 '{p}' 상품을 적용했습니다.",quoted(t),
+                    if title=="거래처 별칭 적용"{"거래처별 별칭"}else{"공통 별칭"}),
+            (_,Some(p))=>format!("{owner} 주문 상품에 '{p}' 상품을 적용했습니다."),
+            _=>detail.to_owned(),
+        };
+        return card(caption,description);
+    }
+    if kind=="ALIAS_REGISTRATION_WARNING"{
+        return card(title,String::new());
+    }
+    match kind{
+        "CLIENT"=>card("거래처 미확정","적용할 거래처가 확정되지 않았습니다.".into()),
+        "CLIENT_MATCH_CONFLICT"|"CLIENT_MATCH_ERROR"=>{
+            let (caption,description)=if kind=="CLIENT_MATCH_CONFLICT"{
+                ("거래처 정보 불일치","서로 다른 거래처 정보가 확인되어 거래처를 확정하지 못했습니다.")
+            }else{("거래처 자동선택 실패","거래처를 자동으로 선택하는 중 오류가 발생했습니다.")};
+            let mut lines=vec![description.to_owned()];
+            if !detail.is_empty()&&detail!=title{lines.push(detail.to_owned());}
+            Some((caption.into(),lines))
+        },
+        "RECIPIENT"=>card("수취인 정보 없음","등록된 수취인 정보가 없습니다.".into()),
+        "NAME"=>card("수취인명 누락","수취인명이 입력되어 있지 않습니다.".into()),
+        "ADDRESS"=>{
+            let address=row.map(|r|text(r,"address").trim());
+            if address==Some(""){
+                card("배송주소 누락",format!("{owner} 배송주소가 입력되어 있지 않습니다."))
+            }else{
+                let mut lines=vec![format!("{owner} 배송주소가 부족하거나 정확하지 않습니다.")];
+                if let Some(a)=address.filter(|s|!s.is_empty()){lines.push(format!("현재 배송주소 : {a}"));}
+                Some(("배송주소 확인 필요".into(),lines))
+            }
+        },
+        "CONTACT"=>{
+            let (caption,description)=if title=="연락처가 없습니다"{
+                ("연락처 누락",format!("{owner} 연락처가 입력되어 있지 않습니다."))
+            }else if title=="휴대폰 번호가 없습니다."{
+                ("휴대폰 번호 누락",format!("{owner} 휴대폰 번호를 확인하지 못했습니다."))
+            }else if title=="전화번호가 없습니다."{
+                ("전화번호 누락",format!("{owner} 전화번호를 확인하지 못했습니다."))
+            }else if title.starts_with("휴대폰 번호가 ")&&title.contains("자리입니다"){
+                ("휴대폰 번호 확인 필요",format!("{owner} {title}"))
+            }else if title.starts_with("휴대폰 번호의"){
+                ("휴대폰 번호 확인 필요",format!("{owner} 휴대폰 번호가 올바른 형식과 일치하지 않습니다."))
+            }else if title.starts_with("일반전화 번호의"){
+                ("전화번호 확인 필요",format!("{owner} 전화번호가 일반전화 번호 형식 또는 자릿수 기준과 일치하지 않습니다."))
+            }else{return None;};
+            card(caption,description)
+        },
+        "CANDIDATE_name"=>card("수취인명 선택 필요","두 개 이상의 수취인명을 인식했으나 어느 이름이 맞는지 판단하지 못했습니다.".into()),
+        "CANDIDATE_address"=>card("배송주소 선택 필요",format!("{owner} 배송주소를 두 곳 이상 인식했으나 어느 주소가 맞는지 판단하지 못했습니다.")),
+        "CANDIDATE_phone"=>card("전화번호 선택 필요",format!("{owner} 전화번호를 두 개 이상 인식했으나 어느 번호가 맞는지 판단하지 못했습니다.")),
+        "CANDIDATE_mobile"=>card("휴대폰 번호 선택 필요",format!("{owner} 휴대폰 번호를 두 개 이상 인식했으나 어느 번호가 맞는지 판단하지 못했습니다.")),
+        "ITEM"=>card("상품 정보 누락",format!("{owner} 발송 상품이 등록되어 있지 않습니다.")),
+        "MODEL"=>{
+            if title=="등록된 상품과 옵션을 확인하세요"{
+                return card("상품·옵션 연결 오류",format!("{item_subject}의 등록정보 또는 옵션을 확인할 수 없습니다."));
+            }
+            card("상품 확인 필요",raw.or(term).map(|s|
+                format!("{owner} 주문에서 {} 상품명으로 인식했으나 상품을 확정하지 못했습니다.",quoted(s)))
+                .unwrap_or_else(||format!("{owner} 주문 상품을 확정하지 못했습니다.")))
+        },
+        "MODEL_CHOICE"=>card("상품 모델 선택 필요",raw.or(term).map(|s|
+            format!("{owner} 주문에서 {} 인식했으나 정확한 상품 모델을 확정하지 못했습니다.",quoted(s)))
+            .unwrap_or_else(||format!("{owner} 상품 모델을 확정하지 못했습니다."))),
+        "ALIAS_CONFLICT"=>{
+            let proof=item.map(|i|&i["reviewConflict"]).unwrap_or(&Value::Null);
+            let registrations=proof["registrations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let models=proof["models"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let common_term=registrations.first().map(|r|text(r,"term")).filter(|t|!t.is_empty()&&
+                registrations.iter().all(|r|text(r,"term")==*t));
+            let mut lines=vec![if models.is_empty()&&registrations.len()>1&&common_term.is_some(){
+                format!("{} 상품 별칭으로 인식했으나 여러 곳에서 중복 등록되어 상품을 확정하지 못했습니다.",quoted(common_term.unwrap_or("")))
+            }else if !models.is_empty(){
+                format!("{} 등록 모델명과 상품 별칭이 서로 다른 상품을 가리켜 상품을 확정하지 못했습니다.",term.map(quoted).unwrap_or_else(||"발주원문에서".into()))
+            }else if !registrations.is_empty(){
+                "서로 다른 상품의 별칭이 함께 인식되어 상품을 확정하지 못했습니다.".into()
+            }else{
+                term.map(|s|format!("{} 인식했으나 상품 연결 정보가 충돌하여 상품을 확정하지 못했습니다.",quoted(s)))
+                    .unwrap_or_else(||"상품 연결 정보가 충돌하여 상품을 확정하지 못했습니다.".into())
+            }];
+            if !registrations.is_empty()||!models.is_empty(){
+                lines.push(if models.is_empty(){"충돌한 별칭 등록정보".into()}else{"충돌한 등록정보".into()});
+                for model in models.iter().filter_map(Value::as_str){lines.push(format!("등록 모델명 : {model}"));}
+                for r in registrations{
+                    let scope=text(r,"scope");let product=text(r,"product");let alias=text(r,"term");
+                    if scope.is_empty()||product.is_empty(){continue;}
+                    lines.push(if common_term.is_some(){format!("{scope} : {product}")}
+                        else{format!("{scope} ({alias}) : {product}")});
+                }
+            }else if let Some(i)=item{
+                let reason=text(i,"recognitionReason");
+                if !reason.is_empty(){lines.push(reason.into());}
+                let mut names=i["productCandidates"].as_array().into_iter().flatten()
+                    .map(|c|text(c,"label")).filter(|s|!s.is_empty()).collect::<Vec<_>>();
+                names.sort_unstable();names.dedup();
+                if !names.is_empty(){lines.push(format!("충돌 상품 후보 : {}",names.join(", ")));}
+            }
+            Some(("상품 별칭 등록 충돌".into(),lines))
+        },
+        "CATEGORY_CONFLICT"=>{
+            let mut lines=vec![raw.or(term).map(|s|format!("{} 상품으로 인식했으나 상품 종류와 모델의 등록정보가 일치하지 않습니다.",quoted(s)))
+                .unwrap_or_else(||"발주서에서 인식한 상품 종류와 등록 모델이 일치하지 않습니다.".into())];
+            if let Some(i)=item{
+                let proof=&i["reviewConflict"];
+                let labels=|key:&str|proof[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+                let declared=labels("declared");let registered=labels("registered");let model=text(proof,"product");
+                if !declared.is_empty(){lines.push(format!("발주서 상품 종류 : {declared}"));}
+                if !registered.is_empty(){lines.push(format!("등록 상품 종류 : {registered}"));}
+                if !model.is_empty(){lines.push(format!("등록 모델명 : {model}"));}
+                if declared.is_empty()||registered.is_empty(){
+                    let reason=text(i,"recognitionReason");
+                    if !reason.is_empty(){lines.push(reason.into());}
+                }
+            }
+            Some(("상품 종류와 모델 불일치".into(),lines))
+        },
+        "OPTION"=>{
+            let mut lines=vec![format!("{item_subject}의 정확한 색상 또는 옵션을 확정하지 못했습니다.")];
+            if let Some(i)=item{
+                for reason in i["issues"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .filter(|s|s.contains("색상")||s.contains("옵션")){
+                    if !lines.iter().any(|s|s==reason){lines.push(reason.into());}
+                }
+            }
+            Some(("상품 옵션 확인 필요".into(),lines))
+        },
+        "MODEL_CONFIRM"=>card("추천 상품 확인 필요",format!("{item_subject}을 추천했습니다.")),
+        "QUANTITY_LINK"=>card("상품 수량 분류 필요",format!("{owner} 발주서에 기재된 수량이 어느 상품에 해당하는지 판단하지 못했습니다.")),
+        "QUANTITY_MISSING" if text(issue,"resolution")=="PROVISIONALLY_APPROVED"=>
+            card("상품 수량 잠정 적용",format!("{item_subject}의 수량을 1개로 잠정 적용했습니다.")),
+        "QUANTITY_MISSING"=>card("상품 수량 누락",format!("{item_subject}의 수량을 확정하지 못했습니다.")),
+        "QUANTITY_INVALID"=>card("상품 수량 오류",format!("{item_subject}의 수량이 올바르지 않습니다. 주문 수량은 1개 이상이어야 합니다.")),
+        "PRICE"=>card("상품 단가 미등록",format!("{item_subject}에 적용할 판매가를 확인하지 못했습니다.")),
+        "SALE_STATUS"=>{
+            if let Some((model,status))=title.strip_suffix(" — 판매 상태 확인 필요").and_then(|s|s.rsplit_once(" / ")){
+                return card(&format!("{status} 상품"),format!("{owner} 주문 상품 '{model}'의 판매 상태가 '{status}'로 등록되어 있습니다."));
+            }
+            if let Some(model)=title.strip_suffix(" — 상품 연결 확인 필요"){
+                return card("상품 등록정보 확인 필요",format!("{owner} 주문 상품 '{model}'의 등록정보를 확인하지 못했습니다."));
+            }
+            None
+        },
+        "ORIGIN"=>card("발송지 미확정",format!("{owner} 주문 상품 중 매장 또는 공장으로 발송지가 지정되지 않은 상품이 있습니다.")),
+        "FREIGHT"=>card("운임 미확정",format!("{owner} 배송 운임을 확정하지 못했습니다.")),
+        "ACCOUNT"=>card("입금 계좌 확인 필요","안내할 입금 계좌가 등록되지 않았거나 계좌 정보가 부족합니다.".into()),
+        "NOTICE"=>card("금액·계좌 재안내 필요","이전에 안내한 청구 금액 또는 입금 계좌 정보가 변경되었습니다.".into()),
+        "CHARGE_CALCULATION"=>{
+            let label=workflow_review_text(issue,detail,recognition);
+            let mut parts=label.splitn(2,'\n');
+            let caption=parts.next().unwrap_or("청구액 계산 불가").to_owned();
+            let mut lines=vec!["청구 금액을 계산하지 못했습니다. 상품 단가, 수량, 운임 및 부가세를 확인해 주세요.".into()];
+            if let Some(targets)=parts.next(){if !targets.is_empty(){lines.push(targets.into());}}
+            Some((caption,lines))
+        },
+        "STAGE_BLOCKER"=>{
+            let trimmed=detail.trim().trim_end_matches('.');
+            let (who,problem)=trimmed.rsplit_once(": ").unwrap_or(("",trimmed));
+            if waiting_payment_amount(trimmed){
+                return card("입금 확인 필요",format!("{trimmed} — 아직 입금 확인되지 않은 금액입니다."));
+            }
+            if trimmed.ends_with(" 입금 청구액 확인 필요")||problem=="입금 청구액 확인 필요"{
+                return card("입금 청구액 확인 필요",format!("{trimmed} — 청구 금액과 기존 입금 내역을 확인해 주세요."));
+            }
+            let subject=if who.is_empty(){"해당 배송 건".to_owned()}else{format!("{who}님 배송 건")};
+            match problem{
+                "운임 적용 필요"=>card("운임 적용 필요",format!("{subject}의 운임 적용 단계가 완료되지 않았습니다.")),
+                "계좌 안내 완료 필요"=>card("계좌 안내 필요",format!("{subject}의 입금 계좌 안내 단계가 완료되지 않았습니다.")),
+                "청구액 미확정"=>card("청구액 미확정",format!("{subject}의 청구액을 확정하지 못했습니다.")),
+                "입금 부족"|"입금액이 부족합니다"=>card("입금 부족",format!("{subject}의 입금액이 청구액보다 부족합니다.")),
+                "퀵 배송 운임을 직접 입력하세요"=>card("퀵 배송 운임 미입력",format!("{subject}의 퀵 배송 운임이 입력되지 않았습니다.")),
+                "판매금액 / 운임 미확정"=>card("판매금액·운임 미확정",format!("{subject}의 판매금액 또는 운임을 확정하지 못했습니다.")),
+                _=>None,
+            }
+        },
+        _=>None,
+    }
+}
+
 // Shared UI projection for confirmed orders. Never change the native issue
 // object or its original detail used by error deduplication.
 pub(crate) fn workflow_review_text(issue:&Value,label:&str,recognition:&Value)->String{

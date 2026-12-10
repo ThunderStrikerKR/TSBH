@@ -7958,16 +7958,22 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     let Some(label)=workflow_board::workflow_issue_label(issue)else{continue};
                                     // Shared review presentation; original issue identity and
                                     // native blocker messages are preserved.
-                                    let recognition=if issue["kind"]=="ADDRESS"||issue["kind"]=="MODEL"{
-                                        group.shipments.iter().find(|s|
-                                            issue["orderId"].as_str()==Some(s.order_id.as_str()) &&
-                                            issue["recipientId"].as_str()==Some(s.recipient_id.as_str()))
-                                            .map(|s|serde_json::json!({"recipients":[&s.recipient]})).unwrap_or(serde_json::Value::Null)
-                                    }else{serde_json::Value::Null};
+                                    let recognition=group.shipments.iter().find(|s|
+                                        issue["orderId"].as_str()==Some(s.order_id.as_str()) &&
+                                        issue["recipientId"].as_str()==Some(s.recipient_id.as_str()))
+                                        .map(|s|serde_json::json!({"recipients":[&s.recipient]})).unwrap_or(serde_json::Value::Null);
+                                    let presentation=review_panel::notice::review_card_message(issue,&recognition);
                                     let label=review_panel::workflow_review_text(issue,&label,&recognition);
                                     let tone=review_panel::issue_tone(issue);
                                     crate::card::review_issue_card(issues,tone,|content|{
-                                        content.add(egui::Label::new(typography::review_title(&label,tone)).wrap());
+                                        if let Some((heading,lines))=presentation.as_ref(){
+                                            content.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
+                                            for line in lines{
+                                                content.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                                            }
+                                        }else{
+                                            content.add(egui::Label::new(typography::review_title(&label,tone)).wrap());
+                                        }
                                         if issue["kind"]=="NOTICE"{
                                             let enabled=confirmed_review_editable && confirmed_controls_idle
                                                 && !group.transferred && self.workflow_ui.active_preview().is_none();
@@ -8032,8 +8038,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 review_rate_target=Some(rate);
                                             }
                                         }
-                                        if let Some(instruction)=review_panel::issue_instruction(issue){
-                                            content.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
+                                        if presentation.is_none(){
+                                            if let Some(instruction)=review_panel::issue_instruction(issue){
+                                                content.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
+                                            }
                                         }
                                         if issue["severity"].as_str()!=Some("INFO"){
                                             if review_panel::notice::has_freight_rate_targets(issue){

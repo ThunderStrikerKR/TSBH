@@ -14,6 +14,7 @@ pub(crate) struct Decision {
     pub(crate) color: String,
     color_conflict: bool,
     alias_registration_warning: Option<String>,
+    review_conflict: Option<Value>,
     pub(crate) kind: String,
     pub(crate) term: String,
     pub(crate) reason: Option<String>,
@@ -1394,6 +1395,7 @@ struct SourceIdentityEvaluation<'a>{
     kind:&'static str,
     reason:Option<String>,
     alias_registration_warning:Option<String>,
+    review_conflict:Option<Value>,
     relation_candidates:Vec<ProductRelationCandidate>,
 }
 // One independent identity/option evaluation per immutable pool.
@@ -1560,6 +1562,37 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
             declared.is_some()&&item_type.is_some()&&declared!=item_type
         }
     });
+    // Presentation evidence from the exact existing conflict operands.
+    // No new candidate search, match decision or registration mutation.
+    let review_conflict=if alias_conflict{
+        let mut registrations=scoped_aliases.iter().filter(|a|!registration_error(a))
+            .map(|a|json!({
+                "scope":if a.alias.get("clientId").and_then(Value::as_str).is_some(){"거래처별 별칭"}else{"공통 별칭"},
+                "term":str_field(a.alias,"text"),"product":lead(a.product)
+            })).collect::<Vec<_>>();
+        registrations.sort_by_key(|v|v.to_string());
+        registrations.dedup();
+        let mut models=exact.iter().map(|e|lead(e.p)).filter(|name|!name.is_empty()).collect::<Vec<_>>();
+        models.sort_unstable();models.dedup();
+        Some(json!({"registrations":registrations,"models":models}))
+    }else if category_mismatch{
+        tentative.as_ref().map(|pick|{
+            let index=&hypotheses.category_index;
+            let declared=if facts.category_ids.is_empty(){
+                facts.category.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            }else{index.labels(facts.category_ids.iter().map(String::as_str))};
+            let registered=if facts.category_ids.is_empty(){
+                category(&format!("{} {} {}",str_field(pick.p,"category"),
+                    str_field(pick.p,"subtitle"),str_field(pick.p,"name")))
+                    .into_iter().map(str::to_owned).collect::<Vec<_>>()
+            }else if index.is_legacy(){
+                vec![str_field(pick.p,"category").to_owned()]
+            }else{
+                index.labels(pick.p["categories"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            };
+            json!({"declared":declared,"registered":registered,"product":lead(pick.p)})
+        })
+    }else{None};
     let broad = (facts.category.is_some()||!facts.category_ids.is_empty()) && code_entries.is_empty() && aliases.is_empty();
     let rank_source=if !ranked_entries{Vec::new()}else if alias_conflict||category_mismatch{
         exact.clone()
@@ -1683,7 +1716,7 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
     relation_candidates.sort_by(|a,b|a.span.cmp(&b.span).then(a.product_id.cmp(&b.product_id))
         .then(a.variant_id.cmp(&b.variant_id)));
     SourceIdentityEvaluation{available,rank_source,identity_proof,explicit,color_conflict,
-        first_alias,kind,reason,alias_registration_warning,relation_candidates}
+        first_alias,kind,reason,alias_registration_warning,review_conflict,relation_candidates}
 }
 fn source_identity<'p,'a>(text:&str,pool:&'p ProductHypotheses<'a>)->&'p SourceIdentityEvaluation<'a>{
     pool.source_identity.get_or_init(||{
@@ -1788,7 +1821,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     });
     Decision {
         product_id, variant_id, name, color: explicit.unwrap_or_default(),color_conflict,
-        alias_registration_warning,kind: kind.to_owned(),
+        alias_registration_warning,review_conflict:evaluated.review_conflict.clone(),kind: kind.to_owned(),
         term: first_alias.map(|a| str_field(a,"text").to_owned())
             .unwrap_or_else(|| span.map(|(a,b)| source[a..b].to_owned())
                 .unwrap_or_else(|| source.to_owned())),
@@ -1814,6 +1847,7 @@ pub(crate) fn decision_json(decision: &Decision) -> Value {
         decision.reason.as_ref()!=Some(*w)||decision.product_id.is_none()){
         result["aliasRegistrationWarning"]=json!(warning);
     }
+    if let Some(conflict)=&decision.review_conflict{result["reviewConflict"]=conflict.clone();}
     if let Some(trace)=&decision.trace{result["decisionTrace"]=json!(trace);}
     result
 }
