@@ -307,7 +307,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
-| CI-D04 | Cargo 반복 호출 | 후보 |
+| CI-D04 | Cargo 반복 호출 | DESIGN DONE / 동일 Step 목록 재사용 승인 대기 |
 | CI-D05 | 영향 범위 분류 | 후보 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
 
@@ -413,3 +413,48 @@ CI-D01/02 PATCH/PARTIAL, CI-00~06 기존 상태 유지, CI-D04~06 후보 유지.
 - manual_workspace::manual_workspace_modal_routing_tests::manual_cards_reuse_the_real_reception_renderers
 
 기존 최초 개별 실행(509/513행), 그룹 실행(534행), 나머지 테스트 및 7개 보류 후보, 기본 success() / 종료 코드, 실행 순서, opt0/opt1 선택, manifest/bin/target/cache, Windows fixture, 기존 Workflow/Job 이름 및 trigger/concurrency, 모든 보안 및 exact-SHA 승인 의무 유지. 기존 최초 개별 실행 실패 시 후속 그룹 미실행 계약 유지. 작성한 명령에서 두 --skip 옵션만 역변환하면 기존 workflow 전체 원문과 일치. 운영 소스/다른 Workflow/테스트 함수 변경 없음. 새로운 검사, 기존 검사 실행 또는 기존 완료 로그 재조회, 추가 빌드, 수동 CI, Work 모드 없음. 설정과 추적표를 하나의 정상 커밋으로 반영하여 기존 자동 CI만 발동하도록 함. D03-C PATCH, D03-D PARTIAL: 실행 결과 미확인. D03-E 보류 유지(7개 short filter의 다른 선택 대상 부재를 확인할 기존 증거 부족). 중복 함수 실행 2개 제거 설계 반영이며 Cargo 호출/독립 컴파일 감소나 전체 시간 절감량, 3/5분 목표 달성을 선언하지 않음. CI-D01/02 및 CI-00~06 기존 판정, D04~06 후보 유지.
+
+
+### 273차 CI-D04 — Cargo 반복 호출 및 목록 재사용 설계 감사 (2026-12-11)
+
+기준 MAIN 6be78c0539bebfcdf47406e02232cff4e91f50c4. D03의 36개 workflow/22개 자동 이벤트 분류 재사용, 현재 Cargo 명령이 있는 자동 gate 소스와 기존 직접 실행 사례/관련 fixture를 대조. 기존 완료 로그 회수/실행 없음. 아래는 소스 명령 위치이며 컴파일 횟수/경과시간이 아님. 주석 제외, 퇴역 false는 별도 표기.
+
+| 자동 CI/Job | cargo test 선언 위치 | --list 선언 | 실제 반복 상한/특징 |
+|---|---:|---:|---|
+| egui-compile-gate / compile Windows | 28 | 13 | 모든 정상 단계 및 루프 확장 132회, list16; packager test2, app exact32/29와 group40, DA brand4 각각 list+run |
+| manual-classification Windows | 108 | 8 | 정상 경로 최대135회, list11; 학습 3개 상호배타 분기 중 1개, quick3/추천17/sender6/archived4 루프 반영. 이전 109는 주석 1줄 포함이므로 정정 |
+| recognition-core Ubuntu | 7 | 2 | no-run, 전체/ignored list, 독립 보고와 baseline checkout/분기; 다른 SHA/목적 유지 |
+| security-dependency-audit Windows | 8 | 0 | filter loop 포함9회, 별도 packager release run; D01 복수 harness/최소 개수 및 marker 유지 |
+| native-workbook-boundary Windows | 11 | 0 | 일반8, 조건부 benchmark2, 퇴역1; 실제 최대10 |
+| freight-sqlite-verify Windows | 16 | 0 | DA/Tauri/egui, 독립 target 및 실제 SQLite initializer/DB env 연계 유지 |
+| cell-navigation-contract Ubuntu | 8 | 0 | 동일 manifest이나 target 미지정; 다른 플랫폼/검사 보존 |
+| client-name-migration-safety Windows | 3 | 0 | DA/Tauri/egui 독립 manifest |
+| migration-output Ubuntu | 10 | 0 | owner 조건/독립 integration/rules/recognition/standalone 유지 |
+| verify-tauri | 4 | 0 | 3 active jobs/명령, 퇴역 benchmark1; 독립 platform/crate |
+| workflow-performance Ubuntu | 4 | 0 | Release output projection/caches |
+| recommendation-performance Ubuntu | 1 | 0 | 기존 --no-run JSON executable 선택 및 독립 직접 실행 benchmark |
+
+egui-unused-code의 별도 scripts/check-egui-unused.py cargo check 2종(--force-warn 생산/테스트) 및 OCR 자동 caller의 portable acceptance는 기존 별도 계약 유지. 나머지 D03 분류의 데이터 수집/정적 검사/수동 연구는 이번 반복 Cargo 대상에서 제외. compile 132 = 28 + (32-1) + (29-1) + (40-1) + 2*(4-1); manual135 = 108 - 2 + (3-1)+(17-1)+(6-1)+2*(4-1). 실제 실패/취소/조건에 따라 적어짐. list16+11=27 (ignored list 포함).
+
+| 반복 위치 | 판정 |
+|---|---|
+| compile:202/268/325 egui full list 3회 | 동일 manifest/bin/기본 profile, 별도 Step 실패 집계 및 강제 실행 전제 차이; cross-step 저장/복구 없이 합치지 않음 |
+| compile:219/340~394 DA group-filter list | 동일 manifest/target-dir/lib, 개별 단계의 발견/실행/실패 경계 유지 |
+| compile:410 native brand deletion loop | 동일 DA manifest/target-dir/lib/profile에서 네 필터 각각 list; 같은 Step 내 한 번 전체 list 재사용 가능 |
+| manual:422/437/518/623/644 egui 발견 | 같은 opt0/opt1 선택, 필터/최소개수/발견 시점이 다름; 별도 Step 유지 |
+| manual:579/589 DA archive | 첫 별도 단계의 정확히2개 발견 guard 보존, 589 네 필터 loop 안 list만 단일 조회로 축소 가능 |
+| manual:646 및 recognition-core ignored list | ignored 여부 독립 증거; 일반 list로 대체 금지 |
+
+최소 개선안(승인 전 미구현): 두 파일의 기존 각각 한 Step에서만 적용. compile의 Mandatory native brand deletion safety 및 manual의 Verify archived product reference rules. 기존 foreach 직전에 동일 --locked manifest/target-dir(compile만 기존 지정)/--lib의 cargo test -- --list를 1회 실행하고 기존 exit code 검사. 루프 안 기존 filter별 suffix 발견 조건을 그대로 유지하되 전체 목록에서 Cargo의 대소문자 구분 substring 선택과 동일하도록 case-sensitive 선별(예: $_ -clike "*${filter}: test"; 현재 8개 필터는 고정 ASCII identifier이며 glob 특수문자 없음). 기존 발견 오류 문구, 각 필터의 검사 실행 명령, 순서, native exit code/fail-fast, 강제 brand 조건, 다른 Step 및 모든 함수 그대로. 목록 조회 4->1씩, 정상 경로 총6회 감소(compile132->129, manual135->132; list16->13,11->8). 전체 list 출력은 필터 list보다 길 수 있으나 동일 harness에서 매번 Cargo 준비/프로세스 실행할 필요를 제거. 한 번의 목록 조회 실패 시 기존처럼 실패; 이후 각 함수의 발견 여부는 그 순서대로 검사. 새로운 검사/스크립트/Step/Job/Workflow/검사 그룹 병합 없음. 7개 D03 보류 selector 삭제 금지.
+
+직접 실행 파일 재사용은 큰 후보지만 현재 적용 보류. 기존 recommendation-performance.yml:31~51은 정확히 이름이 맞는 release integration executable을 JSON에서 선택, portable-acceptance.yml:131~137은 정확히 하나의 release OCR harness 선택 후 별도 승인된 실제 패키지 context 사용. 일반 cargo test를 단순 glob exe/직접 호출로 대체할 근거 아님. Cargo의 crate 작업 디렉터리, 실행 환경/PATH/DLL, 테스트 runner, build script/feature, 동일 SHA artifact 선택, 테스트별 process isolation 및 실패 집계 보존 필요. business_state.rs는 APPDATA/LOCALAPPDATA/BANDO DB 등 환경 변경 및 별도 process fixture, preview_store.rs:4061/5625는 current_exe 재실행. 동일 프로세스에 다수 filter를 합치거나 --test-threads 변경, profile/feature 변경, cargo check/no-run 삭제, 기존 ignored/정밀 benchmark와 보안 최소 개수/marker/독립 harness 변경 금지. 기존 직접 실행 사례의 제한된 환경을 전체 Windows Job에 일반화하지 않음. Cross-step 목록 공유/새 cache file 또는 범용 runner/dispatcher 개발은 이번 승인 범위에서 제외. 실제 절감 시간/빌드 횟수는 미실측, 전체 3/5분 목표 미확정.
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D04-A | 기존 자동 Cargo 호출/목록/분기 집계 | DESIGN DONE |
+| CI-D04-B | 실행 환경 및 발견/실패/fixture 계약 대조 | DESIGN DONE |
+| CI-D04-C | 동일 Step 내 DA 목록 반복 6회 제거 | PROPOSED / 승인 대기 |
+| CI-D04-D | 기존 자동 CI 결과/실제 비용 판정 | BLOCKED / 미구현 |
+| CI-D04-E | 직접 실행/교차 Step 재사용 | 보류 / 기존 증거로 동등성 미확정 |
+
+CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후보 유지. 이번은 문서-only [skip ci] 기록; 이 SHA에 exact-SHA 보안 성공 없으면 기존 배포 게이트 차단. 운영/CI 설정 미변경, 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드 없음.
