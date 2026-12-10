@@ -719,8 +719,22 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 |---|---|
 | CT-01-A 36 workflow/trigger/실제 책임 분류 | DESIGN DONE |
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
-| CT-01-C 업무 단위 MAIN 반영 주기 합리화 | PROPOSED / 승인 대기, workflow 변경0 |
+| CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
 | CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
-| CT-01-E 기존 자동 CI 성능 효과 | NOT STARTED / 미승인 |
+| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 실제 적격 업무 단위 반영 증거 대기 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
+
+### 273차 CT-01-C — 승인된 업무 단위 MAIN 반영 규율 확정 (2026-12-11)
+
+사용자 승인: 기존 검사 명령/trigger 유지, 승인된 하나의 업무 구현 단위의 불필요한 중간 MAIN 반영 최소화, 기존 원자적 커밋 및 expected_sha CAS 재사용, 타 차수 변경/이력 보호. 신규 브랜치·시스템·Workflow·검증·추가 빌드·수동 CI·검사 생략·강제 push·과잉설계·Work 금지. 기준 MAIN b29c669a110d60e20c5b8e7c323b7e0fed031443, 추적표 blob 5e354136838e58538b05e2ebe4592be1b3657758.
+
+확정 적용 규율(이 기록 이후 273차 및 동일 규율을 채택한 작업의 MAIN 반영에 적용; 타 세션 강제 집행 기능 신설 아님):
+1. 반영 단위는 사용자가 승인한 독립 업무 하나 또는 승인된 동일 구현 범위. 파일별/편집 중간별 MAIN 반영을 기본으로 삼지 않으며, 승인된 구현에 필요한 파일 및 해당 추적표 변경을 가능한 한 기존 단일 tree/commit에 묶는다. 설계 승인 전 구현 금지, 서로 다른 차수 또는 별도 승인 대기 업무를 임의로 합치지 않는다. 이미 완료한 반영을 되돌리거나 squash/rewrite하지 않는다.
+2. 기존 API의 최신 MAIN SHA/tree를 기준으로 승인 범위와 실제 변경 파일만 대조하여 blob/tree/commit을 준비. update_ref(branch=main, expected_sha=기준 SHA, force=false) 단 한 번으로 원자적 정상 반영. 타 차수의 최신 파일/변경/이력을 보존하며, CAS 충돌 시 강제 반영 금지, 최신 MAIN 및 변경 범위를 재대조한 뒤 충돌 없는 기존 승인 범위에서만 다시 준비; 충돌이 해소되지 않으면 보류.
+3. 중간 반영이 필요한 실제 독립 책임/승인 경계/잔여 결함은 별도 업무 단위로 유지. 임의 대기, 커밋 수 자체 감축을 위해 정확성·승인·격리·추적성 손상 금지. 단일 업무가 이미 단일 반영이면 추가 절감 0. 신규 브랜치 또는 임시 저장 시스템을 만들지 않는다.
+4. 최종 MAIN 반영 diff에 승인 변경 전체를 포함하여 기존 path trigger를 그대로 발동. GitHub diff 제한/불명확 경로/병렬 변경으로 기존 검사 누락 우려 시 반영 단위 분리 또는 종결 보류. 운영/CI 변경에 [skip ci] 금지. 문서 전용 기록은 기존 [skip ci] 규율만 유지하고 exact-SHA 배포 승계 금지. 모든 기존 검사·명령·profile·flags·concurrency 및 정상/관련/full 분류, 실제 학습 Worker/fixture/경고 검사/독립 보안 보존.
+5. 업무 완료/차수 종결은 기존 자동 실행의 적격 완료 증거 기준. 실패·취소·미실행·미완료를 PASS로 간주 금지, 이전 SHA의 exact 보안 증거 승계 금지. 기존 성공 검사 반복 및 별도 검증/빌드/수동 CI 금지. 필요한 기존 증거가 없으면 종결 보류. 기존 정식 배포/독립 OCR 승인 및 기존 stage/full 책임을 완화하지 않는다.
+6. 효과 판정 CT-01-E는 실제 후속 승인 업무의 원자적 MAIN 반영 횟수와 기존 자동 CI 발생/취소/완료 메타데이터만 이용. 추가 실험용 커밋·검증·로그 반복·자동 수집기 신설 금지. 이전 작업의 중간 반영 횟수와 비교 가능한 사례가 없으면 정량 절감 미확인, 새 단일 반영만으로 절감 또는 목표 달성 단정 금지. 기존 baseline 5116be66 취소 223 runner-seconds, MC-01-E 일반301.036s/관련626.323s 및 기존 compile446.589s 재사용.
+
+CT-01-C 정책 확정 및 문서 반영 책임 CLOSED(실측 종결과 별개). CT-01-D BLOCKED 유지, CT-01-E PARTIAL(실제 적격 반영/효과 증거 대기). 기존 CI-00~06, D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류, 기존 Error/Warning 및 exact-SHA 상태 불변. 이번 문서1개만 기존 blob/tree/commit 및 expected_sha CAS/force=false로 원자적 반영, [skip ci] 문서 기록. 새 branch/system/workflow/운영 변경/검사 생략/추가 build/수동 CI/Work 없음. 다른 차수에 자동 전파·강제 적용되는 기능은 없음; 해당 세션이 공식 규율을 읽고 채택해야 적용됨. 실측 절감량 미확인.
