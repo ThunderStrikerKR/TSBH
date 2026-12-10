@@ -306,7 +306,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
-| CI-D03 | 교차 workflow 중복 검사 책임 | 후보, 삭제 승인 아님 |
+| CI-D03 | 교차 workflow 중복 검사 책임 | DESIGN DONE / 교차 삭제 0, 동일 Job 2개 제외 승인 대기 |
 | CI-D04 | Cargo 반복 호출 | 후보 |
 | CI-D05 | 영향 범위 분류 | 후보 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
@@ -358,3 +358,49 @@ CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일
 기준 MAIN 1ef2c287dba2ec385f6454afd2977110c6e001b3, 기존 workflow blob b004e80a5c679f186014079992da98033252af5d. egui-compile-gate.yml의 compile Windows Job에서 checkout/toolchain/cache 직후 기존 compile_source cargo check --locked를 이동. 기존 두 packager step 순서와 실행 명령을 유지하고 id: packager_candidate, id: packager_cmd 및 최소 조건만 추가. candidate는 !cancelled() AND compile_source outcome success 또는 failure, CMD는 !cancelled() AND candidate outcome success. 초기 setup 실패로 compile_source skipped이면 candidate/CMD도 skipped. 실제 compile failure는 기존 독립 packager 검사 수행 여부를 보존하되 Job failure 유지; packager failure 이후 CMD/일반 업무 검사 중단 유지. 일반 검사 기본 success() 불변. 기존 !cancelled() && compile_source success 조건의 shared design 및 native brand deletion 두 step에는 candidate/CMD success를 추가해 기존 실질 전제 복구; 앞선 일반 회귀 실패 이후에도 기존 강제 진단 수행 조건 유지. Packager 실패 이전에도 compile 결과가 존재하게 되는 것은 승인된 순서 정상화의 의도적 차이. 취소 시 후속 실행 금지, continue-on-error 없음.
 
 기존 최소 발견28/전체 packager test, CMD --help exit0 / -Full -Update exit1 및 문자열 확인, 마지막 exit0, 모든 egui/portable/DA 검사, 강제 디자인/브랜드 검사 명령 그대로. 변경 작성 중 이동한 compile block과 2개 id/if 및 2개 수정 조건만 역변환 시 원본 workflow와 완전히 일치함을 확인. 새 검사/빌드 실행 없음. 기존 Workflow/Job 이름, cache key/roots, profile, 권한, trigger/timeout/concurrency, Ubuntu 정적 Job, 퇴역 release false, 운영/배포 코드 및 exact-SHA 보안 의무 불변. 소스 및 업무추적표 단일 정상 커밋; 기존 자동 CI만 발동. CI-D02-C PATCH, D02-D PARTIAL: 최초 compile 결과 시점과 정상 자동 CI 성공/실제 전체 비용 미확인; 전체 실행량 감소 주장 및 3/5분 목표 달성 선언 금지. CI-D01 및 CI-00~06 기존 판정 보존, CI-D03~06 후보 유지. 기존 완료 로그 재조회, 신규 검증, 추가 빌드, 기존 검사 반복, 수동 CI, Work 모드 없음.
+
+
+### 273차 CI-D03 — 자동 CI 동일 검사 책임 및 중복 실행 감사 (2026-12-11)
+
+기준 MAIN b77dc9f3cd170cb6a86169d89428f6c3cfdbc546. .github/workflows 36개 파일의 선언된 이벤트 및 실행 명령 조사: 자동 이벤트 포함 22개, workflow_dispatch 전용 14개(일부 OCR workflow는 별도 자동 caller에서도 사용). 자동 22개: 일반 Rust/SQLite/UI/보안 gate 및 recommendation/workflow-performance, 주소/공휴일 갱신, OCR 승인/후보/검토/내보내기/portable comparison. 수동 연구/정밀 benchmark 및 퇴역 false 단계는 일반 자동 비용에서 제외. OCR reviewed comparison은 동일 SHA security CI 성공을 확인하고 기존 approval-transfer/portable-acceptance를 호출; 독립 승인 및 actual Release 계약 유지. 기존 완료 로그 재조회, CI 실행 없음.
+
+| 교차 중복 | 실제 환경/조건 | 판정 |
+|---|---|---|
+| security xlsx-resource / compile / native-xlsx / manual-classification | D01/D02 기존 원본 및 동일 함수 증거 재사용. security는 전체 main push/PR, exact-SHA 배포 consumer와 통과수/marker; 나머지 scoped trigger 및 서로 다른 fail-fast/강제 조건 | 전부 유지 |
+| backup_service:: / operational_backup_tests / aggregate_jobs_survive_real_backup_and_restore_with_new_generation | verify-tauri shared-native-backup은 전체 backup_service, 최소10/no ignored/backup_path_security_tests 정확한 결과; security는 operational group 최소9, manual opt0/1, XLSX 단일 함수 | 같은 원본 포함 확정, 독립 gate/프로필 유지 |
+| verify-tauri src-tauri 전체 --lib / freight / client-name | 정상 Tauri 단위 함수 중복, 별도 path trigger/PR 범위, freight ignored benchmark 및 fixture initializer -> egui gateway DB env 연결은 full 정상 suite에서 실행되지 않음 | 유지 |
+| client-name / manual-classification client_search_tags::tests | 동일 함수 범위, client-name은 source 존재 guard 및 다른 trigger, manual opt0/1 | 유지 |
+| cell-navigation / manual-classification | 동일 cell_navigation 및 화살표 함수, Ubuntu vs Windows | 유지 |
+| compile / unused-code | 일반 check와 --force-warn 생산/test diagnostics | 유지 |
+| migration-output / recognition-core / integrated output/rules | CI-03에서 이미 적용한 기존 owner/skip, main push 경로 확인 <=300 파일 및 불명확/PR/manual fallback 유지 | 추가 삭제 없음 |
+| reception standalone / Tauri --lib | 동일 reception.rs 원본 포함, standalone serde_json only Ubuntu vs Windows Tauri/SQLite | 유지 |
+| workflow-performance / migration-output 및 recommendation | Release 성능/프로젝션과 Debug 회귀, 독립 benchmark | 유지 |
+| 주소/공휴일 / OCR 데이터/승인/실제 portable | 데이터 수집 또는 독립 승인/패키지 책임, 일반 컴파일 대체 아님 | 유지 |
+
+교차 Workflow의 강제 보안/Windows 플랫폼/feature/fixture/프로필/checkout SHA/트리거/실패 계약 전체 동등성 및 동일 SHA의 확실한 성공 증거 대체가 성립한 추가 제거 대상 0개. 서로 다른 runner의 중복 컴파일 경로는 존재하지만 cache fingerprint 및 실제 재빌드 수/시간 미확정. CI-D01/D02/CI-03 변경을 되돌리지 않음. 신규 공유 artifact, owner router, cross-workflow dependency, cache/profile 변경 없음.
+
+동일 Windows Job 내부에서 확정된 추가 중복 실행 9개: egui-manual-classification-check.yml의 manual-classification, 동일 checkout/manifest/bin/feature/target/선택된 opt0 또는 opt1/Windows fixture, 일반 성공 전제. 원본 egui-app/src/main.rs:12189~13287 및 manual_workspace.rs:3580~4216의 ordinary #[test] 함수, ignore 없음. 함수 중복은 9개이며 컴파일 9회 중복으로 환산 금지(동일 target에서 Cargo가 freshness 확인).
+
+| 원본 모듈/함수 | 기존 첫 실행 / 후속 중복 |
+|---|---|
+| manual_workspace::manual_workspace_modal_routing_tests::shipment_count_is_one_date_selector_segmented_control (3811) | 개별509 / 그룹534 |
+| manual_workspace::manual_workspace_modal_routing_tests::manual_cards_reuse_the_real_reception_renderers (3876) | 개별513 / 그룹534 |
+| manual_workspace::manual_workspace_modal_routing_tests::arrows_move_to_visible_adjacent_cells_not_text_caret_positions (3620) | 그룹534 / 개별554 |
+| manual_workspace::manual_workspace_modal_routing_tests::arrow_navigation_is_captured_before_text_edit_and_ime_is_respected (3686) | 그룹534 / 개별556 |
+| reception_workflow_admission_integration_tests::pending_display_cache_reuses_exact_projection_and_rejects_edited_receipt (12319) | 그룹453 / 개별684 |
+| reception_workflow_admission_integration_tests::periodic_workflow_read_is_advisory_but_post_commit_refresh_is_mandatory (13131) | 그룹453 / 개별694 |
+| reception_workflow_admission_integration_tests::shared_reception_metadata_keeps_cached_values_on_unchanged_revision (12901) | 그룹453 / 개별698 |
+| reception_workflow_admission_integration_tests::unchanged_workflow_revision_keeps_current_snapshot_and_selection (12923) | 그룹453 / 개별700 |
+| reception_workflow_admission_integration_tests::failed_delivery_command_never_restores_a_hidden_editor (12783) | 그룹453 / 개별702 |
+
+최소 개선 설계 승인 대기: 우선 line534 기존 manual_workspace_modal_routing_tests 실행에 위 shipment_count 및 manual_cards 두 완전한 test path만 --skip으로 추가(기존 509/513 개별 호출 그대로 유지). 두 최초 실행 실패 시 기존 default success로 후속 그룹 미실행, 다른 그룹 함수/발견/종료 계약 불변. 후속 7개 개별 short filter는 알려진 중복 함수 자체는 확정이지만 repository code-search의 정확 명칭 검색이 0건을 반환해 전체 selector 유일성 근거 미확보. 기존 source/inventory로 다른 대상이 없다는 근거가 있을 때에만 기존 후속 개별 호출 및 대응 exit guard 삭제 가능, 없으면 그대로 유지; 신규 list/검사 실행이나 0-test 통과를 만들지 않음. 첫 실행 순서 이동 금지. 따라서 현재 승인 제안은 2개 중복 함수의 후속 그룹 제외만, 기존 7개 후보 및 교차 workflow 삭제/컴파일 제거 미승인. 신규 Job/workflow/engine/검증/캐시/운영 소스 변경 없음.
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D03-A | 36 workflow 이벤트/실행 책임 조사 | DESIGN DONE |
+| CI-D03-B | 교차 동일 테스트 및 독립 계약 대조 | DESIGN DONE / 추가 교차 삭제 0 |
+| CI-D03-C | 동일 Job 내 9개 중복 중 안전한 2개 제외 | PROPOSED / 승인 대기 |
+| CI-D03-D | 기존 자동 CI 결과 판정 | BLOCKED / 미구현 |
+| CI-D03-E | 나머지 7개 개별 selector 유일성 | 보류 / 기존 증거만 사용, 신규 검증 금지 |
+
+CI-D01/02 PATCH/PARTIAL, CI-00~06 기존 상태 유지, CI-D04~06 후보 유지. 전체 비용 3/5분 목표 달성 미입증. 설계 문서만 [skip ci]로 갱신, 이 SHA의 exact-SHA 보안 성공 부재 시 기존 배포 차단 유지. 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
