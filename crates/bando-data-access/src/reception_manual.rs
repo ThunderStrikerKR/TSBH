@@ -332,18 +332,28 @@ fn edit_fields(
         // Dispatch, COD, locality and approved base freight must also be
         // replayed from the recipient-bound draft. Previously these fields
         // were silently discarded on the native SQLite commit.
-        let origin=row.get("dispatchOrigin").and_then(Value::as_str)
-            .unwrap_or("FACTORY");
-        if !crate::registered_dispatch_location(state,origin){
-            return Err("등록된 출고지를 확인하세요.".into());
+        let requested_origin=s(row,"dispatchOrigin");
+        if requested_origin.is_empty()||s(row,"dispatchOriginSource")=="AUTO"{
+            let target=&mut native["rows"][idx];
+            target["dispatchOriginSource"]=json!("AUTO");
+            if requested_origin.is_empty(){target.as_object_mut().ok_or("배송 정보 오류")?.remove("dispatchOrigin");}
+            else{target["dispatchOrigin"]=json!(requested_origin);}
+            crate::rules::shipping::resolve_reception_recipient_dispatch(state,order,target)?;
+            if !requested_origin.is_empty()&&s(target,"dispatchOrigin")!=requested_origin{
+                return Err("기본 출고지가 변경되었습니다. 최신 배송 정보를 확인하세요.".into());
+            }
+        }else{
+            if !crate::registered_dispatch_location(state,requested_origin){return Err("등록된 출고지를 확인하세요.".into());}
+            let native_row=&list(native,"rows")?[idx];
+            if s(native_row,"dispatchOrigin")!=requested_origin||s(native_row,"dispatchOriginSource")=="AUTO"{
+                apply_step("set_manual_delivery_option",native,keys,json!({
+                    "cell":{"recipientId":rid,"field":"dispatchOrigin"},
+                    "value":requested_origin,"state":state
+                }))?;
+            }
         }
-        let native_origin=s(&list(native,"rows")?[idx],"dispatchOrigin");
-        if native_origin!=origin && !(native_origin.is_empty()&&origin=="FACTORY"){
-            apply_step("set_manual_delivery_option",native,keys,json!({
-                "cell":{"recipientId":rid,"field":"dispatchOrigin"},
-                "value":origin,"state":state
-            }))?;
-        }
+        let resolved_origin=s(&list(native,"rows")?[idx],"dispatchOrigin").to_owned();
+        let origin=resolved_origin.as_str();
         let code=row.get("freightCode").and_then(Value::as_str)
             .unwrap_or("010");
         if !matches!(code,"010"|"020"){
@@ -454,7 +464,7 @@ pub(crate) fn verify_apply(
         native["documentReviewApprovals"]=json!({});
     }
     let outcome=rule("apply_manual",json!({
-        "order":order,"model":native,"assignmentOrder":keys
+        "order":order,"model":native,"assignmentOrder":keys,"state":state
     }))?;
     let mut next=outcome.get("order").filter(|v|v.is_object())
         .ok_or("수동 분류 적용 결과가 올바르지 않습니다.")?.clone();

@@ -1770,6 +1770,7 @@ impl BandoEgui {
         let old_quote=quote.clone();
         let selected_id=client_id.clone();
         let retail=row.order_type=="RETAIL";
+        let mut directory=serde_json::json!({});row.attach_directory(&mut directory);
         let mut read=screen_refresh::ReadRefresh::default();
         read.submit(ctx.clone(),move||->Result<bool,String>{
                 let state=gateway.load_business_state()?;
@@ -1778,7 +1779,8 @@ impl BandoEgui {
                     .and_then(|clients|clients.iter().find(|client|
                         client["id"].as_str()==Some(selected_id.as_str())))
                     .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
-                let order=serde_json::json!({"recipients":rows});
+                let mut order=directory;
+                order["recipients"]=serde_json::json!(rows);
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
                 ))
@@ -6967,7 +6969,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let channels=self.business_directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if businesses.is_empty()&&row.business_id.is_none(){return;}
         let enabled=self.reception_metadata_ready&&self.workflow_action.is_none()&&self.client_change.is_none()&&
-            self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none();
+            self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none()&&self.pricing_basis_check.is_none()&&self.manual_workspace.is_none();
         let old=(row.business_id.clone(),row.sales_channel_id.clone());
         let mut order=serde_json::json!({});
         row.attach_directory(&mut order);
@@ -7015,6 +7017,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         });
         if old!=(row.business_id.clone(),row.sales_channel_id.clone()){
             row.working_synced=false;
+            if row.client_id.is_some(){self.pricing_basis_due=Some(row.id.clone());}
             self.queue_source_save();
         }
     }
@@ -8158,7 +8161,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut workflow_freight_commit=false;
             let mut workflow_freight_cancel=false;
             let mut workflow_freight_option:Option<(String,serde_json::Value)>=None;
-            let mut workflow_origin_change:Option<&'static str>=None;
+            let mut workflow_origin_change:Option<String>=None;
             let mut confirmed_open:Option<(InlineTarget,String,Option<egui::Pos2>)>=None;
             let mut confirmed_commit=false;
             let mut confirmed_cancel=false;
@@ -8166,7 +8169,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut review_edit:Option<(workflow_board_ui::Selection,InlineTarget)>=None;
             let mut review_product:Option<(String,serde_json::Value)>=None;
             let mut review_add:Option<String>=None;
-            let mut review_origin:Option<(String,&'static str)>=None;
+            let mut review_origin:Option<(String,String)>=None;
             let mut review_aliases:Option<String>=None;
             let mut review_accounts=false;
             let mut review_rate_target:Option<serde_json::Value>=None;
@@ -8645,7 +8648,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             contents,origin,origin_editable,
                                             Some((ship.recipient["quickDelivery"]==true,controls_editable))
                                         );
-                                        workflow_origin_change=next_origin.filter(|selected|Some(*selected)!=origin);
+                                        workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
                                         if let (Some(checked),Some(origin))=(quick,origins.first()){
                                             workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
                                         }

@@ -578,18 +578,41 @@ fn remote_for<'a>(rows:&'a [RemoteRow],recipient:&Value)
         .map(|(_,_,decision)|decision)
 }
 
+fn project_dispatch_rows(rows:&mut Value,order:&Value){
+    let Some(rows)=rows.as_array_mut()else{return;};
+    for row in rows{
+        let Some(resolved)=list(order,"recipients").iter().find(|r|text(r,"id")==text(row,"id"))else{continue;};
+        if text(resolved,"dispatchOriginSource")!="AUTO"&&text(row,"dispatchOriginSource")!="AUTO"{continue;}
+        if let Some(fields)=row.as_object_mut(){
+            for key in ["dispatchOrigin","dispatchOriginSource","shippingCharges","shippingCharge","actualFreight"]{
+                if let Some(value)=resolved.get(key){fields.insert(key.into(),value.clone());}
+                else{fields.remove(key);}
+            }
+        }
+        if let Some(items)=row.get_mut("items").and_then(Value::as_array_mut){
+            for item in items{
+                if let Some(quoted)=list(resolved,"items").iter().find(|i|text(i,"id")==text(item,"id")){
+                    item["origin"]=quoted["origin"].clone();
+                }
+            }
+        }
+    }
+}
 // Read-only preview from the SAME native quote as the intake pane.
 // No arithmetic or default tariff is calculated in the worksheet renderer.
 fn manual_view_quote(
-    gateway:&dyn BandoGateway,order:&Value,model:&Value,keys:&[String],
+    gateway:&dyn BandoGateway,order:&Value,model:&mut Value,keys:&[String],
     client_id:Option<&str>,previous:Option<&Value>
 )->Option<Value>{
     let id=client_id?;
     let preview=rule(gateway,json!({
-        "action":"preview_manual","order":order,"model":model,"assignmentOrder":keys
+        "action":"preview_manual","order":order,"model":&*model,"assignmentOrder":keys
     })).ok()?;
-    let updated=preview.get("order")?;
+    let mut updated=preview.get("order")?.clone();
     let state=gateway.load_business_state().ok()?;
+    crate::gateway::rules::resolve_reception_dispatch(&state,&mut updated).ok()?;
+    project_dispatch_rows(&mut model["rows"],&updated);
+    let updated=&updated;
     let company=crate::gateway::rules::is_direct_shipment(updated)
         .then(||crate::gateway::rules::direct_shipment_party(&state));
     let client=if let Some(company)=company.as_ref(){company}
@@ -657,7 +680,7 @@ fn price_input_snapshot(order:&Value)->Value{
         json!({
             "id":get("id"),"address":get("address"),
             "officialLocality":crate::gateway::rules::official_remote_locality(recipient),
-            "dispatchOrigin":get("dispatchOrigin"),
+            "dispatchOrigin":get("dispatchOrigin"),"dispatchOriginSource":get("dispatchOriginSource"),
             "freightCode":get("freightCode"),
             "shippingCharges":get("shippingCharges"),
             "quickDelivery":get("quickDelivery"),
@@ -670,7 +693,7 @@ fn price_input_snapshot(order:&Value)->Value{
         })
     }).collect::<Vec<_>>();
     json!({
-        "applyVat":root("applyVat"),
+        "salesChannelId":root("salesChannelId"),"applyVat":root("applyVat"),
         "vatRateBps":root("vatRateBps"),
         "freightCode":root("freightCode"),
         "recipients":recipients
@@ -1089,7 +1112,7 @@ pub fn apply_inline(
         "action":"preview_manual","order":&order,"model":&model,
         "assignmentOrder":&keys
     }))?;
-    let updated=applied.get("order").filter(|v|v.is_object())
+    let mut updated=applied.get("order").filter(|v|v.is_object())
         .ok_or("수정한 주문 정보를 확인할 수 없습니다.")?.clone();
     let (quote,quote_error)=if let Some(id)=source.client_id.as_deref(){
         let result=(||->Result<Value,String>{
@@ -1134,6 +1157,7 @@ pub fn apply_inline(
             "recipientId":change.recipient_id
         });
     }
+    if let Some(quoted)=quote.as_ref(){project_dispatch_rows(&mut model["rows"],&quoted["order"]);project_dispatch_rows(&mut updated["recipients"],&quoted["order"]);}
     Ok(Event::Applied{
         order_id:source.id.clone(),raw:source.raw.clone(),
         order_type:source.order_type.clone(),client_id:source.client_id.clone(),
@@ -1345,7 +1369,7 @@ impl ManualWorkspace {
                 }
                 let remote_rows=resolve_remote_rows(service.as_ref(),&model);
                 let view_quote=manual_view_quote(
-                    service.as_ref(),&order,&model,&keys,row.client_id.as_deref(),None
+                    service.as_ref(),&order,&mut model,&keys,row.client_id.as_deref(),None
                 );
                 Ok(Outcome::Initial{order,model,assignment_order:keys,remote_rows,view_quote})
             })();
@@ -1926,7 +1950,7 @@ impl ManualWorkspace {
                         .map(str::to_owned)).collect()).unwrap_or_else(||keys.clone());
                 let remote_rows=refresh_remote_rows(service.as_ref(),&next,&model,
                     &previous_remote_rows);
-                let view_quote=manual_view_quote(service.as_ref(),&order,&next,
+                let view_quote=manual_view_quote(service.as_ref(),&order,&mut next,
                     &assignment_order,selected_client.as_deref(),previous_view_quote.as_ref());
                 Ok(Outcome::Updated{
                     model:next,assignment_order,remote_rows,view_quote
@@ -1965,7 +1989,7 @@ impl ManualWorkspace {
                     .ok_or("수동 분류 적용 결과를 확인할 수 없습니다.")?.clone();
                 let price_inputs_unchanged=
                     price_input_snapshot(&order)==price_input_snapshot(&updated);
-                let order=updated;
+                let mut order=updated;
                 let (quote,quote_error)=if let Some(id)=selected_client.as_deref(){
                     let result=(||->Result<Value,String>{
                         let state=service.load_business_state()?;
@@ -2004,6 +2028,8 @@ impl ManualWorkspace {
                         )))
                     }
                 }else{(None,None)};
+                let mut model=model;
+                if let Some(quoted)=quote.as_ref(){project_dispatch_rows(&mut model["rows"],&quoted["order"]);project_dispatch_rows(&mut order["recipients"],&quoted["order"]);}
                 Ok(Outcome::Applied{
                     order,model,assignment_order:keys,quote,quote_error
                 })
@@ -2722,9 +2748,7 @@ impl ManualWorkspace {
                                                                 ));
                                                             }
                                                             items_ui.add_space(theme::SPACE_8);
-                                                            let origin=if text(row,"dispatchOrigin")=="STORE"{
-                                                                "STORE"
-                                                            }else{"FACTORY"};
+                                                            let origin=text(row,"dispatchOrigin");
                                                             let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
                                                                 items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate)));
                                                             if let Some(checked)=quick{

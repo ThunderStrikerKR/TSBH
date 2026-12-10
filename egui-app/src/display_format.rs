@@ -50,9 +50,24 @@ pub(crate) fn dispatch_location_label(settings:&serde_json::Value,id:&str)->Stri
 }
 pub(crate) fn publish_dispatch_labels(ctx:&eframe::egui::Context,settings:&serde_json::Value){
     let labels=[dispatch_location_label(settings,"STORE"),dispatch_location_label(settings,"FACTORY")];
-    ctx.data_mut(|data|data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-labels"),labels));
+    let mut choices=vec![("STORE".to_owned(),labels[0].clone()),("FACTORY".to_owned(),labels[1].clone())];
+    for row in settings["dispatchLocations"].as_array().into_iter().flatten(){
+        if row["active"]==false{continue;}
+        if let Some(id)=row["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY")){
+            choices.push((id.to_owned(),dispatch_location_label(settings,id)));
+        }
+    }
+    ctx.data_mut(|data|{
+        data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-labels"),labels);
+        data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-choices"),choices);
+    });
 }
 pub(crate) fn reception_dispatch_labels(ctx:&eframe::egui::Context)->[String;2]{
     ctx.data(|data|data.get_temp(eframe::egui::Id::new("saved-dispatch-location-labels")))
         .unwrap_or_else(||["매장".to_owned(),"공장".to_owned()])
+}
+
+pub(crate) fn reception_dispatch_choices(ctx:&eframe::egui::Context)->Vec<(String,String)>{
+    ctx.data(|data|data.get_temp(eframe::egui::Id::new("saved-dispatch-location-choices")))
+        .unwrap_or_else(||{let labels=reception_dispatch_labels(ctx);vec![("STORE".into(),labels[0].clone()),("FACTORY".into(),labels[1].clone())]})
 }

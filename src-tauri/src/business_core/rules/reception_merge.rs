@@ -262,7 +262,7 @@ fn apply(payload:&Value)->Result<Value,String>{
                 clone_field(recipient,prior,key)?;
             }
         }
-        for key in ["confirmedFields","dispatchOrigin","actualFreight","freightCode",
+        for key in ["confirmedFields","dispatchOrigin","dispatchOriginSource","actualFreight","freightCode",
                     "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","validationApprovals","customerInquiries"]{
             clone_field(recipient,prior,key)?;
         }
@@ -328,20 +328,6 @@ fn apply(payload:&Value)->Result<Value,String>{
     }
     scope_recognition_ids(required_str(previous,"id")?,&mut parsed,&mut candidates)?;
     for recipient in &mut parsed {super::issues::prune_validation_approvals(recipient);}
-    if !str_field(previous,"orderType").is_empty(){
-        for recipient in &mut parsed {
-            if field(recipient,"dispatchOrigin").is_null(){
-                set(recipient,"dispatchOrigin",json!("FACTORY"))?;
-            }
-            let origin=field(recipient,"dispatchOrigin").clone();
-            if !super::shipping::registered_dispatch_location(state,origin.as_str().unwrap_or("")){
-                return Err("등록된 출고지를 확인하세요.".into());
-            }
-            if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
-                for item in items {set(item,"origin",origin.clone())?;}
-            }
-        }
-    }
     let mut next=previous.clone();
     set(&mut next,"analysisEvidence",candidates)?;
     set(&mut next,"senderReview",field(evidence,"senderReview").clone())?;
@@ -369,6 +355,7 @@ fn apply(payload:&Value)->Result<Value,String>{
     super::document_review::prune(&mut next);
     // Match the original TypeScript's atomic post-merge freight calculation.
     // No transient null/empty-version state may reach React.
+    super::shipping::resolve_reception_dispatch(state,&mut next)?;
     let freight=super::shipping::reception_recommend_for_client(&next,state,client)?;
     let fee=field(&freight,"total").clone();
     set(&mut next,"shippingFee",fee)?;

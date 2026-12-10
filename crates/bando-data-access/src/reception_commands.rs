@@ -173,7 +173,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     let prior_channel=previous.get("salesChannelId").cloned();
     // Only the existing Rust reception transition is allowed to reset and
     // replace a changed raw source; never patch the Order fields by hand.
-    let previous=if manual.is_some(){
+    let mut previous=if manual.is_some(){
         // The employee's approved manual model is replayed against a fresh
         // native order shell. Source-backed orders attach fresh recognition;
         // direct-entry orders intentionally keep source evidence absent.
@@ -189,6 +189,20 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
         }))?)?
     }else{previous};
 
+    // Attach the selected directory before recognition and pricing.
+    if let Some(value)=prior_business.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+        previous["businessId"]=value;
+    }
+    if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+        previous["salesChannelId"]=value;
+    }
+    for key in ["businessId","salesChannelId"]{
+        if let Some(value)=request.get(key){
+            let id=value.as_str().ok_or("사업자 및 판매처 선택 형식 오류")?;
+            if id.is_empty(){previous.as_object_mut().ok_or("주문 형식 오류")?.remove(key);}
+            else{previous[key]=value.clone();}
+        }
+    }
     // Source-backed reception runs native recognition and merges evidence.
     // Direct entry has no original source, so it skips recognition entirely
     // and replays the same manual model against a blank native order.
@@ -238,7 +252,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
         "explicitEdit":true, "persistedOrders":[]
     }))?)?;
     let mut manual_quote=None;
-    if manual.is_some(){
+    if manual.is_some()||next.get("salesChannelId").and_then(Value::as_str).is_some_and(|id|!id.is_empty()){
         // The *same* read-only native quote as the egui editing preview:
         // item unit price overrides, quantity, per-recipient base charges,
         // COD, and remote 2x are resolved against this transaction's state.
@@ -265,21 +279,6 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             "order":&next, "client":selected_client
         }))?
     };
-    // Capture the default on the authoritative working save, preserving
-    // existing identity across recognition/manual replay.
-    if let Some(value)=prior_business.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
-        next["businessId"]=value;
-    }
-    if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
-        next["salesChannelId"]=value;
-    }
-    for key in ["businessId","salesChannelId"]{
-        if let Some(value)=request.get(key){
-            let id=value.as_str().ok_or("사업자 및 판매처 선택 형식 오류")?;
-            if id.is_empty(){next.as_object_mut().ok_or("주문 형식 오류")?.remove(key);}
-            else{next[key]=value.clone();}
-        }
-    }
     crate::rules::workflow::capture_order_directory(&state,&mut next,selected_client)?;
     let working_version = expected_working_version.unwrap_or(0).checked_add(1)
         .ok_or("미확정 주문 버전 범위를 초과했습니다.")?;

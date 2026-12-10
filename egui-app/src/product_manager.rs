@@ -2358,14 +2358,23 @@ impl ProductManager {
                                         origin_ui.add_enabled_ui(editable&&!busy,|input|{
                                             let width=input.available_width().max(1.0);
                                             crate::dropdown::management_dropdown(
-                                                input,if origin=="STORE"{store_label.as_str()}else{factory_label.as_str()},
+                                                input,if origin.is_empty(){"판매 경로 기본 출고지"}else if origin=="STORE"{store_label.as_str()}else if origin=="FACTORY"{factory_label.as_str()}else{before.as_str()},
                                                 width,true,|options|{
+                                                    crate::dropdown::management_dropdown_option(
+                                                        options,&mut origin,String::new(),"판매 경로 기본 출고지");
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,
                                                         "FACTORY".into(),&factory_label);
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,
                                                         "STORE".into(),&store_label);
+                                                    for location in origin_settings["dispatchLocations"].as_array().into_iter().flatten(){
+                                                        if location["active"]==false{continue;}
+                                                        if let Some(id)=location["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY")){
+                                                            let label=crate::display_format::dispatch_location_label(origin_settings,id);
+                                                            crate::dropdown::management_dropdown_option(options,&mut origin,id.to_owned(),&label);
+                                                        }
+                                                    }
                                                 });
                                         });
                                         if origin!=before{draft["origin"]=json!(origin);}

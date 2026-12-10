@@ -5,7 +5,7 @@
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
-pub(crate) const SCHEMA_VERSION:u64=5;
+pub(crate) const SCHEMA_VERSION:u64=6;
 
 fn value<'a>(row:&'a Value,key:&str)->&'a Value{
     row.get(key).unwrap_or(&Value::Null)
@@ -21,7 +21,7 @@ fn rule_inputs(rule:&Value)->Value{
         "version":value(rule,"version"),"fees":value(rule,"fees"),
         "perItem":value(rule,"perItem"),
         "maxBundle":value(rule,"maxBundle"),
-        "maxConfirmed":value(rule,"maxConfirmed")
+        "maxConfirmed":value(rule,"maxConfirmed"),"dispatchLocationId":value(rule,"dispatchLocationId")
     })
 }
 /// Retain only the minimal rows used to compute the native quote basis.
@@ -29,6 +29,7 @@ fn rule_inputs(rule:&Value)->Value{
 /// Never store the recipient name, address, phone or full product master here.
 pub fn order_inputs(order:&Value)->Value{
     json!({"recipients":list(order,"recipients").iter().map(|row|json!({
+        "dispatchOrigin":value(row,"dispatchOrigin"),"dispatchOriginSource":value(row,"dispatchOriginSource"),
         "items":list(row,"items").iter().map(|item|json!({
             "productId":value(item,"productId"),
             "variantId":value(item,"variantId"),
@@ -50,7 +51,8 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     let mut combination_keys=BTreeSet::<String>::new();
     let mut catalog_priced=BTreeSet::<(String,String)>::new();
     for recipient in list(order,"recipients"){
-        for origin in ["FACTORY","STORE"]{
+        let origins=list(recipient,"items").iter().map(|i|text(i,"origin")).collect::<BTreeSet<_>>();
+        for origin in origins{
             let mut grouped=BTreeMap::<String,i64>::new();
             for item in list(recipient,"items"){
                 let pid=text(item,"productId");
@@ -69,7 +71,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
                     .saturating_add(count);
                 grouped.insert(key,next);
             }
-            if !grouped.is_empty(){
+            if !origin.is_empty()&&!grouped.is_empty(){
                 combination_keys.insert(format!("{}|{}",origin,grouped.iter()
                     .map(|(key,count)|format!("{key}:{count}"))
                     .collect::<Vec<_>>().join("|")));
@@ -120,7 +122,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
             text(record,"id")==group &&
             record.get("deletedAt").is_none_or(Value::is_null)
         );
-        let standalone_rule=if !group_is_active{
+        let standalone_rule=if !group_is_active||origin.as_str().is_none_or(str::is_empty){
             value(value(shipping,"productRules"),&pid)
         }else{&Value::Null};
         chosen_products.push(json!({
@@ -136,6 +138,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
         relevant_groups.push(json!({
             "id":group_id,
             "deletedAt":group.map(|g|value(g,"deletedAt")).unwrap_or(&Value::Null),
+            "dispatchLocationId":group.map(|g|value(g,"dispatchLocationId")).unwrap_or(&Value::Null),
             "current":rule_inputs(group.map(|g|value(g,"current")).unwrap_or(&Value::Null))
         }));
     }
@@ -152,6 +155,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
         // and client exemption were represented consistently per shipment.
         "schema":SCHEMA_VERSION,
         "orderInputs":order_inputs(order),
+        "dispatch":crate::gateway::rules::reception_dispatch_basis(state,order),
         "client":{
             "id":value(client,"id"),"tier":value(client,"tier"),
             "shippingFeeExcluded":value(client,"shippingFeeExcluded"),

@@ -243,7 +243,8 @@ pub fn prepare_cancellable(
             "clientId":"","now":now,"orderType":source.order_type,"directShipment":direct
         }))?;
         check_cancelled(cancel)?;
-        let blank=required(&created,"order")?;
+        let mut blank=required(&created,"order")?.clone();
+        source.attach_directory(&mut blank);
         let changed=if direct{
             let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
         }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
@@ -350,7 +351,8 @@ pub fn prepare_cancellable(
         "clientId":"", "now":now, "orderType":source.order_type,"directShipment":direct,
     }))?;
     check_cancelled(cancel)?;
-    let blank=required(&created,"order")?;
+    let mut blank=required(&created,"order")?.clone();
+        source.attach_directory(&mut blank);
     let changed=if direct{
         let mut order=blank.clone();order["clientSnapshot"]=client.clone();json!({"order":order})
     }else{gateway.execute(ReadOperation::ChangeOrderClient,json!({
@@ -481,7 +483,7 @@ pub fn prepare_cancellable(
         "pricingBasis":crate::pricing_basis::snapshot(&state,client,order),
     });
     let mut display=evidence;
-    if direct{display["recipients"]=order["recipients"].clone();}
+    if direct||source.sales_channel_id.is_some(){display["recipients"]=order["recipients"].clone();}
     crate::reception_service::scope_display_recognition(&source.id,&mut display)?;
     Ok(ChangeResult {
         client_id:target_id.to_owned(),

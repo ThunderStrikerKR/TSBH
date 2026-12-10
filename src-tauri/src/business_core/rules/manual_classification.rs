@@ -134,22 +134,11 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
     set(&mut next,"analysisRaw",original.clone())?;
     set(&mut next,"analysisClientId",field(order,"clientId").clone())?;
     set(&mut next,"pricesLocked",json!(false))?;
-    let order_has_type=order.get("orderType").is_some_and(|v|v.as_str().is_some_and(|s|!s.is_empty()));
+    super::shipping::resolve_reception_dispatch(field(payload,"state"),&mut next)?;
     let recipients=next.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or("배송 행이 없습니다.")?;
     for recipient in recipients.iter_mut(){
         super::issues::prune_validation_approvals(recipient);
-        if order_has_type {
-            if recipient.get("dispatchOrigin").is_none_or(Value::is_null){
-                set(recipient,"dispatchOrigin",json!("FACTORY"))?;
-            }
-            let origin=field(recipient,"dispatchOrigin").clone();
-            if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
-                for item in items {
-                    set(item,"origin",origin.clone())?;
-                }
-            }
-        }
         set(recipient,"sources",json!([]))?;
         if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
             for item in items {
@@ -385,12 +374,13 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         match option {
             "dispatchOrigin" => {
                 let origin=value.as_str().ok_or("발송지를 선택하세요.")?;
-                if !super::shipping::registered_dispatch_location(field(payload,"state"),origin){
+                if !super::shipping::active_dispatch_location(field(payload,"state"),origin){
                     return Err("등록된 출고지를 선택하세요.".into());
                 }
                 let old=recipient.get("dispatchOrigin").and_then(Value::as_str)
                     .unwrap_or("FACTORY").to_owned();
                 set(recipient,"dispatchOrigin",json!(origin))?;
+                if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOriginSource");}
                 if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
                     for item in items{set(item,"origin",json!(origin))?;}
                 }

@@ -284,6 +284,7 @@ pub(super) fn reception_quote(payload:&Value)->Result<Value,String>{
 }
 
 fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Value,String>{
+    super::shipping::resolve_reception_quote_dispatch(state,&mut order)?;
     // Drafts inherit the selected dealer's default. An explicit recipient
     // override always wins. Store the resolved default for the UI and the
     // first-confirmation workflow; do not modify any confirmed order.
@@ -373,7 +374,8 @@ impl ReceptionEditQuoteCache{
             return reception_quote(payload);
         }
         let master=json!({"products":field(state,"products"),
-            "shipping":field(state,"shipping"),"client":client});
+            "shipping":field(state,"shipping"),"client":client,
+            "dispatch":super::shipping::reception_dispatch_basis(state,original)});
         let mut header=original.clone();
         header.as_object_mut().ok_or("발주서 형식 오류")?.remove("recipients");
         // These two derived fields are overwritten by every native quote.

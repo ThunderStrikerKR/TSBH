@@ -86,19 +86,7 @@ fn reset_edit(order:&mut Value,state:&Value,reason:&str,now:&str,
         ("postpaidApproved",json!(false)),("status",json!("REVIEW"))] {
         set(order,key,value)?;
     }
-    if !str_field(order,"orderType").is_empty() {
-        for row in order["recipients"].as_array_mut()
-            .ok_or("수취인 목록을 확인하세요.")? {
-            if !has_value(field(row,"dispatchOrigin")) {
-                set(row,"dispatchOrigin",json!("FACTORY"))?;
-            }
-            let origin=field(row,"dispatchOrigin").clone();
-            for item in row["items"].as_array_mut()
-                .ok_or("상품 목록을 확인하세요.")? {
-                set(item,"origin",origin.clone())?;
-            }
-        }
-    }
+    super::shipping::resolve_reception_dispatch(state,order)?;
     set(order,"updatedAt",json!(now))?;
     if recalculate_shipping {
         set(order,"shippingMode",json!("AUTO"))?;
@@ -300,6 +288,7 @@ fn change_confirmed_dispatch_origin(payload:&Value)->Result<Value,String>{
     let mut state=before.clone();
     let mut recipient=previous.clone();
     set(&mut recipient,"dispatchOrigin",json!(origin))?;
+    if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOriginSource");}
     for item in recipient["items"].as_array_mut().ok_or("상품 목록 오류")?{
         set(item,"origin",json!(origin))?;
     }

@@ -36,11 +36,12 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
         if !registered(pid){return false;}
         let Some(product)=find_by_id(field(state,"products"),pid)else{return false;};
         let actual=str_field(product,"origin");
-        if (custom||!matches!(actual,""|"STORE"|"FACTORY"))&&actual!=origin{return false;}
+        if !actual.is_empty()&&(custom||!matches!(actual,"STORE"|"FACTORY"))&&actual!=origin{return false;}
+        if actual.is_empty()&&rule_for_at(shipping,product,origin).1.is_none(){return false;}
         if let Some(group)=find_by_id(field(shipping,"groups"),str_field(product,"shippingGroupId")){
             if !str_field(group,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(group,origin){return false;}
         }
-        if active_group(shipping,product).is_none(){
+        if active_group_at(shipping,product,tariff_origin(product,origin)).is_none(){
             let rule=field(field(shipping,"productRules"),pid);
             if !str_field(rule,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(rule,origin){return false;}
         }
@@ -134,34 +135,45 @@ pub fn dispatch_tariff_matches(scope:&Value,origin:&str)->bool{
     if assigned.is_empty(){matches!(origin,""|"STORE"|"FACTORY")}
     else{assigned==origin}
 }
-fn product_rule<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
+fn product_rule_at<'a>(shipping:&'a Value,product:&Value,origin:&str)->Option<&'a Value>{
     let rule=field(field(shipping,"productRules"),str_field(product,"id"));
-    rule.as_object().filter(|_|dispatch_tariff_matches(rule,str_field(product,"origin"))).map(|_|rule)
+    rule.as_object().filter(|_|dispatch_tariff_matches(rule,origin)).map(|_|rule)
 }
-pub(super) fn active_group<'a>(shipping: &'a Value, product: &Value) -> Option<&'a Value> {
-    let group_id = str_field(product, "shippingGroupId");
-    rows(field(shipping, "groups")).iter()
-        .find(|g| str_field(g, "id") == group_id && !has_value(field(g, "deletedAt"))
-            && dispatch_tariff_matches(g,str_field(product,"origin")))
+fn product_rule<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
+    product_rule_at(shipping,product,str_field(product,"origin"))
 }
-pub(super) fn rule_for<'a>(shipping: &'a Value, product: &Value) -> (Option<&'a Value>, Option<&'a Value>) {
-    let group = active_group(shipping, product);
-    let rule = group.map(|g| field(g, "current")).or_else(||product_rule(shipping,product));
-    (group, rule)
+fn active_group_at<'a>(shipping:&'a Value,product:&Value,origin:&str)->Option<&'a Value>{
+    let group_id=str_field(product,"shippingGroupId");
+    rows(field(shipping,"groups")).iter()
+        .find(|g|str_field(g,"id")==group_id&&!has_value(field(g,"deletedAt"))&&dispatch_tariff_matches(g,origin))
+}
+pub(super) fn active_group<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
+    active_group_at(shipping,product,str_field(product,"origin"))
+}
+pub(super) fn rule_for<'a>(shipping:&'a Value,product:&Value)->(Option<&'a Value>,Option<&'a Value>){
+    rule_for_at(shipping,product,str_field(product,"origin"))
+}
+fn rule_for_at<'a>(shipping:&'a Value,product:&Value,origin:&str)->(Option<&'a Value>,Option<&'a Value>){
+    let group=active_group_at(shipping,product,origin);
+    (group,group.map(|g|field(g,"current")).or_else(||product_rule_at(shipping,product,origin)))
+}
+fn tariff_origin<'a>(product:&'a Value,origin:&'a str)->&'a str{
+    let assigned=str_field(product,"origin");if assigned.is_empty(){origin}else{assigned}
 }
 fn combination_versions(key: &str, shipping: &Value, state: &Value) -> Vec<(String, String)> {
     let mut versions = Vec::new();
+    let origin=key.split('|').next().unwrap_or("");
     for chunk in key.split('|').skip(1) {
         let pid = chunk.split('@').next().unwrap_or("");
         let product = find_by_id(field(state, "products"), pid);
-        let group = product.and_then(|p| active_group(shipping, p));
+        let group = product.and_then(|p|active_group_at(shipping,p,tariff_origin(p,origin)));
         let group_id = group.map(|g| str_field(g, "id")).unwrap_or("individual");
         assign(&mut versions, format!("assignment:{pid}"), group_id.to_string());
         let rule_key = group.map(|g| format!("group:{}",str_field(g,"id")))
             .unwrap_or_else(|| format!("product:{pid}"));
         let version = group.map(|g| str_field(field(g,"current"),"version"))
             .or_else(|| {
-                product.and_then(|p|product_rule(shipping,p)).and_then(|r|r.get("version")).and_then(Value::as_str)
+                product.and_then(|p|product_rule_at(shipping,p,tariff_origin(p,origin))).and_then(|r|r.get("version")).and_then(Value::as_str)
             })
             .unwrap_or("unregistered");
         assign(&mut versions, rule_key, version.to_string());
@@ -201,6 +213,127 @@ pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
     if matches!(id,"STORE"|"FACTORY"){return true;}
     !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|
         str_field(row,"id")==id&&matches!(str_field(row,"mode"),"DIRECT"|"REQUEST"))
+}
+
+/// New work may only select active entries. Historical registration remains
+/// available independently of activation.
+pub fn active_dispatch_location(state:&Value,id:&str)->bool{
+    registered_dispatch_location(state,id)&&rows(field(field(state,"settings"),"dispatchLocations")).iter()
+        .find(|r|str_field(r,"id")==id).is_none_or(|r|field(r,"active")!=false)
+}
+fn reception_channel<'a>(state:&'a Value,order:&Value)->Option<&'a Value>{
+    let id=str_field(order,"salesChannelId");
+    if id.is_empty(){return None;}
+    find_by_id(field(field(state,"settings"),"salesChannels"),id)
+}
+pub fn reception_dispatch_basis(state:&Value,order:&Value)->Value{
+    let id=str_field(order,"salesChannelId");
+    if id.is_empty(){return Value::Null;}
+    let channel=reception_channel(state,order);
+    let default=channel.map(|r|str_field(r,"defaultDispatchLocationId")).unwrap_or("");
+    let mut origins=std::collections::BTreeSet::new();
+    if !default.is_empty(){origins.insert(default);}
+    for row in rows(field(order,"recipients")){
+        let origin=str_field(row,"dispatchOrigin");if !origin.is_empty(){origins.insert(origin);}
+        for item in rows(field(row,"items")){
+            let origin=str_field(item,"origin");if !origin.is_empty(){origins.insert(origin);}
+            if let Some(product)=find_by_id(field(state,"products"),str_field(item,"productId")){
+                let origin=str_field(product,"origin");if !origin.is_empty(){origins.insert(origin);}
+            }
+        }
+    }
+    json!({"channelId":id,"active":channel.map(|r|field(r,"active")),
+        "defaultDispatchLocationId":default,"locations":origins.into_iter()
+            .map(|id|json!({"id":id,"active":active_dispatch_location(state,id),"mode":dispatch_mode(state,id)})).collect::<Vec<_>>()})
+}
+/// Legacy nonempty recipient origins with no provenance are explicit, not
+/// guessed defaults. AUTO is written only by new automatic initialization.
+/// An unassigned product uses the selected channel; a saved catalog origin wins.
+pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:&mut Value)->Result<(),String>{
+    let old=str_field(recipient,"dispatchOrigin").to_owned();
+    let auto=old.is_empty()||str_field(recipient,"dispatchOriginSource")=="AUTO";
+    let channel=reception_channel(state,order);
+    let has_channel=!str_field(order,"salesChannelId").is_empty();
+    let authoritative=state.get("settings").is_some_and(Value::is_object);
+    if has_channel&&authoritative&&channel.is_none_or(|r|field(r,"active")==false){
+        return Err("사용 중인 판매 경로를 선택하세요.".into());
+    }
+    if auto&&has_channel&&!authoritative&&channel.is_none(){
+        // A state-free manual model must not invent a channel default.
+        super::set(recipient,"dispatchOriginSource",json!("AUTO"))?;
+        return Ok(());
+    }
+    let mut origin=old.clone();
+    if auto{
+        if let Some(channel)=channel{
+            let default=str_field(channel,"defaultDispatchLocationId");
+            let mut chosen:Option<String>=None;
+            let mut conflict=false;
+            let mut missing=false;
+            if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
+                for item in items{
+                    let pid=str_field(item,"productId");
+                    let assigned=find_by_id(field(state,"products"),pid).map(|p|str_field(p,"origin")).unwrap_or("");
+                    let candidate=if assigned.is_empty(){default}else{assigned};
+                    if candidate.is_empty()||!active_dispatch_location(state,candidate){
+                        missing|=!pid.is_empty()||!str_field(item,"name").trim().is_empty();
+                        super::set(item,"origin",json!(""))?;
+                        continue;
+                    }
+                    conflict|=chosen.as_deref().is_some_and(|previous|previous!=candidate);
+                    if chosen.is_none(){chosen=Some(candidate.to_owned());}
+                    super::set(item,"origin",json!(candidate))?;
+                }
+            }
+            origin=if conflict||missing{String::new()}else{chosen.unwrap_or_else(||default.to_owned())};
+            if !origin.is_empty()&&!active_dispatch_location(state,&origin){origin.clear();}
+        }else if old.is_empty()||authoritative{
+            // Preserve the established non-channel workflow.
+            origin="FACTORY".to_owned();
+        }
+        super::set(recipient,"dispatchOriginSource",json!("AUTO"))?;
+    }
+    if auto&&!old.is_empty()&&old!=origin{
+        if let Some(map)=recipient.as_object_mut(){
+            map.remove("shippingCharge");map.remove("actualFreight");
+            if let Some(charges)=map.get_mut("shippingCharges").and_then(Value::as_object_mut){
+                charges.retain(|id,_|!origin.is_empty()&&id==&origin);
+            }
+        }
+    }
+    if origin.is_empty(){
+        if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOrigin");}
+        return Ok(());
+    }
+    if authoritative&&!registered_dispatch_location(state,&origin){return Err("등록된 출고지를 확인하세요.".into());}
+    super::set(recipient,"dispatchOrigin",json!(origin))?;
+    if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
+        for item in items{super::set(item,"origin",json!(origin))?;}
+    }
+    Ok(())
+}
+pub fn resolve_reception_dispatch(state:&Value,order:&mut Value)->Result<(),String>{
+    if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked")||str_field(order,"orderType").is_empty(){return Ok(());}
+    let context=json!({"salesChannelId":field(order,"salesChannelId")});
+    for row in order.get_mut("recipients").and_then(Value::as_array_mut).ok_or("배송 행을 확인하세요.")?{
+        resolve_reception_recipient_dispatch(state,&context,row)?;
+    }
+    Ok(())
+}
+/// The quote does not reinterpret historical no-channel inputs. For newly
+/// automatic rows, a missing common location requires a deliberate choice
+/// before pricing; mixed catalog origins are never silently homogenized.
+pub(super) fn resolve_reception_quote_dispatch(state:&Value,order:&mut Value)->Result<(),String>{
+    if !str_field(order,"salesChannelId").is_empty()||rows(field(order,"recipients")).iter()
+        .any(|r|str_field(r,"dispatchOriginSource")=="AUTO"){
+        resolve_reception_dispatch(state,order)?;
+        if rows(field(order,"recipients")).iter().any(|r|str_field(r,"dispatchOriginSource")=="AUTO"&&
+            str_field(r,"dispatchOrigin").is_empty()&&rows(field(r,"items")).iter().any(|i|
+                !str_field(i,"productId").is_empty()||!str_field(i,"name").trim().is_empty())){
+            return Err("상품별 출고지가 다르거나 지정되지 않았습니다. 배송 건을 나누거나 출고지를 선택하세요.".into());
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the legacy ordering of quote bundles. Additional locations
@@ -269,12 +402,12 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 let product = find_by_id(field(state,"products"),str_field(item,"productId"))
                     .filter(|p|super::catalog_membership::registered_product(p));
                 let Some(product) = product else { unknown = true; continue };
-                let (group, basis) = rule_for(shipping,product);
+                let (group,basis)=rule_for_at(shipping,product,tariff_origin(product,origin));
                 let scoped=group.is_some_and(|g|!str_field(g,"dispatchLocationId").is_empty())
                     || basis.is_some_and(|r|!str_field(r,"dispatchLocationId").is_empty());
                 if (has_value(field(recipient,"dispatchOrigin"))||scoped||!matches!(origin,"STORE"|"FACTORY")
                     ||!matches!(str_field(product,"origin"),""|"STORE"|"FACTORY"))
-                    && str_field(product,"origin") != origin {
+                    && !str_field(product,"origin").is_empty() && str_field(product,"origin") != origin {
                     unknown = true;
                     continue;
                 }

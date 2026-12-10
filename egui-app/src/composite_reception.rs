@@ -600,13 +600,14 @@ pub fn reception_freight_row_controls(
 /// A selected action remains visually active, not disabled-looking.
 pub fn reception_item_origin_action_editable(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool
-)->Option<&'static str>{
+)->Option<String>{
     reception_origin_and_quick(ui,dispatch_origin,editable,None).0
 }
 pub(crate) fn reception_origin_and_quick(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
-)->(Option<&'static str>,Option<bool>){
+)->(Option<String>,Option<bool>){
     let labels=crate::display_format::reception_dispatch_labels(ui.ctx());
+    let choices=crate::display_format::reception_dispatch_choices(ui.ctx());
     let mut selection=None;
     let mut quick_change=None;
     ui.horizontal(|bar|{
@@ -619,11 +620,21 @@ pub(crate) fn reception_origin_and_quick(
                 let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
                 response.clicked()
             };
-            if button(right,&labels[0],dispatch_origin==Some("STORE")){
-                selection=Some("STORE");
-            }
-            if button(right,&labels[1],dispatch_origin==Some("FACTORY")){
-                selection=Some("FACTORY");
+            if choices.len()>2||dispatch_origin.is_some_and(|id|!id.is_empty()&&!matches!(id,"STORE"|"FACTORY")){
+                let mut selected=dispatch_origin.unwrap_or("").to_owned();
+                let before=selected.clone();
+                let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.as_str())
+                    .unwrap_or(if before.is_empty(){"출고지 선택"}else{before.as_str()});
+                let width=right.available_width().min(160.0).max(1.0);
+                crate::dropdown::management_dropdown(right,caption,width,editable,|menu|{
+                    for (id,name) in &choices{
+                        crate::dropdown::management_dropdown_option(menu,&mut selected,id.clone(),name);
+                    }
+                });
+                if selected!=before{selection=Some(selected);}
+            }else{
+                if button(right,&labels[0],dispatch_origin==Some("STORE")){selection=Some("STORE".into());}
+                if button(right,&labels[1],dispatch_origin==Some("FACTORY")){selection=Some("FACTORY".into());}
             }
             right.label(typography::caption("출고지:"));
         });
