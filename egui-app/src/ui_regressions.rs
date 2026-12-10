@@ -421,7 +421,9 @@ mod management_async_behavior_regression_tests {
 
         let messages=include_str!("automatic_message_manager.rs");
         assert!(messages.contains("if !self.loaded{"));
-        assert!(messages.contains("crate::card::management_pending_primary_card(ui);"));
+        assert!(messages.contains("crate::card::measured_management_section_card(ui,|card|{"));
+        assert!(messages.contains("crate::button::management_subtabs(body,"));
+        assert!(!messages.contains("align_management_primary_card("));
         assert!(messages.contains("self.start_save("));
         assert!(messages.contains("pub fn show_confirmation("));
 

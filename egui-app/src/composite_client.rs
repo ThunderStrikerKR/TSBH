@@ -10,16 +10,15 @@ use crate::table::{paint_table_galley,management_client_column_widths,management
 use crate::card::paint_reception_client_summary_surface;
 use crate::text_fit::fitted_client_name;
 
-/// Select a single-column management table row. A title-only choice uses
-/// the shared compact row; a product with a state caption retains its
-/// existing two-line height. All rows share table fill and rule geometry.
+/// Flat navigation choice: no table header, stripes or row rules.
+/// A product with a state caption retains its two-line height.
 /// Painting is confined to the reserved fixed-height rectangle, so hover
 /// and selected styles never change the following row positions.
 pub fn management_chooser_row(
-    ui:&mut Ui,title:&str,status:&str,selected:bool,index:usize
+    ui:&mut Ui,title:&str,status:&str,selected:bool
 )->Response{
     let width=ui.available_width().max(1.0);
-    let height=if status.is_empty(){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}
+    let height=if status.is_empty(){theme::ACTION_QUIET_HEIGHT}
         else{theme::MANAGEMENT_CHOOSER_ROW_HEIGHT};
     let (rect,response)=ui.shared_allocate_exact_size(
         Vec2::new(width,height),Sense::click()
@@ -29,14 +28,16 @@ pub fn management_chooser_row(
     #[cfg(test)]
     crate::ui_test_support::record_control_response("chooser row",&response,ui.clip_rect(),None);
     let painter=ui.painter().clone();
-    if selected{
-        crate::highlight::paint_fill(&painter,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-    }else{
-        paint_management_interactive_row_background(&painter,rect,index,response.hovered());
+    let highlight=if selected{Some(crate::highlight::Role::LinkedPreview)}
+        else if response.hovered(){Some(crate::highlight::Role::RowHover)}else{None};
+    if let Some(role)=highlight{
+        crate::highlight::paint_fill(&painter,rect,crate::highlight::Geometry::Control,role);
     }
-    let primary=typography::management_table_cell_galley(
-        ui,title,typography::ManagementTableCellRole::ClientName
-    );
+    let text_ink=if selected{theme::linked_preview_palette().text}
+        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
+    let primary=egui::WidgetText::from(typography::body(title).color(text_ink))
+        .into_galley(ui,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Body);
+    let overflow=primary.size().x>(width-2.0*theme::SPACE_12).max(0.0);
     let secondary=(!status.is_empty()).then(||typography::client_table_metadata_galley(
         ui,status,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
     ));
@@ -47,15 +48,16 @@ pub fn management_chooser_row(
         egui::pos2(x,rect.top()),egui::pos2(rect.right()-theme::SPACE_12,rect.bottom())
     );
     let ink=painter.with_shared_clip(content_rect);
-    ink.galley(egui::pos2(x,y),primary,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+    ink.galley(egui::pos2(x,y),primary,text_ink);
     if let Some(secondary)=secondary{
         ink.galley(
             egui::pos2(x,y+lines-secondary.size().y),
             secondary,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
         );
     }
-    paint_management_table_row_rule(&painter,rect);
-    response
+    crate::ui_primitives::overflow_tooltip(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),overflow,title
+    )
 }
 
 /// Read-only presentation of a canonical client. Used by both management

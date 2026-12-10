@@ -622,34 +622,27 @@ impl AutomaticMessageManager {
         visible
         })
     }
-    fn message_list_heading(ui:&mut Ui,label:&str){
-        let header=crate::table::management_inline_list_table_header(ui);
-        let content=crate::table::master_header_begin(ui,header.header_rect,header.header_content_rect);
-        let text=typography::management_table_header_galley(ui,label);
-        crate::table::heading(ui,content,content,ui.clip_rect(),
-            crate::table::HeadingAlign::Left(theme::SPACE_12),text,None);
-        crate::table::header_finish(ui,header.header_rect);
-    }
     fn general_list(&mut self,ui:&mut Ui,target:&mut Option<Destination>,height:f32){
         ui.horizontal(|heading|{
             heading.label(typography::section_heading("상황별 자동 메시지"));
             settings_help::icon(heading,"상황별 자동 메시지");
         });
         crate::ui_primitives::section_divider(ui);
-        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Table);
+        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         let list_height=crate::scrollbar::management_single_list_scroll_height(ui,height,0.0);
         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("auto-template-types")
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(list_height).auto_shrink([false,false])
             .show(ui,|list|{
-                let width=list.available_width();
-                crate::table::management_table_row_body(list,width);
-                for category in ["확인 안내","색상 및 수량","모델 및 옵션","입금 안내"]{
-                    Self::message_list_heading(list,category);
-                    for (row,(index,def)) in TEMPLATES.iter().enumerate()
-                        .filter(|(_,def)|def.category==category).enumerate(){
+                crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::ExplicitVertical);
+                for (group,category) in ["확인 안내","색상 및 수량","모델 및 옵션","입금 안내"].into_iter().enumerate(){
+                    if group>0{list.add_space(theme::SPACE_12);}
+                    list.label(typography::caption(category));
+                    list.add_space(theme::SPACE_4);
+                    for (index,def) in TEMPLATES.iter().enumerate()
+                        .filter(|(_,def)|def.category==category){
                         if crate::composite_client::management_chooser_row(
-                            list,def.label,"",index==self.selected,row
+                            list,def.label,"",index==self.selected
                         ).clicked(){
                             *target=Some(Destination::Template(index));
                         }
@@ -667,28 +660,26 @@ impl AutomaticMessageManager {
         crate::input::management_search_field(ui,&mut self.product_search,width,"상품명 검색");
         ui.add_space(theme::SPACE_8);
         let visible=self.provisional_visible();
-        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Table);
+        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         let list_height=crate::scrollbar::management_single_list_scroll_height(ui,height,0.0);
         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("provisional-notice-products")
             .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .max_height(list_height).auto_shrink([false,false])
             .show(ui,|list|{
-                let width=list.available_width();
-                crate::table::management_table_row_body(list,width);
-                Self::message_list_heading(list,"상품명");
+                crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::ExplicitVertical);
                 if visible.is_empty(){
                     crate::ui_primitives::management_body_state_inline(list,if self.product_search.trim().is_empty(){
                         "아직 등록된 안내문이 없습니다. 상품을 검색해 추가하세요."
                     }else{"검색 결과가 없습니다."});
                 }
-                for (row,&index) in visible.iter().enumerate(){
+                for &index in visible.iter(){
                     let product=&self.products[index];
                     let id=product_id(product);
                     let caption=if self.draft_notices.contains_key(id){
                         "안내문 등록됨"
                     }else{"안내문 미등록"};
                     let choice=crate::composite_client::management_chooser_row(
-                        list,product_name(product),caption,self.selected_product==id,row
+                        list,product_name(product),caption,self.selected_product==id
                     );
                     #[cfg(test)]
                     crate::ui_test_support::record("notice product row",choice.rect);
@@ -727,7 +718,7 @@ impl AutomaticMessageManager {
         let _=description;
         crate::ui_primitives::section_divider(ui);
         let mut content=Self::template_value(&self.draft_templates,def);
-        let label=ui.label(typography::subsection_heading("복사용 자동 메시지 편집"));
+        let label=ui.label(typography::subsection_heading("안내 문구 편집"));
         #[cfg(test)]
         crate::ui_test_support::record("message editor label",label.rect);
         #[cfg(not(test))]
@@ -755,8 +746,8 @@ impl AutomaticMessageManager {
             )));
             settings_help::icon(metadata,"자동 표시 항목");
         });
-        ui.add_space(theme::SPACE_8);
-        ui.label(typography::subsection_heading("예시 미리보기"));
+        crate::ui_primitives::section_divider(ui);
+        ui.label(typography::subsection_heading("메시지 미리보기"));
         let frame=crate::card::preview_surface_frame();
         let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
         let preview=frame.show(ui,|preview|{
@@ -813,7 +804,7 @@ impl AutomaticMessageManager {
                 else{self.draft_notices.insert(id.into(),json!(content.clone()));self.product_cache.invalidate();}
                 self.error=None;
             }
-            ui.add_space(theme::SPACE_8);
+            crate::ui_primitives::section_divider(ui);
             ui.label(typography::subsection_heading("계좌안내에 표시될 위치"));
             let frame=crate::card::preview_surface_frame();
             let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
@@ -839,7 +830,7 @@ impl AutomaticMessageManager {
             ));
         }
     }
-    pub fn show(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>,page_origin_y:f32){
+    pub fn show(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>,_page_origin_y:f32){
         self.poll();
         self.sync_tab_navigation();
         crate::floating_notice::sync(
@@ -851,98 +842,96 @@ impl AutomaticMessageManager {
             crate::floating_notice::Tone::Error,
             self.error.as_deref()
         );
-        // The nested message tabs follow the same guide as the client
-        // page's main heading and tabs, without moving either editor card.
-        let tab=crate::ui_layout::management_top_content(ui,|top|
-            crate::button::management_tabs(top,&[
-                ("상황별 공통 안내",self.section==Section::General,true),
-                ("잠정 상품 선택 안내",self.section==Section::Provisional,true),
-            ])
-        );
         ui.push_id(("automatic-message-navigation",self.section as usize,self.tab_snapshots.epoch(self.section as usize)),|ui|{
-        ui.add_space(theme::SPACE_12);
-        if !self.loaded{
-            crate::card::align_management_primary_card(ui,page_origin_y);
-            crate::card::management_pending_primary_card(ui);
-            return;
-        }
-        let mut target=tab.map(|index|Destination::Subtab(
-            if index==0{Section::General}else{Section::Provisional}
-        ));
-        // Two functional regions, matching the original left-list/right-edit
-        // workspace. Do not import Freight's large KPI cards into this editor.
-        // The extra message sub-tab stays above the shared primary card line.
-        crate::card::align_management_primary_card(ui,page_origin_y);
-        let width=ui.available_width().max(1.0);
-        let gap=theme::SPACE_12;
-        let available=(width-gap).max(2.0);
-        let left_width=(width*0.35).clamp(250.0,theme::FAMILY_LIST_WIDTH)
-            .min(available*0.4);
-        let right_width=crate::card::remaining_column_width(width,left_width,gap).max(1.0);
-        // Use the actual remaining management pane height. A 340pt
-        // minimum previously forced the footer below short windows.
+        // Editors do not reserve the master table's missing KPI area.
+        // The subtab and two independently scrolling panes share one card.
         let height=(ui.available_height()-theme::SPACE_8).max(1.0);
         let card_min_height=crate::card::management_card_min_height_for_insets(
             height,theme::SECTION_PADDING,theme::SECTION_PADDING
         );
+        let mut target=None;
         let mut save=false;
-        ui.horizontal(|panes|{
-            crate::ui_layout::apply_spacing_role(panes,crate::ui_layout::SpacingRole::SplitWorkspace);
-            crate::ui_layout::workspace_pane(panes,left_width,height,true,|list|{
-                    crate::card::measured_management_section_card(list,|body|{
-                        crate::card::fill_management_primary_card(body,card_min_height);
-                        let width=body.available_width();
-                        crate::ui_layout::fixed_row(body,egui::vec2(width,card_min_height),
-                            Layout::top_down(Align::Min),|list|{
-                                if self.section==Section::General{
-                                    self.general_list(list,&mut target,card_min_height);
-                                }else{self.provisional_list(list,&mut target,card_min_height);}
-                            });
+        crate::card::measured_management_section_card(ui,|card|{
+            crate::card::fill_management_primary_card(card,card_min_height);
+            let width=card.available_width();
+            crate::ui_layout::fixed_row(card,egui::vec2(width,card_min_height),
+                Layout::top_down(Align::Min),|body|{
+                    let tab=crate::button::management_subtabs(body,&[
+                        ("상황별 공통 안내",self.section==Section::General,true),
+                        ("잠정 상품 선택 안내",self.section==Section::Provisional,true),
+                    ]);
+                    crate::ui_primitives::section_divider(body);
+                    if !self.loaded{return;}
+                    target=tab.map(|index|Destination::Subtab(
+                        if index==0{Section::General}else{Section::Provisional}
+                    ));
+                    let height=(card_min_height-(body.cursor().top()-body.min_rect().top())).max(1.0);
+                    let width=body.available_width().max(1.0);
+                    let gap=theme::SPACE_12;
+                    let available=(width-2.0*gap-theme::SOFT_DIVIDER_WIDTH).max(2.0);
+                    let left_width=(width*0.30).clamp(250.0,theme::FAMILY_LIST_WIDTH)
+                        .min(available*0.4);
+                    let right_width=(available-left_width).max(1.0);
+                    body.horizontal(|panes|{
+                        crate::ui_layout::apply_spacing_role(panes,crate::ui_layout::SpacingRole::SplitWorkspace);
+                        crate::ui_layout::workspace_pane(panes,left_width,height,true,|list|{
+                            let (pane_rect,_)=crate::ui_layout::fixed_row(list,egui::vec2(left_width,height),
+                                Layout::top_down(Align::Min),|list|{
+                                    if self.section==Section::General{
+                                        self.general_list(list,&mut target,height);
+                                    }else{self.provisional_list(list,&mut target,height);}
+                                });
+                            #[cfg(test)]
+                            crate::ui_test_support::record("message list pane",pane_rect);
+                            #[cfg(not(test))]
+                            let _=pane_rect;
+                        });
+                        let (rule,_)=panes.shared_allocate_exact_size(
+                            egui::vec2(theme::SOFT_DIVIDER_WIDTH,height),egui::Sense::hover()
+                        );
+                        theme::paint_soft_rule(panes.painter(),rule);
+                        crate::ui_layout::workspace_pane(panes,right_width,height,true,|editor|{
+                            let (pane_rect,_)=crate::ui_layout::fixed_row(editor,egui::vec2(right_width,height),
+                                Layout::top_down(Align::Min),|panel|{
+                                    let width=panel.available_width();
+                                    let viewport=(height-theme::INPUT_HEIGHT-theme::SECTION_DIVIDER_HEIGHT).max(1.0);
+                                    let (fields_rect,_)=crate::ui_layout::fixed_row(panel,egui::vec2(width,viewport),
+                                        Layout::top_down(Align::Min),|fields_host|{
+                                            crate::scrollbar::apply_management_scroll_role(fields_host,crate::scrollbar::ManagementScrollRole::Standard);
+                                            crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                                                .id_salt(("automatic-message-editor-fields",self.selected,self.selected_product.as_str()))
+                                                .max_height(viewport).auto_shrink([false,false])
+                                                .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                                                .show(fields_host,|fields|{
+                                                    crate::ui_layout::apply_spacing_role(fields,crate::ui_layout::SpacingRole::WorkflowDetail);
+                                                    if self.section==Section::General{
+                                                        self.general_editor(fields);
+                                                    }else{self.provisional_editor(fields);}
+                                                });
+                                        });
+                                    #[cfg(test)]
+                                    crate::ui_test_support::record("message fields viewport",fields_rect);
+                                    #[cfg(not(test))]
+                                    let _=fields_rect;
+                                    crate::ui_primitives::section_divider(panel);
+                                    crate::ui_layout::fixed_row(panel,egui::vec2(width,theme::INPUT_HEIGHT),
+                                        Layout::right_to_left(Align::Center),|right|{
+                                            let action=crate::button::action(right,
+                                                "변경사항 저장",
+                                                ButtonRole::Primary,self.writable()&&!self.busy()
+                                                    &&self.dirty());
+                                            #[cfg(test)]
+                                            crate::ui_test_support::record("message save button",action.rect);
+                                            save=action.clicked();
+                                        });
+                                });
+                            #[cfg(test)]
+                            crate::ui_test_support::record("message editor pane",pane_rect);
+                            #[cfg(not(test))]
+                            let _=pane_rect;
+                        });
                     });
-                }
-            );
-            crate::ui_layout::workspace_pane(panes,right_width,height,true,|editor|{
-                    crate::card::measured_management_section_card(editor,|body|{
-                        crate::card::fill_management_primary_card(body,card_min_height);
-                        let width=body.available_width();
-                        crate::ui_layout::fixed_row(body,egui::vec2(width,card_min_height),
-                            Layout::top_down(Align::Min),|panel|{
-                                let viewport=(card_min_height-theme::INPUT_HEIGHT-theme::SECTION_DIVIDER_HEIGHT).max(1.0);
-                                let (fields_rect,_)=crate::ui_layout::fixed_row(panel,egui::vec2(width,viewport),
-                                    Layout::top_down(Align::Min),|fields_host|{
-                                        crate::scrollbar::apply_management_scroll_role(fields_host,crate::scrollbar::ManagementScrollRole::Standard);
-                                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                            .id_salt(("automatic-message-editor-fields",self.selected,self.selected_product.as_str()))
-                                            .max_height(viewport).auto_shrink([false,false])
-                                            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                                            .show(fields_host,|fields|{
-                                                crate::ui_layout::apply_spacing_role(fields,crate::ui_layout::SpacingRole::WorkflowDetail);
-                                                if self.section==Section::General{
-                                                    self.general_editor(fields);
-                                                }else{self.provisional_editor(fields);}
-                                            });
-                                    });
-                                #[cfg(test)]
-                                crate::ui_test_support::record("message fields viewport",fields_rect);
-                                #[cfg(not(test))]
-                                let _=fields_rect;
-                                crate::ui_primitives::section_divider(panel);
-                                crate::ui_layout::fixed_row(panel,egui::vec2(width,theme::INPUT_HEIGHT),
-                                    Layout::right_to_left(Align::Center),|right|{
-                                        let action=crate::button::action(right,
-                                            "변경사항 저장",
-                                            ButtonRole::Primary,self.writable()&&!self.busy()
-                                                &&self.dirty());
-                                        #[cfg(test)]
-                                        crate::ui_test_support::record("message save button",action.rect);
-                                        save=action.clicked();
-                                    });
-                            });
-                        // One-off save errors use the shared floating notice.
-                        // Initial-load errors above stay visible as page state.
-                    });
-                }
-            );
+                });
         });
         if save{self.start_save(Arc::clone(&gateway),ui.ctx().clone());}
         if let Some(destination)=target{
@@ -1052,10 +1041,13 @@ mod message_template_block_tests{
                     samples=TRACE.with(|trace|trace.borrow_mut().take().unwrap());
                 }
                 let cards=samples.iter().filter(|(role,_)|*role=="section card").map(|(_,r)|*r).collect::<Vec<_>>();
-                assert_eq!(cards.len(),2,"template {index}, screen {screen:?}");
-                let (list,editor)=(cards[0],cards[1]);
-                assert!(work.expand(1.0).contains_rect(list)&&work.expand(1.0).contains_rect(editor),
-                    "cards must fit workspace: {list:?} {editor:?} vs {work:?}");
+                assert_eq!(cards.len(),1,"template {index}, screen {screen:?}");
+                let list=samples.iter().find(|(role,_)|*role=="message list pane").unwrap().1;
+                let editor=samples.iter().find(|(role,_)|*role=="message editor pane").unwrap().1;
+                assert!(work.expand(1.0).contains_rect(cards[0])
+                    &&cards[0].contains_rect(list)&&cards[0].contains_rect(editor),
+                    "panes must fit the shared workspace: {list:?} {editor:?} vs {work:?}");
+                assert!(list.right()<editor.left());
                 assert!((list.top()-editor.top()).abs()<=1.0);
                 assert!((list.bottom()-editor.bottom()).abs()<=1.0);
                 let fields=samples.iter().find(|(role,_)|*role=="message fields viewport").unwrap().1;
@@ -1114,13 +1106,13 @@ mod message_template_block_tests{
             ..Default::default()
         },|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
-                let single=crate::composite_client::management_chooser_row(ui,"상세주소 부족","",true,0);
-                let double=crate::composite_client::management_chooser_row(ui,"검증 상품","안내문 등록됨",false,1);
+                let single=crate::composite_client::management_chooser_row(ui,"상세주소 부족","",true);
+                let double=crate::composite_client::management_chooser_row(ui,"검증 상품","안내문 등록됨",false);
                 rects=Some((single.rect,double.rect));
             });
         });
         let (single,double)=rects.unwrap();
-        assert!((single.height()-theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<0.5);
+        assert!((single.height()-theme::ACTION_QUIET_HEIGHT).abs()<0.5);
         assert!(double.height()>single.height());
         let labels=crate::ui_test_support::painted_text_rects(&output,"상세주소 부족");
         assert_eq!(labels.len(),1);

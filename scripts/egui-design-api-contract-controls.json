@@ -63,6 +63,7 @@
     "module | pub ( crate ) fn icon_action_button ( ui : & mut Ui , label : & str , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn kakao_menu_icon ( ui : & mut Ui ) -> Response {",
     "module | pub ( crate ) fn management_date_segment ( ui : & mut Ui , label : & str , width : f32 , edge : ManagementDateSegmentEdge ) -> Response {",
+    "module | pub ( crate ) fn management_subtabs ( ui : & mut Ui , labels : & [ ( & str , bool , bool ) ] ) -> Option < usize > {",
     "module | pub ( crate ) fn management_tabs ( ui : & mut Ui , labels : & [ ( & str , bool , bool ) ] ) -> Option < usize > {",
     "module | pub ( crate ) fn notification_button ( ui : & mut Ui , unread : usize ) -> Response {",
     "module | pub ( crate ) fn paint_button_hover ( ui : & Ui , response : & Response , geometry : crate :: highlight :: Geometry ) {",

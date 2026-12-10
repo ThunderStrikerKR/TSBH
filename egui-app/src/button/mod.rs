@@ -751,6 +751,27 @@ pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<u
     pressed
 }
 
+/// Secondary navigation inside an editor card: reuse the management tab
+/// action and indicate the current mode with the shared blue underline.
+pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
+    let mut pressed=None;
+    ui.horizontal_wrapped(|bar|{
+        bar.spacing_mut().item_spacing.x=theme::SPACE_4;
+        for (index,(title,active,enabled)) in labels.iter().enumerate(){
+            let response=action(bar,title,ButtonRole::ManagementTab,*enabled);
+            if *active{
+                let rect=Rect::from_min_max(
+                    egui::pos2(response.rect.left(),response.rect.bottom()-theme::SPACE_2),
+                    response.rect.right_bottom()
+                );
+                crate::highlight::paint_stripe(bar.painter(),rect,crate::highlight::Role::LinkedPreview);
+            }
+            if response.clicked(){pressed=Some(index);}
+        }
+    });
+    pressed
+}
+
 /// The add/rollback modes occupy exactly the same header action slot.
 /// Never insert a pending-assignment action between the item and freight rows.
 pub(crate) struct HeaderActionState{enabled:bool,required:bool}

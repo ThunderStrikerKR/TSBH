@@ -1479,6 +1479,7 @@ const highlightContracts = {
   "floating_notice.rs":{"show":{"highlight :: action_hover (":1}},
   "button/mod.rs":{
     "paint_button_hover":{"highlight :: action_hover (":1},
+    "management_subtabs":{"highlight :: paint_stripe (":1},
     "action_with_palette":{"highlight :: action_widget (":1,"highlight :: button_geometry (":1},
     "workflow_fixed_action":{"highlight :: fixed_action_surface (":1},
     "date_navigation_button_surface":{"highlight :: action_widget (":1},
@@ -1492,7 +1493,7 @@ const highlightContracts = {
     "paint_manual_assignment_recommendation":{"highlight :: paint (":1},
     "paint_manual_source_drag_preview":{"highlight :: paint_parts (":2}},
   "category_tree/mod.rs":{"category_tree_row":{"highlight :: paint (":1}},
-  "composite_client.rs":{"management_chooser_row":{"highlight :: paint (":1},
+  "composite_client.rs":{"management_chooser_row":{"highlight :: paint_fill (":1},
     "management_row_with_tags":{"highlight :: paint_fill (":1,"highlight :: paint_outline (":1}},
   "checkbox/mod.rs":{"checkbox":{"highlight :: checked_checkbox (":1}},
   "dropdown/mod.rs":{"management_dropdown_option_palette":{"highlight :: dropdown_options (":1},
