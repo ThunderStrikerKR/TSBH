@@ -83,9 +83,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: |
-            egui-app -> target
-            crates/bando-data-access -> ../../egui-app/target
+          key: single-root-v2
+          workspaces: egui-app -> target
       - name: Verify actual binary XLSX and native business rules
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --test native_workbooks -- --nocapture
       - name: Verify client workbook transactional backup and CAS

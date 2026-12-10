@@ -384,7 +384,6 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
       # Optimize test execution, not the production release profile. Keep
       # the existing debug-only paths and overflow/contract assertions.
-      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
       CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
       CARGO_PROFILE_TEST_OVERFLOW_CHECKS: 'true'
     timeout-minutes: 50
@@ -399,13 +398,22 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: bash scripts/ci-precision-scope.sh learning "$BASE_SHA"
+      - name: Select existing Windows test profile
+        shell: bash
+        env:
+          LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' || steps.learning_precision.outputs.boundary_full != 'false' }}
+        run: |
+          level=1
+          if [[ "$LEARNING_FULL" == false ]]; then level=0; fi
+          echo "CARGO_PROFILE_TEST_OPT_LEVEL=$level" >> "$GITHUB_ENV"
+          echo "Windows test optimization level: $level"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: test-opt1
-          workspaces: |
-            egui-app -> target
-            crates/bando-data-access -> ../../egui-app/target
+          key: test-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-single-root-v2
+          # egui already includes bando-data-access as a path dependency.
+          # Do not clean the same target again using the smaller DB graph.
+          workspaces: egui-app -> target
       # cargo test compiles the current application; the independent quick compile gate remains.
       - name: Verify order history row expansion and explicit detail action
         shell: pwsh
@@ -436,21 +444,21 @@ jobs:
       - name: Verify protected automatic message variables and native editing
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui message_template_block_tests -- --nocapture
       - name: Verify operating DB launch safeguards
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml production_launch_defaults_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui production_launch_defaults_tests -- --nocapture
       - name: Verify reception storage root
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml preview_data_root_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui preview_data_root_tests -- --nocapture
       - name: Verify inline editing persists order-scoped recognition IDs and assignment links
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml inline_recognition_identity_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui inline_recognition_identity_tests -- --nocapture
       - name: Verify order confirmation commits the active cell before resuming
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_workflow_admission_integration_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_workflow_admission_integration_tests -- --nocapture
       - name: Verify source autosave deletion acknowledgement and stale snapshot protection
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml source_delta_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui source_delta_tests -- --nocapture
       - name: Verify durable recognition correction evidence and legacy audit migration
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_edit_audit_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_edit_audit_tests -- --nocapture
       - name: Verify folder image identity, decode and native change notification
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml folder_image_inbox_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui folder_image_inbox_tests -- --nocapture
       - name: Verify source-grounded correction candidate extraction
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml recognition::corrections::tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui recognition::corrections::tests -- --nocapture
       - name: Verify pattern-isolated learning ledger and lifecycle
         shell: pwsh
         env:
@@ -459,33 +467,33 @@ jobs:
         run: |
           if ($env:BOUNDARY_FULL -ne 'false') {
             # Stage, release and explicit full validation keep all 20 tests.
-            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
+            cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui pattern_learning -- --nocapture
           } elseif ($env:LEARNING_FULL -ne 'false') {
             # Keep the real integrated learning worker, approval and replay
             # on related development. Only defer the 1030-order scale test.
-            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent
+            cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent
           } else {
-            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent --skip preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit
+            cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent --skip preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify content-fitted manual popup and Reception source-pane geometry
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_workspace_layout_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_workspace_layout_tests -- --nocapture
       - name: Verify document source review and manual ownership
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml document_review::tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui document_review::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml document_raw_edit_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui document_raw_edit_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml raw_correction_review_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui raw_correction_review_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify authoritative replay of document review decisions
         run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals -- --nocapture
       - name: Verify H05 historical order display, editing and SQLite backup restoration
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml order_history_detail::tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui order_history_detail::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml order_history_manager::tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui order_history_manager::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml rules::history::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -494,15 +502,15 @@ jobs:
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml date_navigation_segmented_control_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui date_navigation_segmented_control_tests -- --nocapture
       - name: Verify recipient arrows alone disable while the 1/N label remains visible
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_recipient_navigation_state_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_recipient_navigation_state_tests -- --nocapture
       - name: Verify manual shipment count uses one segmented control and preserves resize flow
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml shipment_count_is_one_date_selector_segmented_control -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shipment_count_is_one_date_selector_segmented_control -- --nocapture
       - name: Verify direct input shares the manual worksheet without source evidence
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml direct_input_workspace_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui direct_input_workspace_tests -- --nocapture
       - name: Verify intake and manual share the current editable worksheet master
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_cards_reuse_the_real_reception_renderers -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_cards_reuse_the_real_reception_renderers -- --nocapture
       - name: Verify shared telephone paste and native editing
         shell: pwsh
         run: |
@@ -514,55 +522,55 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify live money cell and quantity stepper contracts
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml money_live_format_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui money_live_format_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_quantity_step_keeps_unit_out_of_native_draft_and_respects_bounds -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_quantity_step_keeps_unit_out_of_native_draft_and_respects_bounds -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify nested modal input routing
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml modal_input_routing_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui modal_input_routing_tests -- --nocapture
       - name: Reproduce modal pointer clicks and shared linked-cell blue emphasis
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_nested_prompt_regression_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_nested_prompt_regression_tests -- --nocapture
       - name: Verify manual modal routing and Escape behavior
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_workspace_modal_routing_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_workspace_modal_routing_tests -- --nocapture
       - name: Verify React-equivalent pending quantity guards
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_pending_interaction_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_pending_interaction_tests -- --nocapture
       - name: Verify manual source ownership and Unicode hit testing
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_span_projection_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_span_projection_tests -- --nocapture
       - name: Verify both click orders and drag share native assignment validation
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_assignment_gesture_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_assignment_gesture_tests -- --nocapture
       - name: Verify shared product click routing and manual draft detail policy
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml item_editor::tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui item_editor::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_item_editor_integration_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_item_editor_integration_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify freight inquiry visibility preserves checkbox geometry
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_cod_selector_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_cod_selector_tests -- --nocapture
       - name: Verify shared button blue hover and keyboard focus palette
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml shared_action_style_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shared_action_style_tests -- --nocapture
       - name: Verify one-touch message typography, hover geometry and shared palette
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml one_touch::tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui one_touch::tests -- --nocapture
       - name: Verify manual arrow navigation follows visible worksheet rows
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml arrows_move_to_visible_adjacent_cells_not_text_caret_positions -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui arrows_move_to_visible_adjacent_cells_not_text_caret_positions -- --nocapture
       - name: Verify arrow interception happens before TextEdit and preserves Korean IME
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml arrow_navigation_is_captured_before_text_edit_and_ime_is_respected -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui arrow_navigation_is_captured_before_text_edit_and_ime_is_respected -- --nocapture
       - name: Verify manual quantity, address and quote behavior
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_remote_row_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_remote_row_tests -- --nocapture
       - name: Verify client preferred-account options and stored selection semantics
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml client_account_picker_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui client_account_picker_tests -- --nocapture
       - name: Verify search-tag add, duplicate prevention and individual removal
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml client_search_tags::tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui client_search_tags::tests -- --nocapture
       - name: Verify the same header and row column-divider positions
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml management_client_column_divider_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui management_client_column_divider_tests -- --nocapture
       - name: Category navigation and common breadcrumb geometry
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml category_dropdown::tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui category_dropdown::tests -- --nocapture
       - name: Category management layout and navigation
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml category_manager:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui category_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Model group registry and editor
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml model_group_manager:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui model_group_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify product archival and model group membership transaction
         shell: pwsh
@@ -585,10 +593,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Brand modal lifecycle
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml brand_manager::modal_lifecycle_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui brand_manager::modal_lifecycle_tests -- --nocapture
       - name: Alias registry, picker and editor
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml alias_manager:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui alias_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify registered product identity and archive-aware management totals
         shell: pwsh
@@ -620,7 +628,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Shared table renderer geometry
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml table::regression_tests -- --nocapture
+        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui table::regression_tests -- --nocapture
       - name: Verify sender ownership and native Excel export isolation
         shell: pwsh
         run: |
@@ -655,61 +663,61 @@ jobs:
       - name: Compile egui and verify admission and scope contracts
         shell: pwsh
         run: |
-          cargo test --locked --manifest-path egui-app/Cargo.toml compact_virtualization_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui compact_virtualization_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml shipment_list_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shipment_list_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml workflow_freight_typography_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui workflow_freight_typography_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_product_ellipsis_respects_width_and_korean_boundaries -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_product_ellipsis_respects_width_and_korean_boundaries -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml quote_identity_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui quote_identity_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml cell_navigation:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui cell_navigation:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml source_highlight:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui source_highlight:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml manual_source_view:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_source_view:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml manual_render_cache_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_render_cache_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml pending_display_cache_reuses_exact_projection_and_rejects_edited_receipt -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui pending_display_cache_reuses_exact_projection_and_rejects_edited_receipt -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml review_panel:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui review_panel:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml clipboard_intake:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui clipboard_intake:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml kakao_context:: -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui kakao_context:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui kakao_dock::native::split_geometry_tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml periodic_workflow_read_is_advisory_but_post_commit_refresh_is_mandatory -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui periodic_workflow_read_is_advisory_but_post_commit_refresh_is_mandatory -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_metadata_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_metadata_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml shared_reception_metadata_keeps_cached_values_on_unchanged_revision -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shared_reception_metadata_keeps_cached_values_on_unchanged_revision -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml unchanged_workflow_revision_keeps_current_snapshot_and_selection -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui unchanged_workflow_revision_keeps_current_snapshot_and_selection -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml failed_delivery_command_never_restores_a_hidden_editor -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui failed_delivery_command_never_restores_a_hidden_editor -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_jobs::tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_jobs::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml freight_refresh_includes_split_groups_and_rejects_stale_or_cross_order_scope -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui freight_refresh_includes_split_groups_and_rejects_stale_or_cross_order_scope -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_edit_cache_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_edit_cache_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reception_freight_reset_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_freight_reset_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml reanalysis_keeps_explicit_prices_and_freight_for_same_product -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reanalysis_keeps_explicit_prices_and_freight_for_same_product -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml dealer_change_preserves_manual_amounts_and_refreshes_automatic_prices -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui dealer_change_preserves_manual_amounts_and_refreshes_automatic_prices -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml manual_amount_priority_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_amount_priority_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml manual_price_retention_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_price_retention_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml workflow_freight_edit_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui workflow_freight_edit_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml client_entity_cas_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -717,7 +725,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml workbook_exact_delta_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml unified_v2_roundtrip_keeps_identity_and_prices -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui unified_v2_roundtrip_keeps_identity_and_prices -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml freight_billing_reasons_distinguish_exempt_missing_collect_and_zero -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -727,9 +735,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml dealer_vat_default_is_shared_by_cached_and_full_reception -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml title_ambiguity_regressions -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui title_ambiguity_regressions -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml undo_approval_history_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path egui-app/Cargo.toml automatic_preview_cache_tests -- --nocapture
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui automatic_preview_cache_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

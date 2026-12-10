@@ -130,9 +130,8 @@ jobs:
         with:
           workspaces: |
             egui-app -> target
-            crates/bando-data-access -> ../../egui-app/target
             egui-app/packaging -> target
-          key: egui-compile
+          key: egui-compile-single-root-v2
       - name: Verify Rust packager candidate contracts (no release or operating DB)
         shell: pwsh
         run: |
