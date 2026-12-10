@@ -52,7 +52,7 @@ impl ReplyHold{
         row["issue"]=json!(detail);
     }
 }
-fn valid_tracking(text:&str)->bool {
+pub(super) fn valid_tracking(text:&str)->bool {
     (8..=30).contains(&text.len()) && text.bytes().all(|b|b.is_ascii_digit())
 }
 fn normalized(text:&str)->String {

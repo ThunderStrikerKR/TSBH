@@ -632,7 +632,10 @@ fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,s
 fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<bool,String>{
     let ship_id=required_str(payload,"shipmentId")?;
     let origin=required_str(payload,"origin")?;
-    if !super::shipping::registered_dispatch_location(state,origin) {
+    if !super::shipping::registered_dispatch_location(state,origin) &&
+        !rows(field(&state["workflow"],"queue")).iter().any(|q|
+            str_field(q,"shipmentId")==ship_id&&str_field(q,"origin")==origin&&
+            str_field(q,"status")=="STORE_SENT"&&super::shipping::queue_dispatch_mode(q)==Some("DIRECT")){
         return Err("등록된 출고지를 확인하세요.".into());
     }
     let value=req(payload,"value")?;
@@ -1720,6 +1723,48 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 actor,"배송 ID / 단계 / 입금 배분 유지")?;
             Ok(json!({"state":state,"groupId":target_id}))
         }
+        "record_direct_dispatch" => {
+            let shipment_id=required_str(payload,"shipmentId")?;
+            let origin=required_str(payload,"origin")?;
+            let queue_id=required_str(payload,"queueId")?;
+            let (si,oi,ri)=shipment_indices(&state,shipment_id)?;
+            let ship=&state["workflow"]["shipments"][si];
+            let recipient=&state["orders"][oi]["recipients"][ri];
+            let queue=find_by_id(field(&state["workflow"],"queue"),queue_id)
+                .ok_or("직접 출고 이력을 선택하세요.")?;
+            if str_field(queue,"shipmentId")!=shipment_id||str_field(queue,"origin")!=origin||
+                str_field(queue,"status")!="STORE_SENT"||super::shipping::queue_dispatch_mode(queue)!=Some("DIRECT")||
+                !flag(ship,"transferred")||flag(ship,"legacyArchived")||flag(recipient,"quickDelivery")||
+                has_value(field(&state["orders"][oi],"deletedAt"))||has_value(field(ship,"delivery")){
+                return Err("발송 확인된 미완료 직접 출고 건만 입력하세요.".into());
+            }
+            let value=req(payload,"value")?;
+            let tracking=required_str(value,"tracking")?.chars().filter(|c|*c!='-'&&!c.is_whitespace()).collect::<String>();
+            if !super::factory_reply::valid_tracking(&tracking)||safe(field(value,"actual")).is_none(){
+                return Err("운송장번호와 실제 출고 운임을 확인하세요.".into());
+            }
+            if rows(field(&state["workflow"],"shipments")).iter().any(|other|
+                str_field(other,"id")!=shipment_id&&str_field(field(other,"tracking"),origin)==tracking){
+                return Err("다른 배송 건에 이미 등록된 운송장번호입니다.".into());
+            }
+            let previous=str_field(field(ship,"tracking"),origin).to_owned();
+            if !previous.is_empty()&&previous!=tracking{
+                return Err("이미 등록된 운송장번호는 별도 정정 절차로 변경하세요.".into());
+            }
+            let group_id=str_field(ship,"groupId").to_owned();
+            let mut freight=payload.clone();
+            freight["value"]=field(value,"actual").clone();
+            freight["eventId"]=json!(format!("{}:freight",required_str(payload,"eventId")?));
+            let changed=record_actual_freight(&mut state,&freight,true)?;
+            if previous!=tracking{
+                let ship=&mut state["workflow"]["shipments"][si];
+                if !field(ship,"tracking").is_object(){set(ship,"tracking",json!({}))?;}
+                set(&mut ship["tracking"],origin,json!(tracking))?;
+                append_event(&mut state,payload,"직접 출고 운송장번호 입력",&[shipment_id.to_owned()],
+                    json!(previous),json!({"origin":origin,"queueId":queue_id,"tracking":tracking}),&group_id)?;
+            }
+            Ok(json!({"state":state,"unchanged":!changed&&previous==tracking}))
+        }
         "complete_delivery" => {
             let shipment_id=required_str(payload,"shipmentId")?;
             let (si,oi,ri)=shipment_indices(&state,shipment_id)?;
@@ -1743,7 +1788,32 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     return Err("공장 전달 또는 매장 발송 확인 후 배송 완료를 기록하세요.".into());
                 }
             }
-            let actual=req(payload,"actual")?;
+            // Native callers may request the saved per-origin actuals rather
+            // than supplying a second editable copy of the same amounts.
+            let stored=flag(payload,"useSavedActual");
+            let mut saved=serde_json::Map::new();
+            if stored{
+                for origin in &origins{
+                    let q=rows(field(&state["workflow"],"queue")).iter().find(|q|
+                        str_field(q,"shipmentId")==shipment_id&&str_field(q,"origin")==*origin&&
+                        str_field(q,"status")!="CANCELLED").ok_or("출고지별 발송 이력이 없습니다.")?;
+                    let ready=match super::shipping::queue_dispatch_mode(q){
+                        Some("DIRECT")=>str_field(q,"status")=="STORE_SENT",
+                        Some("REQUEST")=>str_field(q,"status")=="EXPORTED"&&!flag(q,"fileOnly"),
+                        _=>false,
+                    };
+                    if !ready||!super::factory_reply::valid_tracking(str_field(field(&ship,"tracking"),origin)){
+                        return Err("모든 출고지의 발송 및 운송장번호를 확인하세요.".into());
+                    }
+                    let value=field(&ship,"actualFreight").get(*origin)
+                        .cloned().unwrap_or_else(||if matches!(*origin,"STORE"|"FACTORY"){
+                            field(&recipient,"actualFreight").clone()
+                        }else{Value::Null});
+                    saved.insert((*origin).to_owned(),value);
+                }
+            }
+            let saved=Value::Object(saved);
+            let actual=if stored{&saved}else{req(payload,"actual")?};
             for origin in &origins {
                 if safe(field(actual,origin)).is_none() {
                     return Err("출고지별 택배 운임을 확인하세요.".into());
@@ -1756,8 +1826,14 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             set(&mut order_single,"recipients",json!([recipient]))?;
             let reco=super::shipping::recommend(&order_single,&state)?;
             let bundles=rows(field(&reco,"bundles")).to_vec();
-            let combo_ids=rows(req(payload,"combinationIds")?);
-            let delivery_ids=rows(req(payload,"deliveryIds")?);
+            let native_combo;
+            let native_delivery;
+            let (combo_ids,delivery_ids)=if stored{
+                let id=required_str(payload,"eventId")?;
+                native_combo=bundles.iter().enumerate().map(|(i,_)|json!(format!("{id}:combo:{i}"))).collect::<Vec<_>>();
+                native_delivery=bundles.iter().enumerate().map(|(i,_)|json!(format!("{id}:delivery:{i}"))).collect::<Vec<_>>();
+                (native_combo.as_slice(),native_delivery.as_slice())
+            }else{(rows(req(payload,"combinationIds")?),rows(req(payload,"deliveryIds")?))};
             if bundles.len()!=combo_ids.len() || bundles.len()!=delivery_ids.len() {
                 return Err("출고지별 운임 확인 기록 ID가 누락되었습니다.".into());
             }

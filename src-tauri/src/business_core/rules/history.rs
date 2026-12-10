@@ -80,6 +80,26 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         return "엑셀 추출 대기".into()
     }
     if quick_pending{return "퀵 발송 대기".into();}
+    // Preserve legacy status names and behavior; independent locations use
+    // their frozen dispatch mode and actual per-location evidence.
+    if entries.iter().any(|e|!matches!(str_field(e,"origin"),"FACTORY"|"STORE")){
+        if ships.iter().filter(|s|!quick(s)).all(|s|has_value(field(s,"delivery"))){
+            return "배송 완료".into();
+        }
+        let requests=entries.iter().filter(|e|super::shipping::queue_dispatch_mode(e)==Some("REQUEST")).collect::<Vec<_>>();
+        let ready=!requests.is_empty()&&requests.iter().all(|e|{
+            let id=str_field(e,"shipmentId");
+            let origin=str_field(e,"origin");
+            let tracking=ships.iter().find(|s|str_field(s,"id")==id)
+                .map(|s|str_field(field(s,"tracking"),origin)).unwrap_or("");
+            !tracking.is_empty()&&rows(field(state,"factoryReplies")).iter()
+                .filter(|r|super::factory_reply::reply_origin(r)==origin)
+                .flat_map(|r|rows(field(r,"rows"))).any(|r|flag(r,"applied")&&
+                    str_field(r,"shipmentId")==id&&str_field(r,"tracking")==tracking)
+        });
+        if ready{return "출고 회신 완료".into();}
+        return "엑셀 추출 완료".into();
+    }
     let factory=entries.iter().filter(|e|str_field(e,"origin")=="FACTORY").collect::<Vec<_>>();
     let replies=rows(field(state,"factoryReplies")).iter()
         .flat_map(|reply|rows(field(reply,"rows"))).collect::<Vec<_>>();

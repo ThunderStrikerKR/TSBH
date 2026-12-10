@@ -150,7 +150,7 @@ fn queue_records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:
     let query=search.to_lowercase();
     for q in rows(&state["workflow"]["queue"]){
         if (!origin.is_empty()&&text(q,"origin")!=origin)||
-            !(text(q,"status")=="QUEUED"||(include_exported&&text(q,"status")=="EXPORTED"))||
+            !(text(q,"status")=="QUEUED"||(include_exported&&matches!(text(q,"status"),"EXPORTED"|"STORE_SENT")))||
             mode.is_some_and(|mode|bando_data_access::queue_dispatch_mode(q)!=Some(mode)){continue}
         let Some(ship)=find(&state["workflow"]["shipments"],text(q,"shipmentId")) else {continue};
         let Some(order)=find(&state["orders"],text(ship,"orderId")) else {continue};
@@ -507,6 +507,7 @@ pub struct ExcelManager{
     export_from_month:NaiveDate,
     export_to_month:NaiveDate,
     managed_order:Option<String>,
+    direct_draft:Option<(String,String,String)>,
     confirm_delete:bool,
     restored_order:Option<crate::workflow_board_ui::Selection>,
     management_changed:bool,
@@ -528,7 +529,7 @@ impl ExcelManager{
             export_from_input:export_from,export_to_input:export_to,
             export_from_month:crate::navigation::calendar_month_start(today),
             export_to_month:crate::navigation::calendar_month_start(today),
-            managed_order:None,confirm_delete:false,restored_order:None,management_changed:false,
+            managed_order:None,direct_draft:None,confirm_delete:false,restored_order:None,management_changed:false,
             reply_refresh_pending:false,
         };
         manager.refresh(ctx);manager
@@ -576,7 +577,7 @@ impl ExcelManager{
     }
     pub(crate) fn open_history_management(&mut self,id:String,ctx:egui::Context){
         if self.operation.is_some(){return;}
-        self.managed_order=Some(id);self.confirm_delete=false;self.error=None;
+        self.managed_order=Some(id);self.direct_draft=None;self.confirm_delete=false;self.error=None;
         self.refresh(ctx);
     }
     pub(crate) fn take_management_changed(&mut self)->bool{std::mem::take(&mut self.management_changed)}
@@ -622,11 +623,13 @@ impl ExcelManager{
                             });
                         }
                     }
-                    self.managed_order=None;self.confirm_delete=false;self.management_changed=true;
+                    self.managed_order=None;self.direct_draft=None;self.confirm_delete=false;self.management_changed=true;
                     self.notice=Some(match action{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
+                        "record_direct_dispatch"=>"운송장번호와 실제 출고 운임을 저장했습니다.",
+                        "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
                     self.queue_cache.invalidate();self.history_cache.invalidate();
@@ -780,9 +783,11 @@ impl ExcelManager{
         let entry=order_entries.iter().find(|r|bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT"))
             .or_else(||order_entries.first());
         let exported_entries=queue_records(state,&snapshot.shipments,"",None,"",true).into_iter()
-            .filter(|r|r.order_id()==id&&!r.legacy&&text(&r.queue,"status")=="EXPORTED").collect::<Vec<_>>();
+            .filter(|r|r.order_id()==id&&!r.legacy&&matches!(text(&r.queue,"status"),"EXPORTED"|"STORE_SENT")).collect::<Vec<_>>();
         let direct_entries=order_entries.iter().chain(exported_entries.iter()).filter(|r|
-            bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")).collect::<Vec<_>>();
+            text(&r.queue,"status")!="STORE_SENT"&&bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")).collect::<Vec<_>>();
+        let sent_entries=exported_entries.iter().filter(|r|text(&r.queue,"status")=="STORE_SENT"&&
+            bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")&&r.shipment["delivery"].is_null()).collect::<Vec<_>>();
         let requests=exported_entries.iter().filter(|r|
             bando_data_access::queue_dispatch_mode(&r.queue)==Some("REQUEST")&&
             r.queue["fileOnly"]==true&&text(&r.queue,"factoryDeliveredAt").is_empty()).collect::<Vec<_>>();
@@ -812,6 +817,9 @@ impl ExcelManager{
         let mut action=None;
         let mut direct_entry=None;
         let mut request_entry=None;
+        let mut logistics=None;
+        let mut complete=None;
+        let mut draft=self.direct_draft.clone();
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
         if self.confirm_delete{
@@ -865,6 +873,54 @@ impl ExcelManager{
                                     }
                                 });
                             }
+                            for sent in &sent_entries{
+                                let origin=text(&sent.queue,"origin");
+                                let tracking=text(&sent.shipment["tracking"],origin);
+                                let label=format!("{} / {} 송장·운임 입력",origin_name(state,origin),text(&sent.recipient,"name"));
+                                ui.push_id(("direct-logistics",sent.id()),|ui|{
+                                    if crate::button::action_with_min_width(ui,&label,theme::ButtonRole::Standard,writable,width).clicked(){
+                                        let actual=sent.shipment["actualFreight"][origin].as_i64()
+                                            .or_else(||if origin=="STORE"{sent.recipient["actualFreight"].as_i64()}else{None});
+                                        draft=Some((sent.id().to_owned(),tracking.to_owned(),actual.map(|n|n.to_string()).unwrap_or_default()));
+                                    }
+                                    if let Some((key,number,actual))=draft.as_mut().filter(|(key,_,_)|key==sent.id()){
+                                        ui.label(typography::caption("운송장번호"));
+                                        crate::input::compact_text_field(ui,number,width,writable&&tracking.is_empty());
+                                        ui.label(typography::caption("실제 출고 운임 (원)"));
+                                        crate::input::compact_text_field(ui,actual,width,writable);
+                                        let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
+                                        if crate::button::action_with_min_width(ui,"송장·운임 저장",theme::ButtonRole::Primary,
+                                            writable&&!number.trim().is_empty()&&value.is_some(),width).clicked(){
+                                            logistics=Some((key.clone(),text(&sent.shipment,"id").to_owned(),origin.to_owned(),
+                                                json!({"tracking":number,"actual":value})));
+                                        }
+                                    }
+                                });
+                            }
+                            for ship in rows(&state["workflow"]["shipments"]).iter().filter(|s|
+                                text(s,"orderId")==id&&s["transferred"]==true&&s["legacyArchived"]!=true&&
+                                s["delivery"].is_null()&&s["quickSnapshot"].is_null()){
+                                let sid=text(ship,"id");
+                                let entries=rows(&state["workflow"]["queue"]).iter().filter(|q|
+                                    text(q,"shipmentId")==sid&&text(q,"status")!="CANCELLED").collect::<Vec<_>>();
+                                if entries.is_empty(){continue;}
+                                let ready=entries.iter().all(|q|{
+                                    let origin=text(q,"origin");
+                                    let actual=ship["actualFreight"][origin].as_i64()
+                                        .or_else(||if matches!(origin,"STORE"|"FACTORY"){q["snapshot"]["recipient"]["actualFreight"].as_i64()}else{None});
+                                    let sent=match bando_data_access::queue_dispatch_mode(q){
+                                        Some("DIRECT")=>text(q,"status")=="STORE_SENT",
+                                        Some("REQUEST")=>text(q,"status")=="EXPORTED"&&q["fileOnly"]!=true,
+                                        _=>false,
+                                    };
+                                    sent&&!text(&ship["tracking"],origin).is_empty()&&actual.is_some()
+                                });
+                                let name=find(&order["recipients"],text(ship,"recipientId")).map(|r|text(r,"name")).unwrap_or("");
+                                ui.push_id(("complete-delivery",sid),|ui|{
+                                    if crate::button::action_with_min_width(ui,&format!("{name} 배송 완료 / 운임 검증"),theme::ButtonRole::Standard,
+                                        writable&&ready,width).clicked(){complete=Some(sid.to_owned());}
+                                });
+                            }
                             for request in &requests{
                                 let origin=text(&request.queue,"origin");
                                 let label=format!("{} / {} 전달 확인",origin_name(state,origin),text(&request.recipient,"name"));
@@ -905,8 +961,19 @@ impl ExcelManager{
             }
             if request_delete{self.confirm_delete=true;self.error=None;}
         }
+        self.direct_draft=if close{None}else{draft};
         if close{self.managed_order=None;self.confirm_delete=false;}
-        if action==Some("delete_history_order"){
+        if let Some((queue,shipment,origin,value))=logistics{
+            if let Some(revision)=state["revision"].as_u64(){
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
+                    revision,"record_direct_dispatch",&shipment,&queue,&origin,value));
+            }
+        }else if let Some(shipment)=complete{
+            if let Some(revision)=state["revision"].as_u64(){
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
+                    revision,"complete_delivery",&shipment,"","",Value::Null));
+            }
+        }else if action==Some("delete_history_order"){
             if let Some(revision)=self.result.as_ref().and_then(|s|s.state["revision"].as_u64()){
                 self.task("workflow",ctx.clone(),move|gateway|
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));

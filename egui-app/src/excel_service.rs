@@ -207,7 +207,7 @@ pub fn workflow_action(
 )->Result<Value,String>{
     if !writable(){return Err("Excel 관리 변경 권한이 없습니다.".into())}
     if !matches!(action,
-        "record_actual_freight"|"restore_shipment"|"mark_store_sent"|
+        "record_actual_freight"|"restore_shipment"|"mark_store_sent"|"record_direct_dispatch"|"complete_delivery"|
         "restore_queued_order"|"delete_queued_order"|"delete_history_order"|
         "mark_factory_delivered"|"reopen_unsent_export"){
         return Err("Excel 관리에서 허용되지 않은 업무 변경입니다.".into())
@@ -245,7 +245,7 @@ pub fn workflow_action(
             "state":&source,"action":action,
             "shipmentId":shipment_id,"queueId":queue_id,
             "origin":origin,
-            "value":value,"now":now,"actor":actor,
+            "value":value,"now":now,"actor":actor,"useSavedActual":action=="complete_delivery",
             "eventId":Uuid::new_v4().to_string(),
             "auditEventIds":(0..2048)
                 .map(|_|Uuid::new_v4().to_string()).collect::<Vec<_>>(),
