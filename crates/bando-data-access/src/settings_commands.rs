@@ -70,6 +70,10 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             }
         }
         for row in locations{
+            // Existing combination keys use | as a separator.
+            if row["id"].as_str().is_none_or(|id|id.contains('|')||id.trim()!=id){
+                return Err("출고지 식별자 형식 오류".into());
+            }
             if !matches!(row["mode"].as_str(),Some("DIRECT"|"REQUEST")){
                 return Err("출고 방식을 선택하세요.".into());
             }

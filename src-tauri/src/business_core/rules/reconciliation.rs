@@ -23,7 +23,12 @@ fn requote_charges(ship:&Value,recipient:&Value,reco:&Value,charges:&mut Value)
     let overrides=field(recipient,"shippingCharges");
     let legacy_manual=str_field(ship,"chargeMode")!="AUTO" && !has_value(overrides);
     let mut manual=false;
-    for origin in ["FACTORY","STORE"] {
+    let mut origins=vec!["FACTORY","STORE"];
+    for bundle in rows(field(reco,"bundles")){
+        let id=str_field(bundle,"origin");
+        if !id.is_empty()&&!origins.contains(&id){origins.push(id);}
+    }
+    for origin in origins {
         if !rows(field(recipient,"items")).iter().any(|i|str_field(i,"origin")==origin){
             continue;
         }
@@ -898,11 +903,10 @@ fn reconcile_inner(payload:&Value,order_scope:Option<&str>,scoped_seed:Option<&s
             if !charges.is_object() {charges=json!({});}
             let origins=rows(field(&recipient,"items")).iter()
                 .map(|i|str_field(i,"origin").to_string()).collect::<Vec<_>>();
-            for origin in ["FACTORY","STORE"] {
-                if !origins.iter().any(|x|x==origin) {
-                    charges.as_object_mut().ok_or("운임 형식 오류")?.remove(origin);
-                }
-            }
+            // Charge keys belong to physical origin IDs, including custom
+            // locations. Retain only those still present in this shipment.
+            charges.as_object_mut().ok_or("운임 형식 오류")?
+                .retain(|origin,_|origins.iter().any(|id|id==origin));
             let overrides=field(&recipient,"shippingCharges");
             let manual_amounts=origins.iter().map(|origin|
                 super::manual_freight(&recipient,origin))

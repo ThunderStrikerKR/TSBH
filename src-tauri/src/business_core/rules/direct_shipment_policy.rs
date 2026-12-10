@@ -41,6 +41,12 @@ pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),S
         let mut indices=bundles.iter().enumerate().filter(|(_,bundle)|
             str_field(bundle,"recipientId")==id).map(|(i,_)|i).collect::<Vec<_>>();
         if indices.is_empty(){continue;}
+        // The original retail tariff is specific to the legacy dispatch
+        // policy. A custom location requires explicit freight until its
+        // own tariff has been registered. Avoid partial automatic totals.
+        if indices.iter().any(|i|!matches!(str_field(&bundles[*i],"origin"),"STORE"|"FACTORY")){
+            continue;
+        }
         indices.sort_by_key(|i|if str_field(&bundles[*i],"origin")==str_field(recipient,"dispatchOrigin"){0}else{1});
         if super::flag(recipient,"quickDelivery"){continue;}
         let fee=automatic_fee(recipient);

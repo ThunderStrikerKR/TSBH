@@ -153,6 +153,28 @@ pub(super) fn parcel_combination_allowed(order:&Value,recipient:&Value)->bool{
     matches!(str_field(order,"orderType"),"AGENCY"|"DEALER"|"")
         && !flag(recipient,"quickDelivery")
 }
+/// Registered location identity is independent of its execution mode.
+pub(super) fn registered_dispatch_location(state:&Value,id:&str)->bool{
+    if matches!(id,"STORE"|"FACTORY"){return true;}
+    !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|
+        str_field(row,"id")==id&&matches!(str_field(row,"mode"),"DIRECT"|"REQUEST"))
+}
+
+/// Preserve the legacy ordering of quote bundles. Additional locations
+/// are grouped by their exact IDs, never by their common dispatch mode.
+fn quote_origins<'a>(recipient:&'a Value,state:&Value)->Result<Vec<&'a str>,String>{
+    let mut origins=vec!["STORE","FACTORY"];
+    for item in rows(field(recipient,"items")){
+        let id=str_field(item,"origin");
+        if id.is_empty()||origins.contains(&id){continue;}
+        if !registered_dispatch_location(state,id){
+            return Err("등록되지 않은 출고지의 상품이 있습니다. 출고지를 확인하세요.".into());
+        }
+        origins.push(id);
+    }
+    Ok(origins)
+}
+
 pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let fallback;
     let shipping = if has_value(field(state,"shipping")) { field(state,"shipping") }
@@ -161,7 +183,7 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let mut bundles: Vec<Value> = Vec::new();
     let mut versions_for_string: Vec<String> = Vec::new();
     for recipient in rows(field(order,"recipients")) {
-        for origin in ["STORE","FACTORY"] {
+        for origin in quote_origins(recipient,state)? {
             let items: Vec<Value> = rows(field(recipient,"items")).iter()
                 .filter(|i| str_field(i,"origin") == origin).cloned().collect();
             if items.is_empty() { continue; }
@@ -178,6 +200,18 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             let key = format!("{}|{}",origin,grouped.iter()
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
+            // Custom locations have their own physical identity. Until
+            // location-specific tariffs are connected, require a manual
+            // base amount; never borrow the legacy group or combination.
+            if !matches!(origin,"STORE"|"FACTORY"){
+                bundles.push(json!({
+                    "key":key,"recipientId":field(recipient,"id"),"origin":origin,
+                    "items":items,"versions":{},"description":"",
+                    "recommendation":null,"baseRecommendation":null,
+                    "reason":"출고지별 운임 등록 또는 직접 확인 필요","source":"MANUAL"
+                }));
+                continue;
+            }
             // Retail and non-parcel transport never consult the parcel tariff ledger.
             if !parcel_combination_allowed(order,recipient){
                 bundles.push(json!({
