@@ -592,17 +592,28 @@ fn issue_card(
                 let Some(row)=analysis.recognition["recipients"].as_array().into_iter().flatten()
                     .find(|row|text(row,"id")==rid)else{return;};
                 let review=&row["addressReview"];
-                if text(review,"kind")!="NEAR_ADDRESS"||review["sourceAddress"]!=row["address"]||
+                let review_kind=text(review,"kind");
+                if !matches!(review_kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED")
+                    ||review["sourceAddress"]!=row["address"]||
                     text(review,"sourcePostcode")!=text(row,"postcode"){return;}
                 cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
                 cell.add(egui::Label::new(typography::review_detail(
                     &format!("{} / 원문 주소: {}",text(row,"name"),text(review,"sourceAddress")),tone)).wrap());
+                if review_kind=="POSTCODE_CONFLICT"{
+                    cell.add(egui::Label::new(typography::review_detail(
+                        &format!("기존 우편번호: {} / 공식 우편번호: {}",text(review,"sourcePostcode"),text(review,"officialPostcode")),tone)).wrap());
+                }else if matches!(review_kind,"AMBIGUOUS_ADDRESS"|"BASE_UNVERIFIED"){
+                    cell.add(egui::Label::new(typography::review_detail(
+                        "원문과 상세주소를 확인하고 주소 입력란에서 직접 수정하세요.",tone)).wrap());
+                }
                 for candidate in review["candidates"].as_array().into_iter().flatten(){
+                    if !matches!(review_kind,"NEAR_ADDRESS"|"POSTCODE_CONFLICT"){break;}
                     let address=text(candidate,"address");
                     let postcode=text(candidate,"postcode");
                     if address.is_empty()||postcode.is_empty(){continue;}
                     cell.add(egui::Label::new(typography::review_detail(&format!("{address} ({postcode})"),tone)).wrap());
-                    if crate::button::review_action(cell,"보정 적용",ButtonRole::Standard,enabled).clicked(){
+                    let action_label=if review_kind=="POSTCODE_CONFLICT"{"공식 우편번호 적용"}else{"보정 적용"};
+                    if crate::button::review_action(cell,action_label,ButtonRole::Standard,enabled).clicked(){
                         *selected=Some(Action::AddressReview{recipient_id:rid.to_owned(),
                             request:json!({"review":review,"candidate":candidate})});
                     }

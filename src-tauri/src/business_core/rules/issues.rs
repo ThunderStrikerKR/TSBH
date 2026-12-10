@@ -487,11 +487,13 @@ fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
 // confirmed address must never expose an earlier proposal as actionable.
 pub(super) fn active_address_review(row:&Value)->Option<&Value>{
     let review=field(row,"addressReview");
-    if str_field(review,"kind")!="NEAR_ADDRESS"||
+    let kind=str_field(review,"kind");
+    if !matches!(kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED")||
         field(review,"sourceAddress")!=field(row,"address")||
         str_field(review,"sourcePostcode")!=str_field(row,"postcode")||
         rows(field(row,"confirmedFields")).iter().any(|v|v=="address"||v=="postcode")||
-        field(row,"officialAddress").is_object()||rows(field(review,"candidates")).is_empty(){
+        field(row,"officialAddress").is_object()||
+        (kind=="NEAR_ADDRESS"&&rows(field(review,"candidates")).is_empty()){
         return None;
     }
     Some(review)
@@ -580,7 +582,13 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
         let address=str_field(row,"address");
         if address_review_editable(o){
             if let Some(review)=active_address_review(row){
-                add(&mut issues,o,Some(row),None,"ADDRESS_REVIEW","공식 주소 보정 후보 확인",
+                let title=match str_field(review,"kind"){
+                    "AMBIGUOUS_ADDRESS"=>"공식 주소 복수 일치 — 기본주소 확인",
+                    "POSTCODE_CONFLICT"=>"기존 우편번호와 공식 우편번호 충돌",
+                    "BASE_UNVERIFIED"=>"공식 기본주소 미확인 — 도로명·건물번호 확인",
+                    _=>"공식 주소 보정 후보 확인"
+                };
+                add(&mut issues,o,Some(row),None,"ADDRESS_REVIEW",title,
                     "address",Some(review),1,None,None);
             }
         }

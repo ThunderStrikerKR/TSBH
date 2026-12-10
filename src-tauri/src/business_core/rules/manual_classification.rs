@@ -221,13 +221,15 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             return Ok(json!({"model":model}));
         }
         let candidate=field(request,"candidate");
-        if !rows(field(review,"candidates")).contains(candidate){return Err("주소 보정 후보가 변경되었습니다.".into());}
+        if !matches!(str_field(review,"kind"),"NEAR_ADDRESS"|"POSTCODE_CONFLICT")
+            ||!rows(field(review,"candidates")).contains(candidate){return Err("주소 보정 후보가 변경되었습니다.".into());}
         let verified=req(payload,"verifiedAddress")?;
         let official=field(verified,"officialAddress");
         let address=required_str(candidate,"address")?;
         let code=required_str(candidate,"postcode")?;
         if code.len()!=5||!code.bytes().all(|b|b.is_ascii_digit())||
-            (!str_field(row,"postcode").is_empty()&&str_field(row,"postcode")!=code)||
+            (!str_field(row,"postcode").is_empty()&&str_field(row,"postcode")!=code&&
+                !(str_field(review,"kind")=="POSTCODE_CONFLICT"&&str_field(review,"officialPostcode")==code))||
             field(verified,"normalizedAddress")!=field(candidate,"address")||
             field(verified,"postcode")!=field(candidate,"postcode")||
             field(official,"verifiedAddress")!=field(candidate,"address")||

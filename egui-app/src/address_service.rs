@@ -470,7 +470,7 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
 pub(crate) fn verify_review_candidate(row:&Value,request:&Value)->Result<Value,String>{
     let review=&row["addressReview"];
     let candidate=&request["candidate"];
-    if review["kind"]!="NEAR_ADDRESS"||review!=&request["review"]||
+    if !matches!(review["kind"].as_str(),Some("NEAR_ADDRESS"|"POSTCODE_CONFLICT"))||review!=&request["review"]||
         review["sourceAddress"]!=row["address"]||field(review,"sourcePostcode")!=field(row,"postcode")||
         !review["candidates"].as_array().is_some_and(|v|v.contains(candidate)){
         return Err("주소 보정 후보가 변경되었습니다.".into());
@@ -726,7 +726,9 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
     let address=field(row,"address");
     if address.trim().is_empty()||address.chars().count()>240||address.chars().any(char::is_control)
         ||row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode"))
-        ||row["officialAddress"].is_object()||row["remoteDelivery"]["manual"]==true{return None;}
+        ||row["officialAddress"].is_object()||row["remoteDelivery"]["manual"]==true
+        ||matches!(row["sourceMaterialStates"]["address"].as_str(),
+            Some("MISSING"|"UNASSIGNED"|"UNRESOLVED"|"INCOMPLETE")){return None;}
     let mut candidates=row["candidates"].as_array()?.iter().filter(|c|c["field"]=="address");
     let candidate=candidates.next()?;
     if candidates.next().is_some()||normalize(field(candidate,"value"))!=normalize(address){return None;}
@@ -768,6 +770,7 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
     let Ok(mut conn)=open_read()else{return false;};
     if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
     let Ok(tx)=conn.transaction()else{return false;};
+    let Ok(Some(data_date))=meta(&tx,"date")else{return false;};
     let mut cache:BTreeMap<(String,String,String),Result<Value,String>>=BTreeMap::new();
     let mut near_cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
     let mut changed=false;
@@ -776,23 +779,44 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
         let address=field(row,"address");
         let postcode=field(row,"postcode");
         let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
-        let result=cache.entry(key.clone()).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,postcode));
+        // Read the directory's postcode independently of the written
+        // postcode, but never apply a conflicting value automatically.
+        let result=cache.entry(key.clone()).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,""));
         let result=match result.as_ref(){
             Ok(result)=>result,
             Err(error)=>{
-                // No fallback for ambiguous exact addresses, postal conflict,
-                // database errors or unready indexes.
-                if error==NO_ADDRESS_MATCH{
-                    let review=near_cache.entry(key).or_insert_with(||
-                        near_address_review(&tx,&normalize(base),address,end,postcode).ok().flatten());
-                    if let Some(review)=review.as_ref(){
-                        row["addressReview"]=review.clone();
-                        changed=true;
-                    }
-                }
+                let kind=if error==AMBIGUOUS_ADDRESS_MATCH{"AMBIGUOUS_ADDRESS"}
+                    else if error==NO_ADDRESS_MATCH||error==UNSUPPORTED_ADDRESS_MATCH{"BASE_UNVERIFIED"}
+                    else{continue;}; // I/O or index failure is not address evidence.
+                let near=if error==NO_ADDRESS_MATCH{
+                    near_cache.entry(key).or_insert_with(||
+                        near_address_review(&tx,&normalize(base),address,end,postcode).ok().flatten()).as_ref()
+                }else{None};
+                let review=near.cloned().unwrap_or_else(||json!({
+                    "kind":kind,"sourceAddress":address,"sourcePostcode":postcode,
+                    "dataDate":data_date,"candidates":[]
+                }));
+                row["addressReview"]=review;
+                changed=true;
                 continue;
             }
         };
+        let code=field(result,"postcode");
+        if !postcode.trim().is_empty()&&postcode.trim()!=code{
+            let proposed=field(result,"normalizedAddress");
+            // The existing exact lookup preserves the written number and
+            // detail suffix. The existing explicit-selection path rechecks
+            // the same official record before applying either value.
+            let candidates=if numeric_runs(address)==numeric_runs(proposed){
+                vec![json!({"address":proposed,
+                    "baseAddress":result["officialAddress"]["matchedAddress"],"postcode":code})]
+            }else{Vec::new()};
+            row["addressReview"]=json!({"kind":"POSTCODE_CONFLICT",
+                "sourceAddress":address,"sourcePostcode":postcode,"officialPostcode":code,
+                "dataDate":data_date,"candidateCount":candidates.len(),"candidates":candidates});
+            changed=true;
+            continue;
+        }
         let normalized=field(result,"normalizedAddress");
         if normalized.is_empty(){continue;}
         let Ok(assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":normalized}))else{continue;};
