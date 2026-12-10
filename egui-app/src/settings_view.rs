@@ -11,8 +11,8 @@ use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 #[derive(Copy,Clone,Eq,PartialEq)]
 pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
 impl SettingsTab{
-    // Display order follows registration dependencies; fixture indices retain their historical meaning.
-    const DISPLAY_ORDER:[Self;8]=[Self::Accounts,Self::Senders,Self::Business,Self::Origins,Self::Channels,Self::Basic,Self::Files,Self::System];
+    // Display order follows the approved setup workflow; fixture indices retain their historical meaning.
+    const DISPLAY_ORDER:[Self;8]=[Self::Accounts,Self::Origins,Self::Senders,Self::Business,Self::Channels,Self::Basic,Self::Files,Self::System];
     #[cfg(test)]
     const ALL:[Self;8]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System,Self::Origins];
     fn label(self)->&'static str {
