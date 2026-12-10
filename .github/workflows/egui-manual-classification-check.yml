@@ -349,6 +349,8 @@ jobs:
           exit "$result"
   manual-classification:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -357,7 +359,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: egui-app -> target
+          workspaces: |
+            egui-app -> target
+            crates/bando-data-access -> ../../egui-app/target
       # cargo test compiles the current application; the independent quick compile gate remains.
       - name: Verify order history row expansion and explicit detail action
         shell: pwsh

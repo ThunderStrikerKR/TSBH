@@ -39,9 +39,9 @@
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
 | CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 이전 실행 취소·최신 자동 CI 확인 필요 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 변경 경로 미확인 |
-| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PATCH, 최신 자동 CI 확인 필요 |
+| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581/수취인 4 PASS, 후속 취소 |
 | CI-04 | 전체 변경 영향 범위 검토 | PATCH: 확인된 비관련 경로 및 기존 quick 모드 적용, 자동 CI 미확인 |
-| CI-05 | 캐시·실행 구조 개선 | OPEN |
+| CI-05 | 캐시·실행 구조 개선 | PATCH: 동일 Runner target 통합·캐시 범위 수정, 자동 CI 미확인 |
 | CI-06 | 기존 자동 결과 및 전체 종결 | OPEN |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
@@ -73,3 +73,13 @@
 | cell-navigation / state-layout / OCR 및 데이터 갱신 / 기존 수동·릴리스 검사 | 기존 책임·실행 조건 유지. |
 
 CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success, 48508099910 cancelled, 48508099874 cancelled, 48508099951 success, 48508097626 failure; 0a5ec030: 48508201217 success, 48508201213 cancelled, 48508201251 success. 미완료 c0a9344d: 48508099938 pending; 0a5ec030: 48508201212 in_progress는 PASS로 판정하지 않는다. 기존 e4080be6 XLSX 원본 로그 PASS 기록 재사용. c0a9344d workflow YAML 실패는 수정 이력 유지. 0a5ec030 Git history 감사 완료 job 149019437099 success. 비관련 scope 절감 시간은 아직 실측하지 않았다. 수동 CI·신규 검증·추가 빌드·운영 소스 수정 없음.
+
+### CI-05 동일 Runner 컴파일 캐시 개선 (2026-12-10)
+
+기준 05cde8c24b879f1c46a2a903aa25dde8888114d3. 기존 747ce8d5 job 148999483558 (freight): src-tauri cache hit (~670 MB), data-access 별도 target 110 compile lines/1m48s, egui 별도 target 252 compile lines/4m04s. Job 148998755985 (XLSX): egui cache hit (~539 MB), data-access 별도 target 110 compile lines/1m36s. Job 148998811350 (compile): restore-key hit (~563 MB), data-access 별도 target 110 compile lines/1m27s; 독립 packager test/release 126 compile lines each, 1m06s/1m36s. 동일 lock package name/version/checksum egui/data-access 137, Tauri/data-access 124, egui/Tauri 267, egui/packager 159 (feature/profile 차이는 Cargo fingerprint에 맡기며 실제 재사용 수로 간주하지 않음).
+
+- freight 및 client-name의 기존 src-tauri/target에 같은 Runner의 data-access·egui 테스트 target을 연결. XLSX 및 manual-classification Windows job의 기존 egui-app/target에 data-access를 연결. compile job은 data-access 명령 19개에 기존 egui-app/target 명시, 패키저 기본 target은 유지하면서 별도 manifest/lock/target을 기존 pinned rust-cache workspaces에 추가. 캐시 설정에 각 실제 manifest와 lock을 포함하며 기존 job 이름, profile, --locked, 검사 기대값·실행 조건·격리 fixture·실패 처리 그대로.
+- 서로 다른 Runner/job의 빌드 결과를 강제로 공유하지 않는다. Cargo의 OS/toolchain/profile/feature/Rustflags/lockfile fingerprint 구분 유지. 강제 unused 진단, Release 전용 검증, 고정 인식 기준선 checkout의 격리 target 및 기존 Linux migration-output 공통 target은 유지. 신규 workspace·공통 운영 엔진·lock 변경 없음.
+- RustSec job 148998788258: cargo-audit 0.22.2 --locked 설치 2m25s/301 compile lines. Gitleaks job 148998756821: Go checksum database 기반 v8.30.1 설치 약 32s. 보안 도구 실행 파일의 독립적으로 고정된 검증 해시/서명 및 신뢰 캐시 원장이 현재 없음. 캐시 복원 실행 파일을 신뢰하거나 버전 문자열만으로 대체하는 것은 보안 게이트를 약화하므로 두 도구는 기존 검증된 pinned 설치와 실제 감사 유지. 기존 필수 check matrix/job 이름 변경 없음. 이 반복 설치 절감은 미적용으로 명시하며 임의 보안 우회 금지.
+- 기존 완료 로그 추가 회수: 0a5ec030 / 48508201212 job 149019531372 CANCELLED. 실제 31 standalone PASS(513 filtered), 581 integration PASS/3 ignored, Hongcheon 1 PASS, 20 documents PASS, 4 recipient PASS, baseline experiment 1 PASS, 후속 grid 취소 및 institution/rules 미실행. 전체 PASS 아님. bf3f7ebb / 48509020593 job 149022177833 release projection PASS (1+1+3+2), cache hit, 첫 release build 60s, 후속 0.02s. 48509020614 terminology PASS, 48509020745 unused CANCELLED, 48509020692 dependency CANCELLED, 48509020672 history CANCELLED. 48509020773 recognition gate 미완료 상태는 승계하지 않음.
+- 실제 새 캐시 적중/단축시간은 최신 기존 자동 결과에서 확인해야 한다. 새 검사·수동 CI·추가 빌드 없음.

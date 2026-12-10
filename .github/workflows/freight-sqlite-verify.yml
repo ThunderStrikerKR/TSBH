@@ -34,6 +34,8 @@ concurrency:
 jobs:
   isolated-freight-sqlite:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,7 +44,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            crates/bando-data-access -> ../../src-tauri/target
+            egui-app -> ../src-tauri/target
       - name: Verify borrowed envelope, scoped hydration and validation parity
         run: |
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib snapshot_cost_tests -- --nocapture

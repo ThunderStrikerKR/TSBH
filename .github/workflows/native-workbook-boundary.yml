@@ -66,6 +66,8 @@ permissions:
 jobs:
   native-xlsx:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -81,7 +83,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: egui-app -> target
+          workspaces: |
+            egui-app -> target
+            crates/bando-data-access -> ../../egui-app/target
       - name: Verify actual binary XLSX and native business rules
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --test native_workbooks -- --nocapture
       - name: Verify client workbook transactional backup and CAS
