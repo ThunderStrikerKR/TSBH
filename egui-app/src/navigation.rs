@@ -358,7 +358,8 @@ pub fn date_calendar(
                 let arrow_width=theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH;
                 let label_budget=CALENDAR_GRID_WIDTH-group_gap
                     -4.0*arrow_width-4.0*CALENDAR_GRID_GAP;
-                let year_width=label_budget*0.48;
+                // Keep the rarely changed year compact; give the month the remaining width.
+                let year_width=84.0_f32.min(label_budget);
                 let month_width=label_budget-year_width;
                 nav.spacing_mut().item_spacing.x=group_gap;
                 nav.horizontal(|year|{
@@ -383,7 +384,7 @@ pub fn date_calendar(
                     }
                     month_nav.shared_add_sized(
                         egui::vec2(month_width,arrow_width),
-                        egui::Label::new(typography::subsection_heading(
+                        egui::Label::new(typography::section_heading(
                             &format!("{}월 ({})",month.month(),month.format("%b"))
                         )).halign(Align::Center)
                     );
