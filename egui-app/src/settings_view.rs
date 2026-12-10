@@ -28,6 +28,45 @@ impl SettingsTab{
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
 struct AddressReply{address:String,postcode:String,result:Value}
+
+enum SenderModalKind{Edit,Transfer{source:String,counts:[usize;3],selected:[bool;3],new_mode:bool,choice:String}}
+struct SenderModal{
+    kind:SenderModalKind,row:Value,query:String,notice:String,
+    pending:Option<Receiver<Result<Value,String>>>,
+}
+impl SenderModal{
+    fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,query:String::new(),notice:String::new(),pending:None}}
+    fn transfer(source:String,counts:[usize;3])->Self{Self{
+        kind:SenderModalKind::Transfer{source,counts,selected:counts.map(|n|n>0),new_mode:false,choice:String::new()},
+        row:json!({}),query:String::new(),notice:String::new(),pending:None,
+    }}
+}
+fn sender_identity(row:&Value)->[String;6]{
+    ["name","postcode","address","detailAddress","phone","mobile"].map(|key|{
+        let value=field(row,key);
+        if matches!(key,"phone"|"mobile"|"postcode"){
+            value.chars().filter(|c|!c.is_whitespace()&&*c!='-').collect()
+        }else{value.split_whitespace().collect::<Vec<_>>().join(" ")}
+    })
+}
+fn sender_complete(row:&Value)->bool{
+    !field(row,"name").trim().is_empty()&&!field(row,"address").trim().is_empty()&&
+        (!field(row,"phone").trim().is_empty()||!field(row,"mobile").trim().is_empty())
+}
+fn sender_caption(row:&Value)->String{
+    let alias=field(row,"alias");
+    let name=field(row,"name");
+    if alias.trim().is_empty(){name}else{format!("{name} · {alias}")}
+}
+fn sender_address(row:&Value)->String{
+    format!("{} {}",field(row,"address"),field(row,"detailAddress")).trim().to_owned()
+}
+fn legacy_sender_row(settings:&Value)->Value{
+    json!({"name":field(settings,"senderName"),"address":field(settings,"senderAddress"),
+        "postcode":field(settings,"senderPostcode"),"phone":field(settings,"senderPhone"),
+        "mobile":field(settings,"senderMobile"),"officialAddress":settings["senderOfficialAddress"],
+        "active":true})
+}
 struct AccountTransfer{
     source:String,revision:u64,counts:Option<[usize;4]>,selected:[bool;4],
     new_mode:bool,input:Value,choice:String,error:Option<String>,pending:Option<Pending>,
@@ -46,6 +85,7 @@ pub struct SettingsView{
     switch_after_save:bool,
     reload_confirmation:bool,
     account_transfer:Option<AccountTransfer>,
+    sender_modal:Option<SenderModal>,
     pub error:Option<String>,
     notice:Option<String>,
     address_query:String,
@@ -98,6 +138,12 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         r.get("legacyAccountKey").is_some()&&!saved["businessProfiles"].as_array().is_some_and(|old|old.iter().any(|b|
             b["id"]==r["id"]&&b["legacyAccountKey"]==r["legacyAccountKey"])))){
         for key in ["brandAccounts","defaultAccountId"]{
+            changes.insert(key.into(),canonical(key,edited.get(key)));
+            expected.insert(key.into(),saved.get(key).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if changes.contains_key("senderProfiles")&&bando_data_access::legacy_sender(saved).is_none()&&bando_data_access::legacy_sender(edited).is_some(){
+        for key in ["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]{
             changes.insert(key.into(),canonical(key,edited.get(key)));
             expected.insert(key.into(),saved.get(key).cloned().unwrap_or(Value::Null));
         }
@@ -288,7 +334,7 @@ impl SettingsView{
             tab:SettingsTab::Basic,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),source:Value::Null,draft:Value::Null,
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
-            reload_confirmation:false,account_transfer:None,
+            reload_confirmation:false,account_transfer:None,sender_modal:None,
             error:None,notice:None,address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default(),
             address_install_job:crate::latest_job::LatestJob::default()
@@ -307,7 +353,7 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()
+            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()||self.sender_modal.is_some()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
@@ -588,9 +634,10 @@ impl SettingsView{
                             self.show_directory(scroll,editable,"businessProfiles","사업자 정보");
                         },
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
+
                         SettingsTab::Senders=>{
-                            self.show_directory(scroll,editable,"senderProfiles","송하인 정보");
-                            self.show_sender_settings(scroll,editable);
+                            self.show_sender_registry(scroll,editable);
+                            self.show_legacy_sender_review(scroll,editable);
                         },
                         SettingsTab::Channels=>self.show_directory(scroll,editable,"salesChannels","판매 경로 정보"),
                         SettingsTab::Files=>self.show_files(scroll,editable),
@@ -621,17 +668,28 @@ impl SettingsView{
         self.show_work_settings(ui,editable,gateway);
     }
     fn show_legacy_import(&mut self,ui:&mut Ui,editable:bool){
-        let (sender,business)=legacy_directory_import_flags(&self.draft);
-        if !sender&&!business{return;}
+        let (_,business)=legacy_directory_import_flags(&self.draft);
+        if !business{return;}
         card(ui,"기존 설정 이관",|form|{
-            form.label(typography::body("기존 송하인과 반도 사업자별 추천 계좌를 등록 목록으로 복사합니다. 기존 정보는 유지되며 저장 전 확인할 수 있습니다."));
+            form.label(typography::body("기존 반도 사업자별 추천 계좌를 사업자 목록으로 가져옵니다. 기존 정보는 유지되며 저장 전 확인할 수 있습니다."));
             if crate::button::action(form,"기존 설정 가져오기",ButtonRole::Standard,editable).clicked(){
-                let Some(import)=legacy_directory_import(&self.draft)else{return;};
+                let Some(mut import)=legacy_directory_import(&self.draft)else{return;};
+                // Sender migration belongs to the sender registry review. Keep
+                // the original business import and only existing sender links.
+                if self.draft["senderProfiles"].as_array().is_none_or(Vec::is_empty){
+                    import["senderProfiles"]=self.draft["senderProfiles"].clone();
+                    if import["senderProfiles"].is_null(){
+                        if let Some(map)=import.as_object_mut(){map.remove("senderProfiles");}
+                    }
+                    for row in import["businessProfiles"].as_array_mut().into_iter().flatten(){
+                        if row["senderId"]=="legacy-default-sender"{row.as_object_mut().unwrap().remove("senderId");}
+                    }
+                }
                 match bando_data_access::validate_business_directory(&import){
                     Ok(())=>{
                         self.draft=import;
                         self.error=None;
-                        self.notice=Some("가져온 사업자와 송하인 정보를 확인하고 저장하세요.".into());
+                        self.notice=Some("가져온 사업자 정보를 확인하고 저장하세요.".into());
                     }
                     Err(error)=>self.error=Some(error),
                 }
@@ -812,6 +870,284 @@ impl SettingsView{
                 });
             });
         });
+    }
+
+    fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool){
+        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let mut open=None;let mut delete=None;let mut toggle=None;
+        card(ui,"송하인 정보",|form|{
+            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                if crate::button::action(actions,"＋ 송하인 추가",ButtonRole::Standard,editable).clicked(){
+                    open=Some(SenderModal::edit(json!({"active":true})));
+                }
+            });
+            crate::table::registry_table_min_rows(form,"sender-registry",
+                ["송하인","주소","연락처","상태",""],
+                crate::table::RegistryColumns::balanced_text([160.0,270.0,145.0,78.0,250.0],3),
+                10,rows.len(),|_|false,|row,cells,i,_|{
+                    let sender=&rows[i];let id=field(sender,"id");
+                    let counts=bando_data_access::sender_reference_counts(&self.draft,&id);
+                    let legacy=sender["legacyDefault"]==true;
+                    let used=counts.iter().any(|n|*n>0)||legacy;
+                    let reasons=["사업자","판매 경로","출고지"].into_iter().zip(counts)
+                        .filter_map(|(label,n)|(n>0).then_some(label)).chain(legacy.then_some("기존 기본 송하인")).collect::<Vec<_>>();
+                    let reason=format!("{}에서 사용하는 송하인입니다. 연결을 변경한 후 삭제 또는 사용 중지하세요.",reasons.join(", "));
+                    let active=sender["active"]!=false;
+                    let contact=[field(sender,"phone"),field(sender,"mobile")].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" / ");
+                    let values=[sender_caption(sender),sender_address(sender),contact,if active{"사용 중".into()}else{"사용 중지".into()}];
+                    for (j,value) in values.iter().enumerate(){
+                        crate::table::paint_management_text_cell(row,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
+                            typography::ManagementTableCellRole::Text,egui::Align2::LEFT_CENTER,(&id,j),false);
+                    }
+                    crate::table::registry_actions(row,cells[4],|actions|{
+                        let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
+                        if response.clicked(){delete=Some(i);}
+                        else if used{let _=response.on_disabled_hover_text(&reason);}
+                        else{let _=response.on_hover_text("저장 시 기존 주문의 직접 지정 참조도 확인합니다.");}
+                        let response=crate::button::action(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&(!active||!used));
+                        if response.clicked(){toggle=Some(i);}
+                        else if active&&used{let _=response.on_disabled_hover_text(&reason);}
+                        let response=crate::button::action(actions,"이관",ButtonRole::Standard,editable&&counts.iter().any(|n|*n>0));
+                        if response.clicked(){open=Some(SenderModal::transfer(id.clone(),counts));}
+                        else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이관할 사업자·판매 경로·출고지 연결이 없습니다.");}
+                        if crate::button::action(actions,"수정",ButtonRole::Standard,editable).clicked(){
+                            open=Some(SenderModal::edit(sender.clone()));
+                        }
+                    });
+                });
+        });
+        if let Some(i)=delete{
+            if let Some(rows)=self.draft["senderProfiles"].as_array_mut(){rows.remove(i);}
+        }else if let Some(i)=toggle{
+            let active=rows[i]["active"]!=false;
+            self.draft["senderProfiles"][i]["active"]=json!(!active);
+        }
+        if let Some(modal)=open{self.sender_modal=Some(modal);}
+    }
+    fn show_legacy_sender_review(&mut self,ui:&mut Ui,editable:bool){
+        if bando_data_access::legacy_sender(&self.draft).is_some(){return;}
+        let legacy=legacy_sender_row(&self.draft);
+        let present=!field(&legacy,"name").trim().is_empty()&&["address","postcode","phone","mobile"].iter()
+            .any(|key|!field(&legacy,key).trim().is_empty());
+        if !present{return;}
+        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
+        let mut choice=None;
+        card(ui,"기존 기본 송하인 정리",|form|{
+            form.label(typography::body("기존 기본 송하인을 등록 목록에 연결합니다. 정리 후 저장하면 이 영역은 표시되지 않습니다."));
+            form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
+            if exact.is_empty(){
+                if crate::button::action(form,"기존 송하인 가져오기",ButtonRole::Standard,editable).clicked(){
+                    let mut row=legacy.clone();row["id"]=json!(settings_store::new_account_id());row["legacyDefault"]=json!(true);
+                    choice=Some(row);
+                }
+            }else{
+                for row in exact{
+                    if crate::button::action(form,&format!("등록된 송하인 연결: {}",sender_caption(row)),ButtonRole::Standard,editable).clicked(){
+                        let mut row=row.clone();row["legacyDefault"]=json!(true);choice=Some(row);
+                    }
+                }
+            }
+        });
+        if let Some(row)=choice{
+            let mut next=self.draft.clone();
+            let mut rows=rows;
+            if let Some(old)=rows.iter_mut().find(|r|r["id"]==row["id"]){*old=row;}else{rows.push(row);}
+            next["senderProfiles"]=json!(rows);
+            match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
+                Ok(())=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
+                Err(error)=>self.error=Some(error),
+            }
+        }
+        // Keep the old input/lookup available only until the user explicitly
+        // reviews the import. Nothing is migrated during load.
+        if bando_data_access::legacy_sender(&self.draft).is_none(){self.show_sender_settings(ui,editable);}
+    }
+    pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
+    pub fn show_sender_modal(&mut self,ctx:&Context,area:egui::Rect){
+        let Some(mut modal)=self.sender_modal.take()else{return;};
+        if let Some(rx)=modal.pending.as_ref(){
+            let answer=match rx.try_recv(){
+                Ok(result)=>Some(result),
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("주소 조회 연결이 중단되었습니다.".into())),
+                Err(mpsc::TryRecvError::Empty)=>None,
+            };
+            if let Some(answer)=answer{
+                modal.pending=None;
+                match answer{
+                    Ok(result)=>{
+                        modal.row["postcode"]=result["postcode"].clone();
+                        modal.row["officialAddress"]=result["officialAddress"].clone();
+                        modal.notice="공식 우편번호를 확인했습니다.".into();
+                    }
+                    Err(error)=>modal.notice=error,
+                }
+            }
+        }
+        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let busy=modal.pending.is_some();
+        let title=match &modal.kind{
+            SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
+            SenderModalKind::Transfer{..}=>"송하인 이관",
+        };
+        let mut cancel=false;let mut apply=false;let mut target=None;
+        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+        let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+        crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
+        crate::popup::modal_window(ctx,title,"sender-editor",area).fixed_size(egui::vec2(width,height+
+            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+            .show(ctx,|ui|{
+                ui.set_width(width);
+                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+                    workspace.body_region(|host|{
+                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                            .id_salt("sender-editor-body").max_height(height).min_scrolled_height(height)
+                            .auto_shrink([false,false]).show(host,|body|{
+                                body.add_enabled_ui(!busy,|form|{
+                                    let mut editing=true;
+                                    let mut source_id=String::new();
+                                    if let SenderModalKind::Transfer{source,new_mode,choice,..}=&mut modal.kind{
+                                        source_id=source.clone();
+                                        section(form,"선택한 송하인",|ui|{
+                                            let row=rows.iter().find(|r|r["id"].as_str()==Some(source.as_str())).unwrap_or(&Value::Null);
+                                            ui.label(typography::body(&sender_caption(row)));
+                                            ui.label(typography::body(&sender_address(row)));
+                                        });
+                                        section(form,"이관 대상 송하인",|ui|{
+                                            if let Some(tab)=crate::button::management_tabs(ui,&[
+                                                ("등록된 송하인 선택",!*new_mode,true),("신규 송하인 등록",*new_mode,true)]){
+                                                if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.query.clear();modal.notice.clear();}
+                                            }
+                                            let options:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(source.as_str())&&r["active"]!=false&&sender_complete(r)).collect();
+                                            let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
+                                                .map(|r|sender_caption(r)).unwrap_or_else(||"송하인 선택".into());
+                                            crate::popup::modal_labeled_row_with_width(ui,"등록된 송하인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                                crate::dropdown::management_dropdown(line,&caption,line.available_width(),!*new_mode,|menu|{
+                                                    for row in options{
+                                                        crate::dropdown::management_dropdown_option(menu,choice,field(row,"id"),
+                                                            &format!("{} · {}",sender_caption(row),sender_address(row)));
+                                                    }
+                                                });
+                                            });
+                                            if !*new_mode{
+                                                modal.row=rows.iter().find(|r|r["id"].as_str()==Some(choice.as_str())).cloned().unwrap_or_else(||json!({}));
+                                            }
+                                            editing=*new_mode;
+                                        });
+                                    }
+                                    let old=modal.row.clone();
+                                    form.add_enabled_ui(editing,|form|{
+                                        section(form,"기본 정보",|ui|{
+                                            for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
+                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                            }
+                                        });
+                                        section(form,"주소 정보",|ui|{
+                                            for (key,label) in [("postcode","우편번호"),("address","주소"),("detailAddress","상세주소")]{
+                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                            }
+                                            crate::popup::modal_labeled_row(ui,"주소 검색",|line|{
+                                                crate::input::flexible_text_field(line,&mut modal.query,line.available_width(),"동·호·층 제외");
+                                            });
+                                            if crate::button::action(ui,"공식 우편번호 조회",ButtonRole::Standard,
+                                                cfg!(windows)&&!modal.query.trim().is_empty()&&!field(&modal.row,"address").trim().is_empty()).clicked(){
+                                                let (tx,rx)=mpsc::channel();
+                                                let keyword=modal.query.clone();let address=field(&modal.row,"address");let postcode=field(&modal.row,"postcode");
+                                                let ctx=ctx.clone();
+                                                modal.pending=Some(rx);modal.notice="주소 조회 중…".into();
+                                                thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&keyword,&address,&postcode);let _=tx.send(result);ctx.request_repaint();});
+                                            }
+                                        });
+                                        section(form,"연락처 정보",|ui|{
+                                            for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
+                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                            }
+                                        });
+                                    });
+                                    if old!=modal.row&&editing&&modal.pending.is_none(){modal.notice.clear();}
+                                    let identity=sender_identity(&modal.row);
+                                    let id=field(&modal.row,"id");
+                                    let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
+                                    let complete=sender_complete(&modal.row);
+                                    let mut status=if !complete{"송하인 이름, 주소 및 연락처를 입력하세요.".to_owned()}else{modal.notice.clone()};
+                                    match &mut modal.kind{
+                                        SenderModalKind::Edit=>{
+                                            if complete&&!duplicates.is_empty(){status="동일한 송하인이 이미 등록되어 있습니다. 기존 송하인을 사용하세요.".into();}
+                                            apply=complete&&duplicates.is_empty();
+                                        }
+                                        SenderModalKind::Transfer{counts,selected,new_mode,choice,..}=>{
+                                            if *new_mode&&complete{
+                                                if duplicates.iter().any(|r|r["id"].as_str()==Some(source_id.as_str())){
+                                                    status="선택한 송하인과 동일합니다.".into();
+                                                }else if duplicates.len()==1&&duplicates[0]["active"]!=false{
+                                                    target=Some(duplicates[0].clone());
+                                                    status="이미 등록된 송하인을 재사용합니다.".into();
+                                                }else if duplicates.is_empty(){target=Some(modal.row.clone());}
+                                                else{status="동일한 송하인이 여러 개이거나 사용 중지 상태입니다. 등록된 송하인을 직접 선택하세요.".into();}
+                                            }else if !*new_mode{
+                                                target=rows.iter().find(|r|r["id"].as_str()==Some(choice.as_str())&&choice.as_str()!=source_id.as_str()&&r["active"]!=false&&sender_complete(r)).cloned();
+                                            }
+                                            section(form,"이관 대상 정보",|ui|{
+                                                let mut all=counts.iter().zip(*selected).all(|(n,s)|*n==0||s);
+                                                if crate::checkbox::checkbox(ui,&mut all,"전체 선택",true).changed(){*selected=counts.map(|n|all&&n>0);}
+                                                for (i,label) in ["사업자","판매 경로","출고지"].into_iter().enumerate(){
+                                                    crate::checkbox::checkbox(ui,&mut selected[i],&format!("{label}  {}개",counts[i]),counts[i]>0);
+                                                }
+                                                let total:usize=counts.iter().zip(*selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
+                                                ui.label(typography::body(&format!("총 이관 대상  {total}개")));
+                                                ui.label(typography::body("확정 송하인 및 과거 배송 기록은 변경하지 않습니다."));
+                                            });
+                                            apply=target.is_some()&&selected.iter().any(|s|*s);
+                                        }
+                                    }
+                                    crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                                        .id_salt("sender-editor-notice").max_height(54.0).min_scrolled_height(54.0)
+                                        .auto_shrink([false,false]).show(form,|ui|{ui.label(typography::body(&status));});
+                                });
+                            });
+                    });
+                    workspace.footer(|left|{
+                        if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
+                    },|right|{
+                        let enabled=apply&&!busy&&modal.pending.is_none();
+                        apply=crate::button::action(right,if title=="송하인 이관"{"이관 적용"}else{"적용"},ButtonRole::Primary,enabled).clicked();
+                    });
+                });
+                cancel|=close;
+            });
+        if cancel&&!busy&&modal.pending.is_none(){return;}
+        if apply&&!busy&&modal.pending.is_none(){
+            let mut next=self.draft.clone();
+            let mut registry=rows;
+            match modal.kind{
+                SenderModalKind::Edit=>{
+                    let mut row=modal.row.clone();
+                    let mut id=field(&row,"id");
+                    if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id.clone());row["active"]=json!(true);}
+                    if let Some(old)=registry.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}
+                    else{registry.push(row);}
+                }
+                SenderModalKind::Transfer{source,selected,..}=>{
+                    let Some(mut row)=target else{return;};
+                    let mut id=field(&row,"id");
+                    if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id.clone());row["active"]=json!(true);registry.push(row);}
+                    for (i,key) in ["businessProfiles","salesChannels","dispatchLocations"].into_iter().enumerate(){
+                        if selected[i]{
+                            for item in next[key].as_array_mut().into_iter().flatten(){
+                                if item["senderId"].as_str()==Some(source.as_str()){item["senderId"]=json!(id);}
+                            }
+                        }
+                    }
+                }
+            }
+            next["senderProfiles"]=json!(registry);
+            match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
+                Ok(())=>{self.draft=next;self.error=None;self.notice=Some("송하인 변경 내용을 확인하고 저장하세요.".into());}
+                Err(error)=>self.error=Some(error),
+            }
+            return;
+        }
+        self.sender_modal=Some(modal);
     }
     fn show_sender_settings(&mut self,ui:&mut Ui,editable:bool){
         crate::card::measured_management_section_card(ui,|card|{

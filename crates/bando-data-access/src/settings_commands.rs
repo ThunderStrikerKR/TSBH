@@ -35,6 +35,60 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
     Ok(())
 }
 
+
+pub fn sender_reference_counts(settings:&Value,id:&str)->[usize;3]{
+    ["businessProfiles","salesChannels","dispatchLocations"].map(|key|
+        settings[key].as_array().into_iter().flatten().filter(|row|row["senderId"].as_str()==Some(id)).count())
+}
+pub fn legacy_sender(settings:&Value)->Option<&Value>{
+    settings["senderProfiles"].as_array()?.iter().find(|row|row["legacyDefault"]==true)
+}
+pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
+    let mut rows=settings["senderProfiles"].as_array().into_iter().flatten().filter(|row|row["legacyDefault"]==true);
+    let Some(sender)=rows.next() else{return Ok(false);};
+    if rows.next().is_some(){return Err("기존 기본 송하인 연결은 하나만 유지할 수 있습니다.".into());}
+    if sender["active"]==false{return Err("기존 기본 송하인은 사용 중지할 수 없습니다.".into());}
+    let sender=sender.clone();
+    let address=format!("{} {}",sender["address"].as_str().unwrap_or("").trim(),sender["detailAddress"].as_str().unwrap_or("").trim()).trim().to_owned();
+    let mut changed=false;
+    for (key,field) in [("senderName","name"),("senderPostcode","postcode"),("senderPhone","phone"),("senderMobile","mobile")]{
+        let next=serde_json::json!(sender[field].as_str().unwrap_or(""));
+        if settings[key]!=next{settings[key]=next;changed=true;}
+    }
+    if settings["senderAddress"]!=address{settings["senderAddress"]=serde_json::json!(address);changed=true;}
+    let official=&sender["officialAddress"];
+    let next=if official.is_object()&&official["verifiedAddress"]==settings["senderAddress"]&&official["postcode"]==settings["senderPostcode"]{official.clone()}else{Value::Null};
+    if settings["senderOfficialAddress"]!=next{settings["senderOfficialAddress"]=next;changed=true;}
+    Ok(changed)
+}
+/// The before-image is authoritative. An explicit order selection is not a
+/// settings reference and must not be deleted or silently disabled by a master edit.
+pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Result<(),String>{
+    if let Some(old)=legacy_sender(before){
+        if legacy_sender(after).is_none_or(|row|row["id"]!=old["id"]){
+            return Err("기존 기본 송하인 연결은 유지해야 합니다.".into());
+        }
+    }
+    let Some(old_rows)=before["senderProfiles"].as_array()else{return Ok(());};
+    let next=after["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    for old in old_rows{
+        let Some(id)=old["id"].as_str().filter(|id|!id.is_empty())else{continue;};
+        let replacement=next.iter().find(|row|row["id"].as_str()==Some(id));
+        let removed=replacement.is_none();
+        let disabled=old["active"]!=false&&replacement.is_some_and(|row|row["active"]==false);
+        if !removed&&!disabled{continue;}
+        if sender_reference_counts(after,id).iter().any(|n|*n>0){
+            return Err("사업자·판매 경로·출고지에서 사용하는 송하인은 삭제하거나 사용 중지할 수 없습니다.".into());
+        }
+        let explicit=|row:&Value|row["senderId"].as_str()==Some(id);
+        if orders.as_array().into_iter().flatten().any(|order|explicit(order)||
+            order["recipients"].as_array().into_iter().flatten().any(explicit)){
+            return Err("기존 주문에 직접 지정된 송하인은 삭제하거나 사용 중지할 수 없습니다.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
@@ -132,6 +186,7 @@ pub fn apply_settings_changes(
             }
         }
     }
+    let prior_sender_settings=changes.contains_key("senderProfiles").then(||state["settings"].clone());
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
     {
@@ -145,6 +200,13 @@ pub fn apply_settings_changes(
         crate::project_legacy_accounts(&mut state["settings"])?
     }else{false};
     reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
+    if let Some(before)=prior_sender_settings.as_ref(){
+        validate_sender_transition(before,&state["settings"],&state["orders"])?;
+    }
+    if ["senderProfiles","senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]
+        .iter().any(|key|changes.contains_key(*key)){
+        project_legacy_sender(&mut state["settings"])?;
+    }
     if changes.contains_key("colorGuidanceGroups"){
         // Reuse the exact Rust SKU/model-family validator.
         crate::validate_native_model_groups(&state)?;

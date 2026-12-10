@@ -161,6 +161,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
+    let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
     let prior_address=settings.get("senderAddress").cloned().unwrap_or(Value::Null);
     let entries=settings.as_object_mut().ok_or("설정 구조 오류")?;
     for (key,value) in changes{
@@ -178,6 +179,13 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         bando_data_access::project_legacy_accounts(&mut settings)?
     }else{false};
     bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
+    if let Some(before)=prior_sender_settings.as_ref(){
+        bando_data_access::validate_sender_transition(before,&settings,&json!([]))?;
+    }
+    if ["senderProfiles","senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]
+        .iter().any(|key|changes.contains_key(*key)){
+        bando_data_access::project_legacy_sender(&mut settings)?;
+    }
     // Isolated preview writes must use the SAME compiled Rust validators as
     // business settings. Operating v2 writes validate again inside the
     // authoritative settings_patch transaction.
