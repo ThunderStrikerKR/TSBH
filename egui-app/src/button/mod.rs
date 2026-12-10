@@ -599,12 +599,22 @@ pub(crate) fn date_navigation_button_surface(
 
 
 /// Calendar cells use the shared action hover policy without changing grid geometry.
-pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:bool,holiday:Option<&str>,ink:Color32)->Response{
+pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:bool,in_month:bool,holiday:Option<&str>,ink:Color32)->Response{
     let response=grid.scope(|ui|{
-        crate::highlight::calendar_widget(ui,selected,today);
+        crate::highlight::calendar_widget(ui,selected,today,in_month);
+        ui.spacing_mut().button_padding=Vec2::ZERO;
         let label=typography::calendar_day_label(day,today,holiday,ink,(size.x-12.0).max(1.0));
-        ui.shared_add_sized(size,
-            egui::Button::new(label).corner_radius(crate::highlight::Geometry::Control.corners()))
+        let accessible_label=label.text.clone();
+        let galley=ui.fonts_mut(|fonts|fonts.layout_job(label));
+        let response=ui.shared_add_sized(size,
+            egui::Button::new("").frame(true).corner_radius(crate::highlight::Geometry::Control.corners()));
+        // Anchor every day number at the same top-center baseline.
+        let origin=egui::pos2(response.rect.center().x-galley.rect.center().x,
+            response.rect.top()+theme::SPACE_6-galley.rect.top());
+        ui.painter().with_shared_clip(response.rect.shrink(theme::FRAME_STROKE_WIDTH))
+            .galley(origin,galley,ink);
+        response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,ui.is_enabled(),accessible_label));
+        response
     }).inner;
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("calendar day",response.rect,grid.clip_rect());

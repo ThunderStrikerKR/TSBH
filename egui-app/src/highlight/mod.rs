@@ -74,19 +74,21 @@ pub(crate) fn card_stripe_rect(rect:Rect)->Rect{
         egui::pos2(rect.left()+inset+theme::WORKFLOW_SELECTED_STRIPE,rect.bottom()-ends)
     )
 }
-pub(crate) fn calendar_widget(ui:&mut Ui,selected:bool,today:bool){
+pub(crate) fn calendar_widget(ui:&mut Ui,selected:bool,today:bool,in_month:bool){
     let widgets=&mut ui.visuals_mut().widgets;
     let chosen_stroke=Stroke::new(theme::SELECTION_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Focus));
     let today_stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Standard));
+    let cell_stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Divider));
+    let cell_fill=theme::surface_palette(if in_month{theme::SurfaceRole::ModalSection}else{theme::SurfaceRole::Workspace},theme::VisualState::Normal).fill;
     for (visual,hovered,focused) in [
         (&mut widgets.inactive,false,false),
         (&mut widgets.hovered,true,false),
         (&mut widgets.active,false,true),
         (&mut widgets.open,false,true),
     ]{
-        let fill=if selected{theme::ReviewTone::Info.palette().0}else{visual.weak_bg_fill};
+        let fill=if selected{theme::ReviewTone::Info.palette().0}else{cell_fill};
         let stroke=if selected{chosen_stroke}
-            else if today{today_stroke}else{visual.bg_stroke};
+            else if today{today_stroke}else{cell_stroke};
         let (fill,stroke)=if selected{(fill,stroke)}
             else{action_surface(fill,stroke,false,hovered,focused)};
         visual.bg_fill=fill;

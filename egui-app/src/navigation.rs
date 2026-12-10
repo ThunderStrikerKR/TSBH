@@ -15,7 +15,7 @@ use crate::input::management_date_text_field_impl;
 // Private calendar geometry; shared date arrow width remains canonical.
 const CALENDAR_DAY_WIDTH: f32 = 72.0;
 const CALENDAR_DAY_HEIGHT: f32 = 70.0;
-const CALENDAR_GRID_GAP: f32 = theme::SPACE_4;
+const CALENDAR_GRID_GAP: f32 = 2.0;
 const CALENDAR_GRID_WIDTH: f32 = 7.0*CALENDAR_DAY_WIDTH+6.0*CALENDAR_GRID_GAP;
 #[cfg(test)]
 use crate::{ui_test_support::test_context,ui_primitives::form_field_label};
@@ -396,6 +396,8 @@ pub fn date_calendar(
             let width=CALENDAR_DAY_WIDTH;
             let cell_size=egui::vec2(width,CALENDAR_DAY_HEIGHT);
             let dates=calendar_dates(*month);
+            let first=calendar_month_start(*month);
+            let leading=first.weekday().num_days_from_monday() as i64;
             egui::Grid::new(grid_id)
                 .num_columns(7)
                 .spacing(egui::vec2(
@@ -408,24 +410,30 @@ pub fn date_calendar(
                             6=>theme::ReviewTone::Error.text_color(),
                             _=>theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal),
                         };
-                        grid.shared_add_sized(
-                            egui::vec2(width,theme::ACTION_STANDARD_HEIGHT),
-                            egui::Label::new(typography::caption(day).color(ink))
-                                .halign(Align::Center),
-                        );
+                        theme::role_surface_frame(theme::SurfaceRole::TableHeader,theme::VisualState::Normal,0)
+                            .show(grid,|cell|{
+                                cell.shared_add_sized(
+                                    egui::vec2(width-2.0*theme::FRAME_STROKE_WIDTH,theme::ACTION_STANDARD_HEIGHT-2.0*theme::FRAME_STROKE_WIDTH),
+                                    egui::Label::new(typography::caption(day).color(ink)).halign(Align::Center),
+                                );
+                            });
                     }
                     grid.end_row();
                     for (index,day) in dates.iter().enumerate(){
-                        if let Some(date)=day{
-                            let holiday=crate::holiday_calendar::name(&holidays,*date);
-                            let ink=if holiday.is_some()||index%7==6{theme::ReviewTone::Error.text_color()}
+                        let in_month=day.is_some();
+                        let date=(*day).or_else(||first.checked_add_signed(Days::days(index as i64-leading)));
+                        if let Some(date)=date{
+                            let holiday=crate::holiday_calendar::name(&holidays,date);
+                            let ink=if !in_month{theme::text_ink(theme::TextRole::Value,theme::TextState::Disabled)}
+                                else if holiday.is_some()||index%7==6{theme::ReviewTone::Error.text_color()}
                                 else if index%7==5{theme::ReviewTone::Info.palette().3}
                                 else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-                            let response=crate::button::calendar_day(grid,&date.day().to_string(),cell_size,selected_date==Some(*date),*date==today,holiday,ink);
+                            let response=crate::button::calendar_day(grid,&date.day().to_string(),cell_size,selected_date==Some(date),date==today,in_month,holiday,ink);
                             // Keep the full name accessible if a long label is elided.
                             let response=if let Some(name)=holiday{overflow_tooltip(response,true,name)}else{response};
                             if response.clicked(){
-                                chosen=Some(*date);
+                                *month=calendar_month_start(date);
+                                chosen=Some(date);
                                 grid.close();
                             }
                         }else{
