@@ -188,7 +188,7 @@ pub(crate) use factory_reply::import_automatic_factory_reply;
 mod legacy_migration;
 pub(crate) mod shipping;
 mod remote_delivery;
-mod workflow;
+pub(crate) mod workflow;
 pub use workflow::party as workflow_party;
 mod workflow_stages;
 mod workflow_issues;

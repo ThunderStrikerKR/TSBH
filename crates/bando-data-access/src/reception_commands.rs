@@ -169,6 +169,8 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
         // Changing order type needs its own explicit business transition.
         return Err("이미 저장한 주문의 접수 유형 변경은 별도 검증 후 처리해야 합니다.".into());
     }
+    let prior_business=previous.get("businessId").cloned();
+    let prior_channel=previous.get("salesChannelId").cloned();
     // Only the existing Rust reception transition is allowed to reset and
     // replace a changed raw source; never patch the Order fields by hand.
     let previous=if manual.is_some(){
@@ -263,6 +265,21 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             "order":&next, "client":selected_client
         }))?
     };
+    // Capture the default on the authoritative working save, preserving
+    // existing identity across recognition/manual replay.
+    if let Some(value)=prior_business.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+        next["businessId"]=value;
+    }
+    if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+        next["salesChannelId"]=value;
+    }
+    if next["businessId"].as_str().is_none_or(str::is_empty){
+        if let Some((Some(business),_))=crate::rules::workflow::directory_context(&state,&next,selected_client){
+            if business["active"].as_bool()!=Some(false){
+                next["businessId"]=business["id"].clone();
+            }
+        }
+    }
     let working_version = expected_working_version.unwrap_or(0).checked_add(1)
         .ok_or("미확정 주문 버전 범위를 초과했습니다.")?;
     next["_eguiBridgeVersion"] = json!(working_version);

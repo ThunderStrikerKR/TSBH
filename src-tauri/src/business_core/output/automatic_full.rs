@@ -39,6 +39,7 @@ fn account_for<'a>(state:&'a Value,view:&Value,client:&Value)->Option<&'a Value>
     if string(view,"accountMode")=="MANUAL"{
         return by_id(accounts,string(view,"accountId"));
     }
+    if let Some(account)=rules::workflow::directory_account(state,view,client){return account;}
     if string(view,"orderType")!="RETAIL"{
         let preferred=client.get("preferredAccountId")
             .and_then(Value::as_str)

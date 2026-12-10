@@ -234,9 +234,31 @@ pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
 }
 // All callers share this projection. Only the historical pre-native
 // order path may use the old source parser.
+/// Only own-company dispatch uses the directory's default sender.
+fn directory_company_sender(state:&Value,order:&Value)->Option<Value>{
+    let client=party(state,order).unwrap_or(&Value::Null);
+    let (business,channel)=super::workflow::directory_context(state,order,client)?;
+    let explicit=str_field(order,"senderId");
+    let channel_sender=channel.filter(|c|business.is_some_and(|b|
+        str_field(c,"businessId")==str_field(b,"id")))
+        .map(|c|str_field(c,"senderId")).unwrap_or("");
+    let business_sender=business.map(|b|str_field(b,"senderId")).unwrap_or("");
+    let id=[explicit,channel_sender,business_sender].into_iter()
+        .find(|id|!id.is_empty()).unwrap_or("");
+    let sender=if id.is_empty(){None}
+        else{find_by_id(field(field(state,"settings"),"senderProfiles"),id)};
+    let Some(sender)=sender else{return Some(json!({}));};
+    let mut value=sender.clone();
+    let detail=str_field(sender,"detailAddress").trim();
+    if !detail.is_empty(){
+        value["address"]=json!(format!("{} {}",str_field(sender,"address").trim(),detail).trim());
+    }
+    Some(value)
+}
+
 fn resolve_sender(state:&Value,order:&Value,base:&Value,legacy:bool)->Value{
     if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
-        return company_client(state);
+        return directory_company_sender(state,order).unwrap_or_else(||company_client(state));
     }
     if let Some(sender)=recognized_sender(order,base){return sender;}
     if legacy{
@@ -313,7 +335,12 @@ pub fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
     }
     if sender_complete(&result){return result;}
     let source=match kind{
-        "DEALER"|"RETAIL"=>company_client(state),
+        "DEALER"|"RETAIL"=>{
+            if super::workflow::directory_context(state,confirmed,&Value::Null).is_some(){
+                if snapshot.is_some(){return result;}
+                directory_company_sender(state,confirmed).unwrap_or_else(||json!({}))
+            }else{company_client(state)}
+        },
         "AGENCY"=>{
             let id=str_field(confirmed,"clientId");
             let Some(client)=find_by_id(field(state,"clients"),id)

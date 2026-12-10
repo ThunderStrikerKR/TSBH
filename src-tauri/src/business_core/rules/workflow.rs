@@ -139,6 +139,49 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
     let client=party(state,order).ok_or_else(||"거래처 정보를 확인하세요.".to_string())?;
     pricing::shipment_amounts(order,row,billable_fee_total(ship,row,order,client))
 }
+/// Keep directory-backed orders independent of legacy catalog account policy.
+pub(crate) fn directory_context<'a>(
+    state:&'a Value,order:&Value,client:&Value
+)->Option<(Option<&'a Value>,Option<&'a Value>)>{
+    let settings=field(state,"settings");
+    let channel_id=str_field(order,"salesChannelId");
+    let channel=if channel_id.is_empty(){None}
+        else{find_by_id(field(settings,"salesChannels"),channel_id)};
+    let explicit=str_field(order,"businessId");
+    let business_id=if !explicit.is_empty(){explicit}
+        else if !channel_id.is_empty(){
+            channel.map(|c|str_field(c,"businessId")).unwrap_or("")
+        }else if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+            ""
+        }else{
+            let preferred=str_field(client,"defaultBusinessId");
+            if preferred.is_empty(){str_field(settings,"defaultBusinessId")}else{preferred}
+        };
+    if business_id.is_empty()&&channel_id.is_empty(){return None;}
+    let business=if business_id.is_empty(){None}
+        else{find_by_id(field(settings,"businessProfiles"),business_id)};
+    Some((business,channel))
+}
+
+/// Outer Some means directory policy applies; missing account must not
+/// silently borrow an unrelated legacy brand account.
+pub(crate) fn directory_account<'a>(
+    state:&'a Value,order:&Value,client:&Value
+)->Option<Option<&'a Value>>{
+    let (business,channel)=directory_context(state,order,client)?;
+    let Some(business)=business else{return Some(None);};
+    let accounts=field(field(state,"settings"),"accounts");
+    let business_id=str_field(business,"id");
+    let specific=str_field(field(client,"businessAccountIds"),business_id);
+    let common=str_field(client,"preferredAccountId");
+    let channel_account=channel.filter(|c|str_field(c,"businessId")==business_id)
+        .map(|c|str_field(c,"accountId")).unwrap_or("");
+    let main=str_field(business,"accountId");
+    let chosen=[specific,common,channel_account,main].into_iter()
+        .find(|id|!id.is_empty());
+    Some(chosen.and_then(|id|find_by_id(accounts,id)))
+}
+
 pub(super) fn account_for<'a>(state: &'a Value,group:&Value,order:&Value,client:&Value) -> Option<&'a Value> {
     let settings=field(state,"settings");
     let accounts=field(settings,"accounts");
@@ -147,6 +190,7 @@ pub(super) fn account_for<'a>(state: &'a Value,group:&Value,order:&Value,client:
             else {str_field(order,"accountId")};
         return find_by_id(accounts,id);
     }
+    if let Some(account)=directory_account(state,order,client){return account;}
     if str_field(order,"orderType")!="RETAIL" {
         let preferred=str_field(client,"preferredAccountId");
         if let Some(a)=find_by_id(accounts,preferred) {return Some(a);}
