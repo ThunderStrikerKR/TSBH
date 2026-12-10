@@ -18,7 +18,7 @@ pub fn management_chooser_row(
     ui:&mut Ui,title:&str,status:&str,selected:bool
 )->Response{
     let width=ui.available_width().max(1.0);
-    let height=if status.is_empty(){theme::ACTION_QUIET_HEIGHT}
+    let height=if status.is_empty(){theme::MANAGEMENT_CHOOSER_SINGLE_ROW_HEIGHT}
         else{theme::MANAGEMENT_CHOOSER_ROW_HEIGHT};
     let (rect,response)=ui.shared_allocate_exact_size(
         Vec2::new(width,height),Sense::click()

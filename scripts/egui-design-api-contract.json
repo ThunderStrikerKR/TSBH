@@ -129,6 +129,7 @@
     "module | pub const KAKAO_TOOLBAR_PAD_X : f32 =",
     "module | pub const LINKED_PREVIEW_BORDER_WIDTH : f32 =",
     "module | pub const MANAGEMENT_CHOOSER_ROW_HEIGHT : f32 =",
+    "module | pub const MANAGEMENT_CHOOSER_SINGLE_ROW_HEIGHT : f32 =",
     "module | pub const MANAGEMENT_CLIENT_ROW_HEIGHT : f32 =",
     "module | pub const MANAGEMENT_CLIENT_SEARCH_MAX_WIDTH : f32 =",
     "module | pub const MANAGEMENT_CLIENT_TABLE_MIN_WIDTH : f32 =",

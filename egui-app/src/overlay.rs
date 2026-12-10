@@ -141,6 +141,15 @@ pub fn window(ctx:&Context,title:impl Into<egui::WidgetText>,id:Id)->egui::Windo
     register_modal(ctx,LayerId::new(Order::Foreground,id));
     egui::Window::new(title).id(id).order(Order::Foreground)
 }
+/// Paint-only native window chrome. No modal registration or hit region.
+pub(crate) fn paint_main_window_outline(ctx:&Context,color:egui::Color32){
+    if ctx.input(|input|{
+        let viewport=input.viewport();
+        viewport.maximized.unwrap_or(false)||viewport.fullscreen.unwrap_or(false)
+    }){return;}
+    let painter=ctx.layer_painter(LayerId::new(Order::Tooltip,Id::new("main-window-outline")));
+    crate::ui_layout::pixel_paint::paint_physical_pixel_outline(&painter,ctx.viewport_rect(),color);
+}
 pub fn drag_painter(ctx:&Context,owner:LayerId,id:Id)->Option<egui::Painter>{
     (modal_scope(ctx)==Some(owner)&&!egui::Popup::is_any_open(ctx))
         .then(||ctx.layer_painter(LayerId::new(Order::Tooltip,id)))

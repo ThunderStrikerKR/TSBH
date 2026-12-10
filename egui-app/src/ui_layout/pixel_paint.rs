@@ -99,6 +99,13 @@ pub(crate) fn snap_paint_rect(rect:Rect,pixels_per_point:f32)->PaintRect {
     ))
 }
 
+/// Native window edge: exactly one device pixel, with no logical
+/// layout conversion or allocation. Preserve the incoming viewport bounds.
+pub(crate) fn paint_physical_pixel_outline(painter:&Painter,rect:Rect,color:Color32){
+    let stroke=Stroke::new(1.0/painter.ctx().pixels_per_point(),color);
+    painter.rect_stroke(rect,CornerRadius::same(0),stroke,egui::StrokeKind::Inside);
+}
+
 /// Preserve at least one physical pixel for an ornamental stroke.
 fn paint_stroke_width(width:f32,pixels_per_point:f32)->f32 {
     let scale=paint_scale(pixels_per_point);

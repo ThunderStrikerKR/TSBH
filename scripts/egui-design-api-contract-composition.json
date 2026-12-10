@@ -123,6 +123,7 @@
     "module | # [ cfg ( test ) ] pub ( crate ) fn set_popup_trigger_for_test ( ctx : & Context , rect : egui :: Rect ) {",
     "module | pub ( crate ) fn clear_popup_trigger ( ctx : & Context ) {",
     "module | pub ( crate ) fn page_drag_painter ( ctx : & Context , owner : LayerId , id : Id ) -> Option < egui :: Painter > {",
+    "module | pub ( crate ) fn paint_main_window_outline ( ctx : & Context , color : egui :: Color32 ) {",
     "module | pub ( crate ) fn popup_trigger_origin ( ctx : & Context ) -> Option < ( egui :: Rect , Option < LayerId > ) > {",
     "module | pub enum AreaRole { Backdrop { nested : bool } , Preview , Notice , Help }",
     "module | pub fn activate_modal ( ctx : & Context , layer : LayerId , raise : bool ) {",

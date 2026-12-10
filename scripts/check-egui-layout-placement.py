@@ -145,11 +145,12 @@ def pixel_paint_violations(name, code):
 # Shared physical-pixel math has a single owner. The only production
 # consumers are the paint wrappers below; no import alias or layout caller.
 PIXEL_MATH_OWNER = "ui_layout/pixel_paint.rs"
-PIXEL_MATH_NAMES = r"(?:snap_paint_coordinate|snap_paint_rect|paint_stroke_width|centered_paint_axis_rect)"
+PIXEL_MATH_NAMES = r"(?:snap_paint_coordinate|snap_paint_rect|paint_stroke_width|centered_paint_axis_rect|paint_physical_pixel_outline)"
 PIXEL_MATH_REF = re.compile(r"\b(?:pixel_paint|" + PIXEL_MATH_NAMES + r")\b")
 PIXEL_MATH_CALLS = {
     "popup/mod.rs": {name: {"snap_paint_rect"} for name in PIXEL_MIXED | PIXEL_PAINT_ONLY},
     "ui_layout.rs": {"paint_dock_axis_line": {"centered_paint_axis_rect"}},
+    "overlay.rs": {"paint_main_window_outline": {"paint_physical_pixel_outline"}},
 }
 DPI_READERS = {
     "popup/mod.rs": PIXEL_MIXED | PIXEL_PAINT_ONLY,
@@ -244,6 +245,7 @@ API_CONTRACT = {
     PIXEL_MATH_OWNER: [
         ("module", "pub(crate) struct PaintRect(Rect);"),
         ("module", "pub(crate) fn snap_paint_rect(rect:Rect,pixels_per_point:f32)->PaintRect {"),
+        ("module", "pub(crate) fn paint_physical_pixel_outline(painter:&Painter,rect:Rect,color:Color32){"),
         ("module", "pub(crate) fn centered_paint_axis_rect(rect:Rect,vertical:bool,logical_width:f32,pixels_per_point:f32)->PaintRect {"),
         ("PaintRect", "pub(crate) fn fill(self,painter:&Painter,radius:impl Into<CornerRadius>,color:Color32){"),
         ("PaintRect", "pub(crate) fn edge_rule(self,logical_width:f32,inset:f32,ppp:f32,at_bottom:bool)->Self{"),
@@ -257,7 +259,7 @@ API_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+|::|->|[^\s]")
 API_EXPORT_NAMES = re.compile(
     r"\b(?:geometry|pixel_paint|aligned_rect|set_fixed_height|reserve_min_height|reserve_min_size|"
     r"AlignedUiBuilderExt|SharedAllocationExt|SharedUiClipExt|SharedPainterClipExt|"
-    r"CardWidthPolicy|UiWidthPolicyExt|PaintRect|snap_paint_rect|centered_paint_axis_rect)\b"
+    r"CardWidthPolicy|UiWidthPolicyExt|PaintRect|snap_paint_rect|centered_paint_axis_rect|paint_physical_pixel_outline)\b"
 )
 
 def api_tokens(text):

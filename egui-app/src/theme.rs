@@ -560,6 +560,8 @@ pub const MANAGEMENT_CLIENT_ROW_HEIGHT: f32 = MANAGEMENT_COMPACT_ROW_HEIGHT;
 // Text-heavy chooser lists show a primary title and a small status line.
 // React automatic-message/product-notice rows use a 48pt compact role.
 pub const MANAGEMENT_CHOOSER_ROW_HEIGHT: f32 = 48.0;
+/// Single-line navigation choice, independent of button geometry.
+pub const MANAGEMENT_CHOOSER_SINGLE_ROW_HEIGHT: f32 = 32.0;
 // Reception client lookup is a full search-and-compare dialog, not a 460pt
 // compact confirmation. Own its geometry here instead of per-screen literals.
 // The chooser reuses the full 900pt Client Management grid. Reserve enough
@@ -1112,20 +1114,11 @@ pub(crate) fn paint_bordered_surface(
     painter.rect(rect,radius,fill,surface_stroke(border),egui::StrokeKind::Inside);
 }
 
-/// Main window chrome shares the modal border palette, but is painted
-/// inside the native viewport without allocating layout or a hit region.
-/// One physical pixel keeps the frameless edge crisp at fractional DPI.
+/// Main window chrome shares the modal border palette. Overlay ordering
+/// and physical pixel painting belong to their respective shared owners.
 pub(crate) fn paint_main_window_outline(ctx:&egui::Context){
-    if ctx.input(|input|{
-        let viewport=input.viewport();
-        viewport.maximized.unwrap_or(false)||viewport.fullscreen.unwrap_or(false)
-    }){return;}
-    let rect=ctx.viewport_rect();
-    let mut stroke=surface_stroke(surface_palette(SurfaceRole::Modal,VisualState::Normal).border);
-    stroke.width/=ctx.pixels_per_point();
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip,
-        egui::Id::new("main-window-outline")))
-        .rect_stroke(rect,CornerRadius::same(0),stroke,egui::StrokeKind::Inside);
+    crate::overlay::paint_main_window_outline(ctx,
+        surface_palette(SurfaceRole::Modal,VisualState::Normal).border);
 }
 
 /// Finish a surface after painting its image or composite content.
