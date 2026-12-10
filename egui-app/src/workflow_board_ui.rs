@@ -742,7 +742,8 @@ fn group_frame(
         if stage_hovered{
             *trigger=Some(PreviewTrigger::ConfirmedStage(group.id.clone()));
         }
-        if open || in_preview{
+        crate::ui_effects::disclosure_body(ui,
+            workflow_widget_id("workflow-group-disclosure",&group.id,false),open||in_preview,in_preview,|ui|{
             workflow_details(ui,|ui|{
                 crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
             for ship in &group.shipments{
@@ -762,8 +763,10 @@ fn group_frame(
                 if in_preview && response.hovered(){
                     *hovered_row=Some(ship.id.clone());
                 }
-                crate::composite_workflow::workflow_shipment_hover(ui,&response,chosen,previewed);
-                if response.clicked(){
+                if open||in_preview{
+                    crate::composite_workflow::workflow_shipment_hover(ui,&response,chosen,previewed);
+                }
+                if (open||in_preview)&&response.clicked(){
                     event=Some(Event::SelectShipment(Selection{
                         group_id:group.id.clone(),order_id:ship.order_id.clone(),
                         shipment_id:ship.id.clone()
@@ -772,7 +775,7 @@ fn group_frame(
             }
             });
             });
-        }
+        });
     });
     event
 }
@@ -941,7 +944,8 @@ fn pending_frame(
         if confirm_clicked{
             event=Some(Event::ConfirmDraft(draft.id.clone()));
         }
-        if open{
+        crate::ui_effects::disclosure_body(ui,
+            workflow_widget_id("workflow-pending-disclosure",&draft.id,false),open,in_preview,|ui|{
             workflow_details(ui,|ui|{
                 crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
             if recipients.is_empty(){
@@ -957,11 +961,11 @@ fn pending_frame(
                     egui::Sense::click());
                 #[cfg(test)]
                 crate::ui_test_support::record_control_response("pending shipment row",&action,ui.clip_rect(),None);
-                crate::composite_workflow::workflow_shipment_hover(ui,&action,false,false);
-                if action.hovered() {
+                if open{crate::composite_workflow::workflow_shipment_hover(ui,&action,false,false);}
+                if open&&action.hovered() {
                     *hovered_pending=Some(PendingTarget::order(&draft.id));
                 }
-                if action.clicked(){
+                if open&&action.clicked(){
                     event=Some(Event::SelectPending(draft.id.clone()));
                 }
             }else{
@@ -1001,13 +1005,13 @@ fn pending_frame(
                         egui::Sense::click());
                     #[cfg(test)]
                     crate::ui_test_support::record_control_response("pending shipment row",&action,ui.clip_rect(),None);
-                    crate::composite_workflow::workflow_shipment_hover(ui,&action,chosen,previewed);
-                    if action.hovered(){
+                    if open{crate::composite_workflow::workflow_shipment_hover(ui,&action,chosen,previewed);}
+                    if open&&action.hovered(){
                         *hovered_pending=Some(
                             PendingTarget::recipient(&draft.id,recipient_id)
                         );
                     }
-                    if action.clicked(){
+                    if open&&action.clicked(){
                         event=Some(Event::SelectPendingRecipient(
                             PendingTarget::recipient(&draft.id,recipient_id)
                         ));
@@ -1016,7 +1020,7 @@ fn pending_frame(
             }
             });
             });
-        }
+        });
     });
     event
 }
@@ -1118,6 +1122,7 @@ pub fn show(
                 match value{
                     Event::ToggleGroup(id)=>{
                         state.folded=if open{Some(id)}else{None};
+                        ui.ctx().request_repaint();
                     }
                     other=>event=Some(other),
                 }
@@ -1156,6 +1161,7 @@ pub fn show(
             match value{
                 Event::TogglePending=>{
                     state.folded=if open{Some(key)}else{None};
+                    ui.ctx().request_repaint();
                 }
                 other=>event=Some(other),
             }

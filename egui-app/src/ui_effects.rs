@@ -43,3 +43,17 @@ pub(crate) fn fade_out_quadratic(ctx:&Context,until:&mut Option<f64>,now:f64,dur
 pub(crate) fn blend_color(rest:Color32,accent:Color32,strength:f32)->Color32{
     Color32::from(egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent),strength))
 }
+
+/// Reuse egui's clipped height transition for an explicitly expandable body.
+/// The caller remains authoritative for open/closed state. Hover-only clones
+/// bypass the transition, so their fixed overlay anchor and timing stay intact.
+pub(crate) fn disclosure_body(ui:&mut egui::Ui,id:egui::Id,open:bool,preview:bool,
+    render:impl FnOnce(&mut egui::Ui)){
+    if preview{
+        if open{render(ui);}
+        return;
+    }
+    let mut state=egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(),id,open);
+    state.set_open(open);
+    let _=state.show_body_unindented(ui,render);
+}
