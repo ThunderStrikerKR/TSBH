@@ -294,7 +294,8 @@ impl ProductExcelUi {
                     close=workspace.header(title,"취소",!self.busy()&&!self.confirming
                     );
                     if self.confirming{workspace.disable();}
-                    workspace.scroll_region("product-excel-review-body",
+                    workspace.body_region(|ui|crate::ui_layout::fixed_result_viewport(
+                        ui,"product-excel-review-body",
                         crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                         ui.label(typography::table_cell(&self.filename));
                         ui.horizontal_wrapped(|counts|{
@@ -361,7 +362,7 @@ impl ProductExcelUi {
                             ui,error_width,typography::METADATA_LINE_HEIGHT,
                             self.error.as_deref(),self.error.as_deref(),theme::message_ink(theme::MessageInkRole::Danger)
                         );
-                    });
+                    }));
                     workspace.footer_single(|buttons|{
                         if crate::button::action(buttons,
                             if self.client{"백업 후 거래처 변경사항 반영"}else{"백업 후 상품 변경사항 반영"},theme::ButtonRole::Primary,
