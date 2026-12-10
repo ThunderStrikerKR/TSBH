@@ -620,7 +620,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-A 262차 전후 운영 소유권 및 기존 CI 대조 | DESIGN DONE |
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
-| MC-01-D 테스트 소유권/DA profile 분리 | 보류 / 계약 및 순효과 미확정 |
+| MC-01-D 테스트 소유권/DA profile 분리 | PATCH / DA 독립 호출 패키지 opt0 반영·정적 재감사 PASS, 실제 혼합 실행·순효과 미입증; 소유권 변경 보류 |
 | MC-01-E 기존 자동 CI 실측 | PARTIAL / 관련 warm 추가2 PASS, 일반 warm·full·Error/Warning0 및 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
@@ -794,3 +794,26 @@ Cargo Finished는 명령 단위 컴파일·링크 등 준비 비용이며 순수
 판정: 기존 CI-00~06 상태 유지. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지. MC-01-D 보류, MC-01-E PARTIAL(관련 opt1/debug1 성공 및 정상 컴파일 비용 신규 확보, 일반 warm/full/시간목표/Error·Warning0 미충족). CT-01-C CLOSED / CT-01-D BLOCKED / CT-01-E PARTIAL. 일반3분/관련5분 목표 미달, 실제 컴파일 비용 절감 미입증. 기존 검증 책임·정식 전체 검사·정확한 SHA 보안 승인 유지. 새 적격 자동 완료 없으면 추가 조작 없이 보류.
 
 이번 변경은 docs/ci-test-routing.md 말미 신규 증거 추가만 수행. 기존 기록 보존, 기존 blob/tree/commit 및 expected_sha CAS force=false 사용, [skip ci] 문서 전용 반영. 운영 소스/CI 설정/검사 삭제·완화/신규 검증·빌드·수동 CI/타 차수 변경/Work 모두0. 이 문서 커밋에 이전 SHA의 exact 보안 또는 배포 승인을 승계하지 않음.
+
+
+### 277차 MC-01-D 구현 승인 및 최종 재감사 (2026-12-11)
+
+**승인 및 적용 범위:** 사용자가 MC-01-D 패키지 단위 opt0 적용을 승인. 기존 CI 설정 한 파일만 최소 수정, 기존 테스트와 전체 검사 경계 보존, 추가 빌드·수동 CI 금지. 기존 MC-01-A/B 구조 감사 및 MC-01-C debug1 정책 유지. 운영 공유 엔진 소유권, cfg(test) 직접 포함, 내부 계측 및 실제 Worker current_exe 경로 변경 금지. 신규 crate/workspace/feature/Job/workflow/검증/캐시 구조/실행 래퍼 신설 없음. 이전 보류 기록은 당시 상태로 보존하며 본 절과 MC-01 상태표의 D 행만 승인 이후 최신 판정으로 갱신.
+
+**적격성 감사:** 기준 bcbe0aa39abcb6da640323a4a3f113e69c7ffca0, 기존 Windows manual-classification Job149503440344(48643421685/b5a9dcd4) 결과와 실제 대상 테스트 본문 대조. DA manifest 독립 호출 16개 정적 명령, 보존 상품 4개 필터 순회 포함 정상 경로19회(발견2/실행17), 기존 합산52 pass. 문서 승인 재현1, history7, order_edit6, operational_backup13, 상품 보존/모델 그룹2, 보존 상품 참조4, client CAS3, management CAS8, workbook delta3, 운임2, VAT2, undo1. 테스트 발견2회는 실행 건수 아님. 정적 명령15 적격/1 조건부 적격(backup). 대상 테스트 본문에 최대 실행시간 assertion, elapsed 비교, 성능 benchmark, 실제 대량 학습 적합 실행 미발견; 모든 간접 호출의 시간 독립성까지 입증한 것은 아님. backup_service.rs copy_entire_db의 run_to_completion(128, Duration::from_millis(20), None)은 백업 단계 대기 설정이지 20ms 완료 제한 아님. 실제 SQLite backup/restore/WAL/rollback/CAS/이력·DB 보호 계약 그대로 유지. 백업13건만 별도 opt1로 분리하면 추가 harness 컴파일 가능성이 있으므로 독립 호출 전체에 동일한 명령별 설정 사용. 기존 DA 컴파일 Cargo Finished177s, 테스트 결과 표시 합계 약4.10s(backup4.08s, 문서 재현0.01s, 추천 상품 상태0.01s, 그 외0.00s는 반올림 표시), DA 단계 준비 대비 실행 비용 작음. 순수 rustc CPU 및 절감률 예측 아님.
+
+**실제 구현:** main baf7ca8303b2d0a362215e34a94d5fba9c07851d, parent 1da3aa32e2857603f0a25dfd62ea6b0f4e754f78. 변경 파일 .github/workflows/egui-manual-classification-check.yml 하나, +25/-16, 원본 blob832785024c68f3fdd515536b3f90f8b5fa9f53a6 → 4e0bc55995a57e1edafb4ce8a3cd5f33fa47383f. 초기 CAS는 동시 MAIN 갱신으로 실패, 최신 HEAD 및 대상 blob 불변 확인 후 기존 tree/commit/expected_sha CAS(force=false)로 정상 단일 반영. 타 차수 이력 보존, 강제 push0. 실제 CI 설정 변경에는 skip ci 미사용. 기존 자동 interaction48652681586 및 UI terminology48652680607/Git secret48652680716/dependency48652680517 발생(구현 직후 조회 시 미완료, 성공 판정 아님). 추가 빌드/수동 CI 없음.
+
+기존 Windows selector(401~426행)의 LEARNING_FULL/level/debug1 설정 유지, 기존 scope 출력 LEARNING_SCOPE 추가. push AND main AND BOUNDARY_FULL == false AND LEARNING_SCOPE == true AND level == 1일 때만 DA_TEST_PROFILE_ARGS에 고정 문자열 --config profile.test.package.bando-data-access.opt-level=0 설정, 그 외 빈 문자열을 GITHUB_ENV에 기록. DA manifest 호출16곳(508,515,517,519,596,600,605,609,739,741,743,747,749,751,753,757행)만 cargo 뒤에 GitHub Actions env 표현식 삽입. PowerShell 실행 전에 표현식 치환되므로 고정된 두 인수로 전달되며 빈 값은 기존 cargo test 명령과 동등. 외부 입력을 명령 문자열에 넣지 않음. Job 전체 CARGO_PROFILE_TEST_OPT_LEVEL 재설정 없음; DA 독립 호출의 지정 패키지만 override하고 egui 호출 및 다른 패키지 기본 프로파일 유지. 해당 호출 내 DA의 다른 빌드 대상/제네릭 코드 생성까지 단일 테스트 함수에 한정되는 것은 아님. --lib 유무, --locked, --list, 필터, --nocapture, 발견 개수, loop, LASTEXITCODE, 순서 전부 기존 그대로. 실제 Windows 인수 전달 및 컴파일 수준의 실행 입증은 아직 없음.
+
+| 기존 실행 경계 | egui / DA 독립 호출 |
+|---|---|
+| 일반 MAIN (scope false, boundary false) | opt0 / opt0 (기존 유지) |
+| 관련 MAIN (scope true, boundary false) | opt1 / 패키지 opt0 (승인 변경) |
+| 정식 전체 경계, PR, 명시적 전체, 비교 실패/누락, 분류 출력 불명확 | 기존 opt1 / opt1 (override 없음) |
+
+**최종 재감사:** baf7ca83 원본과 parent 대조, 감사 시 최신 workflow 내용 동일. 새 selector/인수만 역변환하면 기존 파일 전문과 정확히 일치. 신규 구조 결함0/과잉설계0/추가 수정 대상0(정적 판단, 런타임 무결성 PASS 아님). 기존 일반18/관련19/전체20 학습 분류와 실제 Worker, PR/stage/release/full 경계, debug_assertions=true/overflow_checks=true, Linux 인식, 운영 release, security/경고 gate, 기존 trigger/concurrency/timeout 모두 유지. 정확한 SHA 보안 승인 승계 없음. 기존 단일 target 및 cache key 유지. 고정 rust-cache d1527c8f67ef9af357290475d4af4b0fab8f12e0의 action.yml/README 확인: cache-workspace-crates 기본 false, 환경 키 기본 접두사 CARGO CC CFLAGS CXX CMAKE RUST, DA_TEST_PROFILE_ARGS는 해당 없음. Cargo profile fingerprint 구분과 기존 외부 의존성 재사용을 기대하되 실제 재컴파일 비용 미입증, 새 cache key를 선제적으로 추가하지 않음. 단순 전체 Cargo Finished의 optimized 표시 또는 selector 출력만으로 DA 패키지 실제 opt-level을 확정하지 않음.
+
+**미종결 및 다음 증거:** MC-01-D PATCH(구현 반영·정적 재감사 완료), MC-01-E PARTIAL. 실제 혼합 프로파일의 적격 기존 자동 완료, DA52 합산 pass/backup13/0 fail, egui 관련 학습19 및 실제 Worker 검증 유지, 실제 DA 컴파일 비용·추가 의존성 재컴파일 및 전체 Job 순절감 증거 필요. 일반 opt0의 CI 설정만 변경한 push는 혼합 프로파일 효과 증거가 아님. 이전 b5a9dcd4 DA177s/검사 약4.10s, egui442s/학습212.12s 및 기존 여러 관련 warm 기록 재사용; 서로 다른 SHA/runner/작업량에 대한 단독 인과 확정 금지. 일반 warm 및 정식 전체 검사의 기존 미종결 증거, D05 적격 무관 workbook 및 Error/Warning0, 일반3분/관련5분 목표 모두 이번 문서 기록으로 종결하지 않음. 기존 CI-00~06 및 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지, MC-01-C PATCH, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL 유지. 새 증거 없으면 보류, 이미 입증된 캐시 적중/opt1 성공 반복 수집 금지, 별도 시험용 commit/빌드/수동 CI/운영 구조 재설계 금지.
+
+이번 갱신은 기존 docs/ci-test-routing.md 상태표 MC-01-D 한 행 갱신 및 본 절 추가만 수행. 과거 보류 및 실행 증거 기록 보존, 운영/CI 설정 변경0, 신규 검사/빌드/수동 CI/Work 없음. 최신 HEAD의 기존 blob/tree/commit과 expected_sha CAS(force=false) 사용, [skip ci] 문서 전용 반영. 기존 SHA의 exact 보안/배포 승인 승계 금지.
