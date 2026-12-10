@@ -1070,7 +1070,6 @@ impl OrderHistoryManager {
                     });
                     workspace.footer_single(|bar|{
                         if crate::button::action(bar,"복사",theme::ButtonRole::Primary,!preview.is_empty()).clicked(){copy=true;}
-                        if crate::button::action(bar,"취소",theme::ButtonRole::Standard,true).clicked(){close=true;}
                     });
                 });
             });
