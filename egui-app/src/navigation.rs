@@ -209,6 +209,8 @@ pub fn calendar_dates(month:NaiveDate)->Vec<Option<NaiveDate>>{
     let leading=first.weekday().num_days_from_monday() as usize;
     let next=shift_calendar_month(first,1);
     let days=next.pred_opt().map_or(31,|end|end.day() as usize);
+    // Give spare whole weeks to the previous month without losing any current-month date.
+    let leading=leading+((42-leading-days)/7)*7;
     (0..42).map(|index|{
         (index>=leading && index<leading+days)
             .then(||first.checked_add_signed(Days::days((index-leading) as i64)))
@@ -397,7 +399,7 @@ pub fn date_calendar(
             let cell_size=egui::vec2(width,CALENDAR_DAY_HEIGHT);
             let dates=calendar_dates(*month);
             let first=calendar_month_start(*month);
-            let leading=first.weekday().num_days_from_monday() as i64;
+            let leading=dates.iter().position(Option::is_some).unwrap_or(0) as i64;
             egui::Grid::new(grid_id)
                 .num_columns(7)
                 .spacing(egui::vec2(

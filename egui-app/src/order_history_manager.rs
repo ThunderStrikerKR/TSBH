@@ -1885,9 +1885,9 @@ mod tests{
         assert_eq!(won(&Value::Null),"확인 필요");
         let leap=NaiveDate::from_ymd_opt(2024,2,1).unwrap();
         let days=calendar_dates(leap);
-        assert_eq!(days.len(),35);
+        assert_eq!(days.len(),42);
         assert_eq!(days.iter().filter(|d|d.is_some()).count(),29);
-        assert_eq!(days[3],Some(leap));
+        assert_eq!(days[10],Some(leap));
         assert_eq!(shift_calendar_month(leap,12),
             NaiveDate::from_ymd_opt(2025,2,1).unwrap());
         assert_eq!(shift_calendar_month(leap,-2),
