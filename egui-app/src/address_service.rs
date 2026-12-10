@@ -62,6 +62,61 @@ fn date(value:&str)->Result<NaiveDate,String>{
     NaiveDate::parse_from_str(value,"%Y%m%d").map_err(|_|"자료 기준일이 올바르지 않습니다.".into())
 }
 fn normalize(s:&str)->String{s.split_whitespace().collect::<Vec<_>>().join(" ")}
+// Only formatting and explicit administrative aliases are equivalent.
+// Numeric runs must remain separate: "1 00" must never become "100".
+fn compact(s:&str)->String{s.chars().filter(|c|!c.is_whitespace()).collect()}
+fn numeric_runs(s:&str)->Vec<&str>{
+    s.split(|c:char|!c.is_ascii_digit()).filter(|v|!v.is_empty()).collect()
+}
+fn province_key(key:&str)->String{
+    const ALIASES:&[(&str,&[&str])]=&[
+        ("서울특별시",&["서울시","서울"]),
+        ("부산광역시",&["부산시","부산"]),
+        ("대구광역시",&["대구시","대구"]),
+        ("인천광역시",&["인천시","인천"]),
+        ("광주광역시",&["광주시","광주"]),
+        ("대전광역시",&["대전시","대전"]),
+        ("울산광역시",&["울산시","울산"]),
+        ("세종특별자치시",&["세종시","세종"]),
+        ("경기도",&["경기"]),
+        ("강원특별자치도",&["강원도","강원"]),
+        ("충청북도",&["충북"]),
+        ("충청남도",&["충남"]),
+        ("전북특별자치도",&["전라북도","전북"]),
+        ("전라남도",&["전남"]),
+        ("경상북도",&["경북"]),
+        ("경상남도",&["경남"]),
+        ("제주특별자치도",&["제주도","제주"]),
+    ];
+    if ALIASES.iter().any(|(official,_)|key.starts_with(*official)){return key.to_owned();}
+    for &(official,aliases) in ALIASES{
+        for &alias in aliases{
+            if let Some(tail)=key.strip_prefix(alias){
+                if !tail.is_empty(){return format!("{official}{tail}");}
+            }
+        }
+    }
+    key.to_owned()
+}
+// Map the entered base back to the original byte boundary. The suffix is
+// never normalized or reclassified, including its original whitespace.
+fn base_boundary(keyword:&str,address:&str)->Option<usize>{
+    let mut expected=keyword.chars().filter(|c|!c.is_whitespace());
+    let mut want=expected.next()?;
+    for (start,c) in address.char_indices(){
+        if c.is_whitespace(){continue;}
+        if c!=want{return None;}
+        match expected.next(){
+            Some(next)=>want=next,
+            None=>{
+                let end=start+c.len_utf8();
+                if address[end..].chars().next().is_some_and(|c|!c.is_whitespace()){return None;}
+                return (numeric_runs(keyword)==numeric_runs(&address[..end])).then_some(end);
+            }
+        }
+    }
+    None
+}
 fn digits(s:&str)->bool{!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())}
 fn postal(s:&str)->bool{s.len()==5&&digits(s)}
 fn number(s:&str)->Result<u32,String>{
@@ -247,6 +302,25 @@ fn apply_daily(tx:&Transaction<'_>,folder:&Path,progress:&mut ImportProgress)->R
     }
     Ok(())
 }
+const NORMALIZED_INDEXES:&str="
+CREATE INDEX IF NOT EXISTS addresses_road_compact ON addresses(replace(road,' ','')) WHERE active=1;
+CREATE INDEX IF NOT EXISTS addresses_jibun_compact ON addresses(replace(jibun,' ','')) WHERE active=1;
+CREATE INDEX IF NOT EXISTS related_jibun_compact ON related_lots(replace(jibun,' ','')) WHERE active=1;";
+fn search_ready(conn:&Connection)->Result<bool,String>{
+    Ok(meta(conn,"addressSearchVersion")?.as_deref()==Some("1"))
+}
+fn ensure_search_indexes(tx:&Transaction<'_>)->Result<(),String>{
+    if search_ready(tx)?{return Ok(());}
+    show_status("주소 정규화 검색 인덱스 구성 중".into());
+    tx.execute_batch(NORMALIZED_INDEXES).map_err(db_error)?;
+    set_meta(tx,"addressSearchVersion","1")
+}
+fn upgrade_search_indexes()->Result<(),String>{
+    let mut conn=open_write()?;
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
+    ensure_search_indexes(&tx)?;
+    tx.commit().map_err(db_error)
+}
 fn status()->Result<String,String>{
     if !path()?.is_file(){return Ok("주소 데이터 미설치".into());}
     let conn=open_read()?;
@@ -256,38 +330,59 @@ fn status()->Result<String,String>{
     Ok(format!("자료 기준일: {day} / {regions}개 시도 / 사용 가능 주소: {count}건"))
 }
 fn field<'a>(v:&'a Value,key:&str)->&'a str{v[key].as_str().unwrap_or("")}
-pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&str)->Result<Value,String>{
-    let query=normalize(keyword);
-    if query.is_empty()||query.chars().count()>160||keyword.chars().any(char::is_control){return Err("검색할 기본 주소를 확인하세요.".into());}
-    let full=normalize(address);
-    if full!=query&&!full.strip_prefix(query.as_str()).is_some_and(|tail|tail.starts_with(' ')){
-        return Err("입력한 기본 주소가 현재 주소와 일치하지 않습니다.".into());
-    }
-    let mut conn=open_read()?;
-    let tx=conn.transaction().map_err(db_error)?;
-    let mut stmt=tx.prepare("WITH matches AS (
-        SELECT id,road_code,level,main,sub FROM addresses WHERE road=?1 AND active=1
-        UNION SELECT id,road_code,level,main,sub FROM addresses WHERE jibun=?1 AND active=1
-        UNION SELECT id,road_code,level,road_main,road_sub FROM related_lots WHERE jibun=?1 AND active=1
-      ) SELECT a.id,a.road,a.jibun,a.postcode,a.legal_code,a.road_code,a.building,a.province,a.district,a.town,a.village
-      FROM matches m JOIN addresses a USING(id,road_code,level,main,sub) WHERE a.active=1 LIMIT 2").map_err(db_error)?;
-    let rows=stmt.query_map([&query],|r|Ok(json!({
+// Reuse the same active composite-key join for exact and formatting-equivalent
+// searches. Include the matched spelling (also for related lots) in the union.
+fn address_matches(tx:&Transaction<'_>,key:&str,alias:&str,normalized:bool)->Result<Vec<Value>,String>{
+    let road=if normalized{"replace(road,' ','')"}else{"road"};
+    let lot=if normalized{"replace(jibun,' ','')"}else{"jibun"};
+    let sql=format!("WITH matches AS (
+        SELECT id,road_code,level,main,sub,road AS matched FROM addresses WHERE {road} IN (?1,?2) AND active=1
+        UNION SELECT id,road_code,level,main,sub,jibun FROM addresses WHERE {lot} IN (?1,?2) AND active=1
+        UNION SELECT id,road_code,level,road_main,road_sub,jibun FROM related_lots WHERE {lot} IN (?1,?2) AND active=1
+      ) SELECT a.id,a.road,a.jibun,a.postcode,a.legal_code,a.road_code,a.building,a.province,a.district,a.town,a.village,m.matched
+      FROM matches m JOIN addresses a USING(id,road_code,level,main,sub) WHERE a.active=1 LIMIT 2");
+    let mut stmt=tx.prepare(&sql).map_err(db_error)?;
+    let rows=stmt.query_map([key,alias],|r|Ok(json!({
         "roadAddressManagementNo":r.get::<_,String>(0)?,"roadAddress":r.get::<_,String>(1)?,
         "jibunAddress":r.get::<_,String>(2)?,"postcode":r.get::<_,String>(3)?,
         "administrativeCode":r.get::<_,String>(4)?,"roadCode":r.get::<_,String>(5)?,
         "buildingName":r.get::<_,String>(6)?,"province":r.get::<_,String>(7)?,
-        "district":r.get::<_,String>(8)?,"town":r.get::<_,String>(9)?,"village":r.get::<_,String>(10)?
+        "district":r.get::<_,String>(8)?,"town":r.get::<_,String>(9)?,"village":r.get::<_,String>(10)?,
+        "matchedAddress":r.get::<_,String>(11)?
     }))).map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+    Ok(rows)
+}
+pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&str)->Result<Value,String>{
+    let query=normalize(keyword);
+    if query.is_empty()||query.chars().count()>160||keyword.chars().any(char::is_control){return Err("검색할 기본 주소를 확인하세요.".into());}
+    let end=base_boundary(&query,address).ok_or("입력한 기본 주소가 현재 주소와 일치하지 않습니다.")?;
+    let mut conn=open_read()?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let mut rows=address_matches(&tx,&query,&query,false)?;
+    // An explicit exact match has precedence. Never resolve an ambiguous
+    // exact result by falling back to a more permissive search.
+    if rows.is_empty(){
+        if !search_ready(&tx)?{return Err("주소 정규화 검색 인덱스 준비 중입니다. 시스템에서 주소 데이터를 업데이트하세요.".into());}
+        let key=compact(&query);
+        let alias=province_key(&key);
+        rows=address_matches(&tx,&key,&alias,true)?;
+    }
     if rows.len()!=1{return Err("공식 주소가 정확히 한 건 일치하지 않습니다.".into());}
-    let mut info=rows.into_iter().next().unwrap();
+    let mut info=rows.pop().unwrap();
+    let matched=field(&info,"matchedAddress").to_owned();
+    if numeric_runs(&query)!=numeric_runs(&matched){
+        return Err("공식 주소 번호와 입력한 주소 번호가 일치하지 않습니다.".into());
+    }
     let code=field(&info,"postcode").to_owned();
     if !postal(&code){return Err("공식 우편번호가 확인되지 않았습니다.".into());}
     if !existing_postcode.trim().is_empty()&&existing_postcode.trim()!=code{return Err("기존 우편번호와 공식 우편번호가 다릅니다.".into());}
-    info["detailAddress"]=json!(full[query.len()..].trim());
+    let normalized_address=format!("{matched}{}",&address[end..]);
+    info["detailAddress"]=json!(address[end..].trim_start());
+    // The lookup alone does not edit any saved or confirmed address.
     info["verifiedAddress"]=json!(address);
     info["verifiedAt"]=json!(chrono::Utc::now().to_rfc3339());
     info["dataDate"]=json!(meta(&tx,"date")?.ok_or("주소 DB 기준일 누락")?);
-    Ok(json!({"postcode":code,"officialAddress":info}))
+    Ok(json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address}))
 }
 
 
@@ -421,7 +516,7 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
     let start=current.as_ref().and_then(|(day,old_chain)|{
         assets.iter().position(|a|&a.day==day).filter(|i|chain(&assets[..=*i])==*old_chain).map(|i|i+1)
     }).unwrap_or(0);
-    if start==assets.len(){return Ok(());}
+    if start==assets.len(){return upgrade_search_indexes();}
     let db=path()?;let parent=db.parent().ok_or("주소 DB 경로 오류")?;
     let stage_path=parent.join(format!("stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage_path).map_err(io_error)?;
@@ -438,6 +533,7 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
         let folder=stage.0.join(i.to_string());
         if i==0{install_full(&tx,&folder,&item.day,&mut progress)?;}else{apply_daily(&tx,&folder,&mut progress)?;}
     }
+    ensure_search_indexes(&tx)?;
     show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
     let count:i64=tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
     set_meta(&tx,"addressCount",&count.to_string())?;
@@ -462,6 +558,22 @@ pub(crate) fn initialize(ctx:&eframe::egui::Context){
         show_status(status().unwrap_or_else(|_|"주소 데이터 미설치 또는 읽기 오류".into()));
         ctx.request_repaint();
         if installed().is_none(){return;}
+        // Upgrade installed databases once, independently of the daily network
+        // stamp. Manual synchronization uses the same lock and migration.
+        if let Ok(_guard)=SYNC_LOCK.try_lock(){
+            let needs_upgrade=open_read().and_then(|conn|search_ready(&conn).map(|ready|!ready));
+            match needs_upgrade{
+                Ok(true)=>{
+                    if let Err(error)=upgrade_search_indexes(){
+                        show_status(error);ctx.request_repaint();return;
+                    }
+                    show_status(status().unwrap_or_else(|_|"주소 데이터 상태 확인 실패".into()));
+                    ctx.request_repaint();
+                }
+                Ok(false)=>{}
+                Err(error)=>{show_status(error);ctx.request_repaint();return;}
+            }
+        }
         let Some(stamp)=crate::window_state::ui_state_path("address-update-attempt.txt")else{return};
         let day=(chrono::Utc::now()+chrono::Duration::hours(9)).date_naive().format("%Y%m%d").to_string();
         if fs::read_to_string(&stamp).ok().as_deref()==Some(day.as_str()){return;}
