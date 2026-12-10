@@ -7,31 +7,78 @@ use chrono::NaiveDate;
 fn err(e:impl std::fmt::Display)->String{e.to_string()}
 fn s<'a>(v:&'a Value,k:&str)->&'a str{v[k].as_str().unwrap_or("")}
 fn rows<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
+const CREATE_JOBS:&str="CREATE TABLE IF NOT EXISTS excel_aggregate_jobs(
+    business_date TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('FACTORY','STORE','REPLY')
+        OR (substr(origin,1,9)='DISPATCH:' AND length(origin) BETWEEN 11 AND 209
+        AND (length(origin)-9)%2=0 AND substr(origin,10) NOT GLOB '*[^0-9a-f]*')),
+    target_path TEXT NOT NULL, desired_revision INTEGER NOT NULL CHECK(desired_revision>=0),
+    saved_revision INTEGER NOT NULL DEFAULT 0 CHECK(saved_revision>=0),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count>=0), next_retry_at INTEGER,
+    last_error TEXT, file_hash TEXT, legacy_reply_ids TEXT NOT NULL DEFAULT '[]', CHECK(saved_revision<=desired_revision),
+    PRIMARY KEY(business_date,origin,target_path));";
+const JOB_COLUMNS:&str="business_date,origin,target_path,desired_revision,saved_revision,retry_count,next_retry_at,last_error,file_hash,legacy_reply_ids";
+
 pub fn initialize(conn:&Connection)->Result<(),String>{
-    // Normal reads and writes must not execute schema DDL. Check for
-    // both the current column and index so older installations still migrate.
+    // Normal reads and writes must not execute schema DDL.
     let ready:bool=conn.query_row("SELECT
         EXISTS(SELECT 1 FROM pragma_table_info('excel_aggregate_jobs') WHERE name='legacy_reply_ids')
-        AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_excel_aggregate_pending')",
-        [],|r|r.get(0)).map_err(err)?;
+        AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_excel_aggregate_pending')
+        AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='excel_aggregate_jobs'
+            AND instr(sql,'DISPATCH:')>0)",[],|r|r.get(0)).map_err(err)?;
     if ready{return Ok(())}
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS excel_aggregate_jobs(
-        business_date TEXT NOT NULL, origin TEXT NOT NULL CHECK(origin IN ('FACTORY','STORE','REPLY')),
-        target_path TEXT NOT NULL, desired_revision INTEGER NOT NULL CHECK(desired_revision>=0),
-        saved_revision INTEGER NOT NULL DEFAULT 0 CHECK(saved_revision>=0),
-        retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count>=0), next_retry_at INTEGER,
-        last_error TEXT, file_hash TEXT, legacy_reply_ids TEXT NOT NULL DEFAULT '[]', CHECK(saved_revision<=desired_revision),
-        PRIMARY KEY(business_date,origin,target_path));
-        CREATE INDEX IF NOT EXISTS idx_excel_aggregate_pending ON excel_aggregate_jobs(next_retry_at)
-        WHERE desired_revision>saved_revision;").map_err(err)?;
-    // Existing development databases may have the first version of this table.
-    let has:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('excel_aggregate_jobs') WHERE name='legacy_reply_ids')",[],|r|r.get(0)).map_err(err)?;
-    if !has{conn.execute_batch("ALTER TABLE excel_aggregate_jobs ADD COLUMN legacy_reply_ids TEXT NOT NULL DEFAULT '[]';").map_err(err)?;}
-    Ok(())
+    // A savepoint also works when the caller already owns the business transaction.
+    conn.execute_batch("SAVEPOINT dispatch_aggregate_schema").map_err(err)?;
+    let migrated=(||->Result<(),String>{
+        conn.execute_batch(CREATE_JOBS).map_err(err)?;
+        let has:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('excel_aggregate_jobs') WHERE name='legacy_reply_ids')",[],|r|r.get(0)).map_err(err)?;
+        if !has{conn.execute_batch("ALTER TABLE excel_aggregate_jobs ADD COLUMN legacy_reply_ids TEXT NOT NULL DEFAULT '[]';").map_err(err)?;}
+        let current:bool=conn.query_row("SELECT instr(sql,'DISPATCH:')>0 FROM sqlite_master
+            WHERE type='table' AND name='excel_aggregate_jobs'",[],|r|r.get(0)).map_err(err)?;
+        if !current{
+            conn.execute_batch("DROP INDEX IF EXISTS idx_excel_aggregate_pending;
+                ALTER TABLE excel_aggregate_jobs RENAME TO excel_aggregate_jobs_legacy;").map_err(err)?;
+            conn.execute_batch(CREATE_JOBS).map_err(err)?;
+            conn.execute_batch(&format!("INSERT INTO excel_aggregate_jobs({JOB_COLUMNS})
+                SELECT {JOB_COLUMNS} FROM excel_aggregate_jobs_legacy;
+                DROP TABLE excel_aggregate_jobs_legacy;")).map_err(err)?;
+        }
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_excel_aggregate_pending ON excel_aggregate_jobs(next_retry_at)
+            WHERE desired_revision>saved_revision;").map_err(err)?;
+        conn.execute_batch("RELEASE dispatch_aggregate_schema").map_err(err)?;
+        Ok(())
+    })();
+    if migrated.is_err(){
+        let _=conn.execute_batch("ROLLBACK TO dispatch_aggregate_schema; RELEASE dispatch_aggregate_schema;");
+    }
+    migrated
+}
+
+/// Namespace and losslessly encode the immutable location ID. Hex avoids
+/// path separators, reserved names and case-insensitive filesystem collisions.
+pub fn export_job_origin(origin:&str)->Result<String,String>{
+    if matches!(origin,"FACTORY"|"STORE"){return Ok(origin.to_owned())}
+    if origin.trim().is_empty()||origin.len()>100{return Err("출고지 식별자 형식 오류".into())}
+    let encoded=origin.as_bytes().iter().map(|byte|format!("{byte:02x}")).collect::<String>();
+    Ok(format!("DISPATCH:{encoded}"))
+}
+
+/// Shared by the individual file writer and the aggregate/recovery paths.
+pub fn export_archive_parts(origin:&str)->Result<(String,&'static str),String>{
+    match origin{
+        "FACTORY"=>Ok(("공장 발송".into(),"공장")),
+        "STORE"=>Ok(("매장 발송".into(),"매장")),
+        _=>{
+            let id=origin.strip_prefix("DISPATCH:").filter(|id|
+                !id.is_empty()&&id.len()<=200&&id.len()%2==0&&
+                id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+                .ok_or("취합 유형 오류")?;
+            Ok((format!("출고지-{id}"),"출고"))
+        }
+    }
 }
 pub fn target(root:&Path,date:&str,origin:&str)->Result<PathBuf,String>{
     let day=NaiveDate::parse_from_str(date,"%Y-%m-%d").map_err(err)?;
-    let category=match origin{"FACTORY"=>"공장 발송","STORE"=>"매장 발송","REPLY"=>"공장 회신",_=>return Err("취합 유형 오류".into())};
+    let category=if origin=="REPLY"{"공장 회신".to_owned()}else{export_archive_parts(origin)?.0};
     if !root.is_absolute(){return Err("취합 보관함은 절대 경로여야 합니다.".into())}
     Ok(root.join(category).join(day.format("%Y년").to_string())
         .join(day.format("%m월").to_string()).join(day.format("%d일").to_string())
@@ -45,6 +92,31 @@ pub fn export_target(path:&Path,origin:&str)->Result<(String,PathBuf),String>{
     let t=target(root,&date,origin)?;
     if t.parent()!=path.parent(){return Err("출력 날짜 또는 유형 경로 불일치".into())}
     Ok((date,t))
+}
+// Older records did not store an origin; their original archive path is
+// still the authority. New records must match their explicit frozen ID.
+fn export_binding(record:&Value)->Result<Option<(String,String,PathBuf)>,String>{
+    let path=Path::new(s(record,"savedPath"));
+    let explicit=s(record,"origin");
+    if !explicit.is_empty(){
+        let origin=export_job_origin(explicit)?;
+        if !matches!(origin.as_str(),"FACTORY"|"STORE"){
+            let (date,target)=export_target(path,&origin)?;
+            return Ok(Some((date,origin,target)));
+        }
+        return Ok(export_target(path,&origin).ok().map(|(date,target)|(date,origin,target)));
+    }
+    for origin in ["FACTORY","STORE"]{
+        if let Ok((date,target))=export_target(path,origin){
+            return Ok(Some((date,origin.to_owned(),target)));
+        }
+    }
+    Ok(None)
+}
+fn export_matches_job(record:&Value,job:&Job)->bool{
+    let explicit=s(record,"origin");
+    if explicit.is_empty(){return matches!(job.origin.as_str(),"FACTORY"|"STORE")}
+    export_job_origin(explicit).is_ok_and(|origin|origin==job.origin)
 }
 pub(crate) fn enqueue(conn:&Connection,date:&str,origin:&str,path:&str,revision:u64)->Result<(),String>{
     initialize(conn)?;
@@ -169,11 +241,9 @@ pub fn recover_history(conn:&Connection,configured_root:Option<&Path>)->Result<(
     let existing=all_initialized(conn)?;
     let mut keys:HashSet<(String,String,String)>=existing.iter().map(|j|(j.date.clone(),j.origin.clone(),j.path.clone())).collect();
     for e in rows(&state,"exports"){
-        let path=Path::new(s(e,"savedPath"));
-        for origin in ["FACTORY","STORE"]{
-            let Ok((date,target))=export_target(path,origin)else{continue};
+        if let Some((date,origin,target))=export_binding(e)?{
             let path=target.to_str().ok_or("취합 경로 인코딩 오류")?;
-            if keys.insert((date.clone(),origin.into(),path.into())){enqueue_initialized(conn,&date,origin,path,revision)?;}
+            if keys.insert((date.clone(),origin.clone(),path.into())){enqueue_initialized(conn,&date,&origin,path,revision)?;}
         }
     }
     let mut assigned=HashSet::new();
@@ -223,10 +293,8 @@ pub(crate) fn enqueue_deleted_orders(conn:&Connection,before:&Value,next:&Value)
     for export in rows(next,"exports"){
         if !rows(export,"orderIds").iter().any(|v|v.as_str().is_some_and(|id|ids.contains(id)))&&
             !rows(export,"outputRows").iter().any(|r|ids.contains(s(r,"orderId"))||ships.contains(s(r,"shipmentId"))){continue}
-        for origin in ["FACTORY","STORE"]{
-            if let Ok((day,target))=export_target(Path::new(s(export,"savedPath")),origin){
-                affected.insert((day,origin.to_owned(),target.to_str().ok_or("취합 경로 오류")?.to_owned()));
-            }
+        if let Some((day,origin,target))=export_binding(export)?{
+            affected.insert((day,origin,target.to_str().ok_or("취합 경로 오류")?.to_owned()));
         }
     }
     let replies=rows(next,"factoryReplies").iter().filter(|r|rows(r,"rows").iter().any(|row|
@@ -373,7 +441,7 @@ pub fn individual_rewrites(conn:&Connection,j:&Job)->Result<Vec<IndividualRewrit
     let mut result=Vec::new();let mut seen=HashSet::new();
     for e in rows(&state,"exports"){
         let p=Path::new(s(e,"savedPath"));
-        if p.parent()!=Path::new(&j.path).parent(){continue}
+        if p.parent()!=Path::new(&j.path).parent()||!export_matches_job(e,j){continue}
         let Ok((date,target))=export_target(p,&j.origin)else{continue};
         if date!=j.date||target!=Path::new(&j.path)||!seen.insert(s(e,"id")){continue}
         let linked=rows(e,"orderIds").iter().any(|id|rows(&state,"_deletedOrderIds").contains(id));
@@ -390,8 +458,8 @@ pub fn individual_rewrites(conn:&Connection,j:&Job)->Result<Vec<IndividualRewrit
             continue
         }
         let name=p.file_name().and_then(|v|v.to_str()).ok_or("출력 파일명 오류")?;
-        let stem=format!("{}({}",j.date.replace('-',""),
-            if j.origin=="FACTORY"{"공장"}else{"매장"});
+        let (_,file_stem)=export_archive_parts(&j.origin)?;
+        let stem=format!("{}({file_stem}",j.date.replace('-',""));
         if !name.strip_prefix(&stem).and_then(|v|v.strip_suffix(").xlsx")).is_some_and(|v|!v.is_empty()&&v.bytes().all(|c|c.is_ascii_digit())){
             return Err("등록된 개별 출력 파일명 오류".into())
         }
@@ -410,7 +478,7 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
         let mut seen=HashSet::new();
         for e in rows(state,"exports"){
             let p=Path::new(s(e,"savedPath"));
-            if p.parent()!=Path::new(&j.path).parent(){continue}
+            if p.parent()!=Path::new(&j.path).parent()||!export_matches_job(e,j){continue}
             let Ok((date,t))=export_target(p,&j.origin)else{continue};
             if date!=j.date||t!=Path::new(&j.path)||!seen.insert(s(e,"id")){continue}
             let records=export_records(state,e)?;

@@ -17,14 +17,20 @@ pub(crate) const HEADERS:[&str;16]=[
     "(송)우편","(송)주소1","(송)전화","(송)핸드폰"
 ];
 pub(crate) const WIDTHS:[f64;16]=[16.,14.,48.,18.,18.,12.,12.,12.,64.,3.,35.,18.,12.,48.,18.,18.];
-fn kind(origin:&str)->Result<(&'static str,&'static str,&'static str),String>{
+fn kind(origin:&str)->Result<(&'static str,String,&'static str),String>{
     match origin {
-        "FACTORY"=>Ok(("prepare_factory_export","공장 발송","공장")),
-        "STORE"=>Ok(("prepare_store_export","매장 발송","매장")),
-        "PRODUCT"=>Ok(("","상품 관리","상품전체")),
-        "CLIENT"=>Ok(("","거래처 관리","거래처전체")),
-        "REPLY"=>Ok(("","공장 회신","공장회신")),
-        _=>Err("공장 또는 매장 발송만 선택할 수 있습니다.".into())
+        "PRODUCT"=>Ok(("","상품 관리".into(),"상품전체")),
+        "CLIENT"=>Ok(("","거래처 관리".into(),"거래처전체")),
+        "REPLY"=>Ok(("","공장 회신".into(),"공장회신")),
+        _=>{
+            let (category,stem)=bando_data_access::excel_aggregate_jobs::export_archive_parts(origin)?;
+            let operation=match origin{
+                "FACTORY"=>"prepare_factory_export",
+                "STORE"=>"prepare_store_export",
+                _=>"prepare_dispatch_export",
+            };
+            Ok((operation,category,stem))
+        }
     }
 }
 pub(crate) fn archive_root(state:&Value)->Result<PathBuf,String>{
@@ -47,7 +53,8 @@ fn archive_day_at(root:&Path,origin:&str,now:chrono::NaiveDate)->Result<PathBuf,
         .join(format!("{:02}월",now.month())).join(format!("{:02}일",now.day()));
     fs::create_dir_all(&dir).map_err(|_|"Excel 날짜 폴더 생성 실패")?;
     let canonical=dir.canonicalize().map_err(|_|"Excel 날짜 폴더 확인 실패")?;
-    if !canonical.starts_with(root)||!canonical.is_dir(){
+    if !canonical.starts_with(root)||!canonical.is_dir()||
+        (origin.starts_with("DISPATCH:")&&canonical!=dir){
         return Err("설정한 Excel 보관함의 외부 경로는 사용할 수 없습니다.".into())
     }
     Ok(canonical)
@@ -141,24 +148,22 @@ pub(crate) fn ui_writable()->bool{
     business_state::ui_business_write_available()
 }
 pub fn create(origin:&str,ids:&[String])->Result<Value,String>{
-    // The PRODUCT archive uses only the shared file-naming helper; product
-    // workbooks must never enter the factory/store shipment export contract.
-    if !matches!(origin,"FACTORY"|"STORE"){
-        return Err("공장 또는 매장 발송만 선택할 수 있습니다.".into());
-    }
+    // Namespace shipment origins separately from product/client/reply archives.
+    // The reducer validates the selected frozen queue entries before file I/O.
+    let archive_origin=bando_data_access::excel_aggregate_jobs::export_job_origin(origin)?;
     if !writable(){return Err("Excel 출력 권한 또는 운영 DB 연결이 없습니다.".into())}
     if ids.is_empty()||ids.len()>500{return Err("배송 건 1~500개를 선택하세요.".into())}
-    let (operation,_,_)=kind(origin)?;
+    let (operation,_,_)=kind(&archive_origin)?;
     let state=business_state::load()?;
     let revision=state["revision"].as_u64().ok_or("업무 DB revision 누락")?;
-    let preview=output::execute(operation,json!({"state":&state,"ids":ids}))?;
+    let preview=output::execute(operation,json!({"state":&state,"ids":ids,"origin":origin}))?;
     let root=archive_root(&state)?;
     // Exact native manual backup before file write and DB transaction.
     settings_store::data("backup",None)?;
     let bytes=encode(&preview)?;
-    let path=save(&root,origin,&bytes)?;
+    let path=save(&root,&archive_origin,&bytes)?;
     let saved=path.to_string_lossy().to_string();
-    let (date,aggregate)=bando_data_access::excel_aggregate_jobs::export_target(&path,origin)?;
+    let (date,aggregate)=bando_data_access::excel_aggregate_jobs::export_target(&path,&archive_origin)?;
     let aggregate=aggregate.to_str().ok_or("취합 경로 인코딩 오류")?;
     let outcome=||->Result<Value,String>{
         let mut db=conn()?;
@@ -173,7 +178,7 @@ pub fn create(origin:&str,ids:&[String])->Result<Value,String>{
         }))?;
         let mut next=result["next"].clone();
         next["revision"]=json!(revision);
-        let commit=bando_data_access::write_v2_export_with_aggregate(&mut db,next,revision,&date,origin,aggregate)?;
+        let commit=bando_data_access::write_v2_export_with_aggregate(&mut db,next,revision,&date,&archive_origin,aggregate)?;
         crate::excel_aggregate::notify(false);
         let new_rev=commit["revision"].as_u64().ok_or("출력 이력 revision 누락")?;
         drop(db);
@@ -279,7 +284,8 @@ pub fn open_directory(id:&str)->Result<(),String>{
 pub fn open_daily(origin:&str)->Result<(),String>{
     let state=business_state::load_export_metadata()?;
     let root=archive_root(&state)?;
-    let path=archive_day(&root,origin)?;
+    let archive_origin=bando_data_access::excel_aggregate_jobs::export_job_origin(origin)?;
+    let path=archive_day(&root,&archive_origin)?;
     open::that(path).map_err(|_|"당일 Excel 폴더를 열지 못했습니다.".to_owned())
 }
 #[cfg(test)]
