@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 48514038732 CANCELLED, job 0; 일반/정밀 분리 실증 대기 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 관련 변경 정밀 20개 및 인식 연구 PASS; 비관련 quick 미실증 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 48514038732 CANCELLED, job 0; quick 실증 대기 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 공통 target 적용 후 interaction PASS, Windows cold cache·다른 job 실측 잔여 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 46800ca8 자동 실행 취소, 시간 비교 및 종결 불가 |
+| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: 관련 변경 full 정상 선택·PASS; 비관련 quick 미실증 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: Windows cache hit, 135개 compile/236s; 단축 미실증 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 48514385506 PASS, 관련 full 보존 확인, 일반 단축 목표 미실증 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -119,3 +119,11 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - 46800ca8915048c64fed21f43092808aab271401 / 48514038732: completed / cancelled. run_started_at 09:23:28 UTC, updated_at 09:25:32 UTC, 124초 경과. Jobs endpoint 0개. 원본 job 로그가 존재하지 않아 실제 검사 실행/통과/실패 및 시간 단축으로 판정 불가. 취소 원인은 API 응답만으로 확정하지 않는다.
 - 이전 48510350193 17m09s PASS 및 원본 로그 기록 재사용. 18개 일반 학습/장시간 2개 제외/recognition quick/연구 보고서 분리/일반 및 독립 field truth 회귀의 실행 증거는 모두 미확보. 설정 보존은 MAIN c24855db49a8be9c9b57d2c72d90c126e0188698 기준 기존 scope 및 workflow blob 동일 여부 확인(직전 조회 c24855db: 423069822a8ccdd4a5d3f7d2fc8e280e62e84f04 / 3570ecc8abf3c598fb9cc2e069e8f15aecebe8f3). 당시 기존 자동 interaction 48514385506 pending, 결과 승계 금지.
 - 실제 실패 결함 없음(실행되지 않은 검사의 합격 의미 아님). 운영 소스 및 CI 설정 추가 수정 없음. 신규 검증/재실행/수동 CI/추가 빌드 없이 기존 완료 결과만 추후 회수. CI-00 CLOSED 유지, CI-01/04 PATCH 및 CI-06 PARTIAL 유지.
+
+### CI-06 후속 관련 변경 자동 실행 결과 (2026-12-10)
+
+- 48514385506 / c24855db49a8be9c9b57d2c72d90c126e0188698: completed SUCCESS, UTC 09:25:31~10:03:51, wall-clock 38m20s. 실제 Windows job 149047863521 09:37:52~10:03:49 약 25m57s, Linux job 149047864095 09:37:53~09:50:55 약 13m03s. 초기 Runner 대기 약 12m21s. 최초 비교 48510350193 17m09s 대비 +21m11s wall-clock, Windows job 15m11s 대비 +10m46s. 전체 시간 단축 아님.
+- 실제 변경 파일: egui-app/src/address_service.rs, src-tauri/src/business_core/recognition/mod.rs, src-tauri/src/business_core/rules/document_review.rs, 주소 업무추적표. 주소 후보/인식/검토 근거 변경이므로 승인된 분류 정책상 관련 full이 정상이다. scope learning=true, recognition=true, recognition_owner=true; recognition deep. unrelated scope의 성능을 입증한 실행이 아니다.
+- Windows cache exact hit (~190MB), egui 첫 compile 135 lines/3m56s, production_launch_defaults 41.49s, data-access 단계 약 60s. pattern_learning 20 parent PASS/1079.11s(17m59.11s), 2개 장시간 검사 모두 PASS, child worker PASS/186.48s. 이전 591.34s 대비 +487.77s. 일반 학습 18개는 전체 20개 안에서 통과했으나 분리 실행 실증은 아님. 기존 모든 Windows 단계 성공.
+- Linux cache hit(~30MB), 최초 compile 30.86s, 고정 기준선 비교 약 172s, 독립 field truth 약 29s, sender 진단 약 53s, suite 364 PASS/3 ignored/3 filtered/481.23s; weight grid 실제 PASS. 전체 deep 및 기존 필수 회귀/검사 발견/정답 비교 성공. quick 또는 가중치 제외 증거 없음.
+- 원본 로그에 실패 결함 없음. 26분 Job은 실제 관련 변경의 기존 정밀 검증 비용 및 Runner/컴파일 시간 증가이며, 18개 분리 정책의 오작동으로 판단하지 않음. 현재 합의한 관련 정밀검사 보존 조건상 이를 임의로 생략하거나 수량 축소하지 않는다. 3~5분 일반 목표는 여전히 미실증; 관련 full 목표로 간주하지 않음. 정상 엔진/CI 설정 변경 없이 기록만 갱신. 취소 실행 48514038732 재조회 없음, 신규 검증/추가 빌드/수동 CI 없음.
