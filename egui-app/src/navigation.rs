@@ -208,8 +208,7 @@ pub fn calendar_dates(month:NaiveDate)->Vec<Option<NaiveDate>>{
     let leading=first.weekday().num_days_from_monday() as usize;
     let next=shift_calendar_month(first,1);
     let days=next.pred_opt().map_or(31,|end|end.day() as usize);
-    let visible=((leading+days+6)/7)*7;
-    (0..visible).map(|index|{
+    (0..42).map(|index|{
         (index>=leading && index<leading+days)
             .then(||first.checked_add_signed(Days::days((index-leading) as i64)))
             .flatten()
@@ -375,7 +374,7 @@ pub fn date_calendar(
                     -4.0*CALENDAR_GRID_GAP;
                 nav.shared_add_sized(
                     egui::vec2(title_width,theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH),
-                    egui::Label::new(typography::field_label(&format!(
+                    egui::Label::new(typography::subsection_heading(&format!(
                         "{}년 {}월",month.year(),month.month()
                     ))).halign(Align::Center)
                 );
@@ -393,23 +392,34 @@ pub fn date_calendar(
             calendar.add_space(theme::SPACE_4);
             let width=CALENDAR_DAY_SIZE;
             let dates=calendar_dates(*month);
+            let holidays=crate::holiday_calendar::snapshot(calendar.ctx());
             egui::Grid::new(grid_id)
                 .num_columns(7)
                 .spacing(egui::vec2(
                     CALENDAR_GRID_GAP,CALENDAR_GRID_GAP
                 ))
                 .show(calendar,|grid|{
-                    for day in ["월","화","수","목","금","토","일"]{
+                    for (column,day) in ["월","화","수","목","금","토","일"].into_iter().enumerate(){
+                        let ink=match column{
+                            5=>theme::ReviewTone::Info.palette().3,
+                            6=>theme::ReviewTone::Error.text_color(),
+                            _=>theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal),
+                        };
                         grid.shared_add_sized(
                             egui::vec2(width,width),
-                            egui::Label::new(typography::caption(day))
+                            egui::Label::new(typography::caption(day).color(ink))
                                 .halign(Align::Center),
                         );
                     }
                     grid.end_row();
                     for (index,day) in dates.iter().enumerate(){
                         if let Some(date)=day{
-                            let response=crate::button::calendar_day(grid,&date.day().to_string(),width,selected_date==Some(*date),*date==today);
+                            let holiday=crate::holiday_calendar::name(&holidays,*date);
+                            let ink=if holiday.is_some()||index%7==6{theme::ReviewTone::Error.text_color()}
+                                else if index%7==5{theme::ReviewTone::Info.palette().3}
+                                else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
+                            let response=crate::button::calendar_day(grid,&date.day().to_string(),width,selected_date==Some(*date),*date==today,ink);
+                            let response=if let Some(name)=holiday{response.on_hover_text(name)}else{response};
                             if response.clicked(){
                                 chosen=Some(*date);
                                 grid.close();
@@ -420,6 +430,20 @@ pub fn date_calendar(
                         if index%7==6{grid.end_row();}
                     }
                 });
+            crate::ui_primitives::soft_divider(calendar);
+            calendar.horizontal(|footer|{
+                let status=if crate::holiday_calendar::has_year(&holidays,month.year()){
+                    selected.to_owned()
+                }else{"공휴일 정보 미수신".to_owned()};
+                // The footer is one fixed-width row regardless of data availability.
+                footer.shared_add_sized(egui::vec2(CALENDAR_GRID_WIDTH-72.0,theme::ACTION_STANDARD_HEIGHT),
+                    egui::Label::new(typography::caption(&status)).truncate());
+                if crate::button::action_with_min_width(footer,"오늘",theme::ButtonRole::Standard,true,64.0).clicked(){
+                    *month=calendar_month_start(today);
+                    chosen=Some(today);
+                    footer.close();
+                }
+            });
         });
     chosen
 }

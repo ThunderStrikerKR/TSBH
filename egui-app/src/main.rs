@@ -11,6 +11,7 @@ mod typography;
 mod layout;
 mod ui_layout;
 mod navigation;
+mod holiday_calendar;
 mod composite_workflow;
 mod composite_client;
 mod composite_reception;
@@ -11712,6 +11713,7 @@ fn main() -> eframe::Result<()> {
             theme::install(&cc.egui_ctx);
             typography::install(&cc.egui_ctx);
             ui_effects::set_level(&cc.egui_ctx,window_state::load_effect_level());
+            holiday_calendar::initialize(&cc.egui_ctx);
             let brand_texture = cc.egui_ctx.load_texture(
                 "bando-original-brand",
                 brand_image,

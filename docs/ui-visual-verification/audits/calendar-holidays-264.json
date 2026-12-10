@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "calendar-holidays-264",
+  "screen": "주문 내역 및 엑셀 관리 공통 달력",
+  "files": [
+    "egui-app/src/main.rs",
+    "egui-app/src/navigation.rs",
+    "egui-app/src/button/mod.rs",
+    "egui-app/src/highlight/mod.rs",
+    "egui-app/src/holiday_calendar.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "7열 6주, 주말·공휴일 색상, 오늘 선택 및 고정 너비의 실제 Windows 검수 미실시. 공식 API 인증 및 데이터 수신 또한 미확인.",
+  "releaseDecision": "NOT_APPROVED"
+}

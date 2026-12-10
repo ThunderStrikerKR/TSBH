@@ -1251,7 +1251,7 @@ const dependencyLayers=[
   ["ui_geometry","ui_pixel_paint"],
   ["ui_tokens","ui_effects","launch_profile","display_format","user_error","overlay","cell_navigation","highlight_native"],
   ["theme","view_state","window_state","highlight"],
-  ["typography","scrollbar","layout"],
+  ["typography","scrollbar","layout","holiday_calendar"],
   ["ui_primitives","source_highlight","text_fit"],
   ["floating_notice","drag_drop"],
   ["button","input","checkbox"],
