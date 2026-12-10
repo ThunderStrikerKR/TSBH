@@ -309,7 +309,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
 | CI-D04 | Cargo 반복 호출 | PATCH / 동일 Step 목록 재사용 반영 |
 | CI-D05 | 영향 범위 분류 | PATCH / workbook 무관 경로 분류 반영 |
-| CI-D06 | 보안 도구 설치 중복 | 후보 |
+| CI-D06 | 보안 도구 설치 중복 | DESIGN DONE / 안전한 변경 0, 기존 설치 유지 |
 
 CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
 
@@ -510,3 +510,38 @@ CI-D01~04 PATCH/PARTIAL, D03-E/D04-E 보류, CI-00~06 기존 판정 유지, D06 
 기준 MAIN e496a91ff89c0252a9095c2687729a7492e47999, 기존 scope blob 2073b07943bf58b15c870954f4d862211fa68fb6. 기존 파일별 분류 반복문에 workbook AND push AND main AND boundary_full=false일 때만 적용되는 명시 case 추가. 승인된 UI 4개: egui-app/src/theme.rs, egui-app/src/typography.rs, egui-app/src/layout.rs, egui-app/src/ui_primitives.rs. 독립 CI 12개: .github/workflows/egui-manual-classification-check.yml, .github/workflows/migration-output.yml, .github/workflows/workflow-performance.yml, .github/workflows/freight-sqlite-verify.yml, .github/workflows/egui-compile-gate.yml, .github/workflows/client-name-migration-safety.yml, .github/workflows/egui-unused-code.yml, .github/workflows/cell-navigation-contract.yml, .github/workflows/security-dependency-audit.yml, .github/workflows/security-gitleaks.yml, .github/workflows/ui-terminology.yml, .github/workflows/verify-tauri.yml. 기존 분류는 그대로 통과하며 신규 허용 경로만 continue; 관련/unknown 경로가 하나라도 있으면 기존 full. 자체 native-workbook-boundary.yml 및 scripts/ci-precision-scope.sh는 추가 허용하지 않음; 이 구현 커밋 자체도 기존 full 경계. 기존 PR/명시 실행/비MAIN/불명확 base/fixture/config/manifest/lock/DB/업무 엔진 처리, recognition_owner/full/boundary_full 출력, 인식·학습 분류 불변. 기존 XLSX 정상 8개 명령 및 정밀 benchmark2의 실행 조건/명령, 모든 Workflow paths/Job/cache/profile 및 exact-SHA 보안 승인 계약 불변. 추가 블록만 제거 시 기존 스크립트 전체 원문과 일치. 실행 기반 검증은 수행하지 않음.
 
 스크립트와 공식 추적표 단일 정상 커밋, 기존 자동 CI만 발동하도록 함. D05-C PATCH, D05-D PARTIAL: 실제 무관 혼합 변경에서 benchmark 제외 및 관련 변경에서 정상 실행 증거 미확인; 이번 scope 변경의 full 실행은 유지해야 하며 무관 분류 실증으로 간주하지 않음. D05-E 보류 유지. D01~04 및 CI-00~06 기존 판정, D03-E/D04-E 보류, D06 후보 유지. 기존 비용 46.49/72.95초는 과거 정밀 실행의 규모이지 이번 절감 실측이 아님. 신규 분류 엔진/Job 생략/paths 변경/운영 소스 변경/신규 검증/추가 빌드/기존 검사 반복/완료 로그 재조회/수동 CI/Work 모드 없음.
+
+
+### 273차 CI-D06 — RustSec 도구 반복 설치 및 신뢰 경계 감사 (2026-12-11)
+
+기준 MAIN 2be3e9d11abf3ee4b2c454b9457e95b1b1a77c82, security-dependency-audit.yml blob 1b3724a7252667d947acb4c5f0942f38a80bbae5, packaging/security.rs blob 3c342c63557301d5361cabd45dd6ba7f2d331682. 기존 완료 로그 재조회/실행 없음.
+
+현재 rust matrix는 ubuntu-latest, timeout25, fail-fast:false, crate=[egui-app, crates/bando-data-access, egui-app/packaging]. 각 독립 runner는 pinned checkout(persist-credentials:false), tracked lock 확인, Windows MSVC cargo fetch --locked, git diff lock 무변경, packager 전용 failure() 진단(격리 scratch, 실패를 성공으로 대체하지 않음), runner.temp에서 cargo install cargo-audit --version 0.22.2 --locked, cargo audit --version 및 cargo audit --file "$GITHUB_WORKSPACE/$CRATE_DIR/Cargo.lock"을 수행. 정상 경로 설치 3회, audit 3회; 설치 실패/감사 실패는 기존 Job 실패, matrix의 다른 독립 Job 진행 유지. 모든 main push/PR/dispatch, contents:read, 기존 concurrency/cancellation 보존. --locked는 배포된 crate의 잠금 의존성 사용을 요구하며 실행 파일의 독립 해시/서명 검증 자체는 아님. 기존 rust job은 전용 binary digest 또는 절대경로 검증을 하지 않고 cargo 설치/실행 경로 및 hosted runner를 신뢰함; 기존 정책을 완전한 바이너리 무결성 검증이라고 과장하지 않음.
+
+기존 보유 비용: RustSec job148998788258 설치145초(2m25s), 301 compile lines. 세 matrix가 같은 비용이라고 가정한 총 runner-time435초(7m15s), 동일 설치 1회 대비 이론상 290초(4m50s) runner-time 중복; 단일 관측의 산술 환산이며 실제 세 Job 동시 실측/벽시계 감소 아님. 기존 cb1c12de의 egui139초/packager143초 설치 성공, DA/xlsx 취소. 이전 48526362561 RustSec 전체 Job177.002/162.315/155.763초(설치 전용 시간 아님), Python14.815초, xlsx579.058초. matrix 병렬이므로 단일 설치 producer의 선행 직렬화는 오히려 critical path 증가 가능. 신규 실측/절감 보장 없음.
+
+신뢰 경계 대조: security/auditor 디렉터리에는 linux-requirements.lock/win32-requirements.lock 두 Python lock만 존재. run-locked-auditor.py는 격리 venv, --require-hashes/--force-reinstall 및 검사 자체를 수행하고 wheel cache도 고정 해시를 유지. security-auditor-lock.yml은 Python 후보 wheel bytes 검토일 뿐 RustSec 실행 파일 신뢰 원장이 아님. security-gitleaks.yml의 Go checksum DB/pinned 버전/격리 GOBIN/삭제 synthetic credential 실제 검증 역시 RustSec 바이너리 승인 증거 아님. 기존 추적표의 독립 RustSec binary digest/signature/trusted cache 부재 판정 유지.
+
+| 후보 | 판정/이유 |
+|---|---|
+| cargo-audit 설치 bin/cache 복원 후 version 검사 | 불가: version 문자열은 인증 아님, cache key 또는 동일 artifact와 함께 저장된 hash도 독립 신뢰 근거 아님 |
+| cargo install --locked을 그대로 두고 install target/build artifacts cache | 보류: 기존 compile artifact의 신뢰/변조 방지 미확립, locked source graph가 cached executable/object의 bytes를 인증하지 않음 |
+| Cargo registry source/download cache | 보류: extracted sources 및 cache 신뢰가 다르고 301 compile lines 제거 근거 없음; download-only 이득 미실측 |
+| upstream prebuilt binary/설치 Action | 불가: repo 내 고정 독립 digest/signature/출처 승인 및 locked source install 동등성 없음; 별도 supply-chain trust와 검증 추가 필요 |
+| matrix 통합 및 설치 1회 후 lock3 감사 | 불가: 독립 runner/job 명칭/실패 격리와 exact-SHA required consumer 변경 |
+| 신규 installer job 및 같은 run artifact fan-out | 보류: 신규 Job/전달 provenance/독립 해시 검증 및 실패 전파 계약 필요, 기존 독립 설치 책임 변경, 병렬 설치보다 wall-time 절감 미확정 |
+| 기존 pinned locked 설치 3회 유지 | 채택: 현재 승인 범위에서 기존 신뢰/실패/검사 의무를 보존하는 최소 설계 |
+
+최종 최소 설계: 구현 변경 0건. 기존 rust matrix의 세 pinned locked install과 각 committed lock audit 유지. 보안 도구 버전 변경, executable/cache restore, source/target cache 추가, 설치 profile/flags 변경, PATH 전환, 새 producer/artifact/검증/Job/Workflow, matrix 통합, 검사 경로 축소 금지. 현재 자료에서 신뢰 보존과 설치 감소를 동시에 확정할 수 없음. 미래 별도 승인이 있고 독립적으로 인증된 binary/source provenance 및 실행 무결성/동일 locked 설치 계약이 확보될 경우에만 기존 설치 변경 재심사 가능; 이번에 신뢰 원장이나 검증 업무를 신규 생성하지 않음.
+
+배포 보호: packaging/security.rs:153~209는 clean exact checkout/5 tracked locks, 동일 repository/path/exact SHA의 최신 push 또는 workflow_dispatch 성공 및 완전한 API page, 동일 run_attempt/head_sha와 각 완료 성공 Job 정확히1개 확인. required history 및 rust (egui-app), rust (crates/bando-data-access), rust (egui-app/packaging), python, xlsx-resource 전부 유지. packaging/main.rs:121 exact source security CI, full OCR dependency audit 및 same_checkout 반복 유지. 보안 CI scope/cancellation/실패 진단, D01 Windows cache/harness 수정, Gitleaks/Python/independent OCR approval 불변. 이전 branch protection 전체 조회403 제한 유지.
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D06-A | 반복 설치 구조 및 기존 비용 조사 | DESIGN DONE |
+| CI-D06-B | 신뢰 경계/실행 파일/독립 lock/배포 계약 대조 | DESIGN DONE |
+| CI-D06-C | 안전한 설치 비용 감소 구현 | BLOCKED / 현 근거에서 안전한 변경 0 |
+| CI-D06-D | 실제 절감 효과 판정 | NOT APPLICABLE / 미구현 |
+| CI-D06-E | 현행 보안 정책 유지 설계 | DESIGN DONE / 변경 없음 |
+
+D06은 설계 감사 완료, 성능 최적화 미적용(종결률/구현률에 포함 금지). CI-D01~05 승인 범위 PATCH/PARTIAL, D03-E/D04-E/D05-E 보류, CI-00~06 기존 판정 유지. 전체 일반3분/관련5분 목표 미입증. 다음은 신규 작업 생성이 아니라 기존 D01~05 정상 자동 CI 신규 완료 증거 회수만으로 판정. 설계 문서만 [skip ci]로 기록; 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 게이트 차단. 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
