@@ -755,7 +755,7 @@ pub(crate) fn template_text_segment(
 /// and immutable inline controls. Read-only preview frames are not inputs.
 pub(crate) fn template_editor_frame()->egui::Frame{
     theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)
-        .inner_margin(theme::SPACE_8 as i8)
+        .inner_margin(theme::SPACE_12 as i8)
 }
 
 /// Shared exact-viewport multiline editor for content-specific text roles.

@@ -21,15 +21,15 @@ impl TagChip{
             inset,action_width:if removable{theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH+theme::SPACE_4}else{0.0},
             minimum_content_height:theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH}
     }
-    /// In a sentence, the glyph baseline owns the immutable chip height;
-    /// only an optional chip with a remove action reserves the action slot.
+    /// Sentence chips share one line height; only optional chips reserve
+    /// the horizontal remove action slot.
     pub(crate) fn inline(ui:&Ui,text:&str,removable:bool)->Self{
         let mut chip=Self::new(ui,text,removable);
         chip.frame=theme::role_surface_frame(theme::SurfaceRole::RaisedInset,theme::VisualState::Normal,theme::CONTROL_RADIUS)
             .inner_margin(egui::Margin::symmetric(theme::SPACE_4 as i8,0));
         chip.inset=Vec2::new(chip.frame.inner_margin.left as f32+chip.frame.stroke.width,
             chip.frame.inner_margin.top as f32+chip.frame.stroke.width);
-        if !removable{chip.minimum_content_height=chip.galley.size().y;}
+        chip.minimum_content_height=chip.minimum_content_height.max(chip.galley.size().y);
         chip
     }
     pub(crate) fn size(&self)->Vec2{

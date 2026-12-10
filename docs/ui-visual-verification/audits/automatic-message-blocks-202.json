@@ -80,5 +80,20 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "messageEditorDesignConsistency264": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "abfa3c01b64d03618de69940310693aacab443b1",
+    "files": {
+      "egui-app/src/automatic_message_manager.rs": "51a0362b0317de7e288205f964d8f8e8adbfef4f",
+      "egui-app/src/input/mod.rs": "130fe0430ff7abe68b164a3438ebc58d46205bb4",
+      "egui-app/src/card/mod.rs": "68e21cc032d93ee1d78e2ea1c86c6a84c6fb905d",
+      "egui-app/src/popup/tag.rs": "d879f21be190506b8b390763acce172934332134"
+    },
+    "scope": "Shared 16pt section heading and 14pt body, separate 12pt token guidance, native elision tooltip, equal 168pt inner edit/preview slots with 12pt insets and common passive/active surface geometry; inline chips use same height without changing normal removable tags; compact shared spacing and quiet variable addition; 16pt group separation; fixed metadata slots for both tabs and existing scroll/save footer preserved. Existing leading chip geometry expectation reflects actual inset and spacing. No new validation workflow or test execution.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }

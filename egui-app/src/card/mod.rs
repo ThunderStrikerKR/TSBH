@@ -192,7 +192,9 @@ pub(crate) fn review_issue_card(ui: &mut Ui, tone: ReviewTone, add_contents: imp
 /// Unbordered preview surface for generated or copy-ready text. Keep the
 /// INPUT fill and 12pt inset shared instead of rebuilding a local Frame.
 pub(crate) fn preview_surface_frame()->Frame{
-    Frame::new().fill(surface_palette(SurfaceRole::Input,VisualState::Normal).fill).inner_margin(SPACE_12 as i8)
+    // Match the editable message frame's normal geometry, but remain passive.
+    theme::role_surface_frame(SurfaceRole::Input,VisualState::Normal,theme::CONTROL_RADIUS)
+        .inner_margin(SPACE_12 as i8)
 }
 
 /// Reusable absolute-layout panel with a fixed title band and an

@@ -295,8 +295,8 @@ struct MessageTokenDrag{
 // Both native text and protected token editing use the same outer input
 // frame and fixed inner viewport. Overflow belongs to the inner scroll,
 // not to the surrounding detail layout.
-const MESSAGE_EDITOR_INNER_HEIGHT:f32=6.0*typography::FONT_BODY;
-const MESSAGE_PREVIEW_INNER_HEIGHT:f32=MESSAGE_EDITOR_INNER_HEIGHT+2.0*typography::METADATA_LINE_HEIGHT;
+// Equal content slots; short windows retain the existing outer editor scroll.
+const MESSAGE_CONTENT_INNER_HEIGHT:f32=12.0*typography::FONT_BODY;
 
 fn message_content_slot<R>(
     ui:&mut Ui,height:f32,id:impl std::hash::Hash,
@@ -321,7 +321,7 @@ fn message_editor_surface(
     let inner_width=(width-frame.total_margin().sum().x).max(1.0);
     let editor=frame.show(ui,|surface|{
         surface.apply_shared_width(CardWidthPolicy::Fixed,inner_width);
-        message_content_slot(surface,MESSAGE_EDITOR_INNER_HEIGHT,id,render)
+        message_content_slot(surface,MESSAGE_CONTENT_INNER_HEIGHT,id,render)
     });
     let (changed,focused)=editor.inner;
     if focused{
@@ -339,7 +339,7 @@ fn edit_plain_message(
     // Keep the native input's existing hint and edit behavior; the shared
     // outer frame is sized by the same viewport as the protected editor.
     message_editor_surface(ui,width,("message-plain",id),|content|{
-        let size=egui::vec2(content.available_width(),MESSAGE_EDITOR_INNER_HEIGHT);
+        let size=egui::vec2(content.available_width(),MESSAGE_CONTENT_INNER_HEIGHT);
         let response=crate::input::multiline_text_field_sized_with_hint(
             content,body,enabled,size,
             typography::body_font(),false,egui::Margin::ZERO,1,hint
@@ -348,14 +348,16 @@ fn edit_plain_message(
     })
 }
 
-fn message_metadata_row(ui:&mut Ui,text:Option<&str>,help:Option<&str>)->egui::Rect{
+fn message_metadata_row(ui:&mut Ui,text:Option<&str>,body:bool)->egui::Rect{
     let width=ui.available_width();
-    crate::ui_layout::fixed_row(ui,egui::vec2(width,typography::METADATA_LINE_HEIGHT+theme::SPACE_4),
+    let height=typography::METADATA_LINE_HEIGHT+if body{theme::SPACE_8}else{theme::SPACE_4};
+    crate::ui_layout::fixed_row(ui,egui::vec2(width,height),
         Layout::left_to_right(Align::Center),|row|{
             if let Some(text)=text{
-                row.add(crate::ui_primitives::truncated_label(typography::caption(text)));
+                let label=if body{typography::body(text)}else{typography::caption(text)};
+                // Native elision tooltip preserves the full description at narrow widths.
+                row.add(crate::ui_primitives::truncated_label(label));
             }
-            if let Some(help)=help{settings_help::icon(row,help);}
         }).0
 }
 
@@ -371,7 +373,7 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
     let changed=message_editor_surface(ui,width,("message-blocks",def.id),|surface|{
         let inner_width=surface.available_width();
         surface.horizontal_wrapped(|flow|{
-            crate::ui_layout::apply_spacing_role(flow,crate::ui_layout::SpacingRole::ExplicitHorizontal);
+            crate::ui_layout::apply_spacing_role(flow,crate::ui_layout::SpacingRole::CompactActions);
             for index in 0..blocks.text.len(){
                 // An empty gap is a narrow insertion caret, never a full
                 // empty input slot. Adjacent chip/text margins do not stack.
@@ -445,9 +447,10 @@ fn edit_template_blocks(ui:&mut Ui,def:TemplateDef,body:&mut String,enabled:bool
         // scrolling editor. They cannot push the preview down.
         if def.variables.iter().any(|name|!blocks.tokens.iter().any(|token|token==name)){
             surface.horizontal_wrapped(|actions|{
+                crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::CompactActions);
                 for name in def.variables{
                     if !blocks.tokens.iter().any(|token|token==name)
-                        &&crate::button::action(actions,&format!("{name} 추가"),ButtonRole::Standard,enabled).clicked(){
+                        &&crate::button::action(actions,&format!("{name} 추가"),ButtonRole::Quiet,enabled).clicked(){
                         structural|=blocks.append_missing(def,name);
                     }
                 }
@@ -697,7 +700,7 @@ impl AutomaticMessageManager {
             .show(ui,|list|{
                 crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::ExplicitVertical);
                 for (group,category) in ["확인 안내","색상 및 수량","모델 및 옵션","입금 안내"].into_iter().enumerate(){
-                    if group>0{list.add_space(theme::SPACE_12);}
+                    if group>0{list.add_space(theme::SPACE_16);}
                     list.label(typography::subsection_heading(category));
                     list.add_space(theme::SPACE_4);
                     for (index,def) in TEMPLATES.iter().enumerate()
@@ -764,7 +767,7 @@ impl AutomaticMessageManager {
                 self.error=None;
             }
             heading.with_layout(Layout::left_to_right(Align::Center),|title|{
-                title.add(crate::ui_primitives::truncated_label(typography::page_heading(def.label)));
+                title.add(crate::ui_primitives::truncated_label(typography::section_heading(def.label)));
                 settings_help::icon(title,"선택한 자동 메시지");
             });
         });
@@ -772,7 +775,7 @@ impl AutomaticMessageManager {
         crate::ui_test_support::record("message editor header",header_rect);
         #[cfg(not(test))]
         let _=header_rect;
-        let description=message_metadata_row(ui,Some(def.description),None);
+        let description=message_metadata_row(ui,Some(def.description),true);
         #[cfg(test)]
         crate::ui_test_support::record("message editor description",description);
         #[cfg(not(test))]
@@ -797,18 +800,19 @@ impl AutomaticMessageManager {
         let vars=if def.variables.is_empty(){"없음".into()}else{
             def.variables.join(", ")
         };
-        let metadata=format!(
-            "안내문에 넣을 수 있는 자동 표시 항목: {vars}{}",
-            if def.required.is_empty(){""}else{" (필수 블록은 삭제할 수 없으며 드래그로 이동할 수 있습니다.)"}
-        );
-        message_metadata_row(ui,Some(&metadata),Some("자동 표시 항목"));
+        let metadata=format!("자동 표시 항목: {vars}");
+        message_metadata_row(ui,Some(&metadata),true);
+        let guidance=if def.required.is_empty(){None}else{
+            Some("필수 블록은 삭제할 수 없으며 드래그로 이동할 수 있습니다.")
+        };
+        message_metadata_row(ui,guidance,false);
         crate::ui_primitives::section_divider(ui);
         ui.label(typography::subsection_heading("메시지 미리보기"));
         let frame=crate::card::preview_surface_frame();
         let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
         let preview=frame.show(ui,|preview|{
             preview.apply_shared_width(CardWidthPolicy::Fixed,inner);
-            message_content_slot(preview,MESSAGE_PREVIEW_INNER_HEIGHT,("message-preview",def.id),|body|{
+            message_content_slot(preview,MESSAGE_CONTENT_INNER_HEIGHT,("message-preview",def.id),|body|{
                 body.label(typography::body(&preview_message(def,&content)));
             });
         });
@@ -837,14 +841,14 @@ impl AutomaticMessageManager {
                     content.clear();self.error=None;
                 }
                 heading.with_layout(Layout::left_to_right(Align::Center),|title|{
-                    title.add(crate::ui_primitives::truncated_label(typography::page_heading(product_name(&product))));
+                    title.add(crate::ui_primitives::truncated_label(typography::section_heading(product_name(&product))));
                 });
             });
             #[cfg(test)]
             crate::ui_test_support::record("message editor header",header_rect);
             #[cfg(not(test))]
             let _=header_rect;
-            let description=message_metadata_row(ui,Some("잠정 선택 시 복사용 계좌안내에 추가할 문구"),None);
+            let description=message_metadata_row(ui,Some("잠정 선택 시 복사용 계좌안내에 추가할 문구"),true);
             #[cfg(test)]
             crate::ui_test_support::record("message editor description",description);
             #[cfg(not(test))]
@@ -865,14 +869,16 @@ impl AutomaticMessageManager {
                 else{self.draft_notices.insert(id.into(),json!(content.clone()));self.product_cache.invalidate();}
                 self.error=None;
             }
-            message_metadata_row(ui,None,None);
+            // Reserve the same metadata slots without inventing product variables.
+            message_metadata_row(ui,None,true);
+            message_metadata_row(ui,None,false);
             crate::ui_primitives::section_divider(ui);
             ui.label(typography::subsection_heading("계좌안내에 표시될 위치"));
             let frame=crate::card::preview_surface_frame();
             let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
             let preview=frame.show(ui,|preview|{
                     preview.apply_shared_width(CardWidthPolicy::Fixed,inner);
-                    message_content_slot(preview,MESSAGE_PREVIEW_INNER_HEIGHT,("provisional-preview",id),|body|{
+                    message_content_slot(preview,MESSAGE_CONTENT_INNER_HEIGHT,("provisional-preview",id),|body|{
                         for item in [
                             "상품명, 수량, 금액",
                             "운임 및 부가세",
@@ -1238,7 +1244,7 @@ mod message_template_block_tests{
         let chip=first_rect("message template chip");
         let empty=first_rect("message template text segment");
         assert!(empty.width()<=theme::SPACE_8,"empty insertion caret: {empty:?}");
-        assert!(chip.left()-editor.left()<=theme::SPACE_8+theme::SPACE_8,
+        assert!(chip.left()-editor.left()<=theme::SPACE_12+2.0*theme::SPACE_4+2.0,
             "leading chip must not reserve a phantom text field: {chip:?} vs {editor:?}");
         assert!(editor.contains_rect(chip));
         let token=initial.iter().find(|(name,_)|*name=="message template variable block").unwrap().1.center();
