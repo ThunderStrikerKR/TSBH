@@ -19,7 +19,7 @@
 | ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
 | ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
 | ADDR-08 | 기존 거래처 주소 일괄 정리 | CLOSED — 기존 자동 CI 증거 충족 | 검사 책임 13/13 충족. 6be78c05 및 7909eda6 manual-classification PASS, b4f9645f 레이아웃 수정 보존. 승인·백업·revision CAS·원문 보호 유지. 실제 운영 데이터 일괄 적용 없음. |
-| ADDR-09 | 학습 엔진 연계 | OPEN — 설계 감사 완료 / 구현 승인 대기 | 기존 원장·동결 replay·미승인 차단 재사용. 공식 주소 후보 승인 출처 분리 및 거래처 재분석 동결 관측 연결 2곳 최소 개선안. |
+| ADDR-09 | 학습 엔진 연계 | 구현 연결 / 기존 자동 CI 미확인 | 공식 주소 검토 행동 출처·대상 감사 및 공통 정정 후보 제외, 동일 원문 거래처 재분석 동결 관측 재사용. 기존 학습 원장·승인 차단 유지. |
 
 ## ADDR-03 — 269차 착수
 최초 설계 회수 요지: 발주서 분석 결과를 업무 서비스 계층에서 공식 주소로 보완. 정확 일치/약칭/동일 건물만 자동 적용. 건물번호 차이/복수 후보/우편번호 충돌/귀속 불명확은 사용자 확인. 늦은 응답 폐기, 원문 및 하이라이트 보호.
@@ -201,3 +201,9 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 실제 누락 B — 동일 원문 거래처 재분석: native_order_change.rs:327~338은 gateway.execute(AnalyzeOrder)를 직접 호출하여 LocalGateway gateway.rs:1239~1245에서 최신 DB 관측을 새로 수집한다. 일반 main.rs:4910~4926은 최초 동결 관측을 analyze_reception_order에 공급하지만 거래처 변경 worker는 우회. 최초 분석 증거 자체는 보호되나 동일 raw의 후보 입력이 자료 갱신으로 달라질 수 있다. 확정 주문 자동 재작성/실제 운영 학습 오염은 확인하지 않았다.
 - 최소 개선 B(승인 전): native_order_change의 기존 거래처 재분석만 analyze_reception_order로 연결. 일반 main의 동일 raw+최초 분석 존재 조건과 명시 null(기존 무근거) 규격 재사용; 최초 분석 없거나 raw 변경이면 기존 fresh 경로 유지. 거래처별 카탈로그/별칭 및 기존 수동 모델·가격 재계산은 그대로. 현시점 사후 공식 보정은 기존대로 분리, HTTP 기본 계약 유지. 신규 DB 조회나 캐시, 공통 인식 엔진 수정 불필요.
 - 상태: 설계 감사 완료, 실제 연결 누락 2곳, 운영 코드 수정 0. 기존 소스 대조 기반 설계이며 새 CI/운영 데이터 검증 또는 실제 학습 효과를 주장하지 않는다. 전체 공식 CLOSED 4/9(44.4%), ADDR-09 OPEN/구현 승인 대기. ADDR-04/06/07 회수 및 268차 제외, 신규 검증·기존 검사 반복·추가 빌드·수동 CI·Work 없음. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 ADDR-09 승인 구현 (2026-12-11)
+- 기준 MAIN 3e686527d24e9a9a5dea26ce513ba5b34ccfd251. 승인된 두 연결만 변경. A: manual_workspace::apply_inline의 성공한 resolve_address_review에서 기존 audit_before 전달 객체에 addressReviewAction(kind=APPLY_CANDIDATE/KEEP_SOURCE, recipientId)만 추가. 기존 stale/확정 보호 및 실제 적용 결과를 통과한 후 생성. preview_store::reception_edit_event가 기존 context_json에 선택적으로 보존; 기존 schemaVersion=1, before/after, 최초 분석, manifest, 감사 저장 및 수명주기 유지. 검토 행위가 기존 no-op 감사 조건에 걸리면 신규 이벤트를 강제하지 않는다.
+- 공통 recognition/corrections::extract에서 해당 schemaVersion과 유효한 행동 종류, 동일 수취인 ID의 address 셀만 명시 binding/직접 정정 후보 추출에서 제외. 공식 검토 자체는 별도 원문 binding을 수행하지 않으며 독립 binding은 별도 사용자 이벤트에서 기존 방식으로 추출. observations의 강한 전이 증명은 기존 공통 추출 결과 소비(정정 후보 없이는 해당 새 type/owner 증명 불가). 기존 원문과 일치한 약한 unchanged 사실 및 다른 필드/사용자 직접 정정·독립 원문 분류, 전이/후속 변경 보호 유지. 과거 marker 없는 감사는 기존 동작, 소급 재작성/새 정답 생성 없음. 별도 테이블·학습 엔진·가중치 없음.
+- B: native_order_change::prepare_cancellable 내 거래처 재분석을 기존 analyze_reception_order로 연결. 동일 raw+최초 분석 존재 시 recognitionContext.officialAddressEvidence(없으면 명시 null) 전달, 최초 분석 없음/원문 변경 시 기존 fresh 관측. 기존 거래처별 alias/catalog, 사후 주소 보정, 수동 모델, 가격/운임, HTTP 기본 계약 및 최초 분석/확정 보호 유지. 기존 main과 동일 선택 계약, 새 DB 조회/캐시 없음.
+- 기존 baseline-v1·독립 자료/소비 원장·운영 승인 권한 및 확정 주문 정책 수정 없음. 구현 연결, 기존 자동 CI 미확인. 실제 학습 활성화/운영 DB 변경 없음. 전체 CLOSED 4/9(44.4%) 유지. ADDR-04/06/07 별도 CI 회수 및 268차 제외, 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음. 기존 자동 CI의 관련 완료 증거만 후속 회수.

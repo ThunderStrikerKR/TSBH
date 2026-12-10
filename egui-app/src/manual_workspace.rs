@@ -878,7 +878,7 @@ pub fn apply_inline(
     let keys=previous.and_then(|v|v.get("assignmentOrder"))
         .or_else(||initialized.get("assignmentOrder"))
         .and_then(Value::as_array).cloned().unwrap_or_default();
-    let audit_before=json!({"model":&model,"assignmentOrder":&keys});
+    let mut audit_before=json!({"model":&model,"assignmentOrder":&keys});
     let mut cell=json!({"recipientId":change.recipient_id,"field":change.field});
     if let Some(item)=change.item_id.as_deref(){cell["itemId"]=json!(item);}
     let action=if change.item_id.is_some(){
@@ -1126,6 +1126,14 @@ pub fn apply_inline(
             Err(error)=>(None,Some(format!("금액 재계산에 실패했습니다: {error}")))
         }
     }else{(None,None)};
+    // Carry only the successful review action and its target alongside the
+    // existing audit snapshot. A directory selection is not a raw binding.
+    if action=="resolve_address_review"{
+        audit_before["addressReviewAction"]=json!({
+            "kind":if change.value["candidate"].is_null(){"KEEP_SOURCE"}else{"APPLY_CANDIDATE"},
+            "recipientId":change.recipient_id
+        });
+    }
     Ok(Event::Applied{
         order_id:source.id.clone(),raw:source.raw.clone(),
         order_type:source.order_type.clone(),client_id:source.client_id.clone(),

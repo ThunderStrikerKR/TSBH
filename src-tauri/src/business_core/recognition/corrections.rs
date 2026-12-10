@@ -158,12 +158,18 @@ pub(super) fn extract(event:&Value)->Result<Value,String>{
     let mut candidates=Vec::new();
     let mut explicit=HashSet::new();
     let ctx=&event["context"];
+    let address_review=&ctx["addressReviewAction"];
+    let is_review_target=|cell:&Value|ctx["schemaVersion"]==1
+        &&matches!(text(address_review,"kind"),"APPLY_CANDIDATE"|"KEEP_SOURCE")
+        &&!text(address_review,"recipientId").is_empty()
+        &&text(cell,"recipientId")==text(address_review,"recipientId")
+        &&cell["itemId"].is_null()&&text(cell,"field")=="address";
     if ctx["schemaVersion"]==1{
         let old=&ctx["beforeClassification"];
         let new=&ctx["afterClassification"];
         if let Some(assignments)=new["assignments"].as_object(){
             for (id,cell) in assignments{
-                if !supported(cell){continue;}
+                if !supported(cell)||is_review_target(cell){continue;}
                 let Some(block)=find(&new["blocks"],id) else{continue};
                 let Some(prior_block)=find(&old["blocks"],id) else{continue};
                 if prior_block["field"]!=block["field"] || prior_block["text"]!=block["text"]
@@ -194,7 +200,10 @@ pub(super) fn extract(event:&Value)->Result<Value,String>{
         }
     }
     for cell in direct_cells(after){
-        if explicit.contains(&cell_key(&cell)){continue;}
+        // Official review acceptance is operational evidence, not an
+        // independent employee correction of the original source. The
+        // shared observation engine consumes only extracted audit proofs.
+        if explicit.contains(&cell_key(&cell))||is_review_target(&cell){continue;}
         let old=value_at(before,&cell);
         let new=value_at(after,&cell);
         if old==new || !present(&new) || (text(&cell,"field")=="product" && !present(&new["name"])){continue;}

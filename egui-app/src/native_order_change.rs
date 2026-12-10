@@ -328,10 +328,15 @@ pub fn prepare_cancellable(
     recognition_client["orderType"]=json!(source.order_type);
     let sender_review=crate::manual_workspace::current_recognition(source)
         .and_then(|v|v.get("senderReview"));
-    let mut evidence=gateway.execute(ReadOperation::AnalyzeOrder,json!({
+    // Match the ordinary reception reanalysis contract: absent first
+    // evidence means fresh discovery, explicit null preserves no observation.
+    let frozen_address_evidence=source.analysis_evidence.as_ref()
+        .filter(|_|source.analysis_raw.as_deref()==Some(source.raw.as_str()))
+        .map(|first|first["recognitionContext"]["officialAddressEvidence"].clone());
+    let mut evidence=gateway.analyze_reception_order(json!({
         "raw":source.raw, "state":state, "client":recognition_client,
         "senderReview":sender_review
-    }))?;
+    }),frozen_address_evidence.as_ref())?;
     check_cancelled(cancel)?;
     if !evidence.get("recipients").is_some_and(Value::is_array) ||
        !evidence.get("candidates").is_some_and(Value::is_array) {

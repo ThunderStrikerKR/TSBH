@@ -4926,7 +4926,7 @@ pub(crate) fn reception_edit_event(
     if before_rows==&after_model["rows"] && before_classification==after_classification{
         return None;
     }
-    Some(json!({
+    let mut event=json!({
         "id":uuid::Uuid::new_v4().to_string(),
         "at":chrono::Utc::now().to_rfc3339(),
         "sourceRaw":raw,"initialAnalysis":original,
@@ -4941,7 +4941,11 @@ pub(crate) fn reception_edit_event(
             "initialRecognition":original.get("recognitionContext"),
             "appVersionAtEdit":env!("CARGO_PKG_VERSION")
         }
-    }))
+    });
+    if let Some(review)=before.get("addressReviewAction"){
+        event["context"]["addressReviewAction"]=review.clone();
+    }
+    Some(event)
 }
 
 fn valid_audit_classification(value:&Value)->bool{
