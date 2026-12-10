@@ -13,9 +13,10 @@ use crate::button::{date_navigation_segment_button,date_navigation_button_surfac
 use crate::input::management_date_text_field_impl;
 
 // Private calendar geometry; shared date arrow width remains canonical.
-const CALENDAR_DAY_SIZE: f32 = theme::ACTION_STANDARD_HEIGHT;
+const CALENDAR_DAY_WIDTH: f32 = 72.0;
+const CALENDAR_DAY_HEIGHT: f32 = 70.0;
 const CALENDAR_GRID_GAP: f32 = theme::SPACE_4;
-const CALENDAR_GRID_WIDTH: f32 = 7.0*CALENDAR_DAY_SIZE+6.0*CALENDAR_GRID_GAP;
+const CALENDAR_GRID_WIDTH: f32 = 7.0*CALENDAR_DAY_WIDTH+6.0*CALENDAR_GRID_GAP;
 #[cfg(test)]
 use crate::{ui_test_support::test_context,ui_primitives::form_field_label};
 
@@ -359,6 +360,7 @@ pub fn date_calendar(
                 CALENDAR_GRID_GAP,CALENDAR_GRID_GAP
             );
             calendar.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,CALENDAR_GRID_WIDTH);
+            let holidays=crate::holiday_calendar::snapshot(calendar.ctx());
             calendar.horizontal(|nav|{
                 nav.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
                 if calendar_nav_button(
@@ -375,7 +377,8 @@ pub fn date_calendar(
                 nav.shared_add_sized(
                     egui::vec2(title_width,theme::MANAGEMENT_DATE_NAV_BUTTON_WIDTH),
                     egui::Label::new(typography::subsection_heading(&format!(
-                        "{}년 {}월",month.year(),month.month()
+                        "{}년 {}월{}",month.year(),month.month(),
+                        if crate::holiday_calendar::has_year(&holidays,month.year()){""}else{" · 공휴일 정보 미수신"}
                     ))).halign(Align::Center)
                 );
                 if calendar_nav_button(
@@ -390,9 +393,9 @@ pub fn date_calendar(
             calendar.add_space(theme::SPACE_8);
             crate::ui_primitives::soft_divider(calendar);
             calendar.add_space(theme::SPACE_4);
-            let width=CALENDAR_DAY_SIZE;
+            let width=CALENDAR_DAY_WIDTH;
+            let cell_size=egui::vec2(width,CALENDAR_DAY_HEIGHT);
             let dates=calendar_dates(*month);
-            let holidays=crate::holiday_calendar::snapshot(calendar.ctx());
             egui::Grid::new(grid_id)
                 .num_columns(7)
                 .spacing(egui::vec2(
@@ -406,7 +409,7 @@ pub fn date_calendar(
                             _=>theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal),
                         };
                         grid.shared_add_sized(
-                            egui::vec2(width,width),
+                            egui::vec2(width,theme::ACTION_STANDARD_HEIGHT),
                             egui::Label::new(typography::caption(day).color(ink))
                                 .halign(Align::Center),
                         );
@@ -418,33 +421,19 @@ pub fn date_calendar(
                             let ink=if holiday.is_some()||index%7==6{theme::ReviewTone::Error.text_color()}
                                 else if index%7==5{theme::ReviewTone::Info.palette().3}
                                 else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-                            let response=crate::button::calendar_day(grid,&date.day().to_string(),width,selected_date==Some(*date),*date==today,ink);
-                            // The fixed day cell omits the full holiday name.
+                            let response=crate::button::calendar_day(grid,&date.day().to_string(),cell_size,selected_date==Some(*date),*date==today,holiday,ink);
+                            // Keep the full name accessible if a long label is elided.
                             let response=if let Some(name)=holiday{overflow_tooltip(response,true,name)}else{response};
                             if response.clicked(){
                                 chosen=Some(*date);
                                 grid.close();
                             }
                         }else{
-                            grid.shared_allocate_space(egui::vec2(width,width));
+                            grid.shared_allocate_space(cell_size);
                         }
                         if index%7==6{grid.end_row();}
                     }
                 });
-            crate::ui_primitives::soft_divider(calendar);
-            calendar.horizontal(|footer|{
-                let status=if crate::holiday_calendar::has_year(&holidays,month.year()){
-                    selected.to_owned()
-                }else{"공휴일 정보 미수신".to_owned()};
-                // The footer is one fixed-width row regardless of data availability.
-                footer.shared_add_sized(egui::vec2(CALENDAR_GRID_WIDTH-72.0,theme::ACTION_STANDARD_HEIGHT),
-                    egui::Label::new(typography::caption(&status)).truncate());
-                if crate::button::action_with_min_width(footer,"오늘",theme::ButtonRole::Standard,true,64.0).clicked(){
-                    *month=calendar_month_start(today);
-                    chosen=Some(today);
-                    footer.close();
-                }
-            });
         });
     chosen
 }

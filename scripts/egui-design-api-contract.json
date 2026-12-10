@@ -336,6 +336,7 @@
     "module | # [ derive ( Clone , Copy , Debug , Eq , PartialEq ) ] pub enum DataValueContext { Table , Form , Reception , CompactCard , Summary , # [ cfg ( test ) ] CompactCaption , ReceptionTotal }",
     "module | # [ derive ( Clone , Copy , Debug , Eq , PartialEq ) ] pub enum DataValueKind { Money , Quantity , Date , Phone }",
     "module | # [ derive ( Clone , Copy , Debug , Eq , PartialEq ) ] pub enum ManagementTableCellRole { ProductName , ClientName , Text , Option , Quantity , Money , RowTotal , Category , Description , Status , Muted , }",
+    "module | pub ( crate ) fn calendar_day_label ( day : & str , today : bool , holiday : Option < & str > , ink : Color32 , width : f32 ) -> egui :: text :: LayoutJob {",
     "module | pub ( crate ) fn input_placeholder_ink ( text : & str , ink : Color32 ) -> RichText {",
     "module | pub const BRAND_OPTICAL_CENTER_Y : f32 =",
     "module | pub const DATA_NUMERIC_GLYPH_OFFSET_Y : f32 =",

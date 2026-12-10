@@ -425,6 +425,26 @@ pub(crate) fn input_placeholder_ink(text:&str,ink:Color32)->RichText{
 
 pub fn body(text: &str) -> RichText { render(text, Role::Body) }
 
+/// Compact calendar labels share the normal body face and a smaller annotation.
+pub(crate) fn calendar_day_label(day:&str,today:bool,holiday:Option<&str>,ink:Color32,width:f32)->egui::text::LayoutJob{
+    let mut job=inline_body_values(&[(day,None)]);
+    for section in &mut job.sections{section.format.color=ink;}
+    let caption=egui::TextFormat{
+        font_id:FontId::proportional(11.0),color:ink,line_height:Some(14.0),
+        ..Default::default()
+    };
+    if today{job.append("\n오늘",0.0,caption.clone());}
+    if let Some(name)=holiday{
+        job.append("\n",0.0,caption.clone());
+        job.append(name,0.0,caption);
+    }
+    job.halign=egui::Align::Center;
+    job.wrap.max_width=width;
+    job.wrap.max_rows=4;
+    job.wrap.break_anywhere=true;
+    job
+}
+
 /// Retain body typography while resolving the independently supplied state.
 pub fn body_with_state(text:&str,state:TextState)->RichText{
     render_with_state(text,Role::Body,state)

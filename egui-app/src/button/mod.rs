@@ -599,11 +599,12 @@ pub(crate) fn date_navigation_button_surface(
 
 
 /// Calendar cells use the shared action hover policy without changing grid geometry.
-pub(crate) fn calendar_day(grid:&mut Ui,day:&str,width:f32,selected:bool,today:bool,ink:Color32)->Response{
+pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:bool,holiday:Option<&str>,ink:Color32)->Response{
     let response=grid.scope(|ui|{
         crate::highlight::calendar_widget(ui,selected,today);
-        ui.shared_add_sized(egui::vec2(width,width),
-            egui::Button::new(typography::body(day).color(ink)).corner_radius(crate::highlight::Geometry::Control.corners()))
+        let label=typography::calendar_day_label(day,today,holiday,ink,(size.x-12.0).max(1.0));
+        ui.shared_add_sized(size,
+            egui::Button::new(label).corner_radius(crate::highlight::Geometry::Control.corners()))
     }).inner;
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("calendar day",response.rect,grid.clip_rect());
