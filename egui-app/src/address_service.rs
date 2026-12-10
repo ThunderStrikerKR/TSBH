@@ -97,7 +97,15 @@ fn decode(bytes:&[u8],utf8:bool)->Result<String,String>{
     #[cfg(not(windows))]
     Err("이 환경에서는 CP949 원본 변환을 지원하지 않습니다.".into())
 }
-fn rows(file:&Path,width:usize,mut consume:impl FnMut(&[&str])->Result<(),String>)->Result<u64,String>{
+// Report completed TXT records and actual consumed bytes, without a second full scan.
+struct ImportProgress{records:u64,bytes:u64,total:u64}
+impl ImportProgress{
+    fn report(&self){
+        let percent=(self.bytes.saturating_mul(100)/self.total.max(1)).min(99);
+        show_status(format!("주소 데이터베이스 반영 중 · 주소·관련지번 {}건 처리 / 원본 읽기 {}%",self.records,percent));
+    }
+}
+fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnMut(&[&str])->Result<(),String>)->Result<u64,String>{
     let mut reader=BufReader::new(File::open(file).map_err(io_error)?);
     let mut bytes=Vec::new();let mut count=0;
     // The official raw TXT uses CP949; UTF-8 is accepted with a BOM.
@@ -105,7 +113,9 @@ fn rows(file:&Path,width:usize,mut consume:impl FnMut(&[&str])->Result<(),String
     let mut utf8=cfg!(not(windows));let mut first=true;
     loop{
         bytes.clear();
-        if reader.read_until(b'\n',&mut bytes).map_err(io_error)?==0{break;}
+        let read=reader.read_until(b'\n',&mut bytes).map_err(io_error)?;
+        if read==0{break;}
+        progress.bytes+=read as u64;
         if bytes.len()>16384{return Err("공식 주소 자료 행 길이 초과".into());}
         while matches!(bytes.last(),Some(b'\r'|b'\n')){bytes.pop();}
         if bytes.is_empty(){continue;}
@@ -114,20 +124,22 @@ fn rows(file:&Path,width:usize,mut consume:impl FnMut(&[&str])->Result<(),String
         let mut fields:Vec<_>=line.trim_start_matches('\u{feff}').split('|').collect();
         if fields.len()==width+1&&fields.last()==Some(&""){fields.pop();}
         if fields.len()!=width{return Err("공식 주소 TXT 필드 수가 일치하지 않습니다.".into());}
-        consume(&fields)?;count+=1;
+        consume(&fields)?;count+=1;progress.records+=1;
+        if progress.records%10_000==0{progress.report();}
     }
+    progress.report();
     Ok(count)
 }
 fn active(code:&str,full:bool)->Result<i32,String>{
     match code{"" if full=>Ok(1),"31"|"34"=>Ok(1),"63" if !full=>Ok(0),_=>Err("공식 주소 이동사유코드를 확인하세요.".into())}
 }
-fn addresses(tx:&Transaction<'_>,file:&Path,full:bool)->Result<u64,String>{
+fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<u64,String>{
     let mut stmt=tx.prepare_cached("INSERT INTO addresses VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
       ON CONFLICT(id,road_code,level,main,sub) DO UPDATE SET road=excluded.road,jibun=excluded.jibun,
       postcode=excluded.postcode,legal_code=excluded.legal_code,province=excluded.province,district=excluded.district,
       town=excluded.town,village=excluded.village,building=excluded.building,active=excluded.active").map_err(db_error)?;
     let mut retire=tx.prepare_cached("UPDATE addresses SET active=0 WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5").map_err(db_error)?;
-    rows(file,24,|f|{
+    rows(file,24,progress,|f|{
         if !digits(f[0])||f[0].len()>26||f[9].len()!=12||!digits(f[9]){return Err("도로명주소 식별키 오류".into());}
         let level=number(f[11])?;let main=number(f[12])?;let sub=number(f[13])?;
         let state=active(f[20],full)?;
@@ -145,12 +157,12 @@ fn addresses(tx:&Transaction<'_>,file:&Path,full:bool)->Result<u64,String>{
         Ok(())
     })
 }
-fn related(tx:&Transaction<'_>,file:&Path,full:bool)->Result<u64,String>{
+fn related(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<u64,String>{
     let mut stmt=tx.prepare_cached("INSERT INTO related_lots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
       ON CONFLICT(id,legal_code,mountain,main,sub) DO UPDATE SET road_code=excluded.road_code,
       level=excluded.level,road_main=excluded.road_main,road_sub=excluded.road_sub,jibun=excluded.jibun,active=excluded.active").map_err(db_error)?;
     let mut retire=tx.prepare_cached("UPDATE related_lots SET active=0 WHERE id=?1 AND legal_code=?2 AND mountain=?3 AND main=?4 AND sub=?5").map_err(db_error)?;
-    rows(file,14,|f|{
+    rows(file,14,progress,|f|{
         if !digits(f[0])||f[0].len()>26||f[1].len()!=10||!digits(f[1]){return Err("관련지번 식별키 오류".into());}
         let mountain=number(f[6])?;let main=number(f[7])?;let sub=number(f[8])?;
         let state=active(f[13],full)?;
@@ -192,7 +204,7 @@ fn files(folder:&Path,full:bool)->Result<BTreeMap<String,Pair>,String>{
     }
     Ok(pairs)
 }
-fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str)->Result<(),String>{
+fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str,progress:&mut ImportProgress)->Result<(),String>{
     let _=date(day)?;
     let pairs=files(folder,true)?;
     // Whole-country files are expected, not an individual province. Do not
@@ -203,10 +215,10 @@ fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str)->Result<(),String>{
     let mut count=0;
     let mut provinces=BTreeSet::new();
     for (a,b) in pairs.values(){
-        let n=addresses(&tx,a.as_ref().unwrap(),true)?;
+        let n=addresses(&tx,a.as_ref().unwrap(),true,progress)?;
         if n==0{return Err("비어 있는 전국 주소 전체분이 있습니다.".into());}
         count+=n;
-        related(&tx,b.as_ref().unwrap(),true)?;
+        related(&tx,b.as_ref().unwrap(),true,progress)?;
     }
     {
         let mut stmt=tx.prepare("SELECT DISTINCT province FROM addresses").map_err(db_error)?;
@@ -219,7 +231,7 @@ fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str)->Result<(),String>{
     set_meta(&tx,"source","juso-rnaddrkor-v1")?;
     Ok(())
 }
-fn apply_daily(tx:&Transaction<'_>,folder:&Path)->Result<(),String>{
+fn apply_daily(tx:&Transaction<'_>,folder:&Path,progress:&mut ImportProgress)->Result<(),String>{
     let pairs=files(folder,false)?;
     if meta(&tx,"source")?.as_deref()!=Some("juso-rnaddrkor-v1"){return Err("주소 전체분을 먼저 설치하세요.".into());}
     let mut last=date(&meta(&tx,"date")?.ok_or("주소 전체분 기준일이 없습니다.")?)?;
@@ -228,8 +240,8 @@ fn apply_daily(tx:&Transaction<'_>,folder:&Path)->Result<(),String>{
         if Some(next)!=last.succ_opt(){
             return Err("일변동분 날짜가 연속되지 않습니다. 누락분을 준비하세요. 과거 정정 자료는 최신 전체분으로 재설치해야 합니다.".into());
         }
-        addresses(&tx,a.as_ref().unwrap(),false)?;
-        related(&tx,b.as_ref().unwrap(),false)?;
+        addresses(&tx,a.as_ref().unwrap(),false,progress)?;
+        related(&tx,b.as_ref().unwrap(),false,progress)?;
         set_meta(&tx,"date",&day)?;
         last=next;
     }
@@ -346,7 +358,7 @@ fn chain(list:&[Asset])->String{
 }
 struct Stage(PathBuf);
 impl Drop for Stage{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
-fn fetch_archive(client:&reqwest::blocking::Client,asset:&Asset,folder:&Path,full:bool)->Result<(),String>{
+fn fetch_archive(client:&reqwest::blocking::Client,asset:&Asset,folder:&Path,full:bool)->Result<u64,String>{
     use sha2::{Digest,Sha256};
     fs::create_dir(folder).map_err(io_error)?;
     let zip_path=folder.join("download.zip");
@@ -386,7 +398,13 @@ fn fetch_archive(client:&reqwest::blocking::Client,asset:&Asset,folder:&Path,ful
     // Use the same format and pairing rules as the existing importer.
     let pairs=files(folder,full)?;
     if !full&&(pairs.len()!=1||!pairs.contains_key(&asset.day)){return Err("일변동자료 기준일 불일치".into());}
-    Ok(())
+    let mut total=0u64;
+    for (a,b) in pairs.values(){
+        for path in [a.as_ref().unwrap(),b.as_ref().unwrap()]{
+            total+=fs::metadata(path).map_err(io_error)?.len();
+        }
+    }
+    Ok(total)
 }
 fn installed()->Option<(String,String)>{
     let conn=open_read().ok()?;
@@ -408,17 +426,19 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
     let stage_path=parent.join(format!("stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage_path).map_err(io_error)?;
     let stage=Stage(stage_path);
+    let mut progress=ImportProgress{records:0,bytes:0,total:0};
     for (i,item) in assets.iter().enumerate().skip(start){
         show_status(format!("주소 자료 다운로드·압축 해제 중 ({}/{})",i-start+1,assets.len()-start));
-        fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
+        progress.total+=fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
     }
-    show_status("주소 데이터베이스 반영 중".into());
+    progress.report();
     let mut conn=open_write()?;
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     for (i,item) in assets.iter().enumerate().skip(start){
         let folder=stage.0.join(i.to_string());
-        if i==0{install_full(&tx,&folder,&item.day)?;}else{apply_daily(&tx,&folder)?;}
+        if i==0{install_full(&tx,&folder,&item.day,&mut progress)?;}else{apply_daily(&tx,&folder,&mut progress)?;}
     }
+    show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
     let count:i64=tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
     set_meta(&tx,"addressCount",&count.to_string())?;
     set_meta(&tx,"archiveChain",&chain(&assets))?;

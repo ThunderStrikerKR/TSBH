@@ -24,7 +24,7 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
-enum AddressReply{Database(String),Sender{address:String,postcode:String,result:Value}}
+struct AddressReply{address:String,postcode:String,result:Value}
 
 pub struct SettingsView{
     tab:SettingsTab,
@@ -42,6 +42,8 @@ pub struct SettingsView{
     notice:Option<String>,
     address_query:String,
     address_job:crate::latest_job::LatestJob<AddressReply>,
+    address_install_job:crate::latest_job::LatestJob<String>,
+    address_install_error:Option<String>,
 }
 fn settings(state:&Value)->&Value{
     state.get("settings").unwrap_or(&Value::Null)
@@ -295,7 +297,8 @@ impl SettingsView{
             folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
             error:None,notice:None,address_query:String::new(),
-            address_job:crate::latest_job::LatestJob::default()
+            address_job:crate::latest_job::LatestJob::default(),
+            address_install_job:crate::latest_job::LatestJob::default(),address_install_error:None
         }
     }
     pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
@@ -328,10 +331,10 @@ impl SettingsView{
         self.loading.submit_required(ctx,move||gateway.load_settings());
     }
     pub fn poll(&mut self,ctx:&Context){
+        if let Some(answer)=self.address_install_job.poll(){self.address_install_error=answer.err();}
         if let Some(answer)=self.address_job.poll(){
             match answer{
-                Ok(AddressReply::Database(status))=>self.notice=Some(status),
-                Ok(AddressReply::Sender{address,postcode,result})=>{
+                Ok(AddressReply{address,postcode,result})=>{
                     if field(&self.draft,"senderAddress")==address&&field(&self.draft,"senderPostcode")==postcode{
                         self.draft["senderPostcode"]=result["postcode"].clone();
                         self.draft["senderOfficialAddress"]=result["officialAddress"].clone();
@@ -785,7 +788,7 @@ impl SettingsView{
             let postcode=field(&self.draft,"senderPostcode");
             self.begin_address_job(ui.ctx(),move||{
                 let result=crate::address_service::lookup_exact_address(&keyword,&address,&postcode)?;
-                Ok(AddressReply::Sender{address,postcode,result})
+                Ok(AddressReply{address,postcode,result})
             });
         }
     }
@@ -1046,15 +1049,20 @@ impl SettingsView{
     }
     fn show_system(&mut self,ui:&mut Ui){
         card(ui,"주소 데이터 관리",|area|{
-            let updating=crate::address_service::syncing();
-            let enabled=cfg!(windows)&&!self.busy()&&!updating;
-            area.label(typography::body(&crate::address_service::display_status()));
+            let updating=crate::address_service::syncing()||self.address_install_job.pending();
+            let enabled=cfg!(windows)&&!updating;
+            let status=crate::address_service::display_status();
+            area.label(typography::body(&status));
+            if !updating{
+                if let Some(error)=self.address_install_error.as_deref().filter(|error|!status.contains(*error)){
+                    area.label(typography::body(error));
+                }
+            }
             area.label(typography::body("설치 후 매일 첫 실행 시 자동으로 갱신합니다."));
             if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
             if crate::button::action(area,"주소 데이터 설치·업데이트",ButtonRole::Primary,enabled).clicked(){
-                self.begin_address_job(area.ctx(),||{
-                    Ok(AddressReply::Database(crate::address_service::synchronize(true)?))
-                });
+                self.address_install_error=None;
+                self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
             }
         });
         card(ui,"프로그램 정보",|area|{
