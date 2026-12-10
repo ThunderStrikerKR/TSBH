@@ -10977,6 +10977,7 @@ impl eframe::App for BandoEgui {
             if let Some(history)=self.order_history_manager.as_mut(){
                 history.show_order_detail_modal(ctx,work_area);
                 history.show_memo_modal(ctx,work_area);
+                history.show_delivery_copy_modal(ctx,work_area);
             }
         } else if self.page==Page::Settings {
             if let Some(settings)=self.settings_view.as_mut(){

@@ -184,6 +184,12 @@ struct HistorySnapshot {
     rows:Vec<Value>,
 }
 
+struct DeliveryCopyEntry {
+    label:String,
+    message:String,
+    selected:bool,
+}
+
 struct MemoEditor {
     quick:bool,
     editing:bool,
@@ -537,7 +543,7 @@ fn history_shipment_logistics(shipment:Option<&Value>)->(String,String){
 fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
     expanded:&BTreeSet<String>,widths:&[f32;7],spacing:DetailSpacing,
     pending_toggle:&mut Option<String>,pending_memo:&mut Option<MemoEditor>,
-    pending_detail:&mut Option<String>){
+    pending_detail:&mut Option<String>,pending_copy:&mut Option<Vec<DeliveryCopyEntry>>){
     let area=rect.intersect(ui.clip_rect());
     let order_index=match line{
         HistoryLine::Order(i)|HistoryLine::Recipient(i,_,_)=>i,
@@ -648,10 +654,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             crate::ui_primitives::overflow_region_tooltip(ui,columns[5].intersect(area),
                 ui.make_persistent_id(("history-payment-time",id)),
                 history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
-            let message=field(&row["display"],"trackingMessage");
-            // The native history projection owns the aggregate delivery text
-            // and availability; individual shipment actions stay independent.
-            let copy_label=field(&row["display"],"trackingCopyLabel");
+            // The native history projection owns each delivery's copy text.
+            // Individual shipment actions stay independent.
+            let copy_label="배송 정보 복사";
             let copy_ready=row["display"]["trackingCopyReady"]==true;
             // Two independent compact action slots; the data-row click
             // region ends before this cell.
@@ -670,10 +675,16 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
                     let copy=crate::button::action_with_min_width(actions,copy_label,
-                        theme::ButtonRole::Standard,copy_ready&&!message.is_empty(),copy_width);
+                        theme::ButtonRole::Standard,copy_ready,copy_width);
                     #[cfg(test)]
                     crate::ui_test_support::record("history order copy action",copy.rect);
-                    if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
+                    if copy.clicked(){
+                        *pending_copy=Some(rows(&row["display"]["trackingCopyEntries"]).iter().map(|entry|{
+                            let message=field(entry,"message").to_owned();
+                            DeliveryCopyEntry{label:field(entry,"label").to_owned(),
+                                selected:!message.is_empty(),message}
+                        }).collect());
+                    }
                 });
         },
         HistoryLine::Recipient(_,recipient_index,shipment_index)=>{
@@ -907,6 +918,7 @@ pub struct OrderHistoryManager {
     sort:Option<Sort>,
     detail_order_id:Option<String>,
     management_order_id:Option<String>,
+    delivery_copy:Option<Vec<DeliveryCopyEntry>>,
     memo_editor:Option<MemoEditor>,
     memo_save_job:Option<MemoSaveJob>,
     memo_error:Option<String>,
@@ -925,12 +937,13 @@ impl OrderHistoryManager {
                 .expect("today in YYYY-MM-DD")),
             expanded:BTreeSet::new(),sort:None,
             detail_order_id:None,management_order_id:None,
-            memo_editor:None,memo_save_job:None,memo_error:None,
+            delivery_copy:None,memo_editor:None,memo_save_job:None,memo_error:None,
         };
         manager.refresh(ctx);
         manager
     }
     pub(crate) fn reset_navigation(&mut self,ctx:egui::Context){
+        self.delivery_copy=None;
         if self.memo_editor.is_some()||self.memo_save_job.is_some(){return;}
         let today=seoul_today();
         self.query.clear();self.date_basis=HistoryDateBasis::Reception;
@@ -1010,6 +1023,50 @@ impl OrderHistoryManager {
             ctx,work_area,row,&snapshot.state
         );
         if close{self.detail_order_id=None;}
+    }
+
+    pub fn show_delivery_copy_modal(&mut self,ctx:&egui::Context,work_area:Rect){
+        let Some(entries)=self.delivery_copy.as_mut()else{return;};
+        let mut close=false;
+        let mut copy=false;
+        let mut preview=String::new();
+        let width=crate::popup::modal_bounded_content_width(work_area.width(),520.0);
+        crate::popup::modal_backdrop(ctx,"history-delivery-copy-backdrop",false);
+        crate::popup::modal_window(ctx,"배송 정보 복사","history-delivery-copy",work_area)
+            .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
+                crate::popup::modal_flow_workspace(ui,|workspace|{
+                    close=workspace.header("배송 정보 복사","닫기",true);
+                    workspace.scroll_region("history-delivery-copy-body",
+                        crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                        let available=entries.iter().filter(|entry|!entry.message.is_empty()).count();
+                        let mut all=available>0&&entries.iter().all(|entry|entry.message.is_empty()||entry.selected);
+                        if crate::checkbox::checkbox(ui,&mut all,"전체 선택",available>0).changed(){
+                            for entry in entries.iter_mut(){entry.selected=all&&!entry.message.is_empty();}
+                        }
+                        crate::ui_primitives::section_divider(ui);
+                        for (index,entry) in entries.iter_mut().enumerate(){
+                            ui.push_id(("delivery-copy-entry",index),|ui|{
+                                crate::checkbox::checkbox(ui,&mut entry.selected,&entry.label,!entry.message.is_empty());
+                            });
+                        }
+                        let selected=entries.iter().filter(|entry|entry.selected&&!entry.message.is_empty()).collect::<Vec<_>>();
+                        preview=selected.iter().map(|entry|entry.message.as_str()).collect::<Vec<_>>().join("\n");
+                        ui.label(typography::caption(&format!("전체 {}건 · 선택 {}건",entries.len(),selected.len())));
+                        crate::ui_primitives::section_divider(ui);
+                        ui.label(typography::subsection_heading("복사 내용 미리보기"));
+                        crate::card::preview_surface_frame().show(ui,|body|{
+                            if preview.is_empty(){body.label(typography::caption("복사할 수하인을 선택하세요."));}
+                            else{body.label(typography::body(&preview));}
+                        });
+                    });
+                    workspace.footer_single(|bar|{
+                        if crate::button::action(bar,"복사",theme::ButtonRole::Primary,!preview.is_empty()).clicked(){copy=true;}
+                        if crate::button::action(bar,"취소",theme::ButtonRole::Standard,true).clicked(){close=true;}
+                    });
+                });
+            });
+        if copy&&!close&&!preview.is_empty(){ctx.copy_text(preview);self.delivery_copy=None;}
+        else if close{self.delivery_copy=None;}
     }
 
     pub fn show_memo_modal(&mut self,ctx:&egui::Context,work_area:Rect){
@@ -1256,6 +1313,7 @@ impl OrderHistoryManager {
             let mut pending_toggle=None;
             let mut pending_memo=None;
             let mut pending_detail=None;
+            let mut pending_copy=None;
             let snapshot=self.snapshot.as_ref();
             let geometry=self.geometry_cache.get(
                 (self.sort,self.expanded.clone(),widths.map(f32::to_bits),section.ctx().pixels_per_point().to_bits()),||{
@@ -1351,7 +1409,7 @@ impl OrderHistoryManager {
                                             draw_line(row_ui,row_rect,line,snapshot,
                                                 &self.expanded,&widths,spacing,
                                                 &mut pending_toggle,&mut pending_memo,
-                                                &mut pending_detail);
+                                                &mut pending_detail,&mut pending_copy);
                                         }
                                     },|row_ui|{
                                         if snapshot.is_some() {
@@ -1433,6 +1491,7 @@ impl OrderHistoryManager {
                 self.memo_editor=Some(editor);
                 self.memo_error=None;
             }
+            if let Some(entries)=pending_copy{self.delivery_copy=Some(entries);}
             if let Some(order_id)=pending_detail {
                 if SHOW_ORDER_DETAIL_ACTION{self.detail_order_id=Some(order_id);}
                 else{self.management_order_id=Some(order_id);}
@@ -1658,7 +1717,7 @@ mod tests{
             state:json!({"workflow":{"shipments":[]}}),
             rows:vec![json!({"order":{"id":"o1","createdAt":"2026-12-02T09:00:00+09:00"},
                 "client":{"name":"합성 거래처"},"recipients":[],
-                "display":{"trackingMessage":"synthetic-tracking","trackingCopyLabel":"운송장 복사","trackingCopyReady":true,"employeePaymentConfirmation":{"dateTime":"2026-12-02 09:00"}},
+                "display":{"trackingMessage":"synthetic-tracking","trackingCopyLabel":"배송 정보 복사","trackingCopyReady":true,"trackingCopyEntries":[{"label":"합성 수취인 택배배송 123","message":"합성 수취인 123"}],"employeePaymentConfirmation":{"dateTime":"2026-12-02 09:00"}},
                 "total":10000,"status":"처리 중"})]
         };
         let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(1500.0,400.0));
@@ -1669,13 +1728,14 @@ mod tests{
             let mut toggle=None;
             let mut memo=None;
             let mut detail=None;
+            let mut pending_copy=None;
             time+=0.1;
             crate::ui_test_support::TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
             let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,..Default::default()},|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     crate::table::history_row(ui,"synthetic-history-row",rect,0,&COLS,COL_GAP,None,|row|{
                         draw_line(row,rect,HistoryLine::Order(0),&snapshot,&expanded,&COLS,
-                            DetailSpacing::symmetric(),&mut toggle,&mut memo,&mut detail);
+                            DetailSpacing::symmetric(),&mut toggle,&mut memo,&mut detail,&mut pending_copy);
                     },|_|{});
                 });
             });
