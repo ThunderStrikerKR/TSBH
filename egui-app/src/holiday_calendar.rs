@@ -34,7 +34,14 @@ pub(crate) fn snapshot(ctx:&Context)->Arc<Value>{
 }
 pub(crate) fn has_year(data:&Value,year:i32)->bool{data["years"].get(year.to_string()).is_some()}
 pub(crate) fn name(data:&Value,date:NaiveDate)->Option<&str>{
-    data["years"].get(date.year().to_string())?.get(day_key(date))?.as_str()
+    let original=data["years"].get(date.year().to_string())?.get(day_key(date))?.as_str()?;
+    // Display aliases only: retain the official names in bundled and cached data.
+    Some(match original{
+        "기독탄신일"=>"성탄절",
+        "1월1일"=>"신정",
+        name if name.starts_with("대체공휴일(")&&name.ends_with(')')=>"대체공휴일",
+        name=>name,
+    })
 }
 fn download()->Option<Value>{
     let client=reqwest::blocking::Client::builder().https_only(true)
