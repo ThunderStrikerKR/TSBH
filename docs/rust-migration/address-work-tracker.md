@@ -18,7 +18,7 @@
 | ADDR-05 | 매장·공장 엑셀 주소 연계 | CLOSED — 기존 구현·증거 재사용 | 확정 수취인 주소·우편번호·공식 검증 근거의 배송/출력 스냅샷 보존. 기존 승인 로젠 B/F/G/J 공란, M 송하인 우편번호, 16열 문자열 출력 유지. 코드 수정 없음. |
 | ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
 | ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
-| ADDR-08 | 기존 거래처 주소 일괄 정리 | 구현 연결 / 기존 자동 CI 미확인 | 기존 Excel 메뉴·검토·백업·revision CAS 재사용. 원문 불변, 누락 우편번호 및 공식 근거만 승인 후 보완. 운영 일괄 변경 없음. |
+| ADDR-08 | 기존 거래처 주소 일괄 정리 | 구현 연결 / CI 부분 통과·레이아웃 수정 후 종결 보류 | 6be78c05 자동 CI 4/13 PASS, 1 실패, 8 진행 중. 레이아웃 b4f9645f 최소 수정, 후속 결과 미확인. 기존 Excel 검토·백업·revision CAS 및 원문 보호 유지. |
 | ADDR-09 | 학습 엔진 연계 | 대기 | 동일. |
 
 ## ADDR-03 — 269차 착수
@@ -170,3 +170,10 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 기존 sourceRevision 및 원본 id/address/postcode, 공식 관측 기준일/자료를 동결. 승인 시 동일 자료 기준일과 변경 후보의 실제 공식 조회 근거 재대조(조회 시각만 기존 값 유지), 변경 시 재검토. 새 후보를 승인 없이 반영하지 않는다.
 - data-access: 기존 workbook review shape 및 apply_client_workbook reducer/backup/revision CAS/트랜잭션 내 검토 전체 재현을 공유. 일반 Excel preview/commit과 주소 전용 관측 입력은 분리. 현행 거래처 원본을 복제하고 postcode/officialAddress만 변경; 기존 명시 우편번호 충돌 자동 덮어쓰기 금지. 별도 SQL 일괄 UPDATE 없음. 과거 주문·확정 송하인·사업자/출고지·가격·학습 자료 불변. 기존 거래처 검증 실패는 전체 적용 거부. 일반 Excel에서 주소/번호 실제 변경 시 이전 officialAddress만 제거.
 - 코드 연결 완료 후 기존 자동 CI 미확인. ADDR-04/06/07 CI 회수 보류, ADDR-02/03/05 CLOSED 3/9 유지. 268차 제외, 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.
+
+## 275차 ADDR-08 승계 및 기존 자동 CI 최초 회수 (2026-12-11)
+- 269차 구현 커밋 6be78c0539bebfcdf47406e02232cff4e91f50c4 확인. 기존 구현·설계 및 운영 미적용 상태 승계. ADDR-04/06/07 회수 보류, 268차 제외 유지.
+- 기존 push CI 13개: 완료 SUCCESS 4개 — terminology 48606804906, secret 48606804783, unused 48606804850, performance/projection 48606804962. 실패 1개 — conditional layout 48606805317, job 149367900977. 미완료 8개 — dependency 48606805021, interaction 48606805026, XLSX 48606805108, client 48606805000, dispatcher 48606804875, reception/SQLite 48606804905, Windows compile 48606805248, freight 48606805030. 성공 재실행 및 보류 검사 회수 없음.
+- 실패 원본: product_excel_ui.rs:297 show_review, “new modal region must reserve its body through a shared fixed layout”. 기존 scroll_region의 auto_shrink=[false,true]는 본문을 고정하지 않으며 변경된 검토 문구로 기존 grandfathered region signature가 달라짐. shared UI audit failures=0. 검사 스크립트·실패 정책 변경 없음.
+- b4f9645ff0336fcda6f634d7fadf536ac08eeb8b: 해당 모달 본문 한 곳을 기존 modal_flow_workspace.body_region + ui_layout::fixed_result_viewport로 연결. 기존 스크롤 ID/높이 제한·본문 렌더·헤더/푸터 및 승인/백업/저장 정책 보존. 별도 스크롤 중첩/신규 UI 엔진 없음. 공통 고정 viewport의 기존 함수 계약을 사용하므로 내용에 따라 본문이 줄어드는 기존 동작은 고정 높이로 변경된다. 후속 자동 CI 결과 및 실제 렌더 확인은 미확인.
+- 공식 CLOSED 3/9(33.3%) 유지. ADDR-08 종결 보류. 다음 회수는 b4f9645f 후속 기존 자동 CI의 레이아웃 및 8개 미종결 책임의 유효한 완료 증거만, 이미 확보한 성공은 반복하지 않는다. 실제 실패만 수정. 실제 거래처 DB 조회·변경, 신규 검증, 추가 빌드, 수동 CI, 과잉설계, Work 없음. 추적표만 [skip ci] 갱신하며 기존 exact-SHA 보안 자동 등록 정책 유지.
