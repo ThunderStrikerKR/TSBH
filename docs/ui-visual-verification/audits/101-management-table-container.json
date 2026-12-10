@@ -15,8 +15,22 @@
     "egui-app/src/order_history_manager.rs",
     "egui-app/src/product_manager.rs",
     "egui-app/src/main.rs",
-    "egui-app/src/manual_workspace.rs"
+    "egui-app/src/manual_workspace.rs",
+    "egui-app/src/theme.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Layout refactor preserves existing dimensions and IDs by source inspection. Human-reviewed Windows screenshots for the changed blobs at two distinct viewport sizes have not been captured. Do not mark PASS until real visual and interaction evidence is recorded."
+  "reason": "Layout refactor preserves existing dimensions and IDs by source inspection. Human-reviewed Windows screenshots for the changed blobs at two distinct viewport sizes have not been captured. Do not mark PASS until real visual and interaction evidence is recorded.",
+  "productPickerRowSelection": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "b51248004c712b5202361914ebf5529b619502af",
+    "files": {
+      "egui-app/src/product_manager.rs": "2dd767f5bff9918c2e7957b193c00fa53792270f",
+      "egui-app/src/theme.rs": "e75991f8cbbfc86408fd92145876371c7a683ebc"
+    },
+    "scope": "Shared product picker: row click replaces Select button, option menu and external Link cell remain independent; 1280pt safe-area-bounded preferred width and viewport-fit read-only columns; preserve product eligibility, link availability, filtering, sorting, management/price-edit geometry and native result path.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  }
 }

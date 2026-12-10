@@ -214,6 +214,34 @@ fn product_table_column_widths(data_width:f32)->[f32;6]{
     )
 }
 
+/// Fit the read-only picker to the actual viewport, without changing the
+/// management table's established browse/edit geometry.
+fn product_picker_column_widths(data_width:f32)->[f32;6]{
+    let mut base=product_table_base_widths();
+    base[5]=theme::PRODUCT_PICKER_LINK_WIDTH;
+    let available=(data_width-5.0*theme::SPACE_8).max(0.0);
+    let total=base.iter().sum::<f32>();
+    if available>=total{
+        return theme::management_single_stretch_columns(base,data_width,theme::SPACE_8,0);
+    }
+    // Compress the two text columns first; preserve price and link space.
+    // Only very narrow work areas need proportional compression of all cells.
+    let fixed=base[2..].iter().sum::<f32>();
+    let text_width=(available-fixed).max(0.0);
+    let minimum_text=theme::PRODUCT_PICKER_MIN_TEXT_WIDTH;
+    let name_share=base[0]/(base[0]+base[1]);
+    if text_width>=minimum_text{
+        base[0]=text_width*name_share;
+        base[1]=text_width-base[0];
+    }else{
+        let ratio=available/(fixed+minimum_text);
+        base[0]=minimum_text*ratio*name_share;
+        base[1]=minimum_text*ratio-base[0];
+        for width in &mut base[2..]{*width*=ratio;}
+    }
+    base
+}
+
 /// A 116pt price column must hold the shared 112pt money field with a 2pt
 /// horizontal breathing room on EACH side. The painting clip belongs to the
 /// containing column, not the narrower editor rectangle: otherwise egui's
@@ -611,7 +639,9 @@ impl ProductManager {
         busy:bool,feedback:Option<&str>
     )->(bool,Option<Value>){
         let mut cancelled=false;
-        let width=(work_area.width()-2.0*(theme::MODAL_PANEL_PADDING_X+theme::FRAME_STROKE_WIDTH)).clamp(1.0,1120.0);
+        let width=crate::popup::modal_bounded_content_width(
+            work_area.width(),theme::PRODUCT_PICKER_DIALOG_WIDTH
+        );
         let height=crate::popup::modal_body_height_budget(work_area.height(),false).min(650.0);
         crate::popup::modal_window(ctx,"상품 선택",window_id,work_area)
             .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
@@ -1418,14 +1448,15 @@ impl ProductManager {
             // contents, never its width, column origin or scroll range.
             let base=product_table_base_widths();
             let min_width=base.iter().sum::<f32>()+5.0*theme::SPACE_8;
-            let min_table_width=theme::PRODUCT_TABLE_MIN_WIDTH.max(min_width);
+            let min_table_width=if selecting{1.0}else{theme::PRODUCT_TABLE_MIN_WIDTH.max(min_width)};
             crate::table::show(panel,crate::table::Header::Sticky(min_table_width),|panel,layout|{
             let table_width=layout.table_width;
-            let widths=product_table_column_widths(table_width);
+            let widths=if selecting{product_picker_column_widths(table_width)}
+                else{product_table_column_widths(table_width)};
             let headings=[
                 crate::table::ManagementTableColumnLabel::ProductName.text(),
                 "색상/옵션","도매가",
-                "반도매가","소매가",if selecting{"선택"}else{"판매 상태"}];
+                "반도매가","소매가",if selecting{"링크"}else{"판매 상태"}];
             let selection_locked=self.has_pending_prices();
             let selection_ready=selecting && self.next_query.is_none()
                 && !self.result.pending() && self.error.is_none();
@@ -1495,8 +1526,37 @@ impl ProductManager {
                         row_left.get_or_insert(row_rect.left());
                         crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,&widths,theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|{
                         let row_clip=row.clip_rect();
-                                // The management row is the detail entry. Selection dialogs and
-                                // existing variant/worksheet editors retain their own controls.
+                                let variants=rows(&product["variants"]);
+                                let link=if selecting && selection_ready
+                                    && self.selection_detail_ids.iter().any(|id|id==product_id){
+                                    variants.first().map(|v|field(v,"url")).filter(|url|!url.is_empty())
+                                }else{None};
+                                let allowed=selecting && selection_ready && !saving && row.is_enabled()
+                                    && if self.reference_selection{
+                                        selectable_reference_product(product_id,self.reference_eligible.as_ref(),
+                                            &self.reference_membership,&self.reference_excluded)
+                                    }else{
+                                        selectable_order_product(product)
+                                            && variants.first().is_some_and(|v|!field(v,"id").is_empty())
+                                    };
+                                let mut choose_row=false;
+                                // Keep nested option controls and external links independent.
+                                if allowed{
+                                    crate::table::paint_management_interactive_row_background(
+                                        row.painter(),row_rect,row_index,row.rect_contains_pointer(row_rect)
+                                    );
+                                    for (column,cell) in cells.iter().enumerate(){
+                                        if (column==1&&variants.len()>1)||(column==5&&link.is_some()){continue;}
+                                        let hit=cell.expand2(Vec2::new(theme::SPACE_8/2.0,0.0))
+                                            .intersect(row_clip).intersect(row_rect);
+                                        if !hit.is_positive(){continue;}
+                                        let response=crate::table::registry_row_hit(
+                                            row,hit,row.make_persistent_id(("product-picker-row",column)),true
+                                        ).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        choose_row|=response.clicked();
+                                    }
+                                }
+                                // Preserve management browsing and price editing.
                                 if !selecting&&!saving{
                                     crate::table::paint_management_interactive_row_background(
                                         row.painter(),row_rect,row_index,row.rect_contains_pointer(row_rect)
@@ -1525,7 +1585,6 @@ impl ProductManager {
                                 product_table_text(
                                     row,cells[0],&display,typography::ManagementTableCellRole::ProductName,(product_id,0)
                                 );
-                                let variants=rows(&product["variants"]);
                                 let mut selected_id=self.selected_variants
                                     .get(product_id).cloned().unwrap_or_default();
                                 if !variants.iter().any(|v|
@@ -1749,43 +1808,31 @@ impl ProductManager {
                                     }
                                 }
                                 if selecting{
-                                let action_rect=Rect::from_center_size(
-                                    cells[5].center(),Vec2::new(
-                                        cells[5].width()-theme::SPACE_8,
-                                        theme::ACTION_STANDARD_HEIGHT
-                                    )
-                                );
-                                crate::table::control_cell(row,("product-table-action",product_id),action_rect,
-                                    action_rect.intersect(row_clip),Layout::left_to_right(Align::Center),
-                                    !saving,false,|actions|{
-                                        if selecting{
-                                            // Order engine accepts only independent sale units.
-                                            let allowed=selection_ready && if self.reference_selection{
-                                                selectable_reference_product(product_id,self.reference_eligible.as_ref(),
-                                                    &self.reference_membership,&self.reference_excluded)
-                                            }else{
-                                                selectable_order_product(product)
-                                                    && selected_variant.is_some_and(|v|!field(v,"id").is_empty())
-                                            };
-                                            if crate::button::action(actions,"선택",
-                                                theme::ButtonRole::TableSecondary,allowed
-                                            ).clicked(){
-                                                picked=Some(if self.reference_selection{
-                                                    serde_json::json!({"productId":product_id})
-                                                }else{serde_json::json!({
-                                                    "productId":product_id,"variantId":selected_id
-                                                })});
-                                            }
-                                            if selection_ready && self.selection_detail_ids.iter().any(|id|id==product_id){
-                                                if let Some(url)=variants.first().map(|v|field(v,"url")).filter(|url|!url.is_empty()){
-                                                    if crate::button::icon_action_button(actions,"↗",true).clicked(){
-                                                        actions.ctx().open_url(egui::OpenUrl::new_tab(url.to_owned()));
-                                                    }
+                                    if choose_row && allowed{
+                                        picked=Some(if self.reference_selection{
+                                            serde_json::json!({"productId":product_id})
+                                        }else{serde_json::json!({
+                                            "productId":product_id,"variantId":selected_id
+                                        })});
+                                    }
+                                    if let Some(url)=link{
+                                        let action_rect=Rect::from_center_size(
+                                            cells[5].center(),Vec2::new(
+                                                (cells[5].width()-theme::SPACE_8).max(1.0),
+                                                theme::ACTION_STANDARD_HEIGHT
+                                            )
+                                        );
+                                        crate::table::control_cell(row,("product-table-action",product_id),action_rect,
+                                            action_rect.intersect(row_clip),Layout::left_to_right(Align::Center),
+                                            !saving,false,|actions|{
+                                                if crate::button::action(actions,"링크",
+                                                    theme::ButtonRole::TableSecondary,true
+                                                ).clicked(){
+                                                    actions.ctx().open_url(egui::OpenUrl::new_tab(url.to_owned()));
                                                 }
                                             }
-                                        }
+                                        );
                                     }
-                                );
                                 }else{
                                     let status=displayed_sale_status(product);
                                     crate::table::paint_management_status_cell(

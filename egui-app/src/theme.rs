@@ -551,6 +551,10 @@ pub const PRODUCT_TABLE_NAME_MIN_WIDTH:f32 = 340.0;
 pub const PRODUCT_TABLE_OPTION_WIDTH:f32 = 182.0;
 pub const PRODUCT_TABLE_PRICE_WIDTH:f32 = 116.0;
 pub const PRODUCT_TABLE_ACTION_WIDTH:f32 = 100.0;
+// Read-only product picker: one link control instead of two actions.
+pub const PRODUCT_PICKER_DIALOG_WIDTH:f32 = 1280.0;
+pub const PRODUCT_PICKER_LINK_WIDTH:f32 = 64.0;
+pub const PRODUCT_PICKER_MIN_TEXT_WIDTH:f32 = 200.0;
 // Client directory explicitly uses one compact, non-wrapping record per row.
 pub const MANAGEMENT_CLIENT_ROW_HEIGHT: f32 = MANAGEMENT_COMPACT_ROW_HEIGHT;
 // Text-heavy chooser lists show a primary title and a small status line.
