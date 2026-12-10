@@ -1,6 +1,6 @@
 # 공식 주소 API·데이터 연계 업무추적표
 
-> 275차 / 2026-12-11. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 4/9 (44.4%). 부분 구현은 별도 기록한다.
+> 275차 / 2026-12-11. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 5/9 (55.6%). 부분 구현은 별도 기록한다.
 
 ## 운영 원칙
 - 기존 공통 Rust/SQLite 업무 엔진과 UI 재사용. 종결 업무 재구현 및 신규 검증 업무, 기존 검사 반복, 추가 빌드, 수동 CI, 과잉설계, Work 모드 금지.
@@ -19,7 +19,7 @@
 | ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
 | ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
 | ADDR-08 | 기존 거래처 주소 일괄 정리 | CLOSED — 기존 자동 CI 증거 충족 | 검사 책임 13/13 충족. 6be78c05 및 7909eda6 manual-classification PASS, b4f9645f 레이아웃 수정 보존. 승인·백업·revision CAS·원문 보호 유지. 실제 운영 데이터 일괄 적용 없음. |
-| ADDR-09 | 학습 엔진 연계 | 구현 연결 / 기존 CI 부분 통과·종결 보류 | cabc3036 기존 CI 2/11 SUCCESS, 9 진행 중, 확인된 실패 0. 핵심 interaction/Windows/SQLite 미완료. 기존 학습 원장·승인 차단 유지. |
+| ADDR-09 | 학습 엔진 연계 | CLOSED — 기존 자동 CI 증거 충족 | cabc3036 기존 CI 11/11 SUCCESS. recognition-core/manual-classification/Windows/SQLite 완료. 공식 검토 출처 분리 및 동결 거래처 재분석 연결, 기존 원장·승인 차단 유지. |
 
 ## ADDR-03 — 269차 착수
 최초 설계 회수 요지: 발주서 분석 결과를 업무 서비스 계층에서 공식 주소로 보완. 정확 일치/약칭/동일 건물만 자동 적용. 건물번호 차이/복수 후보/우편번호 충돌/귀속 불명확은 사용자 확인. 늦은 응답 폐기, 원문 및 하이라이트 보호.
@@ -214,3 +214,10 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 미완료 workflow 내부 신규 완료 SUCCESS Job 4개: design-ownership 149399693315, category-assignment-contract 149399693456, dependency Python 149399693240, Linux unused 149399693173. retired integration-release-build 149399695381 skipped는 성공으로 집계하지 않음. Job/workflow 중복 집계 금지.
 - 핵심 미완료 Job: recognition-core 149399692479, manual-classification 149399693346, Windows compile 149399693083, SQLite backup 149399692333, rust-reception 149399693014, Windows SQLite 149399693100, Windows unused 149399693673, dependency XLSX 149399692654/egui 149399693334/packaging 149399693363/DA 149399693411. recognition-core의 retired residual-review reference audit Step 성공은 전체 인식 검사 통과 아님.
 - 공식 검토 행동의 원문 정정 후보 제외, 직접 수정/binding 보호, 동일 raw의 동결 주소 관측 재사용, 기존 원장/승인 정책 보존은 직전 구현 소스 근거를 재사용하되 핵심 회귀/컴파일 미완료로 실행 기반 종결 보류. 실제 학습 오염 해소 또는 실운영 학습 효과 입증으로 해석하지 않음. 확인된 실패 없음으로 운영 코드 수정 0, 신규 검사/빌드/수동 CI 없음. 공식 CLOSED 4/9(44.4%) 유지. 이후 위 미완료 책임의 신규 완료 결과만 회수하고 성공 2 workflow 및 4 Job은 반복하지 않는다. ADDR-04/06/07 별도 회수 및 268차 제외, Work 없음. 기록만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 ADDR-09 후속 최종 종결 심사 (2026-12-11)
+- 구현 cabc3036bbfedd0f29e25af4c0dc1269ab66f76a 기존 자동 push CI의 이전 성공 terminology 48615656441 및 layout 48615656307, 완료 Job design-ownership 149399693315/category-assignment 149399693456/Python audit 149399693240/Linux unused 149399693173 기록 재사용. 기존 성공 로그·검사 반복 없음.
+- 신규 완료 SUCCESS workflow 9개: secret 48615656323, performance/projection 48615656651, dispatcher 48615656351, unused 48615656398, dependency 48615656408, Windows compile 48615656366, cell-navigation 48615656263, interaction 48615656368, reception/SQLite 48615656311. 전체 11/11 SUCCESS, 실패·미완료 0. Job 중복 집계하지 않음.
+- 핵심 신규 완료 Job SUCCESS: recognition-core 149399692479(기존 고정 baseline 및 독립 주석 field truth 비교, native recognition suite); manual-classification 149399693346(정정 감사 내구성/legacy migration, 원문 근거 후보 추출, 패턴별 학습 원장 및 lifecycle, 문서/수동 귀속·authoritative replay, 주소·가격, 주문 범위 ID/assignment, admission/scope); Windows compile 149399693083(현 Windows egui source 실제 compile, packager/CMD/native security); SQLite backup 149399692333, rust-reception 149399693014, Windows SQLite 149399693100(실제 app Rust/SQLite 지속성 및 격리 fixture 백업·복구·트랜잭션). dependency XLSX 149399692654, RustSec exact lockfile egui 149399693334/packaging 149399693363/DA 149399693411, Windows unused 149399693673 모두 SUCCESS. 이전 skipped release build 성공 집계 없음.
+- 종결 판단: 직전 승인 구현의 소스 근거(공식 주소 검토 action provenance 및 대상 address 셀만 정정 후보 제외, 기존 독립 직접 정정·명시 binding 경로 보호, 동일 raw 최초 주소 관측/명시 null 재사용, 기존 공통 replay·원장·자료 독립성·소비 원장·baseline-v1·미승인 운영 반영 차단·확정 주문 보호 불변)와 정확한 구현 SHA의 기존 CI 완료 증거를 결합해 ADDR-09A/B 기술 구현 및 기존 회귀 책임 충족. 새 주소 검토 분기별 전용 실행 증거, 실제 운영 DB 학습 성과 또는 독립 승인 권한 확보를 입증한 것으로 해석하지 않음. 별도 학습 엔진 종결 책임 및 활성화 승인 상태 불변. 실제 잔여 결함 확인 0, 운영 소스 수정 0.
+- ADDR-09 공식 CLOSED, 전체 ADDR-02/03/05/08/09 5/9(55.6%) CLOSED. ADDR-01 및 ADDR-04/06/07 기존 상태 유지, 268차 제외. 신규 검증·기존 검사 반복·추가 빌드·수동 CI·Work 없음. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
