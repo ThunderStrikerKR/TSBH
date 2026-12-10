@@ -1741,7 +1741,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let value=req(payload,"value")?;
             let tracking=required_str(value,"tracking")?.chars().filter(|c|*c!='-'&&!c.is_whitespace()).collect::<String>();
             if !super::factory_reply::valid_tracking(&tracking)||safe(field(value,"actual")).is_none(){
-                return Err("운송장번호와 실제 출고 운임을 확인하세요.".into());
+                return Err("운송장번호와 출고 운임을 확인하세요.".into());
             }
             if rows(field(&state["workflow"],"shipments")).iter().any(|other|
                 str_field(other,"id")!=shipment_id&&str_field(field(other,"tracking"),origin)==tracking){

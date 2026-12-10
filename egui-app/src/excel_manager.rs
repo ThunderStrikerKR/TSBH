@@ -628,7 +628,7 @@ impl ExcelManager{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
-                        "record_direct_dispatch"=>"운송장번호와 실제 출고 운임을 저장했습니다.",
+                        "record_direct_dispatch"=>"운송장번호와 출고 운임을 저장했습니다.",
                         "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
@@ -886,7 +886,7 @@ impl ExcelManager{
                                     if let Some((key,number,actual))=draft.as_mut().filter(|(key,_,_)|key==sent.id()){
                                         ui.label(typography::caption("운송장번호"));
                                         crate::input::compact_text_field(ui,number,width,writable&&tracking.is_empty());
-                                        ui.label(typography::caption("실제 출고 운임 (원)"));
+                                        ui.label(typography::caption("출고 운임 (원)"));
                                         crate::input::compact_text_field(ui,actual,width,writable);
                                         let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
                                         if crate::button::action_with_min_width(ui,"송장·운임 저장",theme::ButtonRole::Primary,
