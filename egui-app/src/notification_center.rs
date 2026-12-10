@@ -134,7 +134,7 @@ impl Center{
                     close=closed;
                     let height=crate::popup::modal_body_height_budget(
                         area.height()-(crate::popup::modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
-                    workspace.scroll_region("notification-center-list",height,|ui|{
+                    workspace.body_region(|ui|crate::ui_layout::fixed_result_viewport(ui,"notification-center-list",height,|ui|{
                         if let Some(review)=&self.reply_review{
                             ui.label(typography::section_heading("회신 배송 건 검토"));
                             let origin=review["origin"].as_str().unwrap_or("");
@@ -219,7 +219,7 @@ impl Center{
                                 });
                             }
                         });
-                    });
+                    }));
                 });
             });
         if close{self.open=false;}

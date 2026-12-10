@@ -277,9 +277,9 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                     let old_recipient=shipment_for(prior_core.unwrap_or(old_state),old)?.1;
                     let original_freight=if field(old,"actualFreight").get(origin).is_some() {
                         old_freight
-                    } else {
+                    } else if matches!(origin,"STORE"|"FACTORY") {
                         field(old_recipient,"actualFreight")
-                    };
+                    } else {&Value::Null};
                     let has_evidence = field(current,"actualFreight").get(origin).is_some() &&
                         rows(field(w,"events")).iter().any(|event| {
                             !array_has(field(old_w,"events"),str_field(event,"id")) &&
@@ -318,6 +318,9 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
             for old in rows(field(old_w,"queue")) {
                 let current = find_by_id(field(w,"queue"),str_field(old,"id"))
                     .ok_or_else(||"엑셀 이관 연결과 확정 정보는 보존해야 합니다.".to_string())?;
+                if str_field(old,"status")=="CANCELLED"&&old!=current{
+                    return Err("취소된 출력 대기열의 이력은 보존해야 합니다.".into());
+                }
                 if field(old,"shipmentId") != field(current,"shipmentId") ||
                     field(old,"origin") != field(current,"origin") ||
                     (str_field(old,"status")!="CANCELLED" &&

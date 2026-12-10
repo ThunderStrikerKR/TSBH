@@ -838,7 +838,7 @@ impl ExcelManager{
                 .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                     crate::popup::modal_flow_workspace(ui,|workspace|{
                         close=workspace.header("주문 상세","닫기",!busy);
-                        workspace.scroll_region("excel-order-management-body",
+                        workspace.body_region(|ui|crate::ui_layout::fixed_result_viewport(ui,"excel-order-management-body",
                             crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                             ui.horizontal(|summary|{
                                 summary.label(typography::section_heading(&customer));
@@ -884,7 +884,7 @@ impl ExcelManager{
                                     }
                                 });
                             }
-                        });
+                        }));
                         workspace.footer(
                             |left|{
                                 if crate::button::action(left,"주문 삭제",theme::ButtonRole::Danger,writable).clicked(){

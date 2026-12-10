@@ -1209,12 +1209,20 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     continue;
                 }
                 for origin in row_origins(&row) {
-                    let entry_id=format!("excel:{ship_id}:{origin}");
-                    let existing_index=index_by_id(field(&state["workflow"],"queue"),&entry_id);
-                    if existing_index.is_some_and(|i|str_field(
-                        &state["workflow"]["queue"][i],"status")!="CANCELLED") {
+                    let queue=rows(field(&state["workflow"],"queue"));
+                    if queue.iter().any(|q|str_field(q,"shipmentId")==ship_id&&
+                        str_field(q,"origin")==origin&&str_field(q,"status")!="CANCELLED"){
                         return Err("이미 등록된 배송 건입니다.".into());
                     }
+                    let base_id=format!("excel:{ship_id}:{origin}");
+                    let used=|id:&str|queue.iter().any(|q|str_field(q,"id")==id)||
+                        rows(field(&state,"exports")).iter().any(|e|
+                            rows(field(e,"queueEntryIds")).iter().any(|v|v.as_str()==Some(id)));
+                    let entry_id=if used(&base_id){
+                        let id=format!("{base_id}:{}",required_str(payload,"eventId")?);
+                        if used(&id){return Err("엑셀 재이관 ID가 중복됩니다.".into());}
+                        id
+                    }else{base_id};
                     let mut selected=row.clone();
                     set(&mut selected,"items",json!(rows(field(&row,"items")).iter()
                         .filter(|item|str_field(item,"origin")==origin)
@@ -1230,12 +1238,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     if !matches!(origin,"STORE"|"FACTORY"){
                         entry["snapshot"]["dispatchMode"]=json!(modes.get(origin).ok_or("출고 방식 누락")?);
                     }
-                    if let Some(i)=existing_index {
-                        state["workflow"]["queue"][i]=entry.clone();
-                    } else {
-                        state["workflow"]["queue"].as_array_mut()
-                            .ok_or("엑셀 관리 대기열 형식 오류")?.push(entry.clone());
-                    }
+                    state["workflow"]["queue"].as_array_mut()
+                        .ok_or("엑셀 관리 대기열 형식 오류")?.push(entry.clone());
                     entries.push(entry);
                 }
                 set(&mut state["workflow"]["shipments"][si],"transferred",json!(true))?;

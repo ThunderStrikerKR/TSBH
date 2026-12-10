@@ -264,7 +264,7 @@ pub fn workflow_action(
     let mut new=next;
     new["revision"]=json!(revision);
     let committed=bando_data_access::write_v2_snapshot(&mut db,new,revision,true)?;
-    if action=="delete_history_order"{crate::excel_aggregate::notify(false);}
+    if matches!(action,"delete_history_order"|"reopen_unsent_export"){crate::excel_aggregate::notify(false);}
     let current=committed["revision"].as_u64().ok_or("업무 저장 revision 누락")?;
     drop(db);
     let fresh=business_state::load()?;

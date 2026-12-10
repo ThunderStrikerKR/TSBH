@@ -40,6 +40,7 @@ pub fn write_v2_snapshot(conn: &mut Connection, mut state: Value, expected_revis
     let current=read_current(&tx,expected_revision)?;
     let (written,_)=write_validated(&tx,&current,state,expected_revision,validate_orders,false)?;
     crate::excel_aggregate_jobs::enqueue_deleted_orders(&tx,&current,&written)?;
+    crate::excel_aggregate_jobs::enqueue_cancelled_exports(&tx,&current,&written)?;
     tx.commit().map_err(err)?;
     Ok(written)
 }

@@ -830,7 +830,7 @@ mod tests {
         attach_product_recommendations(&fixture,&order,&mut issues,None,None);
         assert_eq!(issues[0]["productRecommendations"].as_array().unwrap().len(),1);
         let analysis=ReceptionAnalysis{
-            recognition:order.clone(),reference:Vec::new(),client_match:json!({}),
+            recognition:order.clone(),source_recognition:None,reference:Vec::new(),client_match:json!({}),
             client_candidates:Vec::new(),matched_client_name:None,chosen_client_name:None,
             directory_count:0,linked_spans:Vec::new()
         };
@@ -877,7 +877,7 @@ mod tests {
         let analysis=ReceptionAnalysis{
             recognition:json!({"recipients":[{"id":"r","name":"검증 수취인",
                 "items":[{"id":"i","name":"검증 상품"}]}]}),
-            reference:Vec::new(),client_match:json!({}),client_candidates:Vec::new(),
+            source_recognition:None,reference:Vec::new(),client_match:json!({}),client_candidates:Vec::new(),
             matched_client_name:None,chosen_client_name:None,directory_count:0,
             linked_spans:Vec::new(),
         };

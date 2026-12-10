@@ -226,10 +226,12 @@ fn read_history(conn:&Connection,origin:Option<&str>)->Result<Value,String>{
     let raw:String=conn.query_row("SELECT json_object(
         'revision',json_extract(payload,?1),
         'exports',CASE WHEN ?4 THEN json_extract(payload,?2) ELSE NULL END,
-        'factoryReplies',CASE WHEN ?5 THEN json_extract(payload,?3) ELSE NULL END)
+        'factoryReplies',CASE WHEN ?5 THEN json_extract(payload,?3) ELSE NULL END,
+        '_cancelledQueueIds',CASE WHEN ?4 THEN (SELECT json_group_array(json_extract(q.value,'$.id'))
+            FROM json_each(app_state.payload,?6) q WHERE q.type='object' AND json_extract(q.value,'$.status')='CANCELLED') ELSE NULL END)
         FROM app_state WHERE id=1",
         params![path("revision"),path("exports"),path("factoryReplies"),!origin.is_some_and(is_reply_job),
-            origin.is_none()||origin.is_some_and(is_reply_job)],|r|r.get(0)).map_err(err)?;
+            origin.is_none()||origin.is_some_and(is_reply_job),path("workflow.queue")],|r|r.get(0)).map_err(err)?;
     serde_json::from_str(&raw).map_err(err)
 }
 /// v2 native settings lookup: no trade partner, export or workflow hydration.
@@ -296,6 +298,28 @@ pub fn recover_history(conn:&Connection,configured_root:Option<&Path>)->Result<(
         conn.execute("UPDATE excel_aggregate_jobs SET legacy_reply_ids=?4,saved_revision=0,file_hash=NULL,next_retry_at=NULL
             WHERE business_date=?1 AND origin=?2 AND target_path=?3",
             params![j.date,j.origin,j.path,serde_json::to_string(&all).map_err(err)?]).map_err(err)?;
+    }
+    Ok(())
+}
+/// Cancellation invalidates only derived daily exports, never the original
+/// workbook or its immutable output ledger.
+pub(crate) fn enqueue_cancelled_exports(conn:&Connection,before:&Value,next:&Value)->Result<(),String>{
+    let old=rows(&before["workflow"],"queue").iter().filter(|q|s(q,"status")=="EXPORTED")
+        .map(|q|s(q,"id")).collect::<HashSet<_>>();
+    let cancelled=rows(&next["workflow"],"queue").iter().filter(|q|
+        s(q,"status")=="CANCELLED"&&old.contains(s(q,"id"))).map(|q|s(q,"id")).collect::<HashSet<_>>();
+    if cancelled.is_empty(){return Ok(())}
+    let revision=next["revision"].as_u64().ok_or("출력 취소 revision 누락")?;
+    let mut affected=HashSet::new();
+    for e in rows(next,"exports"){
+        if !rows(e,"queueEntryIds").iter().any(|v|v.as_str().is_some_and(|id|cancelled.contains(id)))&&
+            !rows(e,"outputRows").iter().any(|row|cancelled.contains(s(row,"queueId"))){continue;}
+        if let Some((day,origin,target))=export_binding(e)?{
+            affected.insert((day,origin,target));
+        }
+    }
+    for (day,origin,path) in affected{
+        enqueue(conn,&day,&origin,path.to_str().ok_or("취합 경로 오류")?,revision)?;
     }
     Ok(())
 }
@@ -372,6 +396,11 @@ fn read_daily_history(conn:&Connection,j:&Job,ids:&[String])->Result<Value,Strin
             exports.push(serde_json::from_str(&raw.map_err(err)?).map_err(err)?);
         }
         state.insert("exports".into(),Value::Array(exports));
+        let mut stmt=conn.prepare("SELECT json_extract(q.value,'$.id') FROM app_state a,json_each(a.payload,?1) q
+            WHERE a.id=1 AND q.type='object' AND json_extract(q.value,'$.status')='CANCELLED'").map_err(err)?;
+        let cancelled=stmt.query_map([format!("{prefix}.workflow.queue")],|r|r.get::<_,String>(0)).map_err(err)?
+            .collect::<Result<Vec<_>,_>>().map_err(err)?;
+        state.insert("_cancelledQueueIds".into(),serde_json::json!(cancelled));
     }else{
         let path=format!("{prefix}.factoryReplies");
         let bindings=serde_json::to_string(ids).map_err(err)?;
@@ -494,13 +523,18 @@ where F:FnMut(&Value,&Value)->Result<Vec<String>,String>{
     let mut out=Vec::new();
     if !is_reply_job(&j.origin){
         let mut seen=HashSet::new();
+        let cancelled=rows(state,"_cancelledQueueIds").iter().filter_map(Value::as_str).collect::<HashSet<_>>();
         for e in rows(state,"exports"){
             let p=Path::new(s(e,"savedPath"));
             if p.parent()!=Path::new(&j.path).parent()||!export_matches_job(e,j){continue}
             let Ok((date,t))=export_target(p,&j.origin)else{continue};
             if date!=j.date||t!=Path::new(&j.path)||!seen.insert(s(e,"id")){continue}
             let records=export_records(state,e)?;
-            for row in records{if !deleted_row(state,row){out.push(values(&row["values"],16)?);}}
+            for row in records{
+                if !deleted_row(state,row)&&!cancelled.contains(s(row,"queueId")){
+                    out.push(values(&row["values"],16)?);
+                }
+            }
         }
     }else{
         let history=rows(state,"factoryReplies");
