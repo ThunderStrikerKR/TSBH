@@ -41,8 +41,8 @@
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
 | CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: 관련 변경 full 정상 선택·PASS; 비관련 quick 미실증 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: Windows cache hit, 135개 compile/236s; 단축 미실증 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 48514385506 PASS, 관련 full 보존 확인, 일반 단축 목표 미실증 |
+| CI-05 | 캐시·실행 구조 개선 | PATCH: 26분 관련 검사 비용 개선용 test opt-level=1, 기존 assertion/캐시 구분 보존, 실측 대기 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 관련 full PASS 보존, 비관련 및 test opt1 실측 대기 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -127,3 +127,11 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - Windows cache exact hit (~190MB), egui 첫 compile 135 lines/3m56s, production_launch_defaults 41.49s, data-access 단계 약 60s. pattern_learning 20 parent PASS/1079.11s(17m59.11s), 2개 장시간 검사 모두 PASS, child worker PASS/186.48s. 이전 591.34s 대비 +487.77s. 일반 학습 18개는 전체 20개 안에서 통과했으나 분리 실행 실증은 아님. 기존 모든 Windows 단계 성공.
 - Linux cache hit(~30MB), 최초 compile 30.86s, 고정 기준선 비교 약 172s, 독립 field truth 약 29s, sender 진단 약 53s, suite 364 PASS/3 ignored/3 filtered/481.23s; weight grid 실제 PASS. 전체 deep 및 기존 필수 회귀/검사 발견/정답 비교 성공. quick 또는 가중치 제외 증거 없음.
 - 원본 로그에 실패 결함 없음. 26분 Job은 실제 관련 변경의 기존 정밀 검증 비용 및 Runner/컴파일 시간 증가이며, 18개 분리 정책의 오작동으로 판단하지 않음. 현재 합의한 관련 정밀검사 보존 조건상 이를 임의로 생략하거나 수량 축소하지 않는다. 3~5분 일반 목표는 여전히 미실증; 관련 full 목표로 간주하지 않음. 정상 엔진/CI 설정 변경 없이 기록만 갱신. 취소 실행 48514038732 재조회 없음, 신규 검증/추가 빌드/수동 CI 없음.
+
+### CI-05·CI-06 관련 변경 실행 비용 개선 (2026-12-10)
+
+기준 MAIN 3ef53df84246dc6739220ec9c7639d2928efa743. 48514385506 기존 성공 로그와 48510350193 비교 기록 재사용. Windows pattern_learning 1079.11s / 전체 Job 약 25m57s; Linux 정밀 suite 481.23s / 고정 기준선 비교 약 172s. 두 Job 모두 기존 test profile unoptimized + debuginfo이며 학습/인식 계산 실행이 주 병목이다. 주소 후보·인식·문서 근거 변경은 두 장시간 학습 검사 및 가중치 실험의 실제 공통 의존성에 연결되므로 관련 변경에서 이를 임의로 제외할 수 없다. 기존 scope learning/recognition, 일반 18개/정밀 20개, quick/deep, fixture 수량, 단계·검사 기대값, workflow/job 및 보안 정책 모두 그대로 유지.
+
+- 기존 egui-manual-classification-check.yml의 recognition-core 및 manual-classification Job에 Cargo test profile opt-level=1을 환경 변수로 적용한다. debug-assertions=true, overflow-checks=true를 명시하여 gateway/preview_store의 debug_assertions 분기 및 기존 단언·오버플로 검사를 유지한다. --release 전환, production profile/Cargo.toml/lockfile/운영 Rust/fixture 변경 없음. 고정 baseline과 current 모두 동일 job 환경의 동일 최적화 조건 사용. 기존 고정 기준선/정답 비교와 모든 테스트 및 하위 worker 실행 보존.
+- 기존 rust-cache에 두 Job 각각 key=test-opt1 추가하여 기존 opt0 캐시와 분리하고 플랫폼/toolchain/lockfile/fingerprint 및 공통 target 보호. 별도 runner/job/new cache action/workspace 없음. 최초 cold cache에서는 최적화 컴파일 증가 가능, 이후 적중 시 학습 및 연구 실행 비용 절감을 기대하나 전체 개선률은 미실측. 이전 opt0 성능 보고서 절대 수치와 opt1 성능 보고서를 같은 프로파일의 측정으로 취급 금지. migration-output 등 다른 업무 CI의 profile은 변경하지 않음.
+- 기존 자동 실행 결과만 회수하여 일반 비관련 18개, quick 및 필수 회귀와 관련 full 20개/연구 보고서 보존, 실제 compile/test/전체 비용을 판정한다. 별도 확인 검사, 테스트 삭제, 신규 검증, 수동 CI, 추가 빌드, 무리한 제외 조건 변경 없음. 관련 full 3~5분 목표 보장 금지. 
