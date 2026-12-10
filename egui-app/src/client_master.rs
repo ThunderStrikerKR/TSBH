@@ -65,10 +65,13 @@ pub fn load()->Result<Value,String>{
 
 /// Update the canonical business master only. The common service re-reads
 /// authoritative SQLite values and checks revision again inside the transaction.
-pub fn mutate(expected:Value,action:&str,client:Value)->Result<Value,String>{
+pub fn mutate(expected:Value,action:&str,mut client:Value)->Result<Value,String>{
     if !editable(){
         return Err("거래처 저장 권한이 없거나 운영 DB가 연결되지 않았습니다.".into());
     }
+    let address_notice=if action=="upsert_client"{
+        crate::address_service::verify_master_address(&expected,&mut client)?
+    }else{None};
     let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
         .map_err(|e|e.to_string())?;
@@ -97,6 +100,8 @@ pub fn mutate(expected:Value,action:&str,client:Value)->Result<Value,String>{
         Ok(mut current)=>{
             if saved(&current)!=saved(&committed){
                 current["saveNotice"]=json!("거래처는 저장됐지만 이후 해당 거래처가 다시 변경되었습니다. 최신 목록을 표시합니다.");
+            }else if let Some(notice)=address_notice{
+                current["saveNotice"]=json!(format!("거래처 저장 완료. {notice}"));
             }
             Ok(current)
         },

@@ -250,19 +250,63 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
         "dataAvailable":data_service_available(),"usedAccounts":used_accounts(&committed["clients"])
     }))
 }
-pub fn patch(changes:Value,expected:Value)->Result<Value,String>{
+// This runs only for a committed settings edit, before the existing
+// per-field CAS and business-directory validation. Never scan old rows.
+fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<String>,String>{
+    let mut notice=None;
+    if changes.get("senderAddress").is_some()&&changes.get("senderPostcode").is_some()
+        &&expected.get("senderAddress").is_some()&&expected.get("senderPostcode").is_some()
+        &&expected.get("senderOfficialAddress").is_some(){
+        let previous=json!({"address":expected["senderAddress"],"postcode":expected["senderPostcode"]});
+        let mut next=json!({"address":changes["senderAddress"],"postcode":changes["senderPostcode"],
+            "officialAddress":changes["senderOfficialAddress"]});
+        // The existing explicit lookup already binds evidence to this pair.
+        let bound=next["officialAddress"].is_object()&&
+            next["officialAddress"]["verifiedAddress"]==next["address"]&&
+            next["officialAddress"]["postcode"]==next["postcode"];
+        if !bound&&(previous["address"]!=next["address"]||previous["postcode"]!=next["postcode"]){
+            notice=crate::address_service::verify_master_address(&previous,&mut next)?;
+            changes["senderPostcode"]=next.get("postcode").cloned().unwrap_or_else(||json!(""));
+            changes["senderOfficialAddress"]=next["officialAddress"].clone();
+        }
+    }
+    if let Some(senders)=changes.get_mut("senderProfiles").and_then(Value::as_array_mut){
+        let previous=expected["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        for sender in senders{
+            let id=sender["id"].as_str().unwrap_or("");
+            if id.is_empty(){continue;}
+            let old=previous.iter().find(|row|row["id"].as_str()==Some(id)).unwrap_or(&Value::Null);
+            if let Some(message)=crate::address_service::verify_master_address(old,sender)?{
+                // One existing status notice, not one new popup per row.
+                if notice.is_none(){notice=Some(message);}
+            }
+        }
+    }
+    Ok(notice)
+}
+pub fn patch(mut changes:Value,expected:Value)->Result<Value,String>{
     // Model groups belong to the operating catalog/settings, never to the
     // isolated egui account/preferences SQLite domain.
     if changes.get("colorGuidanceGroups").is_some() && !using_business(){
         return Err("모델군은 운영 상품 DB에서만 저장할 수 있습니다.".into());
     }
     if changes.as_object().is_some_and(Map::is_empty){return load();}
-    if using_business(){
+    if using_business()&&!writable_business(){
+        return Err("운영 설정은 읽기 전용입니다. 설정 변경 권한이 필요합니다.".into());
+    }
+    validate(changes.as_object().ok_or("설정 변경 객체 오류")?,
+        expected.as_object().ok_or("설정 기준값 객체 오류")?)?;
+    let notice=verify_sender_changes(&mut changes,&expected)?;
+    let mut result=if using_business(){
         let archive_changed=changes.get("excelDirectory").is_some();
         let result=patch_business(changes,expected)?;
         if archive_changed{crate::excel_aggregate::notify(true);}
-        Ok(result)
-    }else{patch_local(changes,expected)}
+        result
+    }else{patch_local(changes,expected)?};
+    if let Some(message)=notice{
+        result["saveNotice"]=json!(format!("설정 저장 완료. {message}"));
+    }
+    Ok(result)
 }
 /// Audits, snapshots, full SQLite backup and protected restore are now
 /// executed inside this process through the EXACT Tauri backup engine moved

@@ -784,6 +784,45 @@ fn address_base(row:&Value)->Option<(&str,usize)>{
     let end=base_boundary(base,address)?;
     Some((base,end))
 }
+// Master-data saves have explicit ownership already. Reuse the existing
+// base/detail assessment and indexed exact lookup, without OCR proposals,
+// replacing the typed address, or mutating any historical delivery.
+pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Option<String>,String>{
+    let address=field(next,"address").to_owned();
+    let changed=address!=field(previous,"address");
+    let code_changed=field(next,"postcode")!=field(previous,"postcode");
+    if !changed&&!code_changed{return Ok(None);}
+    // An inherited postcode must not follow a different street address.
+    if changed&&!code_changed{
+        next.as_object_mut().ok_or("주소 등록 정보 오류")?.remove("postcode");
+    }
+    next.as_object_mut().ok_or("주소 등록 정보 오류")?.remove("officialAddress");
+    if address.trim().is_empty()||cfg!(test)||!cfg!(windows){return Ok(None);}
+    let assessment=crate::gateway::rules::execute("assess_delivery_address",json!({"value":address}))?;
+    let candidate=json!({"address":address,"addressParts":assessment["addressParts"]});
+    let Some((base,end))=address_base(&candidate)else{
+        return Ok(Some("공식 기본주소를 확인하지 못했습니다. 입력 주소를 유지합니다.".into()));
+    };
+    let lookup=(||->Result<Value,String>{
+        let mut conn=open_read()?;
+        conn.busy_timeout(Duration::ZERO).map_err(db_error)?;
+        let tx=conn.transaction().map_err(db_error)?;
+        lookup_in_snapshot(&tx,&normalize(base),&address,end,"")
+    })();
+    let result=match lookup{
+        Ok(result)=>result,
+        Err(error)=>return Ok(Some(format!("공식 주소 미확인: {error} 입력 주소를 유지합니다."))),
+    };
+    let code=field(&result,"postcode");
+    let written=field(next,"postcode");
+    if !written.trim().is_empty()&&written.trim()!=code{
+        return Err(format!("기존 우편번호({written})와 공식 우편번호({code})가 다릅니다. 주소와 우편번호를 확인하세요."));
+    }
+    next["postcode"]=result["postcode"].clone();
+    next["officialAddress"]=result["officialAddress"].clone();
+    Ok(None)
+}
+
 // The caller is already on a reception worker. Reuse one read transaction
 // and bounded indexed lookups on the last committed database snapshot.
 pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{

@@ -86,8 +86,8 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         changes.insert(key.to_owned(),after);
         expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
     }
-    if changes.contains_key("senderAddress")||changes.get("senderOfficialAddress").is_some_and(Value::is_object){
-        for key in ["senderAddress","senderPostcode"]{
+    if changes.contains_key("senderAddress")||changes.contains_key("senderPostcode")||changes.get("senderOfficialAddress").is_some_and(Value::is_object){
+        for key in ["senderAddress","senderPostcode","senderOfficialAddress"]{
             changes.insert(key.to_owned(),canonical(key,edited.get(key)));
             expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
         }
@@ -176,6 +176,11 @@ fn edit_input_width(
             draft["senderOfficialAddress"]=Value::Null;
         }else if key=="senderPostcode"&&field(draft,key)!=current{
             draft["senderOfficialAddress"]=Value::Null;
+        }else if key=="address"&&field(draft,key)!=current&&draft.get("postcode").is_some(){
+            draft["postcode"]=json!("");
+            if let Some(object)=draft.as_object_mut(){object.remove("officialAddress");}
+        }else if key=="postcode"&&field(draft,key)!=current{
+            if let Some(object)=draft.as_object_mut(){object.remove("officialAddress");}
         }
         draft[key]=json!(current);
     }
@@ -365,7 +370,9 @@ impl SettingsView{
         }
         if let Some((kind,rx))=self.saving.as_ref(){
             match rx.try_recv(){
-                Ok(Ok(state))=>{
+                Ok(Ok(mut state))=>{
+                    let notice=state.as_object_mut().and_then(|map|map.remove("saveNotice"))
+                        .and_then(|value|value.as_str().map(str::to_owned));
                     let was_scale=*kind==SaveKind::Scale;
                     // A scale-only save may run while unrelated draft fields
                     // are dirty. Keep those employee edits untouched.
@@ -378,7 +385,7 @@ impl SettingsView{
                     }
                     self.saving=None;self.error=None;
                     crate::display_format::publish_dispatch_labels(ctx,settings(&self.source));
-                    self.notice=Some("설정을 저장했습니다.".into());
+                    self.notice=Some(notice.unwrap_or_else(||"설정을 저장했습니다.".into()));
                     self.apply_scale(ctx);
                     if self.switch_after_save{
                         if let Some(next)=self.requested_tab.take(){self.tab=next;}
