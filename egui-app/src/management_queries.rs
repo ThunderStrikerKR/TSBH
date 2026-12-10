@@ -96,8 +96,8 @@ pub fn query_management_products(
     missing: bool,
 ) -> Result<ManagementProductRows, String> {
     let catalog = match cached {
-        Some(value) => value,
-        None => gateway.load_catalog()?,
+        Some(value) if value["settings"].get("salesChannels").is_some() || !gateway.product_write_enabled() => value,
+        _ => gateway.load_product_catalog()?,
     };
     let ids = gateway.execute(ReadOperation::ManagementProducts, json!({
         "state":&catalog, "query":search, "category":category,

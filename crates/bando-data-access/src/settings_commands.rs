@@ -738,7 +738,9 @@ fn channel_record_reference(value:&Value,id:&str)->bool{
     match value{
         Value::Array(rows)=>rows.iter().any(|r|channel_record_reference(r,id)),
         Value::Object(fields)=>fields.iter().any(|(key,child)|
-            (key=="salesChannelId"&&child.as_str()==Some(id))||channel_record_reference(child,id)),
+            (key=="salesChannelId"&&child.as_str()==Some(id))||
+            (key=="salesChannelIds"&&child.as_array().is_some_and(|ids|ids.iter().any(|value|value.as_str()==Some(id))))||
+            channel_record_reference(child,id)),
         _=>false
     }
 }

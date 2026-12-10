@@ -9,7 +9,7 @@
     "egui-app/src/product_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "상품 ID 기반 클릭 요청을 기존 ProductManager.begin_edit 및 show_detail 경로로 전달. 일반/집중 탐색 유지, 상품 상세 팝업 중복 생성 없음. 컴파일, CI 및 Windows 실제 클릭/저장/복귀 미검증.",
+  "reason": "상품 ID 기반 클릭 요청을 기존 ProductManager.begin_edit 및 show_detail 경로로 전달. 일반/집중 탐색 유지, 상품 상세 팝업 중복 생성 없음. 컴파일, CI 및 Windows 실제 클릭/저장/복귀 미검증. 278차 UI-16G 상품 개요 판매 경로 복수 선택과 기존 저장 동작, 고정 오버레이·목록 길이·작은 화면에서의 버튼/입력 경계 미확인.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

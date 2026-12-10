@@ -2107,7 +2107,7 @@ impl ProductManager {
     }
     fn detail_price_column(
         ui:&mut Ui,draft:&mut Value,
-        prices:&mut HashMap<String,String>,editable:bool,busy:bool
+        prices:&mut HashMap<String,String>,channels:&[Value],editable:bool,busy:bool
     ){
         let price_width=crate::popup::modal_labeled_row(ui,"판매 상태",|line|{
             let width=(line.available_width()*0.5).max(1.0);
@@ -2127,6 +2127,43 @@ impl ProductManager {
             });
             if selected!=current{set_sale_status(draft,&selected);}
             width
+        });
+        crate::popup::modal_labeled_row(ui,"판매 경로",|line|{
+            let mut selected=rows(&draft["salesChannelIds"]).to_vec();
+            let caption=match selected.as_slice(){
+                []=>"미지정".to_owned(),
+                [id]=>channels.iter().find(|channel|channel["id"]==*id)
+                    .map(|channel|field(channel,"name").to_owned())
+                    .unwrap_or_else(||"판매 경로 1개".to_owned()),
+                _=>format!("판매 경로 {}개",selected.len()),
+            };
+            let before=selected.clone();
+            let width=line.available_width().max(1.0);
+            crate::dropdown::management_dropdown(
+                line,crate::dropdown::DropdownCaption::new(&caption,selected.is_empty()),
+                width,editable&&!busy,|menu|{
+                    if channels.is_empty(){
+                        crate::ui_primitives::management_body_state_inline(menu,"등록된 판매 경로가 없습니다.");
+                    }
+                    for channel in channels{
+                        let id=field(channel,"id");
+                        if id.is_empty(){continue;}
+                        let value=json!(id);
+                        let mut checked=selected.contains(&value);
+                        let active=channel["active"]!=false;
+                        let label=if active{field(channel,"name").to_owned()}
+                            else{format!("{} (사용 중지)",field(channel,"name"))};
+                        let enabled=active||checked;
+                        if menu.push_id(id,|row|crate::checkbox::checkbox(
+                            row,&mut checked,&label,enabled
+                        )).inner.changed(){
+                            if checked{selected.push(value);}
+                            else{selected.retain(|existing|existing!=&value);}
+                        }
+                    }
+                }
+            );
+            if selected!=before{draft["salesChannelIds"]=json!(selected);}
         });
         let mut navigation=cell_navigation::WorksheetFocus::new(
             ui.make_persistent_id("product-detail-price-cells"),
@@ -2152,7 +2189,7 @@ impl ProductManager {
     fn detail_information_column(
         ui:&mut Ui,draft:&mut Value,prices:&mut HashMap<String,String>,
         brands:&[Value],categories:&[(String,String)],
-        category_nodes:&[category_dropdown::CategoryNode],editable:bool,busy:bool
+        category_nodes:&[category_dropdown::CategoryNode],channels:&[Value],editable:bool,busy:bool
     ){
         // The shared divider owns its full 12pt on each side; group scopes
         // own only their internal 8pt row gaps, not the structural gap.
@@ -2164,7 +2201,7 @@ impl ProductManager {
         crate::ui_primitives::section_divider(ui);
         ui.scope(|group|{
             crate::popup::modal_form_row_spacing(group);
-            Self::detail_price_column(group,draft,prices,editable,busy);
+            Self::detail_price_column(group,draft,prices,channels,editable,busy);
         });
     }
     pub fn show_detail(&mut self,ctx:&Context,work_area:egui::Rect){
@@ -2234,6 +2271,7 @@ impl ProductManager {
                 .filter(|g|g.get("deletedAt").is_none_or(Value::is_null))
                 .cloned().collect::<Vec<_>>()).unwrap_or_default();
         let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
+        let channels=rows(&origin_settings["salesChannels"]).to_vec();
         let store_label=crate::display_format::dispatch_location_label(origin_settings,"STORE");
         let factory_label=crate::display_format::dispatch_location_label(origin_settings,"FACTORY");
         let origin_options=origin_settings["dispatchLocations"].as_array().into_iter().flatten()
@@ -2286,7 +2324,7 @@ impl ProductManager {
                                     }else{
                                         Self::detail_information_column(
                                             content,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,editable,busy
+                                            &category_nodes,&channels,editable,busy
                                         );
                                     }
                                 }
@@ -2306,7 +2344,7 @@ impl ProductManager {
                                     stack,"상품 개요",|fields|{
                                         Self::detail_information_column(
                                             fields,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,editable,busy
+                                            &category_nodes,&channels,editable,busy
                                         );
                                     }
                                 );
@@ -3209,7 +3247,7 @@ mod tests {
                     ui.scope(|group|{
                         group.set_width(400.0);
                         crate::popup::modal_form_row_spacing(group);
-                        ProductManager::detail_price_column(group,&mut draft,&mut prices,true,false);
+                        ProductManager::detail_price_column(group,&mut draft,&mut prices,&[],true,false);
                     });
                 });
             });

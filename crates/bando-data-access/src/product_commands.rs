@@ -234,6 +234,28 @@ fn validate_product_brand_selection(before:&Value,product:&Value)->Result<(),Str
     Ok(())
 }
 
+// The existing entity transaction supplies current settings and the product
+// before-image. New links must target active registered channels; unchanged
+// inactive links survive edits and can be removed explicitly.
+fn validate_product_sales_channels(state:&Value,prior:&Value,product:&Value)->Result<(),String>{
+    let Some(value)=product.get("salesChannelIds") else{return Ok(());};
+    let ids=value.as_array().ok_or("상품 판매 경로 목록 형식 오류")?;
+    let previous=prior["salesChannelIds"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut seen=std::collections::HashSet::new();
+    for value in ids{
+        let id=value.as_str().filter(|id|!id.trim().is_empty())
+            .ok_or("상품 판매 경로 ID 오류")?;
+        if !seen.insert(id){return Err("동일한 판매 경로가 중복 연결되어 있습니다.".into());}
+        let channel=state["settings"]["salesChannels"].as_array().into_iter().flatten()
+            .find(|row|row["id"].as_str()==Some(id))
+            .ok_or("선택한 판매 경로가 삭제되었거나 등록되어 있지 않습니다. 다시 조회한 후 선택하세요.")?;
+        if channel["active"]==false&&!previous.contains(value){
+            return Err("사용 중지된 판매 경로에는 상품을 신규 연결할 수 없습니다.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Resolve complete ancestry from authoritative category records. Virtual
 /// roots are available even before their first persisted category operation.
 fn move_category_path(state:&Value,id:&str)->Result<Vec<(String,String)>,String>{
@@ -372,7 +394,12 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
             let at=chrono::Utc::now().to_rfc3339();
             for product in candidate["products"].as_array_mut().ok_or("상품 목록 오류")?{
                 if let Some(prior)=product["id"].as_str().and_then(|id|old_by_id.get(id)){
+                    if prior.get("salesChannelIds")!=product.get("salesChannelIds"){
+                        return Err("상품 Excel에서 판매 경로 연결을 변경할 수 없습니다.".into());
+                    }
                     record_price_changes(prior,product,&at,"MANUAL_EXCEL")?;
+                }else if product.get("salesChannelIds").is_some(){
+                    return Err("상품 Excel에서 판매 경로를 신규 연결할 수 없습니다.".into());
                 }
             }
             candidate
@@ -406,6 +433,12 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
             let mut product=data.get("product").filter(|value|value.is_object())
                 .cloned().ok_or("상품 상세 입력이 없습니다.")?;
             validate_product_brand_selection(before,&product)?;
+            let prior=before["products"].as_array().into_iter().flatten()
+                .find(|p|p["id"]==product["id"]).unwrap_or(&Value::Null);
+            if product.get("salesChannelIds").is_none(){
+                if let Some(ids)=prior.get("salesChannelIds"){product["salesChannelIds"]=ids.clone();}
+            }
+            validate_product_sales_channels(before,prior,&product)?;
             let at=chrono::Utc::now().to_rfc3339();
             if product["id"].as_str().unwrap_or("").is_empty(){
                 product["id"]=json!(unique_id("product")?);

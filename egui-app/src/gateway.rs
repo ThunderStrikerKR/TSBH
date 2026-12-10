@@ -166,6 +166,7 @@ pub trait BandoGateway: Send + Sync {
     /// confirmed orders, customer contacts or workflow state.
     /// This method does not persist or mutate anything.
     fn load_catalog(&self) -> Result<Value, String>;
+    fn load_product_catalog(&self)->Result<Value,String>{self.load_catalog()}
     fn load_reception_catalog(&self)->Result<Value,String>{self.load_catalog()}
     /// Client management uses only the authoritative Tauri v2 business DB.
     /// Upsert/archive requires explicit write authorization; no egui shadow DB.
@@ -359,6 +360,12 @@ fn management_catalog_projection(full:&Value)->Result<Value,String>{
     }))
 }
 
+
+fn product_catalog_projection(full:&Value)->Result<Value,String>{
+    let mut catalog=management_catalog_projection(full)?;
+    catalog["settings"]["salesChannels"]=directory_metadata(&full["settings"])["salesChannels"].clone();
+    Ok(catalog)
+}
 
 fn message_account_wire(state:&Value)->Result<Vec<Value>,String>{
     state["settings"]["accounts"].as_array().into_iter().flatten().map(|account|
@@ -610,6 +617,11 @@ impl BandoGateway for LocalGateway {
         // No shadow customer master; an exported index is read-only.
         crate::client_directory::attach(catalog)
     }
+    fn load_product_catalog(&self)->Result<Value,String>{
+        if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
+            product_catalog_projection(&crate::business_state::load_catalog()?)
+        }else{self.load_catalog()}
+    }
     fn load_reception_catalog(&self)->Result<Value,String>{
         if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
             let full=crate::business_state::load_reception_catalog()?;
@@ -708,7 +720,7 @@ impl BandoGateway for LocalGateway {
         // in-process. The shared writer owns the commit and revision check.
         let saved=bando_data_access::patch_product_v2(&mut conn,&request)?;
         drop(conn);
-        management_catalog_projection(&saved)
+        product_catalog_projection(&saved)
     }
     fn mutate_excel_workflow(
         &self,revision:u64,action:&str,shipment_id:&str,
