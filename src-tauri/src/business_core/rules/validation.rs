@@ -625,7 +625,9 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
             if truthy(field(old,"confirmedAt"))&&
                 (field(old,"confirmedAt")!=field(order,"confirmedAt")||
                  field(old,"raw")!=field(order,"raw")||
-                 field(old,"confirmationSnapshot")!=field(order,"confirmationSnapshot")){
+                 field(old,"confirmationSnapshot")!=field(order,"confirmationSnapshot")||
+                 field(old,"businessId")!=field(order,"businessId")||
+                 field(old,"salesChannelId")!=field(order,"salesChannelId")){
                 return Err("최초 확정 원문 / 시각 / 주문 스냅샷은 변경할 수 없습니다.".into());
             }
             if field(old,"orderType")!=field(order,"orderType")||

@@ -273,13 +273,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
         next["salesChannelId"]=value;
     }
-    if next["businessId"].as_str().is_none_or(str::is_empty){
-        if let Some((Some(business),_))=crate::rules::workflow::directory_context(&state,&next,selected_client){
-            if business["active"].as_bool()!=Some(false){
-                next["businessId"]=business["id"].clone();
-            }
-        }
-    }
+    crate::rules::workflow::capture_order_directory(&state,&mut next,selected_client)?;
     let working_version = expected_working_version.unwrap_or(0).checked_add(1)
         .ok_or("미확정 주문 버전 범위를 초과했습니다.")?;
     next["_eguiBridgeVersion"] = json!(working_version);

@@ -167,6 +167,20 @@ pub(crate) fn directory_context<'a>(
     Some((business,channel))
 }
 
+/// Freeze the selected business before first confirmation, so a later
+/// default change or legacy account fallback cannot reassign the order.
+pub(crate) fn capture_order_directory(state:&Value,order:&mut Value,client:&Value)->Result<(),String>{
+    let Some((business,channel))=directory_context(state,order,client)else{return Ok(());};
+    let business=business.filter(|b|field(b,"active").as_bool()!=Some(false))
+        .ok_or("사용 중인 사업자를 선택하세요.")?;
+    let id=str_field(business,"id");
+    if !str_field(order,"salesChannelId").is_empty()&&
+        !channel.is_some_and(|c|field(c,"active").as_bool()!=Some(false)&&str_field(c,"businessId")==id){
+        return Err("판매처와 연결 사업자를 확인하세요.".into());
+    }
+    set(order,"businessId",json!(id))
+}
+
 /// Outer Some means directory policy applies; missing account must not
 /// silently borrow an unrelated legacy brand account.
 pub fn directory_account<'a>(
@@ -773,6 +787,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 && !has_value(field(&state["orders"][oi],"confirmedAt")) {
                 // First confirmation and validation use the same projection.
                 // The caller cannot supply a separate sender decision.
+                let mut selected_order=state["orders"][oi].clone();
+                capture_order_directory(&state,&mut selected_order,&client)?;
+                state["orders"][oi]=selected_order;
                 let sender=super::reconciliation::sender_for_confirmation(
                     &state,&state["orders"][oi]);
                 let delivery_senders=super::reconciliation::delivery_sender_snapshots(&state,&state["orders"][oi]);
