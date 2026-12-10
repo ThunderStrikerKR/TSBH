@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 장시간 학습 2건 분리, CI-only 연구 제외; 관련/quick 자동 결과 확인 필요 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 48514038732 CANCELLED, job 0; 일반/정밀 분리 실증 대기 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 공통 scope 보완 및 학습 정밀 조건 반영; 자동 결과 확인 필요 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 48514038732 CANCELLED, job 0; quick 실증 대기 |
 | CI-05 | 캐시·실행 구조 개선 | PARTIAL: 공통 target 적용 후 interaction PASS, Windows cold cache·다른 job 실측 잔여 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 48510350193 PASS 회수, 실제 17분 병목 수정 반영 및 자동 결과 미확인 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 46800ca8 자동 실행 취소, 시간 비교 및 종결 불가 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -113,3 +113,9 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - Windows 기존 pattern_learning 단계: 확인된 비관련 MAIN push에서 위 두 정확한 test identifier만 skip하고 나머지 18개 기존 일반 lifecycle 테스트 수행. 관련/unknown/PR/manual은 이전과 완전히 동일한 명령으로 20개 전체 및 child 실행; 기존 병렬성을 유지하여 관련 검증 시간 증가 방지. 실패 전파 유지. 테스트 삭제/ignore 지정/운영 Rust 변경 없음.
 - recognition scope에 같은 정확한 CI-only 경로 허용: 기존 quick correctness-only 20 fixture/독립 field truth 18 유지, baseline 반복 100회 및 3개 연구 보고서만 비관련 push에서 생략. 기존 architecture, discovery, 일반 회귀, 고정 기준선 보호 및 PR admission/수동/관련 full 유지. migration-output의 같은 분류 재사용; owner 판단 변경 없음.
 - manual-classification workflow 기존 push/PR에 seed 및 공통 compiler config/egui build/resource 경로 보완. 기존 job 이름/권한/필수 체크/기대값 유지. 최초 일반 CI 목표 3~5분은 추정이며 새 실행 실측 전 PASS/시간 보장 금지. 신규 검사·수동 CI·추가 빌드 없음.
+
+### CI-01·CI-04 수정 후 자동 결과 회수 (2026-12-10)
+
+- 46800ca8915048c64fed21f43092808aab271401 / 48514038732: completed / cancelled. run_started_at 09:23:28 UTC, updated_at 09:25:32 UTC, 124초 경과. Jobs endpoint 0개. 원본 job 로그가 존재하지 않아 실제 검사 실행/통과/실패 및 시간 단축으로 판정 불가. 취소 원인은 API 응답만으로 확정하지 않는다.
+- 이전 48510350193 17m09s PASS 및 원본 로그 기록 재사용. 18개 일반 학습/장시간 2개 제외/recognition quick/연구 보고서 분리/일반 및 독립 field truth 회귀의 실행 증거는 모두 미확보. 설정 보존은 MAIN c24855db49a8be9c9b57d2c72d90c126e0188698 기준 기존 scope 및 workflow blob 동일 여부 확인(직전 조회 c24855db: 423069822a8ccdd4a5d3f7d2fc8e280e62e84f04 / 3570ecc8abf3c598fb9cc2e069e8f15aecebe8f3). 당시 기존 자동 interaction 48514385506 pending, 결과 승계 금지.
+- 실제 실패 결함 없음(실행되지 않은 검사의 합격 의미 아님). 운영 소스 및 CI 설정 추가 수정 없음. 신규 검증/재실행/수동 CI/추가 빌드 없이 기존 완료 결과만 추후 회수. CI-00 CLOSED 유지, CI-01/04 PATCH 및 CI-06 PARTIAL 유지.
