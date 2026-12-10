@@ -41,8 +41,8 @@
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
 | CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PATCH: Windows shared target 중복 prune 원인 수정·일반 opt0/정밀 opt1·정확 target 선택, 자동 실측 대기 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 컴파일 병목 최소 수정 반영, 기존 전체 검증 및 목표 실증 대기 |
+| CI-05 | 캐시·실행 구조 개선 | PATCH: c5f7548f 캐시/프로파일/target 수정, 핵심 Windows 완료 로그 미확보 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 완료 5 jobs PASS, 컴파일 성능·검사 보존 최종 실증 대기 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -234,3 +234,15 @@ CI-03 CLOSED: 완료 dispatcher 두 실행의 31+581+55 및 독립 recognition f
 - manual-classification 기존 unqualified egui cargo test 78개 명령에 --bin bando-hub-egui를 명시. egui manifest의 단일 app binary와 기존 3 integration harness(native_workbooks: native_workbooks/client_preview, portable_ocr: private_storage/ocr_image, recommendation_performance: 별도 benchmark) 및 기존 filters를 대조: 이 명령은 app unit/in-module integration 책임만 선택하고 별도 integration harness에 해당 filter 없음. 별도 기존 workbook/portable/benchmark gates 및 모든 filter·assertion·실패 처리 유지. 일반 app executable 및 0-match integration harness가 불필요하게 컴파일되는 경로 축소.
 - 기존 cache key는 잘못 정리된 cache의 exact hit가 immutable라 새 key로 구분. 기존 toolchain/OS/manifest/lock/env hash 및 Cargo fingerprint 유지. 첫 실행 cache miss/fallback 가능. pinned cache restore는 CARGO_INCREMENTAL=0 강제, cleanup은 incremental artifacts 삭제. 따라서 incremental=1만 설정하거나 cache-workspace-crates=true만 추가해도 cross-run incremental 재사용이 성립하지 않는다. egui build.rs는 Git HEAD/refs/GITHUB_SHA로 BANDO_BUILD_ID를 생성하므로 commit별 app 재컴파일 일부 필수; build ID/fingerprint 우회 금지. workspace crate caching 일괄 강제하지 않고 현재 action의 workspace default 유지. data-access path dependency는 parent graph에서 보존 대상. Cargo jobs 기본 병렬(명시 override 없음), test dev 기본 codegen 16 non-incremental/256 incremental, debug 기본 full, test LTO 기본 false. 개별 codegen/link/PDB 비용은 기존 로그로 분리 계측되지 않아 변경하지 않음. sccache는 wrapper/별도 캐시 운영 및 incremental 제약, artifact 분배는 전송·동일 SHA 검증·환경/fixture 보존 비용이 있어 미도입. 기존 cache action/version 유지.
 - 관련19/full20·일반18 및 CI scope/단계 종결/배포 보안 조건 유지. 정확한 전체 3/5분 개선은 기존 자동 실행 결과로만 판정. 운영 Rust/Cargo manifest/lock/Release 설정 변경0, 신규 job/검사/수동 CI/추가 빌드0. CI-00/03 CLOSED 보존. 
+
+### CI-06 컴파일 병목 수정 자동 결과 증분 회수 (2026-12-10)
+
+대상 c5f7548f4f338737c51959cd39964a7b1d07f56a, 기록 기준 MAIN c5f7548f4f338737c51959cd39964a7b1d07f56a. 지정 커밋의 기존 자동 실행만 확인했다. 기존 Windows cache hit 137 compile lines / 주요 compile17m16s·13m21s, freight/client 285 lines/502·504s, cold19m22s 등 확보 증거 재사용. 완료 로그를 반복 회수하거나 기존 검사 실행하지 않았다.
+
+완료 원본 로그 5 jobs:
+- UI terminology 48531397840 / 149099445874 SUCCESS 3.185s: self-test PASS, tracked265 files, 0 violations.
+- Git full-history secret audit 48531397752 / 149099446037 SUCCESS 30.981s: synthetic deleted credential 검출, fetched reachable history no findings.
+- dependency audit 48531397689 / python 149099497770 SUCCESS 13.996s: installed/ZIP inventory 검증, no known vulnerabilities. 나머지 4 security jobs in_progress, 전체 보안 PASS 미판정.
+- compile gate 48531397940 / category-assignment-contract 149099446630 SUCCESS 6.262s, design-ownership 149099447131 SUCCESS 9.056s. 두 job 완료 원본 회수. retired integration-release-build 149099448775 skipped(기존 정책). compile job 149099447295 in_progress.
+
+미완료: freight48531397764/149099446254, client48531397603/149099446077, XLSX48531397878/149099445598 모두 in_progress; cache action step success만 확인했으며 exact hit/miss, 컴파일 횟수, 테스트 성공, cache save, 전체 시간은 아직 판정 불가. interaction48531397693 pending, job0으로 일반 opt0, 정밀 opt1, --bin 필터 보존 및 실제 scope 결과 미확인. 총 8 workflows 중 2 SUCCESS, 5 in_progress, 1 pending(조회 시점); 완료 job5개 SUCCESS. 기존 검사 보존 중 완료한 보안/용어/category/ownership만 실증. target 중복 정리 제거 효과·opt0/opt1·정확 binary 선택 효과·최초 및 후속 cache 성능·전체3/5분 목표 미확정. 이번 완료 로그에서 실제 실패 결함 없음, 미완료를 PASS 또는 무결함으로 승계하지 않는다. 신규 최적화/검증/추가 빌드/수동 CI/운영 및 CI 설정 수정 없음. CI-00/03 CLOSED 유지, CI-05 PATCH 및 CI-06 PARTIAL 유지. 기록만 1회 갱신하며 기존 exact-SHA 보안 자동 실행은 문서 변경에도 발동 가능.
