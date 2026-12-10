@@ -37,12 +37,15 @@ pub fn management_chooser_row(
         else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
     let primary=egui::WidgetText::from(typography::body(title).color(text_ink))
         .into_galley(ui,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Body);
-    let overflow=primary.size().x>(width-2.0*theme::SPACE_12).max(0.0);
+    // Single-line choices belong to named template groups; product choices
+    // retain their existing inset and two-line status layout.
+    let text_inset=if status.is_empty(){theme::SPACE_24}else{theme::SPACE_12};
+    let overflow=primary.size().x>(width-text_inset-theme::SPACE_12).max(0.0);
     let secondary=(!status.is_empty()).then(||typography::client_table_metadata_galley(
         ui,status,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
     ));
     let lines=primary.size().y+secondary.as_ref().map_or(0.0,|line|line.size().y+theme::SPACE_4);
-    let x=rect.left()+theme::SPACE_12;
+    let x=(rect.left()+text_inset).min(rect.right());
     let y=rect.center().y-lines/2.0;
     let content_rect=Rect::from_min_max(
         egui::pos2(x,rect.top()),egui::pos2(rect.right()-theme::SPACE_12,rect.bottom())

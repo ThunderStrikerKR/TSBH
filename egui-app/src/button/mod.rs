@@ -84,13 +84,13 @@ pub(crate) fn action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) 
 pub(crate) fn action_with_min_width(
     ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool, min_width: f32,
 ) -> Response {
-    action_with_palette(ui, label, role, enabled, min_width, false,None,None)
+    action_with_palette(ui, label, role, enabled, min_width, false,None,None,false)
 }
 
 /// Actions embedded in colored review cards retain their original role geometry
 /// and hover behavior, but use the shared white action palette when enabled.
 pub(crate) fn review_action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) -> Response {
-    action_with_palette(ui, label, role, enabled, 0.0, true,None,None)
+    action_with_palette(ui, label, role, enabled, 0.0, true,None,None,false)
 }
 
 /// One visual role/state contract for standard widgets and fixed-rect actions.
@@ -111,21 +111,24 @@ pub(crate) fn field_action_palette(enabled:bool,enabled_ink:Color32)
 pub(crate) fn action_with_emphasis(
     ui:&mut Ui,label:&str,role:ButtonRole,enabled:bool,emphasis:Option<crate::highlight::Role>
 )->Response{
-    action_with_palette(ui,label,role,enabled,0.0,false,emphasis,None)
+    action_with_palette(ui,label,role,enabled,0.0,false,emphasis,None,false)
 }
 /// An inert action retains its settled eligibility palette during a short
 /// snapshot lock; native input and hover remain disabled even if miscalled.
 pub(crate) fn action_while_locked(ui:&mut Ui,label:&str,role:ButtonRole,eligible:bool)->Response{
-    action_with_palette(ui,label,role,false,0.0,false,None,Some(eligible))
+    action_with_palette(ui,label,role,false,0.0,false,None,Some(eligible),false)
 }
 fn action_with_palette(
     ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool, min_width: f32,
     review_white: bool,emphasis:Option<crate::highlight::Role>,
-    locked_visual:Option<bool>,
+    locked_visual:Option<bool>,active_subtab:bool,
 ) -> Response {
     let effective_enabled=enabled && ui.is_enabled();
     let visual_enabled=locked_visual.unwrap_or(effective_enabled);
     let (height,fill,color,stroke)=action_style(role,visual_enabled,review_white);
+    let color=if active_subtab && effective_enabled{
+        theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal)
+    }else{color};
     let light_surface=effective_enabled&&fill==theme::primary_action_colors().0;
     let font_size = match role {
         ButtonRole::Navigation | ButtonRole::ActiveNavigation => typography::FONT_MAIN_NAV,
@@ -150,7 +153,7 @@ fn action_with_palette(
     // All light-filled actions (Primary and Emphasized) use regular-weight
     // captions app-wide. Selected tabs and destructive actions retain their
     // distinct typography; size, color, padding and behavior are unchanged.
-    let important = matches!(
+    let important = active_subtab || matches!(
         role,
         ButtonRole::Danger | ButtonRole::ActiveNavigation |
         ButtonRole::ActiveManagementTab | ButtonRole::ActiveKakaoControl
@@ -758,7 +761,8 @@ pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<
     ui.horizontal_wrapped(|bar|{
         bar.spacing_mut().item_spacing.x=theme::SPACE_4;
         for (index,(title,active,enabled)) in labels.iter().enumerate(){
-            let response=action(bar,title,ButtonRole::ManagementTab,*enabled);
+            let response=action_with_palette(bar,title,ButtonRole::ManagementTab,*enabled,
+                0.0,false,None,None,*active);
             if *active{
                 let rect=Rect::from_min_max(
                     egui::pos2(response.rect.left(),response.rect.bottom()-theme::SPACE_2),
@@ -786,7 +790,7 @@ pub(crate) fn reception_item_header_action(ui:&mut Ui,rollback:bool,state:impl I
     action_with_palette(
         ui,if rollback{"선택 취소"}else{"＋ 상품 추가"},
         theme::ButtonRole::Standard,enabled,112.0,false,
-        required.then_some(crate::highlight::Role::RequiredInput),None
+        required.then_some(crate::highlight::Role::RequiredInput),None,false
     )
 }
 

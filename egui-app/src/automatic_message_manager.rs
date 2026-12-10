@@ -637,7 +637,7 @@ impl AutomaticMessageManager {
                 crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::ExplicitVertical);
                 for (group,category) in ["확인 안내","색상 및 수량","모델 및 옵션","입금 안내"].into_iter().enumerate(){
                     if group>0{list.add_space(theme::SPACE_12);}
-                    list.label(typography::caption(category));
+                    list.label(typography::subsection_heading(category));
                     list.add_space(theme::SPACE_4);
                     for (index,def) in TEMPLATES.iter().enumerate()
                         .filter(|(_,def)|def.category==category){
@@ -703,7 +703,7 @@ impl AutomaticMessageManager {
                 self.error=None;
             }
             heading.with_layout(Layout::left_to_right(Align::Center),|title|{
-                title.add(crate::ui_primitives::truncated_label(typography::section_heading(def.label)));
+                title.add(crate::ui_primitives::truncated_label(typography::page_heading(def.label)));
                 settings_help::icon(title,"선택한 자동 메시지");
             });
         });
@@ -779,7 +779,7 @@ impl AutomaticMessageManager {
                     content.clear();self.error=None;
                 }
                 heading.with_layout(Layout::left_to_right(Align::Center),|title|{
-                    title.add(crate::ui_primitives::truncated_label(typography::section_heading(product_name(&product))));
+                    title.add(crate::ui_primitives::truncated_label(typography::page_heading(product_name(&product))));
                 });
             });
             #[cfg(test)]

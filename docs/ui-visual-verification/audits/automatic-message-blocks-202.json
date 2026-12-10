@@ -53,5 +53,19 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "messageEditorVisualHierarchy": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "7c3492effe8178ae83bf3ccf3d3c1b0c48943187",
+    "files": {
+      "egui-app/src/automatic_message_manager.rs": "97ad644f0f3e59ad6dc1b7255f784662f0c058da",
+      "egui-app/src/composite_client.rs": "dcbd8d5ec95453ad27e616d21b01a21257d96a38",
+      "egui-app/src/button/mod.rs": "d82121914a3642af9bee2ff14d5e68ac28e73061"
+    },
+    "scope": "Group headings use shared subsection typography; grouped single-line navigation text inset 12 to 24pt, full hit rect and existing selection retained; active underlined subtab uses existing heading ink and action emphasis font only; both selected editor titles use shared page heading typography in existing 34pt header. Product search and status rows, main tabs, card geometry, editing/preview/save and guards unchanged.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }
