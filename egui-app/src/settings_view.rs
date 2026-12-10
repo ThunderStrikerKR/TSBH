@@ -41,9 +41,9 @@ impl SenderModal{
         row:json!({}),query:String::new(),notice:String::new(),pending:None,
     }}
 }
-fn sender_identity(row:&Value)->[String;6]{
-    ["name","postcode","address","detailAddress","phone","mobile"].map(|key|{
-        let value=field(row,key);
+fn sender_identity(row:&Value)->[String;5]{
+    ["name","postcode","address","phone","mobile"].map(|key|{
+        let value=if key=="address"{sender_address(row)}else{field(row,key)};
         if matches!(key,"phone"|"mobile"|"postcode"){
             value.chars().filter(|c|!c.is_whitespace()&&*c!='-').collect()
         }else{value.split_whitespace().collect::<Vec<_>>().join(" ")}
@@ -1022,7 +1022,8 @@ impl SettingsView{
                                             let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
                                                 .map(|r|sender_caption(r)).unwrap_or_else(||"송하인 선택".into());
                                             crate::popup::modal_labeled_row_with_width(ui,"등록된 송하인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                                crate::dropdown::management_dropdown(line,&caption,line.available_width(),!*new_mode,|menu|{
+                                                let width=line.available_width();
+                                                crate::dropdown::management_dropdown(line,&caption,width,!*new_mode,|menu|{
                                                     for row in options{
                                                         crate::dropdown::management_dropdown_option(menu,choice,field(row,"id"),
                                                             &format!("{} · {}",sender_caption(row),sender_address(row)));
@@ -1047,7 +1048,8 @@ impl SettingsView{
                                                 edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
                                             }
                                             crate::popup::modal_labeled_row(ui,"주소 검색",|line|{
-                                                crate::input::flexible_text_field(line,&mut modal.query,line.available_width(),"동·호·층 제외");
+                                                let width=line.available_width();
+                                                crate::input::flexible_text_field(line,&mut modal.query,width,"동·호·층 제외");
                                             });
                                             if crate::button::action(ui,"공식 우편번호 조회",ButtonRole::Standard,
                                                 cfg!(windows)&&!modal.query.trim().is_empty()&&!field(&modal.row,"address").trim().is_empty()).clicked(){
