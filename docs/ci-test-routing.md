@@ -55,3 +55,5 @@
 - 기존 recognition-core 자동 gate는 전체 standalone suite, 고정 MAIN과 현재 엔진의 독립 필드 truth 비교 및 보고서 검증을 이미 수행한다. 경로 필터가 일치하는 main push(확인된 diff 300파일 이하)에서만 migration-output의 중복 standalone 실행을 넘긴다. PR/수동/불명확한 범위는 fallback 유지. 두 workflow 및 모든 job 이름 유지. recognition-core는 기존 고정 기준선/18건/아키텍처 및 PR 최종·수동 full 계약 보존; 일반 main push에서 관련 없는 연구 3개만 기존 scope로 분리. 기존 Windows, Ubuntu 플랫폼 차이, Release/Debug 및 SQLite 독립 검증은 유지.
 - 수동 전용 egui-targeted-check와 자동 manual-classification의 중복 명령은 다른 실행 이벤트/독립 checkpoint 계약이므로 유지. cell-navigation의 Ubuntu 검증과 Windows 검증도 유지. Windows 전체 SQLite 및 별도 격리 freight fixture/backup/egui gateway, force-warn compile과 실제 test 빌드는 다른 검증 책임. 공통 Windows runner/cache 최적화는 CI-04~05 범위이며 아직 실제 절감 검증되지 않았다.
 - CI-01~02 기존 commit e4080be6: 48506378499/job 149013209241 PASS, scope true, 10k/100k 두 테스트 42.27s/17.87s 성공; 일반 XLSX 검증 모두 통과. unrelated fast 경로는 미실행. 48506378610 및 48506378355 PASS, 48506378693 및 48506378535 CANCELLED (PASS 아님). 이전 완료 증거를 최신 SHA에 승계하지 않는다. 수동 CI·신규 검사·운영 소스 수정 없음.
+
+- CI-03 첫 반영 c0a9344d / 48508097626은 workflow-level failure, job 0개. YAML plain scalar에서 `output:: ` 등 콜론+공백을 포함한 명령을 block scalar로 정정. 기존 실행 실패를 보존하며 수정 SHA의 자동 결과 대기.

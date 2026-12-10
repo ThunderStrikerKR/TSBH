@@ -64,7 +64,8 @@ jobs:
       - name: Compile and run independent Rust output tests
         # Keep standalone output fixtures and compilation. Shared production
         # module unit tests run once in the integrated library below.
-        run: cargo test --manifest-path tests/rust-migration/output/Cargo.toml --lib -- --skip output:: --skip rules:: --skip recognition::
+        run: |
+          cargo test --manifest-path tests/rust-migration/output/Cargo.toml --lib -- --skip output:: --skip rules:: --skip recognition::
       - name: Execute actual three-domain Rust dispatcher tests
         run: cargo test --manifest-path tests/rust-migration/integration/Cargo.toml --lib -- --nocapture
       - name: Verify supplied Hongcheon school order through native recognition
