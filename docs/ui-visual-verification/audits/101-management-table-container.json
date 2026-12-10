@@ -16,7 +16,9 @@
     "egui-app/src/product_manager.rs",
     "egui-app/src/main.rs",
     "egui-app/src/manual_workspace.rs",
-    "egui-app/src/theme.rs"
+    "egui-app/src/theme.rs",
+    "egui-app/src/ui_primitives.rs",
+    "egui-app/src/settings_view.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
   "reason": "Layout refactor preserves existing dimensions and IDs by source inspection. Human-reviewed Windows screenshots for the changed blobs at two distinct viewport sizes have not been captured. Do not mark PASS until real visual and interaction evidence is recorded.",
@@ -29,6 +31,20 @@
       "egui-app/src/theme.rs": "e75991f8cbbfc86408fd92145876371c7a683ebc"
     },
     "scope": "Shared product picker: row click replaces Select button, option menu and external Link cell remain independent; 1280pt safe-area-bounded preferred width and viewport-fit read-only columns; preserve product eligibility, link availability, filtering, sorting, management/price-edit geometry and native result path.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "registryTrailingSectionDivider": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "abb8429a61ef76906ad36ca8c7ab203cfd217c66",
+    "files": {
+      "egui-app/src/ui_primitives.rs": "32e8f3a0ca551c482e93bf8e90ddcee9fb889158",
+      "egui-app/src/settings_view.rs": "84b0b36e9c9430b9d7ae4e0a228edf054f4425f8",
+      "egui-app/src/excel_manager.rs": "4354ec582fd405a0959332737059361cbb0de08b"
+    },
+    "scope": "Settings account list and Excel order-management item list: the shared registry table ends with zero implicit vertical spacing and restores the 8pt form style without advancing the cursor. Use the existing explicit remaining-top-gap divider with the common 12pt token; account for following implicit spacing only on the bottom. Preserve ordinary divider and zero-spacing toolbar behavior, table geometry, scroll and data handling. No new validation workflow.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

@@ -785,7 +785,10 @@ impl ExcelManager{
                             });
                             crate::ui_primitives::section_divider(ui);
                             Self::management_items_table(ui,&id,&items);
-                            crate::ui_primitives::section_divider(ui);
+                            // The registry table has not reserved a trailing form gap.
+                            let _=crate::ui_primitives::section_divider_with_top_gap(
+                                ui,theme::SECTION_DIVIDER_GAP
+                            );
                             if entry.is_none()&&quick_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
                             if entry.as_ref().is_some_and(|r|text(&r.queue,"origin")=="STORE")&&crate::button::action_with_min_width(ui,"매장 발송 확인",

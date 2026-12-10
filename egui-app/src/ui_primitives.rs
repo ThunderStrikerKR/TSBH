@@ -231,14 +231,17 @@ pub fn section_divider(ui:&mut Ui)->Rect{
     let implicit=ui.spacing().item_spacing.y;
     debug_assert!(implicit>=0.0 && implicit<=theme::SECTION_DIVIDER_GAP);
     let gap=(theme::SECTION_DIVIDER_GAP-implicit).max(0.0);
-    allocate_section_divider(ui,gap,gap).0
+    section_divider_with_top_gap(ui,gap).0
 }
 
-/// Shared renderer also supports a preceding inset already consumed by the
-/// toolbar, or a reserved missing-toolbar slot. The bottom gap never varies.
+/// The caller supplies the remaining top clearance after actual preceding
+/// layout (including a zero-spacing table). The following widget uses the
+/// current layout spacing, so subtract it only from the bottom allocation.
 pub(crate) fn section_divider_with_top_gap(ui:&mut Ui,top_gap:f32)->(Rect,Rect){
-    debug_assert!(ui.spacing().item_spacing.y.abs()<0.01);
-    allocate_section_divider(ui,top_gap,theme::SECTION_DIVIDER_GAP)
+    let implicit=ui.spacing().item_spacing.y;
+    debug_assert!(implicit>=0.0 && implicit<=theme::SECTION_DIVIDER_GAP);
+    let bottom_gap=(theme::SECTION_DIVIDER_GAP-implicit).max(0.0);
+    allocate_section_divider(ui,top_gap,bottom_gap)
 }
 
 /// Symmetric section-header clearance, with explicit spacing owned by the caller.

@@ -616,7 +616,11 @@ impl SettingsView{
                 crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS);
-                crate::ui_primitives::section_divider(form);
+                // Registry rows end with zero implicit vertical spacing.
+                // Restoring the form style does not advance its cursor.
+                let _=crate::ui_primitives::section_divider_with_top_gap(
+                    form,theme::SECTION_DIVIDER_GAP
+                );
                 for (key,label) in [
                     ("BANDOSTAND","반도스탠드 추천 계좌"),
                     ("BANDOMALL","반도몰 추천 계좌")
