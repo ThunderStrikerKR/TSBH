@@ -98,6 +98,100 @@ function scan(source) {
   }
   return hits;
 }
+
+// New content-driven scroll regions must reserve their parent footprint
+// through the common layout owner. This is a hard differential gate, not
+// an advisory from the older conditional allocation heuristic.
+export function scanContentSizing(source,file){
+  if(source.startsWith("#![cfg(test)]")||/(?:^|\/)(?:tests|regression_tests|ui_regressions|ui_test_support|test_workspace_init|[^/]+_tests)\.rs$/.test(file))return [];
+  const tokens=tokenizeRust(source),v=tokens.map(t=>t.v);
+  const pairs=new Map(),stack=[];
+  for(let i=0;i<v.length;i++){
+    if(tokens[i].kind==="literal")continue;
+    if(["(","[","{"].includes(v[i]))stack.push(i);
+    else if([")","]","}"].includes(v[i])){
+      const a=stack.pop();
+      if(a!==undefined&&{"(":")","[":"]","{":"}"}[v[a]]===v[i])pairs.set(a,i);
+    }
+  }
+  const tests=[],fixed=[],functions=[];
+  const norm=(a,b)=>v.slice(a,b).join(" ");
+  const fixedNames=new Set(["fixed_result_viewport","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
+  const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ui_layout"&&v[i+1]==="("&&pairs.has(i+1);
+  for(let i=0;i<v.length;i++){
+    if(tokens[i].kind==="literal")continue;
+    if(v[i]==="#"&&norm(i,i+7)==="# [ cfg ( test ) ]"){
+      let j=i+7;
+      while(j<v.length&&v[j]!=="{"&&v[j]!==";")j++;
+      if(v[j]==="{"&&pairs.has(j))tests.push([i,pairs.get(j)]);
+    }
+    if(isFixed(i))fixed.push([i+1,pairs.get(i+1)]);
+    if(v[i]==="fn"&&v[i+1]){
+      let j=i+2;
+      while(j<v.length&&v[j]!=="{"&&v[j]!==";"){
+        if(["(","["].includes(v[j])&&pairs.has(j))j=pairs.get(j)+1;else j++;
+      }
+      if(v[j]==="{"&&pairs.has(j))functions.push({start:j,end:pairs.get(j),name:v[i+1]});
+    }
+  }
+  const inside=(ranges,i)=>ranges.some(([a,b])=>a<i&&i<b);
+  const args=(open)=>{
+    const out=[];let start=open+1,end=pairs.get(open);
+    for(let i=start;i<end;i++){
+      if(["(","[","{"].includes(v[i])&&pairs.has(i)){i=pairs.get(i);continue;}
+      if(v[i]===","){out.push([start,i]);start=i+1;}
+    }
+    if(start<end)out.push([start,end]);
+    return out;
+  };
+  // Accept a shared fixed owner as the body of the closure, not a
+  // token elsewhere in the function, a comment, or an unrelated sibling.
+  const fixedBody=(open)=>{
+    const last=args(open).at(-1);
+    if(!last)return false;
+    let [a,b]=last;
+    if(v[a]!=="|")return false;
+    a++;
+    while(a<b&&v[a]!=="|")a++;
+    if(a>=b)return false;
+    a++;
+    if(v[a]==="{"&&pairs.get(a)===b-1){a++;b--;}
+    if(v[b-1]===";")b--;
+    if(v[a]==="crate"&&v[a+1]==="::")a+=2;
+    return v[a]==="ui_layout"&&v[a+1]==="::"&&isFixed(a+2)&&pairs.get(a+3)===b-1;
+  };
+  const owners=new Set(["ui_layout.rs","ui_layout/geometry.rs","scrollbar/mod.rs","popup/mod.rs","table/mod.rs","card/mod.rs"]);
+  const hits=[];
+  const report=(i,end,rule)=>{
+    const fn=functions.filter(f=>f.start<i&&i<f.end).at(-1)?.name??"<module>";
+    hits.push({line:tokens[i].line,kind:"content-sizing",signature:fn+" | "+rule+" | "+norm(Math.max(0,i-2),end+1)});
+  };
+  for(let i=0;i<v.length;i++){
+    if(tokens[i].kind==="literal"||inside(tests,i)||v[i+1]!=="("||!pairs.has(i+1))continue;
+    const end=pairs.get(i+1);
+    if(isFixed(i)&&v[i]==="fixed_result_viewport"){
+      const height=args(i+1)[2];
+      if(height&&/\.\s+(?:len|count|lines)\s+\(/.test(norm(...height)))
+        report(i,end,"viewport height must not depend on content count");
+    }
+    if(owners.has(file)||inside(fixed,i))continue;
+    if(v[i]==="preview_surface_frame"&&v[i-1]==="::"&&v[i-2]==="card"){
+      const show=end+3;
+      if(v[end+1]!=="."||v[end+2]!=="show"||v[show]!=="("||!pairs.has(show)||!fixedBody(show))
+        report(i,pairs.get(show)??end,"preview must render through a fixed shared viewport");
+    }
+    if(v[i-1]==="."&&["scroll_region","body_region","framed_region"].includes(v[i])){
+      if(!fixedBody(i+1))report(i,end,"new modal region must reserve its body through a shared fixed layout");
+    }
+    if(v[i]==="scroll_area"&&(v[i-1]==="::"||v[i-1]!==".")&&v[i-1]!=="fn"){
+      let chain=end;
+      while(v[chain+1]==="."&&v[chain+3]==="("&&pairs.has(chain+3))chain=pairs.get(chain+3);
+      report(i,chain,"new screen scroll must use a shared fixed viewport or existing fixed table owner");
+    }
+  }
+  return hits;
+}
+
 function additions(before,after){
   const counts=new Map();for(const x of before)counts.set(x.signature,(counts.get(x.signature)||0)+1);
   return after.filter(x=>{const n=counts.get(x.signature)||0;if(n){counts.set(x.signature,n-1);return false;}return true;});
@@ -169,7 +263,23 @@ function selfTest(){
   assert.equal(oldSlot.length,1);
   assert.equal(additions(oldSlot,newSlot).length,0);
   assert.equal(additions(oldSlot,scan('if busy { crate::ui_layout::fixed_status_slot(ui,w,h,other,tip,color); }')).length,1);
-  console.log("EGUI_STATE_LAYOUT_SELFTEST_PASS",cases.length+15);
+  const contentCases=[
+    ['fn render(){card::preview_surface_frame().show(ui,|body|{body.label(text);});}',1],
+    ['fn render(){card::preview_surface_frame().show(ui,|body|{crate::ui_layout::fixed_result_viewport(body,"preview",height,|text|{text.label(value);});});}',0],
+    ['fn render(){workspace.scroll_region("body",h,|ui|{for r in rows{ui.label(r);}});}',1],
+    ['fn render(){workspace.body_region(|ui|crate::ui_layout::fixed_result_viewport(ui,"list",h,|list|{for r in rows{list.label(r);}}));}',0],
+    ['fn render(){workspace.body_region(|ui|{crate::ui_layout::fixed_result_viewport(ui,"list",h,|list|{});ui.label(value);});}',1],
+    ['fn render(){crate::scrollbar::scroll_area(axes).max_height(h).show(ui,|body|{});}',1],
+    ['fn render(){crate::ui_layout::fixed_result_viewport(ui,"list",rows.len() as f32 * 22.0,|body|{});}',1],
+    ['#[cfg(test)] mod tests{fn t(){card::preview_surface_frame().show(ui,|body|{});}}',0],
+    ['fn render(){crate::ui_layout::fixed_row(ui,size,layout,|body|{crate::scrollbar::scroll_area(axes).show(body,|list|{});});}',0],
+    ['fn render(){workspace.scroll_region("body",h,|ui|{ui.label("fixed_result_viewport");});}',1],
+  ];
+  for(const [source,count] of contentCases)assert.equal(scanContentSizing(source,"new_screen.rs").length,count,source);
+  const sizingHit=scanContentSizing(contentCases[0][0],"new_screen.rs");
+  assert.equal(additions(sizingHit,sizingHit).length,0);
+  assert.equal(additions([],sizingHit).length,1);
+  console.log("EGUI_STATE_LAYOUT_SELFTEST_PASS",cases.length+15+contentCases.length+2);
 }
 
 function main(){
@@ -184,19 +294,26 @@ function main(){
   const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8",maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"]});
   if(base){assert.match(base,/^[0-9a-f]{40}$/i,"base must be a full commit SHA");git("cat-file","-e",base+"^{commit}");}
   const oldPaths=base?new Set(git("ls-tree","-r","--name-only",base,"--","egui-app/src").trim().split("\n")):new Set();
-  let total=0;const introduced=[];
+  let total=0;const introduced=[],sizingFailures=[];
   for(const abs of files){
     const path=relative(root,abs).replaceAll("\\","/");
     const source=readFileSync(abs,"utf8");
     if(source.startsWith("#![cfg(test)]"))continue;
     const current=scan(source);total+=current.length;
-    const before=base&&oldPaths.has(path)?scan(git("show",base+":"+path)):[];
+    const oldSource=base&&oldPaths.has(path)?git("show",base+":"+path):"";
+    const before=scan(oldSource);
     const fresh=base?additions(before,current):current;
     for(const hit of fresh)introduced.push({...hit,path});
+    const sizing=scanContentSizing(source,path.replace(/^egui-app\/src\//,""));
+    const oldSizing=scanContentSizing(oldSource,path.replace(/^egui-app\/src\//,""));
+    for(const hit of additions(oldSizing,sizing))sizingFailures.push({...hit,path});
   }
   for(const hit of introduced)console.log(hit.path+":"+hit.line+" "+hit.kind+" "+hit.signature.slice(0,260));
   console.log("EGUI_STATE_LAYOUT_AUDIT",JSON.stringify({files:files.length,candidates:total,newCandidates:introduced.length,base}));
   if(base&&introduced.length){console.warn("ADVISORY: Review new conditional allocations with rendered Rect invariance tests.");if(!process.argv.includes("--advisory"))process.exitCode=1;}
+  for(const hit of sizingFailures)console.error("FAIL: "+hit.path+":"+hit.line+" "+hit.signature.slice(0,320));
+  console.log("EGUI_CONTENT_SIZING_GATE",JSON.stringify({newViolations:sizingFailures.length,base}));
+  if(sizingFailures.length)process.exitCode=1; // --advisory never weakens this gate
   if(process.argv.includes("--require-base")&&!base){console.error("Missing comparison base");process.exitCode=1;}
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main();
