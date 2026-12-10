@@ -7,11 +7,12 @@ use crate::{theme,typography};
 #[derive(Default)]
 pub(crate) struct Center{
     open:bool,items:Vec<Value>,error:Option<String>,
-    pending:Option<Receiver<Result<(Vec<Value>,Option<Vec<String>>),String>>>,last:Option<Instant>,
+    pending:Option<Receiver<Result<(Vec<Value>,Option<Vec<String>>,Option<Option<Value>>),String>>>,last:Option<Instant>,
+    reply_review:Option<Value>,
     launch_warning:Option<Option<String>>,
     folder_warnings:Option<Vec<String>>,
 }
-enum Action{Load,Read(Option<String>),Dismiss(Option<String>),RetryImage(String)}
+enum Action{Load,Read(Option<String>),Dismiss(Option<String>),RetryImage(String),ReviewReply(Value),ApproveReply(Value)}
 pub(crate) fn open_notification_db(write:bool)->Result<crate::business_state::BusinessConnection,String>{
     use rusqlite::OpenFlags;
     if !write&&!crate::settings_store::data_service_available(){
@@ -59,17 +60,23 @@ impl Center{
                     }
                     other=>other,
                 };
-                let conn=open_notification_db(!matches!(&action,Action::Load))?;
+                let conn=open_notification_db(!matches!(&action,Action::Load|Action::ReviewReply(_)|Action::ApproveReply(_)))?;
                 use bando_data_access::notification_store as store;
+                let mut review_change=None;
                 match action{
                     Action::Load=>{},
                     Action::Read(id)=>store::mark_read(&conn,id.as_deref())?,
                     Action::Dismiss(id)=>store::dismiss(&conn,id.as_deref())?,
                     Action::RetryImage(_)=>unreachable!("retry handled before connection"),
+                    Action::ReviewReply(request)=>review_change=Some(Some(crate::factory_reply_inbox::review_reply(&conn,&request)?)),
+                    Action::ApproveReply(review)=>{
+                        crate::factory_reply_inbox::approve_reply(&review)?;
+                        review_change=Some(None);
+                    },
                 }
                 let items=store::load(&conn)?;
                 let warnings=if check_folders{Some(configured_folder_warnings(&conn)?)}else{None};
-                Ok((items,warnings))
+                Ok((items,warnings,review_change))
             })();
             let _=tx.send(result);ctx.request_repaint();
         });
@@ -78,8 +85,9 @@ impl Center{
         if let Some(rx)=self.pending.as_ref(){
             match rx.try_recv(){
                 Ok(result)=>{self.pending=None;match result{
-                    Ok((items,warnings))=>{self.items=items;self.error=None;
+                    Ok((items,warnings,review_change))=>{self.items=items;self.error=None;
                         if let Some(warnings)=warnings{self.folder_warnings=Some(warnings);}
+                        if let Some(review)=review_change{self.reply_review=review;}
                     },
                     Err(error)=>self.error=Some(error),
                 }},
@@ -104,7 +112,7 @@ impl Center{
     }
     pub fn show(&mut self,ctx:&Context,area:Rect){
         if !self.open{return;}
-        let busy=self.pending.is_some();let mut close=false;let mut action=None;
+        let busy=self.pending.is_some();let mut close=false;let mut action=None;let mut close_review=false;
         let writable=crate::business_state::ui_business_write_available();
         crate::popup::modal_backdrop(ctx,"notification-center-backdrop",false);
         crate::popup::modal_window(ctx,"알림","notification-center",area)
@@ -127,6 +135,47 @@ impl Center{
                     let height=crate::popup::modal_body_height_budget(
                         area.height()-(crate::popup::modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
                     workspace.scroll_region("notification-center-list",height,|ui|{
+                        if let Some(review)=&self.reply_review{
+                            ui.label(typography::section_heading("회신 배송 건 검토"));
+                            let origin=review["origin"].as_str().unwrap_or("");
+                            let filename=review["filename"].as_str().unwrap_or("");
+                            let name=review["name"].as_str().unwrap_or("");
+                            ui.label(typography::body(&format!("{origin} / {filename} / {name}")));
+                            let mut selected=review["selectedShipmentId"].as_str().unwrap_or("").to_owned();
+                            let original=selected.clone();
+                            let candidates=review["candidates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                            if !candidates.is_empty(){
+                                let label=candidates.iter().find(|c|c["shipmentId"].as_str()==Some(selected.as_str()))
+                                    .map(|c|format!("{} / {}행 / {}",c["filename"].as_str().unwrap_or(""),
+                                        c["exportRow"],c["items"].as_str().unwrap_or("")))
+                                    .unwrap_or_else(||"연결할 배송 건 선택".into());
+                                let width=ui.available_width();
+                                crate::dropdown::management_dropdown(ui,label.as_str(),width,!busy,|menu|{
+                                    for candidate in candidates.iter().filter(|c|c["eligible"]==true){
+                                        let id=candidate["shipmentId"].as_str().unwrap_or("");
+                                        let label=format!("{} / {}행 / {} / {}",candidate["filename"].as_str().unwrap_or(""),
+                                            candidate["exportRow"],candidate["items"].as_str().unwrap_or(""),id);
+                                        crate::dropdown::management_dropdown_option(menu,&mut selected,id.to_owned(),&label);
+                                    }
+                                });
+                                if selected!=original{
+                                    let mut request=review.clone();request["selectedShipmentId"]=serde_json::json!(selected);
+                                    action=Some(Action::ReviewReply(request));
+                                }
+                            }
+                            let confirmed=review["confirmedText"].as_str().unwrap_or("");
+                            if !confirmed.is_empty(){
+                                ui.add(egui::Label::new(typography::body(confirmed)).wrap());
+                            }
+                            ui.horizontal(|row|{
+                                if crate::button::action(row,"검토 닫기",theme::ButtonRole::Standard,!busy).clicked(){close_review=true;}
+                                if crate::button::action(row,"회신 정정 승인",theme::ButtonRole::Primary,
+                                    !busy&&writable&&selected==original&&!confirmed.is_empty()).clicked(){
+                                    action=Some(Action::ApproveReply(review.clone()));
+                                }
+                            });
+                            return;
+                        }
                         if let Some(Some(warning))=&self.launch_warning{
                             ui.label(typography::body(warning));
                         }
@@ -155,6 +204,13 @@ impl Center{
                                         });
                                     });
                                     card.label(typography::caption(text("at")));
+                                    if n["applied"]!=true&&!text("replyId").is_empty()&&
+                                        (text("title").contains("배송 건이 여러 개")||text("title").contains("충돌"))&&
+                                        crate::button::action(card,"회신 배송 건 검토",theme::ButtonRole::Standard,!busy).clicked(){
+                                        action=Some(Action::ReviewReply(serde_json::json!({
+                                            "id":n["replyId"],"rowNumber":n["row"]
+                                        })));
+                                    }
                                     crate::card::preview_surface_frame().show(card,|detail|{
                                         let width=detail.available_width();
                                         detail.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
@@ -167,6 +223,7 @@ impl Center{
                 });
             });
         if close{self.open=false;}
+        if close||close_review{self.reply_review=None;}
         if let Some(action)=action{self.request(ctx,action);}
     }
 }

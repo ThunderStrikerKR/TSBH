@@ -187,6 +187,45 @@ fn aggregate_target(conn:&Connection,date:&str,origin:&str)->Result<Option<Strin
     let target=bando_data_access::excel_aggregate_jobs::target(&root,date,&key)?;
     Ok(Some(target.to_str().ok_or("취합 경로 인코딩 오류")?.to_owned()))
 }
+/// Read-only review uses the same native matcher and exact confirmation text
+/// as the revision-checked correction transaction.
+pub(crate) fn review_reply(conn:&Connection,request:&Value)->Result<Value,String>{
+    let state=bando_data_access::read_v2_snapshot(conn)?;
+    let id=text(request,"id");
+    let row_number=request["rowNumber"].as_i64().ok_or("회신 행 번호 누락")?;
+    let original=state["factoryReplies"].as_array().into_iter().flatten().find(|r|text(r,"id")==id)
+        .ok_or("원본 회신 누락")?;
+    let row=original["rows"].as_array().into_iter().flatten().find(|r|r["row"].as_i64()==Some(row_number))
+        .ok_or("원본 회신 행 누락")?;
+    let origin=original.get("origin").and_then(Value::as_str).unwrap_or("FACTORY");
+    let selected=text(request,"selectedShipmentId");
+    let payload=json!({"state":&state,"id":id,"rowNumber":row_number,"selectedShipmentId":selected});
+    let candidates=crate::gateway::rules::execute("factory_reply_candidates",payload.clone())?;
+    let list=candidates["candidates"].as_array().ok_or("회신 검토 대상 목록 누락")?;
+    let confirmation=if !list.is_empty()&&selected.is_empty(){Value::Null}
+        else{crate::gateway::rules::execute("factory_conflict_confirmation",payload)?["text"].clone()};
+    Ok(json!({"id":id,"rowNumber":row_number,"revision":state["revision"],"origin":origin,
+        "filename":original["filename"],"name":row["name"],"selectedShipmentId":selected,
+        "candidates":list,"confirmedText":confirmation}))
+}
+pub(crate) fn approve_reply(review:&Value)->Result<(),String>{
+    let (mut conn,_base)=open_db()?;
+    let revision=review["revision"].as_u64().ok_or("회신 검토 revision 누락")?;
+    let state=bando_data_access::read_v2_snapshot(&conn)?;
+    if state["revision"].as_u64()!=Some(revision){return Err("회신 검토 후 DB가 변경됐습니다.".into());}
+    let original=state["factoryReplies"].as_array().into_iter().flatten().find(|r|text(r,"id")==text(review,"id"))
+        .ok_or("원본 회신 누락")?;
+    let origin=original.get("origin").and_then(Value::as_str).unwrap_or("FACTORY");
+    let day=today();let at=Utc::now().to_rfc3339();
+    let mut payload=json!({"id":review["id"],"rowNumber":review["rowNumber"],"revision":revision,
+        "selectedShipmentId":review["selectedShipmentId"],"confirmedText":review["confirmedText"],
+        "correctionId":Uuid::new_v4().to_string(),"businessDate":day,"freightAt":at,
+        "freightEventIds":ids(1),"replyEventIds":ids(1)});
+    if let Some(path)=aggregate_target(&conn,&day,origin)?{payload["aggregateTargetPath"]=json!(path);}
+    bando_data_access::update_v2_factory_correction_snapshot(&mut conn,revision,&payload)?;
+    crate::excel_aggregate::notify(false);
+    Ok(())
+}
 fn import(conn:&mut Connection,base:&Path,dir:&Path,path:&Path,bytes:&[u8],rev:u64,mut source:Value)->Result<Value,String>{
     check_source_path(dir,path)?;
     let origin=source.get("origin").and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
