@@ -27,6 +27,12 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             payload.get("ids").unwrap_or(&Value::Null),
             "STORE",
         ),
+        "prepare_dispatch_export" => export::prepare(
+            payload.get("state").unwrap_or(&Value::Null),
+            payload.get("ids").unwrap_or(&Value::Null),
+            payload.get("origin").and_then(Value::as_str).filter(|id|!id.is_empty())
+                .ok_or("출고지를 선택하세요.")?,
+        ),
         "review_export_sender" => export::sender_review(
             payload.get("state").unwrap_or(&Value::Null),
             payload.get("ids").unwrap_or(&Value::Null),

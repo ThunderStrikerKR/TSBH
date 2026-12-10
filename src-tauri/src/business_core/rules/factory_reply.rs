@@ -198,6 +198,9 @@ fn audit_id(payload:&Value,key:&str,index:usize)->String {
         .unwrap_or("preview-only").to_string()
 }
 fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value,String>{
+    if source.get("origin").is_some()&&s(source,"origin")!="FACTORY"{
+        return Err("기존 공장 회신 경로에 다른 출고지 회신을 연결할 수 없습니다.".into());
+    }
     let reply_id=s(source,"id");
     if is_duplicate(input,reply_id){
         return Ok(input.clone())
@@ -405,6 +408,10 @@ fn preview(state:&Value,reply:&Value)->Result<Value,String>{
     }))
 }
 fn parse_reply(payload:&Value)->Result<Value,String>{
+    // The legacy inbox has no per-location source binding.
+    if payload.get("origin").is_some() && s(payload,"origin")!="FACTORY"{
+        return Err("신규 출고지 회신은 출고지 지정 연결 후 처리할 수 있습니다.".into());
+    }
     let count=field(payload,"sourceRowCount").as_i64()
         .ok_or("공장 회신 Excel 행 수가 없습니다.")?;
     if count>10_000{return Err("공장 회신은 한 번에 최대 10,000행을 처리합니다.".into())}

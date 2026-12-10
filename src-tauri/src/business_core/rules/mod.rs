@@ -144,6 +144,7 @@ pub use pricing::{ReceptionEditQuoteCache,vat_applies};
 pub mod settings_accounts;
 mod reconciliation;
 pub use reconciliation::{sender_for_export,refresh_pending_freight_preview};
+pub use shipping::{dispatch_mode,queue_dispatch_mode};
 mod issues;
 mod product_confirmation;
 mod message_audit;

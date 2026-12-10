@@ -1159,9 +1159,15 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 let order=state["orders"][oi].clone();
                 let row=order["recipients"][ri].clone();
-                // Queue/export/reply hosts are still legacy-only. Never
-                // publish an unsupported origin as a completed transfer.
-                if row_origins(&row).iter().any(|id|!matches!(*id,"STORE"|"FACTORY")){
+                let mut modes=std::collections::BTreeMap::new();
+                for origin in row_origins(&row){
+                    let mode=super::shipping::dispatch_mode(&state,origin)
+                        .ok_or("등록된 출고 방식을 확인하세요.")?;
+                    modes.insert(origin.to_owned(),mode.to_owned());
+                }
+                // Retain the operational gate until native archive and
+                // reply ingestion support independent location IDs.
+                if modes.keys().any(|id|!matches!(id.as_str(),"STORE"|"FACTORY")){
                     return Err("신규 출고지의 배송 이관 기능이 아직 연결되지 않았습니다.".into());
                 }
                 // Retain the existing client-link check without using that
@@ -1213,7 +1219,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     set(&mut selected,"items",json!(rows(field(&row,"items")).iter()
                         .filter(|item|str_field(item,"origin")==origin)
                         .cloned().collect::<Vec<_>>()))?;
-                    let entry=json!({
+                    let mut entry=json!({
                         "id":entry_id,"shipmentId":ship_id,"origin":origin,
                         "at":now,"actor":actor,"status":"QUEUED",
                         "snapshot":{"recipient":selected,"sender":senders.get(origin).cloned().unwrap_or_else(||sender.clone()),
@@ -1221,6 +1227,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                             "vat":field(&totals,"vat"),"subtotal":field(&totals,"subtotal"),
                             "shipping":field(&totals,"shipping")}
                     });
+                    if !matches!(origin,"STORE"|"FACTORY"){
+                        entry["snapshot"]["dispatchMode"]=json!(modes.get(origin).ok_or("출고 방식 누락")?);
+                    }
                     if let Some(i)=existing_index {
                         state["workflow"]["queue"][i]=entry.clone();
                     } else {
@@ -1472,7 +1481,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 .ok_or("매장 발송 대기 건을 선택하세요.")?;
             let q=&state["workflow"]["queue"][qi];
             let status=str_field(q,"status");
-            if str_field(q,"origin")!="STORE" || !["QUEUED","EXPORTED"].contains(&status) {
+            if super::shipping::queue_dispatch_mode(q)!=Some("DIRECT") || !["QUEUED","EXPORTED"].contains(&status) {
                 return Err("매장 발송 대기 건을 선택하세요.".into());
             }
             if status=="EXPORTED" {

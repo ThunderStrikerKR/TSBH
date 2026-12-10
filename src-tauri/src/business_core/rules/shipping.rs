@@ -180,6 +180,23 @@ pub(super) fn parcel_combination_allowed(order:&Value,recipient:&Value)->bool{
         && !flag(recipient,"quickDelivery")
 }
 /// Registered location identity is independent of its execution mode.
+/// Execution mode is separate from physical origin identity.
+pub fn dispatch_mode<'a>(state:&'a Value,id:&str)->Option<&'a str>{
+    match id{
+        "STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),
+        _=>rows(field(field(state,"settings"),"dispatchLocations")).iter()
+            .find(|r|!id.is_empty()&&str_field(r,"id")==id)
+            .map(|r|str_field(r,"mode")).filter(|mode|matches!(*mode,"DIRECT"|"REQUEST"))
+    }
+}
+/// Read frozen mode, not mutable settings, for previously transferred work.
+pub fn queue_dispatch_mode(entry:&Value)->Option<&str>{
+    match str_field(entry,"origin"){
+        "STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),
+        _=>field(field(entry,"snapshot"),"dispatchMode").as_str()
+            .filter(|mode|matches!(*mode,"DIRECT"|"REQUEST")),
+    }
+}
 pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
     if matches!(id,"STORE"|"FACTORY"){return true;}
     !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|

@@ -154,8 +154,10 @@ fn validate_factory_product(state: &Value, item: &Value) -> Result<(), String> {
     Ok(())
 }
 fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, String> {
-    let factory = origin == "FACTORY";
-    let label = if factory { "공장" } else { "매장" };
+    let mode=super::super::rules::queue_dispatch_mode(entry)
+        .ok_or("확정된 출고 방식이 없습니다.")?;
+    let factory=mode=="REQUEST";
+    let label=match origin{"FACTORY"=>"공장","STORE"=>"매장",_=>origin};
     if text(entry, "origin") != origin
         || text(entry, "status") != "QUEUED"
         || !entry.get("snapshot").is_some_and(Value::is_object)
@@ -279,6 +281,7 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
     }
     let mut selected = HashSet::new();
     let mut shipments = HashSet::new();
+    let mut batch_mode:Option<&str>=None;
     let mut rows = Vec::with_capacity(ids.len());
     let queue = state.get("workflow").map(|w| children(w, "queue")).unwrap_or(&[]);
     for id in ids {
@@ -293,6 +296,12 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
                 "존재하지 않거나 이관 전인 매장 배송 건입니다."
             }
         )?;
+        let mode=super::super::rules::queue_dispatch_mode(entry)
+            .ok_or("확정된 출고 방식이 없습니다.")?;
+        if batch_mode.is_some_and(|prior|prior!=mode){
+            return Err("출고 방식이 다른 배송 건은 따로 출력하세요.".into());
+        }
+        batch_mode=Some(mode);
         let row = export_row(state, entry, origin)?;
         let shipment_id = row["shipmentId"].as_str().unwrap_or("");
         if !shipments.insert(shipment_id.to_owned()) {
@@ -302,8 +311,13 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
         }
         rows.push(row);
     }
-    Ok(json!({ "revision": state.get("revision").and_then(Value::as_i64).unwrap_or(0),
-        "ids": ids, "rows": rows }))
+    let mut result=json!({ "revision": state.get("revision").and_then(Value::as_i64).unwrap_or(0),
+        "ids": ids, "rows": rows });
+    if !matches!(origin,"STORE"|"FACTORY"){
+        result["origin"]=json!(origin);
+        result["dispatchMode"]=json!(batch_mode);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

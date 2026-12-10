@@ -22,9 +22,8 @@ pub(super) fn finalize(payload:&Value)->Result<Value,String>{
     let state=payload.get("state").ok_or("출력 데이터 누락")?;
     let preview=payload.get("preview").ok_or("출력 미리보기 누락")?;
     let origin=string(payload,"origin")?;
-    if origin!="FACTORY"&&origin!="STORE" {
-        return Err("출력할 배송지 구분이 올바르지 않습니다.".into());
-    }
+    if origin.trim().is_empty(){return Err("출력할 출고지를 선택하세요.".into());}
+    let custom=!matches!(origin,"STORE"|"FACTORY");
     let path=string(payload,"savedPath")?;
     if path.trim().is_empty()||!path.to_lowercase().ends_with(".xlsx"){
         return Err("저장된 Excel 파일 경로가 올바르지 않습니다.".into());
@@ -41,7 +40,9 @@ pub(super) fn finalize(payload:&Value)->Result<Value,String>{
     // Independently recheck every saved queue snapshot and order before
     // changing status. No previously prepared/stale caller rows are trusted.
     let fresh=super::export::prepare(state,ids,origin)?;
-    if fresh.get("rows")!=preview.get("rows"){
+    if fresh.get("rows")!=preview.get("rows")||
+        (custom&&(fresh.get("origin")!=preview.get("origin")||
+            fresh.get("dispatchMode")!=preview.get("dispatchMode"))){
         return Err(if origin=="FACTORY"{
             "출력하려는 배송 내용이 변경되었습니다. 방금 저장한 파일은 공장에 전달하지 마세요."
         }else{
@@ -79,17 +80,22 @@ pub(super) fn finalize(payload:&Value)->Result<Value,String>{
     let rows=records(preview,"rows")?;
     let order_ids=unique_rows(rows,"orderId");
     let shipment_ids=unique_rows(rows,"shipmentId");
-    next["exports"].as_array_mut().ok_or("Excel 출력 이력 누락")?.push(json!({
+    let mut record=json!({
         "id":export_id,"at":at,"filename":filename,"savedPath":path,
         "orderIds":order_ids,"queueEntryIds":ids,"snapshots":snapshots,
         "outputRows":rows
-    }));
+    });
+    if custom{
+        record["origin"]=json!(origin);
+        record["dispatchMode"]=fresh["dispatchMode"].clone();
+    }
+    next["exports"].as_array_mut().ok_or("Excel 출력 이력 누락")?.push(record);
     let actor=next.get("settings").and_then(|s|s.get("operatorName"))
         .and_then(Value::as_str).unwrap_or("").trim();
     let actor=if actor.is_empty(){super::super::rules::terminology::UNASSIGNED_ACTOR.to_string()}else{actor.to_string()};
     next["workflow"]["events"].as_array_mut().ok_or("업무 감사 이력 누락")?.push(json!({
         "id":event_id,"at":at,"actor":actor,
-        "action":if origin=="FACTORY"{"공장 발송 Excel 작성"}else{"매장 발송 Excel 작성"},
+        "action":match origin{"FACTORY"=>"공장 발송 Excel 작성","STORE"=>"매장 발송 Excel 작성",_=>"출고지 발송 Excel 작성"},
         "shipmentIds":shipment_ids,
         "after":{"exportId":export_id,"filename":filename}
     }));
