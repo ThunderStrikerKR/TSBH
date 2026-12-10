@@ -435,7 +435,7 @@ pub(crate) fn calendar_day_label(day:&str,today:bool,holiday:Option<&str>,ink:Co
     };
     if today{
         let mut today_caption=caption.clone();
-        today_caption.color=text_ink(TextRole::Metadata,TextState::Complete);
+        today_caption.color=crate::theme::ReviewTone::Complete.text_color();
         job.append("\n오늘",0.0,today_caption);
     }
     if let Some(name)=holiday{
