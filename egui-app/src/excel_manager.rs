@@ -758,7 +758,7 @@ impl ExcelManager{
                     ui.label(format!("{} / {}",customer,delivery_summary));
                     ui.label("주문 및 배송 정보가 폐기되며 판매량과 일일 결산에서 제외됩니다.");
                     if has_tracking{ui.label("등록된 운송장 번호가 폐기됩니다.");}
-                    if quick_sent{ui.label("등록된 퀵 기사 전화번호가 폐기됩니다. 퀵 발송 취소는 직접 처리해 주세요.");}
+                    if quick_sent{ui.label("등록된 기사 연락처가 폐기됩니다. 퀵 발송 취소는 직접 처리해 주세요.");}
                     if has_payment{ui.label("해당 주문의 입금 내역이 폐기됩니다. 입금액 환불은 직접 처리해 주세요.");}
                     if has_export||has_tracking{
                         ui.label("작성된 발송 및 취합 Excel에서 해당 주문 행을 삭제합니다.");
@@ -771,10 +771,10 @@ impl ExcelManager{
         }else{
             let mut request_delete=false;
             let width=crate::popup::modal_bounded_content_width(work_area.width(),560.0);
-            if crate::popup::modal_window(ctx,"주문 관리","excel-order-management",work_area)
+            if crate::popup::modal_window(ctx,"주문 상세","excel-order-management",work_area)
                 .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                     crate::popup::modal_flow_workspace(ui,|workspace|{
-                        close=workspace.header("주문 관리","닫기",!busy);
+                        close=workspace.header("주문 상세","닫기",!busy);
                         workspace.scroll_region("excel-order-management-body",
                             crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                             ui.horizontal(|summary|{
@@ -1178,7 +1178,7 @@ mod table_state_tests {
                 },|ctx|{
                     egui::CentralPanel::default().show(ctx,|ui|{
                         crate::popup::modal_flow_workspace(ui,|workspace|{
-                            workspace.header("주문 관리","닫기",true);
+                            workspace.header("주문 상세","닫기",true);
                             workspace.scroll_region("test-excel-manage-body",670.0,|body|{
                                 let viewport=ExcelManager::management_items_table(body,"synthetic",&items);
                                 assert!((viewport.height()-10.0*HEIGHT).abs()<=1.0,

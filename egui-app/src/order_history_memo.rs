@@ -14,14 +14,14 @@ pub fn writable()->bool{
 pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
     ->Result<Value,String>{
     if !writable(){
-        return Err("발송 건 관리 메모 저장 권한 또는 업무 DB 연결이 없습니다.".into());
+        return Err("발송 건 사용자 메모 저장 권한 또는 업무 DB 연결이 없습니다.".into());
     }
     if shipment_id.trim().is_empty(){
-        return Err("관리 메모를 저장할 발송 건을 확인하세요.".into());
+        return Err("사용자 메모를 저장할 발송 건을 확인하세요.".into());
     }
     let memo=memo.trim();
     if memo.chars().count()>2_000{
-        return Err("관리 메모는 2,000자 이내로 작성하세요.".into());
+        return Err("사용자 메모는 2,000자 이내로 작성하세요.".into());
     }
     let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")
@@ -51,7 +51,7 @@ pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
         }
     )?;
     let saved_revision=committed["revision"].as_u64()
-        .ok_or("관리 메모 저장 후 리비전을 확인할 수 없습니다.")?;
+        .ok_or("사용자 메모 저장 후 리비전을 확인할 수 없습니다.")?;
     let stored=committed["workflow"]["shipments"].as_array()
         .and_then(|ships|ships.iter().find(|item|
             item["id"].as_str()==Some(shipment_id)))
@@ -59,7 +59,7 @@ pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
     if stored["managementMemo"].as_str().unwrap_or("")!=memo ||
        expected_updated_at.as_deref().is_some_and(|at|
            stored["managementMemoUpdatedAt"].as_str()!=Some(at)){
-        return Err("저장 후 관리 메모와 갱신시각을 확인하지 못했습니다. 목록을 새로고침하세요.".into());
+        return Err("저장 후 사용자 메모와 갱신시각을 확인하지 못했습니다. 목록을 새로고침하세요.".into());
     }
     Ok(json!({
         "revision":saved_revision,"shipmentId":shipment_id,
@@ -70,9 +70,9 @@ pub fn save(expected_revision:u64,shipment_id:&str,memo:&str)
 /// A driver contact is separate from carrier tracking and the recipient.
 pub(crate) fn valid_quick_phone(phone:&str)->bool{gateway::rules::valid_quick_phone(phone)}
 pub(crate) fn save_quick_phone(expected_revision:u64,shipment_id:&str,phone:&str)->Result<Value,String>{
-    if !writable(){return Err("기사 전화번호 저장 권한 또는 업무 DB 연결이 없습니다.".into());}
+    if !writable(){return Err("기사 연락처 저장 권한 또는 업무 DB 연결이 없습니다.".into());}
     let phone=phone.trim();
-    if !valid_quick_phone(phone){return Err("퀵 기사 전화번호를 확인하세요.".into());}
+    if !valid_quick_phone(phone){return Err("기사 연락처를 확인하세요.".into());}
     let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     save_quick_phone_on_connection(&mut conn,expected_revision,shipment_id,phone)
@@ -90,7 +90,7 @@ fn save_quick_phone_on_connection(conn:&mut rusqlite::Connection,expected_revisi
         Ok(Some(next))
     })?;
     let ship=committed["workflow"]["shipments"].as_array().and_then(|ss|ss.iter().find(|s|s["id"].as_str()==Some(shipment_id))).ok_or("저장 후 배송 건 확인 실패")?;
-    if ship["quickDriverPhone"].as_str()!=Some(phone){return Err("저장 후 전화번호 확인 실패".into());}
+    if ship["quickDriverPhone"].as_str()!=Some(phone){return Err("저장 후 기사 연락처 확인 실패".into());}
     Ok(json!({"revision":committed["revision"],"shipmentId":shipment_id,"phone":phone,"updatedAt":ship["quickDriverPhoneUpdatedAt"]}))
 }
 

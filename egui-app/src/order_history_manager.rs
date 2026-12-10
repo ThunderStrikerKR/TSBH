@@ -644,11 +644,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 ui.make_persistent_id(("history-payment-time",id)),
                 history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
             let message=field(&row["display"],"trackingMessage");
-            let quick_ships=rows(&snapshot.state["workflow"]["shipments"]).iter().filter(|s|
-                field(s,"orderId")==id && s["legacyArchived"]!=true && s["transferred"]==true &&
-                rows(&row["recipients"]).iter().any(|r|field(r,"id")==field(s,"recipientId")&&is_quick_history_shipment(s,r))
-            ).collect::<Vec<_>>();
-            let all_quick=!quick_ships.is_empty() && rows(&row["recipients"]).iter().all(|r|r["quickDelivery"]==true);
+            // Driver contact belongs to a shipment, not to the whole order.
+            // Keep the aggregate tracking copy for parcel and mixed orders.
+            let recipients=rows(&row["recipients"]);
+            let all_quick=!recipients.is_empty() && recipients.iter().all(|r|r["quickDelivery"]==true);
             // Two independent compact action slots; the data-row click
             // region ends before this cell.
             let control=columns[6].shrink2(
@@ -658,22 +657,19 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 control,area.intersect(control),egui::Layout::left_to_right(Align::Center),
                 true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                    let management_width=64.0;
+                    let management_width=84.0;
                     let copy_width=(control.width()-theme::SPACE_8-management_width).max(0.0);
-                    let detail=crate::button::action_with_min_width(actions,if SHOW_ORDER_DETAIL_ACTION{"상세"}else{"관리"},
+                    let detail=crate::button::action_with_min_width(actions,"주문 상세",
                         theme::ButtonRole::TableSecondary,true,management_width);
                     #[cfg(test)]
                     crate::ui_test_support::record("history order management action",detail.rect);
                     if detail.clicked(){*pending_detail=Some(id.to_owned());}
-                    let copy=crate::button::action_with_min_width(actions,if all_quick{"전화번호"}else{"운송장 복사"},
-                        theme::ButtonRole::Standard,all_quick||!message.is_empty(),copy_width);
-                    #[cfg(test)]
-                    crate::ui_test_support::record("history order copy action",copy.rect);
-                    if copy.clicked(){
-                        if all_quick{
-                            if quick_ships.len()==1{*pending_memo=Some(quick_phone_editor(quick_ships[0],snapshot.state["revision"].as_u64()));}
-                            else if !expanded.contains(id){*pending_toggle=Some(id.to_owned());}
-                        }else{actions.ctx().copy_text(message.to_owned());}
+                    if !all_quick{
+                        let copy=crate::button::action_with_min_width(actions,"운송장 복사",
+                            theme::ButtonRole::Standard,!message.is_empty(),copy_width);
+                        #[cfg(test)]
+                        crate::ui_test_support::record("history order copy action",copy.rect);
+                        if copy.clicked(){actions.ctx().copy_text(message.to_owned());}
                     }
                 });
         },
@@ -738,8 +734,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 .layout(egui::Layout::left_to_right(Align::Center)),|actions|{
                     actions.restrict_shared_clip(actions_rect.intersect(area));
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                    let memo_button=crate::button::action(actions,"관리 메모",
-                        theme::ButtonRole::TableSecondary,shipment.is_some());
+                    let action_width=(actions_rect.width()-DETAIL_ACTIONS_GAP)/2.0;
+                    let memo_button=crate::button::action_with_min_width(actions,"사용자 메모",
+                        theme::ButtonRole::TableSecondary,shipment.is_some(),action_width);
                     if memo_button.clicked(){
                         if let Some(ship)=shipment{
                             *pending_memo=Some(MemoEditor{
@@ -752,9 +749,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                             });
                         }
                     }
-                    if crate::button::action(actions,if quick{"전화번호"}else{"운송장 복사"},
+                    if crate::button::action_with_min_width(actions,if quick{"기사 연락처"}else{"운송장 복사"},
                         theme::ButtonRole::Standard,
-                        shipment.is_some_and(|s|if quick{s["transferred"]==true}else{tracking!="운송장 미확인"})
+                        shipment.is_some_and(|s|if quick{s["transferred"]==true}else{tracking!="운송장 미확인"}),
+                        action_width
                     ).clicked(){
                         if quick{if let Some(ship)=shipment{*pending_memo=Some(quick_phone_editor(ship,snapshot.state["revision"].as_u64()));}}
                         else{actions.ctx().copy_text(tracking.clone());}
@@ -966,7 +964,7 @@ impl OrderHistoryManager {
         let outcome=match result {
             Some(Ok(answer))=>Some(answer),
             Some(Err(TryRecvError::Disconnected))=>
-                Some(Err("관리 메모 저장 연결이 중단되었습니다.".into())),
+                Some(Err("사용자 메모 저장 연결이 중단되었습니다.".into())),
             _=>None
         };
         if let Some(answer)=outcome {
@@ -1019,14 +1017,14 @@ impl OrderHistoryManager {
         let writable=self.gateway.shipment_memo_write_enabled() && !self.refresh_job.required() && self.error.is_none();
         let mut cancel=false;
         let mut save=false;
-        crate::popup::modal_window(ctx,"관리 메모","history-shipment-memo",work_area)
+        crate::popup::modal_window(ctx,"사용자 메모","history-shipment-memo",work_area)
             .default_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
             .min_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
             .max_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
             .show(ctx,|ui|{
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{
-                    cancel=workspace.header("관리 메모","취소",!busy);
+                    cancel=workspace.header("사용자 메모","취소",!busy);
                     let Some(can_save)=workspace.scroll_region("history-memo-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                             if let Some(editor)=self.memo_editor.as_mut(){
                             ui.label(typography::caption(&format!(
@@ -1039,7 +1037,7 @@ impl OrderHistoryManager {
                             let editor_width=ui.available_width().max(1.0);
                             crate::input::multiline_text_field(
                                 ui,&mut editor.draft,!busy,editor_width,12,
-                                Some("관리 메모를 입력하세요")
+                                Some("업무 참고사항을 자유롭게 기록하세요.")
                             );
                             ui.label(typography::caption(&format!(
                                 "{} / 2,000자",editor.draft.chars().count()
@@ -1047,7 +1045,7 @@ impl OrderHistoryManager {
                             let mut status_messages=Vec::new();
                             if !writable{
                                 status_messages.push(
-                                    "현재 관리 메모를 저장할 수 없습니다.".to_owned()
+                                    "현재 사용자 메모를 저장할 수 없습니다.".to_owned()
                                 );
                             }
                             if let Some(error)=self.memo_error.as_ref(){
@@ -1110,12 +1108,12 @@ impl OrderHistoryManager {
         let mut close=false;let mut save=false;
         let width=crate::popup::modal_bounded_content_width(work_area.width(),360.0);
         crate::popup::modal_backdrop(ctx,"history-quick-phone-backdrop",false);
-        crate::popup::modal_window(ctx,"퀵 기사 전화번호","history-quick-phone",work_area)
+        crate::popup::modal_window(ctx,"기사 연락처","history-quick-phone",work_area)
             .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
-                    close=workspace.header("퀵 기사 전화번호","닫기",!busy);
+                    close=workspace.header("기사 연락처","닫기",!busy);
                     workspace.scroll_region("history-quick-phone-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
-                        ui.label(typography::caption("전화번호"));
+                        ui.label(typography::caption("기사 연락처"));
                         let width=ui.available_width();
                         let input=crate::input::phone_field(ui,&mut editor.draft,width,Some(editor.editing&&writable&&!busy));
                         crate::floating_notice::section(ui.ctx(),"history.quick-phone.save",input.rect);
@@ -1689,7 +1687,7 @@ mod tests{
         assert!(columns[6].contains_rect(detail)&&columns[6].contains_rect(copy));
         assert!(detail.right()<=copy.left());
         assert!(detail.width()<copy.width());
-        assert!(detail.width()<=72.0);
+        assert!(detail.width()<=92.0);
         assert!(initial.iter().any(|(role,rect)|*role=="history payment confirmation single line"&&*rect==columns[5]));
         let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         for pos in [columns[1].center(),columns[2].center()]{
@@ -1761,12 +1759,12 @@ mod tests{
         assert_eq!(approval_label(&earlier),"2026-11-27 10:30");
         assert_eq!(approval_label(&json!({"date":"2026-11-27"})),"2026-11-27");
         assert_eq!(approval_label(&Value::Null),"미확인");
-        // Payment confirmation takes 80pt from the former action column.
-        // Keep the product minimum and the combined three-column budget.
+        // The longer order-detail caption needs 24pt more action space.
+        // Keep the payment column and combined three-column budget.
         assert_eq!(COLS[2]+COLS[5]+COLS[6],676.0);
-        assert_eq!(COLS[2],268.0);
+        assert_eq!(COLS[2],244.0);
         assert_eq!(COLS[5],224.0);
-        assert_eq!(COLS[6],184.0);
+        assert_eq!(COLS[6],208.0);
         let ctx=crate::ui_test_support::test_context();
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{

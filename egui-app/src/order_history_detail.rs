@@ -275,13 +275,13 @@ fn shipment_entry(
             money_kv(card,"출고 운임",&freight,theme::TextState::value(ship["actualFreight"].as_object().is_some_and(|o|o.values().any(|v|v.as_i64().is_some()))));
             if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true || ship["recipientSnapshot"]["quickDelivery"]==true{
                 let phone=field(ship,"quickDriverPhone");
-                text_kv_with_state(card,"퀵 기사 전화번호",display_or(phone,"미등록"),theme::TextState::optional(!phone.is_empty()));
+                text_kv_with_state(card,"기사 연락처",display_or(phone,"미등록"),theme::TextState::optional(!phone.is_empty()));
             }else{
                 text_kv_with_state(card,"운송장번호",&tracking,theme::TextState::optional(ship["tracking"].as_object().is_some_and(|o|o.values().any(|v|v.as_str().is_some_and(|s|!s.is_empty())))));
             }
             let note=field(ship,"managementMemo");
-            text_kv_with_state(card,"관리 메모",display_or(note,"없음"),theme::TextState::optional(!note.trim().is_empty()));
-            text_kv(card,"최근 메모 갱신",&kst(field(ship,"managementMemoUpdatedAt")));
+            text_kv_with_state(card,"사용자 메모",display_or(note,"없음"),theme::TextState::optional(!note.trim().is_empty()));
+            text_kv(card,"최근 사용자 메모 갱신",&kst(field(ship,"managementMemoUpdatedAt")));
         }else{
             crate::ui_primitives::management_body_state_inline(card,"현재 연결된 운송장과 발송 건 메모가 없습니다.");
         }
@@ -465,7 +465,7 @@ pub fn show(ctx:&egui::Context,work_area:Rect,row:&Value,state:&Value)->bool{
     );
     let mut close=false;
     crate::popup::modal_backdrop(ctx,"history-order-detail-backdrop",false);
-    crate::popup::modal_window(ctx,"발주서 상세","history-order-detail",work_area)
+    crate::popup::modal_window(ctx,"주문 상세","history-order-detail",work_area)
         .fixed_size(modal_size)
         .show(ctx,|ui|{
 
@@ -473,7 +473,7 @@ pub fn show(ctx:&egui::Context,work_area:Rect,row:&Value,state:&Value)->bool{
             // the old single vertical ScrollArea around every information row.
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,(modal_size.x-2.0*theme::MODAL_PANEL_PADDING_X-2.0).max(1.0));
             crate::popup::modal_flow_workspace(ui,|workspace|{
-                close=workspace.header("발주서 상세","닫기",true);
+                close=workspace.header("주문 상세","닫기",true);
                 workspace.body_region(|ui|{
                     let body=ui.available_rect_before_wrap();
                     let summary_height=74.0_f32.min((body.height()*0.22).max(1.0));
