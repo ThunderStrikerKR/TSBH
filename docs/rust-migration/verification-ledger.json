@@ -5331,7 +5331,7 @@
     "id": "ADDR-01F",
     "status": "PARTIAL",
     "centralCollectionStatus": "LIVE_PUBLISHED",
-    "clientAcceptanceStatus": "NOT_VERIFIED",
+    "clientAcceptanceStatus": "DEVELOPER_APP_PASS_PRODUCTION_NOT_VERIFIED",
     "baseline": "dd365cc0eba4cbea00daefb11acef7ab80576940; address client bb1f395c; packaging 36a05667",
     "scope": "공식 공개 주소자료 자동 수집 및 기존 address-data-v1 배포 경로 연결. 사용자 수동 다운로드 금지. 운영 UI/DB 변경 및 신규 검증 업무/불필요한 CI 없음.",
     "officialContract": {
@@ -5923,11 +5923,76 @@
           "실제 앱 다운로드·commit·재시작·UI 탭 이동·검색 및 운영 설치 완료는 아직 미확인. 동일 오류 재발 시 실제 실행 빌드 ID와 오류 문구/코드를 확보하여 이번 파서 blob과 구분."
         ],
         "parallelChanges": "009becaff/56feac584 배송 규칙·출고지별 Excel 보관 변경을 최신 MAIN에서 fast-forward로 보존. 주소 파서/AGENTS/설정 UI/기존 ADDR 증거는 대조 시작본과 동일."
+      },
+      "developerAppAcceptance20261210": {
+        "status": "PASS_REQUESTED_DEVELOPER_APP_SCOPE",
+        "testedMain": "861d92e42e56a664d67909412f9e9b408771b085",
+        "displayedBuildId": "861d92e",
+        "parserBlob": "937afd8970806cfd80eb84517b89b4bcdf907d8b",
+        "settingsViewBlob": "36295b465750cbed47a1315a203057e66fa3e03a",
+        "environment": "실제 Windows 대화형 디버그 앱 / 1296×720 관측 창 / 2026-12-10 KST. Desktop 기존 checkout이 2f266dcf2였으며 clean 확인 후 최신 origin/main으로 fast-forward. 사용자 앱 정상 종료 후 cargo build로 최신 실행본 빌드.",
+        "launchIsolation": "BANDO_EGUI_DEVELOPER_TEST=1; BANDO_HUB_GATEWAY=local; BANDO_EGUI_UI_SAMPLE_DATA=0; 상속 BANDO_EGUI_BUSINESS_DB/BANDO_EGUI_CLIENT_INDEX 제거. 기존 bind_existing_tauri_database의 개발 전용 분기 사용.",
+        "developmentDb": "%LOCALAPPDATA%/BANDO-HUB-address-data-developer-test/address.sqlite3",
+        "productionDb": "운영 주소·업무 DB 열기/조회/쓰기 없음. 확인용 SQLite 읽기도 개발용 주소 DB에 mode=ro로만 수행.",
+        "build": "cargo build --manifest-path egui-app/Cargo.toml --bin bando-hub-egui exit 0, 59.48s. 기존 settings_accounts.rs validate_client_directory 미사용 경고 1개; 컴파일 오류0. 주소 업무 외 경고를 임의 수정하지 않음.",
+        "주소 설치 완료 건수": {
+          "status": "PASS",
+          "action": "실제 설정→시스템→주소 데이터 설치·업데이트 버튼 클릭. 자동 다운로드·압축 해제·SQLite 반영·최종 commit 완료.",
+          "before": "이전 실패로 개발용 address.sqlite3 0 bytes, 화면 미설치/읽기 오류.",
+          "after": {
+            "date": "20261209",
+            "regions": 16,
+            "activeAddresses": 6428191,
+            "activeRelatedLots": 1773175
+          },
+          "crossCheck": "실제 완료 화면의 20261209/16시도/6428191과 mode=ro metadata 및 COUNT 결과 일치. 완료 후 stage-* 없음.",
+          "localScreenshot": "work/addr01f/ui-evidence/05-install-complete.png"
+        },
+        "수상 주소 조회": {
+          "status": "PASS",
+          "action": "송하인 관리의 기존 기본 송하인 주소와 기본 주소 검색에 실제 수상 원본 주소 입력 후 공식 우편번호 조회 클릭.",
+          "query": "경상남도 통영시 산양읍 산양일주로 수상 1461-132",
+          "postcode": "53087",
+          "observed": "우편번호 입력칸 53087 및 공식 우편번호를 확인했습니다. 설정을 저장하세요. 성공 알림 확인.",
+          "localScreenshot": "work/addr01f/ui-evidence/06-water-lookup-success.png"
+        },
+        "관련지번 조회": {
+          "status": "PASS",
+          "action": "같은 실제 앱 입력 경로에서 대표지번이 아닌 관련지번으로 공식 우편번호 조회.",
+          "query": "부산광역시 중구 중앙동7가 76-1",
+          "postcode": "48944",
+          "linkedRoad": "부산광역시 중구 중앙대로 2",
+          "parentMainLot": "부산광역시 중구 중앙동7가 20-1",
+          "independentSelectionProof": "설치된 개발용 DB에서 이 문자열의 주소 대표지번 일치0건, 활성 관련지번→활성 주소 복합키 연결1건. UI 우편번호48944 확인으로 related_lots 경로의 실제 동작 구분.",
+          "localScreenshot": "work/addr01f/ui-evidence/07-related-lot-lookup-success.png"
+        },
+        "재시작 후 상태 유지": {
+          "status": "PASS",
+          "action": "조회 후 설정 저장 없이 앱 정상 종료(PID18896) 및 같은 개발 프로파일로 재실행(PID1844).",
+          "ui": "재시작 후 동일 빌드861d92e, 기준일20261209,16시도,주소6428191 확인.",
+          "db": "재시작 전후 metadata 전체(날짜/시도수/주소수/source/archiveChain)와 활성 주소6428191/관련지번1773175가 완전히 일치. 추가 원본 해시/CRC 재검사 없음.",
+          "draft": "재시작 후 송하인 우편번호·주소·검색어가 원래 공란으로 복원됨을 실제 화면에서 확인. 시험용 설정 저장 없음.",
+          "localScreenshot": "work/addr01f/ui-evidence/08-after-restart-status.png"
+        },
+        "설치 중 탭 이동": {
+          "status": "PASS",
+          "action": "설치 진행 중 시스템→기본 설정→상품 관리→설정→시스템 이동. DB 반영 중 시스템→파일 관리→시스템 이동.",
+          "observed": "각 화면 진입 정상. 복귀 시 실제 처리190000/2%→850000/10%→2700000/32%→4220000/50%→5990000/72%→7370000/89% 증가 확인. 설치 버튼 비활성 유지, 최종 완료 후 활성 복원.",
+          "localScreenshots": [
+            "work/addr01f/ui-evidence/02-install-basic-tab.png",
+            "work/addr01f/ui-evidence/03-import-progress-before-tabs.png",
+            "work/addr01f/ui-evidence/04-progress-after-tab-switches.png"
+          ]
+        },
+        "CI": "수동 CI/workflow_dispatch 실행 없음. 이번 결과 기록 외 운영 코드·UI·검사기 추가 없음.",
+        "evidenceStorage": "실제 화면은 로컬 work/addr01f/ui-evidence에 보존. 개인정보가 보이는 접수/사업자 화면 캡처는 공개 저장소에 추가하지 않음. 개발용 DB before/after 및 관련지번 선택 증거는 로컬 app-installed-before-restart.json/app-installed-after-restart.json/app-related-query-proof.json.",
+        "limitations": "요청된 개발용 앱의 설치·조회·재시작·탭 이동만 PASS. 운영 DB 설치, 정기 서버 수집 예약 실행, 모든 해상도의 전체 UI 품질, 다른 기능 회귀 및 전체 CI PASS를 의미하지 않음.",
+        "handoff": "최신 개발 앱을 설치 완료된 시스템 탭으로 남겨둠. 시험용 송하인 입력은 저장하지 않았으며 재시작으로 원래 상태 복원."
       }
     },
     "remaining": [
       "실제 정기 수집 예약 실행은 다음 회차 관측 필요; 수동 CI/dispatch는 실행하지 않음",
-      "원본 전수 파서·SQLite 대조 완료(아래 rawParserComparison20261210). 실제 최신 앱 설치·검색·갱신 완료 및 UI 실화면은 여전히 미검증."
+      "실제 개발 앱 설치·수상/관련지번 조회·재시작 상태 유지·설치 중 탭 이동은 developerAppAcceptance20261210에서 PASS. 운영 DB/운영 실행본 설치는 사용자 지시에 따라 미수행."
     ]
   }
 }
