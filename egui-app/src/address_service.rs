@@ -334,14 +334,22 @@ const NORMALIZED_INDEXES:&str="
 CREATE INDEX IF NOT EXISTS addresses_road_compact ON addresses(replace(road,' ','')) WHERE active=1;
 CREATE INDEX IF NOT EXISTS addresses_jibun_compact ON addresses(replace(jibun,' ','')) WHERE active=1;
 CREATE INDEX IF NOT EXISTS related_jibun_compact ON related_lots(replace(jibun,' ','')) WHERE active=1;";
+const FUZZY_INDEXES:&str="
+CREATE INDEX IF NOT EXISTS addresses_road_number_region ON addresses(substr(road,length(rtrim(road,'0123456789-'))+1),replace(road,' ','')) WHERE active=1;
+CREATE INDEX IF NOT EXISTS addresses_jibun_number_region ON addresses(substr(jibun,length(rtrim(jibun,'0123456789-'))+1),replace(jibun,' ','')) WHERE active=1;
+CREATE INDEX IF NOT EXISTS related_jibun_number_region ON related_lots(substr(jibun,length(rtrim(jibun,'0123456789-'))+1),replace(jibun,' ','')) WHERE active=1;";
 fn search_ready(conn:&Connection)->Result<bool,String>{
-    Ok(meta(conn,"addressSearchVersion")?.as_deref()==Some("1"))
+    Ok(matches!(meta(conn,"addressSearchVersion")?.as_deref(),Some("1"|"2")))
+}
+fn fuzzy_ready(conn:&Connection)->Result<bool,String>{
+    Ok(meta(conn,"addressSearchVersion")?.as_deref()==Some("2"))
 }
 fn ensure_search_indexes(tx:&Transaction<'_>)->Result<(),String>{
-    if search_ready(tx)?{return Ok(());}
+    if fuzzy_ready(tx)?{return Ok(());}
     show_status("주소 정규화 검색 인덱스 구성 중".into());
-    tx.execute_batch(NORMALIZED_INDEXES).map_err(db_error)?;
-    set_meta(tx,"addressSearchVersion","1")
+    if !search_ready(tx)?{tx.execute_batch(NORMALIZED_INDEXES).map_err(db_error)?;}
+    tx.execute_batch(FUZZY_INDEXES).map_err(db_error)?;
+    set_meta(tx,"addressSearchVersion","2")
 }
 fn upgrade_search_indexes()->Result<(),String>{
     let mut conn=open_write()?;
@@ -392,6 +400,7 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     let tx=conn.transaction().map_err(db_error)?;
     lookup_in_snapshot(&tx,&query,address,end,existing_postcode)
 }
+const NO_ADDRESS_MATCH:&str="공식 주소가 정확히 한 건 일치하지 않습니다.";
 fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
     let mut rows=address_matches(tx,&[query.to_owned()],false)?;
     // Exact matches take precedence. If normalization is required, consider
@@ -404,7 +413,7 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
     }
     // Two results suffice to prove ambiguity; never choose the first one.
     if rows.len()>1{return Err("공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.".into());}
-    let mut info=rows.pop().ok_or("공식 주소가 정확히 한 건 일치하지 않습니다.")?;
+    let mut info=rows.pop().ok_or(NO_ADDRESS_MATCH)?;
     let matched=field(&info,"matchedAddress").to_owned();
     if !is_supported_candidate(query,&matched){
         return Err("입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.".into());
@@ -421,6 +430,107 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
     Ok(json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address}))
 }
 
+
+// Near matches are advisory only. Require a written province and a retained
+// city/district (or Sejong locality), with a single final road/lot name.
+struct NearBase<'a>{region:String,name:&'a str,kind:&'static str,level:&'a str,number:&'a str}
+fn near_base(base:&str)->Option<NearBase<'_>>{
+    static RE:OnceLock<regex::Regex>=OnceLock::new();
+    let re=RE.get_or_init(||regex::Regex::new(r"^(.+?)\s+([가-힣A-Za-z0-9·.]+(?:대로|로|길|동|리|읍|면))\s*(?:(지하|공중|수상|산)\s*)?([0-9]+(?:-[0-9]+)?)$").expect("near address"));
+    let caps=re.captures(base)?;
+    let mut admin=caps.get(1)?.as_str().split_whitespace();
+    let entered=admin.next()?;
+    let province=PROVINCE_ALIASES.iter().find(|(official,aliases)|*official==entered||aliases.contains(&entered))?.0;
+    let rest=admin.collect::<Vec<_>>();
+    if rest.is_empty()||!rest.iter().all(|s|s.chars().count()>=2&&s.ends_with(['시','군','구','읍','면','동','리'])){return None;}
+    if !rest[0].ends_with(['시','군','구'])&&province!="세종특별자치시"{return None;}
+    let name=caps.get(2)?.as_str();
+    let kind=if name.ends_with(['로','길']){"ROAD"}else{"LOT"};
+    let level=caps.get(3).map_or("",|m|m.as_str());
+    if (kind=="ROAD"&&level=="산")||(kind=="LOT"&&!matches!(level,""|"산")){return None;}
+    Some(NearBase{region:format!("{province} {}",rest.join(" ")),name,kind,level,number:caps.get(4)?.as_str()})
+}
+fn jamo(s:&str)->Vec<u32>{
+    let mut out=Vec::new();
+    for c in s.chars(){
+        let n=c as u32;
+        if (0xac00..=0xd7a3).contains(&n){
+            let h=n-0xac00;
+            out.extend([0x1100+h/588,0x1161+(h%588)/28]);
+            if h%28!=0{out.push(0x11a7+h%28);}
+        }else{out.push(n);}
+    }
+    out
+}
+fn edit_distance(a:&[u32],b:&[u32])->usize{
+    let mut row=(0..=b.len()).collect::<Vec<_>>();
+    for (i,x) in a.iter().enumerate(){
+        let mut diagonal=row[0];row[0]=i+1;
+        for (j,y) in b.iter().enumerate(){
+            let above=row[j+1];
+            row[j+1]=(above+1).min(row[j]+1).min(diagonal+usize::from(x!=y));
+            diagonal=above;
+        }
+    }
+    row[b.len()]
+}
+fn near_score(a:&str,b:&str)->Option<(usize,usize)>{
+    // Do not change numbers, Latin letters, punctuation, or the road/lot suffix.
+    let suffix=|s:&str|s.chars().last();
+    if suffix(a)!=suffix(b)||a==b||a.chars().count()<3||b.chars().count()<3
+        ||a.chars().count()>40||b.chars().count()>40{return None;}
+    let non_hangul=|s:&str|s.chars().filter(|c|!('가'..='힣').contains(c)).collect::<String>();
+    if non_hangul(a)!=non_hangul(b)||numeric_runs(a)!=numeric_runs(b){return None;}
+    let x=a.chars().map(|c|c as u32).collect::<Vec<_>>();
+    let y=b.chars().map(|c|c as u32).collect::<Vec<_>>();
+    let syllables=edit_distance(&x,&y);
+    let parts=edit_distance(&jamo(a),&jamo(b));
+    (syllables==1||(syllables<=2&&parts<=2)).then_some((syllables,parts))
+}
+fn near_address_review(tx:&Transaction<'_>,base:&str,address:&str,end:usize,postcode:&str)->Result<Option<Value>,String>{
+    if !fuzzy_ready(tx)?{return Ok(None);}
+    let Some(input)=near_base(base)else{return Ok(None);};
+    let prefix=compact(&input.region);
+    let upper=format!("{prefix}\u{10ffff}");
+    // Equality on the terminal number and a range on the same indexed
+    // region prefix. Never scan a nationwide table or rank a truncated set.
+    let road="SELECT road AS matched,postcode FROM addresses
+        WHERE active=1 AND substr(road,length(rtrim(road,'0123456789-'))+1)=?1
+        AND replace(road,' ','')>=?2 AND replace(road,' ','')<?3 LIMIT 257";
+    let lot="SELECT matched,postcode FROM (
+        SELECT jibun AS matched,postcode FROM addresses
+        WHERE active=1 AND substr(jibun,length(rtrim(jibun,'0123456789-'))+1)=?1
+        AND replace(jibun,' ','')>=?2 AND replace(jibun,' ','')<?3
+        UNION ALL SELECT l.jibun,a.postcode FROM related_lots l
+        JOIN addresses a ON a.id=l.id AND a.road_code=l.road_code AND a.level=l.level
+        AND a.main=l.road_main AND a.sub=l.road_sub
+        WHERE l.active=1 AND a.active=1 AND substr(l.jibun,length(rtrim(l.jibun,'0123456789-'))+1)=?1
+        AND replace(l.jibun,' ','')>=?2 AND replace(l.jibun,' ','')<?3
+        ) LIMIT 257";
+    let mut stmt=tx.prepare(if input.kind=="ROAD"{road}else{lot}).map_err(db_error)?;
+    let rows=stmt.query_map([input.number,prefix.as_str(),upper.as_str()],|r|
+        Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
+    if rows.len()>256{return Ok(None);}
+    let mut ranked=BTreeMap::new();
+    for (matched,code) in rows{
+        let Some(candidate)=near_base(&matched)else{continue;};
+        if candidate.region!=input.region||candidate.kind!=input.kind||candidate.level!=input.level
+            ||candidate.number!=input.number||numeric_runs(base)!=numeric_runs(&matched)
+            ||!postal(&code)||(!postcode.trim().is_empty()&&postcode.trim()!=code){continue;}
+        let Some(score)=near_score(input.name,candidate.name)else{continue;};
+        let proposed=format!("{matched}{}",&address[end..]);
+        ranked.insert((score,proposed.clone(),code.clone()),json!({
+            "address":proposed,"baseAddress":matched,"postcode":code,
+            "syllableDistance":score.0,"jamoDistance":score.1
+        }));
+    }
+    let total=ranked.len();
+    if total==0{return Ok(None);}
+    let candidates=ranked.into_values().take(5).collect::<Vec<_>>();
+    Ok(Some(json!({"kind":"NEAR_ADDRESS","sourceAddress":address,"sourcePostcode":postcode,
+        "dataDate":meta(tx,"date")?,"candidateCount":total,"candidates":candidates})))
+}
 
 // The existing recognizer owns the address and recipient relationship.
 // Only an independently assigned single address is eligible for enrichment.
@@ -470,15 +580,31 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
     let Ok(mut conn)=open_read()else{return false;};
     if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
     let Ok(tx)=conn.transaction()else{return false;};
-    let mut cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
+    let mut cache:BTreeMap<(String,String,String),Result<Value,String>>=BTreeMap::new();
+    let mut near_cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
     let mut changed=false;
     for row in rows{
         let Some((base,end))=recognized_base(row)else{continue;};
         let address=field(row,"address");
         let postcode=field(row,"postcode");
         let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
-        let result=cache.entry(key).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,postcode).ok());
-        let Some(result)=result.as_ref()else{continue;};
+        let result=cache.entry(key.clone()).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,postcode));
+        let result=match result.as_ref(){
+            Ok(result)=>result,
+            Err(error)=>{
+                // No fallback for ambiguous exact addresses, postal conflict,
+                // database errors or unready indexes.
+                if error==NO_ADDRESS_MATCH{
+                    let review=near_cache.entry(key).or_insert_with(||
+                        near_address_review(&tx,&normalize(base),address,end,postcode).ok().flatten());
+                    if let Some(review)=review.as_ref(){
+                        row["addressReview"]=review.clone();
+                        changed=true;
+                    }
+                }
+                continue;
+            }
+        };
         let normalized=field(result,"normalizedAddress");
         if normalized.is_empty(){continue;}
         let Ok(assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":normalized}))else{continue;};
@@ -673,7 +799,7 @@ pub(crate) fn initialize(ctx:&eframe::egui::Context){
         // Upgrade installed databases once, independently of the daily network
         // stamp. Manual synchronization uses the same lock and migration.
         if let Ok(_guard)=SYNC_LOCK.try_lock(){
-            let needs_upgrade=open_read().and_then(|conn|search_ready(&conn).map(|ready|!ready));
+            let needs_upgrade=open_read().and_then(|conn|fuzzy_ready(&conn).map(|ready|!ready));
             match needs_upgrade{
                 Ok(true)=>{
                     if let Err(error)=upgrade_search_indexes(){
