@@ -1168,11 +1168,6 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                         .ok_or("등록된 출고 방식을 확인하세요.")?;
                     modes.insert(origin.to_owned(),mode.to_owned());
                 }
-                // Retain the operational gate until native archive and
-                // reply ingestion support independent location IDs.
-                if modes.keys().any(|id|!matches!(id.as_str(),"STORE"|"FACTORY")){
-                    return Err("신규 출고지의 배송 이관 기능이 아직 연결되지 않았습니다.".into());
-                }
                 // Retain the existing client-link check without using that
                 // client as an independent shipment sender fallback.
                 party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
