@@ -1267,6 +1267,7 @@ impl ProductManager {
         let can_edit=!selecting && !self.result.required() && self.gateway.product_write_enabled()
             && self.catalog.as_ref().is_some_and(|c|c["revision"].as_u64().is_some());
         let saving=self.result.required()||self.writing.is_some()||self.excel.busy();
+        let bulk_locked=self.writing.is_some()||self.excel.busy();
         let mut price_write:Option<(String,Value)>=None;
         let mut open_detail:Option<Value>=None;
         let mut picked:Option<Value>=None;
@@ -1377,9 +1378,10 @@ impl ProductManager {
                         self.focus_search=false;
                     }
                     if search_response.changed(){
-                        if self.has_pending_prices()||(self.bulk_mode&&saving){
+                        if self.has_pending_prices()||(self.bulk_mode&&bulk_locked){
                             self.query=before;
-                            self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
+                            self.error=Some(if self.bulk_mode{"상품 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}
+                                else{"가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}.into());
                         }else{self.changed(filter.ctx());}
                     }
                     let category_nodes=self.catalog.as_ref()
@@ -1397,9 +1399,10 @@ impl ProductManager {
                         "전체 카테고리",true,true,false
                     );
                     if self.category!=before_category{
-                        if self.has_pending_prices()||(self.bulk_mode&&saving){
+                        if self.has_pending_prices()||(self.bulk_mode&&bulk_locked){
                             self.category=before_category;
-                            self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
+                            self.error=Some(if self.bulk_mode{"상품 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}
+                                else{"가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}.into());
                         }else{self.changed(filter.ctx());}
                     }
                     let before_brand=self.brand.clone();
@@ -1413,9 +1416,10 @@ impl ProductManager {
                         true,&mut self.brand,&brand_choices,"브랜드 검색"
                     );
                     if self.brand!=before_brand{
-                        if self.has_pending_prices()||(self.bulk_mode&&saving){
+                        if self.has_pending_prices()||(self.bulk_mode&&bulk_locked){
                             self.brand=before_brand;
-                            self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
+                            self.error=Some(if self.bulk_mode{"상품 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}
+                                else{"가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}.into());
                         }else{self.changed(filter.ctx());}
                     }
                     if !selecting{
@@ -1423,9 +1427,10 @@ impl ProductManager {
                     if crate::checkbox::checkbox(
                         filter,&mut self.missing,"가격 미등록만",true
                     ).changed(){
-                        if self.has_pending_prices()||(self.bulk_mode&&saving){
+                        if self.has_pending_prices()||(self.bulk_mode&&bulk_locked){
                             self.missing=before_missing;
-                            self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
+                            self.error=Some(if self.bulk_mode{"상품 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}
+                                else{"가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다."}.into());
                         }else{self.changed(filter.ctx());}
                     }
                     }
@@ -1437,7 +1442,7 @@ impl ProductManager {
                                 .map(|c|field(c,"name")).unwrap_or("판매 경로 미지정"),
                         };
                         crate::dropdown::management_dropdown(filter,caption,
-                            theme::FREIGHT_BULK_GROUP_WIDTH,!saving,|menu|{
+                            theme::FREIGHT_BULK_GROUP_WIDTH,!bulk_locked,|menu|{
                                 crate::dropdown::management_dropdown_option(menu,&mut self.bulk_channel_filter,None,"전체 판매 경로");
                                 crate::dropdown::management_dropdown_option(menu,&mut self.bulk_channel_filter,Some(String::new()),"판매 경로 미지정");
                                 for channel in &channels{
@@ -1469,7 +1474,7 @@ impl ProductManager {
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                     if self.bulk_mode{
                         if crate::button::action(actions,"일괄 수정 모드 종료",
-                            theme::ButtonRole::Primary,!saving).clicked(){
+                            theme::ButtonRole::Primary,!bulk_locked).clicked(){
                             self.reset_bulk_mode();
                             self.changed(actions.ctx());
                             self.result.cancel();
@@ -1561,13 +1566,12 @@ impl ProductManager {
             crate::table::show(panel,crate::table::Header::Sticky(min_table_width),|panel,layout|{
             let table_width=layout.table_width;
             let bulk=!selecting&&self.bulk_mode;
-            let widths=if bulk{
-                theme::management_single_stretch_columns(
-                    [44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
-                     3.0*theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH],
-                    table_width,theme::SPACE_8,3).to_vec()
-            }else if selecting{product_picker_column_widths(table_width).to_vec()}
-                else{product_table_column_widths(table_width).to_vec()};
+            let bulk_widths=theme::management_single_stretch_columns(
+                [44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
+                 3.0*theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH],
+                table_width,theme::SPACE_8,3);
+            let widths=if selecting{product_picker_column_widths(table_width)}
+                else{product_table_column_widths(table_width)};
             let headings=[
                 crate::table::ManagementTableColumnLabel::ProductName.text(),
                 "색상/옵션","도매가",
@@ -1641,9 +1645,9 @@ impl ProductManager {
                         #[cfg(test)]
                         crate::ui_test_support::record("data row",row_rect);
                         row_left.get_or_insert(row_rect.left());
-                        crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,&widths,theme::SPACE_8,if bulk{crate::table::RowTone::SelectedIf(self.bulk_selected.contains(product_id))}
-                            else{crate::table::RowTone::Alternating},|row,cells|{
                         if bulk{
+                            crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,
+                                &bulk_widths,theme::SPACE_8,crate::table::RowTone::SelectedIf(self.bulk_selected.contains(product_id)),|row,cells|{
                             let mut checked=self.bulk_selected.contains(product_id);
                             if crate::checkbox::management_table_checkbox(row,cells[0],cells[0],
                                 &mut checked,bulk_ready,("product-bulk-checkbox",product_id)).changed(){
@@ -1664,8 +1668,11 @@ impl ProductManager {
                             let status=displayed_sale_status(product);
                             crate::table::paint_management_status_cell(row,cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
                                 status,sale_status_color(status),egui::Align2::CENTER_CENTER,("product-table-text",(product_id,5)));
-                            return;
+                            });
+                            continue;
                         }
+                        crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,
+                            &widths,theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|{
                         let row_clip=row.clip_rect();
                                 let variants=rows(&product["variants"]);
                                 let link=if selecting && selection_ready
@@ -1993,9 +2000,12 @@ impl ProductManager {
             let header_left=row_left.unwrap_or(
                 header_rect.left()-scroll_output.state.offset.x
             );
-            let header_cells=crate::table::management_table_cells(
-                egui::pos2(header_left,header_rect.top()),
-                &widths,header_rect.height(),theme::SPACE_8);
+            let header_origin=egui::pos2(header_left,header_rect.top());
+            let header_cells=if bulk{
+                crate::table::management_table_cells(header_origin,&bulk_widths,header_rect.height(),theme::SPACE_8).to_vec()
+            }else{
+                crate::table::management_table_cells(header_origin,&widths,header_rect.height(),theme::SPACE_8).to_vec()
+            };
             // Master header owns the same 34pt text area and inset 2pt
             // bottom rule as Freight Assignment; no clipped 1pt edge stroke.
             let (_,clicked_sort)=crate::table::header_columns(panel,header_rect,layout.header_content_rect,&header_cells,theme::SPACE_8,|panel,header_text_rect|{
