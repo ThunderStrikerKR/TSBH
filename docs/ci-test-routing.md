@@ -660,3 +660,67 @@ MC-01-C PATCH 유지, E PARTIAL: 일반 debug1 cold PASS 확보, 일반/관련 w
 별도 오류: 06559eef compile48638345715/job149480759749 원본 E0433 automatic_full.rs:59 동일, packager39 성공은 전체 compile 성공 아님. unused48638345769/job149480760018 원본 production --bin 0 unused-code diagnostics but cargo exit101 E0433, --tests 0 unused-code diagnostics exit0; 기존 force-warn 검사 한정 집계이며 실제 test warning25/6과 동일 범위 아님. 최신31b93cdf의 DA lib68ac66ea, automatic_full74d1fb0d, gateway4f262eff 원문 동일, native_rules 공개 연결 누락 여전히 존재. 42c49877/06559eef dependency·compile·layout·unused 실패 메타데이터, 해당 SHA exact-SHA 보안 미충족, 다른 차수 운영 결함으로 수정하지 않음. Warning도 기존 담당에서 원인별 해결 필요, 은폐 금지. 06559eef interaction48638345599 manual149485056099 in_progress, recognition149485056953 success(메타데이터만); 31b93cdf interaction48639980377 pending, compile48639980352/dependency48639980276/unused48639980425 in_progress. 미완료 PASS 추정 금지.
 
 MC-01-C PATCH 유지, E PARTIAL: 일반 cold/관련 cold·warm/실제 Worker 실행 증거 확보. 일반 warm, 기존 full 경계 및 Error/Warning0 미충족, 성능 3/5분 목표 미달. MC profile 자체 실제 신규 결함0. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, MC-01-D 보류 유지. 추가 운영/CI 수정0, 기존 성공 로그 재조회/검사 반복0, 신규 최적화/검증/추가 빌드/수동 CI/Work 없음. 공식 추적표만 [skip ci] 갱신. 기존 성공 증거 재사용, 미완료 관련 후속 및 실제 오류·경고 해결의 신규 완료 증거만 회수. 다른 차수 중복 수정 금지.
+
+
+### 273차 CT-01 — CI 실행 주기 및 검사 책임 감사 (2026-12-11)
+
+기준 MAIN 51f5089d7ca5df344c0512ee0d335817367dab46/tree336f596ce470c0a95785e334db410316a8742794. 실제 .github/workflows 36개 원문 on/path/jobs/step/조건/concurrency 확인. 자동 push 21개, schedule 2개(holiday는 push와 중복), 자동 이벤트 보유 22개, 나머지14개는 명시적 workflow_dispatch/call 중심. 아래 분류는 책임 및 권장 시점이며 현재 trigger/검사 변경 아님. 자동 실행은 개별 git commit이 아니라 해당 push/ref 및 diff 조건 기준. docs-only [skip ci] 기존 정책, 배포 SHA 승계 없음.
+
+| 기존 workflow (모두 .github/workflows/*.yml) | 현재 실행 | 실제 책임/권장 최소 주기 |
+|---|---|---|
+| security-gitleaks | MAIN push/PR/dispatch, 경로 제한 없음 | history 전수 secret scan, 매 MAIN push 및 exact 배포 필수 |
+| security-dependency-audit | MAIN push/PR/dispatch, 경로 제한 없음 | RustSec3+Python+Windows xlsx-resource, exact 배포 5 Job 필수; 현재 매 push 유지 |
+| ui-terminology | MAIN push(docs 제외)/PR/dispatch | 용어 gate, 현재 유지 |
+| egui-unused-code | 관련 push/PR/dispatch, Linux/Windows | force-warn production+test check, 관련 변경마다 유지 |
+| egui-state-layout | egui src/검사 script 관련 push/PR | 공통 UI·배치 정적 gate, 관련 변경마다 유지 |
+| egui-compile-gate | 광범위 Rust/egui/DA/packager 관련 push/PR/dispatch | cargo check 선행 + category/design/packager CMD/security/UI/DA/brand 필수 회귀, 관련 변경마다 유지; 무조건 check-only 전환 금지 |
+| egui-manual-classification-check | 광범위 앱/공통 engine/fixture/config 관련 push/PR/dispatch | Linux recognition + Windows 전체 업무, 기존 일반18/관련19/전체20 및 debug1, 관련 변경마다 정상 검사 유지; 기존 연구/scale만 정식 경계 |
+| cell-navigation-contract | 지정 UI 파일 push/PR/dispatch | egui 실제 키/셀 이동 테스트, 관련 변경 유지 |
+| client-name-migration-safety | 지정 DB/client path push/PR/dispatch | SQLite 백업/alias/immutable/workbook/CAS/tag, 관련 변경 유지; push/PR path 차이 보존 |
+| freight-sqlite-verify | 지정 shipping/gateway/DA push/PR/dispatch | 기존 운임/권한/transaction/실제 fixture/bridge 검사, 관련 변경 유지; cancel-in-progress false |
+| migration-output | 공통 engine/DA/fixture/config push/PR/dispatch | 독립 출력/dispatcher/reception20/recipient/institution/rules 및 조건부 연구, 관련 정상 유지 |
+| native-workbook-boundary | workbook/DA/gateway/output/config push/PR/dispatch | 정상8, 관련/full 정밀2, 퇴역1 disabled, 관련 변경 유지; D05 기존 분류 유지 |
+| verify-tauri | Tauri/DA/reception 관련 push/PR/dispatch | standalone receipt, native backup, Windows 실제 SQLite, 관련 변경 유지; I09 retired benchmark 미부활 |
+| workflow-performance | 공통 engine/앱/DA 관련 MAIN push/dispatch, 4 pure UI 제외 | Linux release synthetic_full_vs_scoped_workflow_projection + reception_edit_cache/automatic_preview_cache/freight_issue correctness, 단순 benchmark 아님; 유지 |
+| recommendation-performance | 자체 workflow 변경 push/dispatch | 독립 release 추천 benchmark, 기존 연구/업무 종결 필요 시 |
+| image-lifecycle-performance | dispatch | 실제 이미지 scan/receipt/move 측정, 기존 연구/업무 종결 필요 시 |
+| recommendation-sqlite-performance | dispatch | SQLite fresh-process 측정, 기존 연구/업무 종결 필요 시 |
+| recognition-cumulative-scale-benchmark | dispatch | pinned paired release scale/accuracy |
+| recognition-merge-path-audit | dispatch | 원문 candidate 생성/선택 trace |
+| recognition-optimization-benchmark | dispatch | pre/post release paired full output/accuracy |
+| recognition-s01-audit | dispatch | 독립 원문 match span 대조 |
+| recognition-scale-benchmark | dispatch | 4 scale forward/reverse release |
+| recognition-scale-diagnostics | dispatch | 4 scale counters |
+| recognition-scale-paired-benchmark | dispatch | paired scale full response |
+| egui-targeted-check | dispatch | 실제 UI geometry/native DA 2 Job, 기존 승인된 업무 완료/정식 경계 |
+| ui-visual-evidence | dispatch | version-bound 독립 사람 UI review, 기존 검수 경계 |
+| egui-portable-acceptance | call/dispatch | independently approved OCR, actual Full/Update ZIP, isolated EXE/CMD/DB/network, 정식 승인/배포 |
+| ocr-approval-transfer | reviewed-input request push/call/dispatch | 독립 검토 입력 assemble/register, 요청/승인 전용 |
+| ocr-candidate-network | 지정 acquisition/lock/script push/dispatch | 미승인 공식 후보 수집/bytes 검증, 승인 아님 |
+| ocr-reviewed-portable-comparison | reviewed-runtime request/portable workflow push | review/register/exact-security-ci/acceptance, 독립 승인 전용 |
+| ocr-runtime-bytecode-review | 지정 request/workflow/script push/dispatch | pinned compiler, approved ZIP bytecode 비교(실행 금지), 승인 경계 |
+| ocr-runtime-review-export | request/workflow push/dispatch | 미승인 원본 ZIP 무변경 분할, 승인 경계 |
+| security-auditor-lock | dispatch | candidate wheel resolution, 기존 보안 승인 전용 |
+| security-ocr-lock | dispatch | candidate CPython OCR wheel resolve/audit, 기존 승인 전용 |
+| juso-address-data | schedule/dispatch | 공식 주소 수집·manifest 마지막 배포, 별도 운영 일정 |
+| kasi-holidays | schedule/지정 workflow/script push/dispatch | 공식 공휴일 갱신, 별도 운영 일정 |
+
+실행 주기/소유권 대조: compile workflow26513e8d:136~137 cargo check, packager list/test/CMD 139~150, security/portable_ocr/UI/DA regression 및 mandatory shared/brand guards279/400. 기존 check 비용43.43s, 첫 결과81.564s, 전체446.589s, 앱 test137s, packager test4.74s/release11.33s(7909eda6/149377965012). unused workflow cb681a0a Linux/Windows 각각 scripts/check-egui-unused.py 39~46,83~84의 force-warn cargo check --bin 및 --tests: plain check와 컴파일 대상 일부 중복이나 lint flags/platform/별도 diagnostics/failure ownership 상이; check --tests는 테스트 실행 또는 link/codegen 보장 아님. lint gate의 0은 egui/src primary span 지정6개 lint만이며 공유 engine/DA warning0 전체 아님. 동일 check를 하나로 간주하거나 Warning 은폐 금지. 기존 MC-01-E에서 관련 warm debug1 626.323s/277+123=400s/learning128.34s, 일반 cold301.036s, 보안 xlsx-resource346.171s, XLSX436.104s, dispatcher246.656s 및 기존 Linux recognition174.563s 등 재사용. 서로 다른 SHA/runner/profile이라 합산을 단일 push wall clock 또는 순수 중복 비용으로 계산 금지. 별개 Runner에서 같은 코드가 다른 test targets/cfg/test flags/profile/platform으로 컴파일됨; 기존 D03 두 중복 제외 및 D04 목록 감소는 유지. 중복 rustc CPU 시간 미계측. compile-source 통과 이후 실제 테스트 실패 가능 및 반대로 cfg(test) 직접 포함 때문에 test PASS에도 production E0433 가능(32d58baa/c6995c3e 기존 근거).
+
+취소/재컴파일 비용: 기존 D01 051def7a/149119902339 첫 XLSX 검사 11:38:28~38Z 취소, 54d66ab7 cache 단계 취소, feef2fe6/149121277441 첫 XLSX 검사 11:40:49~11:44:35Z 취소(226s 단계 경과, captured compile output 없음), 이후 cold miss 재발 및 b4f9645f cold567.049s→warm346.171s 기존 근거. 신규 미회수 취소 메타데이터 5116be66: 48633047331 compile149461847223 cancelled38s(cache 중), 48633047181 xlsx149461846490 cancelled37s(cache 중), RustSec DA14946184705949s/egui14946184728149s/packager14946184753750s(설치 중). 합223 runner-seconds=3m43s, 병렬 Job 시간 합, 실제 순수 컴파일 낭비 또는 wall clock 아님. 같은 run design/category/python 완료 메타데이터는 재실행·재조회하지 않음(응답에 포함된 기존 job만), interaction48633047193 cancelled/jobs[]로 비용 불명. 다른 차수 연속 MAIN push의 직접 시간 낭비 증거, 취소 원인/전체 기간 비용/대기 및 캐시 저장 손실 정확량은 미계측. 대부분 기존 자동 push concurrency cancel true; manual workflow는 MAIN push running 취소 false(PR/non-main만 true), freight false, layout/XLSX 등 concurrency 없음. pending 대체 가능성, 이미 running/취소/미생성 구분. 무조건 cancel true 전환은 기존 stage/실제 worker/직전 변경 책임 및 최신 SHA가 해당 path를 다시 trigger하지 않을 위험; 무조건 false도 중복 Runner 비용 증가. 기존 정책 유지.
+
+정식 배포 보안: packaging/security.rs3c342c63 source_checkout/same_checkout/source_ci 153~209의 tracked5 lock/clean HEAD/동일 repo/path/latest exact SHA push 또는 dispatch completed success, complete page 및 exactly1 same attempt/head SHA의 history+rust3+python+xlsx-resource=6 책임, OCR reviewed comparison도 exact-security-ci 및 승인 runtime 사용. security workflows는 path filter 없음, [skip ci]/이전 SHA 성공/skip Job/PR 성공으로 해당 SHA 승인 불가. Full/Update native preflight 및 독립 OCR 승인 유지. 현재 branch protection 추가 신뢰성 검증 없음. 기존 Error/Warning0 및 운영 compile E0433/egui25·DA6 미해결 기록은 별도 담당, 이번 감사로 최신 해결 선언하지 않음.
+
+최소 실행 주기 개선 제안 CT-01-C(승인 대기): 검사 명령/trigger/flags를 바꾸지 말고 승인된 하나의 업무 구현 단위를 MAIN에 한 번의 원자적 ref update로 묶는 기존 Git 작업 규율 우선 적용. 중간 편집은 승인된 작업 범위에서만 준비하고, 이미 합의된 구현 전체를 하나의 commit/tree로 반영, 기존 tracker를 같은 commit에 포함할 수 있으면 포함. 중간 커밋/branch가 필요한 경우 별도 승인 후 MAIN 미반영 상태로 보존; 기존 PR 자동 trigger가 있으므로 열린 PR의 잦은 push가 자동 비용을 줄인다는 주장 금지. 실제 MAIN 최종 push diff가 모든 변경을 포함해야 하며 GitHub path-filter 제한/불명확 diff/동시 작업으로 적격 검사 누락 우려 시 분할 통제 또는 기존 검사 완료 전 종결 금지. 기존 병렬 차수의 변경·승인·이력 덮어쓰기, 강제 push, 커밋 squash/rewrite, 장기 대기 또는 자동 묶기 도구 신설 없음. 최신 MAIN 기준 expected_sha CAS, 충돌 시 기존 변경 존중하고 재대조. 독립 업무를 임의 통합하지 않음. 중간 실제 MAIN push에 [skip ci]를 붙이는 개선 금지. 이미 현재 단일 구현 commit으로 진행하는 작업은 추가 효과0, 1개 단위에 여러 중간 push가 있는 경우만 불필요한 Workflow 발동 감소 가능. 예시10 push→1 push는 해당 동일 path를 모두 trigger할 때 실행 요청10→1, 실제 절감량/벽시계 보장 아님. 새 branch/CI/실행 예약/자동 checkpoint ledger 없음. 업무 완료/차수 종결에서는 이미 존재하는 적격 자동 CI 결과만 회수, 추가 full 검사가 필요한 기존 명시 경계는 원래 책임/별도 승인 유지, 이번에 dispatch하지 않음.
+
+CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 heavy normal 회귀를 완료 시점에 이관하는 workflow 변경. 현 구조의 recognition-stage marker(06)는 manual 관련 full 경계 일부일 뿐 모든 workflow의 checkpoint 아님. 이전 변경 누적·실패/취소 채무를 기존 trigger가 자동 보장하지 않고, exact-SHA security 6 책임을 보류/skip하면 배포 불가; 정상 회귀/비교/권한/fixture 책임을 빠른 check로 대체할 근거 없음. 별도 checkpoint 시스템이나 신규 검증 Job 없이 안전하게 이관할 계약 미확립이므로 구현하지 않음. 기존 정밀 분리 D05/MC-01을 우회하지 않고, workflow-performance의 release correctness를 benchmark라 간주해 제거 금지. 실행 주기만으로 매 push의 관련5분 달성 보장 없음.
+
+| 책임 | 판정 |
+|---|---|
+| CT-01-A 36 workflow/trigger/실제 책임 분류 | DESIGN DONE |
+| CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
+| CT-01-C 업무 단위 MAIN 반영 주기 합리화 | PROPOSED / 승인 대기, workflow 변경0 |
+| CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
+| CT-01-E 기존 자동 CI 성능 효과 | NOT STARTED / 미승인 |
+
+D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
