@@ -307,7 +307,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
-| CI-D04 | Cargo 반복 호출 | DESIGN DONE / 동일 Step 목록 재사용 승인 대기 |
+| CI-D04 | Cargo 반복 호출 | PATCH / 동일 Step 목록 재사용 반영 |
 | CI-D05 | 영향 범위 분류 | 후보 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
 
@@ -453,8 +453,14 @@ egui-unused-code의 별도 scripts/check-egui-unused.py cargo check 2종(--force
 |---|---|---|
 | CI-D04-A | 기존 자동 Cargo 호출/목록/분기 집계 | DESIGN DONE |
 | CI-D04-B | 실행 환경 및 발견/실패/fixture 계약 대조 | DESIGN DONE |
-| CI-D04-C | 동일 Step 내 DA 목록 반복 6회 제거 | PROPOSED / 승인 대기 |
-| CI-D04-D | 기존 자동 CI 결과/실제 비용 판정 | BLOCKED / 미구현 |
+| CI-D04-C | 동일 Step 내 DA 목록 반복 6회 제거 | PATCH / 소스 반영 |
+| CI-D04-D | 기존 자동 CI 결과/실제 비용 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D04-E | 직접 실행/교차 Step 재사용 | 보류 / 기존 증거로 동등성 미확정 |
 
 CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후보 유지. 이번은 문서-only [skip ci] 기록; 이 SHA에 exact-SHA 보안 성공 없으면 기존 배포 게이트 차단. 운영/CI 설정 미변경, 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드 없음.
+
+### 273차 CI-D04-C — 승인된 동일 Step 목록 조회 재사용 (2026-12-11)
+
+기준 MAIN a1eba4a241cd9b64b8b5606b8d40bafaa1112e43, compile workflow 422a12f77ca937ac25f0f65d95fda28412c66b5d, manual workflow 794fa1fface22c6217b0db59a940d821cfad03ef. 기존 Mandatory native brand deletion safety 및 Verify archived product reference rules 두 Step에서 각 4개 필터 반복문 내부의 cargo test --list를 반복문 직전 전체 --list 1회로 이동. --locked/manifest/--lib/기존 compile --target-dir egui-app/target 및 manual Job target/profile 그대로. 전체 목록의 suffix 발견 조건은 -clike로 변경하여 기존 Cargo filter의 대소문자 구분을 보존. 기존 각 필터/발견 오류 문구/실행 명령 및 순서/각 native exit guard/compile 강제 조건/개별 프로세스 격리 유지. 목록 조회의 exit guard도 직전 1회 유지. 기존 두 변경 블록만 역변환 시 각 workflow 전체 원문과 일치. 별도 archive_product_detaches_model_group 최소 발견2 guard, ignored 목록, D03 변경, 나머지 모든 Step/Job/Workflow, trigger/concurrency, cache/profile, exact-SHA 보안 의무 및 운영 소스 불변.
+
+정상 경로에서 두 Step 각각 목록 4->1, 총 6회 감소. 전체 목록 조회 27->21, 전체 Cargo test 호출 267->261(compile132->129, manual135->132)이라는 D04 소스 집계 기준의 예상치이며 실제 완료 결과/시간/재컴파일량 미확인. 전체 목록 출력량은 늘 수 있고 후속 개별 조회 실패 시점은 단일 목록 조회로 통합되지만 실패는 그대로 차단. 직접 실행 파일 호출/교차 Step 공유/신규 검증/기존 검사 실행/완료 로그 재조회/추가 빌드/수동 CI/Work 모드 없음. 두 workflow와 업무추적표를 단일 정상 커밋으로 반영; 기존 자동 CI만 발동. D04-C PATCH, D04-D PARTIAL, D04-E 보류 유지. D01~03 및 CI-00~06 기존 판정, D03-E 보류, D05/06 후보 유지. 3/5분 목표 달성 선언 없음.
