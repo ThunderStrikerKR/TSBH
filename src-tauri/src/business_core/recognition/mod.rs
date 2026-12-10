@@ -854,9 +854,14 @@ fn official_address_spans(geometry:&SourceGeometry<'_>,evidence:Option<&Value>)
     for candidate in candidates{
         let start=byte(&candidate["start"])?;
         let end=byte(&candidate["end"])?;
-        let source=geometry.raw.get(start..end).filter(|s|!s.is_empty()&&!s.contains(['\r','\n']))
+        let source=geometry.raw.get(start..end).filter(|s|!s.is_empty())
             .ok_or_else(invalid)?;
-        if start<last_end||candidate["sourceText"].as_str()!=Some(source){return Err(invalid());}
+        // The only cross-line observation is an adjacent two-line base.
+        // Keep it as original-source review evidence, not a synthetic row.
+        let multiline=source.contains('\n');
+        if source.matches('\n').count()>1||
+            source.replace("\r\n","\n").contains('\r')||
+            start<last_end||candidate["sourceText"].as_str()!=Some(source){return Err(invalid());}
         last_end=end;
         match candidate["kind"].as_str(){
             Some("EXACT"|"NORMALIZED")=>{
@@ -866,7 +871,7 @@ fn official_address_spans(geometry:&SourceGeometry<'_>,evidence:Option<&Value>)
                     ||!candidate["postcode"].as_str().is_some_and(|s|s.len()==5&&s.bytes().all(|b|b.is_ascii_digit())){
                     return Err(invalid());
                 }
-                spans.push(DocumentSpan{start,end});
+                if !multiline{spans.push(DocumentSpan{start,end});}
             }
             Some("AMBIGUOUS")=>{},
             _=>return Err(invalid()),

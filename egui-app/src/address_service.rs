@@ -540,6 +540,7 @@ fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
     ).expect("compact administrative token"));
     let mut spans=Vec::new();
     let mut offset=0;
+    let mut previous_admin=None;
     for physical in raw.split_inclusive('\n'){
         let line=physical.trim_end_matches(['\r','\n']);
         for terminal in pattern.find_iter(line){
@@ -560,10 +561,25 @@ fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
                     std::iter::once(*official).chain(aliases.iter().copied())
                         .any(|prefix|terminal.as_str().strip_prefix(prefix)
                             .is_some_and(|tail|tail.chars().next().is_some_and(|c|('가'..='힣').contains(&c))))));
-            if (count==0&&!compact_start)||count>6||line[start..terminal.end()].chars().count()>160{continue;}
+            // An adjacent administrative-only line and a bare road/lot
+            // number at the start of this line can be queried as one
+            // original span. The core treats it as review-only, never as
+            // a synthesized single-line field or a delivery owner.
+            let absolute_start=if count==0&&!compact_start{
+                if !line[..terminal.start()].trim().is_empty(){continue;}
+                let Some(previous)=previous_admin else{continue;};
+                previous
+            }else{offset+start};
+            let absolute_end=offset+terminal.end();
+            if count>6||raw[absolute_start..absolute_end].chars().count()>160
+                ||spans.last().is_some_and(|&(_,end)|end>absolute_start){continue;}
             if spans.len()==SOURCE_ADDRESS_LIMIT{return None;}
-            spans.push((offset+start,offset+terminal.end()));
+            spans.push((absolute_start,absolute_end));
         }
+        let admin=line.trim();
+        let count=admin.split_whitespace().count();
+        previous_admin=(count>0&&count<=6&&admin.split_whitespace().all(source_administrative_token))
+            .then(||offset+line.len()-line.trim_start().len());
         offset+=physical.len();
     }
     Some(spans)

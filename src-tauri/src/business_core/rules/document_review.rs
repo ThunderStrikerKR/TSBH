@@ -70,6 +70,38 @@ pub fn install(order:&mut Value,evidence:&Value){
             materials.push(json!({"start":a,"end":b,"text":text,"kinds":[kind]}));
         }
     }
+    // Directory observations that never became lexical candidates still
+    // need document review. They are not recognition events, assignments
+    // or employee-confirmed learning labels. The core validated the
+    // original UTF-16 ranges before marking this input as applied.
+    if field(evidence,"officialAddressEvidenceApplied")==true{
+        let official=field(evidence,"recognitionContext").get("officialAddressEvidence")
+            .or_else(||evidence.get("officialAddressEvidence"));
+        if let Some(official)=official{
+            let sender=rows(field(evidence,"senderIsolationSpans"));
+            for candidate in rows(field(official,"candidates")){
+                let text=str_field(candidate,"sourceText");
+                let multiline=text.contains('\n');
+                if str_field(candidate,"kind")!="AMBIGUOUS"&&!multiline{continue;}
+                let Some((a,b))=span(candidate)else{continue;};
+                if text.is_empty()||text.encode_utf16().count() as u64!=b-a||
+                    sender.iter().filter_map(span).any(|(x,y)|x<b&&a<y){continue;}
+                // Keep physical line boundaries, so existing manual blocks
+                // can resolve each uncovered part without combining rows.
+                let mut at=a;
+                for line in text.split_inclusive('\n'){
+                    let part=line.trim();
+                    let leading=line.len()-line.trim_start().len();
+                    let start=at+line[..leading].encode_utf16().count() as u64;
+                    let end=start+part.encode_utf16().count() as u64;
+                    at+=line.encode_utf16().count() as u64;
+                    if part.is_empty()||end>b||original_spans.iter().any(|&(x,y)|x<=start&&end<=y)
+                        ||materials.iter().any(|m|span(m).is_some_and(|(x,y)|x<=start&&end<=y)){continue;}
+                    materials.push(json!({"start":start,"end":end,"text":part,"kinds":["address"]}));
+                }
+            }
+        }
+    }
     materials.sort_by_key(|m|span(m).unwrap_or_default());
     for m in &mut materials{
         if let Some(kinds)=m["kinds"].as_array_mut(){kinds.sort_by(|a,b|a.as_str().cmp(&b.as_str()));}
