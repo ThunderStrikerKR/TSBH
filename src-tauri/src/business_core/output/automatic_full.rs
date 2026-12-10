@@ -104,6 +104,8 @@ fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64)
         .cloned().unwrap_or_else(||first.get("accountMode").cloned().unwrap_or(Value::Null));
     if string(group,"accountMode")=="MANUAL"{
         view["accountId"]=group.get("accountId").cloned().unwrap_or(Value::Null);
+    }else if string(first,"accountMode")=="MANUAL"{
+        view["accountMode"]=json!("MANUAL");
     }
     Ok((view,contexts,step))
 }
@@ -265,6 +267,22 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
         "includeLinks":include_links
     }))
 }
+fn business_message_settings(state:&Value,view:&Value,client:&Value)->Value{
+    let mut settings=state["settings"].clone();
+    if let Some(name)=rules::directory_business_name(state,view,client){
+        let old=settings["automaticMessageTemplates"]["paymentGreeting"].as_str().unwrap_or("안녕하세요.");
+        let greeting=if old.trim()=="안녕하세요."{format!("안녕하세요 {name}입니다.")}
+            else{old.replace("반도스탠드",name)};
+        if !settings["automaticMessageTemplates"].is_object(){settings["automaticMessageTemplates"]=json!({});}
+        settings["automaticMessageTemplates"]["paymentGreeting"]=json!(greeting);
+    }
+    settings
+}
+fn copy_greeting(state:&Value,view:&Value)->String{
+    let client=resolved_client(state,view).unwrap_or(&Value::Null);
+    rules::directory_business_name(state,view,client).map(|name|format!("안녕하세요 {name}입니다."))
+        .unwrap_or_else(||"안녕하세요 반도스탠드입니다.".to_owned())
+}
 fn payment_signature(view:&Value,payment_text:&str,account:Option<&Value>,
     account_wire:&[Value])->Result<String,String>{
     let items=rows(view,"recipients").iter().map(|row|
@@ -301,8 +319,8 @@ pub(super) fn payment_notice(payload:&Value)->Result<Value,String>{
         "id":"","shippingFeeExcluded":false
     }));
     let account=account_for(state,&view,&client);
-    let rendered=payment(&payment_input(state,&view,&amounts,account,false)?,
-        &state["settings"])?;
+    let settings=business_message_settings(state,&view,&client);
+    let rendered=payment(&payment_input(state,&view,&amounts,account,false)?,&settings)?;
     Ok(json!({"payment":rendered["payment"]}))
 }
 /** Keep the original copy-only greeting helper in Rust too: request drafts
@@ -312,9 +330,11 @@ pub(super) fn decorate_copy(payload:&Value)->Result<Value,String>{
     let original=payload.get("text").and_then(Value::as_str)
         .ok_or("복사할 메시지 본문이 없습니다.")?;
     let include_greeting=is_true(payload,"includeGreeting");
+    let greeting=payload.get("greeting").and_then(Value::as_str)
+        .filter(|s|!s.trim().is_empty()).unwrap_or("안녕하세요 반도스탠드입니다.");
     let decorated=if include_greeting &&
-        !original.trim_start().starts_with("안녕하세요 반도스탠드입니다."){
-        format!("안녕하세요 반도스탠드입니다.\n\n{original}")
+        !original.trim_start().starts_with(greeting){
+        format!("{greeting}\n\n{original}")
     }else{original.to_string()};
     Ok(json!({"text":decorated}))
 }
@@ -349,7 +369,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
             else{format!("{plain}\n\n{}",links.join("\n"))};
         return Ok(json!({"phase":"request","text":if include_links{&linked}else{&plain},
             "textWithLinks":linked,"paymentIssues":[],"signature":null,
-            "validRequestLinks":links,"copied":false}));
+            "validRequestLinks":links,"copied":false,"copyGreeting":copy_greeting(state,&view)}));
     }
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
@@ -364,11 +384,12 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     // The link toggle changes formatting, not recipient calculations or
     // provisional product detection. Build the native payment input once.
     let mut payment_data=payment_input(state,&view,&amounts,account,true)?;
-    let payment_with_links=payment(&payment_data,&state["settings"])?;
+    let settings=business_message_settings(state,&view,&client);
+    let payment_with_links=payment(&payment_data,&settings)?;
     payment_data["includeLinks"]=json!(false);
-    let payment_without_links=payment(&payment_data,&state["settings"])?;
+    let payment_without_links=payment(&payment_data,&settings)?;
     let issues=price_issues(&view,&client,account,&amounts)?;
-    let greeting=render(&state["settings"],"paymentGreeting",&Value::Null)?;
+    let greeting=render(&settings,"paymentGreeting",&Value::Null)?;
     let payment_body=|value:&Value|{
         let pay=string(value,"payment");
         pay.strip_prefix(greeting.as_str()).map(str::trim_start).unwrap_or(pay).to_owned()
@@ -394,7 +415,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     let mut result=json!({
         "phase":string(&request,"phase"),"text":text,"textWithLinks":with_links,
         "paymentIssues":issues,"signature":signature,
-        "validRequestLinks":valid_links
+        "validRequestLinks":valid_links,"copyGreeting":copy_greeting(state,&view)
     });
     if is_true(payload,"includeCopyStatus"){
         result["copied"]=json!(copied());

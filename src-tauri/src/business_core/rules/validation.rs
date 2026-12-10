@@ -627,6 +627,7 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
                  field(old,"raw")!=field(order,"raw")||
                  field(old,"confirmationSnapshot")!=field(order,"confirmationSnapshot")||
                  field(old,"businessId")!=field(order,"businessId")||
+                 field(old,"businessName")!=field(order,"businessName")||
                  field(old,"salesChannelId")!=field(order,"salesChannelId")){
                 return Err("최초 확정 원문 / 시각 / 주문 스냅샷은 변경할 수 없습니다.".into());
             }
@@ -650,8 +651,9 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
             return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
         }
         if order_type=="RETAIL"&&field(order,"clientSnapshot")!=&
-            if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)}{
-            return Err("소매 주문의 주문처는 반도스탠드입니다.".into());
+            super::reconciliation::directory_company_party(state,&draft).unwrap_or_else(||
+                if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)}){
+            return Err("소매 주문의 사업자 정보를 확인하세요.".into());
         }
         if order_type=="RETAIL"{
             let problems=retail_issues(order,state);

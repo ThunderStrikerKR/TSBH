@@ -178,7 +178,18 @@ pub(crate) fn capture_order_directory(state:&Value,order:&mut Value,client:&Valu
         !channel.is_some_and(|c|field(c,"active").as_bool()!=Some(false)&&str_field(c,"businessId")==id){
         return Err("판매처와 연결 사업자를 확인하세요.".into());
     }
-    set(order,"businessId",json!(id))
+    set(order,"businessId",json!(id))?;
+    set(order,"businessName",field(business,"name").clone())
+}
+
+/// Preserve the first confirmation name rather than a subsequent rename.
+pub fn directory_business_name<'a>(state:&'a Value,order:&'a Value,client:&Value)->Option<&'a str>{
+    if has_value(field(order,"confirmedAt"))&&!str_field(order,"businessId").is_empty(){
+        let name=str_field(order,"businessName").trim();
+        if !name.is_empty(){return Some(name);}
+    }
+    let (business,_)=directory_context(state,order,client)?;
+    business.map(|b|str_field(b,"name").trim()).filter(|name|!name.is_empty())
 }
 
 /// Outer Some means directory policy applies; missing account must not
@@ -753,7 +764,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let actor=if str_field(payload,"actor").trim().is_empty() {
                 super::terminology::UNASSIGNED_ACTOR.to_string()
             } else {str_field(payload,"actor").to_string()};
-            let client=party(&state,&state["orders"][oi])
+            let mut client=party(&state,&state["orders"][oi])
                 .ok_or_else(||"거래처 정보를 확인하세요.".to_string())?.clone();
             let mut notices:Option<Value>=None;
             if next==3 && notice{
@@ -789,6 +800,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // The caller cannot supply a separate sender decision.
                 let mut selected_order=state["orders"][oi].clone();
                 capture_order_directory(&state,&mut selected_order,&client)?;
+                if str_field(&selected_order,"orderType")=="RETAIL"{
+                    if let Some(company)=super::reconciliation::directory_company_party(&state,&selected_order){
+                        client=company;
+                        set(&mut selected_order,"clientSnapshot",client.clone())?;
+                    }
+                }
                 state["orders"][oi]=selected_order;
                 let sender=super::reconciliation::sender_for_confirmation(
                     &state,&state["orders"][oi]);

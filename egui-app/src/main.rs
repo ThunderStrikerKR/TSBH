@@ -6937,6 +6937,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         Some((Arc::clone(board),group_index,ship_index))
     }
 
+    fn draft_business_name(&self)->Option<String>{
+        let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))?;
+        let mut order=serde_json::json!({});
+        row.attach_directory(&mut order);
+        let state=serde_json::json!({"settings":self.business_directory});
+        gateway::rules::directory_business_name(&state,&order,&serde_json::Value::Null).map(str::to_owned)
+    }
     fn reception_directory_selectors(&mut self,ui:&mut Ui){
         let Some(id)=self.active_id.as_deref()else{return;};
         let Some(row)=self.drafts.iter_mut().find(|r|r.id==id)else{return;};
@@ -7257,6 +7264,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // and neighboring message pane keep their established tokens.
             crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::DocumentBody);
             if !ocr_processing{self.reception_directory_selectors(ui);}
+            let business_name=self.draft_business_name();
             if ocr_processing {
                 // Match the React/Electron source-document blocking state:
                 // replace the entire source body instead of overlaying a
@@ -7359,7 +7367,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 );
                 if crate::composite_client::reception_client_summary_card_editable(
                     ui,card_rect,linked_id.is_some(),display,
-                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        if self.order_type==OrderType::Retail{business_name.as_deref().unwrap_or("반도스탠드")}else{name},
                         self.order_type!=OrderType::Retail
                 ){
                     open_client_chooser=true;
@@ -7434,7 +7442,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     );
                     if crate::composite_client::reception_client_summary_card_editable(
                         ui,card_rect,linked_id.is_some(),display,
-                        if self.order_type==OrderType::Retail{"반도스탠드"}else{name},
+                        if self.order_type==OrderType::Retail{business_name.as_deref().unwrap_or("반도스탠드")}else{name},
                         self.order_type!=OrderType::Retail
                     ){
                         open_client_chooser=true;
@@ -7919,7 +7927,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     gateway::ReadOperation::DecorateAutomaticCopy,
                     serde_json::json!({
                         "text":group.message_text(include_link.get() && has_links).unwrap_or(""),
-                        "includeGreeting":include_greeting
+                        "includeGreeting":include_greeting,"greeting":group.copy_greeting
                     })
                 );
                 let text=result.and_then(|rendered|rendered["text"].as_str()
@@ -8011,7 +8019,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 let text=draft_message.as_ref().and_then(|r|r.as_ref().ok())
                     .ok_or("복사할 문의 메시지가 없습니다.")?;
                 let rendered=self.gateway.execute(gateway::ReadOperation::DecorateAutomaticCopy,
-                    serde_json::json!({"text":text,"includeGreeting":include_greeting}))?;
+                    serde_json::json!({"text":text,"includeGreeting":include_greeting,
+                        "greeting":self.draft_business_name().map(|name|format!("안녕하세요 {name}입니다."))}))?;
                 rendered["text"].as_str().filter(|s|!s.trim().is_empty())
                     .map(str::to_owned).ok_or_else(||"복사할 메시지가 없습니다.".into())
             })();
@@ -12939,7 +12948,7 @@ mod reception_workflow_admission_integration_tests {
             id:"group:draft-1".into(),created_at:String::new(),dealer_name:String::new(),
             source_id:String::new(),source_number:None,dealer_id:String::new(),transferred:false,step:1,
             stage_validity:[true,false,false,false],needs_notice:false,total:None,vat_included:0,vat_excluded:0,shipments:vec![ship],
-            automatic_text:None,automatic_text_with_links:None,automatic_error:None,automatic_phase:None,automatic_signature:None,
+            automatic_text:None,automatic_text_with_links:None,automatic_error:None,automatic_phase:None,automatic_signature:None,copy_greeting:None,
             payment_copied:false,automatic_payment_issues:vec![],issues:vec![]
         }]}
     }

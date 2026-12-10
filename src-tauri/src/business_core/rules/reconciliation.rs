@@ -131,6 +131,16 @@ pub(super) fn company_client(state:&Value)->Value{
         "contact":"","tier":"retail","payment":"POSTPAID",
         "shippingFeeExcluded":false,"active":true,"identifiers":"","overrides":{}})
 }
+/// Own-company order identity is separate from the dispatch sender.
+pub(super) fn directory_company_party(state:&Value,order:&Value)->Option<Value>{
+    let (business,_)=super::workflow::directory_context(state,order,&Value::Null)?;
+    let business=business?;
+    let mut party=company_client(state);
+    for key in ["name","address","phone","mobile","postcode"]{
+        party[key]=json!(str_field(business,key));
+    }
+    Some(party)
+}
 // src/explicit-sender.ts: recognize only a line that begins with the
 // sender marker (after optional whitespace), followed by a colon.
 fn explicit_sender_name(line:&str)->Option<String>{

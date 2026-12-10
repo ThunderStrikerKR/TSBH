@@ -190,7 +190,7 @@ mod legacy_migration;
 pub(crate) mod shipping;
 mod remote_delivery;
 pub(crate) mod workflow;
-pub use workflow::{directory_account, party as workflow_party};
+pub use workflow::{directory_account, directory_business_name, party as workflow_party};
 mod workflow_stages;
 mod workflow_issues;
 mod workflow_preview;

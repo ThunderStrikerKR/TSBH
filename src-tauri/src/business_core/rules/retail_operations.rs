@@ -54,8 +54,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             let mut order=draft.clone();
             set(&mut order,"clientId",json!(""))?;
             set(&mut order,"raw",json!(""))?;
-            let party=super::validation::company_party(input);
+            let mut party=super::validation::company_party(input);
             super::workflow::capture_order_directory(input,&mut order,&party)?;
+            if let Some(company)=super::reconciliation::directory_company_party(input,&order){party=company;}
             let sender=super::reconciliation::sender_for_confirmation(input,&order);
             set(&mut order,"clientSnapshot",party.clone())?;
             set(&mut order,"senderSnapshot",sender.clone())?;
