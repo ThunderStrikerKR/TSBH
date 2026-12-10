@@ -19,7 +19,7 @@
 | GEN-02 | 복수 사업자·계좌·송하인·판매처 등록 | 소스 반영 | 2-01~2-04, 실제 업무 연결은 GEN-05 |
 | GEN-03 | 가격 등급 범용화 | 소스 반영 | 2-07 |
 | GEN-04 | 독립 출고지 및 배송 업무 범용화 | 소스 구현 종결 | 265~267차, 2-08~2-11, 2b73a53b; 전체 CI 최종 통과로 간주하지 않음 |
-| GEN-05 | 사업자·판매처별 업무 통합 및 기존 데이터 호환 | 소스 반영 | 5/5 소스 반영 및 GEN-05 관련 CI 책임 12/12 증거 확보. 기존 실사용 조건 미확정으로 최종 종결 보류 |
+| GEN-05 | 사업자·판매처별 업무 통합 및 기존 데이터 호환 | 소스 반영 | 5/5 소스 반영 및 GEN-05 관련 CI 책임 12/12 증거 확보. 271차 최적화 관련 CI 책임 10/10 증거 확보 및 CI 종결. 기존 실사용 조건 미확정으로 최종 종결 보류 |
 | CAFE24 | 인증·복수 쇼핑몰 및 주문·상품·배송 통합 | 사용자 보류 | docs/cafe24/README.md 연구 결과 유지, 운영 코드 통합 금지 |
 
 ## GEN-05 세부 업무
@@ -154,3 +154,12 @@
 - 0dbb66a0 이후 기존 MAIN push 완료 목록에서 미판정 dependency security 실행 2개 신규 종료 확인: 48605967790(50064fc2, 2026-12-10 17:35:11Z 생성, 17:39:27Z 종료) cancelled, 48606805021(6be78c053, 17:39:22Z 생성, 17:43:10Z 종료) cancelled. 신규 성공 0/취소 2/실패 0. 기존 48603763464 취소 및 이전 성공/취소 상세·로그 재조회 없음. 조회 범위 전체 완료 33개 중 해당 책임 신규 2개만 판정. 성공 후보가 없어 대체 성공 인정 및 소스/검사 계약 동일성 대조 대상 없음. 취소를 실제 결함이나 PASS로 간주하지 않음.
 - 기존 9/10 성공 증거 유지. E0425 해소 및 XLSX 복원 종결 유지. Python 및 세 Rust lockfile의 기존 성공은 보존하되 전체 dependency security의 후속 성공 증거로 확대하지 않음. 결산 복합 오류 분기 직접 실행 증거 미확인 및 기존 실사용 두 조건, GEN-01/CAFE24 보류 유지. 전체 최적화 CI 종결 보류.
 - 실제 실패/추가 수정 대상 없음. 운영 소스/DB 변경, 신규 최적화/검증 업무, 추가 빌드, 수동 CI, Work 모드 없음. 다음은 기존 자동 dependency security의 신규 완료 결과만 회수; 성공 후보가 생기면 0dbb66a0 이후 관련 의존성/검사 계약 및 소스 변경 범위를 대조하여 인정 여부 판정. 이전 판정 ID 반복 금지.
+
+### 271차 전체 GEN-01~05 최적화 CI 공식 종결
+
+- 신규 완료 dependency security 48609594674(7909eda69af5ca2a45fab4f1a89b77e235da937e, 2026-12-10 17:53:21Z 생성, 17:59:38Z 종료) success. 신규 성공 1/취소 0/실패 0. 이전 성공·취소 상세/로그 재조회 없음.
+- 기존 5개 Job 완료 증거: Python 149377963980 정확한 OCR inventory/hash-locked scanner 성공; Rust data access 149377964384, egui 149377964390, packaging 149377964538 각각 exact committed lockfile/resolved graph/pinned RustSec 감사 성공, 조건부 mismatch diagnostic skipped. XLSX-resource 149377964579 성공: Windows hash-locked Python scanner, 실제 XLSX boundary regression, isolated DB path/private permissions/factory archive, release security gate parse-only, OCR integrity/candidate preparation/native metadata, isolated packaging bootstrap, normal 5000-row aggregate, error/archive reuse, synthetic backup/restore 모두 성공. 조건부 skip 및 parse-only를 실제 release 실행으로 확대하지 않음.
+- 0dbb66a0→7909eda6 compare ahead, 13개 변경 파일: egui compile/manual classification workflow 2개, 주소/거래처 연계 소스 및 문서. security-dependency-audit.yml 및 Cargo manifests/lockfiles, Python lock/inventory, security 감사 관련 파일 변경 없음. lib.rs 변경은 거래처 주소 preview/commit export 추가로 기존 native_rules official_remote_locality export 유지, gateway 변경은 거래처 주소 reconciliation preview 추가. 기존 settlement/history/shipping/pricing/workflow/사업자 scope 구현 보존. 전 소스 동일은 아니며 해당 보안 검사 책임에 한정하여 후속 대체 성공 인정.
+- 공식 판정: 최적화 관련 CI 책임 10/10 증거 확보로 CI 종결(CLOSED). 이전 9개 성공 증거 재사용; 의존성 보안 마지막 책임 종결. E0425 수정 및 XLSX 복원 종결 유지. 세 최적화 커밋 자체의 실행 이력은 성공/취소 구분 그대로 보존. 최신 MAIN 전체의 모든 CI PASS나 배포 승인으로 확대하지 않는다.
+- 전체 범용화 GEN-05 공식 실사용 종결은 기존 두 조건 미확정으로 보류(기존 실행본의 주문 내역 사업자/판매처 범위 조회 및 일일 결산 귀속). 결산 복합 오류 우선순위는 소스 정적 보존 및 관련 회귀 성공으로 기록, 특정 분기 직접 실행 증거는 미확인으로 보존. 실제 성능/메모리 절감률 미측정. GEN-01/CAFE24 사용자 보류 유지. 신규 검증 업무 생성 또는 기존 검증 의무 완화 없음.
+- 실제 실패 및 추가 수정 대상 없음. 운영 소스/DB 변경 0, 신규 최적화/검증, 추가 빌드, 수동 CI, Work 모드 없음. 271차 최적화 CI 반복 회수 종료. 기존 실사용 결과가 제출되는 경우 해당 기존 조건만 판정하며 별도 승인 조건 유지.
