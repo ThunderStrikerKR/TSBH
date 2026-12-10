@@ -269,7 +269,8 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
     }))
 }
 fn business_message_settings(state:&Value,view:&Value,client:&Value)->Value{
-    let mut settings=state["settings"].clone();
+    // Payment rendering consumes templates only, never the other settings.
+    let mut settings=json!({"automaticMessageTemplates":state["settings"]["automaticMessageTemplates"]});
     if let Some(name)=rules::directory_business_name(state,view,client){
         let old=settings["automaticMessageTemplates"]["paymentGreeting"].as_str().unwrap_or("안녕하세요.");
         let greeting=if old.trim()=="안녕하세요."{format!("안녕하세요 {name}입니다.")}

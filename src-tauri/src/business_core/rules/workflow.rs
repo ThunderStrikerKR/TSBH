@@ -147,6 +147,11 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
 pub(crate) fn directory_context<'a>(
     state:&'a Value,order:&Value,client:&Value
 )->Option<(Option<&'a Value>,Option<&'a Value>)>{
+    directory_context_with_draft_lock(state,order,client,false)
+}
+fn directory_context_with_draft_lock<'a>(
+    state:&'a Value,order:&Value,client:&Value,allow_locked_draft:bool
+)->Option<(Option<&'a Value>,Option<&'a Value>)>{
     let settings=field(state,"settings");
     let channel_id=str_field(order,"salesChannelId");
     let channel=if channel_id.is_empty(){None}
@@ -155,7 +160,7 @@ pub(crate) fn directory_context<'a>(
     let business_id=if !explicit.is_empty(){explicit}
         else if !channel_id.is_empty(){
             channel.map(|c|str_field(c,"businessId")).unwrap_or("")
-        }else if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+        }else if has_value(field(order,"confirmedAt"))||(!allow_locked_draft&&flag(order,"pricesLocked")){
             ""
         }else{
             let preferred=str_field(client,"defaultBusinessId");
@@ -172,9 +177,11 @@ pub(crate) fn directory_context<'a>(
 pub(crate) fn capture_order_directory(state:&Value,order:&mut Value,client:&Value)->Result<(),String>{
     // This helper runs only on a new/working order, including a repriced
     // draft whose prices have already been locked. Do not treat it as legacy.
-    let mut draft=order.clone();
-    if !has_value(field(&draft,"confirmedAt")){set(&mut draft,"pricesLocked",json!(false))?;}
-    let Some((business,channel))=directory_context(state,&draft,client)else{
+    if !has_value(field(order,"confirmedAt"))&&!order.is_object(){
+        // Preserve the original malformed-order error from the setter.
+        return set(order,"pricesLocked",json!(false));
+    }
+    let Some((business,channel))=directory_context_with_draft_lock(state,order,client,true)else{
         if !has_value(field(order,"confirmedAt")){
             order.as_object_mut().ok_or("주문 형식 오류")?.remove("businessName");
         }

@@ -99,17 +99,23 @@ fn changed(saved:&Value,edited:&Value)->bool{
 }
 /// Prepare an explicit, non-destructive import of populated legacy settings.
 /// Blank factory defaults are not evidence of a registered company.
-fn legacy_directory_import(draft:&Value)->Option<Value>{
-    let name=field(draft,"senderName");
+fn legacy_directory_import_flags(draft:&Value)->(bool,bool){
+    let name=draft["senderName"].as_str().unwrap_or("");
     let sender_present=!name.trim().is_empty() &&
         ["senderAddress","senderPostcode","senderPhone","senderMobile"].iter()
-            .any(|key|!field(draft,key).trim().is_empty());
-    let brand_account=|key:&str|field(&draft["brandAccounts"],key);
+            .any(|key|!draft[*key].as_str().unwrap_or("").trim().is_empty());
     let bando_present=(sender_present&&name.trim()=="반도스탠드")||
-        ["BANDOSTAND","BANDOMALL"].iter().any(|key|!brand_account(key).is_empty());
+        ["BANDOSTAND","BANDOMALL"].iter().any(|key|!draft["brandAccounts"][*key].as_str().unwrap_or("").is_empty());
+    (sender_present&&draft["senderProfiles"].as_array().is_none_or(Vec::is_empty),
+        bando_present&&draft["businessProfiles"].as_array().is_none_or(Vec::is_empty))
+}
+fn legacy_directory_import(draft:&Value)->Option<Value>{
+    let (import_sender,import_business)=legacy_directory_import_flags(draft);
+    if !import_sender&&!import_business{return None;}
+    let name=field(draft,"senderName");
+    let brand_account=|key:&str|field(&draft["brandAccounts"],key);
     let mut next=draft.clone();
-    let mut changed=false;
-    if sender_present&&draft["senderProfiles"].as_array().is_none_or(Vec::is_empty){
+    if import_sender{
         next["senderProfiles"]=json!([{
             "id":"legacy-default-sender","name":name,"active":true,
             "postcode":field(draft,"senderPostcode"),
@@ -117,9 +123,8 @@ fn legacy_directory_import(draft:&Value)->Option<Value>{
             "phone":field(draft,"senderPhone"),"mobile":field(draft,"senderMobile"),
             "officialAddress":draft["senderOfficialAddress"].clone()
         }]);
-        changed=true;
     }
-    if bando_present&&draft["businessProfiles"].as_array().is_none_or(Vec::is_empty){
+    if import_business{
         let mut profiles=Vec::new();
         for (key,id,name) in [
             ("BANDOSTAND","legacy-bandostand","반도스탠드"),
@@ -141,9 +146,8 @@ fn legacy_directory_import(draft:&Value)->Option<Value>{
             profiles.push(row);
         }
         next["businessProfiles"]=json!(profiles);
-        changed=true;
     }
-    changed.then_some(next)
+    Some(next)
 }
 
 fn account_complete(account:&Value)->bool {
@@ -636,10 +640,12 @@ impl SettingsView{
         self.show_work_settings(ui,editable,gateway);
     }
     fn show_legacy_import(&mut self,ui:&mut Ui,editable:bool){
-        let Some(import)=legacy_directory_import(&self.draft)else{return;};
+        let (sender,business)=legacy_directory_import_flags(&self.draft);
+        if !sender&&!business{return;}
         card(ui,"기존 설정 이관",|form|{
             form.label(typography::body("기존 송하인과 반도 사업자별 추천 계좌를 등록 목록으로 복사합니다. 기존 정보는 유지되며 저장 전 확인할 수 있습니다."));
             if crate::button::action(form,"기존 설정 가져오기",ButtonRole::Standard,editable).clicked(){
+                let Some(import)=legacy_directory_import(&self.draft)else{return;};
                 match bando_data_access::validate_business_directory(&import){
                     Ok(())=>{
                         self.draft=import;
@@ -653,9 +659,12 @@ impl SettingsView{
         ui.add_space(theme::SPACE_12);
     }
     fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool){
-        let mut rows=canonical("dispatchLocations",self.draft.get("dispatchLocations"))
-            .as_array().cloned().unwrap_or_default();
-        let senders=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let existing=self.draft.get_mut("dispatchLocations").and_then(Value::as_array_mut).map(std::mem::take);
+        let was_array=existing.is_some();
+        let mut rows=existing.unwrap_or_else(||match canonical("dispatchLocations",self.draft.get("dispatchLocations")){
+            Value::Array(rows)=>rows,_=>Vec::new(),
+        });
+        let senders=self.draft["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         card(ui,"출고지 관리",|form|{
             form.label(typography::body("출고지 이름과 송하인을 등록합니다. 기존 출고 방식은 유지되며 신규 출고지의 업무 연결은 후속 전환에서 제공됩니다."));
             if crate::button::action(form,"＋ 추가",ButtonRole::Standard,editable).clicked(){
@@ -669,7 +678,7 @@ impl SettingsView{
                     content.add_enabled_ui(editable,|form|{
                         edit_input_width(form,row,"name","출고지 명칭",f32::INFINITY);
                         edit_input_width(form,row,"address","주소",f32::INFINITY);
-                        directory_picker(form,row,"senderId","기본 송하인",&senders,false);
+                        directory_picker(form,row,"senderId","기본 송하인",senders,false);
                         let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                         let mut mode=field(row,"mode");
                         crate::popup::modal_labeled_row_with_width(form,"출고 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -692,16 +701,18 @@ impl SettingsView{
             });
             ui.add_space(theme::SPACE_12);
         }
-        let next=json!(rows);
-        if next!=canonical("dispatchLocations",self.draft.get("dispatchLocations")){
+        let next=Value::Array(rows);
+        if was_array||next!=canonical("dispatchLocations",self.draft.get("dispatchLocations")){
             self.draft["dispatchLocations"]=next;
         }
     }
     fn show_directory(&mut self,ui:&mut Ui,editable:bool,key:&str,title:&str){
-        let mut rows=self.draft[key].as_array().cloned().unwrap_or_default();
-        let accounts=self.draft["accounts"].as_array().cloned().unwrap_or_default();
-        let senders=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
-        let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+        let existing=self.draft.get_mut(key).and_then(Value::as_array_mut).map(std::mem::take);
+        let was_array=existing.is_some();
+        let mut rows=existing.unwrap_or_default();
+        let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let senders=self.draft["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         card(ui,title,|content|{
             content.add_enabled_ui(editable,|form|{
                 if crate::button::action(form,"＋ 추가",ButtonRole::Standard,true).clicked(){
@@ -723,11 +734,11 @@ impl SettingsView{
                             edit_input_width(form,row,field,label,f32::INFINITY);
                         }
                         if key=="salesChannels"{
-                            directory_picker(form,row,"businessId","연결 사업자",&businesses,false);
+                            directory_picker(form,row,"businessId","연결 사업자",businesses,false);
                         }
                         if key!="senderProfiles"{
-                            directory_picker(form,row,"accountId","주 사용 계좌",&accounts,true);
-                            directory_picker(form,row,"senderId","기본 송하인",&senders,false);
+                            directory_picker(form,row,"accountId","주 사용 계좌",accounts,true);
+                            directory_picker(form,row,"senderId","기본 송하인",senders,false);
                         }
                         let active=row["active"].as_bool().unwrap_or(true);
                         if crate::button::action(form,if active{"사용 중지"}else{"사용 재개"},ButtonRole::Standard,true).clicked(){
@@ -738,7 +749,7 @@ impl SettingsView{
             });
             ui.add_space(theme::SPACE_12);
         }
-        if self.draft[key].as_array().is_some()||!rows.is_empty(){self.draft[key]=json!(rows);}
+        if was_array||!rows.is_empty(){self.draft[key]=Value::Array(rows);}
     }
     fn show_work_settings(
         &mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>

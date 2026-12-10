@@ -1,6 +1,6 @@
 //! Port of shippingBundles / recommendShipping in src/shipping.ts.
 //! Tariff selection is read-only; historical shipment charges are not rewritten.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,HashMap};
 use serde_json::{json, Value};
 use super::{checked_sum, field, find_by_id, flag, has_value, rows, safe, str_field};
 
@@ -205,15 +205,22 @@ pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
 
 /// Preserve the legacy ordering of quote bundles. Additional locations
 /// are grouped by their exact IDs, never by their common dispatch mode.
-fn quote_origins<'a>(recipient:&'a Value,state:&Value)->Result<Vec<&'a str>,String>{
-    let mut origins=vec!["STORE","FACTORY"];
+fn quote_items<'a>(recipient:&'a Value,state:&Value)->Result<Vec<(&'a str,Vec<&'a Value>)>,String>{
+    let mut origins=vec![("STORE",Vec::new()),("FACTORY",Vec::new())];
+    let mut positions=HashMap::from([("STORE",0usize),("FACTORY",1usize)]);
     for item in rows(field(recipient,"items")){
         let id=str_field(item,"origin");
-        if id.is_empty()||origins.contains(&id){continue;}
-        if !registered_dispatch_location(state,id){
-            return Err("등록되지 않은 출고지의 상품이 있습니다. 출고지를 확인하세요.".into());
-        }
-        origins.push(id);
+        if id.is_empty(){continue;}
+        let index=if let Some(index)=positions.get(id){*index}else{
+            if !registered_dispatch_location(state,id){
+                return Err("등록되지 않은 출고지의 상품이 있습니다. 출고지를 확인하세요.".into());
+            }
+            let index=origins.len();
+            positions.insert(id,index);
+            origins.push((id,Vec::new()));
+            index
+        };
+        origins[index].1.push(item);
     }
     Ok(origins)
 }
@@ -226,9 +233,7 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let mut bundles: Vec<Value> = Vec::new();
     let mut versions_for_string: Vec<String> = Vec::new();
     for recipient in rows(field(order,"recipients")) {
-        for origin in quote_origins(recipient,state)? {
-            let items: Vec<Value> = rows(field(recipient,"items")).iter()
-                .filter(|i| str_field(i,"origin") == origin).cloned().collect();
+        for (origin,items) in quote_items(recipient,state)? {
             if items.is_empty() { continue; }
             let mut grouped: BTreeMap<String,i64> = BTreeMap::new();
             for item in &items {
@@ -254,10 +259,10 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 continue;
             }
             let mut versions = combination_versions(&key,shipping,state);
-            let mut by_group: Vec<(String,Vec<Value>,Value,String)> = Vec::new();
+            let mut by_group: Vec<(String,Vec<&Value>,&Value,String)> = Vec::new();
             let mut unknown = false;
             let mut expired = false;
-            for item in &items {
+            for &item in &items {
                 // A new automatic quote must not consume a retired tariff.
                 // Previously approved charges are owned by the shipment and
                 // preserved by reconciliation, not by this current-rate lookup.
@@ -292,10 +297,10 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 let name = group.map(|g| str_field(g,"name"))
                     .unwrap_or_else(|| str_field(product,"name")).to_string();
                 if let Some(entry) = by_group.iter_mut().find(|(k,_,_,_)| *k == effective) {
-                    entry.1.push(item.clone());
-                    entry.2 = rule.clone();
+                    entry.1.push(item);
+                    entry.2 = rule;
                 } else {
-                    by_group.push((effective,vec![item.clone()],rule.clone(),name));
+                    by_group.push((effective,vec![item],rule,name));
                 }
             }
             let values = versions_value(&versions);

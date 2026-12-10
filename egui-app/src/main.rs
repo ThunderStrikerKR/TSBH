@@ -1478,7 +1478,8 @@ impl BandoEgui {
                     self.reception_metadata_revision=revision;
                     self.reception_metadata_ready=true;
                     if let Some(metadata)=metadata{
-                        self.business_directory=metadata.business_directory;
+                        self.business_directory=serde_json::json!({});
+                        self.business_directory["settings"]=metadata.business_directory;
                         if let Some(locations)=metadata.dispatch_locations{
                             crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
                         }
@@ -6954,27 +6955,29 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))?;
         let mut order=serde_json::json!({});
         row.attach_directory(&mut order);
-        let state=serde_json::json!({"settings":self.business_directory});
+        let state=&self.business_directory;
         let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
             .and_then(|id|self.client_business_defaults.get(id))});
-        gateway::rules::directory_business_name(&state,&order,&client).map(str::to_owned)
+        gateway::rules::directory_business_name(state,&order,&client).map(str::to_owned)
     }
     fn reception_directory_selectors(&mut self,ui:&mut Ui){
         let Some(id)=self.active_id.as_deref()else{return;};
         let Some(row)=self.drafts.iter_mut().find(|r|r.id==id)else{return;};
-        let businesses=self.business_directory["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let channels=self.business_directory["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let businesses=self.business_directory["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let channels=self.business_directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if businesses.is_empty()&&row.business_id.is_none(){return;}
         let enabled=self.reception_metadata_ready&&self.workflow_action.is_none()&&self.client_change.is_none()&&
             self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none();
         let old=(row.business_id.clone(),row.sales_channel_id.clone());
         let mut order=serde_json::json!({});
         row.attach_directory(&mut order);
-        let state=serde_json::json!({"settings":self.business_directory});
+        let state=&self.business_directory;
         let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
             .and_then(|id|self.client_business_defaults.get(id))});
-        let automatic_caption=gateway::rules::directory_business_name(&state,&order,&client)
-            .map(|name|format!("자동 · {name}")).unwrap_or_else(||"사업자 자동 선택".into());
+        let automatic_caption=if row.business_id.is_none(){
+            gateway::rules::directory_business_name(state,&order,&client)
+                .map(|name|format!("자동 · {name}")).unwrap_or_else(||"사업자 자동 선택".into())
+        }else{String::new()};
         ui.push_id(("reception-business-directory",id),|ui|{
             ui.horizontal(|ui|{
                 let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.0).max(1.0);

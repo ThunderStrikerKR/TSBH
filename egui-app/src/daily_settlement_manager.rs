@@ -160,17 +160,20 @@ fn fetch(gateway:&dyn BandoGateway,date:&str,scope:&crate::business_scope::Busin
     let history=gateway.execute(ReadOperation::ListOrderHistory,json!({
         "state":&state,"query":"","date":date,"businessScope":scope.payload()
     }))?;
-    let mut report=gateway.execute(ReadOperation::PrepareSettlement,json!({
-        "state":&state,"date":date,"historyRows":history,"businessScope":scope.payload()
-    }))?;
+    let revision=state["revision"].clone();
+    let directory=crate::business_scope::directory(&state);
+    let mut payload=json!({"date":date,"businessScope":scope.payload()});
+    payload["state"]=state;
+    payload["historyRows"]=history;
+    let mut report=gateway.execute(ReadOperation::PrepareSettlement,payload)?;
     if report["date"].as_str()!=Some(date) ||
         report.get("orderRows").and_then(Value::as_array).is_none() ||
         report.get("paymentRows").and_then(Value::as_array).is_none() ||
         report.get("warnings").and_then(Value::as_array).is_none() ||
-        report["revision"]!=state["revision"]{
+        report["revision"]!=revision{
         return Err("결산 정보를 불러오지 못했습니다.".into());
     }
-    report["businessDirectory"]=crate::business_scope::directory(&state);
+    report["businessDirectory"]=directory;
     Ok(report)
 }
 

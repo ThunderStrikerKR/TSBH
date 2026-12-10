@@ -177,13 +177,15 @@ fn fetch(
         "dateBasis":basis.key(),"businessScope":scope.payload(),
         "trackingOrder":tracking_metadata(&state)
     }))?;
-    let entries=value.as_array().ok_or("주문내역을 불러오지 못했습니다.")?;
-    Ok(HistorySnapshot{state,rows:entries.clone()})
+    let Value::Array(entries)=value else{return Err("주문내역을 불러오지 못했습니다.".into());};
+    let directory=crate::business_scope::directory(&state);
+    Ok(HistorySnapshot{state,rows:entries,directory})
 }
 
 struct HistorySnapshot {
     state:Value,
     rows:Vec<Value>,
+    directory:Value,
 }
 
 struct DeliveryCopyEntry {
@@ -973,8 +975,8 @@ impl OrderHistoryManager {
     }
     fn poll(&mut self){
         match self.refresh_job.poll(){
-            Some(Ok(snapshot))=>{
-                self.business_directory=crate::business_scope::directory(&snapshot.state);
+            Some(Ok(mut snapshot))=>{
+                self.business_directory=std::mem::take(&mut snapshot.directory);
                 self.refresh_job.publish(&mut self.snapshot,snapshot);self.geometry_cache.invalidate();
                 self.error=None;
             }
@@ -1533,6 +1535,7 @@ mod tests{
     #[test]
     fn expanded_order_groups_two_recipients_and_preserves_full_delivery_details(){
         let snapshot=HistorySnapshot{
+            directory:Value::Null,
             state:json!({"workflow":{"shipments":[
                 {"id":"s1","orderId":"o1","recipientId":"r1",
                  "tracking":{"parcel":"123456789"},
@@ -1577,6 +1580,7 @@ mod tests{
         // Multiple shipments for one recipient now occupy TWO individual
         // one-line blocks; values cannot be merged across shipment IDs.
         let mut multiple=HistorySnapshot{
+            directory:Value::Null,
             state:snapshot.state.clone(),rows:snapshot.rows.clone()
         };
         multiple.state["workflow"]["shipments"].as_array_mut().unwrap().push(
@@ -1738,6 +1742,7 @@ mod tests{
         use egui::{Event,Modifiers,PointerButton,Pos2};
         let ctx=crate::ui_test_support::test_context();
         let snapshot=HistorySnapshot{
+            directory:Value::Null,
             state:json!({"workflow":{"shipments":[]}}),
             rows:vec![json!({"order":{"id":"o1","createdAt":"2026-12-02T09:00:00+09:00"},
                 "client":{"name":"합성 거래처"},"recipients":[],
@@ -1809,6 +1814,7 @@ mod tests{
     #[test]
     fn employee_approval_column_sorts_by_confirmation_date_and_keeps_unknown_last(){
         let snapshot=HistorySnapshot{
+            directory:Value::Null,
             state:json!({"workflow":{"shipments":[]}}),
             rows:vec![
                 json!({"order":{"id":"a"},
@@ -1903,7 +1909,7 @@ mod tests{
             NaiveDate::from_ymd_opt(2025,2,1).unwrap());
         assert_eq!(shift_calendar_month(leap,-2),
             NaiveDate::from_ymd_opt(2023,12,1).unwrap());
-        let snapshot=HistorySnapshot{state:json!({"workflow":{"shipments":[]}}),rows:vec![
+        let snapshot=HistorySnapshot{directory:Value::Null,state:json!({"workflow":{"shipments":[]}}),rows:vec![
             json!({"order":{"id":"o1"},"recipients":[{"id":"r1","items":[
                 {"id":"i1","name":"BD 709"}]}],"status":"처리 중"})
         ]};
@@ -1918,7 +1924,7 @@ mod tests{
 impl OrderHistoryManager {
     pub(crate) fn geometry_fixture(gateway:Arc<dyn BandoGateway>,ctx:egui::Context,_tab:usize,loaded:bool)->Self{
         let mut page=Self::new(gateway,ctx);
-        page.refresh_job.reset(); if loaded{page.snapshot=Some(HistorySnapshot{state:serde_json::json!({}),rows:Vec::new()});}
+        page.refresh_job.reset(); if loaded{page.snapshot=Some(HistorySnapshot{directory:Value::Null,state:serde_json::json!({}),rows:Vec::new()});}
         page
     }
 
@@ -1927,7 +1933,7 @@ impl OrderHistoryManager {
         self.error=None;
         Box::new(move |answer|{
             let result=answer.map(|count|{
-                HistorySnapshot{state:json!({"workflow":{"shipments":[]}}),rows:(0..count).map(|i|json!({"order":{"id":format!("geometry-o-{i}"),"createdAt":"2026-11-24T08:00:00+09:00"},"client":{"name":format!("검증 거래처 {i:03}")},"recipients":[{"id":format!("r-{i}"),"name":"합성 수취인","items":[{"id":format!("i-{i}"),"name":"BD 709 긴 품목명 검증","quantity":2},{"id":format!("j-{i}"),"name":"Desk TS 옵션 검증","quantity":1}]}],"total":123456,"status":"처리 중"})).collect()}
+                HistorySnapshot{directory:Value::Null,state:json!({"workflow":{"shipments":[]}}),rows:(0..count).map(|i|json!({"order":{"id":format!("geometry-o-{i}"),"createdAt":"2026-11-24T08:00:00+09:00"},"client":{"name":format!("검증 거래처 {i:03}")},"recipients":[{"id":format!("r-{i}"),"name":"합성 수취인","items":[{"id":format!("i-{i}"),"name":"BD 709 긴 품목명 검증","quantity":2},{"id":format!("j-{i}"),"name":"Desk TS 옵션 검증","quantity":1}]}],"total":123456,"status":"처리 중"})).collect()}
             });
             finish(result);
         })

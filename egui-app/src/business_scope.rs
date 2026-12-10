@@ -49,22 +49,28 @@ fn select(ui:&mut Ui,salt:&str,current:&mut Option<String>,options:&Value,all:&s
 /// Include inactive directory entries and persisted historical IDs, even when
 /// an entry no longer exists in the current settings. Never infer ownership.
 pub(crate) fn directory(state:&Value)->Value{
-    let project=|key:&str,id_key:&str,name_key:&str|{
-        let mut entries=BTreeMap::<String,String>::new();
+    fn registered<'a>(state:&'a Value,key:&str)->BTreeMap<&'a str,&'a str>{
+        let mut entries=BTreeMap::new();
         for row in state["settings"][key].as_array().into_iter().flatten(){
             if let Some(id)=row["id"].as_str().filter(|id|!id.is_empty()){
-                entries.insert(id.to_owned(),row["name"].as_str()
-                    .filter(|name|!name.is_empty()).unwrap_or(id).to_owned());
+                entries.insert(id,row["name"].as_str().filter(|name|!name.is_empty()).unwrap_or(id));
             }
         }
-        for order in state["orders"].as_array().into_iter().flatten(){
-            if let Some(id)=order[id_key].as_str().filter(|id|!id.is_empty()){
-                entries.entry(id.to_owned()).or_insert_with(||order[name_key].as_str()
-                    .filter(|name|!name.is_empty()).unwrap_or(id).to_owned());
-            }
+        entries
+    }
+    fn historical<'a>(entries:&mut BTreeMap<&'a str,&'a str>,order:&'a Value,id_key:&str,name_key:&str){
+        if let Some(id)=order[id_key].as_str().filter(|id|!id.is_empty()){
+            entries.entry(id).or_insert_with(||order[name_key].as_str()
+                .filter(|name|!name.is_empty()).unwrap_or(id));
         }
-        entries.into_iter().map(|(id,name)|json!({"id":id,"name":name})).collect::<Vec<_>>()
-    };
-    json!({"businessProfiles":project("businessProfiles","businessId","businessName"),
-        "salesChannels":project("salesChannels","salesChannelId","salesChannelName")})
+    }
+    let mut businesses=registered(state,"businessProfiles");
+    let mut channels=registered(state,"salesChannels");
+    for order in state["orders"].as_array().into_iter().flatten(){
+        historical(&mut businesses,order,"businessId","businessName");
+        historical(&mut channels,order,"salesChannelId","salesChannelName");
+    }
+    let project=|entries:BTreeMap<&str,&str>|Value::Array(entries.into_iter()
+        .map(|(id,name)|json!({"id":id,"name":name})).collect());
+    json!({"businessProfiles":project(businesses),"salesChannels":project(channels)})
 }
