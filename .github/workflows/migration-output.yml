@@ -62,35 +62,36 @@ jobs:
             tests/rust-migration/recognition -> ../../../.cargo-target
             tests/rust-migration/rules -> ../../../.cargo-target
       - name: Compile and run independent Rust output tests
-        run: cargo test --manifest-path tests/rust-migration/output/Cargo.toml
+        # Keep standalone output fixtures and compilation. Shared production
+        # module unit tests run once in the integrated library below.
+        run: cargo test --manifest-path tests/rust-migration/output/Cargo.toml --lib -- --skip output:: --skip rules:: --skip recognition::
       - name: Execute actual three-domain Rust dispatcher tests
-        run: cargo test --manifest-path tests/rust-migration/integration/Cargo.toml -- --nocapture
+        run: cargo test --manifest-path tests/rust-migration/integration/Cargo.toml --lib -- --nocapture
       - name: Verify supplied Hongcheon school order through native recognition
+        if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml hongcheon_school_reception_keeps_two_phones_and_three_order_quantities -- --nocapture
       - name: Verify 20 native reception documents and exact recipient ownership
+        if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml regressions::order_ -- --nocapture
       - name: Verify native recipient regressions and evidence links without TypeScript
+        if: steps.precision.outputs.recognition_owner != 'true'
         run: |
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml recipient_regressions:: -- --nocapture \
             --skip recipient_regressions::baseline_weight_experiment_report \
             --skip recipient_regressions::sender_direction_weight_grid_report \
             --skip recipient_regressions::sender_direction_failure_audit_report
       - name: Run existing recognition weight experiments and diagnostics when relevant
-        if: steps.precision.outputs.full != 'false'
+        if: steps.precision.outputs.full != 'false' && steps.precision.outputs.recognition_owner != 'true'
         run: |
           set -euo pipefail
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::baseline_weight_experiment_report -- --exact --nocapture
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_weight_grid_report -- --exact --nocapture
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_failure_audit_report -- --exact --nocapture
       - name: Verify ten native institution and recipient boundary cases
+        if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml regressions::institution_ -- --nocapture
       - name: Verify independent native price, freight, VAT and workflow contracts
-        run: 'cargo test --manifest-path tests/rust-migration/rules/Cargo.toml regression:: -- --nocapture'
-      - name: Verify live recipient-level reception quote and VAT calculations
-        run: cargo test --manifest-path tests/rust-migration/rules/Cargo.toml rules::pricing::migration_tests -- --nocapture
-      - name: Verify live native tariff and remote-area rules
-        run: 'cargo test --manifest-path tests/rust-migration/rules/Cargo.toml rules::shipping:: -- --nocapture'
-      - name: Verify native factory reply matching, conflict and row safety
-        run: cargo test --manifest-path tests/rust-migration/rules/Cargo.toml rules::factory_reply::tests -- --nocapture
-      - name: Verify native order history dates, tracking and payment evidence
-        run: cargo test --manifest-path tests/rust-migration/rules/Cargo.toml rules::history::tests -- --nocapture
+        run: 'cargo test --manifest-path tests/rust-migration/rules/Cargo.toml --lib regression:: -- --nocapture'
+      # Pricing (9), shipping (10), factory reply (20) and history (7)
+      # are already in the full integrated library suite. The independent
+      # rules fixture suite above remains; no JSON adapter test harness build.

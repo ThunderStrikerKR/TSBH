@@ -4,9 +4,11 @@
 set -eu
 mode="$1"
 base="$2"
+recognition_owner=false
 emit() {
   echo "Precision scope ($mode): $1 ($2)"
-  printf 'full=%s\n' "$1" >> "$GITHUB_OUTPUT"
+  printf 'full=%s\nrecognition_owner=%s\n' "$1" "$recognition_owner" >> "$GITHUB_OUTPUT"
+  echo "Recognition suite owned by separate automatic gate: $recognition_owner"
   exit 0
 }
 case "$mode" in recognition|workbook) ;; *) emit true unknown-mode ;; esac
@@ -22,6 +24,21 @@ changed="$(mktemp)"
 trap 'rm -f "$changed"' EXIT
 git diff --name-only --no-renames -z "$base" HEAD > "$changed" || emit true diff-failed
 [[ -s "$changed" ]] || emit true empty-diff
+# On an ordinary main push with a bounded known diff, the existing
+# recognition-core job owns the complete standalone suite if a path
+# guarantees its workflow is selected. PR merge diff and explicit runs
+# retain independent fallback checks; never assume ownership on uncertainty.
+if [[ "$mode" == recognition && "$GITHUB_EVENT_NAME" == push && "${GITHUB_REF_NAME:-}" == main ]]; then
+  count=0
+  matched=false
+  while IFS= read -r -d '' path; do
+    count=$((count+1))
+    case "$path" in
+      src-tauri/src/business_core/*|crates/bando-data-access/*|tests/rust-migration/recognition/*) matched=true ;;
+    esac
+  done < "$changed"
+  if [[ "$matched" == true && "$count" -le 300 ]]; then recognition_owner=true; fi
+fi
 while IFS= read -r -d '' path; do
   case "$mode:$path" in
     # Standalone recognition crate imports the three shared files below,

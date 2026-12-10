@@ -37,9 +37,9 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 자동 CI 미확인 |
-| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PATCH, 자동 CI 미확인 |
-| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | OPEN |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 이전 실행 취소·최신 자동 CI 확인 필요 |
+| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 변경 경로 미확인 |
+| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PATCH, 최신 자동 CI 확인 필요 |
 | CI-04 | 전체 변경 영향 범위 검토 | OPEN |
 | CI-05 | 캐시·실행 구조 개선 | OPEN |
 | CI-06 | 기존 자동 결과 및 전체 종결 | OPEN |
@@ -48,3 +48,10 @@
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
 - 동일 기존 job 이름·workflow 이름·일반 실행 조건·권한·캐시·실패 정책 유지. 새 검증 업무/새 workflow/운영 Rust 변경/수동 CI 없음. 비교 누락·알 수 없는 범위는 full로 복귀한다. 명시적 전체 실행은 기존 workflow_dispatch를 의미하며 이번 업무에서 실행하지 않는다.
 - full GitHub branch-protection 세부 endpoint는 연결 권한 403; 공개 branch 응답 protected=false, rulesets 목록 [] 확인. 보호 설정 변경·우회 없음. 실제 새 SHA의 자동 CI는 기존 실행이 완료된 뒤 회수하며 이전 PASS를 승계하지 않는다.
+
+### CI-03 중복 실행 정리
+- 기준 423c0891435ce2748ddc5e447e32dbeb50e1e9cc. 기존 로그 48502131004/job 148998887898: output 544개와 integration 584개 목록에서 production 모듈의 동일 원본 테스트 513개(기존 ignored 포함) 일치. output 고유 31개, integration 고유 71개(디스패처 및 catalog 포함)는 유지. 통합 library 전체 실행이 공통 모듈 단위검사의 소유자이며 standalone output library 컴파일 및 고유 fixture는 유지한다. 서로 다른 dependency feature context에 대한 컴파일은 제거하지 않는다.
+- rules 독립 fixture 55개 유지. pricing 9, shipping 10, factory reply 20, history 7은 integration 전체 목록에 이미 존재하며 rules/lib 및 json_rules 바이너리에서 다시 포함된 동일 운영 모듈이다. 별도 반복 명령을 제거하고 --lib를 사용하여 테스트 없는 CLI 어댑터 및 중복 모듈 컴파일을 피한다. CLI 소스·독립 테스트·기존 ignored 규칙은 삭제하지 않는다. 공통 Cargo target/cache 그대로.
+- 기존 recognition-core 자동 gate는 전체 standalone suite, 고정 MAIN과 현재 엔진의 독립 필드 truth 비교 및 보고서 검증을 이미 수행한다. 경로 필터가 일치하는 main push(확인된 diff 300파일 이하)에서만 migration-output의 중복 standalone 실행을 넘긴다. PR/수동/불명확한 범위는 fallback 유지. 두 workflow 및 모든 job 이름 유지. recognition-core는 기존 고정 기준선/18건/아키텍처 및 PR 최종·수동 full 계약 보존; 일반 main push에서 관련 없는 연구 3개만 기존 scope로 분리. 기존 Windows, Ubuntu 플랫폼 차이, Release/Debug 및 SQLite 독립 검증은 유지.
+- 수동 전용 egui-targeted-check와 자동 manual-classification의 중복 명령은 다른 실행 이벤트/독립 checkpoint 계약이므로 유지. cell-navigation의 Ubuntu 검증과 Windows 검증도 유지. Windows 전체 SQLite 및 별도 격리 freight fixture/backup/egui gateway, force-warn compile과 실제 test 빌드는 다른 검증 책임. 공통 Windows runner/cache 최적화는 CI-04~05 범위이며 아직 실제 절감 검증되지 않았다.
+- CI-01~02 기존 commit e4080be6: 48506378499/job 149013209241 PASS, scope true, 10k/100k 두 테스트 42.27s/17.87s 성공; 일반 XLSX 검증 모두 통과. unrelated fast 경로는 미실행. 48506378610 및 48506378355 PASS, 48506378693 및 48506378535 CANCELLED (PASS 아님). 이전 완료 증거를 최신 SHA에 승계하지 않는다. 수동 CI·신규 검사·운영 소스 수정 없음.
