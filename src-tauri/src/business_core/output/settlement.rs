@@ -45,6 +45,15 @@ fn allocations_for(
     let records = if approval { list(workflow, "confirmations") } else { list(workflow, "payments") };
     let mut seen = HashSet::new();
     let mut amounts=HashMap::new();
+    // Index only invalidations for the selected shipments, once per report.
+    let invalidated:HashSet<(&str,&str)>=if approval{
+        list(workflow,"events").iter()
+            .filter(|event|s(event,"action")=="입금 승인 재확인 필요")
+            .filter_map(|event|event.get("before").and_then(Value::as_str).map(|before|(before,event)))
+            .flat_map(|(before,event)|list(event,"shipmentIds").iter()
+                .filter_map(Value::as_str).map(move |id|(before,id)))
+            .filter(|(_,id)|shipment_ids.contains(id)).collect()
+    }else{HashSet::new()};
     for record in records {
         if !seen.insert(s(record, "id")) {
             return Err(if approval { "입금 승인 기록 ID가 중복되었습니다." }
@@ -53,11 +62,7 @@ fn allocations_for(
         for allocation in list(record, "allocations") {
             let id = s(allocation, "shipmentId");
             if !shipment_ids.contains(id) { continue; }
-            if approval && list(workflow, "events").iter().any(|event|
-                s(event, "action") == "입금 승인 재확인 필요"
-                    && event.get("before").and_then(Value::as_str) == Some(s(record, "id"))
-                    && list(event, "shipmentIds").iter().any(|entry| entry.as_str() == Some(id))
-            ) { continue; }
+            if approval && invalidated.contains(&(s(record,"id"),id)) { continue; }
             let n = safe(&allocation["amount"]).ok_or(
                 if approval { "입금 승인 기록에 잘못된 금액이 있습니다." } else { "입금 배분액이 올바르지 않습니다." }
             )?;
@@ -67,15 +72,14 @@ fn allocations_for(
     }
     Ok(amounts)
 }
-fn freight(state: &Value, row: &Value) -> Result<(i64,bool), String> {
+fn freight(shipments: &HashMap<&str,&Value>, row: &Value) -> Result<(i64,bool), String> {
     let shipment_ids = list(row, "shipmentIds");
     let recipients = list(&row["order"], "recipients");
     let mut complete = !shipment_ids.is_empty();
     let mut total = 0_i64;
     for id in shipment_ids {
         let id = id.as_str().unwrap_or("");
-        let Some(ship) = list(&state["workflow"], "shipments")
-            .iter().find(|ship| s(ship, "id") == id) else { complete = false; continue };
+        let Some(ship) = shipments.get(id).copied() else { complete = false; continue };
         let Some(recipient) = recipients.iter().find(|r| s(r,"id") == s(ship,"recipientId"))
         else { complete = false; continue };
         let origins: HashSet<&str> = list(recipient,"items").iter().map(|item|s(item,"origin")).collect();
@@ -159,10 +163,27 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         return Err("결산 날짜를 확인하세요.".into());
     }
     let history = history_rows.as_array().ok_or("결산 주문 이력 목록이 없습니다.")?;
+    let selected=history.iter().filter(|row|scope.matches(&row["order"])).collect::<Vec<_>>();
+    let selected_ids:HashSet<&str>=selected.iter()
+        .flat_map(|row|list(row,"shipmentIds").iter().filter_map(Value::as_str)).collect();
+    // Keep the original no-order behavior: no cumulative ledger validation
+    // is performed when there is no selected order.
+    let (paid_by_shipment,approved_by_shipment)=if selected.is_empty(){
+        (HashMap::new(),HashMap::new())
+    }else{
+        (allocations_for(state,&selected_ids,false)?,allocations_for(state,&selected_ids,true)?)
+    };
+    let mut shipments=HashMap::new();
+    for ship in list(&state["workflow"],"shipments"){
+        let id=s(ship,"id");
+        if selected_ids.contains(id)||id.is_empty(){
+            // Preserve the first matching shipment used by the prior lookup.
+            shipments.entry(id).or_insert(ship);
+        }
+    }
     let mut orders = vec![];
-    for row in history {
+    for row in selected {
         let order = &row["order"];
-        if !scope.matches(order){continue;}
         let client = &row["client"];
         let snapshot_payment = order.get("clientSnapshot").and_then(|c|c.get("payment"))
             .and_then(Value::as_str);
@@ -171,17 +192,15 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
             match payment { "POSTPAID"=>"후불", "PREPAID"=>"선입금", _=>"미확인" }
         };
         let shipment_ids: HashSet<&str> = list(row,"shipmentIds").iter().filter_map(Value::as_str).collect();
-        let paid_by_shipment=allocations_for(state,&shipment_ids,false)?;
-        let approved_by_shipment=allocations_for(state,&shipment_ids,true)?;
-        let paid=sum(paid_by_shipment.values().copied())?;
-        let approved=sum(approved_by_shipment.values().copied())?;
+        let paid=sum(shipment_ids.iter().filter_map(|id|paid_by_shipment.get(*id).copied()))?;
+        let approved=sum(shipment_ids.iter().filter_map(|id|approved_by_shipment.get(*id).copied()))?;
         // Approval and bank evidence may describe the same payment.
         // Without an explicit link, use the greater amount per shipment,
         // never the sum of two potentially overlapping evidence sources.
         let recognized=sum(shipment_ids.iter().map(|id|
             (*paid_by_shipment.get(*id).unwrap_or(&0))
                 .max(*approved_by_shipment.get(*id).unwrap_or(&0))))?;
-        let (freight_value, complete) = freight(state,row)?;
+        let (freight_value, complete) = freight(&shipments,row)?;
         let bill = &row["billing"];
         let total = bill.get("total").and_then(safe);
         let outstanding = if shipment_ids.is_empty() || terms=="소매" {

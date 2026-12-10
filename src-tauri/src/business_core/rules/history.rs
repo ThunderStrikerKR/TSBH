@@ -4,7 +4,7 @@
 use super::{field,find_by_id,flag,has_value,pricing,rows,str_field,workflow};
 use chrono::{DateTime,FixedOffset,NaiveDate};
 use serde_json::{json,Value};
-use std::collections::HashSet;
+use std::collections::{HashMap,HashSet};
 
 fn client_for<'a>(state:&'a Value,order:&'a Value)->Option<Value>{
     let saved=field(order,"clientSnapshot");
@@ -26,13 +26,22 @@ fn active_shipments<'a>(state:&'a Value,id:&str)->Vec<&'a Value>{
             .is_some_and(|g|has_value(field(g,"deletedAt")))
     }).collect()
 }
-fn only_deleted_groups(state:&Value,order_id:&str)->bool{
+fn orders_with_only_deleted_groups(state:&Value)->HashSet<&str>{
     let w=field(state,"workflow");
-    let groups=rows(field(w,"groups")).iter().filter(|group|{
-        rows(field(w,"shipments")).iter().any(|s|
-            str_field(s,"orderId")==order_id && str_field(s,"groupId")==str_field(group,"id"))
-    }).collect::<Vec<_>>();
-    !groups.is_empty() && groups.iter().all(|g|has_value(field(g,"deletedAt")))
+    let mut groups=HashMap::new();
+    for group in rows(field(w,"groups")){
+        let deleted=has_value(field(group,"deletedAt"));
+        let all_deleted=groups.entry(str_field(group,"id")).or_insert(true);
+        *all_deleted &= deleted;
+    }
+    let mut orders=HashMap::new();
+    for ship in rows(field(w,"shipments")){
+        if let Some(deleted)=groups.get(str_field(ship,"groupId")){
+            let all_deleted=orders.entry(str_field(ship,"orderId")).or_insert(true);
+            *all_deleted &= *deleted;
+        }
+    }
+    orders.into_iter().filter_map(|(id,deleted)|deleted.then_some(id)).collect()
 }
 fn date_seoul(raw:&str)->String{
     if raw.is_empty(){return String::new()}
@@ -142,17 +151,20 @@ fn list_filtered(
     state:&Value,query:&str,mut matches_date:impl FnMut(&Value)->bool
 )->Result<Value,String>{
     let query_lower=query.to_lowercase();
+    let deleted_orders=orders_with_only_deleted_groups(state);
     let mut result=Vec::new();
     for order in rows(field(state,"orders")){
         let id=str_field(order,"id");
-        if has_value(field(order,"deletedAt"))||only_deleted_groups(state,id)||
+        if has_value(field(order,"deletedAt"))||deleted_orders.contains(id)||
             (field(order,"receptionVersion").as_i64()==Some(1) &&
                 !has_value(field(order,"confirmedAt"))){continue}
         if !matches_date(order){continue}
         let client=client_for(state,order);
         let client_name=client.as_ref().map(|v|str_field(v,"name")).unwrap_or("");
-        let searchable=format!("{client_name} {}",str_field(order,"raw")).to_lowercase();
-        if !searchable.contains(&query_lower){continue}
+        if !query_lower.is_empty(){
+            let searchable=format!("{client_name} {}",str_field(order,"raw")).to_lowercase();
+            if !searchable.contains(&query_lower){continue}
+        }
         let ships=active_shipments(state,id);
         // TS shipmentContext requires both the exact recipient and a client,
         // except when the frozen bill exists (which TS obtains before contexts).
@@ -195,7 +207,7 @@ fn list_filtered(
             }else{component(&parts,"total")},
             "billing":billing,
             "shipmentIds":ships.iter().map(|s|str_field(s,"id")).collect::<Vec<_>>(),
-            "deleted":only_deleted_groups(state,id),
+            "deleted":false,
             "status":status(state,id)
         });
         if client.is_none() {
@@ -277,9 +289,14 @@ pub(super) fn list_view_range_scoped(
                 .map(|allocation|str_field(allocation,"shipmentId"))
                 .filter(|id|!id.is_empty())
                 .collect::<HashSet<_>>();
+            let w=field(state,"workflow");
+            let paid_orders=rows(field(w,"shipments")).iter().filter(|ship|
+                paid_shipment_ids.contains(str_field(ship,"id")) && !flag(ship,"legacyArchived") &&
+                !find_by_id(field(w,"groups"),str_field(ship,"groupId"))
+                    .is_some_and(|g|has_value(field(g,"deletedAt"))))
+                .map(|ship|str_field(ship,"orderId")).collect::<HashSet<_>>();
             list_filtered(state,query,|order|{
-                scope.matches(order) && active_shipments(state,str_field(order,"id")).iter().any(|ship|
-                    paid_shipment_ids.contains(str_field(ship,"id")))
+                scope.matches(order) && paid_orders.contains(str_field(order,"id"))
             })?
         }
         _=>return Err("지원하지 않는 주문 내역 날짜 조회 기준입니다.".into())
