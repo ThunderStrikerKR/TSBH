@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "dispatch-sender-link-276",
+  "screen": "설정 출고지·송하인 연결",
+  "files": [
+    "egui-app/src/settings_view.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "출고지 명칭 입력 힌트, 고정 체크박스 영역, 타 송하인 연결 비활성화 및 호버링, 저장 충돌과 1920×1080/1500px 이하 실제 Windows 화면 미확인. PATCH와 정적 변경 범위 확인만 수행.",
+  "releaseDecision": "NOT_APPROVED"
+}

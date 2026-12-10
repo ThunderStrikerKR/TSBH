@@ -33,12 +33,13 @@ enum SenderModalKind{Edit,Transfer{source:String,counts:[usize;3],selected:[bool
 struct SenderModal{
     kind:SenderModalKind,row:Value,query:String,notice:String,
     pending:Option<Receiver<Result<Value,String>>>,
+    location_selection:Option<std::collections::BTreeSet<String>>,
 }
 impl SenderModal{
-    fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,query:String::new(),notice:String::new(),pending:None}}
+    fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,query:String::new(),notice:String::new(),pending:None,location_selection:None}}
     fn transfer(source:String,counts:[usize;3])->Self{Self{
         kind:SenderModalKind::Transfer{source,counts,selected:counts.map(|n|n>0),new_mode:false,choice:String::new()},
-        row:json!({}),query:String::new(),notice:String::new(),pending:None,
+        row:json!({}),query:String::new(),notice:String::new(),pending:None,location_selection:None,
     }}
 }
 fn sender_identity(row:&Value)->[String;5]{
@@ -766,9 +767,7 @@ impl SettingsView{
         let mut rows=existing.unwrap_or_else(||match canonical("dispatchLocations",self.draft.get("dispatchLocations")){
             Value::Array(rows)=>rows,_=>Vec::new(),
         });
-        let senders=self.draft["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         card(ui,"출고지 관리",|form|{
-            form.label(typography::body("출고지 이름과 송하인을 등록합니다. 기존 출고 방식은 유지되며 신규 출고지의 업무 연결은 후속 전환에서 제공됩니다."));
             if crate::button::action(form,"＋ 추가",ButtonRole::Standard,editable).clicked(){
                 rows.push(json!({"id":settings_store::new_account_id(),"name":"","mode":"DIRECT","active":true}));
             }
@@ -778,9 +777,13 @@ impl SettingsView{
             ui.push_id(("dispatch-location",&id),|ui|{
                 card(ui,"출고지 정보",|content|{
                     content.add_enabled_ui(editable,|form|{
-                        edit_input_width(form,row,"name","출고지 명칭",f32::INFINITY);
+                        let mut name=field(row,"name");
+                        let response=crate::popup::modal_labeled_row(form,"출고지 명칭",|line|{
+                            let width=line.available_width();
+                            crate::input::flexible_text_field(line,&mut name,width,"매장1, 공장2, 창고 등 내부 사용자가 식별 가능한 별칭")
+                        });
+                        if response.changed(){row["name"]=json!(name);}
                         edit_input_width(form,row,"address","주소",f32::INFINITY);
-                        directory_picker(form,row,"senderId","기본 송하인",senders,false);
                         let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                         let mut mode=field(row,"mode");
                         crate::popup::modal_labeled_row_with_width(form,"출고 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -990,6 +993,14 @@ impl SettingsView{
             SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
             SenderModalKind::Transfer{..}=>"송하인 이관",
         };
+        let locations=matches!(&modal.kind,SenderModalKind::Edit).then(||
+            canonical("dispatchLocations",self.draft.get("dispatchLocations")));
+        if let Some(locations)=locations.as_ref(){
+            let id=field(&modal.row,"id");
+            modal.location_selection.get_or_insert_with(||locations.as_array().into_iter().flatten()
+                .filter(|location|!id.is_empty()&&location["senderId"].as_str()==Some(id.as_str()))
+                .map(|location|field(location,"id")).collect());
+        }
         let mut cancel=false;let mut apply=false;let mut target=None;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
@@ -1075,6 +1086,33 @@ impl SettingsView{
                                     match &mut modal.kind{
                                         SenderModalKind::Edit=>{
                                             if complete&&!duplicates.is_empty(){status="동일한 송하인이 이미 등록되어 있습니다. 기존 송하인을 사용하세요.".into();}
+                                            if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
+                                                section(form,"기본 송하인으로 사용할 출고지",|ui|{
+                                                    let _=crate::ui_layout::fixed_result_viewport(ui,"sender-location-selection",
+                                                        theme::MANAGEMENT_COMPACT_ROW_HEIGHT*5.0,|list|{
+                                                            for location in locations.as_array().into_iter().flatten(){
+                                                                let location_id=field(location,"id");
+                                                                let owner=field(location,"senderId");
+                                                                let other=!owner.is_empty()&&owner!=id;
+                                                                let active=location["active"]!=false&&modal.row["active"]!=false;
+                                                                let mut checked=selected.contains(&location_id);
+                                                                list.push_id(&location_id,|line|{
+                                                                    let response=crate::checkbox::checkbox(line,&mut checked,&field(location,"name"),active&&!other);
+                                                                    if other{
+                                                                        let label=rows.iter().find(|sender|sender["id"].as_str()==Some(owner.as_str()))
+                                                                            .map(sender_caption).unwrap_or_else(||owner.clone());
+                                                                        let _=response.on_disabled_hover_text(format!("{label} 사용 중"));
+                                                                    }else if !active{
+                                                                        let _=response.on_disabled_hover_text("사용 중지 상태입니다.");
+                                                                    }else if response.changed(){
+                                                                        if checked{selected.insert(location_id.clone());}
+                                                                        else{selected.remove(&location_id);}
+                                                                    }
+                                                                });
+                                                            }
+                                                        });
+                                                });
+                                            }
                                             apply=complete&&duplicates.is_empty();
                                         }
                                         SenderModalKind::Transfer{counts,selected,new_mode,choice,..}=>{
@@ -1097,7 +1135,6 @@ impl SettingsView{
                                                 }
                                                 let total:usize=counts.iter().zip(*selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
                                                 ui.label(typography::body(&format!("총 이관 대상  {total}개")));
-                                                ui.label(typography::body("확정 송하인 및 과거 배송 기록은 변경하지 않습니다."));
                                             });
                                             apply=target.is_some()&&selected.iter().any(|s|*s);
                                         }
@@ -1126,6 +1163,25 @@ impl SettingsView{
                     let mut row=modal.row.clone();
                     let mut id=field(&row,"id");
                     if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id.clone());row["active"]=json!(true);}
+                    if let Some(selected)=modal.location_selection.as_ref(){
+                        let mut locations=canonical("dispatchLocations",next.get("dispatchLocations"));
+                        let before=locations.clone();
+                        for location in locations.as_array_mut().into_iter().flatten(){
+                            let location_id=field(location,"id");
+                            let owner=field(location,"senderId");
+                            if location["active"]==false||row["active"]==false{continue;}
+                            if selected.contains(&location_id){
+                                if !owner.is_empty()&&owner!=id{
+                                    self.error=Some("다른 송하인이 연결된 출고지는 이관 기능을 사용하세요.".into());
+                                    return;
+                                }
+                                if owner.is_empty(){location["senderId"]=json!(id.clone());}
+                            }else if owner==id{
+                                location["senderId"]=json!("");
+                            }
+                        }
+                        if locations!=before{next["dispatchLocations"]=locations;}
+                    }
                     if let Some(old)=registry.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}
                     else{registry.push(row);}
                 }
