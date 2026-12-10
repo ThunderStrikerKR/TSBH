@@ -437,6 +437,11 @@ pub(crate) fn management_date_segment(
         _=>None
     };
     let display=if direction.is_some(){""}else{label};
+    // The native button must fit the reserved 34pt segment, including
+    // the calendar glyph's line box. The normal 8pt vertical padding
+    // can make that button taller than the clipped segmented interior.
+    let original_padding=ui.spacing().button_padding;
+    ui.spacing_mut().button_padding=Vec2::new(theme::SPACE_4,theme::SPACE_6);
     let response=navigation_native_button(
         ui,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
         egui::Button::new(typography::action_label(
@@ -447,6 +452,7 @@ pub(crate) fn management_date_segment(
             .corner_radius(corners),
         None
     );
+    ui.spacing_mut().button_padding=original_padding;
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("date segment",response.rect,ui.clip_rect());
     #[cfg(test)]
