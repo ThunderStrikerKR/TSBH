@@ -79,12 +79,52 @@ pub(super) fn detect(payload: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Use only the directory observation bound to this exact delivery address
+/// and postcode. A related lot is not assumed to share the primary lot's
+/// fine-grained locality. No address database lookup or tariff rule here.
+pub fn official_remote_locality(recipient:&Value)->Option<String>{
+    let address=recipient["address"].as_str().filter(|s|!s.trim().is_empty())?;
+    let code=recipient["postcode"].as_str().filter(|s|s.len()==5&&s.bytes().all(|b|b.is_ascii_digit()))?;
+    let info=recipient.get("officialAddress")?.as_object()?;
+    let get=|key:&str|info.get(key).and_then(Value::as_str);
+    if get("verifiedAddress")!=Some(address)||get("postcode")!=Some(code)
+        ||get("roadAddressManagementNo").is_none_or(|s|s.is_empty())
+        ||get("administrativeCode").is_none_or(|s|s.len()!=10||!s.bytes().all(|b|b.is_ascii_digit()))
+        ||get("dataDate").is_none_or(|s|s.len()!=8||!s.bytes().all(|b|b.is_ascii_digit()))
+        ||get("verifiedAt").is_none_or(|s|s.is_empty()){return None;}
+    let matched=get("matchedAddress")?;
+    let road=get("roadAddress")?;
+    let lot=get("jibunAddress")?;
+    if matched!=road&&matched!=lot{return None;}
+    let province=get("province")?.trim();
+    let district=get("district")?.trim();
+    let town=get("town")?.trim();
+    let village=get("village")?.trim();
+    if province.is_empty()||town.is_empty(){return None;}
+    let locality=[province,district,town,village].into_iter()
+        .filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" ");
+    // Cross-check the supplied hierarchy against the stored official lot.
+    // A street address can omit the legal village needed by an exception.
+    let prefix=tokens(&locality);
+    let lot_tokens=tokens(lot);
+    if !lot_tokens.starts_with(&prefix)||lot_tokens.len()<=prefix.len(){return None;}
+    Some(locality)
+}
+
+pub(super) fn detect_recipient(recipient:&Value)->Result<Value,String>{
+    let locality=official_remote_locality(recipient);
+    let address=recipient["address"].as_str().unwrap_or("");
+    let mut result=detect(&json!({"address":locality.as_deref().unwrap_or(address)}))?;
+    if let Some(locality)=locality{result["officialLocality"]=json!(locality);}
+    Ok(result)
+}
+
 /// Resolve the checked state for a recipient without changing the source
 /// address, stored base freight or tariff. A staff choice is authoritative only
 /// for that exact address; changing the address re-enables auto-detection.
 pub(super) fn resolve_recipient(recipient: &Value) -> Result<Value, String> {
     let address = recipient.get("address").and_then(Value::as_str).unwrap_or("");
-    let mut analysis = detect(&json!({"address": address}))?;
+    let mut analysis = detect_recipient(recipient)?;
     let decision = recipient.get("remoteDelivery").unwrap_or(&Value::Null);
     let saved_for_address = decision.get("checked").and_then(Value::as_bool).is_some() &&
         decision.get("address").and_then(Value::as_str) == Some(address);

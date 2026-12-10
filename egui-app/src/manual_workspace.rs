@@ -547,9 +547,11 @@ fn reusable_remote_decision<'a>(previous_model:&Value,previous_rows:&'a [RemoteR
     let id=text(row,"id");
     let previous=list(previous_model,"rows").iter()
         .find(|old|!id.is_empty() && text(old,"id")==id)?;
-    // The native resolver depends on address and explicit remote override.
-    // Never reuse an error, a different recipient, or a changed override.
-    if previous["remoteDelivery"]!=row["remoteDelivery"]{return None;}
+    // The native resolver also consumes a bound official locality.
+    // Never reuse a decision after a change of evidence or override.
+    if previous["remoteDelivery"]!=row["remoteDelivery"]
+        ||previous["quickDelivery"]!=row["quickDelivery"]
+        ||crate::gateway::rules::official_remote_locality(previous)!=crate::gateway::rules::official_remote_locality(row){return None;}
     remote_for(previous_rows,row)?.as_ref().ok()
 }
 
@@ -654,6 +656,7 @@ fn price_input_snapshot(order:&Value)->Value{
         }).collect::<Vec<_>>();
         json!({
             "id":get("id"),"address":get("address"),
+            "officialLocality":crate::gateway::rules::official_remote_locality(recipient),
             "dispatchOrigin":get("dispatchOrigin"),
             "freightCode":get("freightCode"),
             "shippingCharges":get("shippingCharges"),

@@ -349,7 +349,8 @@ pub fn remote_decision(
 /// override a newer employee toggle while its Rust worker recalculates.
 pub fn remote_reference_matches(recipient:&Value,decision:&Value)->bool{
     let address=text(recipient,"address");
-    if decision["address"].as_str()!=Some(address){return false;}
+    if decision["address"].as_str()!=Some(address)
+        ||decision["officialLocality"].as_str()!=crate::gateway::rules::official_remote_locality(recipient).as_deref(){return false;}
     let manual=recipient.get("remoteDelivery")
         .filter(|value|value["address"].as_str()==Some(address)
             && value["manual"]==true)

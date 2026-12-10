@@ -889,7 +889,7 @@ fn reconcile_inner(payload:&Value,order_scope:Option<&str>,scoped_seed:Option<&s
                     field(ship,"step").as_i64().unwrap_or(0)>=1) ||
                     has_value(field(&order_before,"confirmedAt")) ||
                     flag(&order_before,"pricesLocked");
-                let analysis=super::remote_delivery::detect(&json!({"address":current_address}))?;
+                let analysis=super::remote_delivery::detect_recipient(&recipient)?;
                 if old_bill {
                     set(&mut recipient,"remoteDelivery",json!({
                         "address":current_address,"checked":false,
