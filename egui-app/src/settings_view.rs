@@ -780,7 +780,7 @@ impl SettingsView{
                         let mut name=field(row,"name");
                         let response=crate::popup::modal_labeled_row(form,"출고지 명칭",|line|{
                             let width=line.available_width();
-                            crate::input::flexible_text_field(line,&mut name,width,"매장1, 공장2, 창고 등 내부 사용자가 식별 가능한 별칭")
+                            crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                         });
                         if response.changed(){row["name"]=json!(name);}
                         edit_input_width(form,row,"address","주소",f32::INFINITY);
