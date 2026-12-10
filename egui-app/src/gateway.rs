@@ -720,7 +720,11 @@ impl BandoGateway for LocalGateway {
         // in-process. The shared writer owns the commit and revision check.
         let saved=bando_data_access::patch_product_v2(&mut conn,&request)?;
         drop(conn);
-        product_catalog_projection(&saved)
+        let mut catalog=product_catalog_projection(&saved)?;
+        if let Some(result)=saved.get("productSalesChannelResult"){
+            catalog["productSalesChannelResult"]=result.clone();
+        }
+        Ok(catalog)
     }
     fn mutate_excel_workflow(
         &self,revision:u64,action:&str,shipment_id:&str,

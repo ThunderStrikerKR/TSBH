@@ -95,13 +95,20 @@ pub fn query_management_products(
     brand: &str,
     missing: bool,
 ) -> Result<ManagementProductRows, String> {
+    query_management_products_with_channel(gateway,cached,search,category,brand,missing,None)
+}
+
+pub fn query_management_products_with_channel(
+    gateway:&dyn BandoGateway,cached:Option<Value>,search:&str,category:&str,
+    brand:&str,missing:bool,channel:Option<&str>,
+)->Result<ManagementProductRows,String>{
     let catalog = match cached {
         Some(value) if value["settings"].get("salesChannels").is_some() || !gateway.product_write_enabled() => value,
         _ => gateway.load_product_catalog()?,
     };
     let ids = gateway.execute(ReadOperation::ManagementProducts, json!({
         "state":&catalog, "query":search, "category":category,
-        "brand":brand, "missing":missing,
+        "brand":brand, "missing":missing, "salesChannelFilter":channel,
     }))?;
     let ids = ids.as_array()
         .ok_or("Rust 상품관리 조회 결과가 ID 배열이 아닙니다.")?;

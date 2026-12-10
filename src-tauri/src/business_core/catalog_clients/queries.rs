@@ -362,11 +362,14 @@ pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
             let brand=field(payload,"brand");
             let query=no_whitespace(field(payload,"query"));
             let missing=payload.get("missing")==Some(&Value::Bool(true));
+            let channel=payload["salesChannelFilter"].as_str();
             let permitted=classified(state,category,"",brand).into_iter()
                 .map(|p|field(p,"id").to_owned()).collect::<HashSet<_>>();
             ids(items(state,"products").iter().filter(|p|{
                 registered_product(p) &&
                 permitted.contains(field(p,"id")) &&
+                channel.is_none_or(|id|if id.is_empty(){items(p,"salesChannelIds").is_empty()}
+                    else{items(p,"salesChannelIds").iter().any(|v|v.as_str()==Some(id))}) &&
                 no_whitespace(&format!("{} {}",field(p,"name"),field(p,"subtitle")))
                     .contains(&query) &&
                 (!missing || items(p,"variants").iter().any(|v|

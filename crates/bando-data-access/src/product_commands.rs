@@ -182,7 +182,7 @@ pub fn management_scope_token(state:&Value,domain:&str)->String{
 
 fn check_catalog_write_scope(before:&Value,action:&str,data:&Value,
     expected:u64,current:u64)->Result<(),String>{
-    if action=="set_price"{return Ok(());}
+    if matches!(action,"set_price"|"change_product_sales_channels"){return Ok(());}
     if matches!(action,"change_category"|"delete_category"|"move_products_to_category"){
         if let Some(token)=data["expectedScope"].as_str(){
             if token!=management_scope_token(before,"categories"){
@@ -363,6 +363,52 @@ fn apply_category_moves(before:&Value,data:&Value)->Result<Value,String>{
     Ok(next)
 }
 
+fn apply_product_sales_channel_changes(before:&Value,data:&Value)
+    ->Result<(Value,[usize;2]),String>{
+    let channel_id=required(data,"salesChannelId")?;
+    let desired=match required(data,"operation")?{
+        "add"=>true,"remove"=>false,_=>return Err("판매 경로 변경 방식 오류".into())
+    };
+    let channel=before["settings"]["salesChannels"].as_array().into_iter().flatten()
+        .find(|row|row["id"].as_str()==Some(channel_id))
+        .ok_or("판매 경로가 삭제되었거나 등록되어 있지 않습니다.")?;
+    if desired&&channel["active"]==false{
+        return Err("사용 중지된 판매 경로에는 상품을 신규 연결할 수 없습니다.".into());
+    }
+    let requested=data["products"].as_array().filter(|rows|!rows.is_empty())
+        .ok_or("선택한 상품이 없습니다.")?;
+    let products=before["products"].as_array().ok_or("상품 목록 오류")?;
+    let indexed:std::collections::HashMap<&str,usize>=products.iter().enumerate()
+        .filter_map(|(index,p)|p["id"].as_str().map(|id|(id,index))).collect();
+    let mut seen=std::collections::HashSet::new();
+    let mut next=before.clone();
+    let mut counts=[0,0];
+    let target=json!(channel_id);
+    let at=chrono::Utc::now().to_rfc3339();
+    for request in requested{
+        let id=required(request,"productId")?;
+        let expected=request["expectedLinked"].as_bool().ok_or("기존 판매 경로 연결 정보가 없습니다.")?;
+        if !seen.insert(id){return Err("중복 선택 상품입니다.".into());}
+        let index=*indexed.get(id).ok_or("선택 상품이 삭제되었습니다.")?;
+        let prior=&products[index];
+        if !crate::registered_product(prior){return Err("선택 상품이 삭제되었거나 관리 대상이 아닙니다.".into());}
+        let mut ids=match prior.get("salesChannelIds"){
+            None=>Vec::new(),
+            Some(value)=>value.as_array().ok_or("상품 판매 경로 목록 형식 오류")?.clone(),
+        };
+        let actual=ids.contains(&target);
+        if actual==desired{counts[1]+=1;continue;}
+        if actual!=expected{return Err("선택 상품의 판매 경로 연결이 변경되었습니다.".into());}
+        if desired{ids.push(target.clone());}else{ids.retain(|id|id!=&target);}
+        let product=&mut next["products"][index];
+        product["salesChannelIds"]=json!(ids);
+        validate_product_sales_channels(before,prior,product)?;
+        product["updatedAt"]=json!(at);
+        counts[0]+=1;
+    }
+    Ok((next,counts))
+}
+
 pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,String>{
     let expected=request.get("expectedRevision").and_then(Value::as_u64)
         .ok_or("상품 변경 비교 리비전이 없습니다.")?;
@@ -374,6 +420,7 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
     ).map_err(|_|crate::terminology::DB_SCHEMA_UNAVAILABLE.to_owned())?;
     if !crate::supported_relational_version(version){return Err("지원하지 않는 운영 DB 버전입니다.".into());}
     let data=request.get("data").ok_or("상품 변경 입력이 없습니다.")?;
+    let mut channel_result=None;
     let mutate=|before:&Value|->Result<Option<Value>,String>{
     let current=before["revision"].as_u64().ok_or("운영 DB revision 오류")?;
     check_catalog_write_scope(before,action,data,expected,current)?;
@@ -428,6 +475,11 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
         }
         "move_products_to_category"=>{
             apply_category_moves(before,data)?
+        }
+        "change_product_sales_channels"=>{
+            let (candidate,counts)=apply_product_sales_channel_changes(before,data)?;
+            channel_result=Some(json!({"changed":counts[0],"unchanged":counts[1],"operation":data["operation"]}));
+            candidate
         }
         "upsert_product"=>{
             let mut product=data.get("product").filter(|value|value.is_object())
@@ -577,15 +629,20 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
     next["revision"]=json!(current);
     Ok((next!=*before).then_some(next))
     };
-    if action=="apply_product_workbook"{
+    let mut saved=if action=="apply_product_workbook"{
         crate::storage::update_v2_reviewed_workbook(conn,mutate)
     }else if action=="delete_brand"{
         crate::storage::update_v2_brand_delete(conn,mutate)
     }else if matches!(action,"move_products_to_category"|"change_category"|"delete_category"){
         crate::storage::update_v2_category_change(conn,mutate)
+    }else if action=="change_product_sales_channels"{
+        crate::storage::update_v2_entity_with_color_policy(conn,true,false,mutate)
     }else{
         crate::storage::update_v2_entity_if_changed(conn,true,mutate)
-    }
+    }?;
+    // Result metadata is returned only after commit; never stored in the snapshot.
+    if let Some(result)=channel_result{saved["productSalesChannelResult"]=result;}
+    Ok(saved)
 }
 
 

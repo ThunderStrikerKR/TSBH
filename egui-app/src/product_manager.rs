@@ -461,6 +461,11 @@ pub struct ProductManager {
     confirm_discard:bool,
     confirm_archive:bool,
     price_mode:bool,
+    bulk_mode:bool,
+    bulk_selected:std::collections::HashSet<String>,
+    bulk_channel_filter:Option<String>,
+    bulk_target:String,
+    bulk_add:bool,
     price_drafts:HashMap<String,PriceDraft>,
     price_write_queue:VecDeque<QueuedPriceWrite>,
     price_mode_exit_requested:bool,
@@ -577,7 +582,9 @@ impl ProductManager {
             brand:String::new(),missing:false,selected:None,
             original_selected:None,detail_prices:HashMap::new(),
             confirm_discard:false,confirm_archive:false,
-            price_mode:false,price_drafts:HashMap::new(),
+            price_mode:false,bulk_mode:false,bulk_selected:Default::default(),
+            bulk_channel_filter:None,bulk_target:String::new(),bulk_add:true,
+            price_drafts:HashMap::new(),
             price_write_queue:VecDeque::new(),
             price_mode_exit_requested:false,
             price_focus_target:None,
@@ -680,10 +687,15 @@ impl ProductManager {
     pub(crate) fn suspend_navigation(&mut self,now:Instant){
         self.tab_snapshots.suspend(now);
     }
+    fn reset_bulk_mode(&mut self){
+        self.bulk_mode=false;self.bulk_selected.clear();self.bulk_channel_filter=None;
+        self.bulk_target.clear();self.bulk_add=true;
+    }
     fn sync_tab_navigation(&mut self,ctx:Context){
         if !self.tab_snapshots.visit(self.tab,Instant::now()){return;}
         match self.tab{
             0=>{
+                self.reset_bulk_mode();
                 self.query.clear();self.category.clear();self.brand.clear();self.missing=false;
                 self.sort=None;self.selected_variants.clear();self.order_cache.invalidate();self.price_mode=false;
                 self.reload(ctx);
@@ -698,6 +710,7 @@ impl ProductManager {
     pub(crate) fn reset_navigation(&mut self,ctx:Context){
         if self.writing.is_some()||self.has_pending_prices()||self.excel.blocks_navigation()||self.selected.is_some(){return;}
         self.tab=0;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);
+        self.reset_bulk_mode();
         self.query.clear();self.category.clear();self.brand.clear();self.missing=false;
         self.sort=None;self.selected_variants.clear();self.order_cache.invalidate();self.price_mode=false;
         self.category_manager.reset_navigation();
@@ -719,6 +732,7 @@ impl ProductManager {
         let category=self.category.clone();
         let brand=self.brand.clone();
         let missing=self.missing;
+        let channel=self.bulk_channel_filter.clone();
         if !self.has_pending_prices(){self.error=None;}
         let selection_client=self.selection_client.clone();
         let reference_selection=self.reference_selection;
@@ -736,9 +750,14 @@ impl ProductManager {
                 )?;
                 Ok((ManagementProductRows{catalog:result.catalog,products:result.products},result.detail_ids))
             }else{
-                management_queries::query_management_products(
-                    gateway.as_ref(),cached,&query,&category,&brand,missing,
-                ).map(|result|(result,Vec::new()))
+                let result=if channel.is_some(){
+                    management_queries::query_management_products_with_channel(
+                        gateway.as_ref(),cached,&query,&category,&brand,missing,channel.as_deref())
+                }else{
+                    management_queries::query_management_products(
+                        gateway.as_ref(),cached,&query,&category,&brand,missing)
+                };
+                result.map(|result|(result,Vec::new()))
             }
         });
     }
@@ -860,6 +879,10 @@ impl ProductManager {
         });
     }
     fn changed(&mut self,ctx:&Context) {
+        if self.bulk_mode{
+            self.bulk_selected.clear();
+            self.result.cancel();
+        }
         self.next_query=Some(Instant::now()+Duration::from_millis(150));
         ctx.request_repaint_after(Duration::from_millis(160));
     }
@@ -880,8 +903,14 @@ impl ProductManager {
         }
         let written=self.writing.as_ref().map(|job|job.receiver.try_recv());
         match written {
-            Some(Ok(Ok(catalog)))=>{
+            Some(Ok(Ok(mut catalog)))=>{
                 if let Some(job)=self.writing.take(){
+                    let bulk_notice=if job.kind=="change_product_sales_channels"{
+                        self.bulk_selected.clear();
+                        let result=catalog.as_object_mut().and_then(|map|map.remove("productSalesChannelResult"));
+                        result.map(|r|format!("{} {}건, 변경 없음 {}건",
+                            if r["operation"]=="add"{"연결"}else{"해제"},r["changed"],r["unchanged"]))
+                    }else{None};
                     let price_job=job.kind=="set_price";
                     if let Some(update)=job.price_update.as_ref(){
                         update.apply_to_products(&mut self.products);
@@ -928,6 +957,8 @@ impl ProductManager {
                     // validation and write failures still use the error channel.
                     self.notice=if price_job{
                         None
+                    }else if let Some(notice)=bulk_notice{
+                        Some(notice)
                     }else{
                         Some(category_notice.unwrap_or(match job.kind.as_str(){
                             "upsert_product"=>"상품 정보를 저장했습니다.",
@@ -1009,6 +1040,11 @@ impl ProductManager {
                         self.catalog=Some(result.catalog);
                         self.result.verified();
                         self.products=result.products;self.selection_detail_ids=detail_ids;self.order_cache.invalidate();
+                        if self.bulk_mode{
+                            let current:std::collections::HashSet<&str>=self.products.iter()
+                                .map(|p|field(p,"id")).collect();
+                            self.bulk_selected.retain(|id|current.contains(id.as_str()));
+                        }
                         if !self.has_pending_prices(){self.error=None;}
                     }else{
                         // A query started before a price write may finish
@@ -1017,7 +1053,10 @@ impl ProductManager {
                         self.reload(ctx.clone());
                     }
                 }
-                Err(e)=>self.error=Some(e),
+                Err(e)=>{
+                    if self.bulk_mode{self.result.require();}
+                    self.error=Some(e);
+                },
             }
         }
         // Shared refresh coordinator requests a repaint on completion.
@@ -1065,6 +1104,7 @@ impl ProductManager {
         if self.tab==4 && !self.brands.request_global_leave(){
             return false;
         }
+        self.reset_bulk_mode();
         true
     }
     pub fn take_category_global_leave(&mut self)->bool{
@@ -1173,6 +1213,7 @@ impl ProductManager {
                     if self.tab==1{
                         self.category_manager.clear_for_leave();
                     }
+                    if self.tab==0{self.reset_bulk_mode();}
                     self.tab=next;
                                         self.reload(ui.ctx().clone());
                 }
@@ -1230,6 +1271,7 @@ impl ProductManager {
         let mut open_detail:Option<Value>=None;
         let mut picked:Option<Value>=None;
         let mut begin_new=false;
+        let mut bulk_write=None;
         // Category/model/alias/brand views own one primary section each.
         // Only the product-list tab has extra actions above its table card.
         if !selecting && self.tab!=0 {
@@ -1321,7 +1363,8 @@ impl ProductManager {
                 panel.cursor().left_top(),
                 Vec2::new(toolbar_width,theme::INPUT_HEIGHT)
             );
-            let dual_slot=toolbar_width>=1320.0;
+            let dual_slot=toolbar_width>=1500.0&&!self.bulk_mode;
+            let channels=self.catalog.as_ref().map(|c|rows(&c["settings"]["salesChannels"]).to_vec()).unwrap_or_default();
             panel.horizontal_wrapped(|filter|{
                     crate::ui_layout::apply_spacing_role(filter,crate::ui_layout::SpacingRole::Toolbar);
                     let before=self.query.clone();
@@ -1334,7 +1377,7 @@ impl ProductManager {
                         self.focus_search=false;
                     }
                     if search_response.changed(){
-                        if self.has_pending_prices(){
+                        if self.has_pending_prices()||(self.bulk_mode&&saving){
                             self.query=before;
                             self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
                         }else{self.changed(filter.ctx());}
@@ -1354,7 +1397,7 @@ impl ProductManager {
                         "전체 카테고리",true,true,false
                     );
                     if self.category!=before_category{
-                        if self.has_pending_prices(){
+                        if self.has_pending_prices()||(self.bulk_mode&&saving){
                             self.category=before_category;
                             self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
                         }else{self.changed(filter.ctx());}
@@ -1370,7 +1413,7 @@ impl ProductManager {
                         true,&mut self.brand,&brand_choices,"브랜드 검색"
                     );
                     if self.brand!=before_brand{
-                        if self.has_pending_prices(){
+                        if self.has_pending_prices()||(self.bulk_mode&&saving){
                             self.brand=before_brand;
                             self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
                         }else{self.changed(filter.ctx());}
@@ -1380,11 +1423,29 @@ impl ProductManager {
                     if crate::checkbox::checkbox(
                         filter,&mut self.missing,"가격 미등록만",true
                     ).changed(){
-                        if self.has_pending_prices(){
+                        if self.has_pending_prices()||(self.bulk_mode&&saving){
                             self.missing=before_missing;
                             self.error=Some("가격 입력 저장이 완료된 뒤 검색 조건을 변경할 수 있습니다.".into());
                         }else{self.changed(filter.ctx());}
                     }
+                    }
+                    if self.bulk_mode&&!selecting{
+                        let before=self.bulk_channel_filter.clone();
+                        let caption=match before.as_deref(){
+                            None=>"전체 판매 경로",Some("")=>"판매 경로 미지정",
+                            Some(id)=>channels.iter().find(|c|field(c,"id")==id)
+                                .map(|c|field(c,"name")).unwrap_or("판매 경로 미지정"),
+                        };
+                        crate::dropdown::management_dropdown(filter,caption,
+                            theme::FREIGHT_BULK_GROUP_WIDTH,!saving,|menu|{
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_channel_filter,None,"전체 판매 경로");
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_channel_filter,Some(String::new()),"판매 경로 미지정");
+                                for channel in &channels{
+                                    crate::dropdown::management_dropdown_option(menu,&mut self.bulk_channel_filter,
+                                        Some(field(channel,"id").to_owned()),field(channel,"name"));
+                                }
+                            });
+                        if before!=self.bulk_channel_filter{self.changed(filter.ctx());}
                     }
             });
 
@@ -1393,7 +1454,7 @@ impl ProductManager {
             if !selecting{
             let actions_rect=if dual_slot{
                 crate::ui_layout::management_toolbar_trailing_rect(
-                    toolbar_rect,390.0,0.0,theme::INPUT_HEIGHT
+                    toolbar_rect,550.0,0.0,theme::INPUT_HEIGHT
                 )
             }else{
                 panel.add_space(theme::SPACE_8);
@@ -1406,17 +1467,60 @@ impl ProductManager {
             crate::ui_layout::management_toolbar_slot(panel,"product-master-actions",
                 actions_rect,Layout::right_to_left(Align::Center),true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
+                    if self.bulk_mode{
+                        if crate::button::action(actions,"일괄 수정 모드 종료",
+                            theme::ButtonRole::Primary,!saving).clicked(){
+                            self.reset_bulk_mode();
+                            self.changed(actions.ctx());
+                            self.result.cancel();
+                        }
+                        let ready=can_edit&&!saving&&!self.result.pending()&&self.next_query.is_none();
+                        let target=channels.iter().find(|c|field(c,"id")==self.bulk_target);
+                        let target_ok=target.is_some_and(|c|!self.bulk_add||c["active"]!=false);
+                        if crate::button::action(actions,"선택 상품에 적용",theme::ButtonRole::Standard,
+                            ready&&target_ok&&!self.bulk_selected.is_empty()).clicked(){
+                            let products=self.products.iter().filter(|p|self.bulk_selected.contains(field(p,"id")))
+                                .map(|p|json!({"productId":p["id"],"expectedLinked":rows(&p["salesChannelIds"])
+                                    .iter().any(|id|id.as_str()==Some(self.bulk_target.as_str()))})).collect::<Vec<_>>();
+                            bulk_write=Some(json!({"salesChannelId":self.bulk_target,
+                                "operation":if self.bulk_add{"add"}else{"remove"},"products":products}));
+                        }
+                        crate::dropdown::management_dropdown(actions,if self.bulk_add{"연결"}else{"해제"},
+                            theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH,!saving,|menu|{
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_add,true,"연결");
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_add,false,"해제");
+                            });
+                        crate::dropdown::management_dropdown(actions,
+                            crate::dropdown::DropdownCaption::new(target.map(|c|field(c,"name")).unwrap_or("판매 경로 선택"),
+                                self.bulk_target.is_empty()),theme::FREIGHT_BULK_GROUP_WIDTH,!saving,|menu|{
+                                for channel in &channels{
+                                    let name=field(channel,"name");
+                                    let label=if channel["active"]==false{format!("{name} (사용 중지)")}else{name.to_owned()};
+                                    crate::dropdown::management_dropdown_option(menu,&mut self.bulk_target,
+                                        field(channel,"id").to_owned(),&label);
+                                }
+                            });
+                        actions.label(typography::field_label(&format!("{}개 선택",self.bulk_selected.len())));
+                        return;
+                    }
                     if crate::button::action(actions,"상품 추가",
                         theme::ButtonRole::Primary,can_edit&&!saving&&!self.has_pending_prices()
                     ).clicked(){
                         begin_new=true;
+                    }
+                    if crate::button::action(actions,"일괄 수정 모드 켜기",theme::ButtonRole::Standard,
+                        can_edit&&!saving&&!self.price_mode&&!self.has_pending_prices()
+                            &&!self.result.pending()&&self.next_query.is_none()).clicked(){
+                        self.bulk_mode=true;
+                        self.bulk_selected.clear();
+                        self.sort=None;self.order_cache.invalidate();
                     }
                     if crate::button::action(actions,
                         if self.price_mode{"가격 수정 모드 종료"}
                         else{"가격 수정 모드 켜기"},
                         if self.price_mode{theme::ButtonRole::Primary}
                         else{theme::ButtonRole::Standard},
-                        can_edit&&!saving
+                        can_edit&&!saving&&!self.bulk_mode
                     ).clicked(){
                         if self.price_mode{
                             // The table commits the focused cell first; all
@@ -1456,12 +1560,20 @@ impl ProductManager {
             let min_table_width=if selecting{1.0}else{theme::PRODUCT_TABLE_MIN_WIDTH.max(min_width)};
             crate::table::show(panel,crate::table::Header::Sticky(min_table_width),|panel,layout|{
             let table_width=layout.table_width;
-            let widths=if selecting{product_picker_column_widths(table_width)}
-                else{product_table_column_widths(table_width)};
+            let bulk=!selecting&&self.bulk_mode;
+            let widths=if bulk{
+                theme::management_single_stretch_columns(
+                    [44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
+                     3.0*theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH],
+                    table_width,theme::SPACE_8,3).to_vec()
+            }else if selecting{product_picker_column_widths(table_width).to_vec()}
+                else{product_table_column_widths(table_width).to_vec()};
             let headings=[
                 crate::table::ManagementTableColumnLabel::ProductName.text(),
                 "색상/옵션","도매가",
                 "가격3","소매가",if selecting{"링크"}else{"판매 상태"}];
+            let headings=if bulk{&["","상품명","색상/옵션","판매 경로","판매 상태"][..]}else{&headings[..]};
+            let bulk_ready=bulk&&can_edit&&!saving&&!self.result.pending()&&self.next_query.is_none();
             let selection_locked=self.has_pending_prices();
             let selection_ready=selecting && self.next_query.is_none()
                 && !self.result.pending() && self.error.is_none();
@@ -1529,7 +1641,31 @@ impl ProductManager {
                         #[cfg(test)]
                         crate::ui_test_support::record("data row",row_rect);
                         row_left.get_or_insert(row_rect.left());
-                        crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,&widths,theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|{
+                        crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,&widths,theme::SPACE_8,if bulk{crate::table::RowTone::SelectedIf(self.bulk_selected.contains(product_id))}
+                            else{crate::table::RowTone::Alternating},|row,cells|{
+                        if bulk{
+                            let mut checked=self.bulk_selected.contains(product_id);
+                            if crate::checkbox::management_table_checkbox(row,cells[0],cells[0],
+                                &mut checked,bulk_ready,("product-bulk-checkbox",product_id)).changed(){
+                                if checked{self.bulk_selected.insert(product_id.to_owned());}
+                                else{self.bulk_selected.remove(product_id);}
+                            }
+                            let name=field(product,"name");
+                            let subtitle=field(product,"subtitle");
+                            let title=if subtitle.is_empty(){name.to_owned()}else{format!("{name} / {subtitle}")};
+                            product_table_text(row,cells[1],&title,typography::ManagementTableCellRole::ProductName,(product_id,0));
+                            let option=displayed_variant(product,&self.selected_variants).map(|v|option_text(product,v)).unwrap_or_default();
+                            product_table_text(row,cells[2],&option,typography::ManagementTableCellRole::Option,(product_id,1));
+                            let names=rows(&product["salesChannelIds"]).iter().filter_map(Value::as_str)
+                                .map(|id|channels.iter().find(|c|field(c,"id")==id)
+                                    .map(|c|field(c,"name")).unwrap_or(id)).collect::<Vec<_>>().join(", ");
+                            product_table_text(row,cells[3],if names.is_empty(){"미지정"}else{&names},
+                                typography::ManagementTableCellRole::Option,(product_id,2));
+                            let status=displayed_sale_status(product);
+                            crate::table::paint_management_status_cell(row,cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
+                                status,sale_status_color(status),egui::Align2::CENTER_CENTER,("product-table-text",(product_id,5)));
+                            return;
+                        }
                         let row_clip=row.clip_rect();
                                 let variants=rows(&product["variants"]);
                                 let link=if selecting && selection_ready
@@ -1867,7 +2003,18 @@ impl ProductManager {
             for (index,title) in headings.iter().enumerate(){
                 let rect=header_cells[index].intersect(header_text_rect);
                 if rect.width()<=0.0{continue;}
-                let column=ProductSort::column_at(index);
+                if bulk&&index==0{
+                    let mut all=!self.products.is_empty()&&self.products.iter()
+                        .all(|p|self.bulk_selected.contains(field(p,"id")));
+                    if crate::checkbox::management_table_checkbox(panel,header_cells[0],header_text_rect,
+                        &mut all,bulk_ready&&!self.products.is_empty(),"product-bulk-select-all").changed(){
+                        self.bulk_selected.clear();
+                        if all{self.bulk_selected.extend(self.products.iter().map(|p|field(p,"id").to_owned()));}
+                    }
+                    continue;
+                }
+                let column=if bulk{match index{1=>ProductSort::column_at(0),2=>ProductSort::column_at(1),_=>None}}
+                    else{ProductSort::column_at(index)};
                 let title_galley=typography::management_table_header_galley(panel,title);
                 let arrow=column.map(|column|{
                     let (text,color)=match self.sort
@@ -1878,7 +2025,10 @@ impl ProductManager {
                     };
                     (typography::management_table_header_galley(panel,text),color)
                 });
-                let alignment=if matches!(index,2|3|4){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
+                let alignment=if bulk{
+                    if index==4{crate::table::HeadingAlign::Center{min_left:None}}
+                    else{crate::table::HeadingAlign::Left(theme::SPACE_8)}
+                }else if matches!(index,2|3|4){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
                     else if index==5{crate::table::HeadingAlign::Center{min_left:None}}
                     else{crate::table::HeadingAlign::Left(theme::SPACE_8)};
                 crate::table::heading(panel,header_cells[index],header_text_rect,rect,alignment,title_galley,arrow);
@@ -1901,7 +2051,7 @@ impl ProductManager {
             let empty_state=if self.products.is_empty()
                 && !self.result.pending() && self.error.is_none(){
                 Some(if self.query.is_empty() && self.category.is_empty()
-                    && self.brand.is_empty() && !self.missing{
+                    && self.brand.is_empty() && !self.missing&&self.bulk_channel_filter.is_none(){
                     "등록된 상품이 없습니다."
                 }else{"조건에 맞는 상품이 없습니다."})
             }else{None};
@@ -1930,6 +2080,9 @@ impl ProductManager {
         }else{None};
         if let Some((key,data))=price_write {
             self.start_write("set_price",data,Some(key),ui.ctx().clone());
+        }
+        if let Some(data)=bulk_write{
+            self.start_write("change_product_sales_channels",data,None,ui.ctx().clone());
         }
         if self.price_mode_exit_requested{
             if let Err(message)=self.queue_dirty_price_writes(ui.ctx().clone()){

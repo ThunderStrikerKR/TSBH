@@ -5,10 +5,11 @@
   "files": [
     "egui-app/src/category_manager.rs",
     "egui-app/src/category_tree/mod.rs",
-    "egui-app/src/category_dropdown.rs"
+    "egui-app/src/category_dropdown.rs",
+    "egui-app/src/product_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "사용자 요청에 따라 실제 상품을 가장 깊은 소속 분류의 읽기 전용 하위 행으로 표시. 기존 카테고리 선택·검색 팝업 제외. 공통 트리 행/연결선/스크롤 및 애니메이션 높이 공유. Rust 컴파일, 회귀 테스트, Windows 실화면 미확인.",
+  "reason": "사용자 요청에 따라 실제 상품을 가장 깊은 소속 분류의 읽기 전용 하위 행으로 표시. 기존 카테고리 선택·검색 팝업 제외. 공통 트리 행/연결선/스크롤 및 애니메이션 높이 공유. Rust 컴파일, 회귀 테스트, Windows 실화면 미확인. 278차 UI-16H 일괄 수정 모드/판매 경로 필터/전체 선택·저장 및 작은 화면 도구줄 배치 실화면 미확인.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {
