@@ -120,3 +120,10 @@
 - 기존 MAIN push success 목록 최신 100개에서 의존성 보안 후속 성공 후보 없음: 최신 확인된 보안 성공 실행 48531830924(0450fb11, 11:05:42Z 생성)는 최적화 및 최종 수정 이전이므로 이번에 신규 대체 PASS로 채택하지 않음. 기존 성공/취소 상세 및 로그 재조회 없음. 후속 보안 성공이 확보된 경우만 동일 의존성/책임 대조 후 인정.
 - 기존 업무 계약에 대한 d072f141 출력/운임/가격/SQLite/Release 성공 및 6e9f12b5 Release 성공 증거 유지. 이번 XLSX 성공은 d072f141의 실행 범위만 보강. 결산 복합 오류 우선순위의 직접 실행 증거 미확인 유지, 취소된 output/dispatcher를 PASS 처리하지 않음. 사업자 귀속 및 회계/입금·배송·가격의 기존 정적 대조 유지, 최종 수정본 전체 검증 종결 보류. 취소 자체는 소스 결함으로 보지 않음.
 - 실제 실패/실패 로그/추가 수정 대상 없음. 소스 및 DB 수정, 신규 최적화/검증, 추가 빌드, 수동 CI, Work 모드 없음. 다음은 48535461192 및 48536933451의 신규 완료와 취소된 최종 수정 검사 책임에 해당하는 기존 후속 완료 증거만 회수. 기존 성공/취소 ID 개별 재조회 금지. 기존 실사용 조건 및 GEN-01/CAFE24 보류 유지.
+
+### 271차 최적화 후속 대체 증거 회수
+
+- 지정 미완료 48535461192(6ba9e63a interaction), 48536933451(6e9f12b5 XLSX) 모두 실행 중 유지, 신규 완료 없음. 원래 3개 최적화 커밋의 누적 18 성공/13 취소/2 실행 중/0 실패 유지.
+- 최종 수정 이후 기존 main push 완료 목록에서 54d66ab7의 48537445032 Rust output/dispatcher 및 48537444840 reception/SQLite 신규 성공 2개. 6e9f12b5→54d66ab7 compare ahead: settlement/history/shipping/pricing/workflow/사업자 UI/의존성 파일 및 output/reception workflow 동일. 별도 recognition, gateway, preview_store, recognition_learning_store 및 보안 workflow/문서 변경 존재. 변경된 gateway를 포함한 후속 실제 Windows SQLite persistence, shared backup/restore, Rust reception boundary 3개 Job 성공; 선택적 image journal benchmark skipped. Output의 독립 fixture, 3도메인 dispatcher, 독립 가격/운임/VAT/workflow 단계 성공; 분리 인식 5단계 skipped, 기존 담당 원장 유지. 최종 수정의 output/reception 관련 검사 책임 대체 성공으로 인정(전 소스 동일/전체 CI 성공 아님). 결산 복합 오류 우선순위의 특정 분기가 실제 실행되었다는 직접 증거는 단계명으로 확인되지 않으므로 정적 보존 판정과 구분.
+- 신규 후속 취소 4: 48537444872 Windows, 48537444893 interaction, 48537444864 및 48537255289 security. 보안 workflow에 270차 계열 cache/정확한 binary 선택 변경 존재, 성공 증거 미확보이므로 대체 PASS 불인정. 신규 실패 0, 기존 성공/취소 개별 상세/로그 재조회 없음.
+- 6e9f12b5 관련 10개 원래 검사 책임 중 성공 4 + 후속 대체 2 = 6/10 증거 확보. 잔여 Windows compile, interaction, dependency security, XLSX 4개. 앞선 커밋의 성공 증거는 해당 범위에서 유지. 기존 실사용 두 조건 및 GEN-01/CAFE24 보류 유지. 실제 실패 및 소스 수정 대상 없음. 신규 최적화/검증 업무, 빌드, 수동 CI, Work 모드, DB 변경 없음. 다음은 지정 미완료 2개 및 아직 미확보된 최종 수정 책임의 신규 완료 증거만 회수; 이미 판정한 성공/취소 실행 반복 금지.
