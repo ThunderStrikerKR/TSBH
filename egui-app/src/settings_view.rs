@@ -28,6 +28,10 @@ impl SettingsTab{
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
 struct AddressReply{address:String,postcode:String,result:Value}
+struct AccountTransfer{
+    source:String,revision:u64,counts:Option<[usize;4]>,selected:[bool;4],
+    new_mode:bool,input:Value,choice:String,error:Option<String>,pending:Option<Pending>,
+}
 
 pub struct SettingsView{
     tab:SettingsTab,
@@ -41,6 +45,7 @@ pub struct SettingsView{
     requested_tab:Option<SettingsTab>,
     switch_after_save:bool,
     reload_confirmation:bool,
+    account_transfer:Option<AccountTransfer>,
     pub error:Option<String>,
     notice:Option<String>,
     address_query:String,
@@ -194,7 +199,7 @@ fn settings_save_reserve()->f32{
 }
 fn account_table_columns()->[f32;4]{
     let [bank,number,holder]=theme::SETTINGS_ACCOUNT_FIELD_WIDTHS;
-    [bank,number,holder,theme::PRODUCT_TABLE_ACTION_WIDTH]
+    [bank,number,holder,theme::PRODUCT_TABLE_ACTION_WIDTH+100.0]
 }
 // Keep ten account slots regardless of list length or window width.
 const ACCOUNT_VISIBLE_ROWS:usize=10;
@@ -309,7 +314,7 @@ impl SettingsView{
             tab:SettingsTab::Basic,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),source:Value::Null,draft:Value::Null,
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
-            reload_confirmation:false,
+            reload_confirmation:false,account_transfer:None,
             error:None,notice:None,address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default(),
             address_install_job:crate::latest_job::LatestJob::default()
@@ -328,7 +333,7 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.address_job.pending()
+            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
@@ -607,7 +612,7 @@ impl SettingsView{
                             self.show_legacy_import(scroll,editable);
                             self.show_directory(scroll,editable,"businessProfiles","사업자 정보");
                         },
-                        SettingsTab::Accounts=>self.show_accounts(scroll,editable),
+                        SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Senders=>{
                             self.show_directory(scroll,editable,"senderProfiles","송하인 정보");
                             self.show_sender_settings(scroll,editable);
@@ -862,7 +867,7 @@ impl SettingsView{
             }
         }
     }
-    fn show_accounts(&mut self,ui:&mut Ui,editable:bool){
+    fn show_accounts(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         crate::card::measured_management_section_card(ui,|card|{
             card.add_enabled_ui(editable,|form|{
                 crate::popup::modal_form_row_spacing(form);
@@ -884,7 +889,7 @@ impl SettingsView{
                 });
                 crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
-                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS);
+                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway));
                 // Registry rows end with zero implicit vertical spacing.
                 // Restoring the form style does not advance its cursor.
                 let _=crate::ui_primitives::section_divider_with_top_gap(
@@ -901,7 +906,7 @@ impl SettingsView{
     }
     /// One account per compact registry row. The common table owns the
     /// header, row height, clipping and both scroll axes.
-    fn show_account_rows(&mut self,ui:&mut Ui,visible:usize){
+    fn show_account_rows(&mut self,ui:&mut Ui,visible:usize,gateway:Arc<dyn BandoGateway>){
         let mut accounts=self.draft.get("accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
         let deletion_reason=|id:&str|->Option<String>{
@@ -922,6 +927,8 @@ impl SettingsView{
             ))
         };
         let mut delete=None;
+        let mut transfer=None;
+        let clean=!self.dirty();
         let count=accounts.len();
         let _account_viewport=crate::table::registry_table_min_rows(
             ui,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
@@ -950,6 +957,13 @@ impl SettingsView{
                     }else if response.clicked(){
                         delete=Some(index);
                     }
+                    let legacy=self.draft["defaultAccountId"].as_str()==Some(id.as_str())||
+                        ["BANDOSTAND","BANDOMALL"].iter().any(|key|self.draft["brandAccounts"][*key].as_str()==Some(id.as_str()));
+                    let linked=deletion_reason(&id).is_some()||legacy;
+                    let action=crate::button::action(actions,"이관",ButtonRole::Standard,linked&&clean);
+                    if action.clicked(){transfer=Some(id.clone());}
+                    else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이관하세요."}else{"이관할 계좌 연결이 없습니다."});}
+                    else{let _=action.on_hover_text("이 계좌의 연결 정보를 다른 계좌로 옮깁니다.");}
                 });
             });
         #[cfg(test)]
@@ -974,6 +988,171 @@ impl SettingsView{
             }
         }
         self.draft["accounts"]=json!(accounts);
+        if let Some(id)=transfer{
+            if !self.dirty(){self.begin_account_transfer(id,gateway,ui.ctx().clone());}
+            else{self.error=Some("계좌 설정을 저장한 후 이관하세요.".into());}
+        }
+    }
+
+    fn begin_account_transfer(&mut self,source:String,gateway:Arc<dyn BandoGateway>,ctx:Context){
+        let Some(revision)=self.source["revision"].as_u64() else{return;};
+        let (tx,rx)=mpsc::channel();
+        let id=source.clone();
+        thread::spawn(move||{let result=gateway.preview_account_transfer(revision,&id);let _=tx.send(result);ctx.request_repaint();});
+        self.account_transfer=Some(AccountTransfer{source,revision,counts:None,selected:[false;4],
+            new_mode:false,input:json!({}),choice:String::new(),error:None,pending:Some(rx)});
+    }
+    pub fn has_account_transfer(&self)->bool{self.account_transfer.is_some()}
+    pub fn show_account_transfer(&mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>){
+        let Some(mut transfer)=self.account_transfer.take() else{return;};
+        if let Some(rx)=transfer.pending.as_ref(){
+            let answer=match rx.try_recv(){
+                Ok(result)=>Some(result),
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("계좌 이관 연결이 중단되었습니다.".into())),
+                Err(mpsc::TryRecvError::Empty)=>None
+            };
+            if let Some(answer)=answer{
+                transfer.pending=None;
+                match answer{
+                    Ok(result) if result.get("settings").is_some()=>{
+                        self.source=result;self.draft=settings(&self.source).clone();
+                        self.error=None;self.notice=Some("계좌 이관이 완료되었습니다.".into());
+                        return;
+                    }
+                    Ok(result)=>{
+                        match serde_json::from_value::<[usize;4]>(result["counts"].clone()){
+                            Ok(counts)=>{transfer.counts=Some(counts);transfer.selected=counts.map(|n|n>0);}
+                            Err(_)=>transfer.error=Some("이관 대상 수를 확인하지 못했습니다.".into()),
+                        }
+                    }
+                    Err(error)=>transfer.error=Some(error),
+                }
+            }
+        }
+        let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let source=accounts.iter().find(|a|a["id"].as_str()==Some(transfer.source.as_str())).unwrap_or(&Value::Null);
+        let source_identity=bando_data_access::account_identity(source);
+        let eligible=|a:&Value|a["id"].as_str()!=Some(transfer.source.as_str())&&account_complete(a)&&
+            bando_data_access::account_identity(a).is_some_and(|key|Some(key)!=source_identity);
+        let mut cancel=false;let mut apply=None;
+        let busy=transfer.pending.is_some();
+        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+        let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+        crate::popup::modal_backdrop(ctx,"account-transfer-backdrop",false);
+        crate::popup::modal_window(ctx,"계좌 이관","account-transfer",area).fixed_size(egui::vec2(width,height+
+            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+            .show(ctx,|ui|{
+                ui.set_width(width);
+                let (close,_,_)=crate::popup::modal_editor_workspace(ui,"계좌 이관","닫기",!busy,|workspace|{
+                    workspace.body_region(|host|{
+                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                            .id_salt("account-transfer-body").max_height(height).min_scrolled_height(height)
+                            .auto_shrink([false,false]).show(host,|body|{
+                                body.add_enabled_ui(!busy&&transfer.counts.is_some(),|form|{
+                                    section(form,"선택한 계좌",|content|{
+                                        let mut display=source.clone();
+                                        content.add_enabled_ui(false,|read|{
+                                            for (key,label) in [("bank","은행명"),("number","계좌번호"),("holder","예금주")]{
+                                                edit_input_width(read,&mut display,key,label,f32::INFINITY);
+                                            }
+                                        });
+                                    });
+                                    form.label(typography::body("↓"));
+                                    section(form,"이관 대상 계좌",|content|{
+                                        if let Some(tab)=crate::button::management_tabs(content,&[
+                                            ("등록된 계좌 선택",!transfer.new_mode,true),("신규 계좌 등록",transfer.new_mode,true)
+                                        ]){
+                                            if transfer.new_mode!=(tab==1){transfer.new_mode=tab==1;transfer.choice.clear();transfer.input=json!({});transfer.error=None;}
+                                        }
+                                        let old=transfer.input.clone();
+                                        if !transfer.new_mode{
+                                            transfer.input=accounts.iter().find(|a|a["id"].as_str()==Some(transfer.choice.as_str())).cloned().unwrap_or_else(||json!({}));
+                                        }
+                                        content.add_enabled_ui(transfer.new_mode,|fields|{
+                                            for (key,label) in [("bank","은행명"),("number","계좌번호"),("holder","예금주")]{
+                                                edit_input_width(fields,&mut transfer.input,key,label,f32::INFINITY);
+                                            }
+                                        });
+                                        if transfer.new_mode&&old!=transfer.input{transfer.choice.clear();transfer.error=None;}
+                                    });
+                                    let identity=bando_data_access::account_identity(&transfer.input);
+                                    let matching:Vec<&Value>=if transfer.new_mode&&identity.is_some(){accounts.iter().filter(|a|bando_data_access::account_identity(a)==identity).collect()}else{Vec::new()};
+                                    let self_match=transfer.new_mode&&identity.is_some()&&identity==source_identity;
+                                    let complete=account_complete(&transfer.input)&&identity.is_some();
+                                    let exact=matching.len()==1&&matching[0]["holder"].as_str().map(str::trim)==transfer.input["holder"].as_str().map(str::trim);
+                                    let options:Vec<&Value>=if transfer.new_mode{matching.iter().copied().filter(|a|eligible(a)).collect()}else{accounts.iter().filter(|a|eligible(a)).collect()};
+                                    let auto=transfer.new_mode&&complete&&!self_match&&exact;
+                                    if auto{transfer.choice=field(matching[0],"id");}
+                                    let selected_account=options.iter().find(|a|a["id"].as_str()==Some(transfer.choice.as_str())).copied();
+                                    let caption=selected_account.map(account_display).unwrap_or_else(||"계좌 선택".into());
+                                    crate::popup::modal_labeled_row_with_width(form,"등록된 계좌",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        let width=line.available_width();
+                                        crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty()&&!auto&&!self_match,|choices|{
+                                            for row in &options{
+                                                let id=field(row,"id");
+                                                let label=if matching.len()>1{format!("{} [{}]",account_display(row),id)}else{account_display(row)};
+                                                crate::dropdown::management_dropdown_option(choices,&mut transfer.choice,id,&label);
+                                            }
+                                        });
+                                    });
+                                    let existing=options.iter().find(|a|a["id"].as_str()==Some(transfer.choice.as_str())).copied();
+                                    let valid_new=transfer.new_mode&&complete&&!self_match&&matching.is_empty();
+                                    let valid_existing=existing.is_some()&&!self_match&&(!transfer.new_mode||complete);
+                                    let status=if self_match{"선택한 계좌와 동일한 계좌로 이관할 수 없습니다.".into()}
+                                        else if !transfer.new_mode{"등록된 계좌를 선택하세요.".into()}
+                                        else if !complete{"은행명, 계좌번호, 예금주를 확인하세요.".into()}
+                                        else if matching.is_empty(){"신규 계좌를 등록하고 연결 정보를 이관합니다.".into()}
+                                        else if auto{"이미 등록된 계좌입니다. 신규 등록 없이 사용합니다.".into()}
+                                        else if matching.len()>1{"동일한 계좌가 여러 개 있습니다. 등록 계좌를 직접 선택하세요.".into()}
+                                        else{format!("등록된 예금주: {}. 등록된 계좌를 선택하거나 입력값을 수정하세요.",field(matching[0],"holder"))};
+                                    // Fixed message viewport: no conditional row insertion.
+                                    crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                                        .id_salt("account-transfer-status").max_height(54.0).min_scrolled_height(54.0)
+                                        .auto_shrink([false,false]).show(form,|ui|{ui.label(typography::body(&status));});
+                                    section(form,"이관 대상 정보",|content|{
+                                        let counts=transfer.counts.unwrap_or([0;4]);
+                                        let mut all=counts.iter().any(|n|*n>0)&&counts.iter().zip(transfer.selected).all(|(n,s)|*n==0||s);
+                                        if crate::checkbox::checkbox(content,&mut all,"전체 선택",counts.iter().any(|n|*n>0)).changed(){
+                                            transfer.selected=counts.map(|n|all&&n>0);
+                                        }
+                                        for (i,label) in ["사업자","판매 경로","거래처","기존 추천 계좌"].into_iter().enumerate(){
+                                            content.horizontal(|line|{
+                                                let text=format!("{label}  {}개",counts[i]);
+                                                crate::checkbox::checkbox(line,&mut transfer.selected[i],&text,counts[i]>0);
+                                            });
+                                        }
+                                    });
+                                    form.label(typography::body("기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다."));
+                                    if (valid_new||valid_existing)&&transfer.selected.iter().any(|v|*v){
+                                        let mut request=json!({"sourceId":transfer.source,"revision":transfer.revision,
+                                            "counts":transfer.counts,"selected":transfer.selected});
+                                        if valid_existing{request["existingId"]=existing.unwrap()["id"].clone();}
+                                        else{let mut row=transfer.input.clone();row["id"]=json!(settings_store::new_account_id());request["newAccount"]=row;}
+                                        apply=Some(request);
+                                    }
+                                });
+                                crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                                    .id_salt("account-transfer-error").max_height(42.0).min_scrolled_height(42.0)
+                                    .auto_shrink([false,false]).show(body,|ui|{
+                                        ui.label(typography::body(transfer.error.as_deref().unwrap_or(if busy{"처리 중…"}else{""})));
+                                    });
+                            });
+                    });
+                    workspace.footer(|left|{
+                        if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
+                    },|right|{
+                        if !crate::button::action(right,"이관 적용",ButtonRole::Primary,!busy&&apply.is_some()).clicked(){apply=None;}
+                    });
+                });
+                cancel|=close;
+            });
+        if cancel&&!busy{return;}
+        if let Some(request)=apply.filter(|_|!busy){
+            let (tx,rx)=mpsc::channel();
+            let ctx=ctx.clone();transfer.error=None;transfer.pending=Some(rx);
+            thread::spawn(move||{let result=gateway.transfer_account(request);let _=tx.send(result);ctx.request_repaint();});
+        }
+        self.account_transfer=Some(transfer);
     }
     fn show_files(&mut self,ui:&mut Ui,editable:bool){
         let sections=[

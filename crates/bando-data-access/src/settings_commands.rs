@@ -179,3 +179,125 @@ pub fn patch_settings_v2(
         Ok((next!=*before).then_some(next))
     })
 }
+
+
+// Account transfer only changes registry references, never order or payment history.
+pub fn account_identity(account:&Value)->Option<(String,String)>{
+    let bank=account["bank"].as_str()?.chars().filter(|c|!c.is_whitespace()).collect::<String>().to_lowercase();
+    let canonical=match bank.as_str(){
+        "kb국민은행"|"kb국민"|"국민은행"|"국민"=>"국민은행",
+        "신한은행"|"신한"=>"신한은행",
+        "우리은행"|"우리"=>"우리은행",
+        "하나은행"|"하나"|"keb하나은행"|"keb하나"=>"하나은행",
+        "nh농협은행"|"nh농협"|"농협은행"=>"농협은행",
+        "ibk기업은행"|"ibk기업"|"기업은행"|"기업"=>"기업은행",
+        "sc제일은행"|"sc제일"|"제일은행"=>"sc제일은행",
+        "카카오뱅크"|"카카오은행"=>"카카오뱅크",
+        "케이뱅크"|"k뱅크"=>"케이뱅크",
+        "토스뱅크"=>"토스뱅크",
+        _=>bank.as_str(),
+    };
+    let number=account["number"].as_str()?.chars().filter(|c|!c.is_whitespace()&&*c!='-').collect::<String>();
+    if canonical.is_empty()||number.is_empty()||!number.bytes().all(|b|b.is_ascii_digit()){return None;}
+    Some((canonical.to_owned(),number))
+}
+fn account_references(state:&Value,id:&str)->[usize;4]{
+    let settings=&state["settings"];
+    let count=|key:&str|settings[key].as_array().into_iter().flatten()
+        .filter(|r|r["accountId"].as_str()==Some(id)).count();
+    let clients=state["clients"].as_array().into_iter().flatten().filter(|r|
+        r["deletedAt"].is_null()&&(r["preferredAccountId"].as_str()==Some(id)||
+            r["businessAccountIds"].as_object().is_some_and(|m|m.values().any(|v|v.as_str()==Some(id))))).count();
+    let legacy=usize::from(settings["defaultAccountId"].as_str()==Some(id))+
+        ["BANDOSTAND","BANDOMALL"].iter().filter(|key|settings["brandAccounts"][**key].as_str()==Some(id)).count();
+    [count("businessProfiles"),count("salesChannels"),clients,legacy]
+}
+pub fn preview_account_transfer(state:&Value,revision:u64,source:&str)->Result<Value,String>{
+    if state["revision"].as_u64()!=Some(revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
+    let accounts=state["settings"]["accounts"].as_array().ok_or("입금 계좌 목록 오류")?;
+    if source.is_empty()||!accounts.iter().any(|a|a["id"].as_str()==Some(source)){
+        return Err("선택한 계좌를 확인하세요.".into());
+    }
+    let counts=account_references(state,source);
+    if counts.iter().all(|n|*n==0){return Err("이관할 계좌 연결이 없습니다.".into());}
+    Ok(serde_json::json!({"revision":revision,"counts":counts}))
+}
+pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<Value,String>{
+    let revision=request["revision"].as_u64().ok_or("이관 기준 revision 누락")?;
+    let source=request["sourceId"].as_str().ok_or("선택한 계좌 누락")?;
+    let preview=preview_account_transfer(state,revision,source)?;
+    if preview["counts"]!=request["counts"]{return Err("이관 대상이 변경되었습니다. 다시 확인하세요.".into());}
+    let selected:Vec<bool>=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
+    let counts:Vec<usize>=serde_json::from_value(preview["counts"].clone()).map_err(|_|"이관 대상 수 오류")?;
+    if selected.len()!=4||!selected.iter().any(|v|*v)||selected.iter().zip(&counts).any(|(s,n)|*s&&*n==0){
+        return Err("이관할 대상을 선택하세요.".into());
+    }
+    let original=&state["settings"];
+    let accounts=original["accounts"].as_array().ok_or("입금 계좌 목록 오류")?;
+    let source_row=accounts.iter().find(|a|a["id"].as_str()==Some(source)).ok_or("선택한 계좌 누락")?;
+    let mut settings=original.clone();
+    let target=if let Some(id)=request["existingId"].as_str(){
+        if !request["newAccount"].is_null(){return Err("이관 대상 계좌 지정 오류".into());}
+        let row=accounts.iter().find(|a|a["id"].as_str()==Some(id)).ok_or("이관 대상 계좌가 등록되어 있지 않습니다.")?;
+        if id==source||account_identity(row).is_some_and(|key|Some(key)==account_identity(source_row)){
+            return Err("선택한 계좌와 동일한 계좌로 이관할 수 없습니다.".into());
+        }
+        if account_identity(row).is_none()||row["holder"].as_str().is_none_or(|s|s.trim().is_empty()){
+            return Err("이관 대상 계좌 정보를 확인하세요.".into());
+        }
+        id.to_owned()
+    }else{
+        let row=&request["newAccount"];
+        let id=row["id"].as_str().filter(|s|!s.is_empty()).ok_or("신규 계좌 ID 누락")?;
+        let identity=account_identity(row).ok_or("은행명과 계좌번호를 확인하세요.")?;
+        let holder=row["holder"].as_str().filter(|s|!s.trim().is_empty()).ok_or("예금주를 입력하세요.")?;
+        if accounts.iter().any(|a|a["id"].as_str()==Some(id)||account_identity(a).as_ref()==Some(&identity)){
+            return Err("이미 등록된 계좌입니다. 등록된 계좌를 사용하세요.".into());
+        }
+        settings["accounts"].as_array_mut().ok_or("계좌 목록 오류")?.push(serde_json::json!({
+            "id":id,"bank":row["bank"],"number":row["number"],"holder":holder
+        }));
+        id.to_owned()
+    };
+    let mut next=state.clone();
+    for (i,key) in ["businessProfiles","salesChannels"].into_iter().enumerate(){
+        if selected[i]{
+            for row in settings[key].as_array_mut().into_iter().flatten(){
+                if row["accountId"].as_str()==Some(source){row["accountId"]=serde_json::json!(target);}
+            }
+        }
+    }
+    if selected[2]{
+        for row in next["clients"].as_array_mut().into_iter().flatten(){
+            if !row["deletedAt"].is_null(){continue;}
+            if row["preferredAccountId"].as_str()==Some(source){row["preferredAccountId"]=serde_json::json!(target);}
+            if let Some(map)=row["businessAccountIds"].as_object_mut(){
+                for value in map.values_mut(){
+                    if value.as_str()==Some(source){*value=serde_json::json!(target);}
+                }
+            }
+        }
+    }
+    if selected[3]{
+        if settings["defaultAccountId"].as_str()==Some(source){settings["defaultAccountId"]=serde_json::json!(target);}
+        for key in ["BANDOSTAND","BANDOMALL"]{
+            if settings["brandAccounts"][key].as_str()==Some(source){settings["brandAccounts"][key]=serde_json::json!(target);}
+        }
+    }
+    let mut changes=Map::new();let mut expected=Map::new();
+    for key in ["accounts","businessProfiles","salesChannels","defaultAccountId","brandAccounts"]{
+        if settings[key]!=original[key]{changes.insert(key.into(),settings[key].clone());expected.insert(key.into(),original[key].clone());}
+    }
+    let next=apply_settings_changes(next,is_test,&Value::Object(changes),&Value::Object(expected))?;
+    crate::validation::validate_accounts(&next)?;
+    for client in next["clients"].as_array().into_iter().flatten().filter(|c|c["deletedAt"].is_null()){
+        crate::validate_client_directory(&next["settings"],client)?;
+    }
+    Ok(next)
+}
+pub fn transfer_account_v2(conn:&mut Connection,is_test:bool,request:&Value)->Result<Value,String>{
+    crate::storage::update_v2_entity_with_color_policy(conn,true,false,|before|{
+        let next=apply_account_transfer(before,is_test,request)?;
+        Ok((next!=*before).then_some(next))
+    })
+}

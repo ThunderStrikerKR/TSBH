@@ -147,7 +147,7 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
     }
     Ok(())
 }
-fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
+fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Result<Value,String>{
     let changes=changes.as_object().ok_or("설정 변경 객체가 없습니다.")?;
     let expected=expected.as_object().ok_or("설정 기존값 객체가 없습니다.")?;
     validate(changes,expected)?;
@@ -160,6 +160,7 @@ fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
     let (revision,mut settings)=read_local(&tx)?;
+    if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_address=settings.get("senderAddress").cloned().unwrap_or(Value::Null);
     let entries=settings.as_object_mut().ok_or("설정 구조 오류")?;
     for (key,value) in changes{
@@ -302,7 +303,7 @@ pub fn patch(mut changes:Value,expected:Value)->Result<Value,String>{
         let result=patch_business(changes,expected)?;
         if archive_changed{crate::excel_aggregate::notify(true);}
         result
-    }else{patch_local(changes,expected)?};
+    }else{patch_local(changes,expected,None)?};
     if let Some(message)=notice{
         result["saveNotice"]=json!(format!("설정 저장 완료. {message}"));
     }
@@ -370,4 +371,35 @@ pub fn new_account_id()->String{
     let time=SystemTime::now().duration_since(UNIX_EPOCH)
         .map(|time|time.as_nanos()).unwrap_or(0);
     format!("egui-account-{}-{time}",std::process::id())
+}
+
+
+pub fn preview_account_transfer(revision:u64,source:&str)->Result<Value,String>{
+    let state=if using_business(){business_state::load_settings_metadata()?}else{
+        let mut state=load()?;state["clients"]=json!([]);state
+    };
+    bando_data_access::preview_account_transfer(&state,revision,source)
+}
+pub fn transfer_account(request:Value)->Result<Value,String>{
+    let mut result=if using_business(){
+        if !writable_business(){return Err("운영 설정은 읽기 전용입니다.".into());}
+        let mut conn=business_state::open_bound_business_connection(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
+        let committed=bando_data_access::transfer_account_v2(&mut conn,business_state::test_launch(),&request)?;
+        json!({"revision":committed["revision"],"settings":committed["settings"],"readOnly":!writable_business(),
+            "mode":"business","dataAvailable":data_service_available(),"usedAccounts":used_accounts(&committed["clients"])})
+    }else{
+        let mut state=load()?;state["clients"]=json!([]);
+        let next=bando_data_access::apply_account_transfer(&state,false,&request)?;
+        let mut changes=Map::new();let mut expected=Map::new();
+        for key in ["accounts","businessProfiles","salesChannels","brandAccounts","defaultAccountId"]{
+            if next["settings"][key]!=state["settings"][key]{
+                changes.insert(key.into(),next["settings"][key].clone());
+                expected.insert(key.into(),state["settings"][key].clone());
+            }
+        }
+        patch_local(Value::Object(changes),Value::Object(expected),request["revision"].as_u64())?
+    };
+    result["saveNotice"]=json!("계좌 이관이 완료되었습니다.");
+    Ok(result)
 }

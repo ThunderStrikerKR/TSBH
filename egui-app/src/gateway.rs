@@ -191,6 +191,8 @@ pub trait BandoGateway: Send + Sync {
     fn patch_settings(&self,_changes:Value,_expected:Value)->Result<Value,String>{
         Err("이 연결은 설정 저장을 지원하지 않습니다.".into())
     }
+    fn preview_account_transfer(&self,_revision:u64,_source:&str)->Result<Value,String>{Err("계좌 이관 미지원 연결".into())}
+    fn transfer_account(&self,_request:Value)->Result<Value,String>{Err("계좌 이관 미지원 연결".into())}
     fn model_group_write_enabled(&self)->bool {false}
     fn patch_model_groups(&self,_groups:Value,_expected:Value)->Result<Value,String>{
         Err("이 연결에서는 모델군 저장을 지원하지 않습니다.".into())
@@ -633,6 +635,8 @@ impl BandoGateway for LocalGateway {
     fn patch_settings(&self,changes:Value,expected:Value)->Result<Value,String>{
         crate::settings_store::patch(changes,expected)
     }
+    fn preview_account_transfer(&self,revision:u64,source:&str)->Result<Value,String>{crate::settings_store::preview_account_transfer(revision,source)}
+    fn transfer_account(&self,request:Value)->Result<Value,String>{crate::settings_store::transfer_account(request)}
     fn model_group_write_enabled(&self)->bool{
         crate::business_state::ui_business_write_available()
     }
