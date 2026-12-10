@@ -29,3 +29,22 @@
 - `scripts/ci-domains/orders.mjs`, `pricing.mjs`, `shipping.mjs`, `clients.mjs`, `factory.mjs` 각각 실제 화면 조작과 SQLite 검증을 가진다.
 - 각 도메인 스크립트만 수정한 커밋은 해당 Windows GUI 검증만 자동 선택한다. **Rust/React 업무 로직, 공통 GUI 런처, 두 도메인 이상 수정**은 여전히 전체 37건으로 확인한다.
 - `migration-output.yml`의 세 Rust 배치 작업은 `Swatinem/rust-cache@v2`로 공통 Cargo 대상 경로의 컴파일된 의존성을 캐시한다. 범위별 컴파일 및 테스트 명령 자체는 유지한다.
+
+## 270차 — 필수 회귀 검사와 정밀 실험 분리 (2026-12-10)
+
+기준: 63be39f8ab6f90241542e4a0c06c7c378236c627; 기존 실행 증거 747ce8d5 / Actions 48502131004, 48502130960, 48502130971, 48502130927. 최장 작업 12m41s, recipient_regressions 439.60s(7건), XLSX 10k/100k 측정 51.17s + 21.14s. 기존 검사의 의무·정답·가중치 승인 조건은 보존한다.
+
+| ID | 범위 | 상태 |
+|---|---|---|
+| CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 자동 CI 미확인 |
+| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PATCH, 자동 CI 미확인 |
+| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | OPEN |
+| CI-04 | 전체 변경 영향 범위 검토 | OPEN |
+| CI-05 | 캐시·실행 구조 개선 | OPEN |
+| CI-06 | 기존 자동 결과 및 전체 종결 | OPEN |
+
+- migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
+- native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
+- 동일 기존 job 이름·workflow 이름·일반 실행 조건·권한·캐시·실패 정책 유지. 새 검증 업무/새 workflow/운영 Rust 변경/수동 CI 없음. 비교 누락·알 수 없는 범위는 full로 복귀한다. 명시적 전체 실행은 기존 workflow_dispatch를 의미하며 이번 업무에서 실행하지 않는다.
+- full GitHub branch-protection 세부 endpoint는 연결 권한 403; 공개 branch 응답 protected=false, rulesets 목록 [] 확인. 보호 설정 변경·우회 없음. 실제 새 SHA의 자동 CI는 기존 실행이 완료된 뒤 회수하며 이전 PASS를 승계하지 않는다.
