@@ -29,6 +29,8 @@ pub struct RecipientReference {
 #[derive(Debug)]
 pub struct ReceptionAnalysis {
     pub recognition: Value,
+    /// Only the pre-enrichment result may become the immutable learning baseline.
+    pub source_recognition: Option<Value>,
     pub reference: Vec<RecipientReference>,
     /// Advisory until an actual order-client change is committed in Rust.
     pub client_match: Value,
@@ -78,7 +80,7 @@ impl ReceptionAnalysis {
             let rows=saved.pointer("/model/rows")?.as_array()?;
             let mut recognition=json!({"recipients":rows,"candidates":[]});
             scope_display_recognition(&source.id,&mut recognition).ok()?;
-            return Some(Self{recognition,reference:Vec::new(),client_match:Value::Null,
+            return Some(Self{recognition,source_recognition:None,reference:Vec::new(),client_match:Value::Null,
                 client_candidates:Vec::new(),matched_client_name:None,chosen_client_name:None,
                 directory_count:0,linked_spans:Vec::new()});
         }
@@ -198,7 +200,7 @@ impl ReceptionAnalysis {
         let directory_count=usize::try_from(view.get("directoryCount")?.as_u64()?).ok()?;
         Some(Self {
             linked_spans:source_highlight::collect(raw,&recognition),
-            recognition,reference,client_match,client_candidates,
+            recognition,source_recognition:None,reference,client_match,client_candidates,
             matched_client_name:view.get("matchedClientName").and_then(Value::as_str)
                 .map(str::to_owned),
             chosen_client_name:view.get("chosenClientName").and_then(Value::as_str)
@@ -301,12 +303,17 @@ pub fn analyze_raw_with_sender_review(
     }
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);
+    let source_recognition={
+        let original=analysis.clone();
+        crate::address_service::enrich_recognition(&mut analysis).then_some(original)
+    };
     let linked_spans=source_highlight::collect(raw,&analysis);
     let reference = recipients(&analysis).iter()
         .map(|recipient| recipient_reference(gateway, recipient, &state))
         .collect();
     Ok(ReceptionAnalysis {
         recognition: analysis,
+        source_recognition,
         reference,
         client_match,
         client_candidates,
@@ -528,6 +535,7 @@ mod persisted_analysis_restore_tests {
             "candidates":[],"unassigned":[]
         });
         let analysis=ReceptionAnalysis{
+            source_recognition:None,
             linked_spans:source_highlight::collect(raw,&recognition),
             recognition:recognition.clone(),
             reference:vec![RecipientReference{
@@ -563,6 +571,7 @@ mod persisted_analysis_restore_tests {
         let recognition=json!({"recipients":[{"id":"r1","items":[]}],
             "candidates":[],"unassigned":[]});
         let empty=ReceptionAnalysis{
+            source_recognition:None,
             recognition:recognition.clone(),
             reference:vec![RecipientReference{
                 remote:None,remote_error:None,item_prices:Vec::new()
@@ -589,6 +598,7 @@ mod persisted_analysis_restore_tests {
                 "start":0,"end":3,"text":"김가상"}]
         }]});
         let mut analysis=ReceptionAnalysis{
+            source_recognition:None,
             linked_spans:Vec::new(),recognition:recog.clone(),
             reference:vec![RecipientReference{
                 remote:Some(json!({"address":"서울","manual":false,"checked":false})),

@@ -328,7 +328,7 @@ pub fn prepare_cancellable(
     recognition_client["orderType"]=json!(source.order_type);
     let sender_review=crate::manual_workspace::current_recognition(source)
         .and_then(|v|v.get("senderReview"));
-    let evidence=gateway.execute(ReadOperation::AnalyzeOrder,json!({
+    let mut evidence=gateway.execute(ReadOperation::AnalyzeOrder,json!({
         "raw":source.raw, "state":state, "client":recognition_client,
         "senderReview":sender_review
     }))?;
@@ -356,8 +356,13 @@ pub fn prepare_cancellable(
     let selected=required(&changed,"order")?;
     // Only native Rust may merge recognized recipients, stable item IDs and
     // customer-specific business defaults into the Order.
+    let source_recipients=evidence["recipients"].clone();
+    // Manual rows are authoritative and are reapplied below; do not enrich
+    // a provisional alternative to an existing manual model.
+    if source.manual_model.is_none(){crate::address_service::enrich_recognition(&mut evidence);}
     let merged=gateway.execute(ReadOperation::MergeReceptionAnalysis,json!({
         "previous":selected, "evidence":&evidence,
+        "sourceRecipients":source_recipients,
         "raw":source.raw, "clientId":target_id,
         "client":client, "state":state, "at":now,
     }))?;

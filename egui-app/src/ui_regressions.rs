@@ -1494,6 +1494,7 @@ pub(crate) mod general_screen_geometry_tests {
             app.gateway=Arc::new(GeometryGateway);
             app.raw_source="합성 발주원문\n검증 수취인 및 상품".into();
             app.analysis=Some(crate::reception_service::ReceptionAnalysis{
+                source_recognition:None,
                 recognition:serde_json::json!({"recipients":[
                     {"id":"geometry-r1","name":"검증 수취인","address":"합성 주소","mobile":"010-0000-0000","phone":"","note":"","freightCode":"010",
                     "items":[{"id":"geometry-i1","name":"검증 상품","quantity":1}]}
@@ -1600,6 +1601,7 @@ pub(crate) mod general_screen_geometry_tests {
                     if populated{
                         app.raw_source="합성 발주원문\n검증 수취인 및 상품".into();
                         app.analysis=Some(crate::reception_service::ReceptionAnalysis{
+                source_recognition:None,
                             recognition:serde_json::json!({"recipients":[
                                 {"id":"geometry-r1","name":"검증 수취인","address":"합성 주소","mobile":"010-0000-0000","phone":"","note":"","freightCode":"010",
                                 "items":[{"id":"geometry-i1","name":"검증 상품","quantity":1}]}
@@ -2227,6 +2229,7 @@ pub(crate) mod general_screen_geometry_tests {
             let standby=draw(&mut app);
             app.raw_source="합성 발주원문\n검증 수취인 및 상품".into();
             app.analysis=Some(crate::reception_service::ReceptionAnalysis{
+                source_recognition:None,
                 recognition:serde_json::json!({"recipients":[
                     {"id":"geometry-r1","name":"짧은 이름","address":"합성 주소","mobile":"010-0000-0000","phone":"","note":"","freightCode":"010","items":[{"id":"geometry-i1","name":"검증 상품","quantity":1}]},
                     {"id":"geometry-r2","name":"긴 합성 수취인 이름과 추가 정보","address":"긴 검증용 합성 주소","mobile":"010-0000-0000","phone":"02-0000-0000","note":"긴 합성 배송 메시지","freightCode":"020","items":[{"id":"geometry-i2","name":"아주 긴 합성 상품명과 옵션 색상","quantity":64}]}

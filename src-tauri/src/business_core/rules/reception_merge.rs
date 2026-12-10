@@ -228,8 +228,13 @@ fn apply(payload:&Value)->Result<Value,String>{
          field(previous,"senderReview")==field(evidence,"senderReview")) {
         return Ok(json!({"order":previous}));
     }
-    let original=rows(field(evidence,"recipients")).to_vec();
-    let mut parsed=original.clone();
+    let mut parsed=rows(field(evidence,"recipients")).to_vec();
+    // Source recipients are the pre-directory recognition for the immutable
+    // snapshot and identity matching. Directory enrichment does not own IDs.
+    let original=payload.get("sourceRecipients").and_then(Value::as_array)
+        .filter(|original|original.len()==parsed.len()&&original.iter().zip(&parsed).all(|(a,b)|
+            a["id"]==b["id"]&&a["sources"]==b["sources"]&&a["candidates"]==b["candidates"]))
+        .cloned().unwrap_or_else(||parsed.clone());
     let mut candidates=field(evidence,"candidates").clone();
     if !candidates.is_array(){return Err("발주 분석 근거를 확인하세요.".into());}
     let prior_rows=rows(field(previous,"recipients"));
@@ -237,7 +242,8 @@ fn apply(payload:&Value)->Result<Value,String>{
     for recipient in &mut parsed {
         // All recipient matches are computed against the complete original
         // analysis, never a partially rewritten recipient ID array.
-        let Some(prior)=match_recipient(recipient,prior_rows,&used,&original) else{continue};
+        let Some(incoming)=original.iter().find(|row|row["id"]==recipient["id"])else{continue};
+        let Some(prior)=match_recipient(incoming,prior_rows,&used,&original) else{continue};
         let new_id=str_field(recipient,"id").to_string();
         let old_id=str_field(prior,"id").to_string();
         used.insert(old_id.clone());

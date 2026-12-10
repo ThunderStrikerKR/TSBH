@@ -390,20 +390,23 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     let end=base_boundary(&query,address).ok_or("입력한 기본 주소가 현재 주소와 일치하지 않습니다.")?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
-    let mut rows=address_matches(&tx,std::slice::from_ref(&query),false)?;
+    lookup_in_snapshot(&tx,&query,address,end,existing_postcode)
+}
+fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
+    let mut rows=address_matches(tx,&[query.to_owned()],false)?;
     // Exact matches take precedence. If normalization is required, consider
     // all allowed keys together so an ambiguous provincial alias cannot
     // hide another address reached by restoring an omitted province.
     if rows.is_empty(){
-        if !search_ready(&tx)?{return Err("주소 정규화 검색 인덱스 준비 중입니다. 시스템에서 주소 데이터를 업데이트하세요.".into());}
-        let keys=normalized_candidate_keys(&query);
-        rows=address_matches(&tx,&keys,true)?;
+        if !search_ready(tx)?{return Err("주소 정규화 검색 인덱스 준비 중입니다. 시스템에서 주소 데이터를 업데이트하세요.".into());}
+        let keys=normalized_candidate_keys(query);
+        rows=address_matches(tx,&keys,true)?;
     }
     // Two results suffice to prove ambiguity; never choose the first one.
     if rows.len()>1{return Err("공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.".into());}
     let mut info=rows.pop().ok_or("공식 주소가 정확히 한 건 일치하지 않습니다.")?;
     let matched=field(&info,"matchedAddress").to_owned();
-    if !is_supported_candidate(&query,&matched){
+    if !is_supported_candidate(query,&matched){
         return Err("입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.".into());
     }
     let code=field(&info,"postcode").to_owned();
@@ -414,10 +417,86 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     // The lookup alone does not edit any saved or confirmed address.
     info["verifiedAddress"]=json!(address);
     info["verifiedAt"]=json!(chrono::Utc::now().to_rfc3339());
-    info["dataDate"]=json!(meta(&tx,"date")?.ok_or("주소 DB 기준일 누락")?);
+    info["dataDate"]=json!(meta(tx,"date")?.ok_or("주소 DB 기준일 누락")?);
     Ok(json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address}))
 }
 
+
+// The existing recognizer owns the address and recipient relationship.
+// Only an independently assigned single address is eligible for enrichment.
+fn recognized_base(row:&Value)->Option<(&str,usize)>{
+    let address=field(row,"address");
+    if address.trim().is_empty()||address.chars().count()>240||address.chars().any(char::is_control)
+        ||row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode"))
+        ||row["officialAddress"].is_object()||row["remoteDelivery"]["manual"]==true{return None;}
+    let mut candidates=row["candidates"].as_array()?.iter().filter(|c|c["field"]=="address");
+    let candidate=candidates.next()?;
+    if candidates.next().is_some()||normalize(field(candidate,"value"))!=normalize(address){return None;}
+    let mut sources=row["sources"].as_array()?.iter().filter(|s|s["field"]=="address");
+    let source=sources.next()?;
+    if sources.next().is_some()||source["recipientId"]!=row["id"]
+        ||source["start"].as_u64().zip(source["end"].as_u64()).is_none_or(|(a,b)|a>=b){return None;}
+    // A split is allowed only at an address number boundary. If the original
+    // recognizer supplied a detail suffix, preserve that exact suffix.
+    static BASE:OnceLock<regex::Regex>=OnceLock::new();
+    let pattern=BASE.get_or_init(||regex::Regex::new(r"(?:대로|로|길|동|리|읍|면)\s*(?:(?:지하|공중|수상|산)\s*)?[0-9]+(?:-[0-9]+)?").expect("address number"));
+    let detail=field(&row["addressParts"],"detail");
+    let base=if detail.is_empty(){address.trim_end()}else{
+        address.strip_suffix(detail)?.trim_end()
+    };
+    let mut matches=pattern.find_iter(base);
+    let found=matches.next()?;
+    if matches.next().is_some()||found.end()!=base.len(){return None;}
+    if !detail.is_empty(){
+        // Do not fold a second possible destination into the detail suffix.
+        // A detail beginning with a numeric building/floor/unit is safe;
+        // otherwise require no independent road/lot-number pattern.
+        static UNIT:OnceLock<regex::Regex>=OnceLock::new();
+        let unit=UNIT.get_or_init(||regex::Regex::new(r"^[0-9]+(?:-[0-9]+)?\s*(?:동|층|호)(?:\s|$|[0-9])").expect("detail unit"));
+        if pattern.is_match(detail)&&!unit.is_match(detail){return None;}
+        static ROAD:OnceLock<regex::Regex>=OnceLock::new();
+        let road=ROAD.get_or_init(||regex::Regex::new(r"(?:대로|로|길)\s*(?:(?:지하|공중|수상)\s*)?[0-9]+").expect("detail road"));
+        if road.is_match(detail){return None;}
+    }
+    let end=base_boundary(base,address)?;
+    Some((base,end))
+}
+// The caller is already on a reception worker. Reuse one read transaction
+// and bounded indexed lookups, and never wait behind address installation.
+pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
+    if cfg!(test)||!cfg!(windows)||syncing()||recognition["recognitionComplete"]==false{return false;}
+    let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
+    if !rows.iter().any(|row|recognized_base(row).is_some()){return false;}
+    let Ok(mut conn)=open_read()else{return false;};
+    if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
+    let Ok(tx)=conn.transaction()else{return false;};
+    let mut cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
+    let mut changed=false;
+    for row in rows{
+        let Some((base,end))=recognized_base(row)else{continue;};
+        let address=field(row,"address");
+        let postcode=field(row,"postcode");
+        let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
+        let result=cache.entry(key).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,postcode).ok());
+        let Some(result)=result.as_ref()else{continue;};
+        let normalized=field(result,"normalizedAddress");
+        if normalized.is_empty(){continue;}
+        let Ok(assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":normalized}))else{continue;};
+        // A directory match does not by itself override the existing
+        // completeness rules or approve a source/material ambiguity.
+        if assessment["valid"]!=true{continue;}
+        let mut official=result["officialAddress"].clone();
+        official["verifiedAddress"]=json!(normalized);
+        row["address"]=json!(normalized);
+        row["postcode"]=result["postcode"].clone();
+        row["officialAddress"]=official;
+        row["addressParts"]=assessment["addressParts"].clone();
+        row["addressStatus"]=assessment["addressStatus"].clone();
+        row["addressKind"]=json!(if result["officialAddress"]["matchedAddress"]==result["officialAddress"]["roadAddress"]{"ROAD"}else{"LOT"});
+        changed=true;
+    }
+    changed
+}
 
 // Distribution contract: a developer-published, immutable full archive and
 // ordered daily archives. The manifest is published last. No user credentials,

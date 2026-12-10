@@ -5158,7 +5158,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.analysis_pending = false;
             match result {
                 Ok(mut analysis) => {
-                    let original_evidence=analysis.recognition.clone();
+                    let original_evidence=analysis.source_recognition.take().unwrap_or_else(||analysis.recognition.clone());
                     if let Some(order_id)=self.active_id.as_deref(){
                         if let Err(error)=analysis.scope_display(order_id,&self.raw_source){
                             self.analysis=None;
@@ -11479,6 +11479,7 @@ mod reception_visible_selection_regression_tests{
     use super::*;
     fn two_recipients()->reception_service::ReceptionAnalysis{
         reception_service::ReceptionAnalysis{
+            source_recognition:None,
             recognition:serde_json::json!({"recipients":[
                 {"id":"kim","name":"김준희","items":[{"id":"i1"}]},
                 {"id":"pyo","name":"표시나","items":[{"id":"i2"}]}
@@ -11989,6 +11990,7 @@ mod client_chooser_async_handoff_tests {
         row.client_match=Some(json!({"source":"KAKAO_TITLE","clientId":"new",
             "clientName":"새 거래처","detail":"검증된 대화 제목"}));
         app.analysis=Some(reception_service::ReceptionAnalysis{
+            source_recognition:None,
             recognition:json!({"recipients":[]}),reference:vec![],
             client_match:app.drafts[0].client_match.clone().unwrap(),
             client_candidates:vec![],matched_client_name:Some("새 거래처".into()),
@@ -12198,6 +12200,7 @@ mod reception_workflow_admission_integration_tests {
     }
     fn remote_analysis()->reception_service::ReceptionAnalysis{
         reception_service::ReceptionAnalysis{
+            source_recognition:None,
             recognition:serde_json::json!({"recipients":[
                 {"id":"r1","address":""}
             ]}),
@@ -13254,6 +13257,7 @@ mod reception_item_editor_integration_tests{
             working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new()
         });
         app.analysis=Some(reception_service::ReceptionAnalysis{
+            source_recognition:None,
             recognition:serde_json::json!({"recipients":[{
                 "id":"r1","items":[{
                     "id":"i1","name":"BD 709 / 블랙 / 타공 상판",
