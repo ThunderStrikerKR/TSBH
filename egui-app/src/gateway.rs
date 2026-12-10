@@ -146,6 +146,14 @@ pub struct ReceptionMetadata {
     pub inbox:Result<Option<String>,String>,
     pub clients:Result<Vec<Value>,String>,
     pub dispatch_locations:Option<Value>,
+    pub business_directory:Value,
+}
+fn directory_metadata(settings:&Value)->Value{
+    let project=|key:&str|settings[key].as_array().into_iter().flatten()
+        .map(|row|serde_json::json!({"id":row["id"],"name":row["name"],"active":row["active"],
+            "businessId":row["businessId"]})).collect::<Vec<_>>();
+    serde_json::json!({"businessProfiles":project("businessProfiles"),"salesChannels":project("salesChannels"),
+        "defaultBusinessId":settings["defaultBusinessId"]})
 }
 fn inbox_path(settings:&Value)->Option<String>{
     settings.get("orderImageInboxDirectory").and_then(Value::as_str)
@@ -269,6 +277,7 @@ pub trait BandoGateway: Send + Sync {
         ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
         let saved=self.load_settings();
         let dispatch_locations=saved.as_ref().ok().map(|v|v["settings"]["dispatchLocations"].clone());
+        let business_directory=saved.as_ref().ok().map(|v|directory_metadata(&v["settings"])).unwrap_or(Value::Null);
         let inbox=saved.and_then(|v|{
             let settings=v.get("settings").filter(|v|v.is_object())
                 .ok_or("저장된 폴더 설정 형식 오류")?;
@@ -276,7 +285,7 @@ pub trait BandoGateway: Send + Sync {
         });
         let clients=self.load_catalog().and_then(|v|v.get("clients")
             .and_then(Value::as_array).cloned().ok_or("거래처 목록 형식 오류".into()));
-        Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations})))
+        Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations,business_directory})))
     }
     /// Native shipment mutations support order-scoped projection when the commit proves its scope.
     fn supports_scoped_freight_refresh(&self)->bool{false}
@@ -368,12 +377,19 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
         Some(raw)=>Some(serde_json::from_str(&raw).map_err(|_|"출고지 설정 형식 오류")?),
         None=>Some(Value::Null),
     };
+    let directory_raw:Option<String>=conn.query_row(
+        "SELECT CASE (SELECT version FROM core_schema WHERE key='business-core') WHEN 3 THEN json_extract(payload,'$[0].settings') WHEN 2 THEN json_extract(payload,'$.settings') END FROM app_state WHERE id=1",
+        [],|row|row.get(0)).map_err(|e|e.to_string())?;
+    let business_directory=match directory_raw{
+        Some(raw)=>directory_metadata(&serde_json::from_str::<Value>(&raw).map_err(|_|"사업자 설정 형식 오류")?),
+        None=>Value::Null,
+    };
     let clients=bando_data_access::read_client_index_rows(conn)?;
     let inbox=if crate::business_state::test_launch(){
         crate::business_state::test_directory("order-image-inbox")
             .map(|p|Some(p.to_string_lossy().into_owned()))
     }else{Ok(path.map(|p|p.trim().to_owned()).filter(|p|!p.is_empty()))};
-    Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients),dispatch_locations})))
+    Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients),dispatch_locations,business_directory})))
 }
 
 #[derive(Default)]
@@ -529,11 +545,12 @@ impl BandoGateway for LocalGateway {
         if !std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
             let saved=crate::settings_store::load();
             let dispatch_locations=saved.as_ref().ok().map(|v|v["settings"]["dispatchLocations"].clone());
+        let business_directory=saved.as_ref().ok().map(|v|directory_metadata(&v["settings"])).unwrap_or(Value::Null);
             let inbox=saved.map(|v|inbox_path(&v["settings"]));
             let clients=crate::client_directory::attach(serde_json::json!({}))
                 .and_then(|v|v.get("clients").and_then(Value::as_array).cloned()
                     .ok_or("거래처 목록 형식 오류".into()));
-            return Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations})));
+            return Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations,business_directory})));
         }
         if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());

@@ -273,6 +273,13 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
         next["salesChannelId"]=value;
     }
+    for key in ["businessId","salesChannelId"]{
+        if let Some(value)=request.get(key){
+            let id=value.as_str().ok_or("사업자 및 판매처 선택 형식 오류")?;
+            if id.is_empty(){next.as_object_mut().ok_or("주문 형식 오류")?.remove(key);}
+            else{next[key]=value.clone();}
+        }
+    }
     crate::rules::workflow::capture_order_directory(&state,&mut next,selected_client)?;
     let working_version = expected_working_version.unwrap_or(0).checked_add(1)
         .ok_or("미확정 주문 버전 범위를 초과했습니다.")?;

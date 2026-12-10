@@ -65,6 +65,7 @@ pub fn native_order(
         .ok_or("발주서를 준비하지 못했습니다.")?.clone();
     order["raw"]=json!(row.raw);
     order["analysisRaw"]=json!(row.raw);
+    row.attach_directory(&mut order);
     let mut candidates=recognition.get("candidates")
         .cloned().unwrap_or_else(||json!([]));
     let mut recipients=recognition.get("recipients")
@@ -118,6 +119,7 @@ pub fn native_direct_order(
     order["orderType"]=json!(row.order_type);
     order["clientId"]=json!(row.client_id);
     order["recipients"]=json!([]);
+    row.attach_directory(&mut order);
     if let Some(saved)=row.manual_model.as_ref().filter(|saved|
         text(saved,"mode")=="DIRECT"
     ){
@@ -4415,7 +4417,7 @@ mod inline_recognition_identity_tests{
             source_input_method:None,last_input_method:None,
             analysis_raw:Some(raw),analysis_evidence:Some(recognition),
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:None,edit_history:Vec::new(),
         };
@@ -4495,7 +4497,7 @@ mod direct_input_workspace_tests{
             source_input_method:None,last_input_method:None,
             analysis_raw:None,analysis_evidence:None,analysis_view:None,
             client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:None,edit_history:Vec::new(),
         };
@@ -4526,7 +4528,7 @@ mod direct_input_workspace_tests{
             source_input_method:None,last_input_method:None,
             analysis_raw:None,analysis_evidence:None,analysis_view:None,
             client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,
             manual_model:Some(json!({"mode":"DIRECT","sourceRaw":"","orderType":"AGENCY",
                 "clientId":null,"model":model,"assignmentOrder":[]})),
@@ -4548,7 +4550,7 @@ mod direct_input_workspace_tests{
             source_input_method:None,last_input_method:None,
             analysis_raw:None,analysis_evidence:None,analysis_view:None,
             client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,
             manual_model:Some(json!({"mode":"DIRECT","sourceRaw":"",
                 "orderType":"AGENCY","clientId":null,"model":model,

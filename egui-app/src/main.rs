@@ -1215,6 +1215,7 @@ struct BandoEgui {
     // master; no operational client data is persisted in preview SQLite.
     client_names: HashMap<String,String>,
     client_summaries: HashMap<String,crate::composite_client::ClientDisplaySummary>,
+    business_directory:serde_json::Value,
 
     analysis_request: u64,
     analysis_pending: bool,
@@ -1349,6 +1350,7 @@ impl BandoEgui {
             workflow_manage_ack: false,
             client_names: HashMap::new(),
             client_summaries: HashMap::new(),
+            business_directory:serde_json::Value::Null,
 
             analysis_request: 0,
             analysis_pending: false,
@@ -1473,6 +1475,7 @@ impl BandoEgui {
                     self.reception_metadata_revision=revision;
                     self.reception_metadata_ready=true;
                     if let Some(metadata)=metadata{
+                        self.business_directory=metadata.business_directory;
                         if let Some(locations)=metadata.dispatch_locations{
                             crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
                         }
@@ -2576,6 +2579,8 @@ impl BandoEgui {
             "clientId":&client_id,
             "expectedAuthorityRevision":authority_revision,
             "expectedWorkingVersion":source.working_version,
+            "businessId":source.business_id.as_deref().unwrap_or(""),
+            "salesChannelId":source.sales_channel_id.as_deref().unwrap_or(""),
         });
         if let Some(model)=manual.as_ref(){
             request["manualModel"]=model.clone();
@@ -4774,7 +4779,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             analysis_raw: None, analysis_evidence: None,
             analysis_view:None, client_match: None,
             chat_handle: None, chat_title: None,
-            client_id: None, client_selection: None, pricing_preview: None,
+            client_id: None, client_selection: None, business_id:None,sales_channel_id:None, pricing_preview: None,
             working_version: None, working_synced: false, manual_model: None,
             folder_image_key:None,edit_history: Vec::new(),
         });
@@ -6932,6 +6937,56 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         Some((Arc::clone(board),group_index,ship_index))
     }
 
+    fn reception_directory_selectors(&mut self,ui:&mut Ui){
+        let Some(id)=self.active_id.as_deref()else{return;};
+        let Some(row)=self.drafts.iter_mut().find(|r|r.id==id)else{return;};
+        let businesses=self.business_directory["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let channels=self.business_directory["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        if businesses.is_empty()&&row.business_id.is_none(){return;}
+        let enabled=self.reception_metadata_ready&&self.workflow_action.is_none()&&self.client_change.is_none()&&
+            self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none();
+        let old=(row.business_id.clone(),row.sales_channel_id.clone());
+        ui.push_id(("reception-business-directory",id),|ui|{
+            ui.horizontal(|ui|{
+                let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.0).max(1.0);
+                let label=row.business_id.as_deref().map(|id|businesses.iter().find(|b|b["id"].as_str()==Some(id))
+                    .and_then(|b|b["name"].as_str()).unwrap_or("사업자 확인 필요")).unwrap_or("사업자 자동 선택");
+                let caption=label.to_owned();
+                crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
+                    crate::dropdown::management_dropdown_option(options,&mut row.business_id,None,"사업자 자동 선택");
+                    for b in businesses.iter().filter(|b|b["active"]!=false){
+                        if let (Some(id),Some(name))=(b["id"].as_str(),b["name"].as_str()){
+                            crate::dropdown::management_dropdown_option(options,&mut row.business_id,Some(id.to_owned()),name);
+                        }
+                    }
+                });
+                if old.0!=row.business_id{row.sales_channel_id=None;}
+                let label=row.sales_channel_id.as_deref().map(|id|channels.iter().find(|c|c["id"].as_str()==Some(id))
+                    .and_then(|c|c["name"].as_str()).unwrap_or("판매처 확인 필요")).unwrap_or("판매처 선택 안 함");
+                let caption=label.to_owned();
+                crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
+                    crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,None,"판매처 선택 안 함");
+                    for c in channels.iter().filter(|c|c["active"]!=false&&
+                        row.business_id.as_deref().is_none_or(|id|c["businessId"].as_str()==Some(id))&&
+                        businesses.iter().any(|b|b["id"]==c["businessId"]&&b["active"]!=false)){
+                        if let (Some(id),Some(name))=(c["id"].as_str(),c["name"].as_str()){
+                            crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,Some(id.to_owned()),name);
+                        }
+                    }
+                });
+                if old.1!=row.sales_channel_id{
+                    if let Some(channel)=channels.iter().find(|c|c["id"].as_str()==row.sales_channel_id.as_deref()&&row.sales_channel_id.is_some()){
+                        row.business_id=channel["businessId"].as_str().map(str::to_owned);
+                    }
+                }
+            });
+        });
+        if old!=(row.business_id.clone(),row.sales_channel_id.clone()){
+            row.working_synced=false;
+            self.queue_source_save();
+        }
+    }
+
     fn source_section(&mut self, ui: &mut Ui, height: f32) {
         // React visibleSelection: another pending order may be previewed
         // without replacing the employee's editable reception or autosave.
@@ -7201,6 +7256,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // Only the source-body layout owns spacing; the section header
             // and neighboring message pane keep their established tokens.
             crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::DocumentBody);
+            if !ocr_processing{self.reception_directory_selectors(ui);}
             if ocr_processing {
                 // Match the React/Electron source-document blocking state:
                 // replace the entire source body instead of overlaying a
@@ -11834,7 +11890,7 @@ mod client_chooser_async_handoff_tests {
             })),
             analysis_view:None,client_match:Some(json!({})),
             chat_handle:None,chat_title:None,
-            client_id:Some("old".into()),client_selection:Some("MANUAL".into()),
+            client_id:Some("old".into()),client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,
             pricing_preview:None,working_version:None,
             working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new(),
         }];
@@ -12105,7 +12161,7 @@ mod reception_workflow_admission_integration_tests {
             source_input_method:None,last_input_method:None,
             analysis_raw:None,analysis_evidence:None,analysis_view:None,
             client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:None,edit_history:Vec::new(),
         }
@@ -13266,7 +13322,7 @@ mod reception_item_editor_integration_tests{
                     "quantityConfirmed":true,"unitPrice":59000}]}
             ]})),analysis_view:None,client_match:None,
             chat_handle:None,chat_title:None,
-            client_id:Some("c1".into()),client_selection:Some("MANUAL".into()),
+            client_id:Some("c1".into()),client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,
             pricing_preview:None,working_version:None,
             working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new()
         });

@@ -403,7 +403,7 @@ mod source_delta_tests{
             analysis_view:Some(json!({"cached":true})),
             client_match:Some(json!({"clientId":"auto"})),
             chat_handle:None,chat_title:None,
-            client_id:Some("auto".into()),client_selection:Some("AUTO".into()),
+            client_id:Some("auto".into()),client_selection:Some("AUTO".into()), business_id:None,sales_channel_id:None,
             pricing_preview:Some(json!({"total":42})),
             working_version:None,working_synced:true,
             manual_model:Some(json!({"model":"old"})),

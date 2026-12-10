@@ -220,6 +220,8 @@ pub struct WorkingReception {
     /// Isolated preview selection; never a confirmed order-client edit.
     pub client_id: Option<String>,
     pub client_selection: Option<String>, // AUTO or MANUAL
+    pub business_id: Option<String>,
+    pub sales_channel_id: Option<String>,
     /// Small, source-bound pricing/freight result of the real Rust rules.
     /// Never store the native Order or the full live client/state here.
     pub pricing_preview: Option<Value>,
@@ -237,6 +239,13 @@ pub struct WorkingReception {
     pub edit_history: Vec<Value>,
     /// Approved image identity, committed in the same isolated source CAS.
     pub folder_image_key: Option<String>,
+}
+
+impl WorkingReception{
+    pub(crate) fn attach_directory(&self,order:&mut Value){
+        if let Some(id)=self.business_id.as_deref(){order["businessId"]=json!(id);}
+        if let Some(id)=self.sales_channel_id.as_deref(){order["salesChannelId"]=json!(id);}
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -813,6 +822,8 @@ impl PreviewStore {
                 chat_title: row.get("chatTitle").and_then(Value::as_str).map(str::to_owned),
                 client_id: row.get("clientId").and_then(Value::as_str).map(str::to_owned),
                 client_selection: row.get("clientSelection").and_then(Value::as_str).map(str::to_owned),
+                business_id:row.get("businessId").and_then(Value::as_str).map(str::to_owned),
+                sales_channel_id:row.get("salesChannelId").and_then(Value::as_str).map(str::to_owned),
                 pricing_preview: row.get("pricingPreview").filter(|v| !v.is_null()).cloned(),
                 working_version: row.get("workingVersion").and_then(Value::as_u64),
                 working_synced: row.get("workingSynced").and_then(Value::as_bool).unwrap_or(false),
@@ -832,7 +843,7 @@ impl PreviewStore {
                 analysis_raw: None, analysis_evidence: None, analysis_view:None,
                 client_match: None,
                 chat_handle: None, chat_title: None,
-                client_id: None, client_selection: None, pricing_preview: None,
+                client_id: None, client_selection: None, business_id:None,sales_channel_id:None, pricing_preview: None,
                 working_version: None, working_synced: false, manual_model: None,
                 folder_image_key:None,edit_history: Vec::new(),
             });
@@ -994,6 +1005,7 @@ impl PreviewStore {
             "chatTitle": item.chat_title,
             "clientId": item.client_id,
             "clientSelection": item.client_selection,
+            "businessId":item.business_id,"salesChannelId":item.sales_channel_id,
             "pricingPreview": item.pricing_preview,
             "workingVersion": item.working_version,
             "workingSynced": item.working_synced,
@@ -3156,7 +3168,7 @@ mod pattern_learning_lifecycle_tests{
                 source_input_method:Some("TEXT_PASTE".into()),last_input_method:Some("TEXT_PASTE".into()),
                 analysis_raw:Some(raw.into()),analysis_evidence:Some(first),analysis_view:None,
                 client_match:Some(analysis.client_match),chat_handle:None,chat_title:None,client_id:Some(client_id.into()),
-                client_selection:Some("MANUAL".into()),pricing_preview:None,working_version:None,
+                client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,pricing_preview:None,working_version:None,
                 working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new()
             };
             let gateway=LocalGateway;
@@ -5213,7 +5225,7 @@ mod reception_edit_audit_tests {
                 "recognitionContext":{"catalogRevision":42,"clientId":"c1"}})),
             analysis_view:None,client_match:Some(json!({})),
             chat_handle:None,chat_title:None,client_id:Some("c1".into()),
-            client_selection:Some("MANUAL".into()),pricing_preview:None,
+            client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,folder_image_key:None,edit_history:vec![]
         };
         assert!(reception_edit_event(&row,"가상",&before,&before["model"],&[],&rows).is_none());
@@ -5270,7 +5282,7 @@ mod reception_edit_audit_tests {
             analysis_evidence:Some(initial.clone()),analysis_view:None,
             client_match:Some(json!({})),
             chat_handle:None,chat_title:None,client_id:None,
-            client_selection:None,pricing_preview:None,
+            client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:Some("a".repeat(64)),edit_history:vec![json!({
                 "id":"change-1","at":"2026-11-22T00:00:00Z","sourceRaw":"원문",
@@ -5391,7 +5403,7 @@ mod cached_reception_roundtrip_tests {
             analysis_view:Some(cache.clone()),
             client_match:Some(json!({"clientId":"c1"})),
             chat_handle:None,chat_title:None,client_id:Some("c1".into()),
-            client_selection:Some("MANUAL".into()),
+            client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,
             pricing_preview:Some(quote.clone()),working_version:None,
             working_synced:false,manual_model:None,folder_image_key:None,edit_history:Vec::new(),
         };
@@ -5427,7 +5439,7 @@ mod cached_reception_roundtrip_tests {
                 analysis_raw:None,analysis_evidence:None,analysis_view:None,
                 client_match:None,chat_handle:None,chat_title:None,
                 client_id:Some("c1".into()),
-                client_selection:Some("MANUAL".into()),
+                client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,
                 pricing_preview:Some(json!({
                     "sourceRaw":"원문","orderId":"order-1",
                     "orderType":"AGENCY","clientId":"c1",
@@ -5499,7 +5511,7 @@ mod preview_security_tests{
             id:"order".into(),raw:"synthetic".into(),order_type:"AGENCY".into(),
             source_input_method:None,last_input_method:None,analysis_raw:None,analysis_evidence:None,
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,client_id:None,
-            client_selection:None,pricing_preview:None,working_version:None,working_synced:false,
+            client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,working_version:None,working_synced:false,
             manual_model:None,folder_image_key:Some(key.clone()),edit_history:vec![]
         });
         let images=vec![("order".into(),image)];

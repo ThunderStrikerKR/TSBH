@@ -289,7 +289,7 @@ pub fn prepare_cancellable(
         });
         Ok(ChangeResult{
             client_id:target_id.to_owned(),pricing_preview:Some(preview),
-            order:Some(order.clone()),
+            order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
             manual_model:Some(manual_model),recognition:None
         })
     }
@@ -429,7 +429,7 @@ pub fn prepare_cancellable(
         return Ok(ChangeResult {
             client_id:target_id.to_owned(),
             pricing_preview:Some(preview),
-            order:Some(order.clone()),
+            order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
             manual_model:Some(manual_model),
             recognition:Some(selected_recognition),
         });
@@ -481,7 +481,7 @@ pub fn prepare_cancellable(
     Ok(ChangeResult {
         client_id:target_id.to_owned(),
         pricing_preview:Some(price_summary),
-        order:Some(order.clone()),
+        order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
         manual_model:None,
         recognition:Some(display),
     })
@@ -524,7 +524,7 @@ mod manual_rebind_tests {
             analysis_raw:Some("원문".into()),
             analysis_evidence:Some(json!({"recipients":[],"candidates":[]})),
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,manual_model:None,
             folder_image_key:None,edit_history:vec![]
         };
@@ -561,7 +561,7 @@ mod manual_rebind_tests {
             source_input_method:None,last_input_method:None,
             analysis_raw:None,analysis_evidence:None,analysis_view:None,
             client_match:None,chat_handle:None,chat_title:None,
-            client_id:None,client_selection:None,pricing_preview:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
             working_version:None,working_synced:false,
             manual_model:Some(json!({
                 "mode":"DIRECT","sourceRaw":"","orderType":"AGENCY",
@@ -680,7 +680,7 @@ mod manual_rebind_tests {
             analysis_evidence:Some(json!({"recipients":[]})),
             analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
             client_id:Some("old".into()),
-            client_selection:Some("MANUAL".into()),
+            client_selection:Some("MANUAL".into()), business_id:None,sales_channel_id:None,
             pricing_preview:None,working_version:None,
             working_synced:false,
             manual_model:Some(json!({"sourceRaw":raw,

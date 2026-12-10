@@ -1446,7 +1446,7 @@ mod pending_matching_tests {
             chat_handle:None,
             chat_title:None,
             client_id:Some("verified-client".to_owned()),
-            client_selection:Some("AUTO".to_owned()),
+            client_selection:Some("AUTO".to_owned()), business_id:None,sales_channel_id:None,
             pricing_preview:None,
             working_version:None,
             working_synced:false,
@@ -1530,7 +1530,7 @@ mod pending_matching_tests {
             chat_handle:None,
             chat_title:None,
             client_id:Some("verified-client".to_owned()),
-            client_selection:Some("MANUAL".to_owned()),
+            client_selection:Some("MANUAL".to_owned()), business_id:None,sales_channel_id:None,
             pricing_preview:Some(serde_json::json!({
                 "orderId":"egui-pending-test",
                 "sourceRaw":raw,
