@@ -23,15 +23,33 @@ CREATE INDEX IF NOT EXISTS addresses_jibun ON addresses(jibun,active);
 CREATE INDEX IF NOT EXISTS related_jibun ON related_lots(jibun,active);";
 fn db_error(_:rusqlite::Error)->String{"주소 DB 처리에 실패했습니다. 기존 정상 데이터는 유지됩니다.".into()}
 fn io_error(_:std::io::Error)->String{"공식 주소 자료를 읽거나 저장하지 못했습니다.".into()}
-fn path()->Result<PathBuf,String>{
+fn directory()->Result<PathBuf,String>{
     if cfg!(test){return Err("자동 검증 환경에서는 주소 DB를 사용하지 않습니다.".into());}
     let root=std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         .ok_or("주소 DB 저장 경로를 확인할 수 없습니다.")?;
     // Interactive developer launches use a separate public reference database.
     // Never access the operating address DB from the isolated workspace.
     let name=if crate::business_state::test_launch(){"BANDO-HUB-address-data-developer-test"}else{"BANDO-HUB-address-data"};
-    let dir=crate::private_storage::private_directory(&root.join(name))?;
-    let path=dir.join("address.sqlite3");
+    crate::private_storage::private_directory(&root.join(name))
+}
+// Two local slots keep the live database intact while a full archive is built.
+// The small selector is published only after the replacement is committed.
+// Legacy installations without a selector continue using address.sqlite3.
+const PRIMARY_DB:&str="address.sqlite3";
+const SECONDARY_DB:&str="address-next.sqlite3";
+const SELECTOR:&str="address-current.txt";
+fn path()->Result<PathBuf,String>{
+    let dir=directory()?;
+    let selector=dir.join(SELECTOR);
+    let name=match fs::read_to_string(&selector){
+        Ok(name)=>{
+            if name!=PRIMARY_DB&&name!=SECONDARY_DB{return Err("주소 DB 선택 정보 오류".into());}
+            name
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>PRIMARY_DB.to_owned(),
+        Err(e)=>return Err(io_error(e)),
+    };
+    let path=dir.join(name);
     if path.exists(){crate::private_storage::protect_file(&path)?;}
     Ok(path)
 }
@@ -42,19 +60,43 @@ fn open_read()->Result<Connection,String>{
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
     Ok(conn)
 }
-fn open_write()->Result<Connection,String>{
-    let path=path()?;
-    let conn=Connection::open(&path).map_err(db_error)?;
-    crate::private_storage::protect_file(&path)?;
+fn open_write_at(path:&Path)->Result<Connection,String>{
+    let conn=Connection::open(path).map_err(db_error)?;
+    crate::private_storage::protect_file(path)?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_error)?;
     Ok(conn)
+}
+fn enable_wal(conn:&Connection)->Result<(),String>{
+    // Existing installations migrate once; WAL lets readers keep the last
+    // committed snapshot while daily rows and indexes are being written.
+    let mode:String=conn.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0)).map_err(db_error)?;
+    if !mode.eq_ignore_ascii_case("wal"){return Err("주소 DB 동시 읽기 모드를 설정하지 못했습니다.".into());}
+    Ok(())
+}
+fn open_write()->Result<Connection,String>{
+    let conn=open_write_at(&path()?)?;
+    enable_wal(&conn)?;
+    Ok(conn)
+}
+fn reset_inactive_slot(path:&Path)->Result<(),String>{
+    // Windows refuses deletion while an older SQLite reader still has the
+    // file open. Abort this replacement rather than disturb that reader.
+    for suffix in ["","-wal","-shm","-journal"]{
+        let mut name=path.as_os_str().to_os_string();name.push(suffix);
+        match fs::remove_file(PathBuf::from(name)){
+            Ok(())=>{},
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(io_error(e)),
+        }
+    }
+    Ok(())
 }
 fn meta(conn:&Connection,key:&str)->Result<Option<String>,String>{
     conn.query_row("SELECT value FROM metadata WHERE key=?1",[key],|r|r.get(0))
         .optional().map_err(db_error)
 }
 fn set_meta(tx:&Transaction<'_>,key:&str,value:&str)->Result<(),String>{
-    tx.execute("INSERT INTO metadata VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value]).map_err(db_error)?;
+    tx.execute("INSERT INTO metadata VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value",params![key,value]).map_err(db_error)?;
     Ok(())
 }
 fn date(value:&str)->Result<NaiveDate,String>{
@@ -216,18 +258,24 @@ fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnM
 fn active(code:&str,full:bool)->Result<i32,String>{
     match code{"" if full=>Ok(1),"31"|"34"=>Ok(1),"63" if !full=>Ok(0),_=>Err("공식 주소 이동사유코드를 확인하세요.".into())}
 }
-fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<u64,String>{
+fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<(u64,i64),String>{
     let mut stmt=tx.prepare_cached("INSERT INTO addresses VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
       ON CONFLICT(id,road_code,level,main,sub) DO UPDATE SET road=excluded.road,jibun=excluded.jibun,
       postcode=excluded.postcode,legal_code=excluded.legal_code,province=excluded.province,district=excluded.district,
-      town=excluded.town,village=excluded.village,building=excluded.building,active=excluded.active").map_err(db_error)?;
-    let mut retire=tx.prepare_cached("UPDATE addresses SET active=0 WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5").map_err(db_error)?;
-    rows(file,24,progress,|f|{
+      town=excluded.town,village=excluded.village,building=excluded.building,active=excluded.active
+      WHERE (addresses.road,addresses.jibun,addresses.postcode,addresses.legal_code,addresses.province,addresses.district,
+      addresses.town,addresses.village,addresses.building,addresses.active) IS NOT
+      (excluded.road,excluded.jibun,excluded.postcode,excluded.legal_code,excluded.province,excluded.district,
+      excluded.town,excluded.village,excluded.building,excluded.active)").map_err(db_error)?;
+    let mut retire=tx.prepare_cached("UPDATE addresses SET active=0 WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
+    let mut prior=tx.prepare_cached("SELECT 1 FROM addresses WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
+    let mut delta=0i64;
+    let count=rows(file,24,progress,|f|{
         if !digits(f[0])||f[0].len()>26||f[9].len()!=12||!digits(f[9]){return Err("도로명주소 식별키 오류".into());}
         let level=number(f[11])?;let main=number(f[12])?;let sub=number(f[13])?;
         let state=active(f[20],full)?;
         if state==0{
-            retire.execute(params![f[0],f[9],level,main,sub]).map_err(db_error)?;
+            delta-=retire.execute(params![f[0],f[9],level,main,sub]).map_err(db_error)? as i64;
             return Ok(());
         }
         if f[1].len()!=10||!digits(f[1])||f[2].is_empty()||f[10].is_empty()||(!f[16].is_empty()&&!postal(f[16])){
@@ -236,15 +284,19 @@ fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgre
         let road=road_text(f,level,main,sub)?;
         let jibun=lot_text(f,number(f[6])?,number(f[7])?,number(f[8])?)?;
         let building=if f[22].is_empty(){f[21]}else{f[22]};
+        if !full&&prior.query_row(params![f[0],f[9],level,main,sub],|r|r.get::<_,i32>(0)).optional().map_err(db_error)?.is_none(){delta+=1;}
         stmt.execute(params![f[0],f[9],level,main,sub,road,jibun,f[16],f[1],f[2],f[3],f[4],f[5],building,state]).map_err(db_error)?;
         Ok(())
-    })
+    })?;
+    Ok((count,delta))
 }
 fn related(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<u64,String>{
     let mut stmt=tx.prepare_cached("INSERT INTO related_lots VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
       ON CONFLICT(id,legal_code,mountain,main,sub) DO UPDATE SET road_code=excluded.road_code,
-      level=excluded.level,road_main=excluded.road_main,road_sub=excluded.road_sub,jibun=excluded.jibun,active=excluded.active").map_err(db_error)?;
-    let mut retire=tx.prepare_cached("UPDATE related_lots SET active=0 WHERE id=?1 AND legal_code=?2 AND mountain=?3 AND main=?4 AND sub=?5").map_err(db_error)?;
+      level=excluded.level,road_main=excluded.road_main,road_sub=excluded.road_sub,jibun=excluded.jibun,active=excluded.active
+      WHERE (related_lots.road_code,related_lots.level,related_lots.road_main,related_lots.road_sub,related_lots.jibun,related_lots.active)
+      IS NOT (excluded.road_code,excluded.level,excluded.road_main,excluded.road_sub,excluded.jibun,excluded.active)").map_err(db_error)?;
+    let mut retire=tx.prepare_cached("UPDATE related_lots SET active=0 WHERE id=?1 AND legal_code=?2 AND mountain=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
     rows(file,14,progress,|f|{
         if !digits(f[0])||f[0].len()>26||f[1].len()!=10||!digits(f[1]){return Err("관련지번 식별키 오류".into());}
         let mountain=number(f[6])?;let main=number(f[7])?;let sub=number(f[8])?;
@@ -298,7 +350,7 @@ fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str,progress:&mut ImportPr
     let mut count=0;
     let mut provinces=BTreeSet::new();
     for (a,b) in pairs.values(){
-        let n=addresses(&tx,a.as_ref().unwrap(),true,progress)?;
+        let (n,_)=addresses(&tx,a.as_ref().unwrap(),true,progress)?;
         if n==0{return Err("비어 있는 전국 주소 전체분이 있습니다.".into());}
         count+=n;
         related(&tx,b.as_ref().unwrap(),true,progress)?;
@@ -312,22 +364,32 @@ fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str,progress:&mut ImportPr
     set_meta(&tx,"regions",&provinces.len().to_string())?;
     set_meta(&tx,"date",day)?;
     set_meta(&tx,"source","juso-rnaddrkor-v1")?;
+    // A full import counts actual unique active keys once, not raw TXT rows.
+    let count:i64=tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
+    set_meta(tx,"addressCount",&count.to_string())?;
     Ok(())
 }
 fn apply_daily(tx:&Transaction<'_>,folder:&Path,progress:&mut ImportProgress)->Result<(),String>{
     let pairs=files(folder,false)?;
     if meta(&tx,"source")?.as_deref()!=Some("juso-rnaddrkor-v1"){return Err("주소 전체분을 먼저 설치하세요.".into());}
     let mut last=date(&meta(&tx,"date")?.ok_or("주소 전체분 기준일이 없습니다.")?)?;
+    let mut count=match meta(tx,"addressCount")?{
+        Some(value)=>value.parse::<i64>().ok().filter(|n|*n>=0).ok_or("주소 DB 활성 건수 오류")?,
+        // Only a legacy database without metadata needs a one-time baseline.
+        None=>tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?,
+    };
     for (day,(a,b)) in pairs{
         let next=date(&day)?;
         if Some(next)!=last.succ_opt(){
             return Err("일변동분 날짜가 연속되지 않습니다. 누락분을 준비하세요. 과거 정정 자료는 최신 전체분으로 재설치해야 합니다.".into());
         }
-        addresses(&tx,a.as_ref().unwrap(),false,progress)?;
+        let (_,delta)=addresses(&tx,a.as_ref().unwrap(),false,progress)?;
+        count=count.checked_add(delta).filter(|n|*n>=0).ok_or("주소 DB 활성 건수 오류")?;
         related(&tx,b.as_ref().unwrap(),false,progress)?;
         set_meta(&tx,"date",&day)?;
         last=next;
     }
+    set_meta(tx,"addressCount",&count.to_string())?;
     Ok(())
 }
 const NORMALIZED_INDEXES:&str="
@@ -352,6 +414,8 @@ fn ensure_search_indexes(tx:&Transaction<'_>)->Result<(),String>{
     set_meta(tx,"addressSearchVersion","2")
 }
 fn upgrade_search_indexes()->Result<(),String>{
+    // An unchanged manifest with current indexes requires no write connection.
+    if fuzzy_ready(&open_read()?)?{return Ok(());}
     let mut conn=open_write()?;
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     ensure_search_indexes(&tx)?;
@@ -572,9 +636,9 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
     Some((base,end))
 }
 // The caller is already on a reception worker. Reuse one read transaction
-// and bounded indexed lookups, and never wait behind address installation.
+// and bounded indexed lookups on the last committed database snapshot.
 pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
-    if cfg!(test)||!cfg!(windows)||syncing()||recognition["recognitionComplete"]==false{return false;}
+    if cfg!(test)||!cfg!(windows)||recognition["recognitionComplete"]==false{return false;}
     let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
     if !rows.iter().any(|row|recognized_base(row).is_some()){return false;}
     let Ok(mut conn)=open_read()else{return false;};
@@ -765,7 +829,16 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
         progress.total+=fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
     }
     progress.report();
-    let mut conn=open_write()?;
+    let replacement=if start==0{
+        let slot=if db.file_name().and_then(|n|n.to_str())==Some(PRIMARY_DB){SECONDARY_DB}else{PRIMARY_DB};
+        let target=parent.join(slot);
+        reset_inactive_slot(&target)?;
+        Some(target)
+    }else{None};
+    let mut conn=match replacement.as_ref(){
+        Some(target)=>open_write_at(target)?,
+        None=>open_write()?,
+    };
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     for (i,item) in assets.iter().enumerate().skip(start){
         let folder=stage.0.join(i.to_string());
@@ -773,10 +846,19 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
     }
     ensure_search_indexes(&tx)?;
     show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
-    let count:i64=tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
-    set_meta(&tx,"addressCount",&count.to_string())?;
     set_meta(&tx,"archiveChain",&chain(&assets))?;
-    tx.commit().map_err(db_error)
+    tx.commit().map_err(db_error)?;
+    if let Some(target)=replacement{
+        // The active slot is untouched until every archive and index has
+        // committed. Enable concurrent reads before publishing the selector.
+        enable_wal(&conn)?;
+        drop(conn);
+        let name=target.file_name().and_then(|n|n.to_str()).ok_or("주소 DB 경로 오류")?;
+        crate::window_state::write_atomic(&parent.join(SELECTOR),name.as_bytes()).map_err(io_error)?;
+        // Retain the former slot until the next full replacement; existing
+        // readers can finish without file rename or deletion underneath them.
+    }
+    Ok(())
 }
 pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
     let _guard=SYNC_LOCK.try_lock().map_err(|_|"주소 데이터 작업이 이미 진행 중입니다.")?;
