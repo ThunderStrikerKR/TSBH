@@ -305,7 +305,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-B | 동일 함수·harness·컴파일 경로 대조 | DESIGN DONE |
 | CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
-| CI-D02 | compile gate 책임 정상화 | DESIGN DONE / 구현 승인 대기 |
+| CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | 후보, 삭제 승인 아님 |
 | CI-D04 | Cargo 반복 호출 | 후보 |
 | CI-D05 | 영향 범위 분류 | 후보 |
@@ -348,7 +348,13 @@ CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입�
 |---|---|---|
 | CI-D02-A | 실제 단계 책임/선행 의존성 분석 | DESIGN DONE |
 | CI-D02-B | 컴파일 중복 및 실패 정책 분류 | DESIGN DONE |
-| CI-D02-C | 동일 Job 내 compile 우선 배치 및 기존 실패 계약 보존 | PROPOSED / 승인 대기 |
-| CI-D02-D | 기존 자동 CI 결과/첫 compile 시점/전체 비용 판정 | BLOCKED / 미구현 |
+| CI-D02-C | 동일 Job 내 compile 우선 배치 및 기존 실패 계약 보존 | PATCH / 소스 반영 |
+| CI-D02-D | 기존 자동 CI 결과/첫 compile 시점/전체 비용 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 
 CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일반3분/관련5분 목표 미입증. 이번은 설계 문서만 [skip ci]로 기록하여 신규 검사 실행을 피함; 이 SHA에 exact-SHA 보안 PASS가 없으면 기존 배포 게이트가 차단해야 함. 신규 검증/추가 빌드/기존 검사 반복/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
+
+### 273차 CI-D02-C — 승인된 실행 순서 정상화 반영 (2026-12-10)
+
+기준 MAIN 1ef2c287dba2ec385f6454afd2977110c6e001b3, 기존 workflow blob b004e80a5c679f186014079992da98033252af5d. egui-compile-gate.yml의 compile Windows Job에서 checkout/toolchain/cache 직후 기존 compile_source cargo check --locked를 이동. 기존 두 packager step 순서와 실행 명령을 유지하고 id: packager_candidate, id: packager_cmd 및 최소 조건만 추가. candidate는 !cancelled() AND compile_source outcome success 또는 failure, CMD는 !cancelled() AND candidate outcome success. 초기 setup 실패로 compile_source skipped이면 candidate/CMD도 skipped. 실제 compile failure는 기존 독립 packager 검사 수행 여부를 보존하되 Job failure 유지; packager failure 이후 CMD/일반 업무 검사 중단 유지. 일반 검사 기본 success() 불변. 기존 !cancelled() && compile_source success 조건의 shared design 및 native brand deletion 두 step에는 candidate/CMD success를 추가해 기존 실질 전제 복구; 앞선 일반 회귀 실패 이후에도 기존 강제 진단 수행 조건 유지. Packager 실패 이전에도 compile 결과가 존재하게 되는 것은 승인된 순서 정상화의 의도적 차이. 취소 시 후속 실행 금지, continue-on-error 없음.
+
+기존 최소 발견28/전체 packager test, CMD --help exit0 / -Full -Update exit1 및 문자열 확인, 마지막 exit0, 모든 egui/portable/DA 검사, 강제 디자인/브랜드 검사 명령 그대로. 변경 작성 중 이동한 compile block과 2개 id/if 및 2개 수정 조건만 역변환 시 원본 workflow와 완전히 일치함을 확인. 새 검사/빌드 실행 없음. 기존 Workflow/Job 이름, cache key/roots, profile, 권한, trigger/timeout/concurrency, Ubuntu 정적 Job, 퇴역 release false, 운영/배포 코드 및 exact-SHA 보안 의무 불변. 소스 및 업무추적표 단일 정상 커밋; 기존 자동 CI만 발동. CI-D02-C PATCH, D02-D PARTIAL: 최초 compile 결과 시점과 정상 자동 CI 성공/실제 전체 비용 미확인; 전체 실행량 감소 주장 및 3/5분 목표 달성 선언 금지. CI-D01 및 CI-00~06 기존 판정 보존, CI-D03~06 후보 유지. 기존 완료 로그 재조회, 신규 검증, 추가 빌드, 기존 검사 반복, 수동 CI, Work 모드 없음.

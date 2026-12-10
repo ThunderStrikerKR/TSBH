@@ -132,7 +132,12 @@ jobs:
             egui-app -> target
             egui-app/packaging -> target
           key: egui-compile-single-root-v2
+      - name: Compile current Windows egui source
+        id: compile_source
+        run: cargo check --locked --manifest-path egui-app/Cargo.toml
       - name: Verify Rust packager candidate contracts (no release or operating DB)
+        id: packager_candidate
+        if: ${{ !cancelled() && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         shell: pwsh
         run: |
           $listed = cargo test --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- --list
@@ -141,6 +146,8 @@ jobs:
           cargo test --locked --manifest-path egui-app/packaging/Cargo.toml --bin bando-packager -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify existing CMD dispatches the Rust packager
+        id: packager_cmd
+        if: ${{ !cancelled() && steps.packager_candidate.outcome == 'success' }}
         shell: pwsh
         run: |
           $env:GITHUB_ACTIONS = 'true'
@@ -155,9 +162,6 @@ jobs:
           Write-Host 'PASS: Rust CMD dispatch and expected rejection exit code 1.'
           # GitHub pwsh wrapper otherwise exits with the last native exit code.
           exit 0
-      - name: Compile current Windows egui source
-        id: compile_source
-        run: cargo check --locked --manifest-path egui-app/Cargo.toml
       - name: Verify native security boundary regressions
         shell: pwsh
         run: |
@@ -272,7 +276,7 @@ jobs:
           if ($failed.Count -gt 0) { throw "Mandatory UI regression failures: $($failed -join '; ')" }
 
       - name: Mandatory shared design ownership and rendered control contracts
-        if: ${{ !cancelled() && steps.compile_source.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.compile_source.outcome == 'success' && steps.packager_candidate.outcome == 'success' && steps.packager_cmd.outcome == 'success' }}
         shell: pwsh
         run: |
           $groups = @(
@@ -393,7 +397,7 @@ jobs:
           cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory native brand deletion safety
-        if: ${{ !cancelled() && steps.compile_source.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.compile_source.outcome == 'success' && steps.packager_candidate.outcome == 'success' && steps.packager_cmd.outcome == 'success' }}
         shell: pwsh
         run: |
           $filters = @(
