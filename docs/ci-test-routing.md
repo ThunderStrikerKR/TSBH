@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
 | MC-01-D 테스트 소유권/DA profile 분리 | 보류 / 계약 및 순효과 미확정 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 관련 cold·warm PASS, 일반 warm·full 및 Error/Warning0 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 관련 warm 추가2 PASS, 일반 warm·full·Error/Warning0 및 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -721,7 +721,7 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
 | CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
 | CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
-| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 실제 적격 업무 단위 반영 증거 대기 |
+| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 후속 다중파일 반영 관측, 실제 절감 비교 근거 없음 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
 
@@ -738,3 +738,24 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/M
 6. 효과 판정 CT-01-E는 실제 후속 승인 업무의 원자적 MAIN 반영 횟수와 기존 자동 CI 발생/취소/완료 메타데이터만 이용. 추가 실험용 커밋·검증·로그 반복·자동 수집기 신설 금지. 이전 작업의 중간 반영 횟수와 비교 가능한 사례가 없으면 정량 절감 미확인, 새 단일 반영만으로 절감 또는 목표 달성 단정 금지. 기존 baseline 5116be66 취소 223 runner-seconds, MC-01-E 일반301.036s/관련626.323s 및 기존 compile446.589s 재사용.
 
 CT-01-C 정책 확정 및 문서 반영 책임 CLOSED(실측 종결과 별개). CT-01-D BLOCKED 유지, CT-01-E PARTIAL(실제 적격 반영/효과 증거 대기). 기존 CI-00~06, D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류, 기존 Error/Warning 및 exact-SHA 상태 불변. 이번 문서1개만 기존 blob/tree/commit 및 expected_sha CAS/force=false로 원자적 반영, [skip ci] 문서 기록. 새 branch/system/workflow/운영 변경/검사 생략/추가 build/수동 CI/Work 없음. 다른 차수에 자동 전파·강제 적용되는 기능은 없음; 해당 세션이 공식 규율을 읽고 채택해야 적용됨. 실측 절감량 미확인.
+
+
+### 273차 D05 / MC-01-E / CT-01-E 통합 종결 심사 (2026-12-11)
+
+증거 기준 MAIN b5a9dcd4c09aab686179a26ccb5172807d695201, 문서 반영 기준 HEAD 228fd4d20371157cab2f404a687f91adca7ba47a. 기존 c6995c3e 및 8a35fb78 기록 재사용. D05 scope fe3796bbbb49ba27c066a63a82bece61a8fcb434, workbook f41522ca90a154dc83d5eb26565cf173e30c0913, manual 832785024c68f3fdd515536b3f90f8b5fa9f53a6 최신 기준 동일.
+
+D05: 신규 51f5089d 변경은 settings_view 및 UI review doc, workbook trigger 해당 없음. 96eb3d34는 DA lib/settings_commands, egui gateway/main/settings_store/settings_view 및 tracker/review doc; b5a9dcd4는 DA settings_commands, egui preview_store/settings_store/settings_view 및 review doc. 공유 DB/업무 관련 경로이므로 적격 무관 혼합 변경 아님. 96eb3d34 XLSX48642922634 failure 메타데이터; b5a9dcd4 XLSX48643426538/job149498918204 신규 원본: scope true related-or-unknown/boundary false, exact cache hit444MB, 110.57s 실패(첫 정상 XLSX 단계에서 production E0433 automatic_full.rs:59, 이후 정상/정밀 검사는 실행 성공 증거 없음). 실패 시간을 성능 개선으로 계산 금지. 기존 관련/full 정상8+정밀2 성공 증거 재사용, 무관 혼합 scope false+정상8 PASS+정밀2 skip 증거0, D05 PARTIAL 유지. 신규 적격 commit을 인위적으로 생성하지 않음.
+
+MC-01-E 신규 완료 관련 warm 2개:
+| SHA / 기존 run / job | actual debug1 결과 |
+|---|---|
+| 06559eef / 48638345599 / 149485056099 | SUCCESS, recognition149485056953 기존 성공 재사용. scope true/boundary false/opt1/debug1, exact hit346MB, compile행3, Cargo Finished296+115=411s, learning19/0/0 129.55s, job649.220s, 125 결과행/517 합산 pass, egui25/DA6 warnings. |
+| 51f5089d / 48640615038 / 149492645751 | SUCCESS, recognition149492645096 SUCCESS metadata. scope true/boundary false/opt1/debug1, exact hit346MB, compile행3, Cargo Finished431+173=604s, learning19/0/0 209.80s, job953.024s, 125 결과행/517 합산 pass, egui25/DA6 warnings. |
+
+두 Job 실제 Worker start62 orders/2 contexts/prior20 및 finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false 출력, 해당 관련 검사 유지. 기존 warm626.323s(400s/128.34s)와 함께 626.323~953.024s 편차 관측. 기존 debug 기본 warm1222.834s 대비 신규 649.220s 46.91% 및 953.024s 22.06% 관측 감소, 관련5분 전부 미달. 다른 SHA/runner/작업량이며 debug1 단독 인과 효과/안정적 개선율 확정 금지. 일반 cold301.036s 재사용, 일반 warm 및 정식 전체20/PR/full boundary 신규 완료 없음. 31b93cdf interaction48639980377 cancelled, compile48639980352/unused48639980425 failure, dependency48639980276 cancelled; 96eb3d34 interaction48642922546 cancelled. b5a9dcd4 interaction48643421685 recognition149503439704/manual149503440344 in_progress, freight48643422099 in_progress(조회 시점). 최신 완료가 아닌 실행은 회수 보류.
+
+별도 E0433 및 Warning: b5a9dcd4 compile48643422240/job149498901768 실제 동일 E0433 automatic_full.rs:59, packager39 pass 별도; unused48643421626 Windows149498897279 동일 production E0433, --bin 0 unused-code diagnostics exit101, --tests 0 selected unused-code diagnostics exit0. 이는 기존 좁은 lint 집계이지 전체 Warning0 아님. DA lib74852c44의 native_rules façade 여전히 settings_accounts 연결 없음, automatic_full74d1fb0d 동일 호출. dependency48643421693 xlsx-resource149499085416 첫 XLSX Step failure metadata, rust3/Python success, exact-SHA 배포 차단. 최신 layout failure 별도 책임; 이전 실패 원본 반복 조회 없음. egui25/DA6 warnings 최신 완료 관련 로그에 잔존; 전체 Error/Warning0 미충족. 운영 연결/공유 경고는 276차 등 기존 담당 범위, 273차 profile/routing 신규 실제 결함0, 중복 수정 없음.
+
+CT-01-E: 정책 확정8a35fb78 이후 실제 96eb3d34 한 커밋8파일(운영6(DA2+egui4), tracker1/review1)로 출고지 관리 목록·편집·이관 구현 및 공식 추적표 포함, 후속 b5a9dcd4 5파일은 참조 조회/격리 충돌 예방 별도 수정. 타 차수 적용 규율 채택/CAS 사용/중간 미반영 횟수는 commit 목록만으로 입증 불가. 실제 push 자동 결과 96eb3d34 13 workflows: success4/failure5/cancelled4; b5a9dcd4 12 workflows: success5/failure5/in_progress2(조회 시점). 후속 변경으로 취소·실패가 잔존, 동일 업무 기존 반영 횟수 및 비교 가능한 시간 근거 없음. 정책 문서 확정 CT-01-C CLOSED 유지, 실제 절감 효과 CT-01-E PARTIAL, 새 단일 multi-file commit을 순감소 또는 정책 효과라고 단정 금지. 273차 본 기록은 기존 문서-only [skip ci] 단일 blob/tree/commit 및 expected_sha CAS force=false, exact SHA 승계 없음.
+
+최종 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, MC-01-E PARTIAL, MC-01-D 보류, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL. 일반3분/관련5분 목표 미달. 신규 최적화·검증·빌드·수동 CI·성공 원본 반복·다른 차수 수정·Work 없음, 운영/CI 설정 변경0. 기존 적격 자동 신규 완료 증거 없을 때는 추가 조작 없이 보류. 공식 추적표만 갱신.
