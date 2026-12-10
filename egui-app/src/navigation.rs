@@ -359,7 +359,7 @@ pub fn date_calendar(
             calendar.spacing_mut().item_spacing=egui::vec2(
                 CALENDAR_GRID_GAP,CALENDAR_GRID_GAP
             );
-            calendar.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,CALENDAR_GRID_WIDTH);
+            calendar.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,CALENDAR_GRID_WIDTH);
             calendar.horizontal(|nav|{
                 nav.spacing_mut().item_spacing.x=CALENDAR_GRID_GAP;
                 if calendar_nav_button(
