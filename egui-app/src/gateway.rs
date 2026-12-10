@@ -179,6 +179,8 @@ pub trait BandoGateway: Send + Sync {
     fn archive_client_workbook(&self)->Result<String,String>{Err("거래처 Excel 미지원 연결".into())}
     #[cfg(windows)]
     fn preview_client_workbook(&self,_source:Value)->Result<Value,String>{Err("거래처 Excel 미지원 연결".into())}
+    #[cfg(windows)]
+    fn preview_client_address_reconciliation(&self)->Result<Value,String>{Err("거래처 주소 정리 미지원 연결".into())}
     fn apply_client_workbook(&self,_review:Value)->Result<Value,String>{Err("거래처 Excel 미지원 연결".into())}
     /// Native settings are separate from the order editor. The local adapter
     /// either persists in the isolated egui DB or explicitly delegates to
@@ -622,6 +624,8 @@ impl BandoGateway for LocalGateway {
     fn archive_client_workbook(&self)->Result<String,String>{crate::client_master::archive_workbook()}
     #[cfg(windows)]
     fn preview_client_workbook(&self,source:Value)->Result<Value,String>{crate::client_master::preview_workbook(source)}
+    #[cfg(windows)]
+    fn preview_client_address_reconciliation(&self)->Result<Value,String>{crate::client_master::preview_address_reconciliation()}
     fn apply_client_workbook(&self,review:Value)->Result<Value,String>{crate::client_master::apply_workbook(review)}
     fn load_settings(&self)->Result<Value,String>{
         crate::settings_store::load()

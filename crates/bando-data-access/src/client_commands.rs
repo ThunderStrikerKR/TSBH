@@ -181,14 +181,82 @@ pub fn preview_client_workbook(state:&Value,source:&Value)->Result<Value,String>
     Ok(review)
 }
 
-/// Backup before the authoritative CAS transaction. Recheck the reviewed
-/// projection inside the transaction and apply only the shared reducer.
+/// The local address worker supplies a frozen observation, not replacement
+/// client records. Derive the same existing workbook review shape on each
+/// replay. Only the two address metadata fields may change.
+pub fn preview_client_address_review(state:&Value,source:&Value)->Result<Value,String>{
+    use serde_json::json;
+    let revision=state["revision"].as_u64().ok_or("거래처 리비전 누락")?;
+    if source["sourceRevision"].as_u64()!=Some(revision){
+        return Err("검토 후 거래처 데이터가 변경되었습니다. 주소 정리를 다시 검토하세요.".into());
+    }
+    let observed=&source["addressReconciliation"];
+    let date=observed["dataDate"].as_str().filter(|s|s.len()==8&&s.bytes().all(|b|b.is_ascii_digit()))
+        .ok_or("공식 주소 기준일 누락")?;
+    let observations=observed["observations"].as_array().ok_or("공식 주소 검토 근거 누락")?;
+    if observations.len()>CLIENT_LIMIT||source.to_string().len()>40_000_000{
+        return Err("주소 정리 검토 범위를 초과했습니다.".into());
+    }
+    let clients=state["clients"].as_array().ok_or("거래처 목록 누락")?;
+    let by_id=clients.iter().filter_map(|row|row["id"].as_str().map(|id|(id,row)))
+        .collect::<std::collections::HashMap<_,_>>();
+    let mut seen=std::collections::HashSet::new();
+    let mut rows=Vec::new();
+    let mut updates=0;
+    for (index,entry) in observations.iter().enumerate(){
+        let id=entry["id"].as_str().filter(|s|!s.is_empty()).ok_or("거래처 ID 누락")?;
+        let original=by_id.get(id).copied().ok_or("주소 정리 거래처 누락")?;
+        if !seen.insert(id)||(!original["deletedAt"].is_null()&&original["deletedAt"]!=false&&original["deletedAt"]!="")
+            ||entry["address"].as_str()!=original["address"].as_str()
+            ||entry["postcode"].as_str()!=Some(original["postcode"].as_str().unwrap_or("")){
+            return Err("주소 정리 검토 대상이 달라졌습니다.".into());
+        }
+        let mut changes=Vec::new();
+        let mut next=original.clone();
+        let status=if let Some(info)=entry.get("officialAddress"){
+            let code=info["postcode"].as_str().filter(|s|s.len()==5&&s.bytes().all(|b|b.is_ascii_digit()))
+                .ok_or("공식 우편번호 오류")?;
+            let old=original["postcode"].as_str().unwrap_or("");
+            if !old.trim().is_empty()&&old!=code||info["verifiedAddress"]!=original["address"]
+                ||info["dataDate"].as_str()!=Some(date)
+                ||!info["roadAddressManagementNo"].as_str().is_some_and(|s|!s.is_empty())
+                ||!info["verifiedAt"].as_str().is_some_and(|s|!s.is_empty()){
+                return Err("공식 주소 검토 근거가 현재 주소와 일치하지 않습니다.".into());
+            }
+            if old!=code{changes.push(format!("우편번호: {} → {code}",if old.is_empty(){"미등록"}else{old}));}
+            changes.push(format!("공식 주소 검증 근거 보완 ({date})"));
+            next["postcode"]=json!(code);
+            next["officialAddress"]=info.clone();
+            native_client_mutation::validate_client(state,&next)?;
+            updates+=1;
+            if updates>500{return Err("한 번에 반영할 주소 정리는 최대 500건입니다.".into());}
+            "UPDATE"
+        }else{
+            changes.push(entry["reason"].as_str().unwrap_or("공식 주소 미확인 — 원본 유지").to_owned());
+            "UNCHANGED"
+        };
+        rows.push(json!({"row":index+1,"id":id,"name":original["name"],"status":status,
+            "changes":changes,"errors":[],"client":next}));
+    }
+    Ok(json!({"revision":revision,"rows":rows,"missing":0,"_source":source}))
+}
+
+/// Both reviewed modes use the same authoritative transaction, backup,
+/// revision CAS, whole-review comparison and existing client reducer.
+pub fn commit_client_address_review_v2(conn:&mut Connection,base:&std::path::Path,
+    reviewed:&Value)->Result<Value,String>{
+    commit_reviewed_clients(conn,base,reviewed,preview_client_address_review)
+}
 pub fn commit_client_workbook_v2(conn:&mut Connection,base:&std::path::Path,
     reviewed:&Value)->Result<Value,String>{
+    commit_reviewed_clients(conn,base,reviewed,preview_client_workbook)
+}
+fn commit_reviewed_clients(conn:&mut Connection,base:&std::path::Path,reviewed:&Value,
+    preview:fn(&Value,&Value)->Result<Value,String>)->Result<Value,String>{
     let revision=reviewed["revision"].as_u64().ok_or("거래처 Excel 리비전 누락")?;
     let source=reviewed.get("_source").ok_or("거래처 Excel 원본 검토 누락")?;
     let before=crate::read_v2_snapshot(conn)?;
-    let fresh=preview_client_workbook(&before,source)?;
+    let fresh=preview(&before,source)?;
     if &fresh!=reviewed{return Err("검토 내용이 달라졌습니다. Excel을 다시 검증하세요.".into());}
     let checked=native_client_mutation::apply_client_workbook(&before,&fresh)?;
     if checked["created"].as_u64().unwrap_or(0)+checked["updated"].as_u64().unwrap_or(0)==0{
@@ -199,7 +267,7 @@ pub fn commit_client_workbook_v2(conn:&mut Connection,base:&std::path::Path,
     drop(checked);
     crate::backup_service::manual_backup(conn,base)?;
     crate::update_v2_snapshot(conn,revision,true,|current|{
-        let fresh=preview_client_workbook(current,source)?;
+        let fresh=preview(current,source)?;
         if &fresh!=reviewed{return Err("검토 후 거래처가 변경되었습니다.".into());}
         let mut result=native_client_mutation::apply_client_workbook(current,&fresh)?;
         let next=result.as_object_mut().and_then(|o|o.remove("next"))

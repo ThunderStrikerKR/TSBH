@@ -784,6 +784,101 @@ fn address_base(row:&Value)->Option<(&str,usize)>{
     let end=base_boundary(base,address)?;
     Some((base,end))
 }
+// Both single-row saves and reviewed reconciliation use the same base
+// boundary and indexed lookup. Do not change the stored address spelling.
+fn master_address_base(address:&str)->Result<Option<(String,usize)>,String>{
+    let assessment=crate::gateway::rules::execute("assess_delivery_address",json!({"value":address}))?;
+    let candidate=json!({"address":address,"addressParts":assessment["addressParts"]});
+    Ok(address_base(&candidate).map(|(base,end)|(base.to_owned(),end)))
+}
+#[cfg(windows)]
+fn master_address_bound(row:&Value)->bool{
+    let info=&row["officialAddress"];
+    let code=field(row,"postcode");
+    postal(code)&&field(info,"verifiedAddress")==field(row,"address")
+        &&field(info,"postcode")==code
+        &&!field(info,"roadAddressManagementNo").is_empty()
+        &&!field(info,"roadCode").is_empty()
+        &&!field(info,"matchedAddress").is_empty()
+        &&!field(info,"verifiedAt").is_empty()
+        &&NaiveDate::parse_from_str(field(info,"dataDate"),"%Y%m%d").is_ok()
+}
+// Cache only identical original address/number pairs inside one read snapshot.
+fn master_address_observation(tx:&Transaction<'_>,address:&str,postcode:&str)->Result<Value,String>{
+    let (base,end)=master_address_base(address)?.ok_or("공식 기본주소를 확인하지 못했습니다.")?;
+    lookup_in_snapshot(tx,&normalize(&base),address,end,postcode)
+        .map(|result|result["officialAddress"].clone())
+}
+
+/// Explicitly requested read-only review, never a startup or daily job.
+/// Limit approved updates to the existing review table's visible 500 rows.
+#[cfg(windows)]
+pub(crate) fn preview_client_addresses(clients:&[Value])->Result<Value,String>{
+    let mut conn=open_read()?;
+    conn.busy_timeout(Duration::ZERO).map_err(db_error)?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let date=meta(&tx,"date")?.ok_or("주소 DB 기준일 누락")?;
+    let mut cache=BTreeMap::<(String,String),Result<Value,String>>::new();
+    let mut updates=Vec::new();
+    let mut skipped=Vec::new();
+    for row in clients{
+        let id=field(row,"id");
+        let address=field(row,"address");
+        let postcode=field(row,"postcode");
+        if id.is_empty()||address.trim().is_empty()||master_address_bound(row)
+            ||!matches!(row.get("deletedAt"),None|Some(Value::Null))
+                &&row["deletedAt"]!=false&&row["deletedAt"]!=""{continue;}
+        let key=(address.to_owned(),postcode.to_owned());
+        let observation=cache.entry(key).or_insert_with(||master_address_observation(&tx,address,postcode));
+        let mut entry=json!({"id":id,"address":address,"postcode":postcode});
+        match observation{
+            Ok(info) if updates.len()<500=>{
+                entry["officialAddress"]=info.clone();
+                updates.push(entry);
+            }
+            Ok(_)=>{
+                entry["reason"]=json!("이번 검토의 500건 한도 초과 — 다음 정리에서 확인");
+                skipped.push(entry);
+            }
+            Err(reason)=>{
+                entry["reason"]=json!(reason);
+                skipped.push(entry);
+            }
+        }
+    }
+    updates.extend(skipped);
+    Ok(json!({"dataDate":date,"observations":updates}))
+}
+
+/// Approval rechecks the exact observed records, not a fresh selection of
+/// additional rows. Keep the reviewed timestamp; only compare directory facts.
+pub(crate) fn recheck_client_addresses(review:&Value)->Result<(),String>{
+    let mut conn=open_read()?;
+    conn.busy_timeout(Duration::ZERO).map_err(db_error)?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let date=meta(&tx,"date")?.ok_or("주소 DB 기준일 누락")?;
+    if review["dataDate"].as_str()!=Some(date.as_str()){
+        return Err("공식 주소 자료가 갱신되었습니다. 거래처 주소 정리를 다시 검토하세요.".into());
+    }
+    let observations=review["observations"].as_array().ok_or("주소 검토 근거 누락")?;
+    let mut cache=BTreeMap::<(String,String),Value>::new();
+    for entry in observations{
+        let Some(expected)=entry.get("officialAddress")else{continue;};
+        let address=field(entry,"address");
+        let postcode=field(entry,"postcode");
+        let key=(address.to_owned(),postcode.to_owned());
+        if !cache.contains_key(&key){
+            cache.insert(key.clone(),master_address_observation(&tx,address,postcode)?);
+        }
+        let mut actual=cache.get(&key).ok_or("주소 검토 근거 누락")?.clone();
+        actual["verifiedAt"]=expected["verifiedAt"].clone();
+        if &actual!=expected{
+            return Err("공식 주소 검토 내용이 달라졌습니다. 다시 검토하세요.".into());
+        }
+    }
+    Ok(())
+}
+
 // Master-data saves have explicit ownership already. Reuse the existing
 // base/detail assessment and indexed exact lookup, without OCR proposals,
 // replacing the typed address, or mutating any historical delivery.
@@ -798,16 +893,14 @@ pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Opt
     }
     next.as_object_mut().ok_or("주소 등록 정보 오류")?.remove("officialAddress");
     if address.trim().is_empty()||cfg!(test)||!cfg!(windows){return Ok(None);}
-    let assessment=crate::gateway::rules::execute("assess_delivery_address",json!({"value":address}))?;
-    let candidate=json!({"address":address,"addressParts":assessment["addressParts"]});
-    let Some((base,end))=address_base(&candidate)else{
+    let Some((base,end))=master_address_base(&address)?else{
         return Ok(Some("공식 기본주소를 확인하지 못했습니다. 입력 주소를 유지합니다.".into()));
     };
     let lookup=(||->Result<Value,String>{
         let mut conn=open_read()?;
         conn.busy_timeout(Duration::ZERO).map_err(db_error)?;
         let tx=conn.transaction().map_err(db_error)?;
-        lookup_in_snapshot(&tx,&normalize(base),&address,end,"")
+        lookup_in_snapshot(&tx,&normalize(&base),&address,end,"")
     })();
     let result=match lookup{
         Ok(result)=>result,

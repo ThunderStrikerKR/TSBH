@@ -116,6 +116,12 @@ fn candidate(original:Option<&Value>,cells:&[&str],id:&str)->Result<Value,String
     if original.is_some_and(|o|is_deleted(o) && o!=&next){
         return Err("보관된 거래처는 Excel에서 수정할 수 없습니다.".into())
     }
+    // Spreadsheet edits must never carry an observation from an old
+    // address/postcode pair into a new delivery address.
+    if original.is_some_and(|old|strv(old,"address")!=strv(&next,"address")
+        ||strv(old,"postcode")!=strv(&next,"postcode")){
+        next.as_object_mut().ok_or("거래처 데이터 형식 오류")?.remove("officialAddress");
+    }
     Ok(next)
 }
 fn changed(before:&Value,after:&Value)->Vec<String>{

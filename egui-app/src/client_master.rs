@@ -129,6 +129,15 @@ pub fn preview_workbook(mut source:Value)->Result<Value,String>{
     let state=crate::business_state::load_catalog()?;
     bando_data_access::preview_client_workbook(&state,&source)
 }
+#[cfg(windows)]
+pub fn preview_address_reconciliation()->Result<Value,String>{
+    if !editable(){return Err("거래처 주소 정리 권한이 없습니다.".into());}
+    let state=crate::business_state::load_catalog()?;
+    let clients=state["clients"].as_array().ok_or("거래처 목록 누락")?;
+    let observations=crate::address_service::preview_client_addresses(clients)?;
+    let source=json!({"sourceRevision":state["revision"],"addressReconciliation":observations});
+    bando_data_access::preview_client_address_review(&state,&source)
+}
 pub fn apply_workbook(reviewed:Value)->Result<Value,String>{
     if !editable(){return Err("거래처 Excel 저장 권한이 없습니다.".into());}
     let path=crate::business_state::authorized_client_write_path()?;
@@ -136,7 +145,12 @@ pub fn apply_workbook(reviewed:Value)->Result<Value,String>{
         .map_err(|e|e.to_string())?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     let base=conn.backup_base(true)?.ok_or("백업 경로 누락")?;
-    let committed=bando_data_access::commit_client_workbook_v2(&mut conn,&base,&reviewed)?;
+    let committed=if let Some(observations)=reviewed["_source"].get("addressReconciliation"){
+        crate::address_service::recheck_client_addresses(observations)?;
+        bando_data_access::commit_client_address_review_v2(&mut conn,&base,&reviewed)?
+    }else{
+        bando_data_access::commit_client_workbook_v2(&mut conn,&base,&reviewed)?
+    };
     let revision=committed["revision"].as_u64().ok_or("거래처 저장 리비전 누락")?;
     drop(conn);
     let current=load()?;

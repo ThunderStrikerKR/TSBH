@@ -231,9 +231,19 @@ impl ProductExcelUi {
                     let client=self.client;
                     self.start(ctx,move||preview_file(native.as_ref(),client));
                 });
-                // Keep popup height identical before, during and after
-                // a native Excel job. Both actions already reflect busy
-                // state through their enabled flag; no conditional row.
+                #[cfg(windows)]
+                if self.client{
+                    menu.workbook_action("기존 거래처 주소 정리 / 변경 검토",enabled,|ctx|{
+                        let native=Arc::clone(&gateway);
+                        crate::floating_notice::dropdown_option_selected(ctx);
+                        self.start(ctx,move||{
+                            let preview=native.preview_client_address_reconciliation()?;
+                            Ok(JobResult::Previewed{name:"기존 거래처 주소 정리".into(),preview})
+                        });
+                    });
+                }
+                // Keep the menu height stable during a native job; all
+                // actions for the selected entity reflect the busy guard.
 
             });
     }
@@ -260,7 +270,8 @@ impl ProductExcelUi {
         crate::popup::modal_backdrop(ctx,"egui-product-excel-review-backdrop",false);
         let missing=review[if self.client{"missing"}else{"missingProducts"}].as_u64().unwrap_or(0);
         let entity=self.entity();
-        let title=if self.client{"거래처 전체 Excel 변경 검토"}else{"상품 전체 Excel 변경 검토"};
+        let address_review=self.client&&review["_source"].get("addressReconciliation").is_some();
+        let title=if address_review{"기존 거래처 주소 정리 검토"}else if self.client{"거래처 전체 Excel 변경 검토"}else{"상품 전체 Excel 변경 검토"};
         let confirm_title=if self.client{"거래처 변경사항 반영"}else{"상품 변경사항 반영"};
         let adds=review_count(&review,"ADD");
         let updates=review_count(&review,"UPDATE");
@@ -342,7 +353,7 @@ impl ProductExcelUi {
                         ));
                         crate::checkbox::checkbox(
                             ui,&mut self.approved,
-                            "Excel 변경사항과 오류를 확인했고, 누락 행은 보존한 채 변경사항만 반영하는 데 동의합니다.",
+                            if address_review{"주소 정리 변경사항과 미확인 항목을 확인했고, 원본 주소를 유지한 채 우편번호 및 공식 검증 근거만 반영하는 데 동의합니다."}else{"Excel 변경사항과 오류를 확인했고, 누락 행은 보존한 채 변경사항만 반영하는 데 동의합니다."},
                             true
                         );
                         let error_width=ui.available_width();
@@ -371,7 +382,7 @@ impl ProductExcelUi {
                     );
                     decision.body(|modal|{
                         modal.label(typography::table_cell(&format!(
-                            "신규 {entity} {adds}개, {entity} 수정 {updates}개를 반영할까요? Excel에서 누락된 행은 그대로 유지합니다."
+                            "신규 {entity} {adds}개, {entity} 수정 {updates}개를 반영할까요? 검토에서 제외된 행은 그대로 유지합니다."
                         )));
                     });
                     decision.actions(|buttons|{
