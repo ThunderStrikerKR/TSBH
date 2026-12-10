@@ -71,7 +71,7 @@ fn number(s:&str)->Result<u32,String>{
 fn numbered(main:u32,sub:u32)->String{if sub==0{main.to_string()}else{format!("{main}-{sub}")}}
 fn road_text(f:&[&str],level:u32,main:u32,sub:u32)->Result<String,String>{
     let town=if f[4].ends_with('읍')||f[4].ends_with('면'){f[4]}else{""};
-    let floor=match level{0=>"",1=>"지하",2=>"공중",_=>return Err("공식 주소 지상·지하 구분 오류".into())};
+    let floor=match level{0=>"",1=>"지하 ",2=>"공중 ",3=>"수상 ",_=>return Err(format!("공식 주소 지상·지하 구분 오류 (코드: {level})"))};
     Ok(normalize(&format!("{} {} {} {} {}{}",f[2],f[3],town,f[10],floor,numbered(main,sub))))
 }
 fn lot_text(f:&[&str],mountain:u32,main:u32,sub:u32)->Result<String,String>{
