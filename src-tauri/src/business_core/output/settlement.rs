@@ -168,10 +168,12 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         .flat_map(|row|list(row,"shipmentIds").iter().filter_map(Value::as_str)).collect();
     // Keep the original no-order behavior: no cumulative ledger validation
     // is performed when there is no selected order.
-    let (paid_by_shipment,approved_by_shipment)=if selected.is_empty(){
-        (HashMap::new(),HashMap::new())
-    }else{
-        (allocations_for(state,&selected_ids,false)?,allocations_for(state,&selected_ids,true)?)
+    // The fast path is valid only when both complete selected ledgers pass.
+    // On corrupt evidence, replay the original per-order validation order so
+    // a later order's ledger error cannot mask an earlier order's error.
+    let indexed=if selected.is_empty(){None}else{
+        allocations_for(state,&selected_ids,false).and_then(|paid|
+            allocations_for(state,&selected_ids,true).map(|approved|(paid,approved))).ok()
     };
     let mut shipments=HashMap::new();
     for ship in list(&state["workflow"],"shipments"){
@@ -192,6 +194,13 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
             match payment { "POSTPAID"=>"후불", "PREPAID"=>"선입금", _=>"미확인" }
         };
         let shipment_ids: HashSet<&str> = list(row,"shipmentIds").iter().filter_map(Value::as_str).collect();
+        let fallback;
+        let (paid_by_shipment,approved_by_shipment)=if let Some((paid,approved))=&indexed{
+            (paid,approved)
+        }else{
+            fallback=(allocations_for(state,&shipment_ids,false)?,allocations_for(state,&shipment_ids,true)?);
+            (&fallback.0,&fallback.1)
+        };
         let paid=sum(shipment_ids.iter().filter_map(|id|paid_by_shipment.get(*id).copied()))?;
         let approved=sum(shipment_ids.iter().filter_map(|id|approved_by_shipment.get(*id).copied()))?;
         // Approval and bank evidence may describe the same payment.
