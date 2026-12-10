@@ -272,3 +272,43 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 유지, CI-05 PARTIA
 기존 7d9a2b48에 기록된 Windows compile/freight/client/XLSX 4 cold jobs PASS 및 Linux recognition exact hit PASS 재사용. 273차 초기에 이전 채팅 인수 정보가 7d9a2b48 기록보다 이전 상태여서 Windows 4개 완료 로그를 중복 회수했으나 검사 재실행은 하지 않았으며 기존 측정값을 변경하지 않는다. 최초 5개 통과 Job 원본은 재조회하지 않았다. 후속 기존 문서-only push 0450fb11 및 7d9a2b48은 Git history/dependency security만 등록되어 Windows 동일 새 key 적중 성능 증거 없음. c5f7548f dependency security의 Python은 기존 PASS, Rust 3 및 XLSX-resource 1 cancelled; 보안 전체 PASS 승계 금지. 0450fb11의 보안 workflow는 SUCCESS(메타데이터만), 7d9a2b48 보안은 조회 당시 in_progress; 서로 다른 SHA이므로 c5f7548f 취소 판정을 대체하지 않는다.
 
 CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습19/full/owner 분류 및 비관련 XLSX benchmark 제외 실증 잔여). CI-05/06 PARTIAL 유지: 지정 Windows 작업 모두 PASS, 신규 실제 실패 없음, 일반3분/관련5분 목표 미달, Windows 후속 warm cache 및 관련 opt1 실측 미확보. 운영/CI 설정 변경·신규 최적화·신규 검증·검사 재실행·추가 빌드·수동 CI·Work 모드 없음. 기록만 1회 갱신(기존 exact-SHA 보안 자동 실행 가능). 다음 회수는 동일 구성 후속 기존 자동 CI의 실제 warm evidence가 생긴 경우에만 시행.
+
+
+### 273차 CI-D01 — 의존성 보안 감사 책임 및 중복 설계 감사 (2026-12-10)
+
+소스 감사 기준 MAIN 4cb5fe5b14ee3862ec8430abd0f3d8b7a68b8a94. 대상 security-dependency-audit.yml, egui-compile-gate.yml, egui-manual-classification-check.yml, native-workbook-boundary.yml, egui-portable-acceptance.yml, 관련 3 manifest 및 테스트 원본, packaging/security.rs:155~209, packaging/main.rs:70,121~139, PACKAGE_WINDOWS_EGUI.cmd. 기존 완료 로그 재조회/검사 실행 없음.
+
+배포 계약: source_checkout/same_checkout은 정확한 HEAD 및 clean tree/추적 lock을 확인한다. source_ci는 동일 저장소·동일 SHA·push 또는 workflow_dispatch의 최신 해당 workflow를 선택, completed/success 및 동일 run_attempt의 필수 Job 각각 정확히 1개 SUCCESS를 요구. security-gitleaks.yml/history, security-dependency-audit.yml/rust (egui-app), rust (crates/bando-data-access), rust (egui-app/packaging), python, xlsx-resource 모두 유지. 누락/실패/취소/다른 SHA/이전 attempt/PR 결과 대체 금지. 실제 Full/Update, 독립 OCR 승인 및 패키지 무결성/Windows release acceptance 의무 변경 금지. 이전 PS check-release-security.ps1은 현 기준에 존재하지 않아 현행 Rust consumer를 기준으로 감사. 현재의 보안 CI 자동 실행 범위는 문서-only를 포함하며 단순 paths 제외 또는 조건부 빈 성공은 허용하지 않는다.
+
+| 보안 xlsx-resource 검사 | 기존 중복 및 원본 확인 | 판정 |
+|---|---|---|
+| Windows hash-locked Python scanner | Ubuntu python과 별도 플랫폼 lock | 유지 |
+| native_workbooks::xlsx_resource_tests:: (최소11) | egui main 모듈 + tests/native_workbooks.rs가 같은 원본 포함, native-xlsx integration 전체도 실행 | 동일 소스 11개, 별도 harness 보존 |
+| business_state::auto_database_location_tests:: (최소7) | compile의 exact 2개 (explicit sidecar, external backup) | 부분 중복, 전체 그룹 유지 |
+| private_storage::tests:: (최소3) | compile exact 3개, portable_ocr.rs에도 동일 원본 포함, Windows DACL/권한 복구 등 cfg 차이 | 부분/다중 harness 중복, 기존 앱 및 portable 검사 유지 |
+| factory_reply_inbox::tests::original_archive_is_content_addressed_and_never_overwrites_mismatch | native-xlsx의 factory_reply_inbox::tests | 동일 함수 |
+| PS parser 4개, OCR trust fixture, prepare-ocr-inputs/build-fresh-ocr self-test | 동일 전체 책임을 가진 다른 자동 gate 미확정 | 유지 |
+| packager metadata::tests::native_metadata_tree_and_zip_contract | compile packager 전체 test, source metadata.rs:198, 8 fixture 경로 출력 검증 | 동일 함수, marker 유지 |
+| packager -VerifyPackagingPython (release) | compile CMD도 release packager 빌드하지만 help/잘못된 옵션 거부만 검사 | 컴파일 중복 후보, 동작 다름; release/bootstrap 유지 |
+| large_daily_workbook_roundtrip_without_individual_files | native-xlsx excel_aggregate::tests, source excel_aggregate.rs:877 | 동일 함수 |
+| user_error::tests:: | compile exact 5개와 원본 user_error.rs의 5개 일치 | 동일 그룹 |
+| legacy_original_is_verified_and_read_from_exact_row | native-xlsx excel_aggregate::tests, source excel_aggregate.rs:511 | 동일 함수 |
+| backup_service::operational_backup_tests:: (최소9, no ignored) | manual-classification operational_backup_tests, XLSX의 aggregate_jobs_survive_real_backup_and_restore_with_new_generation | 동일 원본 그룹 및 개별 함수, profile/독립 target 차이 가능 |
+
+확정 구조 결함: security Windows job은 Rust cache 설정이 없으며 egui cargo test 6개 호출 선언(한 곳 2개 filter 반복으로 실제 egui 호출 7회)이 target 미지정이다. 앱 binary와 native_workbooks, portable_ocr, recommendation_performance integration harness를 불필요하게 빌드/실행 준비하는 구조. 단 native_workbooks 11개와 private_storage는 실제로 각각 integration harness에도 포함되므로 단순 전체 --bin 치환 금지. portable_ocr의 Windows cfg/무시 규칙과 recommendation_performance의 독립 benchmark 계약 유지. 별도 Windows Runner의 동일 manifest/profile 컴파일 및 packager debug/release 중복 가능성은 소스로 확인, fingerprint/실제 절감 시간은 미실측. 보안 Rust 3 matrix의 cargo-audit 0.22.2 --locked 설치 중복은 CI-D06 별도, 검증되지 않은 실행 파일 캐시나 matrix 통합 금지.
+
+최소 개선 설계(승인 전 미구현): 보안 workflow/job 이름·이벤트·권한·실패 처리·exact-SHA 소비자 모두 유지. xlsx-resource 내 기존 pinned rust-cache를 재사용하여 egui-app/target, crates/bando-data-access의 독립 target, egui-app/packaging/target을 각각 자기 graph로 등록; 동일 target을 여러 graph로 prune 금지. 우선 현재 독립 target 유지, 무리한 cross-crate/profile/Runner 공유 금지. Debug/Release, --locked, 기본 feature 및 기존 플랫폼/fixture/env 보존. DB path, factory original, 5000행, user_error, legacy original은 egui --bin bando-hub-egui로 정확히 선택(다른 harness에 해당 함수 없음). XLSX resource는 기존 app + --test native_workbooks, private storage는 app + --test portable_ocr의 두 실제 실행 문맥을 명시적으로 유지; 두 문맥의 기존 테스트 집합·기존 결과 guard(최소11/7/3/9, exact 1, no ignored, metadata marker) 및 native exit code를 보존. 별도 packager bin test, release bootstrap, PS 및 Python 검사 그대로. 추천 benchmark 등 해당 filter와 무관한 harness를 보안 job에서 불필요하게 빌드하는 경로만 제거. 중복 테스트를 다른 workflow로 이동/삭제하지 않는다: exact-SHA 보안 의무와 타 gate의 독립 조건, opt0/opt1, target/feature, fixture, pass-count 계약을 모두 충족하는 대체 증거가 현재 없음. CI-D02~06로 넘길 책임 중복은 후보만 기록. 신규 엔진/검증/워크플로/배포 정책 변경 없음.
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D01-A | exact-SHA 배포 계약 및 기존 검사 책임 감사 | DESIGN DONE |
+| CI-D01-B | 동일 함수·harness·컴파일 경로 대조 | DESIGN DONE |
+| CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PROPOSED / 승인 대기 |
+| CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | BLOCKED / 미구현 |
+| CI-D02 | compile gate 책임 정상화 | 후보 |
+| CI-D03 | 교차 workflow 중복 검사 책임 | 후보, 삭제 승인 아님 |
+| CI-D04 | Cargo 반복 호출 | 후보 |
+| CI-D05 | 영향 범위 분류 | 후보 |
+| CI-D06 | 보안 도구 설치 중복 | 후보 |
+
+CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
