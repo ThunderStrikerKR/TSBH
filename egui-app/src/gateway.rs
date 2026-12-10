@@ -141,10 +141,11 @@ impl ReadOperation {
     }
 }
 
-/// Only the two reception metadata domains; no order or product projection.
+/// Lightweight reception metadata; no order or product projection.
 pub struct ReceptionMetadata {
     pub inbox:Result<Option<String>,String>,
     pub clients:Result<Vec<Value>,String>,
+    pub dispatch_locations:Option<Value>,
 }
 fn inbox_path(settings:&Value)->Option<String>{
     settings.get("orderImageInboxDirectory").and_then(Value::as_str)
@@ -266,14 +267,16 @@ pub trait BandoGateway: Send + Sync {
     /// Adapters without a native revision probe refresh only on entry.
     fn reception_metadata(&self,_known:Option<u64>)
         ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
-        let inbox=self.load_settings().and_then(|v|{
+        let saved=self.load_settings();
+        let dispatch_locations=saved.as_ref().ok().map(|v|v["settings"]["dispatchLocations"].clone());
+        let inbox=saved.and_then(|v|{
             let settings=v.get("settings").filter(|v|v.is_object())
                 .ok_or("저장된 폴더 설정 형식 오류")?;
             Ok(inbox_path(settings))
         });
         let clients=self.load_catalog().and_then(|v|v.get("clients")
             .and_then(Value::as_array).cloned().ok_or("거래처 목록 형식 오류".into()));
-        Ok((None,Some(ReceptionMetadata{inbox,clients})))
+        Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations})))
     }
     /// Native shipment mutations support order-scoped projection when the commit proves its scope.
     fn supports_scoped_freight_refresh(&self)->bool{false}
@@ -327,6 +330,7 @@ fn management_catalog_projection(full:&Value)->Result<Value,String>{
     let (clients,mut settings)=crate::client_directory::project_index(full)?;
     settings["colorGuidanceGroups"]=full["settings"]
         .get("colorGuidanceGroups").cloned().unwrap_or(Value::Null);
+    settings["dispatchLocations"]=full["settings"]["dispatchLocations"].clone();
     Ok(serde_json::json!({
         "revision":full.get("revision"),"products":full.get("products"),
         "aliases":full.get("aliases"),"brands":full.get("brands"),
@@ -357,12 +361,19 @@ fn read_reception_metadata(conn:&rusqlite::Connection,known:Option<u64>)
     let path:Option<String>=conn.query_row(
         "SELECT CASE (SELECT version FROM core_schema WHERE key='business-core') WHEN 3 THEN json_extract(payload,'$[0].settings.orderImageInboxDirectory') WHEN 2 THEN json_extract(payload,'$.settings.orderImageInboxDirectory') END FROM app_state WHERE id=1",
         [],|row|row.get(0)).map_err(|e|e.to_string())?;
+    let raw:Option<String>=conn.query_row(
+        "SELECT CASE (SELECT version FROM core_schema WHERE key='business-core') WHEN 3 THEN json_extract(payload,'$[0].settings.dispatchLocations') WHEN 2 THEN json_extract(payload,'$.settings.dispatchLocations') END FROM app_state WHERE id=1",
+        [],|row|row.get(0)).map_err(|e|e.to_string())?;
+    let dispatch_locations=match raw{
+        Some(raw)=>Some(serde_json::from_str(&raw).map_err(|_|"출고지 설정 형식 오류")?),
+        None=>Some(Value::Null),
+    };
     let clients=bando_data_access::read_client_index_rows(conn)?;
     let inbox=if crate::business_state::test_launch(){
         crate::business_state::test_directory("order-image-inbox")
             .map(|p|Some(p.to_string_lossy().into_owned()))
     }else{Ok(path.map(|p|p.trim().to_owned()).filter(|p|!p.is_empty()))};
-    Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients)})))
+    Ok((Some(revision),Some(ReceptionMetadata{inbox,clients:Ok(clients),dispatch_locations})))
 }
 
 #[derive(Default)]
@@ -516,11 +527,13 @@ impl BandoGateway for LocalGateway {
     fn reception_metadata(&self,known:Option<u64>)
         ->Result<(Option<u64>,Option<ReceptionMetadata>),String>{
         if !std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
-            let inbox=crate::settings_store::load().map(|v|inbox_path(&v["settings"]));
+            let saved=crate::settings_store::load();
+            let dispatch_locations=saved.as_ref().ok().map(|v|v["settings"]["dispatchLocations"].clone());
+            let inbox=saved.map(|v|inbox_path(&v["settings"]));
             let clients=crate::client_directory::attach(serde_json::json!({}))
                 .and_then(|v|v.get("clients").and_then(Value::as_array).cloned()
                     .ok_or("거래처 목록 형식 오류".into()));
-            return Ok((None,Some(ReceptionMetadata{inbox,clients})));
+            return Ok((None,Some(ReceptionMetadata{inbox,clients,dispatch_locations})));
         }
         if std::env::var_os("BANDO_EGUI_CLIENT_INDEX").is_some_and(|p|!p.is_empty()){
             return Err("JSON 거래처 인덱스와 운영 DB를 동시에 사용할 수 없습니다.".into());

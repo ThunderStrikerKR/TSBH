@@ -1473,6 +1473,9 @@ impl BandoEgui {
                     self.reception_metadata_revision=revision;
                     self.reception_metadata_ready=true;
                     if let Some(metadata)=metadata{
+                        if let Some(locations)=metadata.dispatch_locations{
+                            crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
+                        }
                         match metadata.inbox{
                             Ok(path)=>{
                                 if self.inbox_folder_path!=path{

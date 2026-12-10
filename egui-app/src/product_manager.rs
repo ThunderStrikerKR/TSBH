@@ -2233,6 +2233,9 @@ impl ProductManager {
             rows(&state["shipping"]["groups"]).iter()
                 .filter(|g|g.get("deletedAt").is_none_or(Value::is_null))
                 .cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
+        let store_label=crate::display_format::dispatch_location_label(origin_settings,"STORE");
+        let factory_label=crate::display_format::dispatch_location_label(origin_settings,"FACTORY");
         let mut prices=self.detail_prices.clone();
         let mut request_close=false;
         let mut request_save=false;
@@ -2349,20 +2352,20 @@ impl ProductManager {
                                     }
                                 );
                                 crate::popup::modal_labeled_row_with_width(
-                                    advanced,"발송지",label_width,|origin_ui|{
+                                    advanced,"출고지",label_width,|origin_ui|{
                                         let before=field(&draft,"origin").to_owned();
                                         let mut origin=before.clone();
                                         origin_ui.add_enabled_ui(editable&&!busy,|input|{
                                             let width=input.available_width().max(1.0);
                                             crate::dropdown::management_dropdown(
-                                                input,if origin=="STORE"{"매장"}else{"공장"},
+                                                input,if origin=="STORE"{store_label.as_str()}else{factory_label.as_str()},
                                                 width,true,|options|{
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,
-                                                        "FACTORY".into(),"공장");
+                                                        "FACTORY".into(),&factory_label);
                                                     crate::dropdown::management_dropdown_option(
                                                         options,&mut origin,
-                                                        "STORE".into(),"매장");
+                                                        "STORE".into(),&store_label);
                                                 });
                                         });
                                         if origin!=before{draft["origin"]=json!(origin);}

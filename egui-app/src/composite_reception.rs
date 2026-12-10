@@ -606,6 +606,7 @@ pub fn reception_item_origin_action_editable(
 pub(crate) fn reception_origin_and_quick(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
 )->(Option<&'static str>,Option<bool>){
+    let labels=crate::display_format::reception_dispatch_labels(ui.ctx());
     let mut selection=None;
     let mut quick_change=None;
     ui.horizontal(|bar|{
@@ -618,10 +619,10 @@ pub(crate) fn reception_origin_and_quick(
                 let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
                 response.clicked()
             };
-            if button(right,"매장",dispatch_origin==Some("STORE")){
+            if button(right,&labels[0],dispatch_origin==Some("STORE")){
                 selection=Some("STORE");
             }
-            if button(right,"공장",dispatch_origin==Some("FACTORY")){
+            if button(right,&labels[1],dispatch_origin==Some("FACTORY")){
                 selection=Some("FACTORY");
             }
             right.label(typography::caption("출고지:"));

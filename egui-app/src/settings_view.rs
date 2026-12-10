@@ -366,6 +366,7 @@ impl SettingsView{
                         self.draft=settings(&self.source).clone();
                     }
                     self.saving=None;self.error=None;
+                    crate::display_format::publish_dispatch_labels(ctx,settings(&self.source));
                     self.notice=Some("설정을 저장했습니다.".into());
                     self.apply_scale(ctx);
                     if self.switch_after_save{
