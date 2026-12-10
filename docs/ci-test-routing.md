@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 관련 변경 정밀 20개 및 인식 연구 PASS; 비관련 quick 미실증 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 관련 deep PASS, opt1 비관련 Linux quick/연구 제외 PASS, Windows 분리 미완료 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: 관련 변경 full 정상 선택·PASS; 비관련 quick 미실증 |
-| CI-05 | 캐시·실행 구조 개선 | PATCH: 26분 관련 검사 비용 개선용 test opt-level=1, 기존 assertion/캐시 구분 보존, 실측 대기 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 관련 full PASS 보존, 비관련 및 test opt1 실측 대기 |
+| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: 관련 full 및 비관련 Linux quick 실증; Windows 분리 미완료 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: opt1 Linux cold 179.5s PASS; Windows/관련 opt1 실측 대기 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 장시간 검사 내부 감사 및 최소 개선안 수립, 전체 단축 미확정 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -135,3 +135,25 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - 기존 egui-manual-classification-check.yml의 recognition-core 및 manual-classification Job에 Cargo test profile opt-level=1을 환경 변수로 적용한다. debug-assertions=true, overflow-checks=true를 명시하여 gateway/preview_store의 debug_assertions 분기 및 기존 단언·오버플로 검사를 유지한다. --release 전환, production profile/Cargo.toml/lockfile/운영 Rust/fixture 변경 없음. 고정 baseline과 current 모두 동일 job 환경의 동일 최적화 조건 사용. 기존 고정 기준선/정답 비교와 모든 테스트 및 하위 worker 실행 보존.
 - 기존 rust-cache에 두 Job 각각 key=test-opt1 추가하여 기존 opt0 캐시와 분리하고 플랫폼/toolchain/lockfile/fingerprint 및 공통 target 보호. 별도 runner/job/new cache action/workspace 없음. 최초 cold cache에서는 최적화 컴파일 증가 가능, 이후 적중 시 학습 및 연구 실행 비용 절감을 기대하나 전체 개선률은 미실측. 이전 opt0 성능 보고서 절대 수치와 opt1 성능 보고서를 같은 프로파일의 측정으로 취급 금지. migration-output 등 다른 업무 CI의 profile은 변경하지 않음.
 - 기존 자동 실행 결과만 회수하여 일반 비관련 18개, quick 및 필수 회귀와 관련 full 20개/연구 보고서 보존, 실제 compile/test/전체 비용을 판정한다. 별도 확인 검사, 테스트 삭제, 신규 검증, 수동 CI, 추가 빌드, 무리한 제외 조건 변경 없음. 관련 full 3~5분 목표 보장 금지. 
+
+### CI-01·CI-03·CI-04·CI-05 장시간 검사 내부 효율성 감사 (2026-12-10)
+
+감사 기준 03ed0208a27fcee2039bb41857dcbcc52b4153b0, 기록 기준 MAIN 03ed0208a27fcee2039bb41857dcbcc52b4153b0. 이전 48510350193 및 48514385506 로그 증거 재사용. 범위: preview_store.rs의 2개 병목, recognition harness의 baseline·field truth·baseline weight·sender grid·sender audit와 기존 workflow 단계, 테스트 gateway 및 native_order 연결. 운영 엔진/테스트/실행 의무 변경 없이 개선안 기록만. 전체 저장소 모든 테스트 또는 SQL 내부 실행계획의 전수 감사로 확대 해석 금지.
+
+| 대상/근거 | 반복 원인 및 실제 중복 판정 | 최소 개선 방향 |
+|---|---|---|
+| preview_store.rs:4594~4703 A1000+B30 | 30개 B를 실제 분석/봉인한 후 fit, 1000개 독립 A 추가 후 동일 B 선택/ledger/fit 재확인. 전후 두 fit과 1030개 개별 원문은 규모 독립성의 검증 자체. 삭제·캐시·수량 축소 금지. DB transaction은 cohort 단위로 이미 묶임. | 정확성 회귀와 규모 스트레스의 책임을 분리해 실행 시점 승인 후 조정. 기존 A1000/B30 전체는 승인된 규모 검증/단계 종결/배포 또는 명시 full에서 보존. 현행 관련 full은 승인 전 유지. |
+| preview_store.rs:3002~4445 requested_type | 총 172개 실제 원문(50 최초+10 후속+2 명시 수취인+60 반대 정책+50 역순 별도 패턴), 각 독립 분석/수동 분류/감사/확정/ledger. 30/10/10 분할, 반대 정책 및 별도 패턴은 별도 증명. 원문·근거 복제/수량 축소 금지. | 기존 첫 2개 shortage 및 6 task 검증, 50개 양성 fit 및 비교/후속/worker/정책 독립성 책임으로 소스상 경계를 명확히 구분. 당장 여러 test로 분할하면 172개 fixture 중복 생성 위험. 먼저 중복 불변 자료 및 진단만 제거하고 공유 mutable fixture/global 캐시 신설 금지. |
+| preview_store.rs:3144/3240 | 각 172 입력의 2ms sleep 2회(요청 합계 688ms, 실제 OS scheduling 차이); strict chronological boundary 목적. | 시간 분리 계약 유지, 제거 우선순위 아님. |
+| preview_store.rs:3156~3180 / manual_workspace.rs native_order | 초기 rules::install_document_review와 native_order 내부 install을 같은 recognition으로 호출하나 전자는 원본 직접 material 확인, 후자는 order-scoped 결과 확인. | 둘의 책임이 달라 삭제 금지. 단순 material 검사 비용은 병목으로 입증되지 않음. |
+| preview_store.rs:3232~3387 | source CAS 저장 뒤 실제 별도 connection audit 조회, ledger apply·seal 재조회. 최초 50개에는 type/partial_order 및 최초 1개 client context 독립 검증. mixed/replacement/alternate scope 실제 분리. | SQL 호출 수를 줄이려고 connection/transaction 경계·readback·scope를 합치지 않는다. index/DB 비용은 로그에 계측되지 않았으므로 병목으로 단정하지 않음. |
+| preview_store.rs:3370~3387 | index>=2 분기와 바로 다음 entries.push가 정확히 동일. | 조건 분기만 정리 가능하나 계산 절감 효과 사실상 없음, 단독 수정 불필요. |
+| preview_store.rs:3481~3537,3734~3787,3908~4020,4142~4298 | 6 task별 ledger/fit, 두 rejection 경로, 신규 holdout, mixed 및 current approval 비교 등 입력/상태/기대 원인이 다름. replay counter·durable row 검증 포함. | 단순 memoize/동일 fit 결과 공유 금지. 기존 실제 fit 및 replay counter 보존. |
+| preview_store.rs:4306~4335 및 4420~4435 | 두 고객의 2개 probe씩 × 5 정책 순서(20회) 및 두 패턴의 2개 probe씩 × 5(20회). baseline/own/foreign/두 등록 순서는 서로 다른 loader 계약; B/C 일부 동일 원문이어도 선택 정책이 달라 결과 재사용 금지. | 정확히 동일한 payload·정책·기대 분기인 호출만 재사용 후보. 현재 확인한 40회 중 제거할 호출 확정 없음. |
+| preview_store.rs:4068~4075 / gateway.rs:1465 | child 1회, 실제 worker 스레드/환경·DB 경로 격리 및 join. parent 172개 fixture를 재생성하는 것이 아니라 env 분기로 worker만 실행. | 제거 금지. 20ms poll은 완료 경계, 600s는 timeout이며 고정 대기 아님. |
+| recipient_regressions.rs:531~595 / 638~676 / 697~725 | 기본 4 profile×18 + 정상 18 + holdout 5=95 분석; grid 27×(18+8)=702; failure audit 5×18=90; grid의 active [1000,1000,1000] layout1 18과 audit의 augmented 동일 분석 입력, 기본 정상 18과 audit original/별도 current field truth 동일 입력. 각 리포트는 독립 실행 가능성이 계약. | 먼저 동일 process 안의 immutable fixture seed/샘플 parsing 재사용만 검토. grid/audit/normal 결과 공용화는 별도 실행 harness 및 독립 truth 보호 비용에 비해 절감 상한 36~54/887 이하로 낮아 이번에는 구현 보류. 고정 baseline과 current 결과 공유 금지. |
+| recognition/src/lib.rs:124~180 | deep 20×(1 warmup+5 sample)×2=240 실제 분석, quick 20×1×2=40. 200회는 benchmark workload. | 기존 quick 정확성 비교 유지, 반복 측정은 실제 성능/연구 목적의 full에서만. related full을 일반 회귀와 별도로 전환하는 정책은 승인 후 적용. |
+
+새로 완료된 03ed0208 / 48522600612 recognition-core job 149068947338 원본 로그 회수: 10:12:44.519~10:15:44.017 UTC, 179.50s(2m59.5s), scope false only-known-unrelated-paths, quick, cold cache, optimized+debuginfo compile 118s, baseline correctness pair 약 26s, independent truth 약 13s, regression 362 PASS/3 ignored/5 filtered/11.85s, 연구 보고서 제외 및 diagnostics skipped. 독립 정답 sourceLinks 17→18/18, 기타 기존 필드 정답 보존. 이전 관련 deep Linux 13m03s와 비교 가능하나 범위/프로파일/Runner가 다르므로 순수 opt1 단축률 산출 금지. 이 시점 Windows job 149068948014 in_progress; 전체 성공 아님. 비관련 Linux 3분 Job 목표 실측 확인(전체 wall-clock 아님).
+
+최소 실행 계획(기존 CI-01/03/04/05 안에서만 관리): (1) 먼저 기존 opt1 Windows 일반 완료 결과 회수 및 관련 opt1 기존 자동 결과가 생기면 재사용; (2) 학습 원장/승인 보호/독립 정답/정확성은 일상 회귀에 유지, 1030 규모·27 grid·반복 timing은 연구/규모/성능 책임으로 분류하고 정책 변경 승인 범위에서만 단계 종결/배포/명시 full로 이동; (3) 종합 학습 test의 서로 다른 172개 입력 및 모든 승인/holdout 책임은 유지, fixture 단일 생성과 독립 검증 경계를 보호하며 동일 계산이 입증된 경우만 최소 수정; (4) opt1 후 남는 실제 독립 병목만 parallel shard 검토, cold compile/runner queue/Artifact 비용 포함. 일반 CI 3분 및 관련 5분은 목표, 기존 요구조건을 삭제하지 않고 충족 가능한지 미확정. 기존 검증 의무 완화, 신규 검증, 신규 CI, 재실행, 추가 빌드, 운영 엔진 변경 없음.
