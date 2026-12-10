@@ -419,7 +419,8 @@ pub fn date_calendar(
                                 else if index%7==5{theme::ReviewTone::Info.palette().3}
                                 else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
                             let response=crate::button::calendar_day(grid,&date.day().to_string(),width,selected_date==Some(*date),*date==today,ink);
-                            let response=if let Some(name)=holiday{response.on_hover_text(name)}else{response};
+                            // The fixed day cell omits the full holiday name.
+                            let response=if let Some(name)=holiday{overflow_tooltip(response,true,name)}else{response};
                             if response.clicked(){
                                 chosen=Some(*date);
                                 grid.close();

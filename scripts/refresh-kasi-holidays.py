@@ -3,6 +3,10 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import socket
+import ssl
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -13,12 +17,40 @@ URL = "https://apis.data.go.kr/B090041/openapi/service/SpcdeInfoService/getRestD
 def month(key, year, month):
     params = urllib.parse.urlencode({"serviceKey": key, "solYear": str(year),
         "solMonth": f"{month:02d}", "numOfRows": "100", "pageNo": "1"})
-    with urllib.request.urlopen(URL + "?" + params, timeout=20) as response:
-        raw = response.read(1_000_001)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(URL + "?" + params, timeout=20) as response:
+                raw = response.read(1_000_001)
+            break
+        except urllib.error.HTTPError as exc:
+            # Status only: HTTP errors may contain a URL with the secret.
+            print(f"{year}-{month:02d}: HTTP {exc.code}")
+            if attempt or exc.code not in (500, 502, 503, 504):
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if isinstance(reason, ssl.SSLError):
+                category, retry = "TLS", False
+            elif isinstance(reason, socket.gaierror):
+                category, retry = "DNS", reason.errno == socket.EAI_AGAIN
+            elif isinstance(reason, TimeoutError):
+                category, retry = "timeout", True
+            elif isinstance(reason, ConnectionError):
+                category, retry = "connection", True
+            else:
+                category, retry = "other network error", False
+            print(f"{year}-{month:02d}: {category}")
+            if attempt or not retry:
+                raise
+        time.sleep(1)
     if len(raw) > 1_000_000:
         raise ValueError("oversize response")
     root = ET.fromstring(raw)
-    if root.findtext("./header/resultCode") not in ("00", "0"):
+    code = root.findtext("./header/resultCode") or root.findtext("./cmmMsgHeader/returnReasonCode")
+    if code not in ("00", "0"):
+        # Do not log response bodies or unrecognized values.
+        known = {"01", "02", "03", "04", "05", "10", "11", "12", "20", "21", "22", "30", "31", "32", "33", "99"}
+        print(f"{year}-{month:02d}: API result {code if code in known else 'unknown'}")
         raise ValueError("API rejected request")
     items = root.findall("./body/items/item")
     if int(root.findtext("./body/totalCount", "-1")) != len(items):

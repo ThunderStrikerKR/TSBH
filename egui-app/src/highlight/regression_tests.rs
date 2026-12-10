@@ -171,7 +171,7 @@ fn actual_selected_calendar_and_table_row_keep_one_perimeter(){
     for phase in 0..3{
         let events=if phase==0{vec![]}else{vec![egui::Event::PointerMoved(day.center())]};
         let output=frame(&ctx,600.0,events,|ui|{
-            day=crate::button::calendar_day(ui,"27",36.0,true,true).rect;
+            day=crate::button::calendar_day(ui,"27",36.0,true,true,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)).rect;
             row=Rect::from_min_size(ui.cursor().min,egui::vec2(308.0,42.0));
             crate::table::fixed_row(ui,"selected-outline",row,0,&[44.0,256.0],8.0,
                 crate::table::RowTone::SelectedIf(true),|_,_|{});
@@ -250,7 +250,7 @@ fn highlight_invariance_semantic_states_on_real_components(){
                         crate::dropdown::reception_cod_dropdown(ui,Some(false),(true,state==3));
                         let mut checked=state==1||state==5;
                         crate::checkbox::checkbox(ui,&mut checked,"선택",true);
-                        crate::button::calendar_day(ui,"27",36.0,state==1||state==5,true);
+                        crate::button::calendar_day(ui,"27",36.0,state==1||state==5,true,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
                         crate::category_tree::category_tree_row(ui,crate::category_tree::CategoryTreeRow{
                             name:"분류",summary:"",depth:0,ancestor_guides:&[],is_last:true,root:true,
                             has_children:true,open:false,selected:state==1||state==5,

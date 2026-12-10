@@ -149,9 +149,9 @@ where F:FnOnce(&Value)->Result<String,String>{
     let mut before=read_current_envelope(&tx,expected_revision)?;
     let mut payload=source.clone();
     payload["actor"]=json!(before["settings"]["operatorName"].as_str().unwrap_or(""));
-    let (reply,ids)=crate::rules::prepare_automatic_factory_reply(&before,&payload)?;
+    let (reply,ids)=crate::rules::factory_reply::prepare_automatic_factory_reply(&before,&payload)?;
     hydrate_factory_scope(&tx,&mut before,&ids)?;
-    let mut result=crate::rules::apply_prepared_factory_reply(&before,&reply,&payload)?;
+    let mut result=crate::rules::factory_reply::apply_prepared_factory_reply(&before,&reply,&payload)?;
     let mut next=result.as_object_mut().and_then(|m|m.remove("next"))
         .ok_or("회신 저장 결과 누락")?;
     validate_factory_scope(&before,&next)?;
@@ -176,9 +176,9 @@ pub fn update_v2_factory_correction_snapshot(
 )->Result<Value,String>{
     let tx=conn.transaction().map_err(err)?;
     let mut before=read_current_envelope(&tx,expected_revision)?;
-    let ids=crate::rules::factory_correction_order_scope(&before,review)?;
+    let ids=crate::rules::factory_reply::factory_correction_order_scope(&before,review)?;
     hydrate_factory_scope(&tx,&mut before,&ids)?;
-    let mut next=crate::rules::approve_factory_conflict_for_state(&before,review)?;
+    let mut next=crate::rules::factory_reply::approve_factory_conflict_for_state(&before,review)?;
     validate_factory_scope(&before,&next)?;
     attach_aggregate_target(&mut next,review)?;
     let verified=finish_factory_scope(&tx,before,next,&ids,expected_revision)?;

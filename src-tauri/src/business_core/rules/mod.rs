@@ -182,15 +182,11 @@ mod reply_rules;
 mod shipping_read;
 pub use super::recognition::catalog_membership;
 mod client_change;
-mod factory_reply;
-pub(crate) use factory_reply::ensure_customer_payment_unchanged;
-pub use factory_reply::factory_reply_matches_shipment;
+pub(crate) mod factory_reply;
 #[cfg(test)]
 pub(crate) use factory_reply::import_automatic_factory_reply;
-pub(crate) use factory_reply::{prepare_automatic_factory_reply,apply_prepared_factory_reply,factory_correction_order_scope,approve_factory_conflict_for_state};
 mod legacy_migration;
-mod shipping;
-pub use shipping::INITIAL_BASIS_STARTED_AT;
+pub(crate) mod shipping;
 mod remote_delivery;
 mod workflow;
 pub use workflow::party as workflow_party;
