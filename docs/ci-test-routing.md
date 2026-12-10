@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH, 이전 실행 취소·최신 자동 CI 확인 필요 |
-| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 변경 경로 미확인 |
-| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581/수취인 4 PASS, 후속 취소 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 확인된 비관련 경로 및 기존 quick 모드 적용, 자동 CI 미확인 |
-| CI-05 | 캐시·실행 구조 개선 | PATCH: 동일 Runner target 통합·캐시 범위 수정, 자동 CI 미확인 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | OPEN |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 기본 가중치·수취인 PASS, 정밀 전수 및 quick 실증 미완료 |
+| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
+| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
+| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: release 7 PASS, 비관련 quick/제외 실행 및 unused 완료 미확보 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 공통 target PATCH, 캐시 절감 측정 미완료 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 완료 증거 회수 및 종결 심사 수행, 미완료 자동 결과 차단 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -83,3 +83,22 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - RustSec job 148998788258: cargo-audit 0.22.2 --locked 설치 2m25s/301 compile lines. Gitleaks job 148998756821: Go checksum database 기반 v8.30.1 설치 약 32s. 보안 도구 실행 파일의 독립적으로 고정된 검증 해시/서명 및 신뢰 캐시 원장이 현재 없음. 캐시 복원 실행 파일을 신뢰하거나 버전 문자열만으로 대체하는 것은 보안 게이트를 약화하므로 두 도구는 기존 검증된 pinned 설치와 실제 감사 유지. 기존 필수 check matrix/job 이름 변경 없음. 이 반복 설치 절감은 미적용으로 명시하며 임의 보안 우회 금지.
 - 기존 완료 로그 추가 회수: 0a5ec030 / 48508201212 job 149019531372 CANCELLED. 실제 31 standalone PASS(513 filtered), 581 integration PASS/3 ignored, Hongcheon 1 PASS, 20 documents PASS, 4 recipient PASS, baseline experiment 1 PASS, 후속 grid 취소 및 institution/rules 미실행. 전체 PASS 아님. bf3f7ebb / 48509020593 job 149022177833 release projection PASS (1+1+3+2), cache hit, 첫 release build 60s, 후속 0.02s. 48509020614 terminology PASS, 48509020745 unused CANCELLED, 48509020692 dependency CANCELLED, 48509020672 history CANCELLED. 48509020773 recognition gate 미완료 상태는 승계하지 않음.
 - 실제 새 캐시 적중/단축시간은 최신 기존 자동 결과에서 확인해야 한다. 새 검사·수동 CI·추가 빌드 없음.
+
+### CI-06 최종 종결 심사 (2026-12-10)
+
+심사 기준 MAIN da5e119fc3aeb795b64b52b8ef3ae0bb79529904; CI-01~05 소스 반영 SHA e4080be6 / c0a9344d / 0a5ec030 / bf3f7ebb / cb1c12de. 기존 자동 결과만 사용, 수동 CI·추가 빌드·재실행·신규 검사·운영 소스 변경 없음. 전체 업무 CLOSED 선언 금지.
+
+| 기존 실행 기준(747ce8d5) | 완료 또는 취소 로그에서 확인된 실제 결과 | 판정 |
+|---|---|---|
+| dispatcher job 148998887898 전체 12m40.6s, 출력 541 pass/3 ignored 50.50s | 0a5ec030 job 149019531372 출력 31 pass/513 filtered, 0.15s | 독립 출력 및 중복 분리 실행 증거 확보, job 전체 취소 |
+| 통합 581 pass/3 ignored 51.43s | 동일 job 통합 581 pass/3 ignored 29.17s | 기존 실행 수 보존(소스 변화 및 runner 차이, 인과 추정 금지) |
+| recipient 7개 439.60s | 동일 job 기본 4개 9.08s, 기본 weight 1개 19.17s; grid 도중 취소 | 서로 다른 검사 범위이므로 439.60s와 9.08s를 전체 개선율로 비교 금지 |
+| XLSX job 148998755985 약 7m30s, bench 51.17s/21.14s | e4080be6 job 149013209241 PASS 약 5m55s, 42.27s/17.87s; c0a9344d job 149019047819 PASS 5m07s, 32.79s/13.44s, scope true, cache hit | 전체 bench 보존 확인, 기존 대비 약 32% 짧은 관측값(동일 소스/runner 통제 없음); skip 미실증, CI-05 전 결과 |
+| release 성능 | bf3f7ebb job 149022177833 PASS 7개, cache hit, 첫 compile 60s 및 후속 각 0.02s | 전체 관련 검사 성공 |
+| Windows compile 10m46s, freight 약 9m, data-access 별도 compile 87/108/96s | cb1c12de compile job 149026752331 CANCELLED, packager 39 PASS, 78s compile, 이후 취소; freight/XLSX/client/manual 미완료 | 공통 target 절감 미실증 |
+| RustSec 2m25s / Gitleaks 32s 설치 | cb1c12de RustSec egui 2m19s·packager 2m23s PASS, Python PASS; data-access/xlsx-resource CANCELLED; Git history PASS | 보안 설치 정책 및 검사 유지, 전체 security gate 미완료 |
+
+- CI-05 commit cb1c12de: 48510350220 terminology PASS, 48510350289 full history PASS. 48510350222 compile CANCELLED: design-ownership 149026751864 PASS, category-assignment 149026752312 PASS, compile 149026752331 CANCELLED, integration-release-build skipped(기존 조건). 48510350292 dependency CANCELLED: egui 149026739572 PASS, packaging 149026739998 PASS, python 149026740166 PASS; data-access 149026740004/xlsx-resource 149026740061 CANCELLED. 기존 CI-03 및 CI-04 interaction 48508099938/48509020773 CANCELLED (job 없음). 기존 실패 48508097626은 YAML 수정 이력 유지. 최신 미완료 48510350187(client), 48510350402(XLSX), 48510350193(interaction), 48510350233(freight)는 통과/실패 판정하지 않음.
+- 캐시 적중률: 표본별 cache hit/restore 로그는 존재하나 CI-05 완료된 대표 동일 조건 실행 및 반복 실행 표본 부족으로 전체 적중률/최장 wall-clock 단축률 산출 불가. 12m40.6s 기준 대비 최신 전체 성공 실행의 최장시간 미확정.
+- 기존 필수 workflow/job 이름 및 보안 gate, Windows 플랫폼 분리, fixture 및 --locked 보존을 소스로 확인. 보호 설정 변경 없음. branch main 공개 응답 protected=false 및 required_status_checks enforcement off; 전체 protection endpoint 권한 403으로 서버측 비공개 정책 전수 확인 불가(기존 제한 유지). workflow별 완료 목록 endpoint 미지원, 확인 가능한 commit별 자동 실행만 근거 사용.
+- 판정: CI-00 CLOSED 유지. CI-01~05 구현은 반영됨, CI-06 증거 회수/심사 완료이나 전체 종료 조건 미충족으로 PARTIAL. 새로운 결함은 완료 로그에서 확인되지 않아 운영/CI 추가 수정 없음. 단일 실제 잔여 조건은 이미 예정된 관련·비관련 자동 실행의 완료 증거 및 공통 target 실측 확보이며 신규 검증 업무 신설 금지. 이후에는 기존 완료 결과만 증분 회수하며 통과한 원본 로그를 재조회/재실행하지 않는다.
