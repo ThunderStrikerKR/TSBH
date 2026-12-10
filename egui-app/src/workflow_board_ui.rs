@@ -5,16 +5,17 @@ use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use eframe::egui::{self, Id, Pos2, Rect, Ui, Vec2};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+#[cfg(test)]
+use std::time::Duration;
 use crate::{preview_store::WorkingReception, theme, typography};
 use std::collections::{HashMap,HashSet};
 use crate::workflow_board::{BoardSnapshot, GroupRow, ShipmentRow};
 
 
-const HOVER_ENTER:Duration=Duration::from_millis(250);
-const HOVER_EXIT:Duration=Duration::from_millis(250);
-const PENDING_ORDER_HOVER_ENTER:Duration=Duration::from_millis(250);
-const PENDING_ORDER_HOVER_EXIT:Duration=Duration::from_millis(250);
+use crate::ui_effects::{ORDER_PREVIEW_ENTER as HOVER_ENTER,ORDER_PREVIEW_EXIT as HOVER_EXIT,
+    ORDER_PREVIEW_ENTER as PENDING_ORDER_HOVER_ENTER,ORDER_PREVIEW_EXIT as PENDING_ORDER_HOVER_EXIT,
+    ORDER_ROW_ENTER,ORDER_ROW_EXIT};
 const STEP_NAMES:[&str;4]=["주문 확인","운임 적용","계좌 안내","입금 확인"];
 
 /// The base card and its foreground hover preview are both painted within
@@ -141,22 +142,22 @@ impl BoardUi{
             if self.preview_shipment.as_deref()==Some(id.as_str()){
                 self.row_pending=None;
             }else if self.row_pending.as_ref().is_some_and(|(pending,at)|
-                pending==&id && now.duration_since(*at)>=Duration::from_millis(100)){
+                pending==&id && now.duration_since(*at)>=ORDER_ROW_ENTER){
                 self.preview_shipment=Some(id);
                 self.row_pending=None;
                 ctx.request_repaint();
             }else if self.row_pending.as_ref().is_some_and(|(pending,_)|pending==&id){
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(ORDER_ROW_ENTER);
             }else{
                 self.row_pending=Some((id,now));
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(ORDER_ROW_ENTER);
             }
         }else{
             self.row_pending=None;
             if self.preview_shipment.is_some(){
-                let end=*self.row_release.get_or_insert(now+Duration::from_millis(150));
+                let end=*self.row_release.get_or_insert(now+ORDER_ROW_EXIT);
                 if now>=end{self.preview_shipment=None;self.row_release=None;ctx.request_repaint();}
-                else{ctx.request_repaint_after(Duration::from_millis(150));}
+                else{ctx.request_repaint_after(ORDER_ROW_EXIT);}
             }
         }
     }

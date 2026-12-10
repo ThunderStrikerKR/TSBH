@@ -5,13 +5,14 @@
 
 use eframe::egui::{self, Color32, FontId};
 use serde_json::Value;
-use std::{collections::HashSet,time::{Duration, Instant}};
+use std::{collections::HashSet,time::Instant};
+#[cfg(test)]
+use std::time::Duration;
 use crate::{theme,typography};
 
 // Source-document linkage: 50ms enter / 150ms release.
 // This is distinct from the 250ms working-order foreground preview.
-pub const HOVER_ENTER: Duration = Duration::from_millis(50);
-pub const HOVER_EXIT: Duration = Duration::from_millis(150);
+use crate::ui_effects::{SOURCE_LINK_ENTER as HOVER_ENTER,SOURCE_LINK_EXIT as HOVER_EXIT};
 const MAX_SPANS: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

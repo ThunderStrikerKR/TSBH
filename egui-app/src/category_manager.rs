@@ -5,7 +5,7 @@ use crate::ui_layout::geometry::SharedUiClipExt as _;
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
-use crate::{category_dropdown,category_tree,theme,typography};
+use crate::{category_dropdown,category_tree,theme,typography,ui_effects};
 use crate::catalog_query_bridge::registered_product;
 use eframe::egui::{self,Align,Context,Layout,Rect,Sense,Ui,Vec2};
 use serde_json::{json,Value};
@@ -20,13 +20,13 @@ impl ModeMotion{
     // Match the shared breadcrumb transition: fade the old view out, then
     // fade the destination in, without moving the fixed toolbar.
     fn phase(&self,now:f64)->(bool,f32,bool){
-        let t=((now-self.started)/self.duration).clamp(0.0,1.0) as f32;
-        if t<0.5{(!self.target,1.0-category_dropdown::ease(t*2.0),false)}
-        else{(self.target,category_dropdown::ease((t-0.5)*2.0),t>=1.0)}
+        let t=ui_effects::progress(now,self.started,self.duration);
+        if t<0.5{(!self.target,1.0-ui_effects::ease_out_cubic(t*2.0),false)}
+        else{(self.target,ui_effects::ease_out_cubic((t-0.5)*2.0),t>=1.0)}
     }
 }
 impl TreeMotion{
-    fn progress(&self,now:f64)->f32{category_dropdown::ease(((now-self.started)/self.duration).clamp(0.0,1.0) as f32)}
+    fn progress(&self,now:f64)->f32{ui_effects::ease_out_cubic(ui_effects::progress(now,self.started,self.duration))}
 }
 
 pub(crate) const ROOTS:[(&str,&str);2]=[
@@ -628,13 +628,13 @@ impl CategoryManager {
         let to=path(cats,target).into_iter().map(|c|c.id).collect::<Vec<_>>();
         let reverse=from.starts_with(&to);
         let depth=if reverse{from.len().saturating_sub(to.len())}else{1};
-        self.nav_motion=Some(NavMotion{from,started:now,duration:category_dropdown::motion_ms(depth)/1000.0,reverse});
+        self.nav_motion=Some(NavMotion{from,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0,reverse});
         self.selected=target.to_owned();
         self.name=self.current(cats).map(|c|c.name).unwrap_or_default();
     }
     fn start_fold(&mut self,id:&str,opening:bool,now:f64,depth:usize){
         if opening{self.expanded.insert(id.to_owned());}else{self.expanded.remove(id);}
-        self.tree_motion=Some(TreeMotion{id:id.to_owned(),opening,started:now,duration:category_dropdown::motion_ms(depth)/1000.0});
+        self.tree_motion=Some(TreeMotion{id:id.to_owned(),opening,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0});
     }
     fn visible_descendants(&self,cats:&[Category],index:&CategoryMapIndex,id:&str,seen:&mut HashSet<String>)->usize{
         if !seen.insert(id.to_owned()){return 0;}
@@ -759,7 +759,7 @@ impl CategoryManager {
         if crate::checkbox::checkbox(actions,&mut focused,"집중 탐색",!busy).changed(){
             let depth=path(cats,&self.selected).len();
             self.mode_motion=Some(ModeMotion{target:focused,started:actions.input(|i|i.time),
-                duration:category_dropdown::motion_ms(depth)/1000.0});
+                duration:ui_effects::category_motion_ms(depth)/1000.0});
             actions.ctx().request_repaint();
         }
     }
@@ -864,7 +864,7 @@ impl CategoryManager {
                 let current=category_dropdown::chain(&node_index,&self.selected);
                 let now=panel.input(|i|i.time);
                 let (nav_path,alpha,slide)=if let Some(n)=&self.nav_motion{
-                    let t=((now-n.started)/n.duration).clamp(0.0,1.0) as f32;
+                    let t=ui_effects::progress(now,n.started,n.duration);
                     let dir=if n.reverse{1.0}else{-1.0};
                     if t<0.5{(n.from.clone(),1.0-t*2.0,dir*t*16.0)}
                     else{(current.clone(),(t-0.5)*2.0,-dir*(1.0-t)*16.0)}

@@ -28,6 +28,7 @@ mod highlight;
 mod highlight_native;
 mod display_format;
 mod ui_tokens;
+mod ui_effects;
 #[cfg(test)]
 mod ui_test_support;
 mod table;

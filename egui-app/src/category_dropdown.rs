@@ -9,7 +9,8 @@ use std::collections::{HashMap,HashSet};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
 use eframe::egui::{self,Context,Id,Response,Ui,Vec2};
 use serde_json::Value;
-use crate::{category_manager::ROOTS,category_tree,floating_notice,theme,typography};
+use crate::{category_manager::ROOTS,category_tree,floating_notice,theme,typography,ui_effects};
+use crate::ui_effects::category_motion_ms as motion_ms;
 
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CategoryNode {
@@ -126,9 +127,6 @@ fn category_back_button(ui:&mut Ui,enabled:bool)->Response{
     crate::button::action_with_min_width(ui,"← 상위로",theme::ButtonRole::Standard,
         enabled,theme::CATEGORY_EXPLORER_BACK_WIDTH)
 }
-pub(crate) fn motion_ms(depth:usize)->f64{
-    (450+depth.saturating_sub(1).min(4)*150).min(1000) as f64
-}
 #[derive(Clone,Debug)]
 struct Motion{
     from:Vec<String>,
@@ -146,17 +144,15 @@ struct Motion{
 }
 impl Motion{
     fn elapsed(&self,now:f64)->f32{
-        ((now-self.started)/self.duration).clamp(0.0,1.0) as f32*450.0
+        ui_effects::progress(now,self.started,self.duration)*450.0
     }
 }
-pub(crate) fn ease(t:f32)->f32{let t=t.clamp(0.0,1.0);1.0-(1.0-t).powi(3)}
-fn lerp(a:f32,b:f32,t:f32)->f32{a+(b-a)*ease(t)}
 // Normalized to 450ms: fade, horizontal, vertical, unfold; exact reverse.
 fn motion_pose(m:&Motion,t:f32)->(f32,f32){
     let (h,v)=if m.reverse{((t-260.0)/100.0,(t-120.0)/140.0)}
         else{((t-90.0)/100.0,(t-190.0)/140.0)};
-    (lerp(m.source_depth as f32,m.target_depth as f32,h)*theme::CATALOG_TREE_INDENT,
-        lerp(m.source_y,m.target_y,v))
+    (ui_effects::ease_lerp(m.source_depth as f32,m.target_depth as f32,h)*theme::CATALOG_TREE_INDENT,
+        ui_effects::ease_lerp(m.source_y,m.target_y,v))
 }
 fn label_for<'a>(index:&'a HashMap<&str,&CategoryNode>,path:&[String])->&'a str{
     path.last().and_then(|id|index.get(id.as_str())).map(|n|n.name.as_str()).unwrap_or("전체")

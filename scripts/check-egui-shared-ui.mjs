@@ -1249,7 +1249,7 @@ function selfTest(){
 // only when acyclic. Presentation-only adapters are explicit graph members.
 const dependencyLayers=[
   ["ui_geometry","ui_pixel_paint"],
-  ["ui_tokens","launch_profile","display_format","user_error","overlay","cell_navigation","highlight_native"],
+  ["ui_tokens","ui_effects","launch_profile","display_format","user_error","overlay","cell_navigation","highlight_native"],
   ["theme","view_state","window_state","highlight"],
   ["typography","scrollbar","layout"],
   ["ui_primitives","source_highlight","text_fit"],

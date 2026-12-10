@@ -104,7 +104,7 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
         .map(|strength|{
             let rest=theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill;
             let accent=theme::linked_preview_palette().fill;
-            Color32::from(egui::lerp(egui::Rgba::from(rest)..=egui::Rgba::from(accent),strength))
+            crate::ui_effects::blend_color(rest,accent,strength)
         });
     let wanted=theme::RECEPTION_RECIPIENT_NAV_WIDTH;
     let width=ui.available_width().min(wanted).max(0.0);

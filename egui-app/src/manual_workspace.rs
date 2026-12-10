@@ -2010,19 +2010,17 @@ impl ManualWorkspace {
         // Observe accepted model changes, not a typed count or a pending request.
         // Initial load and unchanged counts must not trigger the one-shot feedback.
         let shipment_navigation_highlight=if !self.direct_input{
-            const DURATION:f64=0.7;
+            let duration=crate::ui_effects::NAVIGATION_FEEDBACK_SECONDS;
             let count=self.model.as_ref().map(|model|list(model,"rows").len()).unwrap_or(0);
             let now=ctx.input(|input|input.time);
             if count<2 || previous_shipment_count.is_some_and(|previous|count<previous){
                 self.shipment_navigation_highlight_until=None;
             }else if previous_shipment_count.is_some_and(|previous|count>previous){
-                self.shipment_navigation_highlight_until=Some(now+DURATION);
+                self.shipment_navigation_highlight_until=Some(now+duration);
             }
-            let remaining=self.shipment_navigation_highlight_until
-                .map(|until|((until-now)/DURATION).clamp(0.0,1.0) as f32).unwrap_or(0.0);
-            if remaining>0.0{ctx.request_repaint();}
-            else{self.shipment_navigation_highlight_until=None;}
-            remaining*remaining
+            crate::ui_effects::fade_out_quadratic(
+                ctx,&mut self.shipment_navigation_highlight_until,now,duration
+            )
         }else{0.0};
         if let Some((order,quote,quote_error))=self.applied.take() {
             if order.get("id").and_then(Value::as_str)!=Some(self.order_id.as_str()) ||
