@@ -4,17 +4,17 @@ use serde_json::{json, Value};
 
 /// Shared copy templates only. Each caller retains its own validation and
 /// legacy-data projection; these functions cannot approve or mutate an order.
-pub(crate) fn correction_message_header(shipment_id:&str)->Vec<String>{
+pub fn correction_message_header(shipment_id:&str)->Vec<String>{
     vec![
         "기존 출고 건 정정 요청입니다.".into(),
         format!("배송 ID: {shipment_id}"),
         "새 출고 주문이 아닙니다.".into(),
     ]
 }
-pub(crate) fn correction_change_line(label:&str,before:&str,after:&str)->String{
+pub fn correction_change_line(label:&str,before:&str,after:&str)->String{
     format!("{label}: {before} → {after}")
 }
-pub(crate) use factory_reply::factory_conflict_message;
+pub use factory_reply::factory_conflict_message;
 #[cfg(test)]
 #[test]
 fn shared_correction_copy_retains_scope_and_before_after_values(){
@@ -26,7 +26,7 @@ fn shared_correction_copy_retains_scope_and_before_after_values(){
 }
 
 /// Display each correction amount independently, including missing values.
-pub(crate) fn correction_fee_text(value:Option<&Value>)->String {
+pub fn correction_fee_text(value:Option<&Value>)->String {
     let Some(v)=value.filter(|v|!v.is_null()) else {return "미확정".into();};
     let Some(n)=v.as_i64() else {return "확인 필요".into();};
     let digits=n.unsigned_abs().to_string();
@@ -140,10 +140,10 @@ pub mod terminology {
     }
 }
 
-pub(crate) use pricing::{ReceptionEditQuoteCache,vat_applies};
+pub use pricing::{ReceptionEditQuoteCache,vat_applies};
 pub mod settings_accounts;
 mod reconciliation;
-pub(crate) use reconciliation::{sender_for_export,refresh_pending_freight_preview};
+pub use reconciliation::{sender_for_export,refresh_pending_freight_preview};
 mod issues;
 mod product_confirmation;
 mod message_audit;
@@ -155,8 +155,8 @@ mod reception_operations;
 mod reception_merge;
 mod material_states;
 mod document_review;
-pub(crate) use document_review::install as install_document_review;
-pub(crate) use material_states::refresh_display as refresh_material_states_display;
+pub use document_review::install as install_document_review;
+pub use material_states::refresh_display as refresh_material_states_display;
 mod kakao_title;
 mod manual_classification;
 mod manual_draft;
@@ -165,8 +165,8 @@ mod message_template_validation;
 mod catalog_item;
 mod retail_operations;
 mod direct_shipment_policy;
-pub(crate) use direct_shipment_policy::enabled as is_direct_shipment;
-pub(crate) fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
+pub use direct_shipment_policy::enabled as is_direct_shipment;
+pub fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
     reconciliation::company_client(state)
 }
 pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),String>{
@@ -180,7 +180,7 @@ pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),Str
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;
-pub(crate) use super::recognition::catalog_membership;
+pub use super::recognition::catalog_membership;
 mod client_change;
 mod factory_reply;
 pub(crate) use factory_reply::ensure_customer_payment_unchanged;
@@ -190,7 +190,7 @@ mod shipping;
 pub use shipping::INITIAL_BASIS_STARTED_AT;
 mod remote_delivery;
 mod workflow;
-pub(crate) use workflow::party as workflow_party;
+pub use workflow::party as workflow_party;
 mod workflow_stages;
 mod workflow_issues;
 mod workflow_preview;
@@ -198,25 +198,25 @@ mod validation;
 mod order_save;
 mod history;
 
-pub(crate) use issues::quantity_user_approved;
+pub use issues::quantity_user_approved;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
 /// Shared identity normalization for UI projections that build a manual
 /// model before the final native merge. Keep one implementation beside merge.
-pub(crate) fn scope_recognition_rows_for_order(
+pub fn scope_recognition_rows_for_order(
     order_id:&str,recipients:&mut [Value],candidates:&mut Value
 )->Result<(),String>{
     reception_merge::scope_recognition_ids(order_id,recipients,candidates)
 }
 
 /// The same identity rule used for model rows, source spans and edit targets.
-pub(crate) fn scope_reception_edit_ids(order_id:&str,recipient_id:&str,item_id:Option<&str>)
+pub fn scope_reception_edit_ids(order_id:&str,recipient_id:&str,item_id:Option<&str>)
     ->(String,Option<String>){
     (reception_merge::scoped_recognition_id(order_id,recipient_id,"recognition:recipient:"),
      item_id.map(|id|reception_merge::scoped_recognition_id(order_id,id,"recognition:item:")))
 }
 
-pub(crate) fn scope_manual_model_ids(
+pub fn scope_manual_model_ids(
     order_id:&str,model:&mut Value
 )->Result<(),String>{
     reception_merge::scope_manual_model_ids(order_id,model)
@@ -411,7 +411,7 @@ fn safe(value: &Value) -> Option<i64> {
 }
 // Manual amounts have three distinct states: unset (automatic), valid
 // explicit amount (including zero), or invalid (never silently replaced).
-pub(crate) fn manual_amount(value:&Value)->Result<Option<i64>,String>{
+pub fn manual_amount(value:&Value)->Result<Option<i64>,String>{
     if value.is_null(){return Ok(None);}
     safe(value).map(Some).ok_or_else(||"직접 입력한 금액은 0 이상의 안전한 정수여야 합니다.".into())
 }
@@ -423,7 +423,7 @@ pub(super) fn manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,S
 }
 /// A staff-entered base charge, with the existing remote multiplier applied
 /// exactly once. Both native quote and unquoted display use this rule.
-pub(crate) fn applied_manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,String>{
+pub fn applied_manual_freight(recipient:&Value,origin:&str)->Result<Option<i64>,String>{
     let Some(base)=manual_freight(recipient,origin)? else{return Ok(None);};
     remote_delivery::multiply(Some(base),recipient).map(Some)
         .ok_or_else(||"도서/산간 적용 운임이 안전한 정수 범위를 초과했습니다.".into())

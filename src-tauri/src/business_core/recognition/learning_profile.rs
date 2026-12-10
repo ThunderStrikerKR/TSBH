@@ -407,7 +407,7 @@ fn valid_digest(v:&Value)->bool{
 }
 // The original proof format remains readable. Its full digest is not a
 // reason for permanent revocation. New records never copy source text.
-pub(crate) fn valid_used_order_evidence(used:&Value)->bool{
+pub fn valid_used_order_evidence(used:&Value)->bool{
     let version=used["version"].as_u64();
     if !matches!(version,Some(1|2))||!valid_digest(&used["source"])||
         used.get("sourceAnchor").is_some_and(|v|!valid_digest(v)){return false;}
@@ -473,7 +473,7 @@ fn used_order_evidence<'a>(order:&PreparedOrder<'_>,labels:impl Iterator<Item=&'
 // Some(true): same used facts; Some(false): a verified used fact changed;
 // None: the source/audit/identity is incomplete, not an invalidation proof.
 // Recompare confirmed facts only. Never run the recognition engine again.
-pub(crate) fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Option<bool>,String>{
+pub fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Option<bool>,String>{
     let used=&proof["used"];
     if !valid_used_order_evidence(used)||source["learningActive"]!=true{return Ok(None);}
     let digest=evidence_source(source)?;
@@ -488,7 +488,7 @@ pub(crate) fn verify_used_order_evidence(source:&Value,proof:&Value)->Result<Opt
 // A native delta may touch several approval contexts and both slots.
 // Reuse the already verified comparison, occurrence index and digest
 // computations for this order only, never an additional stored cache.
-pub(crate) fn verify_used_order_evidence_many(source:&Value,compared:&Value,used:&[&Value])
+pub fn verify_used_order_evidence_many(source:&Value,compared:&Value,used:&[&Value])
     ->Result<Vec<Option<bool>>,String>{
     if used.is_empty(){return Ok(Vec::new());}
     if source["learningActive"]!=true||compared["status"]!="compared"||
@@ -877,7 +877,7 @@ fn native_initial_time(payload:&Value)->Result<Option<Date>,String>{
         Some(initial_review_now()?)
     }else{None})
 }
-pub(crate) struct InitialFitReview<'a>{
+pub struct InitialFitReview<'a>{
     common:VerifiedOrders<'a>,as_of:Date,
 }
 pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitReview<'_>,String>{
@@ -897,14 +897,14 @@ pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut 
 }
 // Internal result, not a caller-supplied candidate JSON. The membership is
 // from the actual final split; the native writer can consume it directly.
-pub(crate) struct BoundFitReview{
-    pub(crate) report:Value,
+pub struct BoundFitReview{
+    pub report:Value,
     // Actual fit/selection and validation consumers. The complete
     // reserved cohort remains in cohortOrderHashes for independence.
-    pub(crate) members:Option<[BTreeMap<String,Value>;3]>,
+    pub members:Option<[BTreeMap<String,Value>;3]>,
     // Actual current policies used as the comparison reference; the
     // native writer checks these exact references before any replacement.
-    pub(crate) current_inputs:Vec<(Option<String>,String)>,
+    pub current_inputs:Vec<(Option<String>,String)>,
 }
 pub(super) fn fit_native_review_bound<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
     query:&'q Value,consume:bool,
@@ -1857,13 +1857,13 @@ struct ProbabilityFit{
 }
 // Immutable typed policy decoded at the native approved-record boundary.
 // Never deserialize a request payload or a diagnostic as an approved policy.
-pub(crate) struct StoredTypePolicy{
+pub struct StoredTypePolicy{
     pattern:Value,client:Option<String>,counts:Supports,fit:ProbabilityFit,
     used_orders:BTreeSet<String>,
     reference_digest:String,
 }
 impl StoredTypePolicy{
-    pub(crate) fn decode(candidate:&Value,proposal:&Value,input:&str)->Option<Self>{
+    pub fn decode(candidate:&Value,proposal:&Value,input:&str)->Option<Self>{
         if input.len()!=64||!input.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
         if candidate["configuration"]!="baseline_type_probability_blend_scoped_v4"||
             candidate["baselineProfile"]!=weights::BASELINE.id||
@@ -1912,14 +1912,14 @@ impl StoredTypePolicy{
     }
     // The native slot reader binds the full selected record, including
     // the slot identity. A diagnostic decode is never an authority.
-    pub(crate) fn bind_reference(&mut self,slot:usize,encoded:&str){
+    pub fn bind_reference(&mut self,slot:usize,encoded:&str){
         let mut digest=Sha256::new();
         digest.update(b"bando-selected-approval-record-v1\0");
         digest.update((slot as u64).to_le_bytes());
         digest.update(encoded.as_bytes());
         self.reference_digest=format!("{:x}",digest.finalize());
     }
-    pub(crate) fn reference_digest(&self)->&str{&self.reference_digest}
+    pub fn reference_digest(&self)->&str{&self.reference_digest}
     pub(super) fn matches(&self,pattern:&Value,client:Option<&str>)->bool{
         self.pattern==*pattern&&self.client.as_deref()==client
     }

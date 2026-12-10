@@ -8,7 +8,7 @@ use std::collections::{HashMap,HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 /// Shared read-only factory correction confirmation text.
-pub(crate) fn factory_conflict_message(row:&str,name:&str,current_tracking:&str,
+pub fn factory_conflict_message(row:&str,name:&str,current_tracking:&str,
     current_fee:&str,reply_tracking:&str,reply_fee:&str)->String{
     format!("{row}행 / {name}\n기존: {current_tracking} / 운임 {current_fee}\n회신: {reply_tracking} / 운임 {reply_fee}\n이 한 행만 정정할까요? 기존 값과 원본 파일은 보존됩니다.")
 }

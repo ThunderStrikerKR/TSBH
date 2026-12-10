@@ -42,7 +42,7 @@ fn requote_charges(ship:&Value,recipient:&Value,reco:&Value,charges:&mut Value)
 
 /// Mutates an owned presentation snapshot only. No stages, events, order
 /// prices, receipt snapshots or SQLite writes are performed by this read path.
-pub(crate) fn refresh_pending_freight_preview(state:&mut Value)->Result<(),String>{
+pub fn refresh_pending_freight_preview(state:&mut Value)->Result<(),String>{
     let count=rows(field(field(state,"workflow"),"shipments")).len();
     for si in 0..count {
         let ship=&state["workflow"]["shipments"][si];
@@ -300,7 +300,7 @@ fn complete_sender_fields(frozen:&Value,source:&Value)->Value{
     result
 }
 /// Excel output never parses the order text or chooses a different owner.
-pub(crate) fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
+pub fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
     if sender_complete(frozen){return frozen.clone();}
     let kind=str_field(order,"orderType");
     // Frozen order evidence precedes a mutable live review or master record.

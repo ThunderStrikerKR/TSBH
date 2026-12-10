@@ -82,7 +82,7 @@ pub(super) fn resolve_unit_price(
 }
 
 /// All registered and manually entered unit prices exclude VAT.
-pub(crate) fn vat_applies(order:&Value,recipient:&Value)->bool{
+pub fn vat_applies(order:&Value,recipient:&Value)->bool{
     field(recipient,"vatOverride").as_bool()
         .or_else(||field(recipient,"vatDefault").as_bool())
         .unwrap_or_else(||flag(order,"applyVat"))
@@ -341,7 +341,7 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
 /// Compare complete pricing masters conservatively, and the exact recipient
 /// inputs, so a changed price, tariff, VAT, address or override cannot leak.
 #[derive(Default)]
-pub(crate) struct ReceptionEditQuoteCache{
+pub struct ReceptionEditQuoteCache{
     master:Option<Value>,
     order_header:Option<Value>,
     entries:std::collections::HashMap<String,RecipientQuoteEntry>,
@@ -355,7 +355,7 @@ struct RecipientQuoteEntry{
     quote:Value,
 }
 impl ReceptionEditQuoteCache{
-    pub(crate) fn quote(&mut self,payload:&Value)->Result<Value,String>{
+    pub fn quote(&mut self,payload:&Value)->Result<Value,String>{
         let state=req(payload,"state")?;
         let client=req(payload,"client")?;
         let original=req(payload,"order")?;

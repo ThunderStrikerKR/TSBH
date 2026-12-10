@@ -4,7 +4,7 @@
 use serde_json::{json,Value};
 use super::{field,rows,safe,set,str_field};
 
-pub(crate) fn enabled(order:&Value)->bool{
+pub fn enabled(order:&Value)->bool{
     str_field(order,"orderType")=="RETAIL" &&
         field(order,"directShipmentVersion").as_i64()==Some(1)
 }

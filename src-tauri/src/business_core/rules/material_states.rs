@@ -23,7 +23,7 @@ fn present(row:&Value,key:&str)->bool{!str_field(row,key).trim().is_empty()}
 fn status(value:&Value,role:&str,confirmed:bool)->&'static str{
     if confirmed{"CONFIRMED"}else{pending(value,role).unwrap_or("UNRESOLVED")}
 }
-pub(crate) fn refresh_display(recognition:&mut Value){
+pub fn refresh_display(recognition:&mut Value){
     // Legacy/direct records do not gain a fabricated source analysis.
     if !field(recognition,"materialStates").is_object(){return;}
     let complete=field(field(recognition,"materialStates"),"complete").clone();

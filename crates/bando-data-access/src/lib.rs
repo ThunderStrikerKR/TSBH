@@ -42,6 +42,32 @@ mod recognition;
 pub use recognition::{category_evidence,product_text_evidence};
 pub use recognition::model::{CatalogIndex,CatalogProduct,model_key as recognition_model_key,model_names as recognition_model_names,
     norm_color as recognition_normalize_color,written_color as recognition_written_color};
+
+// Native egui callers use the same compiled rules and recognition as the
+// relational write boundary. Export only the existing host interfaces;
+// these pure operations neither select databases nor grant write authority.
+pub mod native_rules {
+    pub use super::rules::{
+        execute, terminology, catalog_membership, correction_message_header,
+        correction_change_line, correction_fee_text, factory_conflict_message,
+        ReceptionEditQuoteCache, vat_applies, sender_for_export,
+        refresh_pending_freight_preview, install_document_review,
+        refresh_material_states_display, is_direct_shipment, direct_shipment_party,
+        workflow_party, quantity_user_approved, scope_recognition_rows_for_order,
+        scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
+        applied_manual_freight,
+    };
+}
+pub mod native_recognition {
+    pub use super::recognition::{
+        execute, catalog_input_digest, initial_source_upper_bound,
+        prepare_initial_fit_review, fit_snapshot_client_id, fit_confirmed_profiles_bound,
+        analyze_order_with_stored_profiles, summarize_confirmation_with_comparison,
+        compare_approval_observations, valid_used_order_evidence,
+        verify_used_order_evidence, verify_used_order_evidence_many,
+        InitialFitReview, BoundFitReview, StoredTypePolicy,
+    };
+}
 mod reception_manual;
 mod reception_commands;
 mod recovery;

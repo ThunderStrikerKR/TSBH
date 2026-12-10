@@ -13,6 +13,11 @@ use serde_json::Value;
 use std::sync::Arc;
 use crate::preview_store::{PreviewStore, WorkingSource};
 
+// Production uses the existing shared compiled engine. Retain the embedded
+// unit-test module paths (including their test-only instrumentation).
+#[cfg(not(test))]
+use bando_data_access::native_recognition as recognition;
+#[cfg(test)]
 #[path = "../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
 pub(crate) use recognition::{compare_approval_observations,fit_snapshot_client_id,BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence,verify_used_order_evidence_many};
@@ -33,6 +38,9 @@ pub(crate) fn fit_learning_for_test(request:&Value,read:impl FnOnce(&[&Value],&V
     ->Result<std::collections::BTreeMap<String,Value>,String>)->Result<Value,String>{
     recognition::fit_confirmed_profiles(request,read)
 }
+#[cfg(not(test))]
+pub(crate) use bando_data_access::native_rules as rules;
+#[cfg(test)]
 #[path = "../../src-tauri/src/business_core/rules/mod.rs"]
 pub(crate) mod rules;
 #[path = "../../src-tauri/src/business_core/output/mod.rs"]

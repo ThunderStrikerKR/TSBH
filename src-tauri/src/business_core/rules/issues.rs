@@ -207,7 +207,7 @@ fn item_approved(row:&Value,item:&Value,kind:&str)->bool{
             field(record,"basis")==&basis && !str_field(record,"approvedAt").is_empty()
             && !str_field(record,"approvedBy").is_empty()))
 }
-pub(crate) fn quantity_user_approved(row:&Value,item:&Value)->bool{
+pub fn quantity_user_approved(row:&Value,item:&Value)->bool{
     item_approved(row,item,"QUANTITY_MISSING")||item_approved(row,item,"QUANTITY_LINK")
 }
 pub(super) fn quantity_accepted(row:&Value,item:&Value)->bool{

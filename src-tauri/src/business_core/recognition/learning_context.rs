@@ -759,7 +759,7 @@ pub(super) fn summarize_confirmation(order:&Value)->Result<Value,String>{
 }
 // Native delta consumers reuse the verified comparison that actually
 // produced the contribution, without adding it to the public report.
-pub(crate) fn summarize_confirmation_with_comparison(order:&Value,approval:bool)->Result<(Value,Option<Value>),String>{
+pub fn summarize_confirmation_with_comparison(order:&Value,approval:bool)->Result<(Value,Option<Value>),String>{
     let mut compared=None;
     let report=statistics_inner(&json!({"orders":[order]}),approval.then_some(&mut compared))?;
     Ok((report,compared))

@@ -1412,7 +1412,7 @@ fn verify_learning_sources(units:&[u16],first:&Value,observations:&mut [Value]){
 pub(super) fn compare(payload:&Value)->Result<Value,String>{
     compare_inner(payload,false)
 }
-pub(crate) fn compare_for_approval(payload:&Value)->Result<Value,String>{
+pub fn compare_for_approval(payload:&Value)->Result<Value,String>{
     compare_inner(payload,true)
 }
 fn compare_inner(payload:&Value,approval:bool)->Result<Value,String>{

@@ -43,7 +43,7 @@ fn linked(order:&Value,material:&Value)->bool{
                 .is_some_and(|cell|assigned_cell_has_value(order,cell)))
     }else{actual_sources(order).any(|source|covers(source,material))}
 }
-pub(crate) fn install(order:&mut Value,evidence:&Value){
+pub fn install(order:&mut Value,evidence:&Value){
     if !field(evidence,"materialStates").is_object()&&
         field(evidence,"recognitionComplete")!=false{return;}
     let complete=field(field(evidence,"materialStates"),"complete")==true&&

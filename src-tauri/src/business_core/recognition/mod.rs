@@ -2,7 +2,7 @@
 //! All spans exposed to TypeScript use UTF-16 offsets, not Rust byte positions.
 pub(crate) mod model;
 #[path = "../rules/catalog_membership.rs"]
-pub(crate) mod catalog_membership;
+pub mod catalog_membership;
 pub mod category_evidence;
 pub mod product_text_evidence;
 mod quantity;
@@ -13,9 +13,9 @@ mod weights;
 mod observations;
 mod learning_context;
 mod learning_profile;
-pub(crate) use learning_profile::{BoundFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence,verify_used_order_evidence_many};
-pub(crate) use learning_context::summarize_confirmation_with_comparison;
-pub(crate) use observations::compare_for_approval as compare_approval_observations;
+pub use learning_profile::{BoundFitReview,InitialFitReview,StoredTypePolicy,valid_used_order_evidence,verify_used_order_evidence,verify_used_order_evidence_many};
+pub use learning_context::summarize_confirmation_with_comparison;
+pub use observations::compare_for_approval as compare_approval_observations;
 #[cfg(test)]
 pub(crate) use learning_profile::{requested_observation_proof_for_test,approval_replay_counts_for_test};
 mod sender_context;
@@ -279,30 +279,30 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
 }
 
 // Native database adapter shares the same digest and diagnostic engines.
-pub(crate) fn catalog_input_digest(state:&Value)->Result<String,String>{
+pub fn catalog_input_digest(state:&Value)->Result<String,String>{
     learning_profile::catalog_input_digest(state)
 }
-pub(crate) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
+pub fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
     learning_profile::initial_source_upper_bound(n)
 }
 pub(crate) fn fit_confirmed_profiles(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     learning_profile::fit_native(payload,read_facts)
 }
-pub(crate) fn prepare_initial_fit_review(payload:&Value)->Result<learning_profile::InitialFitReview<'_>,String>{
+pub fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitReview<'_>,String>{
     learning_profile::prepare_initial_fit_review(payload)
 }
-pub(crate) fn fit_snapshot_client_id(order:&Value)->Option<&str>{
+pub fn fit_snapshot_client_id(order:&Value)->Option<&str>{
     learning_context::snapshot_client_id(order)
 }
 pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
-    review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
+    review:Option<&mut InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>)->Result<Value,String> where 'src:'q{
     learning_profile::fit_native_review(payload,review,query,consume,read_facts,reserve)
 }
-pub(crate) fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
-    review:Option<&mut learning_profile::InitialFitReview<'src>>,query:&'q Value,consume:bool,
+pub fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
+    review:Option<&mut InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
     reserve:impl FnMut(&str,&std::collections::BTreeSet<String>,bool)->Result<bool,String>,
     load_current:impl FnMut(&Value,Option<&str>)->Result<Vec<StoredTypePolicy>,String>)
@@ -311,7 +311,7 @@ pub(crate) fn fit_confirmed_profiles_bound<'src,'q>(payload:&'src Value,
 }
 // Native-only stored profile loader. The public execute operation never
 // reads a learned policy from its JSON request.
-pub(crate) fn analyze_order_with_stored_profiles(payload:Value,
+pub fn analyze_order_with_stored_profiles(payload:Value,
     load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
     let raw=required_string(&payload,"raw")?;
     let state=required_state(&payload)?;
