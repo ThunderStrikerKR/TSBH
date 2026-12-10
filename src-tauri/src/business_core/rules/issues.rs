@@ -491,7 +491,8 @@ pub(super) fn active_address_review(row:&Value)->Option<&Value>{
     if !matches!(kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED")||
         field(review,"sourceAddress")!=field(row,"address")||
         str_field(review,"sourcePostcode")!=str_field(row,"postcode")||
-        rows(field(row,"confirmedFields")).iter().any(|v|v=="address"||v=="postcode")||
+        (str_field(review,"inputKind")!="MANUAL"&&
+            rows(field(row,"confirmedFields")).iter().any(|v|v=="address"||v=="postcode"))||
         field(row,"officialAddress").is_object()||
         (kind=="NEAR_ADDRESS"&&rows(field(review,"candidates")).is_empty()){
         return None;

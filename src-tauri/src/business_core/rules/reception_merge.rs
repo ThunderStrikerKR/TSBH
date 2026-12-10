@@ -279,6 +279,11 @@ fn apply(payload:&Value)->Result<Value,String>{
                 info["verifiedAddress"]==recipient["address"]&&info["postcode"]==recipient["postcode"]){
                 clone_field(recipient,prior,"officialAddress")?;
             }else{recipient.as_object_mut().ok_or("수취인 데이터 오류")?.remove("officialAddress");}
+            if let Some(review)=super::issues::active_address_review(prior).filter(|review|
+                str_field(review,"inputKind")=="MANUAL"&&field(review,"sourceAddress")==field(recipient,"address")&&
+                str_field(review,"sourcePostcode")==str_field(recipient,"postcode")){
+                set(recipient,"addressReview",review.clone())?;
+            }
             if !field(prior,"addressParts").is_null(){
                 clone_field(recipient,prior,"addressParts")?;
             }else{

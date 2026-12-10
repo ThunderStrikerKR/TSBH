@@ -752,6 +752,13 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
     let source=sources.next()?;
     if sources.next().is_some()||source["recipientId"]!=row["id"]
         ||source["start"].as_u64().zip(source["end"].as_u64()).is_none_or(|(a,b)|a>=b){return None;}
+    address_base(row)
+}
+// Share the same conservative base/detail boundary for recognized and
+// explicitly edited delivery addresses. Ownership is decided by the caller.
+fn address_base(row:&Value)->Option<(&str,usize)>{
+    let address=field(row,"address");
+    if address.trim().is_empty()||address.chars().count()>240||address.chars().any(char::is_control){return None;}
     // A split is allowed only at an address number boundary. If the original
     // recognizer supplied a detail suffix, preserve that exact suffix.
     static BASE:OnceLock<regex::Regex>=OnceLock::new();
@@ -782,7 +789,27 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
 pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
     if cfg!(test)||!cfg!(windows)||recognition["recognitionComplete"]==false{return false;}
     let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
-    if !rows.iter().any(|row|recognized_base(row).is_some()){return false;}
+    enrich_rows(rows,None)
+}
+
+// The edit reducer has already invalidated the previous address metadata.
+// Only changed, explicitly edited rows are eligible, not other OCR rows.
+pub(crate) fn enrich_manual_edits(order:&Value,previous:&Value,next:&mut Value){
+    if cfg!(test)||!cfg!(windows)||!order["confirmedAt"].is_null()||!order["deletedAt"].is_null()
+        ||order["pricesLocked"]==true||order["status"]=="EXPORTED"{return;}
+    let Some(rows)=next.get_mut("rows").and_then(Value::as_array_mut)else{return;};
+    let changed=rows.iter().filter(|row|{
+        let id=field(row,"id");
+        !id.is_empty()&&row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"))&&
+            previous["rows"].as_array().into_iter().flatten().find(|old|field(old,"id")==id)
+                .is_none_or(|old|field(old,"address")!=field(row,"address")||field(old,"postcode")!=field(row,"postcode"))
+    }).map(|row|field(row,"id").to_owned()).collect::<std::collections::BTreeSet<_>>();
+    if !changed.is_empty(){enrich_rows(rows,Some(&changed));}
+}
+
+fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<String>>)->bool{
+    let base_for=|row:&Value|manual_ids.is_none_or(|ids|ids.contains(field(row,"id")));
+    if !rows.iter().any(|row|base_for(row)&&if manual_ids.is_some(){address_base(row).is_some()}else{recognized_base(row).is_some()}){return false;}
     let Ok(mut conn)=open_read()else{return false;};
     if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
     let Ok(tx)=conn.transaction()else{return false;};
@@ -791,7 +818,9 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
     let mut near_cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
     let mut changed=false;
     for row in rows{
-        let Some((base,end))=recognized_base(row)else{continue;};
+        if !base_for(row){continue;}
+        let base=if manual_ids.is_some(){address_base(row)}else{recognized_base(row)};
+        let Some((base,end))=base else{continue;};
         let address=field(row,"address");
         let postcode=field(row,"postcode");
         let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
@@ -813,6 +842,7 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
                     "dataDate":data_date,"candidates":[]
                 }));
                 row["addressReview"]=review;
+                if manual_ids.is_some(){row["addressReview"]["inputKind"]=json!("MANUAL");}
                 changed=true;
                 continue;
             }
@@ -830,6 +860,7 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
             row["addressReview"]=json!({"kind":"POSTCODE_CONFLICT",
                 "sourceAddress":address,"sourcePostcode":postcode,"officialPostcode":code,
                 "dataDate":data_date,"candidateCount":candidates.len(),"candidates":candidates});
+            if manual_ids.is_some(){row["addressReview"]["inputKind"]=json!("MANUAL");}
             changed=true;
             continue;
         }
@@ -840,12 +871,18 @@ pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
         // completeness rules or approve a source/material ambiguity.
         if assessment["valid"]!=true{continue;}
         let mut official=result["officialAddress"].clone();
-        official["verifiedAddress"]=json!(normalized);
-        row["address"]=json!(normalized);
+        // An employee correction is already a learning-relevant value.
+        // Do not replace that text with directory formatting automatically.
+        if manual_ids.is_some(){
+            official["verifiedAddress"]=json!(address);
+        }else{
+            official["verifiedAddress"]=json!(normalized);
+            row["address"]=json!(normalized);
+            row["addressParts"]=assessment["addressParts"].clone();
+            row["addressStatus"]=assessment["addressStatus"].clone();
+        }
         row["postcode"]=result["postcode"].clone();
         row["officialAddress"]=official;
-        row["addressParts"]=assessment["addressParts"].clone();
-        row["addressStatus"]=assessment["addressStatus"].clone();
         row["addressKind"]=json!(if result["officialAddress"]["matchedAddress"]==result["officialAddress"]["roadAddress"]{"ROAD"}else{"LOT"});
         changed=true;
     }

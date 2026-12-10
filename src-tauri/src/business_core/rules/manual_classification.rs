@@ -278,7 +278,10 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             let fields=row.as_object_mut().ok_or("수취인 데이터 오류")?;
             fields.remove("addressStatus");
             fields.remove("addressReview");
-            if changed||postcode_changed{fields.remove("officialAddress");}
+            if changed||postcode_changed{
+                fields.remove("officialAddress");
+                fields.remove("addressKind");
+            }
             // A manual remote-delivery decision belongs to the exact
             // address. The previous checkbox must never survive a new one.
             fields.remove("remoteDelivery");

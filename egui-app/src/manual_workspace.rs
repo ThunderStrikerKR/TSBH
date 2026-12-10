@@ -1068,8 +1068,12 @@ pub fn apply_inline(
     }else{
         rule(gateway,payload)?
     };
-    model=response.get("model").filter(|v|v.is_object())
+    let mut next=response.get("model").filter(|v|v.is_object())
         .ok_or("수정한 내용을 확인할 수 없습니다.")?.clone();
+    if action=="set_manual_recipient_field"&&change.field=="address"{
+        crate::address_service::enrich_manual_edits(&order,&model,&mut next);
+    }
+    model=next;
     let status=rule(gateway,json!({
         "action":"manual_quantity_status","model":&model
     }))?;
@@ -1901,8 +1905,11 @@ impl ManualWorkspace {
                 }else{
                     rule(service.as_ref(),payload)?
                 };
-                let next=result.get("model").filter(|v|v.is_object())
+                let mut next=result.get("model").filter(|v|v.is_object())
                     .ok_or("수동 분류 변경 내용을 확인할 수 없습니다.")?.clone();
+                if matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
+                    crate::address_service::enrich_manual_edits(&order,&model,&mut next);
+                }
                 let assignment_order=result.get("assignmentOrder")
                     .and_then(Value::as_array).map(|v|v.iter().filter_map(|s|s.as_str()
                         .map(str::to_owned)).collect()).unwrap_or_else(||keys.clone());
