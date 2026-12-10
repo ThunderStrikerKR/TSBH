@@ -43,7 +43,6 @@ pub struct SettingsView{
     address_query:String,
     address_job:crate::latest_job::LatestJob<AddressReply>,
     address_install_job:crate::latest_job::LatestJob<String>,
-    address_install_error:Option<String>,
 }
 fn settings(state:&Value)->&Value{
     state.get("settings").unwrap_or(&Value::Null)
@@ -298,7 +297,7 @@ impl SettingsView{
             reload_confirmation:false,
             error:None,notice:None,address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default(),
-            address_install_job:crate::latest_job::LatestJob::default(),address_install_error:None
+            address_install_job:crate::latest_job::LatestJob::default()
         }
     }
     pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
@@ -331,7 +330,9 @@ impl SettingsView{
         self.loading.submit_required(ctx,move||gateway.load_settings());
     }
     pub fn poll(&mut self,ctx:&Context){
-        if let Some(answer)=self.address_install_job.poll(){self.address_install_error=answer.err();}
+        if let Some(Err(error))=self.address_install_job.poll(){
+            crate::floating_notice::publish(ctx,"settings.action",crate::floating_notice::Tone::Error,error);
+        }
         if let Some(answer)=self.address_job.poll(){
             match answer{
                 Ok(AddressReply{address,postcode,result})=>{
@@ -552,8 +553,13 @@ impl SettingsView{
         );
         if reload{self.reload_confirmation=true;}
         ui.add_space(theme::SPACE_8);
-        let selected_tab=crate::ui_layout::management_top_content(ui,|top|
-            crate::button::management_tabs(top,&[
+        let selected_tab=crate::ui_layout::management_top_content(ui,|top|{
+            let width=top.available_width();
+            crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Horizontal)
+                .id_salt("settings-management-tabs")
+                .max_width(width)
+                .auto_shrink([false,true])
+                .show(top,|tabs|crate::button::management_tabs(tabs,&[
                 ("기본 설정",self.tab==SettingsTab::Basic,true),
                 ("사업자 관리",self.tab==SettingsTab::Business,true),
                 ("계좌 관리",self.tab==SettingsTab::Accounts,true),
@@ -562,8 +568,8 @@ impl SettingsView{
                 ("파일 관리",self.tab==SettingsTab::Files,true),
                 ("시스템",self.tab==SettingsTab::System,true),
                 ("출고지 관리",self.tab==SettingsTab::Origins,true),
-            ])
-        );
+            ])).inner
+        });
         if let Some(tab)=selected_tab {
             self.request_tab(SettingsTab::ALL[tab]);
         }
@@ -1070,15 +1076,10 @@ impl SettingsView{
             let enabled=cfg!(windows)&&!updating;
             let status=crate::address_service::display_status();
             area.label(typography::body(&status));
-            if !updating{
-                if let Some(error)=self.address_install_error.as_deref().filter(|error|!status.contains(*error)){
-                    area.label(typography::body(error));
-                }
-            }
             area.label(typography::body("설치 후 매일 첫 실행 시 자동으로 갱신합니다."));
             if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
             if crate::button::action(area,"주소 데이터 설치·업데이트",ButtonRole::Primary,enabled).clicked(){
-                self.address_install_error=None;
+                crate::floating_notice::dispatch_pointer(area.ctx(),"settings.action");
                 self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
             }
         });
