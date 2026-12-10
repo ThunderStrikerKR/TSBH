@@ -485,6 +485,12 @@ pub fn prepare_cancellable(
     let mut display=evidence;
     if direct||source.sales_channel_id.is_some(){display["recipients"]=order["recipients"].clone();}
     crate::reception_service::scope_display_recognition(&source.id,&mut display)?;
+    // A cleared channel can also change the automatic origin. Keep the
+    // legacy recognition projection, but synchronize its dispatch fields
+    // against the quoted order using the already scoped stable IDs.
+    if !direct&&source.sales_channel_id.is_none(){
+        crate::manual_workspace::project_dispatch_rows(&mut display["recipients"],order);
+    }
     Ok(ChangeResult {
         client_id:target_id.to_owned(),
         pricing_preview:Some(price_summary),

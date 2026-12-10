@@ -348,7 +348,7 @@ fn edit_fields(
             if s(native_row,"dispatchOrigin")!=requested_origin||s(native_row,"dispatchOriginSource")=="AUTO"{
                 apply_step("set_manual_delivery_option",native,keys,json!({
                     "cell":{"recipientId":rid,"field":"dispatchOrigin"},
-                    "value":requested_origin,"state":state
+                    "value":requested_origin,"state":state,"order":order
                 }))?;
             }
         }
@@ -406,7 +406,7 @@ fn edit_fields(
             if let Some(value)=map.get(origin){
                 apply_step("set_manual_delivery_option",native,keys,json!({
                     "cell":{"recipientId":rid,"field":"shippingBaseCharge"},
-                    "value":value,"state":state
+                    "value":value,"state":state,"order":order
                 }))?;
             }
         }

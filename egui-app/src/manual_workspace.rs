@@ -33,7 +33,26 @@ fn unique_id()->String {
     format!("egui-manual-{}-{nanos}-{}",std::process::id(),
         NEXT.fetch_add(1,Ordering::Relaxed))
 }
-fn rule(gateway:&dyn BandoGateway,payload:Value)->Result<Value,String> {
+fn rule(gateway:&dyn BandoGateway,mut payload:Value)->Result<Value,String> {
+    // Both the inline editor and manual worksheet use this boundary. Only
+    // additional locations need directory data; the fixed legacy IDs do not.
+    if text(&payload,"action")=="set_manual_delivery_option" &&
+        payload.pointer("/state/settings").is_none_or(Value::is_null){
+        let option=text(&payload["cell"],"field");
+        let origin=match option{
+            "dispatchOrigin"=>payload["value"].as_str().unwrap_or(""),
+            "shippingCharge"|"shippingBaseCharge"=>list(&payload["model"],"rows").iter()
+                .find(|row|text(row,"id")==text(&payload["cell"],"recipientId"))
+                .map(|row|text(row,"dispatchOrigin")).unwrap_or(""),
+            _=>""
+        };
+        if !origin.is_empty()&&!matches!(origin,"STORE"|"FACTORY"){
+            let saved=gateway.load_settings()?;
+            let settings=saved.get("settings").filter(|value|value.is_object())
+                .ok_or("등록된 출고지 설정을 확인할 수 없습니다.")?;
+            payload["state"]=json!({"settings":{"dispatchLocations":settings["dispatchLocations"]}});
+        }
+    }
     gateway.execute(ReadOperation::ManualClassification,payload)
 }
 
@@ -578,7 +597,7 @@ fn remote_for<'a>(rows:&'a [RemoteRow],recipient:&Value)
         .map(|(_,_,decision)|decision)
 }
 
-fn project_dispatch_rows(rows:&mut Value,order:&Value){
+pub(crate) fn project_dispatch_rows(rows:&mut Value,order:&Value){
     let Some(rows)=rows.as_array_mut()else{return;};
     for row in rows{
         let Some(resolved)=list(order,"recipients").iter().find(|r|text(r,"id")==text(row,"id"))else{continue;};

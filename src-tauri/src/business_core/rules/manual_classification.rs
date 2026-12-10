@@ -377,14 +377,24 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 if !super::shipping::active_dispatch_location(field(payload,"state"),origin){
                     return Err("등록된 출고지를 선택하세요.".into());
                 }
+                let channel_bound=!str_field(field(payload,"order"),"salesChannelId").is_empty();
                 let old=recipient.get("dispatchOrigin").and_then(Value::as_str)
-                    .unwrap_or("FACTORY").to_owned();
+                    .unwrap_or(if channel_bound{""}else{"FACTORY"}).to_owned();
                 set(recipient,"dispatchOrigin",json!(origin))?;
                 if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOriginSource");}
                 if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
                     for item in items{set(item,"origin",json!(origin))?;}
                 }
-                if old!=origin && (!matches!(old.as_str(),"FACTORY"|"STORE")||!matches!(origin,"FACTORY"|"STORE")){
+                if old!=origin && channel_bound{
+                    // A channel-bound draft must not carry a charge from a
+                    // different location. Preserve only a charge for the target.
+                    if let Some(map)=recipient.as_object_mut(){
+                        map.remove("shippingCharge");map.remove("actualFreight");
+                        if let Some(charges)=map.get_mut("shippingCharges").and_then(Value::as_object_mut){
+                            charges.retain(|id,_|id==origin);
+                        }
+                    }
+                }else if old!=origin && (!matches!(old.as_str(),"FACTORY"|"STORE")||!matches!(origin,"FACTORY"|"STORE")){
                     let retained=field(field(recipient,"shippingCharges"),origin).clone();
                     set(recipient,"shippingCharges",json!({(origin):retained}))?;
                     if let Some(map)=recipient.as_object_mut(){map.remove("shippingCharge");}
@@ -429,8 +439,9 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 // base charge inside the SQLite transaction. This is not an
                 // applied (possibly doubled) UI amount; do not halve twice.
                 let amount=super::manual_amount(value)?;
+                let channel_bound=!str_field(field(payload,"order"),"salesChannelId").is_empty();
                 let origin=recipient.get("dispatchOrigin")
-                    .and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
+                    .and_then(Value::as_str).unwrap_or(if channel_bound{""}else{"FACTORY"}).to_owned();
                 if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
                     return Err("출고지 정보를 확인하세요.".into());
                 }
@@ -445,8 +456,9 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             },
             "shippingCharge" => {
                 super::manual_amount(value)?;
+                let channel_bound=!str_field(field(payload,"order"),"salesChannelId").is_empty();
                 let origin=recipient.get("dispatchOrigin")
-                    .and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
+                    .and_then(Value::as_str).unwrap_or(if channel_bound{""}else{"FACTORY"}).to_owned();
                 if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
                     return Err("운임을 변경할 출고지가 잘못되었습니다.".into());
                 }

@@ -270,10 +270,12 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
             if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
                 for item in items{
                     let pid=str_field(item,"productId");
+                    // An unused worksheet slot is not a competing shipment.
+                    if pid.is_empty()&&str_field(item,"name").trim().is_empty(){continue;}
                     let assigned=find_by_id(field(state,"products"),pid).map(|p|str_field(p,"origin")).unwrap_or("");
                     let candidate=if assigned.is_empty(){default}else{assigned};
                     if candidate.is_empty()||!active_dispatch_location(state,candidate){
-                        missing|=!pid.is_empty()||!str_field(item,"name").trim().is_empty();
+                        missing=true;
                         super::set(item,"origin",json!(""))?;
                         continue;
                     }
