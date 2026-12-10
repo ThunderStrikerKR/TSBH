@@ -7,6 +7,13 @@ on:
       - scripts/check-recognition-architecture.py
       - scripts/ci-precision-scope.sh
       - scripts/recognition-stage.txt
+      - 'src-tauri/resources/state-seed.json'
+      - 'egui-app/resources/**'
+      - 'egui-app/build.rs'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'tests/rust-migration/recognition/**'
       - egui-app/Cargo.toml
       - egui-app/Cargo.lock
@@ -32,6 +39,13 @@ on:
       - scripts/check-recognition-architecture.py
       - scripts/ci-precision-scope.sh
       - scripts/recognition-stage.txt
+      - 'src-tauri/resources/state-seed.json'
+      - 'egui-app/resources/**'
+      - 'egui-app/build.rs'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'tests/rust-migration/recognition/**'
       - egui-app/Cargo.toml
       - egui-app/Cargo.lock
@@ -356,6 +370,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Classify existing learning precision workload
+        id: learning_precision
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: bash scripts/ci-precision-scope.sh learning "$BASE_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -408,7 +429,19 @@ jobs:
       - name: Verify source-grounded correction candidate extraction
         run: cargo test --locked --manifest-path egui-app/Cargo.toml recognition::corrections::tests -- --nocapture
       - name: Verify pattern-isolated learning ledger and lifecycle
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
+        shell: pwsh
+        env:
+          LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' }}
+        run: |
+          if ($env:LEARNING_FULL -eq 'false') {
+            # Keep every ordinary learning lifecycle regression. Defer only
+            # the two named stress/integration tests to related or full runs.
+            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent --skip preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit
+          } else {
+            # Preserve the original complete suite and its parallel scheduling.
+            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify content-fitted manual popup and Reception source-pane geometry
         run: cargo test --locked --manifest-path egui-app/Cargo.toml manual_workspace_layout_tests -- --nocapture
       - name: Verify document source review and manual ownership

@@ -11,7 +11,7 @@ emit() {
   echo "Recognition suite owned by separate automatic gate: $recognition_owner"
   exit 0
 }
-case "$mode" in recognition|workbook) ;; *) emit true unknown-mode ;; esac
+case "$mode" in recognition|workbook|learning) ;; *) emit true unknown-mode ;; esac
 case "${GITHUB_EVENT_NAME:-}" in push|pull_request) ;; *) emit true explicit-full ;; esac
 [[ "$base" =~ ^[0-9a-fA-F]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] || emit true missing-base
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -40,7 +40,19 @@ if [[ "$mode" == recognition && "$GITHUB_EVENT_NAME" == push && "${GITHUB_REF_NA
   if [[ "$matched" == true && "$count" -le 300 ]]; then recognition_owner=true; fi
 fi
 while IFS= read -r -d '' path; do
+  # CI routing/cache configuration is not an engine or fixture input.
+  # Only explicitly reviewed CI files qualify; unknown paths stay full.
+  if [[ "$mode" == recognition || "$mode" == learning ]]; then
+    case "$path" in
+      .github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|scripts/ci-precision-scope.sh|docs/*) continue ;;
+    esac
+  fi
   case "$mode:$path" in
+    # Only inspected presentation-only modules are independent of the
+    # native learning worker, frozen replay, catalog and SQLite ledger.
+    # All other app, engine, shared DB, fixture and config paths stay full.
+    learning:egui-app/src/theme.rs|learning:egui-app/src/typography.rs|learning:egui-app/src/layout.rs|learning:egui-app/src/ui_primitives.rs) ;;
+
     # Standalone recognition crate imports the three shared files below,
     # its own engine/fixtures and seed; it does not link the app/data crate.
     recognition:src-tauri/src/business_core/rules/catalog_membership.rs) emit true recognition-dependency ;;

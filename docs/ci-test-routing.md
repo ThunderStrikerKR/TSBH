@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 기본 가중치·수취인 PASS, 정밀 전수 및 quick 실증 미완료 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 장시간 학습 2건 분리, CI-only 연구 제외; 관련/quick 자동 결과 확인 필요 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: release 7 PASS, 비관련 quick/제외 실행 및 unused 완료 미확보 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 공통 target PATCH, 캐시 절감 측정 미완료 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 완료 증거 회수 및 종결 심사 수행, 미완료 자동 결과 차단 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 공통 scope 보완 및 학습 정밀 조건 반영; 자동 결과 확인 필요 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 공통 target 적용 후 interaction PASS, Windows cold cache·다른 job 실측 잔여 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 48510350193 PASS 회수, 실제 17분 병목 수정 반영 및 자동 결과 미확인 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -102,3 +102,14 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - 캐시 적중률: 표본별 cache hit/restore 로그는 존재하나 CI-05 완료된 대표 동일 조건 실행 및 반복 실행 표본 부족으로 전체 적중률/최장 wall-clock 단축률 산출 불가. 12m40.6s 기준 대비 최신 전체 성공 실행의 최장시간 미확정.
 - 기존 필수 workflow/job 이름 및 보안 gate, Windows 플랫폼 분리, fixture 및 --locked 보존을 소스로 확인. 보호 설정 변경 없음. branch main 공개 응답 protected=false 및 required_status_checks enforcement off; 전체 protection endpoint 권한 403으로 서버측 비공개 정책 전수 확인 불가(기존 제한 유지). workflow별 완료 목록 endpoint 미지원, 확인 가능한 commit별 자동 실행만 근거 사용.
 - 판정: CI-00 CLOSED 유지. CI-01~05 구현은 반영됨, CI-06 증거 회수/심사 완료이나 전체 종료 조건 미충족으로 PARTIAL. 새로운 결함은 완료 로그에서 확인되지 않아 운영/CI 추가 수정 없음. 단일 실제 잔여 조건은 이미 예정된 관련·비관련 자동 실행의 완료 증거 및 공통 target 실측 확보이며 신규 검증 업무 신설 금지. 이후에는 기존 완료 결과만 증분 회수하며 통과한 원본 로그를 재조회/재실행하지 않는다.
+
+### CI-01·CI-04 잔여 병목 최소 수정 (2026-12-10)
+
+기준 MAIN 45dfc0cc7635daeea577ead4a6f72afb49b21844. 기존 cb1c12de / 48510350193 완료 PASS 회수(기존 확보 원본 로그 재사용). 전체 wall clock 17m09s(09:01:53~09:19:02 UTC); Windows 149027787016 15m11s, Linux 149027787423 12m55s. Windows cold cache, 최초 egui build 2m41s, data-access 31 compile lines/40.85s, pattern_learning 20 parent tests PASS/591.34s(자식 worker 1 test PASS/102.52s). Linux cache hit, baseline pair ~173s, independent field truth ~29s, failure audit ~53s, full suite 364 PASS/3 ignored/485.55s. 이번 CI 설정 변경에 대해 scope true (related-or-unknown)로 불필요하게 deep 실행된 실증 기록. 전체 PASS를 최신 SHA에 승계하지 않는다.
+
+- `preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent`: 합성 A1000+B30의 실제 분석·봉인 ledger·context fit·패턴 선택/학습/보정/검증 독립성, 미승인 보호. 원본 fixture 수량/검사 함수/기대값 보존.
+- `preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit`: 실제 native worker child process, 원문·감사·예약·승인·고정 catalog/replay·holdout 및 거래처/패턴 독립성 보호. 단순 스트레스가 아닌 관련 변경의 종합 검증이므로 기존 실행 의무 보존. child 실행 방식 유지.
+- 기존 scope script에 learning 모드 추가. 확인된 4개 presentation-only 파일(theme/typography/layout/ui_primitives)과 정확히 열거된 기존 CI 설정 파일·scope script·docs만 비관련으로 판정. 그 외 앱 소스, gateway, preview_store, reception, 데이터 접근/학습 원장, 공통 업무/인식 엔진, catalog, seed, manifest/lock, toolchain, 미분류·diff 실패·빈 diff는 full. PR 최종 및 수동 전체 실행은 기존대로 full. 관련 및 비관련 혼합은 full. 새로운 분류 엔진 없음.
+- Windows 기존 pattern_learning 단계: 확인된 비관련 MAIN push에서 위 두 정확한 test identifier만 skip하고 나머지 18개 기존 일반 lifecycle 테스트 수행. 관련/unknown/PR/manual은 이전과 완전히 동일한 명령으로 20개 전체 및 child 실행; 기존 병렬성을 유지하여 관련 검증 시간 증가 방지. 실패 전파 유지. 테스트 삭제/ignore 지정/운영 Rust 변경 없음.
+- recognition scope에 같은 정확한 CI-only 경로 허용: 기존 quick correctness-only 20 fixture/독립 field truth 18 유지, baseline 반복 100회 및 3개 연구 보고서만 비관련 push에서 생략. 기존 architecture, discovery, 일반 회귀, 고정 기준선 보호 및 PR admission/수동/관련 full 유지. migration-output의 같은 분류 재사용; owner 판단 변경 없음.
+- manual-classification workflow 기존 push/PR에 seed 및 공통 compiler config/egui build/resource 경로 보완. 기존 job 이름/권한/필수 체크/기대값 유지. 최초 일반 CI 목표 3~5분은 추정이며 새 실행 실측 전 PASS/시간 보장 금지. 신규 검사·수동 CI·추가 빌드 없음.
