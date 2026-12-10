@@ -155,7 +155,7 @@ impl ItemEditor{
     fn detail_information(
         &mut self,ui:&mut egui::Ui,name:&str,category:&str,price:&str,
         gateway:Arc<dyn BandoGateway>,ctx:&Context,
-        busy:bool,edited:bool,align_height:Option<f32>
+        busy:bool,align_height:Option<f32>
     ){
         let top=ui.cursor().top();
         crate::popup::modal_form_row_spacing(ui);
@@ -185,12 +185,6 @@ impl ItemEditor{
                 controls,"상품 변경",ButtonRole::Standard,!busy
             ).clicked(){
                 self.open_search(Arc::clone(&gateway),ctx);
-            }
-            if crate::button::action(
-                controls,"선택 취소",ButtonRole::Standard,edited&&!busy
-            ).clicked(){
-                self.replacement=None;
-                self.error=None;
             }
         });
     }
@@ -329,7 +323,7 @@ impl ItemEditor{
                                 body.add_space(theme::SPACE_12);
                                 self.detail_information(
                                     body,name,category,&price,Arc::clone(&gateway),
-                                    ctx,busy,edited,None
+                                    ctx,busy,None
                                 );
                             }else{
                                 body.horizontal(|line|{
@@ -351,7 +345,7 @@ impl ItemEditor{
                                         self.detail_information(
                                             details,name,category,&price,
                                             Arc::clone(&gateway),ctx,
-                                            busy,edited,Some(photo_side)
+                                            busy,Some(photo_side)
                                         );
                                     });
                                 });

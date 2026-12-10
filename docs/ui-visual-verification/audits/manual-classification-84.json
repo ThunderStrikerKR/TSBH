@@ -16,7 +16,8 @@
     "egui-app/src/button/mod.rs",
     "egui-app/src/drag_drop.rs",
     "egui-app/src/window_state.rs",
-    "egui-app/src/popup/mod.rs"
+    "egui-app/src/popup/mod.rs",
+    "egui-app/src/item_editor.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -508,6 +509,18 @@
       "egui-app/src/button/mod.rs": "34198ac157e16f556e48a4ac3f630f7e40cda9ab"
     },
     "scope": "During actual resize_manual_rows pending only, lock the existing modal worksheet without egui subtree fade; retain footer reset/apply settled-eligibility palette while native responses remain disabled. Remove duplicate panel disable and invalid/no-op resize dim. Nested prompts, native mutation serialization, other controls' local disabled states, data and geometry remain unchanged.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "sharedItemEditorRemoveCancel": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "b8b4adbd5348d25e3dbc734cec718097591f460e",
+    "files": {
+      "egui-app/src/item_editor.rs": "65cddd30579e3eba5ccf9e7c6a8fb5895e1913f9"
+    },
+    "scope": "Remove only the shared item-detail selection-cancel button, its candidate-clear handler and unused presentation parameter. Preserve product search, apply, deletion, close/discard protection, invalid direct-manual selection recovery and existing layout.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
