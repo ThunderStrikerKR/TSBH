@@ -2169,13 +2169,13 @@ pub(crate) mod general_screen_geometry_tests {
     fn actual_settings_tabs_keep_top_slots_during_account_and_path_reads(){
         for (screen,left) in data_geometry_dimensions(){
             let work=Rect::from_min_max(egui::pos2(left,80.0),egui::pos2(screen.x-18.0,screen.y-18.0));
-            for tab in 0..3{
+            for tab in [0,2,5,6]{
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_fixture(Arc::clone(&gateway),ctx.clone(),tab,false);
                 let recovered=exercise_editor_transitions("settings",&ctx,screen,work,&mut page,
                     |p,ui|p.show_page(ui,Arc::clone(&gateway)),|p|p.geometry_begin_read(),|p|p.geometry_read_failed(),&[]);
-                if tab==0{
+                if tab==2{
                     let account=first(&recovered,"account viewport");
                     assert!((account.height()-10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
                         "settings accounts: actual ten-row viewport required: {account:?}");

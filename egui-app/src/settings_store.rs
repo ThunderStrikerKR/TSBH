@@ -14,12 +14,13 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH},path::PathBuf};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;17]=[
+const EDIT_FIELDS:[&str;21]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId",
     "brandAccounts","excelDirectory","factoryReplyDirectory",
     "orderImageInboxDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId",
 ];
 fn local_defaults()->Value {
     json!({
@@ -28,6 +29,7 @@ fn local_defaults()->Value {
         "senderPostcode":"","senderPhone":"","senderMobile":"",
         "accounts":[],"defaultAccountId":"",
         "brandAccounts":{"BANDOSTAND":"","BANDOMALL":""},
+        "businessProfiles":[],"senderProfiles":[],"salesChannels":[],"defaultBusinessId":"",
         "excelDirectory":"","factoryReplyDirectory":"",
         "orderImageInboxDirectory":"",
     })
@@ -124,7 +126,7 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
             if !matches!(value.as_u64(),Some(90|100|110|125)){
                 return Err("UI 배율은 90/100/110/125%만 선택할 수 있습니다.".into());
             }
-        }else if key=="accounts"{
+        }else if matches!(key.as_str(),"accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"){
             if !value.is_array(){return Err("입금 계좌는 목록이어야 합니다.".into());}
         }else if key=="senderOfficialAddress"{
             if !value.is_object()&&!value.is_null(){return Err("공식 주소 정보 형식 오류".into());}
@@ -201,6 +203,10 @@ fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
             "settings":&settings,
             "clients":[]
         }))?;
+    }
+    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId"]
+        .iter().any(|key|changes.contains_key(*key)){
+        bando_data_access::validate_business_directory(&settings)?;
     }
     let next=revision.checked_add(1).ok_or("설정 revision 한도 초과")?;
     let payload=serde_json::to_string(&settings).map_err(|e|e.to_string())?;

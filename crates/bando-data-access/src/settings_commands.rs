@@ -35,6 +35,45 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
     Ok(())
 }
 
+/// Independent business, sender and sales-channel registries. Existing settings
+/// without these keys are valid; no legacy company identity is inferred.
+pub fn validate_business_directory(settings:&Value)->Result<(),String>{
+    for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매처")]{
+        let Some(value)=settings.get(key) else{continue;};
+        let rows=value.as_array().ok_or_else(||format!("{label} 목록 형식 오류"))?;
+        let mut ids=std::collections::HashSet::new();
+        for row in rows{
+            let id=row["id"].as_str().filter(|v|!v.trim().is_empty())
+                .ok_or_else(||format!("{label} ID 누락"))?;
+            if !ids.insert(id){return Err(format!("{label} ID 중복"));}
+            if row["name"].as_str().is_none_or(|v|v.trim().is_empty()){
+                return Err(format!("{label} 이름을 입력하세요."));
+            }
+            if row.get("active").is_some_and(|v|!v.is_boolean()){
+                return Err(format!("{label} 사용 상태 오류"));
+            }
+        }
+    }
+    let check=|row:&Value,key:&str,registry:&str,label:&str|->Result<(),String>{
+        let Some(value)=row.get(key) else{return Ok(());};
+        let id=value.as_str().ok_or_else(||format!("{label} 연결 형식 오류"))?;
+        if !id.is_empty()&&!settings[registry].as_array().is_some_and(|rows|
+            rows.iter().any(|r|r["id"].as_str()==Some(id))){
+            return Err(format!("{label} 연결 대상이 등록되어 있지 않습니다."));
+        }
+        Ok(())
+    };
+    check(settings,"defaultBusinessId","businessProfiles","기본 사업자")?;
+    for key in ["businessProfiles","salesChannels"]{
+        for row in settings[key].as_array().into_iter().flatten(){
+            check(row,"accountId","accounts","입금 계좌")?;
+            check(row,"senderId","senderProfiles","송하인")?;
+            if key=="salesChannels"{check(row,"businessId","businessProfiles","사업자")?;}
+        }
+    }
+    Ok(())
+}
+
 /// Apply the original Tauri settings_patch rules to an authoritative snapshot.
 /// Also used for legacy Tauri snapshots so no second host-owned rule remains.
 pub fn apply_settings_changes(
@@ -55,6 +94,7 @@ pub fn apply_settings_changes(
         "receptionVerticalRatio","operatorName","uiScale","accounts",
         "defaultAccountId","senderName","senderAddress","senderPhone",
         "senderMobile","rounding","brandAccounts","specialPolicy",
+        "businessProfiles","senderProfiles","salesChannels","defaultBusinessId",
     ];
     for (field,updated) in changes{
         if !allowed.contains(&field.as_str()) || !expected.contains_key(field){
@@ -89,6 +129,10 @@ pub fn apply_settings_changes(
     if ["accounts","defaultAccountId","brandAccounts"]
         .iter().any(|key|changes.contains_key(*key)){
         crate::validation::validate_accounts(&state)?;
+    }
+    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId"]
+        .iter().any(|key|changes.contains_key(*key)){
+        validate_business_directory(&state["settings"])?;
     }
     Ok(state)
 }

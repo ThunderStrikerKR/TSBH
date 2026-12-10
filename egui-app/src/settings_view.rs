@@ -9,12 +9,13 @@ use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 
 #[derive(Copy,Clone,Eq,PartialEq)]
-pub enum SettingsTab { Basic, Files, System }
+pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System }
 impl SettingsTab{
-    const ALL:[Self;3]=[Self::Basic,Self::Files,Self::System];
+    const ALL:[Self;7]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System];
     fn label(self)->&'static str {
         match self {
-            Self::Basic=>"기본 설정",Self::Files=>"파일 관리",
+            Self::Basic=>"기본 설정",Self::Business=>"사업자 관리",Self::Accounts=>"계좌 관리",
+            Self::Senders=>"송하인 관리",Self::Channels=>"판매처 관리",Self::Files=>"파일 관리",
             Self::System=>"시스템"
         }
     }
@@ -27,7 +28,7 @@ enum AddressReply{Database(String),Sender{address:String,postcode:String,result:
 
 pub struct SettingsView{
     tab:SettingsTab,
-    tab_snapshots:crate::view_state::NavigationSnapshots<3>,
+    tab_snapshots:crate::view_state::NavigationSnapshots<7>,
     source:Value,
     draft:Value,
     loaded:bool,
@@ -52,7 +53,7 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
     match key{
         "uiScale"=>json!(value.and_then(Value::as_u64).unwrap_or(100)),
         "senderOfficialAddress"=>value.filter(|v|v.is_object()).cloned().unwrap_or(Value::Null),
-        "accounts"=>value.filter(|v|v.is_array())
+        "accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"=>value.filter(|v|v.is_array())
             .cloned().unwrap_or_else(||json!([])),
         "brandAccounts"=>json!({
             "BANDOSTAND":value.and_then(|v|v.get("BANDOSTAND"))
@@ -68,10 +69,11 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;14]=[
+const EDIT_KEYS:[&str;18]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId","brandAccounts",
-    "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory"
+    "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId"
 ];
 fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
     let mut changes=Map::new();
@@ -133,11 +135,6 @@ fn account_table_columns()->[f32;4]{
     let [bank,number,holder]=theme::SETTINGS_ACCOUNT_FIELD_WIDTHS;
     [bank,number,holder,theme::PRODUCT_TABLE_ACTION_WIDTH]
 }
-fn account_table_min_width()->f32{
-    account_table_columns().iter().sum::<f32>()+3.0*theme::SPACE_8
-        +2.0*(theme::SECTION_PADDING+theme::FRAME_STROKE_WIDTH)
-        +crate::scrollbar::management_table_scroll_style().allocated_width()
-}
 // Keep ten account slots regardless of list length or window width.
 const ACCOUNT_VISIBLE_ROWS:usize=10;
 
@@ -188,6 +185,27 @@ fn recommendation_picker(ui:&mut Ui,draft:&mut Value,key:&str,label:&str){
         draft["brandAccounts"]=json!({"BANDOSTAND":"","BANDOMALL":""});
     }
     draft["brandAccounts"][key]=json!(selected);
+}
+fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Value],account:bool){
+    let mut selected=field(row,key);
+    let display=|item:&Value|if account{account_display(item)}else{field(item,"name")};
+    let preview=options.iter().find(|item|field(item,"id")==selected)
+        .map(display).unwrap_or_else(||"미지정".to_owned());
+    crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+        crate::dropdown::management_dropdown(
+            line,crate::dropdown::DropdownCaption::new(&preview,selected.is_empty()),
+            line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH),true,|choices|{
+                crate::dropdown::management_dropdown_option(choices,&mut selected,String::new(),"미지정");
+                for item in options{
+                    if item["active"].as_bool()==Some(false)||(account&&!account_complete(item)){continue;}
+                    crate::dropdown::management_dropdown_option(
+                        choices,&mut selected,field(item,"id"),&display(item)
+                    );
+                }
+            }
+        );
+    });
+    if field(row,key)!=selected{row[key]=json!(selected);}
 }
 fn settings_title_row(
     ui:&mut Ui,conflict:bool,restore_enabled:bool
@@ -488,6 +506,10 @@ impl SettingsView{
         let selected_tab=crate::ui_layout::management_top_content(ui,|top|
             crate::button::management_tabs(top,&[
                 ("기본 설정",self.tab==SettingsTab::Basic,true),
+                ("사업자 관리",self.tab==SettingsTab::Business,true),
+                ("계좌 관리",self.tab==SettingsTab::Accounts,true),
+                ("송하인 관리",self.tab==SettingsTab::Senders,true),
+                ("판매처 관리",self.tab==SettingsTab::Channels,true),
                 ("파일 관리",self.tab==SettingsTab::Files,true),
                 ("시스템",self.tab==SettingsTab::System,true),
             ])
@@ -506,7 +528,7 @@ impl SettingsView{
         if self.tab==SettingsTab::Basic{
             self.show_basic(ui,editable,Arc::clone(&gateway));
         }else{
-            let has_save=self.tab==SettingsTab::Files;
+            let has_save=self.tab!=SettingsTab::System;
             let body_height=(ui.available_height()-if has_save{
                 settings_save_reserve()
             }else{0.0}).max(1.0);
@@ -517,6 +539,13 @@ impl SettingsView{
                 .auto_shrink([false,false])
                 .show(ui,|scroll|{
                     match self.tab{
+                        SettingsTab::Business=>self.show_directory(scroll,editable,"businessProfiles","사업자 정보"),
+                        SettingsTab::Accounts=>self.show_accounts(scroll,editable),
+                        SettingsTab::Senders=>{
+                            self.show_directory(scroll,editable,"senderProfiles","송하인 정보");
+                            self.show_sender_settings(scroll,editable);
+                        },
+                        SettingsTab::Channels=>self.show_directory(scroll,editable,"salesChannels","판매처 정보"),
                         SettingsTab::Files=>self.show_files(scroll,editable),
                         SettingsTab::System=>self.show_system(scroll),
                         SettingsTab::Basic=>unreachable!(),
@@ -541,32 +570,50 @@ impl SettingsView{
         self.save_bar(ui,gateway);
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
-        let available_width=ui.available_width();
-        // Keep the existing compact settings pane width; it now sits on the right.
-        if let Some((right_width,left_width))=crate::card::fixed_and_remaining_columns(
-            available_width,theme::SETTINGS_BASIC_LEFT_PANE_WIDTH,theme::SPACE_12,
-            account_table_min_width()
-        ){
-            ui.horizontal(|row|{
-                crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::FormColumns);
-                row.vertical(|left|{
-                    left.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,left_width);
-                    self.show_accounts(left,editable);
-                });
-                row.vertical(|right|{
-                    right.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,right_width);
-                    self.show_work_settings(right,editable,Arc::clone(&gateway));
-                    right.add_space(theme::SPACE_12);
-                    self.show_sender_settings(right,editable);
+        self.show_work_settings(ui,editable,gateway);
+    }
+    fn show_directory(&mut self,ui:&mut Ui,editable:bool,key:&str,title:&str){
+        let mut rows=self.draft[key].as_array().cloned().unwrap_or_default();
+        let accounts=self.draft["accounts"].as_array().cloned().unwrap_or_default();
+        let senders=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+        card(ui,title,|content|{
+            content.add_enabled_ui(editable,|form|{
+                if crate::button::action(form,"＋ 추가",ButtonRole::Standard,true).clicked(){
+                    rows.push(json!({"id":settings_store::new_account_id(),"name":"","active":true}));
+                }
+            });
+        });
+        for row in &mut rows{
+            let id=field(row,"id");
+            ui.push_id(&id,|ui|{
+                card(ui,title,|content|{
+                    content.add_enabled_ui(editable,|form|{
+                        let fields:&[(&str,&str)]=match key{
+                            "businessProfiles"=>&[("name","상호명"),("alias","관리용 별칭"),("representative","대표자"),("registrationNo","사업자등록번호"),("businessType","사업자 유형"),("address","사업장 주소"),("industry","업태"),("category","종목"),("phone","전화번호"),("email","이메일")],
+                            "senderProfiles"=>&[("name","송하인 이름"),("alias","관리용 별칭"),("postcode","우편번호"),("address","주소"),("detailAddress","상세주소"),("phone","전화번호"),("mobile","휴대폰 번호")],
+                            _=>&[("name","판매처 이름"),("platform","플랫폼"),("mallId","쇼핑몰 아이디"),("shopNo","멀티쇼핑몰 번호")],
+                        };
+                        for &(field,label) in fields{
+                            edit_input_width(form,row,field,label,f32::INFINITY);
+                        }
+                        if key=="salesChannels"{
+                            directory_picker(form,row,"businessId","연결 사업자",&businesses,false);
+                        }
+                        if key!="senderProfiles"{
+                            directory_picker(form,row,"accountId","주 사용 계좌",&accounts,true);
+                            directory_picker(form,row,"senderId","기본 송하인",&senders,false);
+                        }
+                        let active=row["active"].as_bool().unwrap_or(true);
+                        if crate::button::action(form,if active{"사용 중지"}else{"사용 재개"},ButtonRole::Standard,true).clicked(){
+                            row["active"]=json!(!active);
+                        }
+                    });
                 });
             });
-        }else{
-            self.show_accounts(ui,editable);
             ui.add_space(theme::SPACE_12);
-            self.show_work_settings(ui,editable,Arc::clone(&gateway));
-            ui.add_space(theme::SPACE_12);
-            self.show_sender_settings(ui,editable);
         }
+        if self.draft[key].as_array().is_some()||!rows.is_empty(){self.draft[key]=json!(rows);}
     }
     fn show_work_settings(
         &mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>
@@ -580,6 +627,8 @@ impl SettingsView{
                     self.scale_selector(content,Arc::clone(&gateway));
                     self.effect_selector(content);
                     edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH);
+                    let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+                    directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false);
                 });
             });
         });
@@ -589,7 +638,7 @@ impl SettingsView{
             let width=card.available_width();
             card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
             card.add_enabled_ui(editable,|form|{
-                section(form,"반도스탠드 정보",|content|{
+                section(form,"기존 기본 송하인",|content|{
                     crate::popup::modal_form_row_spacing(content);
                     for (key,label,width) in [
                         ("senderName","상호명",theme::SETTINGS_SENDER_NAME_WIDTH),
@@ -705,8 +754,8 @@ impl SettingsView{
                     form,theme::SECTION_DIVIDER_GAP
                 );
                 for (key,label) in [
-                    ("BANDOSTAND","반도스탠드 추천 계좌"),
-                    ("BANDOMALL","반도몰 추천 계좌")
+                    ("BANDOSTAND","기존 반도스탠드 추천 계좌"),
+                    ("BANDOMALL","기존 반도몰 추천 계좌")
                 ]{
                     recommendation_picker(form,&mut self.draft,key,label);
                 }
@@ -752,7 +801,11 @@ impl SettingsView{
             let used=self.source.get("usedAccounts")
                 .and_then(Value::as_array)
                 .is_some_and(|ids|ids.iter().any(|v|v.as_str()==Some(id.as_str())));
-            if used{
+            let linked=["businessProfiles","salesChannels"].iter().any(|key|
+                self.draft[*key].as_array().is_some_and(|rows|rows.iter().any(|row|field(row,"accountId")==id)));
+            if linked{
+                self.error=Some("사업자 또는 판매처에서 사용하는 계좌입니다. 연결을 변경한 후 삭제하세요.".into());
+            }else if used{
                 self.error=Some(
                     "이 계좌를 사용하는 거래처가 있습니다. 거래처 설정을 변경한 후 삭제하세요.".into()
                 );
