@@ -2,7 +2,7 @@
  //! src/shipping.ts::{effectiveShippingRule, combinationCurrent, editableShippingRule}.
  //! Shipping calculations and history remain in rules::shipping; this is read-only.
 use serde_json::{json,Value};
-use super::{field,rows,str_field,has_value};
+use super::{field,rows,str_field};
 fn list<'a>(value:&'a Value,key:&str)->&'a [Value]{
     rows(field(value,key))
 }
@@ -27,11 +27,8 @@ pub(super) fn project(payload:&Value)->Result<Value,String>{
     for product in list(state,"products").iter().filter(|p|super::catalog_membership::registered_product(p)){
         let pid=str_field(product,"id");
         if pid.is_empty(){continue;}
-        let group_id=str_field(product,"shippingGroupId");
-        let group=list(shipping,"groups").iter().find(|g|
-            str_field(g,"id")==group_id && !has_value(field(g,"deletedAt")));
-        let rule=group.and_then(|g|g.get("current")).filter(|r|!r.is_null())
-            .or_else(||field(shipping,"productRules").get(pid));
+        let (group,rule)=super::shipping::rule_for(shipping,product);
+        let rule=rule.filter(|r|!r.is_null());
         effective.push(json!({
             "productId":pid,
             "group":group.cloned(),

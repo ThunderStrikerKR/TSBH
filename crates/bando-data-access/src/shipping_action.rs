@@ -43,6 +43,14 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
     match action {
         "create_group" => {
             payload["name"]=json!(required(data,"name")?);
+            if let Some(scope)=data["dispatchLocationId"].as_str().filter(|id|!id.is_empty()){
+                if !crate::registered_dispatch_location(before,scope)
+                    || before["settings"]["dispatchLocations"].as_array().is_some_and(|rows|
+                        rows.iter().any(|r|r["id"].as_str()==Some(scope)&&r["active"]==false)){
+                    return Err("사용 중인 출고지를 선택하세요.".into());
+                }
+                payload["dispatchLocationId"]=json!(scope);
+            }
             payload["groupId"]=json!(unique("group",0)?);
             payload["versionId"]=json!(unique("version",0)?);
         }
@@ -69,9 +77,14 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
                     return Err(format!("등록된 상품을 찾지 못했습니다: {product_id}"));
                 }
                 let group_id=target.as_str().ok_or("배송 그룹 지정값 형식 오류")?;
-                if !group_id.is_empty() && !groups.iter().any(|g|
-                    g["id"].as_str()==Some(group_id) && g["deletedAt"].is_null()){
-                    return Err("현재 존재하는 배송 그룹만 지정할 수 있습니다.".into());
+                if !group_id.is_empty(){
+                    let group=groups.iter().find(|g|g["id"].as_str()==Some(group_id)&&g["deletedAt"].is_null())
+                        .ok_or("현재 존재하는 배송 그룹만 지정할 수 있습니다.")?;
+                    let product=existing.iter().find(|p|p["id"].as_str()==Some(product_id.as_str()))
+                        .ok_or("등록된 상품을 확인하세요.")?;
+                    if !crate::dispatch_tariff_matches(group,product["origin"].as_str().unwrap_or("")){
+                        return Err("상품과 배송 그룹의 출고지가 다릅니다.".into());
+                    }
                 }
                 if group_id.is_empty(){
                     versions.insert(product_id.clone(),json!(unique("unassign",index)?));
@@ -128,9 +141,10 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             let mut version_ids=Map::new();
             for (index,id) in ids.iter().enumerate(){
                 let pid=id.as_str().ok_or("상품 식별자 형식 오류")?;
-                if !products.iter().any(|p|p["id"].as_str()==Some(pid)
-                    && crate::selectable_product(p)){
-                    return Err("등록된 상품을 찾을 수 없습니다.".into());
+                let product=products.iter().find(|p|p["id"].as_str()==Some(pid)&&crate::selectable_product(p))
+                    .ok_or("등록된 상품을 찾을 수 없습니다.")?;
+                if !crate::dispatch_tariff_matches(group,product["origin"].as_str().unwrap_or("")){
+                    return Err("다른 출고지의 운임을 복사할 수 없습니다.".into());
                 }
                 if version_ids.insert(pid.to_owned(),json!(unique("copy",index)?))
                     .is_some(){

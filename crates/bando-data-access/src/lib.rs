@@ -36,7 +36,7 @@ mod settings_commands;
 #[path = "../../../src-tauri/src/business_core/rules/mod.rs"]
 mod rules;
 pub use rules::terminology;
-pub use rules::shipping::{INITIAL_BASIS_STARTED_AT,registered_dispatch_location};
+pub use rules::shipping::{INITIAL_BASIS_STARTED_AT,registered_dispatch_location,dispatch_tariff_matches};
 #[path = "../../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;
 pub use recognition::{category_evidence,product_text_evidence};

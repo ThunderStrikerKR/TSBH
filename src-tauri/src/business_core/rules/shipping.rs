@@ -27,9 +27,26 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
         .is_some_and(super::catalog_membership::registered_product);
     // The canonical key names each product even when an older version map
     // contains only group tariffs. Preserve the record, not its eligibility.
-    for chunk in str_field(record,"key").split('|').skip(1){
+    let key=str_field(record,"key");
+    let origin=key.split('|').next().unwrap_or("");
+    let custom=!origin.is_empty()&&!matches!(origin,"STORE"|"FACTORY");
+    if custom&&!registered_dispatch_location(state,origin){return false;}
+    for chunk in key.split('|').skip(1){
         let pid=chunk.split('@').next().unwrap_or("");
         if !registered(pid){return false;}
+        let Some(product)=find_by_id(field(state,"products"),pid)else{return false;};
+        let actual=str_field(product,"origin");
+        if (custom||!matches!(actual,""|"STORE"|"FACTORY"))&&actual!=origin{return false;}
+        if let Some(group)=find_by_id(field(shipping,"groups"),str_field(product,"shippingGroupId")){
+            if !str_field(group,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(group,origin){return false;}
+        }
+        if active_group(shipping,product).is_none(){
+            let rule=field(field(shipping,"productRules"),pid);
+            if !str_field(rule,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(rule,origin){return false;}
+        }
+    }
+    if custom{
+        return !versions.is_empty()&&field(record,"versions")==&versions_value(&combination_versions(key,shipping,state));
     }
     for (key,version) in versions {
         if let Some(pid)=key.strip_prefix("product:").or_else(||key.strip_prefix("assignment:")){
@@ -111,16 +128,25 @@ fn versions_json(pairs: &[(String, String)]) -> String {
     }).collect::<Vec<_>>().join(",");
     format!("{{{inner}}}")
 }
-fn active_group<'a>(shipping: &'a Value, product: &Value) -> Option<&'a Value> {
+/// Existing unscoped tariffs keep their original two-origin semantics.
+pub fn dispatch_tariff_matches(scope:&Value,origin:&str)->bool{
+    let assigned=str_field(scope,"dispatchLocationId");
+    if assigned.is_empty(){matches!(origin,""|"STORE"|"FACTORY")}
+    else{assigned==origin}
+}
+fn product_rule<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
+    let rule=field(field(shipping,"productRules"),str_field(product,"id"));
+    rule.as_object().filter(|_|dispatch_tariff_matches(rule,str_field(product,"origin"))).map(|_|rule)
+}
+pub(super) fn active_group<'a>(shipping: &'a Value, product: &Value) -> Option<&'a Value> {
     let group_id = str_field(product, "shippingGroupId");
     rows(field(shipping, "groups")).iter()
-        .find(|g| str_field(g, "id") == group_id && !has_value(field(g, "deletedAt")))
+        .find(|g| str_field(g, "id") == group_id && !has_value(field(g, "deletedAt"))
+            && dispatch_tariff_matches(g,str_field(product,"origin")))
 }
-fn rule_for<'a>(shipping: &'a Value, product: &Value) -> (Option<&'a Value>, Option<&'a Value>) {
+pub(super) fn rule_for<'a>(shipping: &'a Value, product: &Value) -> (Option<&'a Value>, Option<&'a Value>) {
     let group = active_group(shipping, product);
-    let rule = group.map(|g| field(g, "current"))
-        .or_else(|| field(field(shipping, "productRules"), str_field(product, "id"))
-            .as_object().map(|_| field(field(shipping, "productRules"), str_field(product, "id"))));
+    let rule = group.map(|g| field(g, "current")).or_else(||product_rule(shipping,product));
     (group, rule)
 }
 fn combination_versions(key: &str, shipping: &Value, state: &Value) -> Vec<(String, String)> {
@@ -135,7 +161,7 @@ fn combination_versions(key: &str, shipping: &Value, state: &Value) -> Vec<(Stri
             .unwrap_or_else(|| format!("product:{pid}"));
         let version = group.map(|g| str_field(field(g,"current"),"version"))
             .or_else(|| {
-                field(field(shipping,"productRules"),pid).get("version").and_then(Value::as_str)
+                product.and_then(|p|product_rule(shipping,p)).and_then(|r|r.get("version")).and_then(Value::as_str)
             })
             .unwrap_or("unregistered");
         assign(&mut versions, rule_key, version.to_string());
@@ -200,18 +226,6 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             let key = format!("{}|{}",origin,grouped.iter()
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
-            // Custom locations have their own physical identity. Until
-            // location-specific tariffs are connected, require a manual
-            // base amount; never borrow the legacy group or combination.
-            if !matches!(origin,"STORE"|"FACTORY"){
-                bundles.push(json!({
-                    "key":key,"recipientId":field(recipient,"id"),"origin":origin,
-                    "items":items,"versions":{},"description":"",
-                    "recommendation":null,"baseRecommendation":null,
-                    "reason":"출고지별 운임 등록 또는 직접 확인 필요","source":"MANUAL"
-                }));
-                continue;
-            }
             // Retail and non-parcel transport never consult the parcel tariff ledger.
             if !parcel_combination_allowed(order,recipient){
                 bundles.push(json!({
@@ -234,7 +248,10 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                     .filter(|p|super::catalog_membership::registered_product(p));
                 let Some(product) = product else { unknown = true; continue };
                 let (group, basis) = rule_for(shipping,product);
-                if has_value(field(recipient,"dispatchOrigin"))
+                let scoped=group.is_some_and(|g|!str_field(g,"dispatchLocationId").is_empty())
+                    || basis.is_some_and(|r|!str_field(r,"dispatchLocationId").is_empty());
+                if (has_value(field(recipient,"dispatchOrigin"))||scoped||!matches!(origin,"STORE"|"FACTORY")
+                    ||!matches!(str_field(product,"origin"),""|"STORE"|"FACTORY"))
                     && str_field(product,"origin") != origin {
                     unknown = true;
                     continue;
@@ -556,6 +573,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 .find(|g|str_field(g,"id")==group_id)
                 .ok_or("복사할 운임 그룹을 찾지 못했습니다.")?;
             let template=field(group,"current").clone();
+            let scope=group.get("dispatchLocationId").cloned();
             let now=required_str(payload,"now")?;
             if !field(&shipping,"productRules").is_object() {
                 set(&mut shipping,"productRules",json!({}))?;
@@ -575,6 +593,13 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 }
                 let version=required_str(field(payload,"versionIds"),pid)?;
                 let mut copy=template.clone();
+                if let Some(product)=find_by_id(field(field(payload,"state"),"products"),pid){
+                    let origin=str_field(product,"origin");
+                    if !dispatch_tariff_matches(&json!({"dispatchLocationId":scope}),origin){
+                        return Err("상품과 배송 그룹의 출고지가 다릅니다.".into());
+                    }
+                    if !origin.is_empty(){set(&mut copy,"dispatchLocationId",json!(origin))?;}
+                }else if let Some(scope)=scope.as_ref(){set(&mut copy,"dispatchLocationId",scope.clone())?;}
                 set(&mut copy,"version",json!(version))?;
                 set(&mut copy,"at",json!(now))?;
                 set(&mut shipping["productRules"],pid,copy)?;
@@ -594,7 +619,15 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             }
             for (pid,group) in assignments {
                 let target=group.as_str().ok_or("배송 그룹 값을 확인하세요.")?;
-                if !target.is_empty() { continue; }
+                if !target.is_empty() {
+                    let product=find_by_id(field(&state,"products"),pid).ok_or("등록 상품을 확인하세요.")?;
+                    let group=find_by_id(field(field(&state,"shipping"),"groups"),target)
+                        .filter(|g|!has_value(field(g,"deletedAt"))).ok_or("현재 배송 그룹을 선택하세요.")?;
+                    if !dispatch_tariff_matches(group,str_field(product,"origin")){
+                        return Err("상품과 배송 그룹의 출고지가 다릅니다.".into());
+                    }
+                    continue;
+                }
                 if !field(&state["shipping"],"productRules").is_object() {
                     set(&mut state["shipping"],"productRules",json!({}))?;
                 }
@@ -610,12 +643,16 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                         .ok_or("이전 상품 운임 기록 형식 오류")?.push(previous);
                 }
                 let version=required_str(field(payload,"versionIds"),pid)?;
-                let current=json!({
+                let mut current=json!({
                     "version":version,"at":now,
                     "fees":{"1":null,"2":null,"3":null,"4":null,"5":null,"6":null},
                     "maxBundle":null,"maxConfirmed":false,"perItem":null,
                     "notes":"상품의 최대 묶음 수량과 운임을 확인해 입력하세요."
                 });
+                if let Some(product)=find_by_id(field(&state,"products"),pid){
+                    let origin=str_field(product,"origin");
+                    if !origin.is_empty(){set(&mut current,"dispatchLocationId",json!(origin))?;}
+                }
                 set(&mut state["shipping"]["productRules"],pid,current)?;
             }
             for product in state["products"].as_array_mut()
@@ -658,7 +695,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                     set(&mut shipping["productHistory"],product_id,json!([]))?;
                 }
                 shipping["productHistory"][product_id].as_array_mut()
-                    .ok_or("상품 운임 변경 이력을 확인하세요.")?.push(old);
+                    .ok_or("상품 운임 변경 이력을 확인하세요.")?.push(old.clone());
             }
             let mut next=rule.clone();
             set(&mut next,"maxConfirmed",json!(!field(rule,"maxBundle").is_null()))?;
@@ -668,6 +705,10 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             for key in ["validFrom","validUntil","basis","packable"] {
                 object.remove(key);
             }
+            if let Some(product)=find_by_id(field(field(payload,"state"),"products"),product_id){
+                let origin=str_field(product,"origin");
+                if !origin.is_empty(){set(&mut next,"dispatchLocationId",json!(origin))?;}
+            }else if let Some(scope)=old.get("dispatchLocationId"){set(&mut next,"dispatchLocationId",scope.clone())?;}
             set(&mut shipping["productRules"],product_id,next)?;
             Ok(json!({"shipping":shipping}))
         }
@@ -683,12 +724,18 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 str_field(g,"name")==name) {
                 return Err("같은 배송 그룹이 있습니다.".into());
             }
-            shipping["groups"].as_array_mut().ok_or("운임 그룹 목록 오류")?.push(json!({
+            let scope=str_field(payload,"dispatchLocationId");
+            if !scope.is_empty()&&!registered_dispatch_location(field(payload,"state"),scope){
+                return Err("등록된 출고지를 선택하세요.".into());
+            }
+            let mut group=json!({
                 "id":id,"name":name,
                 "current":{"version":version,"at":now,"fees":{},"maxBundle":null,
                     "maxConfirmed":false,"perItem":null,"notes":"운임 확인 필요"},
                 "history":[]
-            }));
+            });
+            if !scope.is_empty(){set(&mut group,"dispatchLocationId",json!(scope))?;}
+            shipping["groups"].as_array_mut().ok_or("운임 그룹 목록 오류")?.push(group);
             Ok(json!({"shipping":shipping}))
         }
         "rename_group" => {
@@ -889,13 +936,8 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             for product in rows(field(state,"products")){
                 let pid=str_field(product,"id");
                 if pid.is_empty() || !super::catalog_membership::registered_product(product){continue;}
-                let group_id=str_field(product,"shippingGroupId");
-                let group=rows(field(shipping,"groups")).iter()
-                    .find(|g|str_field(g,"id")==group_id &&
-                        field(g,"deletedAt").is_null());
-                let rate=if let Some(group)=group {
-                    field(group,"current")
-                } else {field(field(shipping,"productRules"),pid)};
+                let (group,rate)=rule_for(shipping,product);
+                let rate=rate.unwrap_or(&Value::Null);
                 let editable=if rate.is_null(){Value::Null}else{editable_rule(rate)};
                 views.insert(pid.into(),json!({
                     "group":group.cloned().unwrap_or(Value::Null),
@@ -927,7 +969,8 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let group_index=rows(field(field(&state,"shipping"),"groups")).iter()
                 .position(|g|str_field(g,"id")==group_id &&
                     field(g,"deletedAt").is_null());
-            let default=json!({
+            let product_origin=str_field(product,"origin").to_owned();
+            let mut default=json!({
                 "version":version,"at":now,
                 "fees":{"1":null,"2":null,"3":null,"4":null,"5":null,"6":null},
                 "maxBundle":null,"maxConfirmed":false,"perItem":null,
@@ -954,6 +997,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 }
                 shipping["productHistory"][pid].as_array_mut()
                     .ok_or("상품 운임 이력 오류")?.push(old);
+                if !product_origin.is_empty(){set(&mut default,"dispatchLocationId",json!(product_origin))?;}
                 set(&mut shipping["productRules"],pid,default)?;
             }
             Ok(json!({"state":state}))

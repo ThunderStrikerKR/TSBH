@@ -120,6 +120,12 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
     if !bando_data_access::registered_dispatch_location(state,field(product,"origin")) {
         return Err("상품의 등록 출고지를 확인하세요.".into());
     }
+    if let Some(group)=items(&state["shipping"],"groups").iter().find(|g|
+        field(g,"id")==field(product,"shippingGroupId")&&!field(g,"id").is_empty()&&g["deletedAt"].is_null()){
+        if !bando_data_access::dispatch_tariff_matches(group,field(product,"origin")){
+            return Err("출고지에 맞는 배송 그룹을 지정하거나 그룹 연결을 해제하세요.".into());
+        }
+    }
     if !product.get("active").is_some_and(Value::is_boolean) {
         return Err("상품 거래 상태가 올바르지 않습니다.".into());
     }
