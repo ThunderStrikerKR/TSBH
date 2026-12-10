@@ -99,14 +99,13 @@ jobs:
       - name: Select recognition validation scope
         shell: bash
         env:
-          PRECISION_FULL: ${{ steps.precision.outputs.full }}
+          BOUNDARY_FULL: ${{ steps.precision.outputs.boundary_full }}
         run: |
           set -euo pipefail
           mode=deep
-          # Keep fixed-baseline correctness on every invocation. Only
-          # proven unrelated pushes use the existing 20-case quick mode.
-          # PR admission, manual runs and uncertain diffs stay deep.
-          if [[ "$GITHUB_EVENT_NAME" == push && "$PRECISION_FULL" == false ]]; then
+          # Ordinary development keeps all fixed-baseline correctness cases.
+          # Repeated performance measurements belong to the full boundary.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$BOUNDARY_FULL" == false ]]; then
             mode=quick
           fi
           echo "RECOGNITION_CHECK_MODE=$mode" >> "$GITHUB_ENV"
@@ -272,7 +271,7 @@ jobs:
             recognition-current-field-truth.json
           retention-days: 7
       - name: Diagnose sender direction field mismatches
-        if: github.event_name != 'push' || steps.precision.outputs.full != 'false'
+        if: github.event_name != 'push' || steps.precision.outputs.boundary_full != 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -312,7 +311,8 @@ jobs:
           PY
       - name: Run native recognition regression suite
         env:
-          RECOGNITION_RESEARCH_FULL: ${{ github.event_name != 'push' || steps.precision.outputs.full != 'false' }}
+          RECOGNITION_RESEARCH_FULL: ${{ github.event_name != 'push' || steps.precision.outputs.boundary_full != 'false' }}
+          RECOGNITION_WEIGHT_FULL: ${{ github.event_name != 'push' || steps.precision.outputs.full != 'false' || steps.precision.outputs.boundary_full != 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -322,10 +322,14 @@ jobs:
           skip=(--skip regressions::recognition_baseline_report
                 --skip recipient_regressions::operational_field_truth_report
                 --skip recipient_regressions::sender_direction_failure_audit_report)
-          if [[ "$RECOGNITION_CHECK_MODE" == quick || "$RECOGNITION_RESEARCH_FULL" == false ]]; then
-            skip+=(--skip recipient_regressions::baseline_weight_experiment_report
-                   --skip recipient_regressions::sender_direction_weight_grid_report)
-            echo "Weight research experiments deferred to deep validation."
+          # Baseline profile equivalence is an actual correctness assertion,
+          # not just a research report. Retain it on related changes.
+          if [[ "$RECOGNITION_WEIGHT_FULL" == false ]]; then
+            skip+=(--skip recipient_regressions::baseline_weight_experiment_report)
+          fi
+          if [[ "$RECOGNITION_RESEARCH_FULL" == false ]]; then
+            skip+=(--skip recipient_regressions::sender_direction_weight_grid_report)
+            echo "Grid and repeated timing deferred to full boundary validation."
           fi
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml -- --nocapture "${skip[@]}" > /tmp/recognition-regressions.log 2>&1 || result=$?
           # Do not publish arbitrary fixture text from failed assertions.
@@ -341,13 +345,15 @@ jobs:
           fi
           # The experiment reports only aggregate metrics, never raw orders.
           sed -n 's/^.*RECOGNITION_WEIGHT_EXPERIMENT //p' /tmp/recognition-regressions.log > /tmp/recognition-weight-experiment.json
-          if [[ "$result" -eq 0 && "$RECOGNITION_CHECK_MODE" == deep && "$RECOGNITION_RESEARCH_FULL" != false && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
+          if [[ "$result" -eq 0 && "$RECOGNITION_WEIGHT_FULL" != false && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
             python3 - <<'PY'
           import json
           r=json.load(open("/tmp/recognition-weight-experiment.json"))
           assert r["realFixtureCount"] == 18 and len(r["profiles"]) == 4
           print("RECOGNITION_WEIGHT_EXPERIMENT",json.dumps(r,ensure_ascii=True))
           PY
+          fi
+          if [[ "$result" -eq 0 && "$RECOGNITION_RESEARCH_FULL" != false && "$(cat scripts/recognition-stage.txt)" -ge 5 ]]; then
             sed -n 's/^.*SENDER_DIRECTION_GRID //p' /tmp/recognition-regressions.log > /tmp/sender-direction-grid.json
             python3 - <<'PY'
           import json
@@ -445,14 +451,17 @@ jobs:
         shell: pwsh
         env:
           LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' }}
+          BOUNDARY_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.boundary_full != 'false' }}
         run: |
-          if ($env:LEARNING_FULL -eq 'false') {
-            # Keep every ordinary learning lifecycle regression. Defer only
-            # the two named stress/integration tests to related or full runs.
-            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent --skip preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit
-          } else {
-            # Preserve the original complete suite and its parallel scheduling.
+          if ($env:BOUNDARY_FULL -ne 'false') {
+            # Stage, release and explicit full validation keep all 20 tests.
             cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture
+          } elseif ($env:LEARNING_FULL -ne 'false') {
+            # Keep the real integrated learning worker, approval and replay
+            # on related development. Only defer the 1030-order scale test.
+            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent
+          } else {
+            cargo test --locked --manifest-path egui-app/Cargo.toml pattern_learning -- --nocapture --skip preview_store::pattern_learning_lifecycle_tests::pattern_a1000_b30_keeps_native_fit_independent --skip preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify content-fitted manual popup and Reception source-pane geometry

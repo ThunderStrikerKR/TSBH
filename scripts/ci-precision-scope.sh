@@ -5,9 +5,11 @@ set -eu
 mode="$1"
 base="$2"
 recognition_owner=false
+boundary_full=true
 emit() {
   echo "Precision scope ($mode): $1 ($2)"
-  printf 'full=%s\nrecognition_owner=%s\n' "$1" "$recognition_owner" >> "$GITHUB_OUTPUT"
+  printf 'full=%s\nrecognition_owner=%s\nboundary_full=%s\n' "$1" "$recognition_owner" "$boundary_full" >> "$GITHUB_OUTPUT"
+  echo "Full stage/release/research boundary: $boundary_full"
   echo "Recognition suite owned by separate automatic gate: $recognition_owner"
   exit 0
 }
@@ -24,6 +26,20 @@ changed="$(mktemp)"
 trap 'rm -f "$changed"' EXIT
 git diff --name-only --no-renames -z "$base" HEAD > "$changed" || emit true diff-failed
 [[ -s "$changed" ]] || emit true empty-diff
+# Ordinary MAIN development retains correctness and relevant integration.
+# Scale, research and repeated timing remain required at the existing
+# stage marker, release manifest, PR or explicit full boundary. Unknown
+# inputs, fixture/config changes and ambiguous comparisons stay full.
+if [[ "$GITHUB_EVENT_NAME" == push && "${GITHUB_REF_NAME:-}" == main ]]; then
+  boundary_full=false
+  while IFS= read -r -d '' path; do
+    case "$path" in
+      scripts/recognition-stage.txt|egui-app/Cargo.toml|egui-app/Cargo.lock|egui-app/packaging/*|src-tauri/resources/state-seed.json|tests/rust-migration/recognition/*) boundary_full=true; break ;;
+      egui-app/src/*|src-tauri/src/business_core/*|crates/bando-data-access/src/*|docs/*|scripts/ci-precision-scope.sh|.github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml) ;;
+      *) boundary_full=true; break ;;
+    esac
+  done < "$changed"
+fi
 # On an ordinary main push with a bounded known diff, the existing
 # recognition-core job owns the complete standalone suite if a path
 # guarantees its workflow is selected. PR merge diff and explicit runs

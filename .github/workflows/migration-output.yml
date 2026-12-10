@@ -82,12 +82,16 @@ jobs:
             --skip recipient_regressions::sender_direction_weight_grid_report \
             --skip recipient_regressions::sender_direction_failure_audit_report
       - name: Run existing recognition weight experiments and diagnostics when relevant
-        if: steps.precision.outputs.full != 'false' && steps.precision.outputs.recognition_owner != 'true'
+        if: steps.precision.outputs.recognition_owner != 'true' && (steps.precision.outputs.full != 'false' || steps.precision.outputs.boundary_full != 'false')
+        env:
+          BOUNDARY_FULL: ${{ steps.precision.outputs.boundary_full }}
         run: |
           set -euo pipefail
           cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::baseline_weight_experiment_report -- --exact --nocapture
-          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_weight_grid_report -- --exact --nocapture
-          cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_failure_audit_report -- --exact --nocapture
+          if [[ "$BOUNDARY_FULL" != false ]]; then
+            cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_weight_grid_report -- --exact --nocapture
+            cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml --lib recipient_regressions::sender_direction_failure_audit_report -- --exact --nocapture
+          fi
       - name: Verify ten native institution and recipient boundary cases
         if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml regressions::institution_ -- --nocapture

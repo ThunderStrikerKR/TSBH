@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 관련 deep PASS, opt1 비관련 Linux quick/연구 제외 PASS, Windows 분리 미완료 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 기존 quick 실증, 규모/연구/반복 timing 단계 경계 분리 반영 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PARTIAL: 관련 full 및 비관련 Linux quick 실증; Windows 분리 미완료 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 관련 정확성/종합 학습 유지, stage/PR/manifest/unknown full 분리 |
 | CI-05 | 캐시·실행 구조 개선 | PARTIAL: opt1 Linux cold 179.5s PASS; Windows/관련 opt1 실측 대기 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 장시간 검사 내부 감사 및 최소 개선안 수립, 전체 단축 미확정 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 실행 시점 분리 반영, Windows opt1 미완료 및 신규 자동 결과 대기 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -157,3 +157,13 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 새로 완료된 03ed0208 / 48522600612 recognition-core job 149068947338 원본 로그 회수: 10:12:44.519~10:15:44.017 UTC, 179.50s(2m59.5s), scope false only-known-unrelated-paths, quick, cold cache, optimized+debuginfo compile 118s, baseline correctness pair 약 26s, independent truth 약 13s, regression 362 PASS/3 ignored/5 filtered/11.85s, 연구 보고서 제외 및 diagnostics skipped. 독립 정답 sourceLinks 17→18/18, 기타 기존 필드 정답 보존. 이전 관련 deep Linux 13m03s와 비교 가능하나 범위/프로파일/Runner가 다르므로 순수 opt1 단축률 산출 금지. 이 시점 Windows job 149068948014 in_progress; 전체 성공 아님. 비관련 Linux 3분 Job 목표 실측 확인(전체 wall-clock 아님).
 
 최소 실행 계획(기존 CI-01/03/04/05 안에서만 관리): (1) 먼저 기존 opt1 Windows 일반 완료 결과 회수 및 관련 opt1 기존 자동 결과가 생기면 재사용; (2) 학습 원장/승인 보호/독립 정답/정확성은 일상 회귀에 유지, 1030 규모·27 grid·반복 timing은 연구/규모/성능 책임으로 분류하고 정책 변경 승인 범위에서만 단계 종결/배포/명시 full로 이동; (3) 종합 학습 test의 서로 다른 172개 입력 및 모든 승인/holdout 책임은 유지, fixture 단일 생성과 독립 검증 경계를 보호하며 동일 계산이 입증된 경우만 최소 수정; (4) opt1 후 남는 실제 독립 병목만 parallel shard 검토, cold compile/runner queue/Artifact 비용 포함. 일반 CI 3분 및 관련 5분은 목표, 기존 요구조건을 삭제하지 않고 충족 가능한지 미확정. 기존 검증 의무 완화, 신규 검증, 신규 CI, 재실행, 추가 빌드, 운영 엔진 변경 없음.
+
+### CI-01·CI-04 단계 경계와 개발 검사 분리 (2026-12-10)
+
+사용자 승인된 내부 감사 개선안 적용. 기준 MAIN 203b62e116ad66eecf9bb57990386cf06ef930d7. 기존 48522600612 Linux 149068947338 PASS(quick 179.50s, 362/0/3/5, 독립 field truth) 재사용, 원본 로그 반복 조회 없음. Windows 149068948014는 기존 workflow job 상태 확인 당시 첫 컴파일 단계 in_progress, learning 단계 pending. 완료 원본 로그 없음. 임의 통과 또는 성능 단축 판정 금지.
+
+- 기존 ci-precision-scope.sh에서 동일 git diff로 boundary_full을 추가 출력. ordinary MAIN의 확인된 업무 소스 및 CI 설정/문서 변경은 boundary=false; 단계 marker scripts/recognition-stage.txt, egui manifest/lock, packaging, seed, recognition fixture/검사 변경, unknown path, PR, 기존 명시 full, missing/ambiguous/empty diff는 full. 기존 learning/recognition full 및 owner 분류 유지. 신규 workflow/job/test 없음.
+- Windows ordinary 비관련 18개, related 19개(종합 학습 requested_type 실제 native worker/감사/holdout/승인·정책 독립성 포함), full 20개(A1000+B30 포함). 데이터 건수·검사 함수·기대값·병렬 스케줄링 및 opt1 Debug 단언 보존. 규모 검사만 단계 경계로 이동.
+- Linux ordinary 모든 변경의 고정 baseline correctness 20 및 independent truth 18, architecture/discovery/일반 회귀 유지. 관련 변경은 baseline_weight_experiment_report의 baseline-v1 동등성 및 4 profile pattern/정확성 검사도 유지. 27 grid, sender failure diagnostic, 100 timing samples + warmup은 full 경계로 이동. full 단계에서는 기존 baseline/4-profile/27-grid report schema 및 승인 금지 검증 모두 수행. migration-output의 독립 fallback도 동일 boundary 사용, 기존 owner/일반 회귀 보존.
+- AGENTS.md의 단계 경계 전체 CI 및 인식 업무추적표의 기존 종결·배포 승인 조건 유지: 단계 종결/배포 전 대상 revision의 기존 전체 검증 성공 증거가 필요하고, ordinary PASS를 full PASS로 인정하지 않는다. 기존 stage marker/egui release manifest 변경은 자동 full로 진입, 기존 PR/명시 full 경로 유지. 현재 실제 packager security.rs:163~206은 exact clean SHA 보안 두 workflow만 자동 차단한다. 이를 전체 학습 검증 자동 차단으로 오인하지 않으며 기존 보안 조건/packager 코드 변경 없음. 단계 marker/manifest가 변경되지 않는 로컬 배포는 기존 단계/배포 승인 심사에서 full 증거를 확인해야 한다(새 자동 차단 규칙이나 신규 수동 작업 신설 없음). 이번 작업 수동 CI 실행 없음.
+- 기존 종합 학습 172건/worker 격리/상태별 replay와 SQLite readback은 서로 다른 책임으로 유지. 연구 보고서 간 소량 중복 공용화·조건 분기 정리는 실제 성능 이득 입증 부족으로 변경 안 함. 일반 3분/관련 5분 목표이며 보장 아님. 최초 opt1 Windows compile 비용과 actual related 19 test 실행시간 미확정. 운영 Rust/Cargo manifests/lock/packager 변경 없음; 신규 검증, 추가 빌드, 기존 검사 반복 없음.
