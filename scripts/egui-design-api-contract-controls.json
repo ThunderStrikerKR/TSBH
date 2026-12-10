@@ -50,6 +50,7 @@
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ManagementDateSegmentEdge { Leading , Middle , Trailing }",
     "module | pub ( crate ) fn action ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn action_style ( role : ButtonRole , enabled : bool , review_white : bool ) -> ( f32 , Color32 , Color32 , Stroke ) {",
+    "module | pub ( crate ) fn action_while_locked ( ui : & mut Ui , label : & str , role : ButtonRole , eligible : bool ) -> Response {",
     "module | pub ( crate ) fn action_with_emphasis ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool , emphasis : Option < crate :: highlight :: Role > ) -> Response {",
     "module | pub ( crate ) fn action_with_min_width ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool , min_width : f32 , ) -> Response {",
     "module | pub ( crate ) fn calendar_day ( grid : & mut Ui , day : & str , width : f32 , selected : bool , today : bool ) -> Response {",

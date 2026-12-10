@@ -15,7 +15,8 @@
     "egui-app/src/layout.rs",
     "egui-app/src/button/mod.rs",
     "egui-app/src/drag_drop.rs",
-    "egui-app/src/window_state.rs"
+    "egui-app/src/window_state.rs",
+    "egui-app/src/popup/mod.rs"
   ],
   "visualStatus": "FAIL",
   "patchCommits": [
@@ -493,6 +494,20 @@
       "egui-app/src/navigation.rs": "ba90f0158e04c312d2a1183b1b012ee652d0e08e"
     },
     "scope": "Option 3: omit the entire recipient navigator for one manual-classification delivery, including name and surface. Remove superseded blank segment branches; keep existing fixed section header height, multi-delivery feedback and navigation, direct entry and reception unchanged.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "manualResizeStableAppearance": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "5ae73952982d895a2549f7dab9d040ad069fd454",
+    "files": {
+      "egui-app/src/manual_workspace.rs": "2677e8b124032010544417692c3fb826592987a4",
+      "egui-app/src/popup/mod.rs": "1d30c7c825260e89449514dbf64efdb21d0dfde8",
+      "egui-app/src/button/mod.rs": "34198ac157e16f556e48a4ac3f630f7e40cda9ab"
+    },
+    "scope": "During actual resize_manual_rows pending only, lock the existing modal worksheet without egui subtree fade; retain footer reset/apply settled-eligibility palette while native responses remain disabled. Remove duplicate panel disable and invalid/no-op resize dim. Nested prompts, native mutation serialization, other controls' local disabled states, data and geometry remain unchanged.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

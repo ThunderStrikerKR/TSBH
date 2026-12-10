@@ -590,6 +590,7 @@
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn body < R > ( & mut self , max_height : f32 , contents : impl FnOnce ( & mut Ui ) -> ( R , ModalEditorBodyGeometry ) , ) -> R {",
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn body_region < R > ( & mut self , contents : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn disable ( & mut self ) {",
+    "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn lock_input_without_fade ( & mut self ) {",
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn footer ( & mut self , leading : impl FnOnce ( & mut Ui ) , trailing : impl FnOnce ( & mut Ui ) , ) {",
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn footer_single < R > ( & mut self , actions : impl FnOnce ( & mut Ui ) -> R ) -> egui :: InnerResponse < R > {",
     "impl ModalEditorWorkspace < ' _ > | pub ( crate ) fn framed_region < R > ( & mut self , contents : impl FnOnce ( & mut Ui ) -> R ) -> R {",

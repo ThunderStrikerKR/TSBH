@@ -270,6 +270,13 @@ impl ModalEditorWorkspace<'_> {
 
     pub(crate) fn disable(&mut self){self.ui.disable();}
 
+    /// Lock interaction on a retained snapshot during a short native mutation.
+    /// The local style prevents egui from dimming the entire worksheet tree.
+    pub(crate) fn lock_input_without_fade(&mut self){
+        self.ui.visuals_mut().disabled_alpha=1.0;
+        self.ui.disable();
+    }
+
     fn before_body(&mut self){
         let top=self.ui.cursor().top();
         let target=self.geometry.header.map(|r|r.bottom()).unwrap_or(top)

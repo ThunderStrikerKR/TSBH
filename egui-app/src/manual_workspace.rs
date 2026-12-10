@@ -2211,7 +2211,7 @@ impl ManualWorkspace {
                                                 self.error=Some(error);
                                             }
                                         }
-                                        count_resize_requested=true;
+                                        count_resize_requested=self.busy() || self.remove_recipient_pending.is_some();
                                     }
                                     crate::ui_primitives::form_field_label(right,"배송 건수");
                                 }
@@ -2219,11 +2219,17 @@ impl ManualWorkspace {
                         }
                     );
                     if close_clicked{open=false;}
-                    // Prompts and asynchronous native mutations own input while
-                    // open. The background worksheet remains visible but inert.
-                    if self.busy() || self.product_dialog_open() ||
+                    // Real dialogs and unrelated mutations keep the existing
+                    // disabled presentation. A short shipment resize locks the
+                    // same input without fading the retained worksheet snapshot.
+                    let modal_pending=self.product_dialog_open() ||
                         self.remove_recipient_pending.is_some() ||
-                        self.reset_pending || self.confirm_apply || self.confirm_discard {
+                        self.reset_pending || self.confirm_apply || self.confirm_discard;
+                    let resize_locked=!modal_pending && self.busy() && self.action_pending
+                        && self.last_action.as_deref()==Some("resize_manual_rows");
+                    if resize_locked{
+                        workspace.lock_input_without_fade();
+                    }else if self.busy() || modal_pending {
                         workspace.disable();
                     }
                     let Some((busy,has_pending_quantity))=workspace.body_region(|ui|{
@@ -2332,7 +2338,7 @@ impl ManualWorkspace {
                                         panel.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,panel_width);
                                         crate::ui_layout::geometry::reserve_min_height(panel,height.max(0.0));
                                         crate::ui_layout::apply_spacing_role(panel,crate::ui_layout::SpacingRole::WorkflowDetail);
-                                        if count_resize_requested {panel.disable();}
+                                        if count_resize_requested && panel.is_enabled(){panel.disable();}
                                         let can_switch=!busy
                                             && !count_resize_requested;
                                         let can_mutate=can_switch &&
@@ -2738,18 +2744,28 @@ impl ManualWorkspace {
                     workspace.footer(|left|{
                             // Reset is a destructive worksheet operation with its
                             // existing confirmation, not a toolbar filter.
-                            if crate::button::action(left,"초기화",ButtonRole::Danger,
-                                !busy && input_settled
-                            ).clicked(){
+                            let reset_button=if resize_locked{
+                                crate::button::action_while_locked(left,"초기화",
+                                    ButtonRole::Danger,input_settled)
+                            }else{
+                                crate::button::action(left,"초기화",ButtonRole::Danger,
+                                    !busy && input_settled)
+                            };
+                            if reset_button.clicked(){
                                 if input_settled {
                                     self.reset_pending=true;
                                 }
                             }
                         },
                         |right|{
-                            let apply_button=crate::button::action(right,"초안에 적용",
-                                ButtonRole::Primary,!busy && input_settled &&
-                                    !has_pending_quantity);
+                            let eligible=input_settled && !has_pending_quantity;
+                            let apply_button=if resize_locked{
+                                crate::button::action_while_locked(right,"초안에 적용",
+                                    ButtonRole::Primary,eligible)
+                            }else{
+                                crate::button::action(right,"초안에 적용",
+                                    ButtonRole::Primary,!busy && eligible)
+                            };
                             let apply_clicked=apply_button.clicked();
                             if apply_clicked{apply=true;}
                         }
