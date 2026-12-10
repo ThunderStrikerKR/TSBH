@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합 최신570.36s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합 기존570.36s·신규 완료793.34s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -941,3 +941,22 @@ DA 검사 결과: 문서 승인 재현1, history7, order_edit6, backup13, 상품
 **나머지:** 89666687/247ddd88은 공유 DA 및 업무 변경으로 D05 무관 혼합 비적격. 89666687 XLSX48674893723 SUCCESS와 247ddd88 XLSX48676219762 FAILURE는 metadata만, 원본 미회수; 최신74143b4d에서는 XLSX run 없음. 신규 일반/관련 성공 실측 원본은 interaction48674893655 in_progress, 48676219639 cancelled, 48676428952 pending으로 미확보. 최신 compile48676428973 in_progress, 이전89666687 compile48674893793 failure. 최신 정식 full/PR/dispatch 신규 없음. 이전 layout 실패와 다른 SHA의 success를 동일 SHA 복구나 배포 승인으로 승계하지 않음. 기존 211.28s/570.36s/DA31.67s 유지. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 종결/보류 유지. 신규 확정 최적화 결함 없음; 타 차수 실패 원본/수정 범위 제외.
 
 docs/ci-test-routing.md CT-01-E 설명1행 및 본 절만 갱신, 기존 이력 유지. 기존 blob/tree/commit, expected_sha CAS(force=false), [skip ci]. 신규 검사/빌드/수동 CI/시험용 커밋/기존 성공 원본 반복/운영 및 CI 변경/Work 없음.
+
+### 279차 후속 — UI-16G 신규 완료 혼합 프로파일 편차 (2026-12-11)
+
+직전 ece6e234 이후 운영 SHA 추가 없음. 89666687ef4cf6ef128277b8c495cc62089523fe interaction48674893655 23:55:31Z SUCCESS 신규 완료. Windows149610226565 SUCCESS 원본 최초 회수, Linux149610226730 SUCCESS metadata(sender diagnostic skipped). learning=true related-or-unknown, boundary_full=false, opt1/debug1, 독립 DA opt0, 기존 cache exact hit 약346MB. compile행3, 결과125행/합산517 pass/0 fail(고유 수 아님), 핵심 학습19/0/0. 실제 Worker start62 orders/2 contexts/prior20; finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. 로그 첫23:42:16.1027547Z~마지막23:55:29.4435181Z =793.3407634s(정식 job duration 아님).
+
+| 관련 혼합 | 기존 ed51cc6a | 신규 89666687 | 차이 |
+|---|---:|---:|---:|
+| egui/DA 의존성 Cargo Finished | 299s | 412s | +113s |
+| DA 독립 Cargo Finished | 31.67s | 45.04s | +13.37s |
+| 주요 컴파일 합 | 330.67s | 457.04s | +126.37s |
+| 핵심 학습19 | 138.44s | 207.64s | +69.20s |
+| 기타 미분리 | 101.25s | 128.66s | +27.41s |
+| 로그 구간 | 570.36s | 793.34s | +222.98s |
+
+관측 +39.10%, 관련300s 목표 +493.34s. 기존691.18/570.36s 및 DA40.06/31.67s 증거 보존. 동일 cache/profile이나 다른 SHA/runner/source/작업량이므로 최적화 퇴행 또는 인과 단정 금지. Rust egui test27/DA lib test8/DA lib2 warnings 및 Node20 deprecation 잔존. MC-01-D CLOSED(177→40.06s 기존 근거), MC-01-E PARTIAL(일반211.28s 유지, 3/5분/full/Error·Warning0 미충족).
+
+신규 metadata: 247ddd88 reception48676219687 SUCCESS, freight48676219729 FAILURE; 74143b4d cell48676428924 SUCCESS, interaction48676428952 in_progress. 89666687 전체13 success12/failure1; 247ddd88 전체13 success5/failure2/cancelled6; 74143b4d 전체9 success6/in_progress3. freight 실패 상세 원인 미회수/타 차수 수정 제외. D05 무관 혼합/최신 정식 full/PR/dispatch 신규 없음. CT-01-E 기존705 runner-seconds 유지, 순절감 근거 없음. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH, 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음. exact-SHA 보안/배포 승인 승계 없음.
+
+문서 MC-01-E 설명1행 및 본 절만 갱신, 기존 원자적 commit/CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 설정 수정 및 Work 없음.
