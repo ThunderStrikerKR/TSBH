@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{BufRead,BufReader},path::{Path,PathBuf},time::Duration};
+use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{BufRead,BufReader,Read,Write},path::{Path,PathBuf},sync::{Mutex,OnceLock},time::Duration};
 
 const SCHEMA:&str="
 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -189,20 +189,12 @@ fn files(folder:&Path,full:bool)->Result<BTreeMap<String,Pair>,String>{
     }
     Ok(pairs)
 }
-pub(crate) fn pick_source_folder()->Option<PathBuf>{
-    #[cfg(windows)]
-    {rfd::FileDialog::new().pick_folder()}
-    #[cfg(not(windows))]
-    {None}
-}
-pub(crate) fn install_full(folder:&Path,day:&str)->Result<(),String>{
+fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str)->Result<(),String>{
     let _=date(day)?;
     let pairs=files(folder,true)?;
     // Whole-country files are expected, not an individual province. Do not
     // claim completeness from a filename alone; require the full regional set.
     if pairs.len()<16{return Err("전국 전체분의 시도별 주소·관련지번 파일을 모두 준비하세요.".into());}
-    let mut conn=open_write()?;
-    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     tx.execute_batch(SCHEMA).map_err(db_error)?;
     tx.execute_batch("DELETE FROM related_lots; DELETE FROM addresses;").map_err(db_error)?;
     let mut count=0;
@@ -222,12 +214,10 @@ pub(crate) fn install_full(folder:&Path,day:&str)->Result<(),String>{
     set_meta(&tx,"regions",&provinces.len().to_string())?;
     set_meta(&tx,"date",day)?;
     set_meta(&tx,"source","juso-rnaddrkor-v1")?;
-    tx.commit().map_err(db_error)
+    Ok(())
 }
-pub(crate) fn apply_daily(folder:&Path)->Result<(),String>{
+fn apply_daily(tx:&Transaction<'_>,folder:&Path)->Result<(),String>{
     let pairs=files(folder,false)?;
-    let mut conn=open_write()?;
-    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     if meta(&tx,"source")?.as_deref()!=Some("juso-rnaddrkor-v1"){return Err("주소 전체분을 먼저 설치하세요.".into());}
     let mut last=date(&meta(&tx,"date")?.ok_or("주소 전체분 기준일이 없습니다.")?)?;
     for (day,(a,b)) in pairs{
@@ -240,13 +230,13 @@ pub(crate) fn apply_daily(folder:&Path)->Result<(),String>{
         set_meta(&tx,"date",&day)?;
         last=next;
     }
-    tx.commit().map_err(db_error)
+    Ok(())
 }
-pub(crate) fn status()->Result<String,String>{
+fn status()->Result<String,String>{
     if !path()?.is_file(){return Ok("주소 데이터 미설치".into());}
     let conn=open_read()?;
-    let day=meta(&conn,"date")?.ok_or("정상 설치된 주소 데이터가 없습니다.")?;
-    let count:i64=conn.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
+    let Some(day)=meta(&conn,"date")? else{return Ok("주소 데이터 미설치".into())};
+    let count=meta(&conn,"addressCount")?.unwrap_or_else(||"미확인".into());
     let regions=meta(&conn,"regions")?.unwrap_or_else(||"미확인".into());
     Ok(format!("자료 기준일: {day} / {regions}개 시도 / 사용 가능 주소: {count}건"))
 }
@@ -258,8 +248,9 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     if full!=query&&!full.strip_prefix(query.as_str()).is_some_and(|tail|tail.starts_with(' ')){
         return Err("입력한 기본 주소가 현재 주소와 일치하지 않습니다.".into());
     }
-    let conn=open_read()?;
-    let mut stmt=conn.prepare("WITH matches AS (
+    let mut conn=open_read()?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let mut stmt=tx.prepare("WITH matches AS (
         SELECT id,road_code,level,main,sub FROM addresses WHERE road=?1 AND active=1
         UNION SELECT id,road_code,level,main,sub FROM addresses WHERE jibun=?1 AND active=1
         UNION SELECT id,road_code,level,road_main,road_sub FROM related_lots WHERE jibun=?1 AND active=1
@@ -280,6 +271,179 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     info["detailAddress"]=json!(full[query.len()..].trim());
     info["verifiedAddress"]=json!(address);
     info["verifiedAt"]=json!(chrono::Utc::now().to_rfc3339());
-    info["dataDate"]=json!(meta(&conn,"date")?.ok_or("주소 DB 기준일 누락")?);
+    info["dataDate"]=json!(meta(&tx,"date")?.ok_or("주소 DB 기준일 누락")?);
     Ok(json!({"postcode":code,"officialAddress":info}))
+}
+
+
+// Distribution contract: a developer-published, immutable full archive and
+// ordered daily archives. The manifest is published last. No user credentials,
+// no arbitrary download URL, and no assumption that an asset already exists.
+const RELEASE:&str="https://github.com/ThunderStrikerKR/TSBH/releases/download/address-data-v1/";
+const MAX_ARCHIVE:u64=2_000_000_000;
+const MAX_EXTRACT:u64=8_000_000_000;
+static SYNC_LOCK:Mutex<()>=Mutex::new(());
+static STATUS:OnceLock<Mutex<String>>=OnceLock::new();
+fn show_status(text:String){if let Ok(mut state)=STATUS.get_or_init(||Mutex::new("주소 데이터 확인 중".into())).lock(){*state=text;}}
+pub(crate) fn display_status()->String{
+    STATUS.get_or_init(||Mutex::new("주소 데이터 확인 중".into())).lock()
+        .map(|v|v.clone()).unwrap_or_else(|_|"주소 데이터 상태 확인 실패".into())
+}
+pub(crate) fn syncing()->bool{SYNC_LOCK.try_lock().is_err()}
+fn http()->Result<reqwest::blocking::Client,String>{
+    reqwest::blocking::Client::builder().https_only(true)
+        .connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(1800))
+        .redirect(reqwest::redirect::Policy::custom(|attempt|{
+            if attempt.previous().len()<5&&attempt.url().scheme()=="https"&&
+               matches!(attempt.url().host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com")){
+                attempt.follow()
+            }else{attempt.stop()}
+        })).build().map_err(|_|"주소 데이터 다운로드 준비 실패".into())
+}
+#[derive(Clone)]
+struct Asset{day:String,name:String,hash:String,size:u64}
+fn asset(v:&Value,kind:&str)->Result<Asset,String>{
+    let day=v["date"].as_str().ok_or("배포 자료 기준일 누락")?.to_owned();
+    date(&day)?;
+    let hash=v["sha256"].as_str().ok_or("배포 자료 해시 누락")?.to_owned();
+    if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)){return Err("배포 자료 해시 오류".into());}
+    let name=format!("{kind}-{day}-{hash}.zip");
+    if v["name"].as_str()!=Some(name.as_str()){return Err("배포 자료 이름 오류".into());}
+    let limit=if kind=="full"{MAX_ARCHIVE}else{128*1024*1024};
+    let size=v["size"].as_u64().filter(|n|*n>0&&*n<=limit).ok_or("배포 자료 크기 오류")?;
+    Ok(Asset{day,name,hash,size})
+}
+fn manifest(client:&reqwest::blocking::Client)->Result<Vec<Asset>,String>{
+    let response=client.get(format!("{RELEASE}manifest.json")).send()
+        .map_err(|_|"주소 데이터 배포 서버 연결 실패")?;
+    if !response.status().is_success(){return Err("공식 주소 데이터 배포본이 아직 준비되지 않았거나 일시적으로 사용할 수 없습니다.".into());}
+    let mut raw=Vec::new();
+    response.take(1024*1024+1).read_to_end(&mut raw).map_err(io_error)?;
+    if raw.len()>1024*1024{return Err("주소 배포 목록 크기 오류".into());}
+    let v:Value=serde_json::from_slice(&raw).map_err(|_|"주소 배포 목록 형식 오류")?;
+    if v["schemaVersion"]!=1||v["source"]!="MOIS-JUSO-RNADDRKOR"{return Err("지원하지 않는 주소 배포 규격".into());}
+    let mut list=vec![asset(&v["full"],"full")?];
+    let daily=v["daily"].as_array().filter(|a|a.len()<=400).ok_or("주소 변동자료 목록 오류")?;
+    let mut prev=date(&list[0].day)?;
+    for item in daily{
+        let next=asset(item,"daily")?;
+        let d=date(&next.day)?;
+        if prev.succ_opt()!=Some(d){return Err("주소 배포 목록에 누락된 변동일이 있습니다.".into());}
+        list.push(next);prev=d;
+    }
+    let today=(chrono::Utc::now()+chrono::Duration::hours(9)).date_naive();
+    if prev>today{return Err("주소 배포 자료 기준일 오류".into());}
+    Ok(list)
+}
+fn chain(list:&[Asset])->String{
+    use sha2::{Digest,Sha256};
+    let mut hash=Sha256::new();
+    for a in list{hash.update(a.day.as_bytes());hash.update(a.hash.as_bytes());}
+    format!("{:x}",hash.finalize())
+}
+struct Stage(PathBuf);
+impl Drop for Stage{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+fn fetch_archive(client:&reqwest::blocking::Client,asset:&Asset,folder:&Path,full:bool)->Result<(),String>{
+    use sha2::{Digest,Sha256};
+    fs::create_dir(folder).map_err(io_error)?;
+    let zip_path=folder.join("download.zip");
+    let mut response=client.get(format!("{RELEASE}{}",asset.name)).send().map_err(|_|"주소 자료 다운로드 실패")?;
+    if !response.status().is_success(){return Err("주소 자료 배포 파일을 찾을 수 없습니다.".into());}
+    let mut out=File::create(&zip_path).map_err(io_error)?;
+    let mut hash=Sha256::new();let mut total=0u64;let mut buf=[0u8;65536];
+    loop{
+        let n=response.read(&mut buf).map_err(io_error)?;if n==0{break;}
+        total+=n as u64;
+        if total>asset.size{return Err("주소 자료 다운로드 크기 불일치".into());}
+        hash.update(&buf[..n]);out.write_all(&buf[..n]).map_err(io_error)?;
+    }
+    drop(out);
+    if total!=asset.size||format!("{:x}",hash.finalize())!=asset.hash{return Err("주소 자료 다운로드 무결성 오류".into());}
+    let mut archive=zip::ZipArchive::new(File::open(&zip_path).map_err(io_error)?).map_err(|_|"주소 자료 ZIP 오류")?;
+    let mut extracted=0u64;let mut names=BTreeSet::new();
+    for i in 0..archive.len(){
+        let mut entry=archive.by_index(i).map_err(|_|"주소 자료 ZIP 항목 오류")?;
+        if entry.is_dir(){continue;}
+        let name=entry.name().rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
+        let keep=if full{
+            name.starts_with("rnaddrkor_")||name.starts_with("jibun_rnaddrkor_")
+        }else{name.starts_with(&format!("alterd.jusukr.{}.",asset.day))};
+        if !keep||!name.ends_with(".txt"){continue;}
+        if !name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))||!names.insert(name.clone()){
+            return Err("주소 자료 ZIP 파일명 오류 또는 중복".into());
+        }
+        let size=entry.size();
+        let limit=if full{MAX_EXTRACT}else{256*1024*1024};
+        extracted=extracted.checked_add(size).filter(|n|*n<=limit).ok_or("주소 자료 압축 해제 크기 초과")?;
+        let mut target=File::create(folder.join(name)).map_err(io_error)?;
+        let copied=std::io::copy(&mut entry.by_ref().take(size+1),&mut target).map_err(io_error)?;
+        if copied!=size{return Err("주소 자료 압축 해제 크기 오류".into());}
+    }
+    drop(archive);fs::remove_file(zip_path).map_err(io_error)?;
+    // Use the same format and pairing rules as the existing importer.
+    let pairs=files(folder,full)?;
+    if !full&&(pairs.len()!=1||!pairs.contains_key(&asset.day)){return Err("일변동자료 기준일 불일치".into());}
+    Ok(())
+}
+fn installed()->Option<(String,String)>{
+    let conn=open_read().ok()?;
+    Some((meta(&conn,"date").ok()??,meta(&conn,"archiveChain").ok().flatten().unwrap_or_default()))
+}
+fn synchronize_inner(allow_install:bool)->Result<(),String>{
+    let current=installed();
+    if current.is_none()&&!allow_install{return Ok(());}
+    let client=http()?;let assets=manifest(&client)?;
+    let latest=assets.last().ok_or("주소 배포 자료 없음")?;
+    if let Some((day,_))=&current{
+        if day.as_str()>latest.day.as_str(){return Err("현재 주소 DB보다 오래된 배포 자료는 적용하지 않습니다.".into());}
+    }
+    let start=current.as_ref().and_then(|(day,old_chain)|{
+        assets.iter().position(|a|&a.day==day).filter(|i|chain(&assets[..=*i])==*old_chain).map(|i|i+1)
+    }).unwrap_or(0);
+    if start==assets.len(){return Ok(());}
+    let db=path()?;let parent=db.parent().ok_or("주소 DB 경로 오류")?;
+    let stage_path=parent.join(format!("stage-{}",uuid::Uuid::new_v4()));
+    fs::create_dir(&stage_path).map_err(io_error)?;
+    let stage=Stage(stage_path);
+    for (i,item) in assets.iter().enumerate().skip(start){
+        show_status(format!("주소 자료 다운로드·압축 해제 중 ({}/{})",i-start+1,assets.len()-start));
+        fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
+    }
+    show_status("주소 데이터베이스 반영 중".into());
+    let mut conn=open_write()?;
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
+    for (i,item) in assets.iter().enumerate().skip(start){
+        let folder=stage.0.join(i.to_string());
+        if i==0{install_full(&tx,&folder,&item.day)?;}else{apply_daily(&tx,&folder)?;}
+    }
+    let count:i64=tx.query_row("SELECT COUNT(*) FROM addresses WHERE active=1",[],|r|r.get(0)).map_err(db_error)?;
+    set_meta(&tx,"addressCount",&count.to_string())?;
+    set_meta(&tx,"archiveChain",&chain(&assets))?;
+    tx.commit().map_err(db_error)
+}
+pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
+    let _guard=SYNC_LOCK.try_lock().map_err(|_|"주소 데이터 작업이 이미 진행 중입니다.")?;
+    if cfg!(test)||crate::business_state::test_launch(){return Err("격리 검증 환경에서는 운영 주소 DB를 사용하지 않습니다.".into());}
+    show_status("주소 데이터 배포 상태 확인 중".into());
+    let result=synchronize_inner(allow_install);
+    let local=status().unwrap_or_else(|_|"정상 설치된 주소 데이터 없음".into());
+    match result{
+        Ok(())=>{show_status(local.clone());Ok(local)},
+        Err(error)=>{show_status(format!("{local} / {error}"));Err(error)}
+    }
+}
+pub(crate) fn initialize(ctx:&eframe::egui::Context){
+    if cfg!(test)||!cfg!(windows)||crate::business_state::test_launch(){return;}
+    let ctx=ctx.clone();
+    std::thread::spawn(move||{
+        show_status(status().unwrap_or_else(|_|"주소 데이터 미설치 또는 읽기 오류".into()));
+        ctx.request_repaint();
+        if installed().is_none(){return;}
+        let Some(stamp)=crate::window_state::ui_state_path("address-update-attempt.txt")else{return};
+        let day=(chrono::Utc::now()+chrono::Duration::hours(9)).date_naive().format("%Y%m%d").to_string();
+        if fs::read_to_string(&stamp).ok().as_deref()==Some(day.as_str()){return;}
+        if crate::window_state::write_atomic(&stamp,day.as_bytes()).is_err(){return;}
+        let _=synchronize(false);
+        ctx.request_repaint();
+    });
 }

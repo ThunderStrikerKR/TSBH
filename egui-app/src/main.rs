@@ -11715,6 +11715,7 @@ fn main() -> eframe::Result<()> {
             typography::install(&cc.egui_ctx);
             ui_effects::set_level(&cc.egui_ctx,window_state::load_effect_level());
             holiday_calendar::initialize(&cc.egui_ctx);
+            address_service::initialize(&cc.egui_ctx);
             let brand_texture = cc.egui_ctx.load_texture(
                 "bando-original-brand",
                 brand_image,

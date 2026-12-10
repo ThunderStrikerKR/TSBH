@@ -23,7 +23,7 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
-enum AddressReply{Database(String),Cancelled,Sender{address:String,postcode:String,result:Value}}
+enum AddressReply{Database(String),Sender{address:String,postcode:String,result:Value}}
 
 pub struct SettingsView{
     tab:SettingsTab,
@@ -39,8 +39,6 @@ pub struct SettingsView{
     reload_confirmation:bool,
     pub error:Option<String>,
     notice:Option<String>,
-    address_date:String,
-    address_status:String,
     address_query:String,
     address_job:crate::latest_job::LatestJob<AddressReply>,
 }
@@ -233,7 +231,7 @@ impl SettingsView{
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
-            error:None,notice:None,address_date:String::new(),address_status:"상태 확인 필요".into(),address_query:String::new(),
+            error:None,notice:None,address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default()
         }
     }
@@ -269,8 +267,7 @@ impl SettingsView{
     pub fn poll(&mut self,ctx:&Context){
         if let Some(answer)=self.address_job.poll(){
             match answer{
-                Ok(AddressReply::Database(status))=>self.address_status=status,
-                Ok(AddressReply::Cancelled)=>{},
+                Ok(AddressReply::Database(status))=>self.notice=Some(status),
                 Ok(AddressReply::Sender{address,postcode,result})=>{
                     if field(&self.draft,"senderAddress")==address&&field(&self.draft,"senderPostcode")==postcode{
                         self.draft["senderPostcode"]=result["postcode"].clone();
@@ -883,31 +880,15 @@ impl SettingsView{
     }
     fn show_system(&mut self,ui:&mut Ui){
         card(ui,"주소 데이터 관리",|area|{
-            let enabled=cfg!(windows)&&!self.busy();
-            area.label(typography::body(&self.address_status));
-            area.label(typography::body("공식 한글 주소 및 관련지번 TXT를 압축 해제한 폴더를 선택하세요."));
-            crate::popup::modal_labeled_row(area,"전체분 기준일",|line|{
-                let width=line.available_width();
-                crate::input::flexible_text_field(line,&mut self.address_date,width,"YYYYMMDD");
-            });
-            if crate::button::action(area,"전체분 설치",ButtonRole::Primary,
-                enabled&&!self.address_date.trim().is_empty()).clicked(){
-                let date=self.address_date.trim().to_owned();
-                self.begin_address_job(area.ctx(),move||{
-                    let Some(folder)=crate::address_service::pick_source_folder() else{return Ok(AddressReply::Cancelled)};
-                    crate::address_service::install_full(&folder,&date)?;
-                    Ok(AddressReply::Database(crate::address_service::status()?))
-                });
-            }
-            if crate::button::action(area,"일변동분 반영",ButtonRole::Standard,enabled).clicked(){
+            let updating=crate::address_service::syncing();
+            let enabled=cfg!(windows)&&!self.busy()&&!updating;
+            area.label(typography::body(&crate::address_service::display_status()));
+            area.label(typography::body("설치 후 매일 첫 실행 시 자동으로 갱신합니다."));
+            if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
+            if crate::button::action(area,"주소 데이터 설치·업데이트",ButtonRole::Primary,enabled).clicked(){
                 self.begin_address_job(area.ctx(),||{
-                    let Some(folder)=crate::address_service::pick_source_folder() else{return Ok(AddressReply::Cancelled)};
-                    crate::address_service::apply_daily(&folder)?;
-                    Ok(AddressReply::Database(crate::address_service::status()?))
+                    Ok(AddressReply::Database(crate::address_service::synchronize(true)?))
                 });
-            }
-            if crate::button::action(area,"상태 확인",ButtonRole::Standard,enabled).clicked(){
-                self.begin_address_job(area.ctx(),||Ok(AddressReply::Database(crate::address_service::status()?)));
             }
         });
         card(ui,"프로그램 정보",|area|{
