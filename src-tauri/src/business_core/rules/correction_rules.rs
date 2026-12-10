@@ -258,12 +258,16 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
         "mark_factory_delivered"=>{
             let sid=required_str(payload,"shipmentId")?;
             if ship_idx(&state,sid).is_none(){return Err("배송 건을 선택하세요.".into());}
+            let origin=payload.get("origin").and_then(Value::as_str).filter(|s|!s.is_empty()).unwrap_or("FACTORY");
+            let queue_id=str_field(payload,"queueId");
+            if origin!="FACTORY"&&queue_id.is_empty(){return Err("외부 출고 요청 대상을 선택하세요.".into());}
             let indexes=rows(field(&state["workflow"],"queue")).iter().enumerate()
                 .filter(|(_,q)|str_field(q,"shipmentId")==sid &&
-                    str_field(q,"origin")=="FACTORY" &&
+                    str_field(q,"origin")==origin && super::shipping::queue_dispatch_mode(q)==Some("REQUEST") &&
+                    (queue_id.is_empty()||str_field(q,"id")==queue_id)&&
                     str_field(q,"status")=="EXPORTED")
                 .map(|(i,_)|i).collect::<Vec<_>>();
-            if indexes.is_empty(){return Err("작성한 공장 엑셀이 없습니다.".into());}
+            if indexes.is_empty(){return Err("작성한 외부 출고 엑셀이 없습니다.".into());}
             let now=required_str(payload,"now")?.to_string();
             for i in indexes {
                 let q=&mut state["workflow"]["queue"][i];
@@ -274,9 +278,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             }
             let has_event=rows(field(&state["workflow"],"events")).iter().any(|e|
                 super::terminology::canonical_event_action(str_field(e,"action"))==super::terminology::FACTORY_DELIVERY_CONFIRMED&&
-                rows(field(e,"shipmentIds")).iter().any(|x|x.as_str()==Some(sid)));
+                rows(field(e,"shipmentIds")).iter().any(|x|x.as_str()==Some(sid))&&
+                (if origin=="FACTORY"{str_field(field(e,"after"),"origin").is_empty()||str_field(field(e,"after"),"origin")==origin}
+                else{str_field(field(e,"after"),"origin")==origin}));
             if !has_event{
-                push_event(&mut state,payload,0,super::terminology::FACTORY_DELIVERY_CONFIRMED,sid,None,None)?;
+                let after=(origin!="FACTORY").then(||json!({"origin":origin,"queueId":queue_id}));
+                push_event(&mut state,payload,0,super::terminology::FACTORY_DELIVERY_CONFIRMED,sid,None,after)?;
             }
         }
         "mark_collected"=>{
@@ -300,15 +307,23 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             }
             let si=si.unwrap();
             if rows(field(&state["workflow"],"queue")).iter().any(|q|
-                str_field(q,"shipmentId")==sid&&str_field(q,"origin")=="STORE"&&
+                str_field(q,"shipmentId")==sid&&
+                super::shipping::queue_dispatch_mode(q)!=Some("REQUEST")&&
                 ["EXPORTED","STORE_SENT"].contains(&str_field(q,"status"))){
                 return Err("매장 Excel 출력 또는 발송 이력이 있어 전체 출고를 복구할 수 없습니다.".into());
             }
             let indexes=rows(field(&state["workflow"],"queue")).iter().enumerate()
                 .filter(|(_,q)|str_field(q,"shipmentId")==sid &&
-                    str_field(q,"origin")=="FACTORY" &&
+                    super::shipping::queue_dispatch_mode(q)==Some("REQUEST") &&
                     str_field(q,"status")=="EXPORTED")
                 .map(|(i,_)|i).collect::<Vec<_>>();
+            // Reopening is shipment-wide: reject any dispatch evidence,
+            // including a reply or direct shipment already sent.
+            let ship=&state["workflow"]["shipments"][si];
+            if field(ship,"tracking").as_object().is_some_and(|m|m.values().any(has_value))||
+                rows(field(&state["workflow"],"deliveries")).iter().any(|d|str_field(d,"shipmentId")==sid){
+                return Err("송장 또는 배송 완료 기록이 있어 복구할 수 없습니다.".into());
+            }
             if indexes.is_empty()||indexes.iter().any(|i|
                 field(&state["workflow"]["queue"][*i],"fileOnly").as_bool()!=Some(true)||
                 has_value(field(&state["workflow"]["queue"][*i],"factoryDeliveredAt"))){
@@ -324,6 +339,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
                     return Err("기존 출력 스냅샷을 보존한 뒤 복구하세요.".into());
                 }
             }
+            let mut indexes=indexes;
+            indexes.extend(rows(field(&state["workflow"],"queue")).iter().enumerate()
+                .filter(|(_,q)|str_field(q,"shipmentId")==sid&&str_field(q,"status")=="QUEUED")
+                .map(|(i,_)|i));
             let ids=indexes.iter().map(|i|field(&state["workflow"]["queue"][*i],"id").clone())
                 .collect::<Vec<_>>();
             for i in indexes {

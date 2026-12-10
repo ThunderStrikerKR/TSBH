@@ -143,10 +143,14 @@ impl QueueRow{
     }
 }
 fn records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:&str)->Vec<QueueRow>{
+    queue_records(state,reads,origin,mode,search,false)
+}
+fn queue_records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:&str,include_exported:bool)->Vec<QueueRow>{
     let mut result=Vec::new();
     let query=search.to_lowercase();
     for q in rows(&state["workflow"]["queue"]){
-        if (!origin.is_empty()&&text(q,"origin")!=origin)||text(q,"status")!="QUEUED"||
+        if (!origin.is_empty()&&text(q,"origin")!=origin)||
+            !(text(q,"status")=="QUEUED"||(include_exported&&text(q,"status")=="EXPORTED"))||
             mode.is_some_and(|mode|bando_data_access::queue_dispatch_mode(q)!=Some(mode)){continue}
         let Some(ship)=find(&state["workflow"]["shipments"],text(q,"shipmentId")) else {continue};
         let Some(order)=find(&state["orders"],text(ship,"orderId")) else {continue};
@@ -775,8 +779,13 @@ impl ExcelManager{
             .filter(|r|r.order_id()==id&&!r.legacy).collect::<Vec<_>>();
         let entry=order_entries.iter().find(|r|bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT"))
             .or_else(||order_entries.first());
-        let direct_entries=order_entries.iter().filter(|r|
+        let exported_entries=queue_records(state,&snapshot.shipments,"",None,"",true).into_iter()
+            .filter(|r|r.order_id()==id&&!r.legacy&&text(&r.queue,"status")=="EXPORTED").collect::<Vec<_>>();
+        let direct_entries=order_entries.iter().chain(exported_entries.iter()).filter(|r|
             bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")).collect::<Vec<_>>();
+        let requests=exported_entries.iter().filter(|r|
+            bando_data_access::queue_dispatch_mode(&r.queue)==Some("REQUEST")&&
+            r.queue["fileOnly"]==true&&text(&r.queue,"factoryDeliveredAt").is_empty()).collect::<Vec<_>>();
         let customer=entry.map(QueueRow::customer).unwrap_or_else(||{
             if text(order,"orderType")=="RETAIL"{"반도스탠드".to_owned()}
             else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
@@ -789,7 +798,7 @@ impl ExcelManager{
             text(s,"orderId")==id && s["transferred"]==true && s["legacyArchived"]!=true &&
             s["quickSnapshot"].is_object() && text(s,"quickDriverPhone").is_empty());
         let quick_sent=rows(&state["workflow"]["shipments"]).iter().any(|s|text(s,"orderId")==id && s["legacyArchived"]!=true && !text(s,"quickDriverPhone").is_empty());
-        let (parcel_writable,restore_writable)=management_permissions(writable,quick_sent,entry.is_some(),quick_pending.is_some());
+        let (_parcel_writable,restore_writable)=management_permissions(writable,quick_sent,entry.is_some(),quick_pending.is_some());
         let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
             .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
         let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
@@ -802,6 +811,7 @@ impl ExcelManager{
         let retail=text(order,"orderType")=="RETAIL";
         let mut action=None;
         let mut direct_entry=None;
+        let mut request_entry=None;
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
         if self.confirm_delete{
@@ -850,8 +860,27 @@ impl ExcelManager{
                                     else{format!("{} / {} 발송 확인",origin_name(state,origin),text(&direct.recipient,"name"))};
                                 ui.push_id(("direct-dispatch",direct.id()),|ui|{
                                     if crate::button::action_with_min_width(ui,&label,
-                                        theme::ButtonRole::Standard,parcel_writable,width).clicked(){
+                                        theme::ButtonRole::Standard,writable&&!quick_sent,width).clicked(){
                                         direct_entry=Some(*direct);
+                                    }
+                                });
+                            }
+                            for request in &requests{
+                                let origin=text(&request.queue,"origin");
+                                let label=format!("{} / {} 전달 확인",origin_name(state,origin),text(&request.recipient,"name"));
+                                ui.push_id(("request-handoff",request.id()),|ui|{
+                                    if crate::button::action_with_min_width(ui,&label,theme::ButtonRole::Standard,writable,width).clicked(){
+                                        request_entry=Some((*request,"mark_factory_delivered"));
+                                    }
+                                    let sid=text(&request.shipment,"id");
+                                    let blocked=rows(&state["workflow"]["queue"]).iter().any(|q|
+                                        text(q,"shipmentId")==sid&&(
+                                            text(q,"status")=="STORE_SENT"||
+                                            (text(q,"status")=="EXPORTED"&&(bando_data_access::queue_dispatch_mode(q)!=Some("REQUEST")||
+                                                q["fileOnly"]!=true||!text(q,"factoryDeliveredAt").is_empty()))));
+                                    if crate::button::action_with_min_width(ui,"전달 전 출력 취소 / 복구",
+                                        theme::ButtonRole::Standard,writable&&!blocked&&!has_tracking,width).clicked(){
+                                        request_entry=Some((*request,"reopen_unsent_export"));
                                     }
                                 });
                             }
@@ -882,7 +911,8 @@ impl ExcelManager{
                 self.task("workflow",ctx.clone(),move|gateway|
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
             }
-        }else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
+        }else if let Some((request,action))=request_entry{self.start_order_management(ctx,request,action);}
+        else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
         else if let (Some(action),Some(entry))=(action,entry){self.start_order_management(ctx,entry,action);}
         else if action==Some("restore_queued_order"){
             if let (Some(ship),Some(revision))=(quick_pending,state["revision"].as_u64()){

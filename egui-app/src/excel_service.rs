@@ -237,7 +237,7 @@ pub fn workflow_action(
         )?["state"].clone();
     }
     let payload=if matches!(action,"mark_factory_delivered"|"reopen_unsent_export"){
-        json!({"state":&source,"action":action,"shipmentId":shipment_id,
+        json!({"state":&source,"action":action,"shipmentId":shipment_id,"queueId":queue_id,"origin":origin,
             "now":now,"ids":(0..3).map(|_|Uuid::new_v4().to_string())
                 .collect::<Vec<_>>()})
     }else{

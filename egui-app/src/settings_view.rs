@@ -999,6 +999,23 @@ impl SettingsView{
                     area.add(crate::ui_primitives::truncated_label(typography::body(displayed)));
                     area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),draw_actions);
                 }
+                if *key=="factoryReplyDirectory"{
+                    let saved=settings(&self.source);
+                    let root=field(saved,"factoryReplyDirectory");
+                    if !root.is_empty(){
+                        for location in saved["dispatchLocations"].as_array().into_iter().flatten(){
+                            let id=field(location,"id");
+                            if id=="FACTORY"||id=="STORE"||field(location,"mode")!="REQUEST"||location["active"]==false{continue;}
+                            if let Ok((folder,_))=bando_data_access::excel_aggregate_jobs::reply_job_origin(&id)
+                                .and_then(|key|bando_data_access::excel_aggregate_jobs::reply_archive_parts(&key)){
+                                let path=std::path::Path::new(&root).join(folder);
+                                area.label(typography::body(&format!("{} 회신 수신",field(location,"name"))));
+                                let display=path.to_string_lossy();
+                                area.add(crate::ui_primitives::truncated_label(typography::body(display.as_ref())));
+                            }
+                        }
+                    }
+                }
             });
         }
     }

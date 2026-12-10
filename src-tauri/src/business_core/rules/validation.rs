@@ -357,7 +357,20 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                             rows(field(e,"snapshots")).iter().any(|q|
                                 field(q,"id")==field(old,"id") &&
                                 field(q,"snapshot")==field(old,"snapshot")));
-                    if !metadata_only && !reopened && !history_delete {
+                    let direct_sent=super::shipping::queue_dispatch_mode(old)==Some("DIRECT")&&
+                        str_field(old,"status")=="EXPORTED"&&str_field(current,"status")=="STORE_SENT"&&
+                        !flag(current,"fileOnly")&&{
+                            let mut restored=current.clone();
+                            restored["status"]=field(old,"status").clone();
+                            if let Some(map)=restored.as_object_mut(){
+                                if let Some(v)=old.get("fileOnly"){map.insert("fileOnly".into(),v.clone());}
+                                else{map.remove("fileOnly");}
+                            }
+                            restored==*old
+                        }&&rows(field(w,"events")).iter().any(|e|
+                            str_field(e,"action")=="매장 발송 확인"&&
+                            rows(field(e,"shipmentIds")).iter().any(|sid|sid.as_str()==Some(str_field(old,"shipmentId"))));
+                    if !metadata_only && !reopened && !direct_sent && !history_delete {
                         return Err("이미 전달한 엑셀 / 발송 기록은 보존해야 합니다.".into());
                     }
                 }
@@ -387,6 +400,8 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
     }
     let reply=&replies[old_replies.len()];
     let reply_id=str_field(reply,"id");
+    let dispatch_origin=super::factory_reply::reply_origin(reply);
+    if dispatch_origin.is_empty()||dispatch_origin=="STORE"{return Err("회신 출고지 오류".into());}
     if reply_id.is_empty()||old_replies.iter().any(|r|str_field(r,"id")==reply_id)
         || !matches!(str_field(reply,"status"),"APPLIED"|"PARTIAL"|"REVIEW"){
         return Err("공장 회신 기록 ID 또는 상태 오류".into());
@@ -400,6 +415,12 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
         }
         if flag(row,"applied"){
             let id=str_field(row,"shipmentId");
+            if dispatch_origin!="FACTORY"&&(super::factory_reply::reply_origin(row)!=dispatch_origin||
+                !rows(field(old,"queue")).iter().any(|q|str_field(q,"shipmentId")==id&&
+                    str_field(q,"origin")==dispatch_origin&&str_field(q,"status")=="EXPORTED"&&
+                    super::shipping::queue_dispatch_mode(q)==Some("REQUEST"))){
+                return Err("회신 배송 건의 확정 출고지 또는 출고 방식 불일치".into());
+            }
             let tracking=str_field(row,"tracking");
             if id.is_empty()||applied.insert(id,row).is_some()||!(8..=30).contains(&tracking.len())
                 ||!tracking.bytes().all(|v|v.is_ascii_digit())||safe(field(row,"actual")).is_none(){
@@ -410,7 +431,7 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
     if !field(reply,"resolves").is_null(){
         let origin=find_by_id(prior,str_field(field(reply,"resolves"),"id"))
             .ok_or("원본 공장 회신 누락")?;
-        if !rows(field(origin,"rows")).iter().any(|r|field(r,"row")==field(field(reply,"resolves"),"row")){
+        if super::factory_reply::reply_origin(origin)!=dispatch_origin||!rows(field(origin,"rows")).iter().any(|r|field(r,"row")==field(field(reply,"resolves"),"row")){
             return Err("원본 공장 회신 행 누락".into());
         }
     }
@@ -431,7 +452,8 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
         match str_field(e,"action"){
             LEGACY_FREIGHT_INPUT_EVENT=>{},
             "공장 회신 반영"|"공장 송장 / 운임 정정"=>{
-                if str_field(field(e,"after"),"fileId")!=reply_id{return Err("공장 회신 이벤트 원본 연결 오류".into());}
+                if str_field(field(e,"after"),"fileId")!=reply_id||
+                    (dispatch_origin!="FACTORY"&&str_field(field(e,"after"),"origin")!=dispatch_origin){return Err("공장 회신 이벤트 원본 연결 오류".into());}
             },
             _=>return Err("공장 회신에서 허용되지 않는 이벤트입니다.".into()),
         }
@@ -444,7 +466,7 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
     // the selected order scope. No unrelated shipment semantics are checked.
     let mut owners:HashMap<&str,usize>=HashMap::new();
     for ship in ships{
-        let tracking=str_field(field(ship,"tracking"),"FACTORY");
+        let tracking=str_field(field(ship,"tracking"),dispatch_origin);
         if !tracking.is_empty(){*owners.entry(tracking).or_default()+=1;}
     }
     for (previous,ship) in old_ships.iter().zip(ships){
@@ -463,7 +485,7 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
             let current=field(ship,key);
             let original=field(previous,key);
             let other=|value:&Value|value.as_object().map(|m|
-                m.iter().filter(|(k,_)|k.as_str()!="FACTORY").map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<String,Value>>()).unwrap_or_default();
+                m.iter().filter(|(k,_)|k.as_str()!=dispatch_origin).map(|(k,v)|(k.clone(),v.clone())).collect::<serde_json::Map<String,Value>>()).unwrap_or_default();
             if other(current)!=other(original) {return Err("공장 외 출고 정보는 변경할 수 없습니다.".into());}
             let map=restored.as_object_mut().ok_or("배송 상태 형식 오류")?;
             if let Some(value)=previous.get(key){map.insert(key.into(),value.clone());}else{map.remove(key);}
@@ -474,22 +496,22 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
         let recipient=find_by_id(field(state,"orders"),str_field(ship,"orderId"))
             .and_then(|order|find_by_id(field(order,"recipients"),str_field(ship,"recipientId")))
             .ok_or("공장 회신 배송 연결 오류")?;
-        let actual=|s:&Value|field(s,"actualFreight").get("FACTORY").cloned().unwrap_or_else(||field(recipient,"actualFreight").clone());
-        let tracking=str_field(field(ship,"tracking"),"FACTORY");
+        let actual=|s:&Value|field(s,"actualFreight").get(dispatch_origin).cloned().unwrap_or_else(||if dispatch_origin=="FACTORY"{field(recipient,"actualFreight").clone()}else{Value::Null});
+        let tracking=str_field(field(ship,"tracking"),dispatch_origin);
         if field(ship,"orderId")!=field(row,"orderId")||tracking!=str_field(row,"tracking")
             || actual(ship)!=*field(row,"actual")||owners.get(tracking)!=Some(&1){
             return Err("공장 회신 반영값과 배송 기록 불일치".into());
         }
         let evidence=events_by_shipment.get(id).map(Vec::as_slice).unwrap_or(&[]);
         let previous_actual=actual(previous);
-        if field(previous,"actualFreight").get("FACTORY")!=field(ship,"actualFreight").get("FACTORY")
+        if field(previous,"actualFreight").get(dispatch_origin)!=field(ship,"actualFreight").get(dispatch_origin)
             && !evidence.iter().any(|e|str_field(e,"action")==LEGACY_FREIGHT_INPUT_EVENT
-                && field(e,"before")==&previous_actual&&str_field(field(e,"after"),"origin")=="FACTORY"
+                && field(e,"before")==&previous_actual&&str_field(field(e,"after"),"origin")==dispatch_origin
                 && field(field(e,"after"),"amount")==field(row,"actual")){
             return Err("출고 운임의 수정 근거를 확인하세요.".into());
         }
         if ship!=previous&&!evidence.iter().any(|e|matches!(str_field(e,"action"),"공장 회신 반영"|"공장 송장 / 운임 정정")
-            && field(field(e,"before"),"tracking")==field(field(previous,"tracking"),"FACTORY")
+            && field(field(e,"before"),"tracking")==field(field(previous,"tracking"),dispatch_origin)
             && field(field(e,"before"),"actual")==&previous_actual
             && field(field(e,"after"),"tracking")==field(row,"tracking")
             && field(field(e,"after"),"actual")==field(row,"actual")){
