@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s 신규 PASS, 관련 warm·혼합 PASS 재사용; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합 최신570.36s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -889,3 +889,26 @@ DA 검사 결과: 문서 승인 재현1, history7, order_edit6, backup13, 상품
 **잔여 판정:** D05 PARTIAL(무관 혼합 정상8 PASS 및 정밀2 skip 미확보). MC-01-E PARTIAL: 기존 일반 warm211.28s(목표180s 대비 +31.28s), 관련 혼합691.18s(목표300s 대비 +391.18s), DA177→40.06s 기존 공식 증거 재사용. 최신 정식 전체20 및 전체 Error/Warning0 미입증. CT-01-E PARTIAL: UI-16F 단일 다중파일 반영 관측만 추가, 같은 업무의 비교 가능한 이전 MAIN 반영 수/실제 CI 비용 및 완료 효과 미확보. CI-06 PARTIAL, 전체 최적화 종결 금지. D01~04/MC-01-D/CT-01-C CLOSED 유지. Codegen Units32, 엔진 소유권 재설계, 신규 캐시 및 CT-01-D BLOCKED/보류 유지. 신규 확정 최적화 결함 없음(전체 운영 무결함 주장 아님).
 
 이번 반영은 docs/ci-test-routing.md 상위 CI-04 설명 1행 및 본 절만 갱신, 기존 이력 보존. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci] 문서 전용 반영. 운영/CI 설정 변경, 검사 재실행, 추가 빌드, 수동 CI, 시험용 커밋, 신규 검증 시스템, Work 모두 없음. 이전 SHA의 exact 보안/배포 승인 승계 없음.
+
+
+### 279차 후속 — UI-16F 자동 CI 완료 및 MC-01-E 실측 증분 (2026-12-11)
+
+직전 기록 ecca89c814b040c2a6335f976b0e5313510e31ed 이후 ed51cc6aec51207bf3ee4adb5519e6058e63b0f2의 진행 중이던 자동 push8개가 모두 완료. 기존 완료 성공 원본 반복 회수 없음. 신규 완료 7 SUCCESS: unused48671325785, dispatcher48671325672, reception48671325981, freight48671326008, dependency48671325709, XLSX48671325724, interaction48671326066. compile48671325657 FAILURE. 해당 운영 SHA 전체12개 success10/failure2/cancelled0/in_progress0. 기존 layout48671325597 실패 포함.
+
+**MC-01-E 최신 관련 혼합:** interaction48671326066 / Windows149597850536 SUCCESS, Linux149597850978 SUCCESS metadata(quick 관련 단계 skip, 원본 미회수). 실제 learning scope true related-or-unknown, boundary_full=false, opt1/debug1, debug_assertions=true/overflow_checks=true, DA_TEST_PROFILE_ARGS=--config profile.test.package.bando-data-access.opt-level=0. 기존 cache hit 약346MB. 주요 Cargo Finished egui/DA 의존성299s + DA 독립31.67s =330.67s, compile행3. 핵심 학습19/0/0 138.44s, 전체125 결과행/517 합산 pass/0 fail(고유 함수 수 아님). 실제 Worker start orders62/contexts2/prior_general_consumed20, finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. 로그 시작23:20:06.2418298Z~마지막 경고23:29:36.5989103Z =570.3570805s(570.36s, 정식 job duration 아님). 전체 workflow 생성~종료576s(대기 포함). Rust warnings egui test27/DA lib test8/DA lib2, Node20 deprecation 잔존.
+
+| 관련 혼합 | 기존 e9d6a51d 공식 기록 | 신규 ed51cc6a |
+|---|---:|---:|
+| egui/DA 의존성 Cargo Finished | 361s | 299s |
+| DA 독립 Cargo Finished | 40.06s | 31.67s |
+| 주요 컴파일 합 | 401.06s | 330.67s |
+| 핵심 학습19 | 173.03s | 138.44s |
+| Windows 로그 구간 | 691.18s | 570.36s |
+
+기존 대비 로그 구간 관측 감소120.82s/17.48%, 관련300s 목표 초과270.36s. 다른 SHA/runner/변경 소스이며 특정 최적화 단독 인과 및 안정 절감률 아님. 기존 DA177→40.06s 및 일반 warm211.28s 공식 증거 유지. MC-01-D CLOSED 재개방 금지, MC-01-E PARTIAL 유지.
+
+**최신 전체 및 Error/Warning0:** compile48671325657/job149597849715의 Compile current Windows egui source 단계 SUCCESS, Mandatory popup geometry and editor placement contracts 및 Mandatory shared design ownership and rendered control contracts FAILURE, 후속 필수 검사 다수 skipped. 전체 게이트 실패이며 compile 자체 성공과 구분. unused48671325785 Windows149597849551/Linux149597849809 success metadata는 좁은 기존 진단 게이트 성공으로 전체 Warning0 아님. layout 실패 기존 기록 유지. 소스 결함 상세 원본 감사 및 수정은 타 차수 책임, 이번 최적화 결함으로 귀속하지 않음. 최신 정식 전체20/full/PR/dispatch 성공 신규 미발견(조회 이력 기준).
+
+**D05 / CT-01-E / CI-06:** UI-16F 공유 DA 변경은 무관 혼합 비적격이므로 XLSX 성공 metadata만 추가, 관련 성공 원본 반복 회수 없음. 정상8 PASS+정밀2 skip 신규 증거0. UI-16F 단일 업무 반영의 실제 자동 결과12개 success10/failure2 확정, 이전 동일 업무 반영 횟수/비교 가능한 실제 CI 비용 부재로 절감효과 미확인. CI-01 PARTIAL, CI-04 PATCH(ordinary owner handoff 기존 증거 유지), D05/MC-01-E/CT-01-E/CI-06 PARTIAL. CI-00/03, D01~04, MC-01-D, CT-01-C CLOSED 및 보류 구조 개선 유지. 신규 확정 최적화 결함 없음. 최신 전체 성공 및 Error/Warning0 미달, exact-SHA 보안/배포 승인 승계 없음.
+
+이번 갱신은 docs/ci-test-routing.md MC-01-E 상태표 설명1행 및 본 절만 추가, 기존 이력 보존. 기존 blob/tree/commit 및 expected_sha CAS(force=false), [skip ci]. 운영/CI 설정 수정, 검사 재실행, 추가 빌드, 수동 CI, 시험용 커밋, 신규 검증 시스템, 타 차수 수정 및 Work 없음.
