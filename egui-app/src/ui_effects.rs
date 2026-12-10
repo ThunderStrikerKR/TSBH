@@ -61,6 +61,7 @@ pub(crate) fn disclosure_body(ui:&mut egui::Ui,id:egui::Id,open:bool,preview:boo
 /// Fixed-viewport recipient transition. The previous page is a paint-only
 /// snapshot, never a second executable worksheet or editable model.
 const RECIPIENT_SLIDE_SECONDS:f64=0.22;
+const RECIPIENT_SLIDE_DISTANCE:f32=12.0;
 #[derive(Clone)]
 pub(crate) struct SlideTarget{
     pub group:String,
@@ -159,7 +160,7 @@ pub(crate) fn begin_recipient_slide(ctx:&Context,target:Option<SlideTarget>,allo
         let (direction,progress)=if let Some(motion)=state.motion{
             let t=progress(now,motion.started,RECIPIENT_SLIDE_SECONDS);
             if t>=1.0{state.motion=None;}
-            (motion.direction,ease_out_cubic(t))
+            (motion.direction,t)
         }else{(1.0,1.0)};
         SlideFrame{generation:state.generation,direction,progress,capture}
     });
@@ -169,9 +170,20 @@ pub(crate) fn begin_recipient_slide(ctx:&Context,target:Option<SlideTarget>,allo
 fn same_view(snapshot:&PaintSnapshot,rect:egui::Rect,scale:f32)->bool{
     snapshot.rect==rect&&snapshot.scale==scale
 }
+/// Paint-only fade using the same color transform as egui's Painter.
+/// Preserve placeholder glyph colors and the original cached shapes.
+fn fade_slide_shape(shape:&mut egui::Shape,opacity:f32){
+    if opacity<=0.0{*shape=egui::Shape::Noop;}
+    else if opacity<1.0{
+        egui::epaint::shape_transform::adjust_colors(shape,move |color|{
+            if *color!=Color32::PLACEHOLDER{*color=color.gamma_multiply(opacity);}
+        });
+    }
+}
 /// Render the actual worksheet once at its unchanged layout and hit rectangles.
-/// During motion it is noninteractive. Only paint primitives are translated,
-/// and each translated clip is intersected with the original body viewport.
+/// During motion it is noninteractive. A short directional fade-through
+/// avoids full-width travel and overlapping old/new text. The original
+/// viewport still clips every translated primitive.
 pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlidePane,
     render:impl FnOnce(&mut egui::Ui)){
     let ctx=ui.ctx().clone();
@@ -212,23 +224,31 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
         data.get_temp_mut_or_default::<SlidePaint>(id).current=Some(PaintSnapshot{rect,scale,shapes});
     });
     let Some(old)=outgoing else{return;};
-    let width=rect.width().max(0.0);
-    let incoming=egui::vec2(frame.direction*width*(1.0-frame.progress),0.0);
-    let leaving=egui::vec2(-frame.direction*width*frame.progress,0.0);
+    let distance=RECIPIENT_SLIDE_DISTANCE.min(rect.width().max(0.0)*0.05);
+    // Fade the old page away before revealing the new one. Both phases
+    // share the same frame clock; no extra dwell or additional animation.
+    let out=(frame.progress*2.0).clamp(0.0,1.0);
+    let enter=(frame.progress*2.0-1.0).clamp(0.0,1.0);
+    let incoming=egui::vec2(frame.direction*distance*(1.0-ease_out_cubic(enter)),0.0);
+    let leaving=egui::vec2(-frame.direction*distance*ease_out_cubic(out),0.0);
     ctx.graphics_mut(|g|{
         let list=g.entry(layer);
         for index in start.0..end.0{
             list.mutate_shape(egui::layers::ShapeIdx(index),|entry|{
                 entry.shape.translate(incoming);
+                fade_slide_shape(&mut entry.shape,enter);
                 entry.clip_rect=entry.clip_rect.intersect(rect).translate(incoming).intersect(rect);
             });
         }
-        for entry in old.shapes.iter(){
-            let clip=entry.clip_rect.intersect(rect).translate(leaving).intersect(rect);
-            if clip.is_positive(){
-                let mut shape=entry.shape.clone();
-                shape.translate(leaving);
-                list.add(clip,shape);
+        if out<1.0{
+            for entry in old.shapes.iter(){
+                let clip=entry.clip_rect.intersect(rect).translate(leaving).intersect(rect);
+                if clip.is_positive(){
+                    let mut shape=entry.shape.clone();
+                    shape.translate(leaving);
+                    fade_slide_shape(&mut shape,1.0-out);
+                    list.add(clip,shape);
+                }
             }
         }
     });
