@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: quick362·일반 학습18·full Linux364 PASS; 관련19 및 최신 단계 경계 미실증 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 일반 학습18 및 전체20 opt1 PASS, Linux quick/deep PASS; 관련19 분리 및 최신 분류 미실증 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
 | CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: opt1 일반학습18 PASS 2.04s, cold compile 19m22s; warm Windows·관련 5분 미확정 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 완료 로그 회수 및 1개 분류 결함 수정; 전체 3/5분 목표 미충족 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: cache hit Windows 일반학습1.95s/전체20 181.68s PASS; 주요 compile 17m16s/13m21s, 전체 목표 미달 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 지정 Windows 완료 로그 회수, 93ba159a 일부 완료; 전체 3/5분 미충족, 추가 최적화 금지 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -206,3 +206,18 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 실제 결함: 92ca2dcb CI-only 12 workflow 변경 중 cell-navigation-contract.yml, security-dependency-audit.yml, security-gitleaks.yml, ui-terminology.yml, verify-tauri.yml 5개가 recognition/learning/boundary의 정확 경로 목록에서 누락되어 full 실행. 기존 두 whitelist에 5개만 추가. 전체 .github 일괄 허용 금지. workbook 기존 정책, 관련19/일반18, full stage/manifest/fixture/unknown/PR/manual, owner, 보안 보호 유지. 불필요한 dispatcher grid/audit 356.12s(기본 weight 포함381.86s) 실측. 수정 이후 자동 결과 미확인.
 
 CI-03 CLOSED: 완료 dispatcher 두 실행의 31+581+55 및 독립 recognition fallback 전 범위 PASS, 이전 독립 recognition full PASS 증거 및 소스 연결 보존에 근거해 중복 제거 책임 종결. 관련 push의 dispatcher owner handoff 실행 실증은 기존 CI-04 잔여. CI-00 CLOSED 유지. 나머지 미종결 사유는 기존 표에 기록. 일반3분/관련5분 전체 목표 미충족: 최초 Windows opt1 run21m50s, 최신 완료 freight9m49s 및 security xlsx-resource9m39s(job), interaction 전체 미완료. Linux 개별 job quick2m19s/deep2m48s 달성과 전체 목표 구분. opt1 cold compile 및 freight/client 독립 compile 비용은 기록만, 신규 최적화 금지로 추가 재설계 없음. 검증 의무 완화, 신규 테스트/job/workflow, 추가 빌드, 수동 CI, 운영 코드 변경 없음. 최신 MAIN에 기록과 5개 CI 경로 누락만 한 묶음으로 반영.
+
+### CI-06 잔여 자동 완료 결과 회수 (2026-12-10)
+
+기준 MAIN 93ba159add23058d6b7bd2312415bdbaaf396960. 지정 48525261904, 48526362261의 미회수 Windows 완료 원본과 93ba159a의 완료 job만 회수. 기존 Linux 및 나머지 성공 증거 재사용. 기존 CI-00/03 CLOSED 유지.
+
+| run / Windows job | 결과 | 실제 비용 |
+|---|---|---|
+| 48525261904 / 149082210506 | SUCCESS, learning scope false/boundary false, 일반18 PASS/0 fail/0 ignored/1555 filtered, 1.95s. 뒤의 별도 19 PASS(0.03s)는 learning related19가 아님. | run 10:27:57~10:54:19 UTC=26m22s; job 10:34:50.153~10:54:17.362=1167.21s(19m27s); 선행 대기 약6m53s(동시성/runner 원인별 분해 불가). cache hit/restore ~192MB, compiled137 lines, 주요 test compile 11m42s+2m13s+3m21s=17m16s. |
+| 48526362261 / 149082021367 | SUCCESS, learning scope true/boundary true, A1000+B30 및 requested_type native worker 모두 PASS, 학습20 PASS/0 fail/0 ignored/1553 filtered 181.68s. | run 10:34:11~10:52:47=18m36s; job 10:34:16.512~10:52:44.759=1108.246s(18m28s); 선행 대기 약5.5s. 같은 cache key/restore ~192MB, compiled137 lines, 주요 compile 9m00s+1m41s+2m40s=13m21s. |
+
+기존 Windows full 학습1079.11s(48514385506) 대비 181.68s: 관측 감소83.16%, 약5.94배. 동일 소스/Runner 통제 없음. 03ed0208 cold 일반18=2.04s 대비 warm 1.95s; cold 주요 compile19m22s 대비 warm 일반17m16s(약10.84% 감소), warm full13m21s(상이한 실행 조건). cache hit가 전체 crate compile 회피를 의미하지 않음. 두 workflow 모두 Linux 기존 PASS 및 Windows 완료 PASS로 전체 SUCCESS; 99bdf5c4 6/6, 92ca2dcb 12/12 자동 실행 성공. 관련19 분리 실증은 여전히 없음. 전체 학습20 검사는 CI-only 경로 누락으로 발동한 기존 full 실행이며 93ba159a 수정 후 경로 해소 증거가 아님.
+
+93ba159a 자동 실행 확인 시점: history 48529743763/149093734346 SUCCESS(44.795s, 삭제 synthetic credential 검출, fetched history no findings), terminology 48529743946/149093734826 SUCCESS(3.69s,265 files/0 violations), dependency 48529743764의 python 149093734241 SUCCESS(17.068s, inventory 검증 및 no known vulnerabilities). 나머지 dependency 4 jobs 및 dispatcher48529743794/XLSX48529743765/interaction48529743873는 in_progress; 분류 단계 성공만으로 scope false 또는 전체 PASS 판정 금지. 완료 원본 없음. 5개 CI-only whitelist 수정은 소스 반영됐으나 실행상 해소 확인 보류.
+
+최종 성능 판단: 학습 연산과 일반18/full20 분리 성공, Linux 개별 3/5분 달성 유지. 전체 일반 CI3분/관련5분 목표 미충족 또는 관련 경로 미입증. 캐시 적중 후에도 Windows 주요 compile이 13~17분, 일반 전체 workflow26m22s. 이전 17m09s보다 일반 전체가 느린 관측 사례이며 선행 대기 포함; 이전 관련 full38m20s 대비 최근 full18m36s 단축 관측(조건 상이). 검증 의무 보존 상태에서 전체 성능 목표 달성 선언 금지. CI-01/02/04/05/06 미종결, CI-00/03 CLOSED. 신규 최적화, 검증, 재실행, 빌드, 수동 CI, 운영/CI 설정 수정 없음. 기록만 갱신하며 문서-only push에서도 기존 exact-SHA 보안 CI 자동 등록 가능; 반복 기록 커밋 불필요. 지정 미완료 실행은 이후 실제 완료 증거가 있는 경우에만 회수하고 동일 완료 로그 반복 금지.
