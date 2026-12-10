@@ -304,11 +304,11 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-A | exact-SHA 배포 계약 및 기존 검사 책임 감사 | DESIGN DONE |
 | CI-D01-B | 동일 함수·harness·컴파일 경로 대조 | DESIGN DONE |
 | CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
-| CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
-| CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
-| CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
-| CI-D04 | Cargo 반복 호출 | PATCH / 동일 Step 목록 재사용 반영 |
-| CI-D05 | 영향 범위 분류 | PATCH / workbook 무관 경로 분류 반영 |
+| CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 후속 PASS·warm hit, 최초 miss 미회수 |
+| CI-D02 | compile gate 책임 정상화 | CLOSED / 승인된 순서·검사 보존 실증 |
+| CI-D03 | 교차 workflow 중복 검사 책임 | CLOSED / 승인 범위 2개 제외 실증, 7개 보류 유지 |
+| CI-D04 | Cargo 반복 호출 | CLOSED / 승인 범위 두 Step 성공, 시간 절감량 미분리 |
+| CI-D05 | 영향 범위 분류 | PARTIAL / 관련 full PASS, 무관 혼합 경로 증거 대기 |
 | CI-D06 | 보안 도구 설치 중복 | DESIGN DONE / 안전한 변경 0, 기존 설치 유지 |
 
 CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
@@ -349,7 +349,7 @@ CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입�
 | CI-D02-A | 실제 단계 책임/선행 의존성 분석 | DESIGN DONE |
 | CI-D02-B | 컴파일 중복 및 실패 정책 분류 | DESIGN DONE |
 | CI-D02-C | 동일 Job 내 compile 우선 배치 및 기존 실패 계약 보존 | PATCH / 소스 반영 |
-| CI-D02-D | 기존 자동 CI 결과/첫 compile 시점/전체 비용 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
+| CI-D02-D | 기존 자동 CI 결과/첫 compile 시점/전체 비용 판정 | CLOSED / 후속 compile 우선·전체 gate PASS |
 
 CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일반3분/관련5분 목표 미입증. 이번은 설계 문서만 [skip ci]로 기록하여 신규 검사 실행을 피함; 이 SHA에 exact-SHA 보안 PASS가 없으면 기존 배포 게이트가 차단해야 함. 신규 검증/추가 빌드/기존 검사 반복/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
 
@@ -400,7 +400,7 @@ CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일
 | CI-D03-A | 36 workflow 이벤트/실행 책임 조사 | DESIGN DONE |
 | CI-D03-B | 교차 동일 테스트 및 독립 계약 대조 | DESIGN DONE / 추가 교차 삭제 0 |
 | CI-D03-C | 동일 Job 내 9개 중복 중 안전한 2개 제외 | PATCH / 소스 반영 |
-| CI-D03-D | 기존 자동 CI 결과 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
+| CI-D03-D | 기존 자동 CI 결과 판정 | CLOSED / 개별 2개 PASS 및 그룹 skip 실행 |
 | CI-D03-E | 나머지 7개 개별 selector 유일성 | 보류 / 기존 증거만 사용, 신규 검증 금지 |
 
 CI-D01/02 PATCH/PARTIAL, CI-00~06 기존 상태 유지, CI-D04~06 후보 유지. 전체 비용 3/5분 목표 달성 미입증. 설계 문서만 [skip ci]로 갱신, 이 SHA의 exact-SHA 보안 성공 부재 시 기존 배포 차단 유지. 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
@@ -454,7 +454,7 @@ egui-unused-code의 별도 scripts/check-egui-unused.py cargo check 2종(--force
 | CI-D04-A | 기존 자동 Cargo 호출/목록/분기 집계 | DESIGN DONE |
 | CI-D04-B | 실행 환경 및 발견/실패/fixture 계약 대조 | DESIGN DONE |
 | CI-D04-C | 동일 Step 내 DA 목록 반복 6회 제거 | PATCH / 소스 반영 |
-| CI-D04-D | 기존 자동 CI 결과/실제 비용 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
+| CI-D04-D | 기존 자동 CI 결과/실제 비용 판정 | CLOSED / 승인된 호출 구조 성공, 독립 절감시간 미확정 |
 | CI-D04-E | 직접 실행/교차 Step 재사용 | 보류 / 기존 증거로 동등성 미확정 |
 
 CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후보 유지. 이번은 문서-only [skip ci] 기록; 이 SHA에 exact-SHA 보안 성공 없으면 기존 배포 게이트 차단. 운영/CI 설정 미변경, 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드 없음.
@@ -500,7 +500,7 @@ CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후
 | CI-D05-A | 자동 22개 이벤트 및 path/의존성 대조 | DESIGN DONE |
 | CI-D05-B | precision 분류와 기존 비용/보안 계약 대조 | DESIGN DONE |
 | CI-D05-C | workbook의 명시적 무관 혼합 경로 분류만 개선 | PATCH / 소스 반영 |
-| CI-D05-D | 기존 자동 CI의 무관/관련 분류와 정상 검사 결과 | PARTIAL / 정상 자동 CI 결과 대기 |
+| CI-D05-D | 기존 자동 CI의 무관/관련 분류와 정상 검사 결과 | PARTIAL / 관련 full PASS, 무관 혼합 경로 미실증 |
 | CI-D05-E | 전역 trigger/Job 축소 및 의존 경로 비대칭 | 보류 / 기존 의무 보존 근거 부족 |
 
 CI-D01~04 PATCH/PARTIAL, D03-E/D04-E 보류, CI-00~06 기존 판정 유지, D06 후보. 이번은 설계 문서만 [skip ci]로 기록; 이 SHA의 exact-SHA 보안 PASS 부재 시 기존 배포 게이트 차단. 신규 검증/추가 빌드/기존 완료 로그 재조회/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
@@ -545,3 +545,24 @@ CI-D01~04 PATCH/PARTIAL, D03-E/D04-E 보류, CI-00~06 기존 판정 유지, D06 
 | CI-D06-E | 현행 보안 정책 유지 설계 | DESIGN DONE / 변경 없음 |
 
 D06은 설계 감사 완료, 성능 최적화 미적용(종결률/구현률에 포함 금지). CI-D01~05 승인 범위 PATCH/PARTIAL, D03-E/D04-E/D05-E 보류, CI-00~06 기존 판정 유지. 전체 일반3분/관련5분 목표 미입증. 다음은 신규 작업 생성이 아니라 기존 D01~05 정상 자동 CI 신규 완료 증거 회수만으로 판정. 설계 문서만 [skip ci]로 기록; 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 게이트 차단. 기존 완료 로그 재조회/신규 검증/추가 빌드/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
+
+### 273차 종결 심사 — 신규 완료 증거 (2026-12-11)
+
+기준 MAIN 3e686527d24e9a9a5dea26ce513ba5b34ccfd251. 실제 구현 051def7a, d0f41198, 50064fc2, 7909eda6, 2be3e9d1 및 후속 54d66ab7/feef2fe6/0344de18/0dbb66a0/6be78c05/b4f9645f 기존 push 완료 메타데이터 확인. 구현별 성공/취소 Workflow: 051def7a 2/1, d0f41198 1/3, 50064fc2 2/2, 7909eda6 5/0, 2be3e9d1 6/0. 조회 당시 위 대상 전체 완료, 취소는 PASS 아님. 후속 소스 동일성: 7909eda6 및 2be3e9d1와 기준 MAIN의 security workflow 1b3724a7, compile 26513e8d, manual 13f770aa, packaging/security.rs 3c342c63 동일; 2be3e9d1의 scope fe3796bb도 기준 MAIN 동일. 다른 차수에서 기록한 성공은 해당 책임에 재사용, 신규 성능 원본 발췌만 별도 기록. 이전 성공 원본 로그의 반복 회수/실행 없음.
+
+| SHA / run / job | 완료 및 기존 의무 | 신규 성능 원본 증거 |
+|---|---|---|
+| 7909eda6 / 48609594625 / 149377965012 compile | SUCCESS, category149377964149/design149377964835 SUCCESS, 퇴역149377967423 skipped. 기존 cargo check가 packager 앞에 실행, CMD help/rejection exit1 PASS, 기존 security/portable/DA/UI/강제 brand 등 Step 전부 success | exact cache hit705MB, Compiling crate 행7(정규식 v숫자 포함 행), job446.589s. 첫 check43.43s, job 첫 로그→check 완료81.564s. packager test4.74s/release11.33s, 앱 test137s. 전체 컴파일 시간 합계 미확정. 117 test result ok 행/합산357 pass(고유 함수 수 아님). |
+| 7909eda6 / 48609594645 / 149381001770 manual | SUCCESS. 기존 두 개별 함수 각각 ok, 후속 modal 그룹 두 --skip, 전체 목록1회 및 archived 4개 ok, 기존 Step 전부 success | exact hit444MB, compile 행3, job319.512s, opt0/scope false/boundary false, 주요 test build139+48.38s, learning18/0/0 7.65s, 결과124행/합산515 pass |
+| 7909eda6 / 48609594674 / 149377964579 security xlsx-resource | SUCCESS, 기존 271차 tracker의 5 Job 성공 및 개별 Step 보존 재사용 | exact hit654MB, compile 행6, job369.062s, 주요 test202+49.40s, packager release9.78s, 11 결과행/합산60 pass, metadata marker 실제 출력 |
+| 2be3e9d1 / 48613688294 / 149392617482 security xlsx-resource | SUCCESS, 기존 Windows scanner/XLSX/DB/private/원본/OCR/packager/aggregate/error/backup Step 모두 success | exact hit654MB, compile 행6, job346.171s, 주요 test183+61s, packager release11.76s, 11 결과행/합산60 pass, metadata marker 실제 출력 |
+| 2be3e9d1 / 48613688172 / 149392615984 XLSX | SUCCESS, 정상8개+정밀2개, 퇴역1 skipped. scope true related-or-unknown, boundary false(분류 스크립트 자체 변경) | exact hit444MB, compile 행4, job436.104s, 주요 test99+55.78+96s, 10 결과행/합산93 pass, benchmark57.85+47.18=105.03s |
+| 2be3e9d1 / 48613688100 / 149392616672 manual | SUCCESS, D03 두 개별 검사 ok/후속 skip, archived 4개 ok/전체 list1회 | exact hit444MB, compile 행3, job393.490s, opt0/scope false/boundary false, 주요 test180+62s, learning18/0/0 9.73s, 124 결과행/합산515 pass |
+| 2be3e9d1 / 48613688100 / 149392617193 recognition | SUCCESS, 362/0/3 ignored/5 filtered, scope false/boundary false, sender diagnostic skipped | exact hit33MB, compile 행2, job174.563s, compile111s, 일반 suite12.76s |
+| 2be3e9d1 / 48613688128 / 149392616711 dispatcher | SUCCESS, 기존 standalone/integrated/20/recipient/institution/rules, 연구 skipped | exact hit64MB, compile 행103, job246.656s, 7 결과행/합산702 pass, 통합581 pass/3 ignored/50.95s |
+
+로그 시간은 첫/마지막 timestamp 차이(대기 제외), Compiling 수는 지정 정규식에 일치하는 로그 행, Finished는 Cargo 준비 포함 경과(순수 CPU compile 아님), pass 합계는 결과행 합산(고유 검사 개수 아님). 원래 비교 기준 270차 c5f7548f cold compile575행/612.274s, Windows manual499.5s, XLSX284행/595.846s 및 이전 warm compile518.999s/159행, security 이전579.058s를 재사용. 다른 SHA/runner/cache 조건이므로 통제된 개선율 또는 D01~05 개별 인과효과로 해석 금지. warm compile446.589s, manual319.512/393.490s, security346.171s, XLSX436.104s: 개선 관측에도 일반180/관련300초 전체 목표 미달. recognition174.563s만 일반3분 Job 목표 충족, dispatcher246.656s는 일반3분 미달. 관련 opt1 전체 비교/무관 XLSX 혼합 경로 미확인. D01 최초 miss 원본 미회수, 최신 warm 2회 입증. D02 첫 check 순서와 81.564s 실증(과거 packager 선행162s는 별개 관측; 직접 단축량 아님). D03 승인 범위 개별2개 실행 및 후속 skip 실증, 보류7개 유지. D04 두 기존 Step success 및 변경된 전체 list 구조, manual4개 실제 PASS, 소스 기준 목록 호출 각4->1/합계6회 감소; 실제 전체 호출 수/분리 절감 시간은 미계측. D02/D03/D04의 승인 범위만 CLOSED, 전체 성능 목표 미충족은 별도 유지. D01/D05 PARTIAL. D06 기존 보안 유지 설계, 최적화 미적용.
+
+exact-SHA 보안: 2be3e9d11abf3ee4b2c454b9457e95b1b1a77c82의 48613688260(history) 및 48613688294(dependency) 모두 same repo/path/event=push/attempt1/completed success. raw jobs page total1/5와 실제 개수 일치, 각 이름/head_sha/attempt1/completed success 일치: history149392619241 56s, python149392616970 18s, rust egui149392617642 190s, packager149392617665 159s, DA149392617833 147s, xlsx149392617482 348s. 필수 6/6 해당 SHA의 source_ci 조건 충족. 최신 MAIN 문서 SHA 및 다른 SHA로 자동 승계 금지, 실제 Full/Update 배포 승인 아님. 기존 D06 pinned lock install3 유지.
+
+기존 실패 재수정 금지: 0344de18 과거 E0425 native_rules 공개 누락은 기존 272차 b77dc9f3 및 271차 원장에 기록된 0dbb66a0 수정/후속 compile 성공 승계, 6be78c05 레이아웃 실패는 기존 ADDR-08 c6c79b05/29b44e0f의 b4f9645f 수정과 후속 13/13 검사 책임 종결 재사용. 이전 실패 전체를 새 실패로 간주하지 않음. 7909eda6와 2be3e9d1 완료 자동 CI 실패0, 최적화의 확인된 잔여 결함0. 신규 운영/CI 수정 없음. 273차 전체는 PARTIAL: 승인범위 종결3/5, D01/D05 증거 부족, D06 보안 유지. CI-00~06 기존 판정 및 D03-E/D04-E/D05-E 보류 유지. 기존 완료 증거 외 신규 최적화/신규 검증/추가 빌드/수동 CI/Work 없음. 추적표만 [skip ci] 반영, 현재 문서 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단. 향후 기존 자동 CI의 D01 최초 miss(기존 완료 원본 중 미회수분만) 및 D05 무관 혼합 경로와 미확정 관련/일반 비용의 신규 완료 증거만 판정; 기존 성공 검사 재조회·재실행 금지.
