@@ -140,3 +140,11 @@
 - 0dbb66a0(2026-12-10 17:24:35Z) 기존 자동 CI 대상 3개: 48603763487 Windows compile, 48603763464 dependency security, 48603763577 native client/factory XLSX 모두 in_progress. 해당 시점 이후 MAIN push 완료 목록에서 세 책임의 신규 완료 0개(전체 완료 목록 6개, 대상 외 제외). 기존 성공/취소 상세·로그 및 이미 판정한 실패 로그 재회수 없음.
 - 기존 8/10 검사 책임 성공 증거 유지(직접 5, 대체 3). E0425의 기존 함수 re-export 소스 수정 완료 상태 유지, 실제 운영 컴파일 오류 해소 및 XLSX 자원/업무 검사 복원은 완료 증거 전 미확정. 신규 실제 실패 0, 추가 수정 대상 확인 없음. 결산 복합 오류 분기의 직접 실행 증거 및 기존 실사용 조건 미확정 유지. GEN-01/CAFE24 사용자 보류 유지.
 - 소스/DB 변경, 신규 최적화/검증 업무, 추가 빌드, 수동 CI 및 Work 모드 없음. 다음 회수는 위 3개 실행의 신규 완료 및 동일 책임의 기존 후속 완료 증거만 대상으로 한다. 미완료 상태이므로 최종 종결 보류.
+
+### 271차 E0425 수정 완료 증거 회수
+
+- 지정 미완료 3개만 신규 종료 회수: 48603763487 Windows compile success(0dbb66a0, 2026-12-10 17:31:54Z), 48603763464 dependency security cancelled(17:35:16Z), 48603763577 native client/factory XLSX success(17:32:18Z). 신규 성공 2/취소 1/실패 0. 기존 성공·취소 ID 상세/로그 재조회 없음.
+- Windows compile Job 149356860744: 실제 current Windows egui source 컴파일 및 packager/CMD, native security boundary, image journal/archive, mandatory geometry/design/business transition/legacy/validation dependency/field/category/drag/brand 단계 16개 성공. design-ownership 149356862348 및 category-assignment-contract 149356864877 성공. integration-release-build 149356963348 skipped, 별도 성공으로 집계하지 않음. 운영 native_rules re-export 누락 E0425의 실제 compile 해소 인정.
+- XLSX Job 149356862768 성공: precision 분류, 실제 binary XLSX 및 업무 규칙, client CAS/backup, 공통 review/approval UI, factory 원본 보호, daily Excel projection/publication/locking/leading zero/damage recovery, 개별 export/date, SQLite aggregate backup/restore, 기존 10k/100k history 및 XLSX benchmark 총 11 업무 단계 성공. 조건부 S08 skipped. 후속 주소 연계 공개 누락으로 실패했던 XLSX 책임의 정상 복원 인정. 성능 절감률은 실제 비교 수치 미회수 상태 유지.
+- 기존 8/10 증거 재사용 + Windows compile 1 = 9/10 검사 책임 성공 증거 확보. XLSX는 기존 8개 중 하나로 중복 가산하지 않음. dependency security 전체 성공 증거만 잔여(기존 Python 및 3 Rust lockfile 성공 보존, cancelled 전체 PASS 아님). E0425 운영 컴파일/XLSX 복원 완료, 실제 잔여 실패 0 및 소스 수정 대상 없음. 결산 복합 오류 분기 직접 실행 증거 미확인과 기존 실사용 두 조건, GEN-01/CAFE24 보류 유지.
+- 운영 소스/DB 변경, 신규 최적화/검증, 추가 빌드, 수동 CI, Work 모드 없음. 공식 최적화 CI 종결 보류. 다음은 0dbb66a0 이후 기존 자동 dependency security의 신규 완료 증거만 회수하고 변경 범위 및 검사 계약 보존 대조; 이미 성공/취소 판정한 실행 반복 금지. 추가 작업은 실제 실패 발견 시에만 최소 처리.
