@@ -51,8 +51,8 @@ permissions:
   contents: read
 concurrency:
   # A newer source revision supersedes only this short compile check.
-  group: egui-compile-${{ github.ref }}
-  cancel-in-progress: true
+  group: egui-compile-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   integration-release-build:
     # I10 changed-path build evidence only; never publishes or runs the application.

@@ -24,8 +24,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: cell-navigation-${{ github.sha }}
-  cancel-in-progress: false
+  group: cell-navigation-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   egui-contract:
     runs-on: ubuntu-latest

@@ -29,7 +29,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-freight-sqlite-${{ github.ref }}
+  group: isolated-freight-sqlite-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: false
 jobs:
   isolated-freight-sqlite:

@@ -18,8 +18,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-reception-sqlite-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: native-reception-sqlite-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   rust-reception:
     runs-on: ubuntu-latest

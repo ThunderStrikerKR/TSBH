@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dependency-audit-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: dependency-audit-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   rust:
     runs-on: ubuntu-latest

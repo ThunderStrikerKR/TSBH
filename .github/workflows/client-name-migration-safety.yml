@@ -21,8 +21,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: client-name-safety-${{ github.ref }}
-  cancel-in-progress: true
+  group: client-name-safety-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
 
   client-name-safety:

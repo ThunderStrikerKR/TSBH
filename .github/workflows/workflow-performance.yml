@@ -37,6 +37,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  # The newer automatic run repeats the entire fixed projection suite.
+  group: native-projection-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   native-projection:
     runs-on: ubuntu-latest

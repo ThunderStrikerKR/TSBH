@@ -40,9 +40,9 @@
 | CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 기존 quick 실증, 규모/연구/반복 timing 단계 경계 분리 반영 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 관련 정확성/종합 학습 유지, stage/PR/manifest/unknown full 분리 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: opt1 Linux cold 179.5s PASS; Windows/관련 opt1 실측 대기 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 실행 시점 분리 반영, Windows opt1 미완료 및 신규 자동 결과 대기 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 36 workflow 실행조건 감사, docs-only 용어 제외, 고정 검사 동시성 정리 |
+| CI-05 | 캐시·실행 구조 개선 | PATCH: 자동 최신 실행 병합·명시 checkpoint SHA 격리, queue 실측 대기 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 전체 실행체계 반영, 기존 자동 결과 및 실제 wall-clock 미확정 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -167,3 +167,15 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - Linux ordinary 모든 변경의 고정 baseline correctness 20 및 independent truth 18, architecture/discovery/일반 회귀 유지. 관련 변경은 baseline_weight_experiment_report의 baseline-v1 동등성 및 4 profile pattern/정확성 검사도 유지. 27 grid, sender failure diagnostic, 100 timing samples + warmup은 full 경계로 이동. full 단계에서는 기존 baseline/4-profile/27-grid report schema 및 승인 금지 검증 모두 수행. migration-output의 독립 fallback도 동일 boundary 사용, 기존 owner/일반 회귀 보존.
 - AGENTS.md의 단계 경계 전체 CI 및 인식 업무추적표의 기존 종결·배포 승인 조건 유지: 단계 종결/배포 전 대상 revision의 기존 전체 검증 성공 증거가 필요하고, ordinary PASS를 full PASS로 인정하지 않는다. 기존 stage marker/egui release manifest 변경은 자동 full로 진입, 기존 PR/명시 full 경로 유지. 현재 실제 packager security.rs:163~206은 exact clean SHA 보안 두 workflow만 자동 차단한다. 이를 전체 학습 검증 자동 차단으로 오인하지 않으며 기존 보안 조건/packager 코드 변경 없음. 단계 marker/manifest가 변경되지 않는 로컬 배포는 기존 단계/배포 승인 심사에서 full 증거를 확인해야 한다(새 자동 차단 규칙이나 신규 수동 작업 신설 없음). 이번 작업 수동 CI 실행 없음.
 - 기존 종합 학습 172건/worker 격리/상태별 replay와 SQLite readback은 서로 다른 책임으로 유지. 연구 보고서 간 소량 중복 공용화·조건 분기 정리는 실제 성능 이득 입증 부족으로 변경 안 함. 일반 3분/관련 5분 목표이며 보장 아님. 최초 opt1 Windows compile 비용과 actual related 19 test 실행시간 미확정. 운영 Rust/Cargo manifests/lock/packager 변경 없음; 신규 검증, 추가 빌드, 기존 검사 반복 없음.
+
+### CI-04~05 전체 실행체계 감사 및 최소 수정 (2026-12-10)
+
+기준 MAIN 99bdf5c43cc53dd81d484c32735a6223ecd6f6d3. 36개 기존 workflow의 trigger/header, concurrency, job OS/needs/timeout을 대조했다. 기존 로그 48514385506 wall 38m20s, runner 대기 약12m21s, Windows 25m57s 및 기존 취소 실행(48514038732 job0)을 재사용. 정확한 GitHub hosted runner 동시 할당 한도/계정 quota는 미확인; queue 감소량 실측 전 보장하지 않는다.
+
+- 21개 push-enabled: cell-navigation-contract, client-name-migration-safety, egui-compile-gate, egui-manual-classification-check, egui-state-layout, egui-unused-code, freight-sqlite-verify, kasi-holidays, migration-output, native-workbook-boundary, ocr-approval-transfer, ocr-candidate-network, ocr-reviewed-portable-comparison, ocr-runtime-bytecode-review, ocr-runtime-review-export, recommendation-performance, security-dependency-audit, security-gitleaks, ui-terminology, verify-tauri, workflow-performance. 나머지 15개는 기존 명시 실행/호출/정기 수집: egui-portable-acceptance, egui-targeted-check, image-lifecycle-performance, juso-address-data, recognition-cumulative-scale-benchmark, recognition-merge-path-audit, recognition-optimization-benchmark, recognition-s01-audit, recognition-scale-benchmark, recognition-scale-diagnostics, recognition-scale-paired-benchmark, recommendation-sqlite-performance, security-auditor-lock, security-ocr-lock, ui-visual-evidence. 기존 예약·OCR 승인/후보·배포 경로의 조건/권한/needs는 유지.
+- ui-terminology: scanner ROOTS egui-app/src, crates, src-tauri/src/resources, src/public/data/mobile 및 scripts 예외 JSON/자체 코드. docs tree만 변경한 push는 입력에 영향 없음. push paths-ignore docs/**만 추가, PR 및 명시 실행 무조건 유지, 기타 unknown paths도 실행. 동일 전체 scanner의 최신 자동 실행만 coalesce.
+- workflow-performance: 고정 4 command/7개 projection test를 항상 동일하게 실행, 이전 관련 revision의 일반 실행을 최신 같은 workflow 실행으로 대체 가능. 기존 path/fixture/Release 측정 조건 유지. cell-navigation: 동일 고정 test suite 자동 push/PR은 같은 branch/ref의 최신 실행으로 coalesce. 취소된 SHA를 PASS로 기록하지 않으며 최신 성공 evidence 필요.
+- 9개 기존 concurrency가 있는 regression/security workflow(egui manual/compile/unused, client-name, freight, security-dependency/gitleaks, migration-output, verify-tauri)에 event 및 명시 workflow_dispatch SHA 분리. 기존 자동 취소 여부 유지(특히 manual main/freight의 active false), 명시 checkpoint는 같은 ref의 다른 자동 push가 취소/대체하지 못함. 동일 SHA 명시 pending 중복은 GitHub 동시성 기본 동작으로 대체될 수 있음. security 자동 push/PR 무조건 유지: packager source_ci exact clean commit 및 최신 run attempt 보안 jobs 전체 성공 필수, OCR exact-security-ci 재사용. 자동 취소된 다른 SHA는 배포 증거 아님.
+- egui-state-layout의 base SHA 기반 differential gate 및 native-workbook의 diff-dependent full/quick은 무조건 최신 취소하면 이전 변경/정밀 의무를 잃을 수 있어 신규 coalesce 미적용. 기존 scoped auto concurrency의 pending 대체는 GitHub 기본 한계이며 정밀 stage evidence 누락 시 종결 금지. 모든 workflow를 하나의 global concurrency group으로 묶거나 runner 직렬화 금지.
+- 기존 boundary_full의 packaging manifest/lock 경계와 manual-classification push/PR trigger 불일치 보완. 전체 검증 20개/연구/성능 및 기존 PR, stage marker, 명시 full 보존. stage marker 없는 배포의 기존 승인 심사는 별도이며 security 자동 gate를 학습 full 자동 gate라고 주장하지 않음.
+- 별도 오케스트레이터, schedule/dispatch/새 workflow/job, 운영 소스, 검사 함수/필수 체크 이름, 브랜치 보호 설정 변경 없음. 신규 자동 push 결과만 향후 회수. 여러 차수의 commit은 같은 단계 내 가능한 묶음으로 반영(AGENTS 기존 규칙); 통과 증거 기록만 계속 커밋하면 보안 CI가 다시 등록되므로 동일 기록 중복 금지. 전체 최종 목표 3/5분은 미확정.

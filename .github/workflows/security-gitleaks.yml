@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: git-secret-audit-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: git-secret-audit-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   history:
     runs-on: ubuntu-latest

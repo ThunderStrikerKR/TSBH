@@ -38,8 +38,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: egui-unused-${{ github.ref }}
-  cancel-in-progress: true
+  group: egui-unused-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   unused-code:
     strategy:
