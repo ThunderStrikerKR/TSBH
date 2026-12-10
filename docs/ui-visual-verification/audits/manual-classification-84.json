@@ -484,5 +484,17 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "manualSingleDeliveryHideNavigator": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "824a74201ecc2b12def4aedcf6e781c33947384c",
+    "files": {
+      "egui-app/src/navigation.rs": "ba90f0158e04c312d2a1183b1b012ee652d0e08e"
+    },
+    "scope": "Option 3: omit the entire recipient navigator for one manual-classification delivery, including name and surface. Remove superseded blank segment branches; keep existing fixed section header height, multi-delivery feedback and navigation, direct entry and reception unchanged.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }

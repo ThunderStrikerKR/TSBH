@@ -97,8 +97,10 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
 )->Option<usize>{
     let (current,previous_enabled,next_enabled)=
         reception_recipient_navigation_state(index,total,navigation_enabled)?;
-    let show_controls=manual_feedback.is_none() || total>=2;
-    let feedback=manual_feedback.filter(|strength|show_controls && *strength>0.0)
+    // The shared section header owns its height independently of the navigator.
+    // Single-delivery manual classification needs no duplicate name or control.
+    if manual_feedback.is_some() && total<2{return None;}
+    let feedback=manual_feedback.filter(|strength|*strength>0.0)
         .map(|strength|{
             let rest=theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill;
             let accent=theme::linked_preview_palette().fill;
@@ -127,18 +129,13 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
                 crate::highlight::paint_parts(segments.painter(),inner,
                     crate::highlight::Geometry::Control,Some(fill),None);
             }
-            if show_controls{
-                let previous=crate::button::date_navigation_segment_button_with_fill(
-                    segments,arrow_width,previous_enabled,
-                    DateNavigationSegmentGlyph::Chevron(
-                        ManagementChevronDirection::Left
-                    ),feedback
-                );
-                if previous.clicked(){selected=Some(current-1);}
-            }else{
-                // Reserve the original segment without drawing a button.
-                segments.shared_allocate_exact_size(Vec2::new(arrow_width,inner.height()),Sense::hover());
-            }
+            let previous=crate::button::date_navigation_segment_button_with_fill(
+                segments,arrow_width,previous_enabled,
+                DateNavigationSegmentGlyph::Chevron(
+                    ManagementChevronDirection::Left
+                ),feedback
+            );
+            if previous.clicked(){selected=Some(current-1);}
 
             let fallback=format!("수취인 {}",current+1);
             let display=if name.trim().is_empty(){fallback.as_str()}else{name};
@@ -165,29 +162,25 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
                     });
             }
 
-            if show_controls{
-                let next=crate::button::date_navigation_segment_button_with_fill(
-                    segments,arrow_width,next_enabled,
-                    DateNavigationSegmentGlyph::Chevron(
-                        ManagementChevronDirection::Right
-                    ),feedback
-                );
-                if next.clicked(){selected=Some(current+1);}
+            let next=crate::button::date_navigation_segment_button_with_fill(
+                segments,arrow_width,next_enabled,
+                DateNavigationSegmentGlyph::Chevron(
+                    ManagementChevronDirection::Right
+                ),feedback
+            );
+            if next.clicked(){selected=Some(current+1);}
 
-                segments.shared_add_sized(
-                    Vec2::new(count_width,inner.height()),
-                    egui::Label::new(typography::field_label(
-                        &format!("{}/{}",current+1,total)
-                    )).halign(Align::Center)
-                );
-                paint_navigation_vertical_rules(segments,inner,[
-                    inner.left()+arrow_width,
-                    inner.left()+arrow_width+name_width,
-                    inner.left()+2.0*arrow_width+name_width
-                ],theme::border_ink(theme::BorderRole::Divider));
-            }else{
-                segments.shared_allocate_exact_size(Vec2::new(arrow_width+count_width,inner.height()),Sense::hover());
-            }
+            segments.shared_add_sized(
+                Vec2::new(count_width,inner.height()),
+                egui::Label::new(typography::field_label(
+                    &format!("{}/{}",current+1,total)
+                )).halign(Align::Center)
+            );
+            paint_navigation_vertical_rules(segments,inner,[
+                inner.left()+arrow_width,
+                inner.left()+arrow_width+name_width,
+                inner.left()+2.0*arrow_width+name_width
+            ],theme::border_ink(theme::BorderRole::Divider));
             selected
         }
     );
