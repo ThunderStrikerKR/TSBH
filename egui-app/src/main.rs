@@ -11394,7 +11394,9 @@ impl eframe::App for BandoEgui {
             }
         } else if self.page==Page::Settings {
             if let Some(settings)=self.settings_view.as_mut(){
-                if settings.has_sender_modal(){
+                if settings.has_dispatch_modal(){
+                    settings.show_dispatch_modal(ctx,work_area,Arc::clone(&self.gateway));
+                }else if settings.has_sender_modal(){
                     settings.show_sender_modal(ctx,work_area);
                 }else if settings.has_account_transfer(){
                     settings.show_account_transfer(ctx,work_area,Arc::clone(&self.gateway));
@@ -11410,7 +11412,7 @@ impl eframe::App for BandoEgui {
             }
             // Only one settings confirmation can be active at a time.
             if !self.settings_view.as_ref()
-                .is_some_and(|settings|settings.has_sender_modal()||settings.has_account_transfer()||settings.has_tab_confirmation() ||
+                .is_some_and(|settings|settings.has_dispatch_modal()||settings.has_sender_modal()||settings.has_account_transfer()||settings.has_tab_confirmation() ||
                     settings.has_reload_confirmation()){
                 self.show_settings_leave_guard(ctx,work_area);
             }

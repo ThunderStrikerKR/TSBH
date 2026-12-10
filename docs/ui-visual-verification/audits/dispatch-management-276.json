@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "dispatch-management-276",
+  "screen": "설정 출고지 관리 및 이관",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "목록 10행, 고정 모달, 출고지 연결 상태, 긴 주소 및 명칭, 삭제 보호, 이관 선택 및 오류, Windows 1920×1080/1500px 이하 화면 미확인.",
+  "releaseDecision": "NOT_APPROVED"
+}

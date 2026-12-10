@@ -162,6 +162,10 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
+    if let Some(locations)=changes.get("dispatchLocations"){
+        let catalog=PreviewStore::initialize()?.load_catalog()?;
+        bando_data_access::validate_dispatch_location_transition(&json!({"settings":&settings,"products":catalog["products"],"shipping":catalog["shipping"]}),locations)?;
+    }
     let prior_address=settings.get("senderAddress").cloned().unwrap_or(Value::Null);
     let entries=settings.as_object_mut().ok_or("설정 구조 오류")?;
     for (key,value) in changes{
@@ -413,4 +417,23 @@ pub fn transfer_account(request:Value)->Result<Value,String>{
     };
     result["saveNotice"]=json!("계좌 이관이 완료되었습니다.");
     Ok(result)
+}
+
+pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
+    let state=if using_business(){business_state::load()?}else{
+        let mut state=load()?;
+        let catalog=PreviewStore::initialize()?.load_catalog()?;
+        state["products"]=catalog["products"].clone();
+        state["shipping"]=catalog["shipping"].clone();
+        state
+    };
+    bando_data_access::dispatch_location_usage(&state,revision)
+}
+pub fn transfer_dispatch(request:Value)->Result<Value,String>{
+    if !using_business()||!writable_business(){return Err("업무 DB에서만 출고지를 이관할 수 있습니다.".into());}
+    let mut conn=business_state::open_bound_business_connection(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
+    let committed=bando_data_access::transfer_dispatch_v2(&mut conn,&request)?;
+    Ok(json!({"revision":committed["revision"],"settings":committed["settings"],"readOnly":!writable_business(),
+        "mode":"business","dataAvailable":data_service_available(),"usedAccounts":used_accounts(&committed["clients"])}))
 }

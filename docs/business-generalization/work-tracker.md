@@ -170,3 +170,10 @@
 - 기존 성공 실행 48537445032(54d66ab7) Job 149120556772의 실제 테스트 출력에서 operational_billing_history_freezes_pre_edit_amount_and_guards_existing_history, operational_history_uses_seoul_confirmation_date_and_frozen_bill, operational_settlement_separates_bank_day_allocation_and_unallocated_cash, operational_settlement_rejects_invalid_or_duplicate_bank_evidence, settlement_does_not_merge_billed_amounts_with_cash_receipts, history::tests::date_range_reception_and_real_payment_allocations_are_distinct, history::tests::read_only_view_preserves_copy_order_and_historical_product_link, settlement::tests::confirmed_components_share_scope_and_approval_does_not_double_count 각각 ok 확인. 동일 Job 기존 31/581/55 통과, 581 통과 묶음 3 ignored, 실패 0. 기존 48536933403 Job 149118621746의 synthetic_full_vs_scoped_workflow_projection ok 확인. 실제 실행은 기존 자동 CI에서 수행된 합성 fixture이며 현재 환경에서 새로 실행한 것이 아니다. 기존 CI 책임 10/10 종결 상태 변경 없음.
 - 최종 최적화 SHA 6e9f12b5의 business_scope.rs(공통 Rust 및 egui) 정적 대조: None 전체, Some("") 미지정, 명시 ID 저장값 일치, 사업자/판매처 AND 결합, 과거 ID 유지, 현재 기본값 추정 없음. 기존 history 테스트의 날짜 경계 및 읽기 전용 assert와 settlement 테스트의 승인/입금 이중 합산 방지 assert 확인. 사업자·판매처 드롭다운 실제 전환/복원 및 해당 운영 자료의 귀속 금액을 직접 조작·확인한 증거는 확보하지 못함. 위 증거는 실사용 대체 PASS로 승격하지 않음.
 - 기존 실사용 2조건(주문 내역 사업자/판매처 조회, 일일 결산 귀속) 유지. 신규 검증 업무, CI 실행, 추가 빌드, 운영 소스/DB 변경, Work 모드 없음. 실제 성능 절감률 및 복합 결산 오류 분기 직접 실행 증거 미확인 유지. GEN-01/CAFE24 보류 유지.
+
+### 276차 — 출고지 관리 UI 및 명시적 이관
+
+- UI-15A/B/C: 공통 10행 목록, 고정 편집 팝업, 확정 명칭 힌트, 기존 출고 방식 드롭다운, 선택 주소의 공식 일치 조회. 승인되지 않은 상시 안내문 추가 없음.
+- UI-15F: 명칭 중복 차단(기존 미변경 중복 보존), 저장 전 연결·기록 확인, 기존 STORE/FACTORY 보호. 사용 정보 조회 불가 시 삭제·중지 비활성. 명칭·주소 변경은 ID 보존.
+- UI-15H: 운영 DB의 revision 및 확인 수량을 대조하여 선택한 현재 상품·개별 운임·배송 그룹·기본 송하인만 원자적 이관. 운임 버전 및 기존 이력 보존, 불일치하는 그룹/운임 선택 거부, 송하인 충돌 거부, 기존 주문·출고 이관·회신·조합 기록 변경 금지. 등록된 활성 출고지만 이관 대상으로 사용. 고정 출고지 삭제 제약 유지.
+- PATCH: 소스 반영. STATIC: 변경 범위 대조. UNIT/ACTION/CI/WINDOWS: 신규 실행 증거 미회수, 종결 보류. 독립 격리 설정 DB의 업무 이관 미지원. 공식 주소 조회는 입력 주소의 정확 일치 경로 재사용, 별도 후보 검색 UI 없음.

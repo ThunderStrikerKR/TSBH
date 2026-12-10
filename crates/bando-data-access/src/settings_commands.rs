@@ -186,6 +186,7 @@ pub fn apply_settings_changes(
             }
         }
     }
+    if let Some(locations)=changes.get("dispatchLocations"){validate_dispatch_location_transition(&state,locations)?;}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||state["settings"].clone());
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
@@ -374,6 +375,195 @@ pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<
 pub fn transfer_account_v2(conn:&mut Connection,is_test:bool,request:&Value)->Result<Value,String>{
     crate::storage::update_v2_entity_with_color_policy(conn,true,false,|before|{
         let next=apply_account_transfer(before,is_test,request)?;
+        Ok((next!=*before).then_some(next))
+    })
+}
+
+
+fn dispatch_rows(settings:&Value)->Vec<Value>{
+    settings["dispatchLocations"].as_array().cloned().unwrap_or_else(||vec![
+        serde_json::json!({"id":"STORE","name":"매장","mode":"DIRECT","active":true}),
+        serde_json::json!({"id":"FACTORY","name":"공장","mode":"REQUEST","active":true})
+    ])
+}
+fn dispatch_text<'a>(row:&'a Value,key:&str)->&'a str{row[key].as_str().unwrap_or("")}
+fn dispatch_list(value:&Value)->&[Value]{value.as_array().map(Vec::as_slice).unwrap_or(&[])}
+fn dispatch_name(row:&Value)->String{dispatch_text(row,"name").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()}
+fn dispatch_product<'a>(state:&'a Value,id:&str)->Option<&'a Value>{
+    dispatch_list(&state["products"]).iter().find(|row|dispatch_text(row,"id")==id&&!crate::archived_product(row))
+}
+fn dispatch_rule_owner(state:&Value,id:&str,rule:&Value,source:&str)->bool{
+    dispatch_product(state,id).is_some_and(|p|{
+        let scope=dispatch_text(rule,"dispatchLocationId");
+        scope==source||(scope.is_empty()&&dispatch_text(p,"origin")==source&&crate::dispatch_tariff_matches(rule,source))
+    })
+}
+fn dispatch_group_owner(state:&Value,group:&Value,source:&str)->bool{
+    if !group["deletedAt"].is_null(){return false;}
+    let scope=dispatch_text(group,"dispatchLocationId");
+    if !scope.is_empty(){return scope==source;}
+    let id=dispatch_text(group,"id");
+    let mut members=dispatch_list(&state["products"]).iter().filter(|p|
+        !crate::archived_product(p)&&dispatch_text(p,"shippingGroupId")==id);
+    members.next().is_some_and(|p|dispatch_text(p,"origin")==source)&&members.all(|p|dispatch_text(p,"origin")==source)
+        &&crate::dispatch_tariff_matches(group,source)
+}
+// Historical references are checked without editing or rebasing any recorded snapshot.
+fn dispatch_history_reference(value:&Value,id:&str)->bool{
+    match value{
+        Value::Array(rows)=>rows.iter().any(|row|dispatch_history_reference(row,id)),
+        Value::Object(fields)=>fields.iter().any(|(key,child)|{
+            (matches!(key.as_str(),"origin"|"dispatchOrigin"|"dispatchLocationId")&&child.as_str()==Some(id))
+                ||(key=="key"&&child.as_str().is_some_and(|s|s.split('|').next()==Some(id)&&s.contains('|')))
+                ||dispatch_history_reference(child,id)
+        }),
+        _=>false
+    }
+}
+fn dispatch_counts(state:&Value,location:&Value)->[usize;5]{
+    let id=dispatch_text(location,"id");
+    let shipping=&state["shipping"];
+    let products=dispatch_list(&state["products"]);
+    let rules=shipping["productRules"].as_object();
+    let groups=dispatch_list(&shipping["groups"]);
+    let product_count=products.iter().filter(|p|!crate::archived_product(p)&&dispatch_text(p,"origin")==id).count();
+    let rule_count=rules.into_iter().flatten().filter(|(pid,rule)|dispatch_rule_owner(state,pid,rule,id)).count();
+    let group_count=groups.iter().filter(|g|dispatch_group_owner(state,g,id)).count();
+    let historical=products.iter().filter(|p|crate::archived_product(p)&&dispatch_text(p,"origin")==id).count()
+        +groups.iter().filter(|g|!g["deletedAt"].is_null()&&dispatch_text(g,"dispatchLocationId")==id).count()
+        +rules.into_iter().flatten().filter(|(pid,rule)|dispatch_text(rule,"dispatchLocationId")==id&&!dispatch_rule_owner(state,pid,rule,id)).count()
+        +dispatch_list(&shipping["combinations"]).iter().filter(|r|dispatch_text(r,"key").split('|').next()==Some(id)).count()
+        +usize::from(dispatch_history_reference(&shipping["productHistory"],id))
+        +["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
+            .filter(|key|dispatch_history_reference(&state[**key],id)).count();
+    [product_count,rule_count,group_count,usize::from(!dispatch_text(location,"senderId").is_empty()),historical]
+}
+pub fn dispatch_location_usage(state:&Value,revision:u64)->Result<Value,String>{
+    if state["revision"].as_u64()!=Some(revision){return Err("업무 정보가 변경되었습니다. 저장된 설정을 다시 불러오세요.".into());}
+    let mut counts=Map::new();
+    for location in dispatch_rows(&state["settings"]){
+        counts.insert(dispatch_text(&location,"id").into(),serde_json::json!(dispatch_counts(state,&location)));
+    }
+    Ok(serde_json::json!({"revision":revision,"locations":counts}))
+}
+pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Result<(),String>{
+    let next=updated.as_array().ok_or("출고지 목록 형식 오류")?;
+    let old=dispatch_rows(&state["settings"]);
+    for row in next{
+        let id=dispatch_text(row,"id");
+        let name=dispatch_name(row);
+        let previous=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if previous.is_none_or(|r|dispatch_name(r)!=name)&&
+            next.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==name){
+            return Err("동일한 출고지 명칭이 등록되어 있습니다.".into());
+        }
+    }
+    for row in &old{
+        let id=dispatch_text(row,"id");
+        let after=next.iter().find(|r|dispatch_text(r,"id")==id);
+        if after.is_none_or(|r|(row["active"]!=false&&r["active"]==false)||r["mode"]!=row["mode"]){
+            if matches!(id,"STORE"|"FACTORY"){return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());}
+            if dispatch_counts(state,row).iter().any(|n|*n>0){
+                return Err(format!("{} 출고지에 연결된 업무 정보가 있어 삭제·중지 또는 출고 방식 변경을 할 수 없습니다.",dispatch_text(row,"name")));
+            }
+        }
+    }
+    Ok(())
+}
+// Only live catalog assignments and current tariffs may be transferred. Existing
+// orders, queues, exports, combinations, archived products and rate history stay intact.
+pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String>{
+    let revision=request["revision"].as_u64().ok_or("이관 기준 revision 누락")?;
+    let source=request["sourceId"].as_str().ok_or("선택한 출고지 누락")?;
+    let target=request["targetId"].as_str().ok_or("이관 대상 출고지 누락")?;
+    let usage=dispatch_location_usage(state,revision)?;
+    let counts: [usize;5]=serde_json::from_value(usage["locations"][source].clone()).map_err(|_|"선택한 출고지 확인 오류")?;
+    if usage["locations"][source]!=request["counts"]{return Err("이관 대상이 변경되었습니다. 다시 확인하세요.".into());}
+    let selected:[bool;4]=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
+    if !selected.iter().any(|v|*v)||selected.iter().zip(counts).any(|(s,n)|*s&&n==0){return Err("이관할 대상을 선택하세요.".into());}
+    let mut locations=dispatch_rows(&state["settings"]);
+    let source_index=locations.iter().position(|r|dispatch_text(r,"id")==source).ok_or("선택한 출고지 누락")?;
+    let target_index=locations.iter().position(|r|dispatch_text(r,"id")==target&&r["active"]!=false).ok_or("사용 중인 이관 대상 출고지를 선택하세요.")?;
+    if source_index==target_index{return Err("동일한 출고지로 이관할 수 없습니다.".into());}
+    let mut next=state.clone();
+    if selected[0]{
+        for p in next["products"].as_array_mut().ok_or("상품 목록 오류")?{
+            if !crate::archived_product(p)&&dispatch_text(p,"origin")==source{p["origin"]=serde_json::json!(target);}
+        }
+    }
+    let now=chrono::Utc::now().to_rfc3339();
+    if selected[1]{
+        let ids=state["shipping"]["productRules"].as_object().into_iter().flatten()
+            .filter(|(id,rule)|dispatch_rule_owner(state,id,rule,source)).map(|(id,_)|id.clone()).collect::<Vec<_>>();
+        for id in ids{
+            let old=state["shipping"]["productRules"][&id].clone();
+            if next["shipping"]["productHistory"].is_null(){next["shipping"]["productHistory"]=serde_json::json!({});}
+            if next["shipping"]["productHistory"][&id].is_null(){next["shipping"]["productHistory"][&id]=serde_json::json!([]);}
+            next["shipping"]["productHistory"][&id].as_array_mut().ok_or("개별 운임 이력 오류")?.push(old.clone());
+            let mut rule=old;
+            rule["dispatchLocationId"]=serde_json::json!(target);
+            rule["version"]=serde_json::json!(format!("dispatch-{revision}-product-{id}"));
+            rule["at"]=serde_json::json!(now);
+            next["shipping"]["productRules"][&id]=rule;
+        }
+    }
+    if selected[2]{
+        let groups=next["shipping"]["groups"].as_array_mut().ok_or("배송 그룹 목록 오류")?;
+        for group in groups{
+            if !dispatch_group_owner(state,group,source){continue;}
+            let id=dispatch_text(group,"id").to_owned();
+            let old=group["current"].clone();
+            if !old.is_object(){return Err("배송 그룹 운임 기준 오류".into());}
+            if group["history"].is_null(){group["history"]=serde_json::json!([]);}
+            group["history"].as_array_mut().ok_or("배송 그룹 이력 오류")?.push(old.clone());
+            let mut rate=old;
+            rate["version"]=serde_json::json!(format!("dispatch-{revision}-group-{id}"));
+            rate["at"]=serde_json::json!(now);
+            group["current"]=rate;
+            group["dispatchLocationId"]=serde_json::json!(target);
+        }
+    }
+    // Reject partial selections that would disconnect an existing valid tariff,
+    // activate a dormant tariff on an unrelated product, or move a scoped rate
+    // to a different origin than its active product. Shared legacy groups are
+    // not rewritten merely because one member changes location.
+    for old in dispatch_list(&state["products"]).iter().filter(|p|!crate::archived_product(p)){
+        let id=dispatch_text(old,"id");
+        let Some(new)=dispatch_product(&next,id)else{continue;};
+        let before_origin=dispatch_text(old,"origin");let after_origin=dispatch_text(new,"origin");
+        let group_id=dispatch_text(old,"shippingGroupId");
+        let group_before=dispatch_list(&state["shipping"]["groups"]).iter().find(|g|dispatch_text(g,"id")==group_id&&g["deletedAt"].is_null());
+        let group_after=dispatch_list(&next["shipping"]["groups"]).iter().find(|g|dispatch_text(g,"id")==group_id&&g["deletedAt"].is_null());
+        let gb=group_before.is_some_and(|g|crate::dispatch_tariff_matches(g,before_origin));
+        let ga=group_after.is_some_and(|g|crate::dispatch_tariff_matches(g,after_origin));
+        let rb=&state["shipping"]["productRules"][id];
+        let ra=&next["shipping"]["productRules"][id];
+        let valid_before=rb.is_object()&&crate::dispatch_tariff_matches(rb,before_origin);
+        let valid_after=ra.is_object()&&crate::dispatch_tariff_matches(ra,after_origin);
+        if (gb&&!ga)||(valid_before&&!valid_after)||(before_origin==after_origin&&(gb!=ga||valid_before!=valid_after)){
+            return Err(format!("{} 상품과 운임·배송 그룹의 출고지가 일치하도록 이관 대상을 선택하세요.",dispatch_text(old,"name")));
+        }
+        if rb!=ra&&!valid_after{
+            return Err("개별 운임의 상품과 이관 대상 출고지가 일치하지 않습니다.".into());
+        }
+        if before_origin!=after_origin&&!matches!(after_origin,"STORE"|"FACTORY")&&!ga&&!valid_after{
+            return Err("이관 대상 출고지에서 사용할 운임 기준이 없는 상품이 있습니다.".into());
+        }
+    }
+    if selected[3]{
+        let sender=dispatch_text(&locations[source_index],"senderId").to_owned();
+        let owner=dispatch_text(&locations[target_index],"senderId");
+        if !owner.is_empty()&&owner!=sender{return Err("이관 대상 출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
+        locations[target_index]["senderId"]=serde_json::json!(sender);
+        locations[source_index]["senderId"]=serde_json::json!("");
+    }
+    next["settings"]["dispatchLocations"]=serde_json::json!(locations);
+    validate_business_directory(&next["settings"])?;
+    Ok(next)
+}
+pub fn transfer_dispatch_v2(conn:&mut Connection,request:&Value)->Result<Value,String>{
+    crate::storage::update_v2_entity_with_color_policy(conn,true,false,|before|{
+        let next=apply_dispatch_transfer(before,request)?;
         Ok((next!=*before).then_some(next))
     })
 }
