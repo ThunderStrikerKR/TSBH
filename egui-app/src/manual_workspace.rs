@@ -2355,6 +2355,7 @@ impl ManualWorkspace {
                                                     let row=&rows[index];
                                                     let rid=text(row,"id");
                                                     let mut next_recipient=None;
+                                                    let navigation_feedback=(!self.direct_input).then_some(shipment_navigation_highlight);
                                                     crate::card::reception_section_with_header(
                                                         sheet,"수취인별 주문 정보",0.0,
                                                         |header|{
@@ -2364,7 +2365,7 @@ impl ManualWorkspace {
                                                             next_recipient=
                                                                 crate::navigation::reception_recipient_navigator_with_feedback(
                                                                     header,name,index,rows.len(),can_switch,
-                                                                    (!self.direct_input).then_some(shipment_navigation_highlight)
+                                                                    navigation_feedback
                                                                 );
                                                         },|fields|{
                                                             // The five master inputs are
