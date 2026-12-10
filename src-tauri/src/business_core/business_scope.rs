@@ -14,7 +14,7 @@ impl<'a> Scope<'a>{
         let id=|key:&str|->Result<Option<&'a str>,String>{
             let value=&scope[key];
             if value.is_null(){Ok(None)}else{
-                value.as_str().map(Some).ok_or_else(||"사업자 / 판매처 조회 ID를 확인하세요.".into())
+                value.as_str().map(Some).ok_or_else(||"사업자 / 판매 경로 조회 ID를 확인하세요.".into())
             }
         };
         Ok(Self{business:id("businessId")?,channel:id("salesChannelId")?})

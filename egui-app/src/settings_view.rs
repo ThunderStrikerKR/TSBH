@@ -11,11 +11,14 @@ use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 #[derive(Copy,Clone,Eq,PartialEq)]
 pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
 impl SettingsTab{
+    // Display order follows registration dependencies; fixture indices retain their historical meaning.
+    const DISPLAY_ORDER:[Self;8]=[Self::Accounts,Self::Senders,Self::Business,Self::Origins,Self::Channels,Self::Basic,Self::Files,Self::System];
+    #[cfg(test)]
     const ALL:[Self;8]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System,Self::Origins];
     fn label(self)->&'static str {
         match self {
             Self::Basic=>"기본 설정",Self::Business=>"사업자 관리",Self::Accounts=>"계좌 관리",
-            Self::Senders=>"송하인 관리",Self::Channels=>"판매처 관리",Self::Files=>"파일 관리",
+            Self::Senders=>"송하인 관리",Self::Channels=>"판매 경로 관리",Self::Files=>"파일 관리",
             Self::System=>"시스템",Self::Origins=>"출고지 관리"
         }
     }
@@ -573,19 +576,10 @@ impl SettingsView{
                 .id_salt("settings-management-tabs")
                 .max_width(width)
                 .auto_shrink([false,true])
-                .show(top,|tabs|crate::button::management_tabs(tabs,&[
-                ("기본 설정",self.tab==SettingsTab::Basic,true),
-                ("사업자 관리",self.tab==SettingsTab::Business,true),
-                ("계좌 관리",self.tab==SettingsTab::Accounts,true),
-                ("송하인 관리",self.tab==SettingsTab::Senders,true),
-                ("판매처 관리",self.tab==SettingsTab::Channels,true),
-                ("파일 관리",self.tab==SettingsTab::Files,true),
-                ("시스템",self.tab==SettingsTab::System,true),
-                ("출고지 관리",self.tab==SettingsTab::Origins,true),
-            ])).inner
+                .show(top,|tabs|crate::button::management_tabs(tabs,&SettingsTab::DISPLAY_ORDER.map(|tab|(tab.label(),self.tab==tab,true)))).inner
         });
         if let Some(tab)=selected_tab {
-            self.request_tab(SettingsTab::ALL[tab]);
+            self.request_tab(SettingsTab::DISPLAY_ORDER[tab]);
         }
         ui.add_space(theme::SPACE_12);
         self.sync_tab_navigation();
@@ -618,7 +612,7 @@ impl SettingsView{
                             self.show_directory(scroll,editable,"senderProfiles","송하인 정보");
                             self.show_sender_settings(scroll,editable);
                         },
-                        SettingsTab::Channels=>self.show_directory(scroll,editable,"salesChannels","판매처 정보"),
+                        SettingsTab::Channels=>self.show_directory(scroll,editable,"salesChannels","판매 경로 정보"),
                         SettingsTab::Files=>self.show_files(scroll,editable),
                         SettingsTab::System=>self.show_system(scroll),
                         SettingsTab::Origins=>self.show_dispatch_locations(scroll,editable),
@@ -735,7 +729,7 @@ impl SettingsView{
                         let fields:&[(&str,&str)]=match key{
                             "businessProfiles"=>&[("name","상호명"),("alias","관리용 별칭"),("representative","대표자"),("registrationNo","사업자등록번호"),("businessType","사업자 유형"),("address","사업장 주소"),("industry","업태"),("category","종목"),("phone","전화번호"),("email","이메일")],
                             "senderProfiles"=>&[("name","송하인 이름"),("alias","관리용 별칭"),("postcode","우편번호"),("address","주소"),("detailAddress","상세주소"),("phone","전화번호"),("mobile","휴대폰 번호")],
-                            _=>&[("name","판매처 이름"),("platform","플랫폼"),("mallId","쇼핑몰 아이디"),("shopNo","멀티쇼핑몰 번호")],
+                            _=>&[("name","판매 경로 이름"),("platform","플랫폼"),("mallId","쇼핑몰 아이디"),("shopNo","멀티쇼핑몰 번호")],
                         };
                         for &(field,label) in fields{
                             edit_input_width(form,row,field,label,f32::INFINITY);
@@ -947,7 +941,7 @@ impl SettingsView{
             let linked=["businessProfiles","salesChannels"].iter().any(|key|
                 self.draft[*key].as_array().is_some_and(|rows|rows.iter().any(|row|field(row,"accountId")==id)));
             if linked{
-                self.error=Some("사업자 또는 판매처에서 사용하는 계좌입니다. 연결을 변경한 후 삭제하세요.".into());
+                self.error=Some("사업자 또는 판매 경로에서 사용하는 계좌입니다. 연결을 변경한 후 삭제하세요.".into());
             }else if used{
                 self.error=Some(
                     "이 계좌를 사용하는 거래처가 있습니다. 거래처 설정을 변경한 후 삭제하세요.".into()

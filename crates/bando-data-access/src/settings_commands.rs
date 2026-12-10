@@ -38,7 +38,7 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
-    for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매처"),("dispatchLocations","출고지")]{
+    for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매 경로"),("dispatchLocations","출고지")]{
         let Some(value)=settings.get(key) else{continue;};
         let rows=value.as_array().ok_or_else(||format!("{label} 목록 형식 오류"))?;
         let mut ids=std::collections::HashSet::new();

@@ -18,7 +18,7 @@ impl BusinessScope{
         select(ui,"business-scope-business",&mut self.business,&directory["businessProfiles"],
             "전체 사업자","사업자 미지정");
         select(ui,"business-scope-channel",&mut self.channel,&directory["salesChannels"],
-            "전체 판매처","판매처 미지정");
+            "전체 판매 경로","판매 경로 미지정");
         *self!=previous
     }
 }

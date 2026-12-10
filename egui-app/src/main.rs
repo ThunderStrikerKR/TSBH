@@ -6994,10 +6994,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 });
                 if old.0!=row.business_id{row.sales_channel_id=None;}
                 let label=row.sales_channel_id.as_deref().map(|id|channels.iter().find(|c|c["id"].as_str()==Some(id))
-                    .and_then(|c|c["name"].as_str()).unwrap_or("판매처 확인 필요")).unwrap_or("판매처 선택 안 함");
+                    .and_then(|c|c["name"].as_str()).unwrap_or("판매 경로 확인 필요")).unwrap_or("판매 경로 선택 안 함");
                 let caption=label.to_owned();
                 crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
-                    crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,None,"판매처 선택 안 함");
+                    crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,None,"판매 경로 선택 안 함");
                     for c in channels.iter().filter(|c|c["active"]!=false&&
                         row.business_id.as_deref().is_none_or(|id|c["businessId"].as_str()==Some(id))&&
                         businesses.iter().any(|b|b["id"]==c["businessId"]&&b["active"]!=false)){

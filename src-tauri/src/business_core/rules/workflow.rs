@@ -192,7 +192,7 @@ pub(crate) fn capture_order_directory(state:&Value,order:&mut Value,client:&Valu
     let id=str_field(business,"id");
     if !str_field(order,"salesChannelId").is_empty()&&
         !channel.is_some_and(|c|field(c,"active").as_bool()!=Some(false)&&str_field(c,"businessId")==id){
-        return Err("판매처와 연결 사업자를 확인하세요.".into());
+        return Err("판매 경로와 연결 사업자를 확인하세요.".into());
     }
     set(order,"businessId",json!(id))?;
     set(order,"businessName",field(business,"name").clone())
