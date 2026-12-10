@@ -252,7 +252,7 @@ impl ReviewPanel {
         // state. A separate panel instance owns this advisory query.
         if self.key.as_ref().is_some_and(|key|key.matches(source,analysis))&&
             (self.ready()||self.error.is_some()){
-            let _=self.show_with_client_actions(ui,analysis,selected_recipient,false,false);
+            let _=self.show_with_client_actions(ui,analysis,selected_recipient,false,false,None);
         }else{
             crate::status_notice::management_body_state_overlay(ui,
                 ui.available_rect_before_wrap(),Some("확인할 내용을 조회 중입니다."));
@@ -307,7 +307,8 @@ impl ReviewPanel {
     /// A client action may be queued while an unrelated delivery edit commits.
     /// Other issue actions still require the ordinary edit admission policy.
     pub fn show_with_client_actions(&self,ui:&mut Ui,analysis:&ReceptionAnalysis,
-                selected_recipient:usize,enabled:bool,client_enabled:bool)->Option<Action>{
+                selected_recipient:usize,enabled:bool,client_enabled:bool,
+                sender_blocker:Option<&str>)->Option<Action>{
         let mut selected=None;
         let interactive=self.ready() && enabled;
         let client_interactive=self.ready() && client_enabled;
@@ -367,10 +368,13 @@ impl ReviewPanel {
                 content.horizontal(|buttons|{
                     if crate::button::review_action(buttons,
                         if released{"송하인으로 다시 분류"}else{"송하인 정보가 아님"},
-                        ButtonRole::Standard,interactive).clicked(){
+                        ButtonRole::Standard,interactive&&sender_blocker.is_none()).clicked(){
                         selected=Some(Action::ToggleSender);
                     }
                 });
+                if let Some(reason)=sender_blocker{
+                    content.add(egui::Label::new(typography::review_detail(reason,tone)).wrap());
+                }
             });
         }
         if let Some(remote)=remote{

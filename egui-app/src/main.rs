@@ -257,6 +257,7 @@ struct PendingClientChange {
     price_snapshot:Option<serde_json::Value>,
     // A master-driven reprice keeps an AUTO decision AUTO.
     reprice_selection: Option<String>,
+    sender_reclassification: bool,
     receiver: Receiver<Result<native_order_change::ChangeResult, String>>,
 }
 
@@ -2286,15 +2287,19 @@ impl BandoEgui {
         }
         let Some(id) = self.active_id.as_deref() else { return; };
         let Some(mut row) = self.drafts.iter().find(|row| row.id == id).cloned() else { return; };
-        if let Some(review)=sender_review{
-            // Manual worksheet ownership cannot be silently overwritten
-            // by a new recipient composition. Keep the existing edits.
-            if row.manual_model.is_some()||self.gateway.isolated_client_identity_link(){
-                self.source_save_error=Some("수동 수정 또는 격리 연결 상태에서는 송하인 재분류를 적용할 수 없습니다.".into());
+        if let Some(review)=sender_review.as_ref(){
+            // Keep the immutable first analysis intact, including legacy
+            // drafts whose current recognition is served by that fallback.
+            let Some(mut recognition)=manual_workspace::current_recognition(&row).cloned()else{
+                self.report_sender_toggle_error(ctx,"현재 발주서 분석 결과를 확인할 수 없습니다.".into());
                 return;
+            };
+            recognition["senderReview"]=review.clone();
+            if let Some(view)=row.analysis_view.as_mut().filter(|v|v.is_object()){
+                view["recognition"]=recognition;
+            }else{
+                row.analysis_view=Some(serde_json::json!({"recognition":recognition}));
             }
-            let Some(view)=row.analysis_view.as_mut().and_then(|v|v.get_mut("recognition"))else{return;};
-            view["senderReview"]=review;
         }
         if reprice_selection.is_none() &&
            row.client_id.as_deref() == Some(client_id) &&
@@ -2333,11 +2338,21 @@ impl BandoEgui {
             manual_model:row.manual_model.clone(),
             working_version:row.working_version,
             price_snapshot:row.pricing_preview.clone(),
-            reprice_selection,receiver,
+            reprice_selection,sender_reclassification:sender_review.is_some(),receiver,
         });
         self.source_save_error=None;
         std::thread::spawn(move || {
-            let result=native_order_change::prepare(gateway.as_ref(),&row,&target);
+            let result=native_order_change::prepare(gateway.as_ref(),&row,&target)
+                .and_then(|result|{
+                    if let Some(expected)=sender_review.as_ref(){
+                        let actual=result.recognition.as_ref().and_then(|v|v.get("senderReview"));
+                        if !actual.is_some_and(|review|["sourceRaw","clientId","orderType","spans","released"]
+                            .iter().all(|&key|review.get(key)==expected.get(key))){
+                            return Err("송하인 분류 변경 결과가 요청과 일치하지 않아 기존 정보를 유지합니다.".into());
+                        }
+                    }
+                    Ok(result)
+                });
             let _=sender.send(result);
             context.request_repaint();
         });
@@ -2378,9 +2393,12 @@ impl BandoEgui {
                 Some("발주서 수정·운영 저장·견적 상태가 변경되어 이전 계산을 적용하지 않았습니다.")
             }else{None};
             if stale_reason.is_some() {
-                // The chooser was dismissed at the original click. An old
-                // calculation must never resurrect it or overwrite a newer
-                // receipt, source or employee edit.
+                // Never overwrite a newer receipt or employee edit.
+                if pending.sender_reclassification {
+                    floating_notice::publish(ctx,"reception.sender_review",
+                        floating_notice::Tone::Validation,
+                        "발주서 또는 접수 상태가 변경되어 송하인 분류 변경을 적용하지 않았습니다.");
+                }
                 return;
             }
             match result {
@@ -2422,10 +2440,12 @@ impl BandoEgui {
                         r.id==pending.order_id && r.raw==pending.source_raw
                     ) {
                         row.client_id=Some(new_client);
-                        row.client_selection=Some(
-                            pending.reprice_selection.clone()
-                                .unwrap_or_else(||"MANUAL".into())
-                        );
+                        if !pending.sender_reclassification{
+                            row.client_selection=Some(
+                                pending.reprice_selection.clone()
+                                    .unwrap_or_else(||"MANUAL".into())
+                            );
+                        }
                         row.pricing_preview=result.pricing_preview;
                         row.manual_model=result.manual_model;
                         row.working_synced=false;
@@ -2465,12 +2485,16 @@ impl BandoEgui {
                     // A failure is a reception-level, non-modal error. Keep
                     // the prior confirmed client/quote and never reopen the
                     // dismissed chooser automatically.
-                    let message=format!("거래처 변경 확인 실패: {error}");
-                    self.source_save_error=Some(message.clone());
-                    floating_notice::publish(
-                        ctx,"reception.client_change",
-                        floating_notice::Tone::Error,message
-                    );
+                    if pending.sender_reclassification{
+                        self.report_sender_toggle_error(ctx,error);
+                    }else{
+                        let message=format!("거래처 변경 확인 실패: {error}");
+                        self.source_save_error=Some(message.clone());
+                        floating_notice::publish(
+                            ctx,"reception.client_change",
+                            floating_notice::Tone::Error,message
+                        );
+                    }
                 }
             }
         }
@@ -3270,10 +3294,57 @@ impl BandoEgui {
         ctx.request_repaint();
     }
 
+    // The button and its click handler use the same admission and snapshot.
+    // Do not drop the manual/confirmed-order protection to make it clickable.
+    fn sender_toggle_context(&self)->Result<(&str,&serde_json::Value),String>{
+        if !self.review_panel.ready(){
+            return Err("확인할 내용을 조회한 뒤 다시 시도하세요.".into());
+        }
+        let row=self.active_id.as_deref().and_then(|id|
+            self.drafts.iter().find(|row|row.id==id))
+            .ok_or("현재 발주서를 확인할 수 없습니다.")?;
+        let client_id=row.client_id.as_deref()
+            .filter(|id|!id.is_empty()||row.order_type=="RETAIL")
+            .ok_or("거래처 연결 후 송하인 분류를 변경하세요.")?;
+        if row.manual_model.is_some(){
+            return Err("수동 수정 내용 보호를 위해 송하인 분류를 변경할 수 없습니다.".into());
+        }
+        if self.gateway.isolated_client_identity_link(){
+            return Err("현재 격리 연결에서는 송하인 재분류를 적용할 수 없습니다.".into());
+        }
+        if row.raw!=self.raw_source||row.order_type!=self.order_type.as_str()||
+            row.analysis_raw.as_deref()!=Some(row.raw.as_str())||row.analysis_evidence.is_none(){
+            return Err("현재 발주원문 분석이 끝난 뒤 다시 시도하세요.".into());
+        }
+        let review=manual_workspace::current_recognition(row)
+            .and_then(|v|v.get("senderReview"))
+            .filter(|v|v["spans"].as_array().is_some_and(|spans|!spans.is_empty()))
+            .ok_or("현재 송하인 분석 정보를 확인할 수 없습니다.")?;
+        if review["sourceRaw"].as_str()!=Some(row.raw.as_str())||
+            review["clientId"].as_str()!=Some(client_id)||
+            review["orderType"].as_str()!=Some(row.order_type.as_str())||
+            self.analysis.as_ref().and_then(|analysis|analysis.recognition.get("senderReview"))!=Some(review){
+            return Err("현재 발주서와 송하인 분석 정보가 일치하지 않습니다.".into());
+        }
+        if let JobAdmission::Conflict(blocker)=self.reception_job_admission(ReceptionJob::ManualClient,false){
+            return Err(format!("{} 중에는 송하인 분류를 변경할 수 없습니다.",blocker.label()));
+        }
+        if self.workflow_ui.pending_preview().is_some(){
+            return Err("주문 미리보기 처리 중에는 송하인 분류를 변경할 수 없습니다.".into());
+        }
+        Ok((client_id,review))
+    }
+
+    fn report_sender_toggle_error(&mut self,ctx:&egui::Context,error:String){
+        let message=format!("송하인 분류 변경 실패: {error}");
+        self.source_save_error=Some(message.clone());
+        floating_notice::publish(ctx,"reception.sender_review",floating_notice::Tone::Error,message);
+    }
+
     fn handle_review_action(
         &mut self,action:review_panel::Action,ctx:&egui::Context
     ){
-        if !self.review_panel.ready(){return;}
+        if !self.review_panel.ready() && !matches!(&action,review_panel::Action::ToggleSender){return;}
         let client_action=match &action{
             review_panel::Action::ChooseClient(_)=>true,
             review_panel::Action::Navigate{kind,recipient_id,..}=>recipient_id.is_empty() &&
@@ -3289,18 +3360,15 @@ impl BandoEgui {
         }
         match action{
             review_panel::Action::ToggleSender=>{
-                let Some(row)=self.active_id.as_deref().and_then(|id|
-                    self.drafts.iter().find(|r|r.id==id))else{return;};
-                let Some(client_id)=row.client_id.clone()else{
-                    self.source_save_error=Some("거래처 연결 후 송하인 분류를 변경하세요.".into());return;
+                let (client_id,mut review)=match self.sender_toggle_context(){
+                    Ok((id,review))=>(id.to_owned(),review.clone()),
+                    Err(error)=>{self.report_sender_toggle_error(ctx,error);return;}
                 };
-                let Some(mut review)=manual_workspace::current_recognition(row)
-                    .and_then(|v|v.get("senderReview")).cloned()else{return;};
-                if review["sourceRaw"].as_str()!=Some(self.raw_source.as_str())||
-                    review["clientId"].as_str()!=Some(client_id.as_str())||
-                    review["orderType"].as_str()!=Some(self.order_type.as_str()){return;}
                 review["released"]=serde_json::json!(review["released"]!=true);
-                let selection=row.client_selection.clone().unwrap_or_else(||"MANUAL".into());
+                let selection=self.active_id.as_deref().and_then(|id|
+                    self.drafts.iter().find(|row|row.id==id))
+                    .and_then(|row|row.client_selection.clone())
+                    .unwrap_or_else(||"MANUAL".into());
                 self.apply_client_with_sender_review(&client_id,ctx,Some(selection),Some(review));
                 return;
             }
@@ -8729,8 +8797,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         let client_can_act=other_ready && (self.inline_change.is_none() ||
                             self.inline_change.as_ref().is_some_and(|p|p.is_delivery_command() &&
                                 p.next_client_review.is_none()));
+                        let sender_blocker=analysis.recognition.get("senderReview")
+                            .filter(|r|r["spans"].as_array().is_some_and(|spans|!spans.is_empty()))
+                            .and_then(|_|self.sender_toggle_context().err());
                         review_action=self.review_panel.show_with_client_actions(
-                            ui,analysis,visible_index,can_act,client_can_act
+                            ui,analysis,visible_index,can_act,client_can_act,sender_blocker.as_deref()
                         );
                     }
                         });
@@ -11747,7 +11818,7 @@ mod client_chooser_async_handoff_tests {
             source_raw:"첫 발주 원문".into(),order_type:"AGENCY".into(),
             chat_handle:None,chat_title:None,manual_model:None,
             working_version:None,price_snapshot:None,
-            reprice_selection:None,receiver,
+            reprice_selection:None,sender_reclassification:false,receiver,
         });
         tx.send(Ok(native_order_change::ChangeResult{
             client_id:"new".into(),manual_model:None,
