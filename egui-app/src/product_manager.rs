@@ -119,7 +119,7 @@ fn price(value: &Value) -> String {
 fn price_history_row(entry:&Value)->Vec<String>{
     let raw_field=field(entry,"field");
     let tier=match raw_field.rsplit('.').next().unwrap_or(raw_field){
-        "wholesale"=>"도매가","semi"=>"반도매가","retail"=>"소매가",
+        "wholesale"=>"도매가","semi"=>"가격3","retail"=>"소매가",
         other=>other,
     };
     let raw_at=field(entry,"at");
@@ -1461,7 +1461,7 @@ impl ProductManager {
             let headings=[
                 crate::table::ManagementTableColumnLabel::ProductName.text(),
                 "색상/옵션","도매가",
-                "반도매가","소매가",if selecting{"링크"}else{"판매 상태"}];
+                "가격3","소매가",if selecting{"링크"}else{"판매 상태"}];
             let selection_locked=self.has_pending_prices();
             let selection_ready=selecting && self.next_query.is_none()
                 && !self.result.pending() && self.error.is_none();
@@ -2133,7 +2133,7 @@ impl ProductManager {
             cell_navigation::vertical_worksheet_cells(["wholesale","semi","retail"],editable&&!busy)
         );
         for (label,tier) in [
-            ("도매가","wholesale"),("반도매가","semi"),
+            ("도매가","wholesale"),("가격3","semi"),
             ("소매가","retail")
         ]{
             crate::popup::modal_labeled_row(ui,label,|line|{
@@ -2538,7 +2538,7 @@ mod tests {
         let entry=json!({"at":"2026-11-26T01:00:00+09:00","field":"v1.semi",
             "before":null,"after":15000});
         let row=price_history_row(&entry);
-        assert_eq!(&row[1..4],["반도매가","미등록","15,000원"]);
+        assert_eq!(&row[1..4],["가격3","미등록","15,000원"]);
         assert!(row.iter().all(|value|!value.contains("v1")));
     }
     #[test]
@@ -3257,7 +3257,7 @@ mod tests {
         assert!((cards[0].top()-cards[1].top()).abs()<=1.0,
             "card tops must align: {cards:?}");
         // Independent card heights: no sibling-imposed blank tail.
-        for label in ["상품명","상품 옵션","카테고리","브랜드","판매 상태","도매가","반도매가","소매가"]{
+        for label in ["상품명","상품 옵션","카테고리","브랜드","판매 상태","도매가","가격3","소매가"]{
             assert!(text.iter().any(|(s,rect)|s==label&&cards[1].contains(rect.center())),
                 "field {label} must stay inside the compact overview");
         }
@@ -3594,7 +3594,7 @@ mod tests {
             .map(|(_,rect)|*rect).collect::<Vec<_>>();
         suffixes.sort_by(|a,b|a.left().total_cmp(&b.left()));
         assert_eq!(suffixes.len(),3,"one non-editable won unit per price cell");
-        for (i,(header,amount)) in [("도매가","15,000"),("반도매가","19,000"),("소매가","26,000")]
+        for (i,(header,amount)) in [("도매가","15,000"),("가격3","19,000"),("소매가","26,000")]
             .into_iter().enumerate(){
             let normal=find(&browse,&format!("{amount}원"));
             let number=find(&edit,amount);

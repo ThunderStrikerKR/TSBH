@@ -9,14 +9,14 @@ use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 
 #[derive(Copy,Clone,Eq,PartialEq)]
-pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System }
+pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
 impl SettingsTab{
-    const ALL:[Self;7]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System];
+    const ALL:[Self;8]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System,Self::Origins];
     fn label(self)->&'static str {
         match self {
             Self::Basic=>"기본 설정",Self::Business=>"사업자 관리",Self::Accounts=>"계좌 관리",
             Self::Senders=>"송하인 관리",Self::Channels=>"판매처 관리",Self::Files=>"파일 관리",
-            Self::System=>"시스템"
+            Self::System=>"시스템",Self::Origins=>"출고지 관리"
         }
     }
 }
@@ -28,7 +28,7 @@ enum AddressReply{Database(String),Sender{address:String,postcode:String,result:
 
 pub struct SettingsView{
     tab:SettingsTab,
-    tab_snapshots:crate::view_state::NavigationSnapshots<7>,
+    tab_snapshots:crate::view_state::NavigationSnapshots<8>,
     source:Value,
     draft:Value,
     loaded:bool,
@@ -53,6 +53,10 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
     match key{
         "uiScale"=>json!(value.and_then(Value::as_u64).unwrap_or(100)),
         "senderOfficialAddress"=>value.filter(|v|v.is_object()).cloned().unwrap_or(Value::Null),
+        "dispatchLocations"=>value.filter(|v|v.is_array()).cloned().unwrap_or_else(||json!([
+            {"id":"STORE","name":"매장","mode":"DIRECT","active":true},
+            {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true}
+        ])),
         "accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"=>value.filter(|v|v.is_array())
             .cloned().unwrap_or_else(||json!([])),
         "brandAccounts"=>json!({
@@ -64,11 +68,11 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;18]=[
+const EDIT_KEYS:[&str;19]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId","brandAccounts",
     "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
-    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId"
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"
 ];
 fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
     let mut changes=Map::new();
@@ -553,6 +557,7 @@ impl SettingsView{
                 ("판매처 관리",self.tab==SettingsTab::Channels,true),
                 ("파일 관리",self.tab==SettingsTab::Files,true),
                 ("시스템",self.tab==SettingsTab::System,true),
+                ("출고지 관리",self.tab==SettingsTab::Origins,true),
             ])
         );
         if let Some(tab)=selected_tab {
@@ -592,6 +597,7 @@ impl SettingsView{
                         SettingsTab::Channels=>self.show_directory(scroll,editable,"salesChannels","판매처 정보"),
                         SettingsTab::Files=>self.show_files(scroll,editable),
                         SettingsTab::System=>self.show_system(scroll),
+                        SettingsTab::Origins=>self.show_dispatch_locations(scroll,editable),
                         SettingsTab::Basic=>unreachable!(),
                     }
                 });
@@ -632,6 +638,51 @@ impl SettingsView{
             }
         });
         ui.add_space(theme::SPACE_12);
+    }
+    fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool){
+        let mut rows=canonical("dispatchLocations",self.draft.get("dispatchLocations"))
+            .as_array().cloned().unwrap_or_default();
+        let senders=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        card(ui,"출고지 관리",|form|{
+            form.label(typography::body("출고지 이름과 송하인을 등록합니다. 기존 출고 방식은 유지되며 신규 출고지의 업무 연결은 후속 전환에서 제공됩니다."));
+            if crate::button::action(form,"＋ 추가",ButtonRole::Standard,editable).clicked(){
+                rows.push(json!({"id":settings_store::new_account_id(),"name":"","mode":"DIRECT","active":true}));
+            }
+        });
+        for row in &mut rows{
+            let id=field(row,"id");
+            ui.push_id(("dispatch-location",&id),|ui|{
+                card(ui,"출고지 정보",|content|{
+                    content.add_enabled_ui(editable,|form|{
+                        edit_input_width(form,row,"name","출고지 명칭",f32::INFINITY);
+                        edit_input_width(form,row,"address","주소",f32::INFINITY);
+                        directory_picker(form,row,"senderId","기본 송하인",&senders,false);
+                        let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
+                        let mut mode=field(row,"mode");
+                        crate::popup::modal_labeled_row_with_width(form,"출고 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            let width=line.available_width();
+                            crate::dropdown::management_dropdown(line,
+                                if mode=="REQUEST"{"외부 출고 요청"}else{"직접 출고"},width,!legacy,|choices|{
+                                    crate::dropdown::management_dropdown_option(choices,&mut mode,"DIRECT".into(),"직접 출고");
+                                    crate::dropdown::management_dropdown_option(choices,&mut mode,"REQUEST".into(),"외부 출고 요청");
+                                });
+                        });
+                        if field(row,"mode")!=mode{row["mode"]=json!(mode);}
+                        if !legacy{
+                            let active=row["active"].as_bool().unwrap_or(true);
+                            if crate::button::action(form,if active{"사용 중지"}else{"사용 재개"},ButtonRole::Standard,true).clicked(){
+                                row["active"]=json!(!active);
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(theme::SPACE_12);
+        }
+        let next=json!(rows);
+        if next!=canonical("dispatchLocations",self.draft.get("dispatchLocations")){
+            self.draft["dispatchLocations"]=next;
+        }
     }
     fn show_directory(&mut self,ui:&mut Ui,editable:bool,key:&str,title:&str){
         let mut rows=self.draft[key].as_array().cloned().unwrap_or_default();

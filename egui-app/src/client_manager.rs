@@ -88,7 +88,7 @@ fn client_tier_edit(ui:&mut Ui,draft:&mut Value){
         let width=value.available_width();
         crate::dropdown::management_dropdown(
             value,crate::composite_client::client_tier_label(&tier),width,true,|menu|{
-                for (key,label) in [("wholesale","도매"),("semi","반도매"),
+                for (key,label) in [("wholesale","도매"),("semi","가격3"),
                     ("retail","소매"),("special","특수")]{
                     crate::dropdown::management_dropdown_option(menu,&mut tier,key.to_owned(),label);
                 }
@@ -480,7 +480,7 @@ impl ClientManager {
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                 let values=client_tier_kpi_values(self.state.is_object(),tier_counts);
                 for (label,value) in [
-                    "전체","도매","반도매","소매","특수"
+                    "전체","도매","가격3","소매","특수"
                 ].into_iter().zip(values.iter()){
                     crate::card::management_summary_card_with_state(strip,label,value,theme::TextState::query(self.state.is_object()));
                 }

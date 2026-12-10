@@ -14,13 +14,13 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH},path::PathBuf};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;21]=[
+const EDIT_FIELDS:[&str;22]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId",
     "brandAccounts","excelDirectory","factoryReplyDirectory",
     "orderImageInboxDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
-    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId",
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations",
 ];
 fn local_defaults()->Value {
     json!({
@@ -127,7 +127,7 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
             if !matches!(value.as_u64(),Some(90|100|110|125)){
                 return Err("UI 배율은 90/100/110/125%만 선택할 수 있습니다.".into());
             }
-        }else if matches!(key.as_str(),"accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"){
+        }else if matches!(key.as_str(),"accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"|"dispatchLocations"){
             if !value.is_array(){return Err("입금 계좌는 목록이어야 합니다.".into());}
         }else if key=="senderOfficialAddress"{
             if !value.is_object()&&!value.is_null(){return Err("공식 주소 정보 형식 오류".into());}
@@ -205,7 +205,7 @@ fn patch_local(changes:Value,expected:Value)->Result<Value,String>{
             "clients":[]
         }))?;
     }
-    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId"]
+    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"]
         .iter().any(|key|changes.contains_key(*key)){
         bando_data_access::validate_business_directory(&settings)?;
     }

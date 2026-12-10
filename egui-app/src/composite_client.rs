@@ -73,7 +73,7 @@ pub struct ClientDisplaySummary{
 
 pub fn client_tier_label(tier:&str)->&'static str{
     match tier{
-        "wholesale"=>"도매","semi"=>"반도매",
+        "wholesale"=>"도매","semi"=>"가격3",
         "retail"=>"소매","special"=>"특수",_=>"미지정"
     }
 }
@@ -127,12 +127,12 @@ fn client_tier_colors(tier:&str)->(Color32,Color32) {
     })
 }
 
-/// Shared measured badge: the longest label (반도매) controls width.
+/// Shared measured badge: the longest label (가격3) controls width.
 /// Both the management table and Reception render through this painter.
 fn paint_client_tier_badge(ui:&Ui,cell:Rect,label:&str,tier:&str)->Rect{
     let (fill,ink)=client_tier_colors(tier);
     let galley=typography::client_table_metadata_galley(ui,label,ink);
-    let widest=typography::client_table_metadata_galley(ui,"반도매",ink);
+    let widest=typography::client_table_metadata_galley(ui,"가격3",ink);
     let width=(widest.size().x.max(galley.size().x)+theme::SPACE_8)
         .min(cell.width().max(0.0));
     let height=widest.size().y.max(galley.size().y)+theme::SPACE_4;
@@ -392,7 +392,7 @@ mod client_display_summary_tests{
             "shippingFeeExcluded":false,"active":true,
             "phone":"02-1111-2222","mobile":"010-1111-2222"});
         let summary=ClientDisplaySummary::from_client(&data);
-        assert_eq!(client_tier_label(&summary.tier),"반도매");
+        assert_eq!(client_tier_label(&summary.tier),"가격3");
         assert_eq!(summary.conditions,"");
         assert_eq!(summary.primary_phone(),"02-1111-2222");
         assert_eq!(summary.secondary_mobile(),"010-1111-2222");

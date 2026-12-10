@@ -305,7 +305,7 @@ fn safe_sheet(book:&mut Xlsx<Cursor<&[u8]>>,name:&str)->Result<(),String>{
 }
 fn row(c:&Value)->Result<Vec<String>,String>{
     let tier=match field(c,"tier"){
-        "wholesale"=>"도매","semi"=>"반도매","retail"=>"소매","special"=>"특수",
+        "wholesale"=>"도매","semi"=>"가격3","retail"=>"소매","special"=>"특수",
         _=>return Err("거래처 가격등급이 올바르지 않습니다.".into())
     };
     let payment=match field(c,"payment"){

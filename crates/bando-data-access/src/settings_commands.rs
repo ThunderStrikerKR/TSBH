@@ -38,7 +38,7 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
-    for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매처")]{
+    for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매처"),("dispatchLocations","출고지")]{
         let Some(value)=settings.get(key) else{continue;};
         let rows=value.as_array().ok_or_else(||format!("{label} 목록 형식 오류"))?;
         let mut ids=std::collections::HashSet::new();
@@ -63,6 +63,19 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
         }
         Ok(())
     };
+    if let Some(locations)=settings.get("dispatchLocations").and_then(Value::as_array){
+        for (id,mode) in [("STORE","DIRECT"),("FACTORY","REQUEST")]{
+            if !locations.iter().any(|row|row["id"]==id&&row["mode"]==mode&&row["active"].as_bool()!=Some(false)){
+                return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());
+            }
+        }
+        for row in locations{
+            if !matches!(row["mode"].as_str(),Some("DIRECT"|"REQUEST")){
+                return Err("출고 방식을 선택하세요.".into());
+            }
+            check(row,"senderId","senderProfiles","출고지 송하인")?;
+        }
+    }
     check(settings,"defaultBusinessId","businessProfiles","기본 사업자")?;
     for key in ["businessProfiles","salesChannels"]{
         for row in settings[key].as_array().into_iter().flatten(){
@@ -94,7 +107,7 @@ pub fn apply_settings_changes(
         "receptionVerticalRatio","operatorName","uiScale","accounts",
         "defaultAccountId","senderName","senderAddress","senderPhone",
         "senderMobile","rounding","brandAccounts","specialPolicy",
-        "businessProfiles","senderProfiles","salesChannels","defaultBusinessId",
+        "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations",
     ];
     for (field,updated) in changes{
         if !allowed.contains(&field.as_str()) || !expected.contains_key(field){
@@ -130,7 +143,7 @@ pub fn apply_settings_changes(
         .iter().any(|key|changes.contains_key(*key)){
         crate::validation::validate_accounts(&state)?;
     }
-    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId"]
+    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"]
         .iter().any(|key|changes.contains_key(*key)){
         validate_business_directory(&state["settings"])?;
         if changes.contains_key("businessProfiles")||changes.contains_key("accounts"){

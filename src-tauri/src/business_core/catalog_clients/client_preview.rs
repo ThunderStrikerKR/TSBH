@@ -54,11 +54,12 @@ fn flag(raw:&str,before:bool)->Result<bool,String>{
 }
 fn tier(raw:&str,before:&str)->Result<String,String>{
     if raw.is_empty(){return Ok(before.to_owned())}
-    for (key,text) in [("wholesale","도매"),("semi","반도매"),
+    if raw=="반도매"||raw=="반도매가"{return Ok("semi".into())}
+    for (key,text) in [("wholesale","도매"),("semi","가격3"),
         ("retail","소매"),("special","특수")] {
         if raw==key || raw==text{return Ok(key.into())}
     }
-    Err("가격등급은 도매, 반도매, 소매, 특수 중 선택하세요.".into())
+    Err("가격등급은 도매, 가격3, 소매, 특수 중 선택하세요.".into())
 }
 fn payment(raw:&str,before:&str)->Result<String,String>{
     match raw {
